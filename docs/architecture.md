@@ -482,7 +482,10 @@ their ports of upstream's `SROA.cpp` and `Mem2Reg.cpp` over the
 allocations. `inline-parametric` and `automatic-inline` splice a callee
 that is lowered and no slot-form body (`MirFunction::is_lowered_only`)
 with their lowered form (`inline_parametric/lowered.rs`), which binds each
-entry register as `mir::parameter_bindings` passes its parameter, and
+entry register as `mir::parameter_bindings` passes its parameter and
+splices a resolved method call, a checked subscript read or store, and a
+call through a capture-free closure the caller makes as the direct call
+it is, the receiver operand 0 (`lowered::direct_call`), and
 `lower-arg-conventions` loads a lowered body's register-passable operands
 with `pop.load`. The concrete pipelines run these forms, and so
 does the elaborator: `Compiler::elaborated_mir` lowers each program body

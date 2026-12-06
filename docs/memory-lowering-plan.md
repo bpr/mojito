@@ -10,7 +10,8 @@ remainder filed as R2879–R2881. M8 (R2873) landed the same day for
 remainder, the inliner's lowered generic binding, filed as R2882. Of
 M7's remainder, R2879, R2880, and R2881 landed 2026-12-06, and so did
 R2882, its own remainder, the move of `lower-memory` before the pipeline
-at both seams, filed as R2885 behind R2887 and R2888; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+at both seams, filed as R2885 behind R2887 and R2888, which landed
+2026-12-06 too; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -594,7 +595,8 @@ Every slice that adds or removes an op bumps the MIR text schema.
     `std` callee either. So the package seam's lowering and the program's
     move land together (R2885), after a lowered package body's storage
     destroy names its destructor (R2887) and the lowered splice takes a
-    resolved method call (R2888). A lowered `Tuple.__getitem_param__`
+    resolved method call (R2888, landed: it splices every call shape the
+    slot form splices). A lowered `Tuple.__getitem_param__`
     instance no longer keeps a runtime pack's pointer (R2886's finding,
     gone at the corpus by 2026-12-06).
 

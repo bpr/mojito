@@ -1,0 +1,85 @@
+mojito-mir 1.265
+artifact {
+  features: [],
+  files: [
+    file { id: file0, path: present("subscript_store.mojo"), module: absent }
+  ],
+  traits: [],
+  structs: [
+    struct { name: S, fields: [field { name: last, type: Int }], fieldwise_init: false, param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [] },
+    struct { name: SIMD, fields: [field { name: _mlir_value, type: kgen_simd { dtype: ct_expr(param_decl_ref { owner: "SIMD", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: ct_expr(param_decl_ref { owner: "SIMD", slot: 1, name: length, type: meta_value(struct_type { name: SIMDLength, arguments: [] }) }) } }], fieldwise_init: false, param_decls: [value_param { owner: "SIMD", slot: 0, name: dtype, type: struct_type { name: DType, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }, value_param { owner: "SIMD", slot: 1, name: length, type: struct_type { name: SIMDLength, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [], associated_types: [], parameterized_associated_types: [], associated_values: [], module: "std.simd" }
+  ],
+  decls: [
+    decl { lowered_name: "S.__setitem__", param_names: [i, v], param_types: [Int, Int], defaults: [absent, absent], required: [true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(mut), param_conventions: [absent, absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false], param_writes: [false, false], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: put, param_names: [s, v], param_types: [struct_type { name: S, arguments: [] }, Int], defaults: [absent, absent], required: [true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [present(mut), absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [true, false], param_writes: [true, false], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: "S.__setitem__",
+        registers: 7,
+        vars: 0,
+        var_names: [],
+        params: 3,
+        entry_registers: [%r1, %r2, %r4],
+        param_types: [struct_type { name: S, arguments: [] }, Int, Int],
+        owned_params: [false, false, false],
+        deinit_params: [false, false, false],
+        ref_params: [true, false, false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: S, arguments: [] } } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }, reg_type { reg: %r6, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 239, end: 240, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r3, name: i },
+              pop.store { value: %r2, pointer: %r3 },
+              pop.stack_allocation { dest: %r5, name: v },
+              pop.store { value: %r4, pointer: %r5 },
+              pop.load { dest: %r0, pointer: %r3 },
+              kgen.struct.gep { dest: %r6, container: %r1, index: 0 },
+              pop.store { value: %r0, pointer: %r6 }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: put,
+        registers: 10,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r7, %r8],
+        param_types: [struct_type { name: S, arguments: [] }, Int],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [true, false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: S, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: kgen_pointer { element: struct_type { name: S, arguments: [] } } }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 273, end: 274, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 280, end: 281, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r9, name: v },
+              pop.store { value: %r8, pointer: %r9 },
+              pointer.convert { dest: %r0, value: %r7 },
+              const { dest: %r1, value: int_literal(1) },
+              literal.materialize { dest: %r6, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
+              struct.create { dest: %r2, fields: [%r6] },
+              pop.load { dest: %r3, pointer: %r9 },
+              index.multi_set { receiver: %r0, args: [index(%r2)], value: %r3, call: subscript_call { target: "S.__setitem__", raises: absent, result_type: None, receiver_requires_place: true, receiver_convention: present(mut), arguments: [call_argument { source: positional(0), parameter_type: Int, requires_place: false, convention: absent }, call_argument { source: positional(1), parameter_type: Int, requires_place: false, convention: absent }], capture_accesses: [], reference_result: absent, param_arg_regs: [], param_decls: [] } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]
+}

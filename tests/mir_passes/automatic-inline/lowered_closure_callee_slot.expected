@@ -1,0 +1,59 @@
+  functions: [
+      fn {
+        name: outer,
+        registers: 14,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r4],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r4, type: Int }, reg_type { reg: %r9, type: Int }, reg_type { reg: %r10, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r9, value: int(1) },
+              binary { op: add, dest: %r10, a: %r4, b: %r9, resolved: absent, raises: absent },
+              unsupported { message: "lower-memory: drop.var, which concrete MIR holds none of" }
+            ],
+            terminator: return { value: present(%r10) }
+          }
+        ]
+      },
+      fn {
+        name: "outer$inner",
+        registers: 7,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r5],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r5, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r2, value: int(1) },
+              binary { op: add, dest: %r3, a: %r5, b: %r2, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: present(%r3) }
+          }
+        ]
+      }
+  ]

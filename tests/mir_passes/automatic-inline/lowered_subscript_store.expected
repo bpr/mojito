@@ -1,0 +1,61 @@
+  functions: [
+      fn {
+        name: "S.__setitem__",
+        registers: 7,
+        vars: 0,
+        var_names: [],
+        params: 3,
+        entry_registers: [%r1, %r2, %r4],
+        param_types: [struct_type { name: S, arguments: [] }, Int, Int],
+        owned_params: [false, false, false],
+        deinit_params: [false, false, false],
+        ref_params: [true, false, false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: S, arguments: [] } } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r6, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              kgen.struct.gep { dest: %r6, container: %r1, index: 0 },
+              pop.store { value: %r2, pointer: %r6 }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: put,
+        registers: 18,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r7, %r8],
+        param_types: [struct_type { name: S, arguments: [] }, Int],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [true, false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: S, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r7, type: kgen_pointer { element: struct_type { name: S, arguments: [] } } }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r12, type: kgen_pointer { element: struct_type { name: S, arguments: [] } } }, reg_type { reg: %r17, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 273, end: 274, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 273, end: 274, origin: absent }) }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 273, end: 274, origin: absent }) }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: present(loc { file: file0, start: 273, end: 274, origin: absent }) }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: present(loc { file: file0, start: 273, end: 274, origin: absent }) }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 273, end: 274, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r2, value: int(1) },
+              pointer.convert { dest: %r0, value: %r7 },
+              pointer.convert { dest: %r12, value: %r0 },
+              kgen.struct.gep { dest: %r17, container: %r12, index: 0 },
+              pop.store { value: %r2, pointer: %r17 }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]

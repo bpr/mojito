@@ -45,11 +45,24 @@
 //! its operands as the generator takes them; their types are the
 //! instance's.
 //!
+//! A call of any shape is spliced as the direct `call` it is
+//! ([`direct_call`]), as upstream's resolved method call, `a[i]`, and
+//! `a[i] = v` are `kgen.call`s of the method with the receiver as operand
+//! 0, which `inlineGeneratorCall` splices as any other: a resolved
+//! `call.method`, a checked subscript read's accessor call, a subscript
+//! store's setter call, and a call through a capture-free closure the
+//! caller makes, the call of the function the closure names. The
+//! instruction is restored when the splice keeps the call.
+//!
 //! A callee that is both forms at once (no parameter, slot, or
 //! allocation: [`MirFunction::is_lowered`]) is spliced as a lowered one.
 //! A caller of both forms binds no compile-time parameter here: the slot
 //! form splices its generic callees.
 //! A call of any other shape stays a call: one naming a slot-form callee;
+//! a method call adapting the reference its method returns, which upstream
+//! reads and copies past the call; a method call of a static method; a
+//! call through a closure with captures, which no checked program makes
+//! (a body without storage captures nothing);
 //! one whose compile-time binding keeps the call in the slot form too, or
 //! binds a callable parameter to a closure, whose captures only the slot
 //! form binds; one passing a reference where the callee takes the
@@ -64,16 +77,18 @@ use super::{
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_mir::mir::verify::accessible_as;
+use mojito_mir::mir::verify::instruction_operand_regs;
 use mojito_mir::mir::{
-    ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
+    ErrorSlot, FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     MirParamArg, ParameterBinding, Reg, callable_targets, fresh_register, instruction_regions,
     instruction_regions_mut, instruction_regs_mut, parameter_bindings, passes_receiver,
-    terminator_regs_mut,
+    subscript_read_call, subscript_store_call, terminator_regs, terminator_regs_mut,
 };
 use mojito_types::param_expr::ParamId;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind, erase_origins};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Inline into the lowered `function` every direct call [`Callees::body`]
 /// answers a lowered body for whose callee `admission` admits, in its
@@ -85,12 +100,13 @@ pub(super) fn inline_calls(
     callees: &Callees<'_>,
     admission: Admission,
 ) -> bool {
+    let facts = CallerBody::of(function);
     let mut body = std::mem::take(&mut function.body);
     let changed = inline_in_block(
         function,
         &mut body,
         (declarations, callees, admission),
-        (caller, &mut Vec::new()),
+        (caller, &mut Vec::new(), &facts),
     );
     function.body = body;
     if changed {
@@ -105,13 +121,85 @@ pub(super) fn inline_calls(
 /// wrapper loop in `block`. `caller` names `function`, and
 /// `loop_binders` are the binders of the `comptime for` loops enclosing
 /// `block`, outermost first, in whose scope a callee declared in such a
-/// loop inlines ([`scoped_declaration`]).
+/// loop inlines ([`scoped_declaration`]); `facts` are what its whole body
+/// says. A call of another shape is spliced as the direct call it is
+/// ([`direct_call`]).
 pub(super) fn inline_call(
     function: &mut MirFunction,
     block: &mut MirBlock,
     index: usize,
+    pass: (&MirDeclarations, &Callees<'_>, Admission),
+    caller: (&str, &[ParamId], &CallerBody),
+) -> Option<usize> {
+    if matches!(block.instrs[index], MirInstr::Call { .. }) {
+        return inline_direct_call(function, block, index, pass, caller);
+    }
+    let regs = function.n_regs;
+    let call = direct_call(function, &block.instrs[index], pass.0, caller.2)?;
+    let original = std::mem::replace(&mut block.instrs[index], call);
+    let spliced = inline_direct_call(function, block, index, pass, caller);
+    if spliced.is_none() {
+        block.instrs[index] = original;
+        for reg in regs..function.n_regs {
+            function.reg_types.remove(&reg);
+            function.spans.0.remove(&reg);
+        }
+        function.n_regs = regs;
+    }
+    spliced
+}
+
+/// What the lowered splice reads of its caller's whole body, gathered
+/// before the walk takes the body out of the function.
+#[derive(Default)]
+pub(super) struct CallerBody {
+    /// Whether the caller is lowered MIR alone
+    /// ([`MirFunction::is_lowered_only`]), not a body of both forms.
+    lowered_only: bool,
+    /// The function each register statically holds ([`callable_targets`]).
+    callables: HashMap<u32, (SymbolRef, bool)>,
+    /// The function each register holding a capture-free closure the
+    /// caller makes calls ([`ClosureWalk`]).
+    closures: HashMap<u32, String>,
+}
+
+impl CallerBody {
+    /// The facts of `function`, a lowered body, its body in place.
+    pub(super) fn of(function: &MirFunction) -> Self {
+        let mut walk = ClosureWalk::default();
+        walk.block(&function.body);
+        let ClosureWalk {
+            made,
+            stores,
+            loads,
+            escaped,
+        } = walk;
+        let loaded: Vec<(u32, String)> = loads
+            .into_iter()
+            .filter(|(_, pointer)| !escaped.contains(pointer))
+            .filter_map(|(dest, pointer)| {
+                let value = (*stores.get(&pointer)?)?;
+                Some((dest, made.get(&value)?.clone()))
+            })
+            .collect();
+        let mut closures = made;
+        closures.extend(loaded);
+        Self {
+            lowered_only: function.is_lowered_only(),
+            callables: callable_targets(function),
+            closures,
+        }
+    }
+}
+
+/// Inline the direct `call` at `index` of `block`, as [`inline_call`]
+/// does.
+fn inline_direct_call(
+    function: &mut MirFunction,
+    block: &mut MirBlock,
+    index: usize,
     (declarations, callees, admission): (&MirDeclarations, &Callees<'_>, Admission),
-    (caller, loop_binders): (&str, &[ParamId]),
+    (caller, loop_binders, facts): (&str, &[ParamId], &CallerBody),
 ) -> Option<usize> {
     let MirInstr::Call {
         dest,
@@ -137,7 +225,7 @@ pub(super) fn inline_call(
         return None;
     }
     let callee = instance(
-        function,
+        (function, facts),
         (name, generator, declaration),
         (*dest, args, param_arg_regs, instantiated_args),
         (declarations, admission, caller),
@@ -363,7 +451,8 @@ fn entry_bindings(
 
 /// `generator`, the lowered body of `name` so declared, with its
 /// compile-time parameters bound at the call defining `dest` and passing
-/// `args`, `param_arg_regs`, and `compile_time` in `function`, made in
+/// `args`, `param_arg_regs`, and `compile_time` in `function`, whose
+/// whole body says `facts`, made in
 /// `caller` by a pass admitting callees by `admission`, as the slot form
 /// binds them ([`instantiated`]): its own to the call's arguments, and its
 /// struct's to the type of the receiver or of the constructed value. The
@@ -371,7 +460,7 @@ fn entry_bindings(
 /// the call, binds a callable parameter to a closure, or binds any
 /// parameter for a caller of both forms, which the slot form binds.
 fn instance<'c>(
-    function: &MirFunction,
+    (function, facts): (&MirFunction, &CallerBody),
     (name, generator, declaration): (&str, &'c MirFunction, &MirFunctionDeclaration),
     (dest, args, param_arg_regs, compile_time): (Reg, &[Reg], &[MirParamArg], &[TyArg]),
     (declarations, admission, caller): (&MirDeclarations, Admission, &str),
@@ -397,10 +486,6 @@ fn instance<'c>(
             Some(Some(Owner::Unbound)) | None => None,
             Some(None) => return None,
         };
-    let targets = param_arg_regs
-        .iter()
-        .any(|argument| argument.value.is_some())
-        .then(|| callable_targets(function));
     let callables: Vec<Option<CallableArgument>> = declaration
         .argument_binders()
         .map(|decl| {
@@ -409,7 +494,7 @@ fn instance<'c>(
                 .iter()
                 .find(|argument| argument.name.as_deref() == Some(keyword))?
                 .value?;
-            match targets.as_ref()?.get(&value.0)? {
+            match facts.callables.get(&value.0)? {
                 (target, true) => Some(CallableArgument::Function(target.to_string())),
                 (_, false) => None,
             }
@@ -428,8 +513,114 @@ fn instance<'c>(
     // A caller of both forms is a slot-form body to the pipeline, whose
     // splice binds a generic callee against the parameters the caller's
     // `remove-unused-params` removed.
-    (closures.is_empty() && (function.is_lowered_only() || matches!(body, Cow::Borrowed(_))))
+    (closures.is_empty() && (facts.lowered_only || matches!(body, Cow::Borrowed(_))))
         .then_some(body)
+}
+
+/// The direct `call` the call-shaped `instruction` of `function` is, as
+/// upstream emits each as a `kgen.call` of its callee: a resolved method
+/// call's of the method, its receiver operand 0; a checked subscript read's
+/// of its accessor and a subscript store's of its setter, the receiver
+/// operand 0 and the indexes, and the store's value, in the callee's layout,
+/// the store's `None` result a fresh register of `function`'s; and a call
+/// through a closure the caller makes ([`CallerBody::closures`]), of the
+/// function it names. `None` for any other instruction, a method call
+/// adapting the reference its method returns or a subscript read taking
+/// one as a value, and a method call of a callee taking no receiver.
+fn direct_call(
+    function: &mut MirFunction,
+    instruction: &MirInstr,
+    declarations: &MirDeclarations,
+    facts: &CallerBody,
+) -> Option<MirInstr> {
+    let mut call = instruction.clone();
+    match &call {
+        MirInstr::MethodCall { .. } => {}
+        MirInstr::Index {
+            dest,
+            call: Some(accessor),
+            intrinsic: None,
+            ..
+        }
+        | MirInstr::MultiIndex {
+            dest,
+            call: Some(accessor),
+            ..
+        } => {
+            let declared = declarations.function(&accessor.target)?;
+            let value = !is_address(function.reg_types.get(&dest.0)?);
+            if declared.returns_reference && value || !subscript_read_call(&mut call, declared) {
+                return None;
+            }
+        }
+        MirInstr::MultiSet {
+            receiver,
+            call: setter,
+            ..
+        } => {
+            let declared = declarations.function(&setter.target)?;
+            let span = function
+                .spans
+                .0
+                .get(&receiver.0)
+                .map(|(span, _)| span.clone());
+            let dest = fresh_register(function, Ty::none(), span.as_ref());
+            if !subscript_store_call(&mut call, dest, declared) {
+                return None;
+            }
+        }
+        MirInstr::CallIndirect {
+            dest,
+            callee,
+            raises,
+            args,
+            capture_accesses,
+            param_arg_regs,
+            instantiated_args,
+            spread,
+            ..
+        } if capture_accesses.is_empty() => {
+            return Some(MirInstr::Call {
+                dest: *dest,
+                func: FuncRef::named(facts.closures.get(&callee.0)?),
+                raises: raises.clone(),
+                args: args.clone(),
+                capture_accesses: Vec::new(),
+                param_arg_regs: param_arg_regs.clone(),
+                receiver: None,
+                instantiated_args: instantiated_args.clone(),
+                spread: *spread,
+            });
+        }
+        _ => return None,
+    }
+    let MirInstr::MethodCall {
+        dest,
+        recv,
+        resolved: Some(target),
+        raises,
+        result_adapter: None,
+        args,
+        capture_accesses,
+        param_arg_regs,
+        instantiated_args,
+        spread,
+        ..
+    } = call
+    else {
+        return None;
+    };
+    passes_receiver(declarations.function(target.as_str())?).then(|| MirInstr::Call {
+        dest,
+        func: FuncRef(target),
+        raises,
+        args: std::iter::once(recv).chain(args).collect(),
+        capture_accesses,
+        param_arg_regs,
+        receiver: None,
+        instantiated_args,
+        spread: spread.map(|position| position + 1),
+    })
 }
 
 /// [`inline_call`] over every call of `block` and its regions, the regions
@@ -440,7 +631,7 @@ fn inline_in_block(
     function: &mut MirFunction,
     block: &mut MirBlock,
     pass: (&MirDeclarations, &Callees<'_>, Admission),
-    (caller, loop_binders): (&str, &mut Vec<ParamId>),
+    (caller, loop_binders, facts): (&str, &mut Vec<ParamId>, &CallerBody),
 ) -> bool {
     let mut changed = false;
     let mut index = 0;
@@ -456,15 +647,15 @@ fn inline_in_block(
         } = &mut block.instrs[index]
         {
             loop_binders.push(binder.id.clone());
-            changed |= inline_in_block(function, body, pass, (caller, loop_binders));
+            changed |= inline_in_block(function, body, pass, (caller, loop_binders, facts));
             loop_binders.pop();
-            changed |= inline_in_block(function, orelse, pass, (caller, loop_binders));
+            changed |= inline_in_block(function, orelse, pass, (caller, loop_binders, facts));
         } else {
             for region in instruction_regions_mut(&mut block.instrs[index]) {
-                changed |= inline_in_block(function, region, pass, (caller, loop_binders));
+                changed |= inline_in_block(function, region, pass, (caller, loop_binders, facts));
             }
         }
-        match inline_call(function, block, index, pass, (caller, loop_binders)) {
+        match inline_call(function, block, index, pass, (caller, loop_binders, facts)) {
             Some(at) => {
                 changed = true;
                 index = at + resumed;
@@ -528,6 +719,56 @@ fn viewed_as(
             dest
         }
         _ => pointer,
+    }
+}
+
+/// What [`CallerBody::of`] gathers from a body: each capture-free
+/// closure's register and the function it names, each register's stores
+/// as a pointer (its one stored value, `None` when stored more often), each
+/// load's pointer, and each register read otherwise.
+#[derive(Default)]
+struct ClosureWalk {
+    made: HashMap<u32, String>,
+    stores: HashMap<u32, Option<u32>>,
+    loads: HashMap<u32, u32>,
+    escaped: HashSet<u32>,
+}
+
+impl ClosureWalk {
+    fn block(&mut self, block: &MirBlock) {
+        for instruction in &block.instrs {
+            for region in instruction_regions(instruction) {
+                self.block(region);
+            }
+            match instruction {
+                MirInstr::MakeClosure {
+                    dest,
+                    function,
+                    captures,
+                    captured,
+                    arguments,
+                } if captures.is_empty() && captured.is_empty() && arguments.is_empty() => {
+                    self.made.insert(dest.0, function.to_string());
+                }
+                MirInstr::PopStore { value, pointer } => {
+                    self.stores
+                        .entry(pointer.0)
+                        .and_modify(|stored| *stored = None)
+                        .or_insert(Some(value.0));
+                    self.escaped.insert(value.0);
+                }
+                MirInstr::PopLoad { dest, pointer } => {
+                    self.loads.insert(dest.0, pointer.0);
+                }
+                _ => {
+                    let mut operands = Vec::new();
+                    instruction_operand_regs(instruction, &mut operands);
+                    self.escaped.extend(operands.iter().map(|reg| reg.0));
+                }
+            }
+        }
+        self.escaped
+            .extend(terminator_regs(&block.term).iter().map(|reg| reg.0));
     }
 }
 

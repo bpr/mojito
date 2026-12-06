@@ -1483,6 +1483,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The lowered inline splice now takes every call the slot form takes, each
+  as the direct call it is, as upstream's resolved method call, `a[i]`,
+  and `a[i] = v` are `kgen.call`s of the method with the receiver as
+  operand 0 (R2888): a resolved `call.method`, a checked subscript read's
+  accessor, a subscript store's setter, and a call through a capture-free
+  closure the caller makes, held in a register or in an allocation stored
+  once, splice into a lowered caller
+  (`tests/mir_passes/inline-parametric/lowered_generic_method.mir`,
+  `lowered_tuple_members.mir`,
+  `tests/mir_passes/automatic-inline/lowered_subscript_store.mir`,
+  `lowered_closure_callee_slot.mir`). A lowered caller with no parameter,
+  such as `main`, now binds a generic callee's compile-time parameters
+  too: the splice read the caller's form after taking its body out.
 - The lowered inline splice now names the destructor and constructors a
   spliced generic callee's lifecycle sites run once the call binds its
   parameters, as the slot form's splice does (R2887): a `pointer.destroy`

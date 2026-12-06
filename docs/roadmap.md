@@ -157,26 +157,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on R2886 and R2888.
   - Model: Opus, Not Planned.
 
-- [ ] **R2888 The lowered inline splice takes only a direct call**
-
-  `inline-parametric`'s lowered form splices a `call` alone. A resolved
-  `call.method`, a checked subscript's accessor, a subscript store's
-  setter, and a call through a closure the caller makes stay calls in a
-  lowered caller, where the slot form splices each.
-  - Upstream's resolved method call is a direct call of the method, which
-    `inlineGeneratorCall` splices as any other.
-  - Probe: with `lower-memory` before the pipeline,
-    `assets/type_error/simd_bool_mask_mod.mojo`'s `main` keeps
-    `call.method SIMD.__mod__` for `m % m`.
-  - Probe: `tests/mir_passes/inline-parametric/generic_method.mir` and
-    `generic_struct_method.mir`, lowered with `opt --pass lower-lit --pass
-    lower-memory`, keep their `call.method`.
-  - Fix: bind a resolved `call.method`'s receiver as a `call`'s operand 0,
-    as `inline_parametric.rs`'s `inlinable` does, and the accessor and
-    setter calls likewise.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2874 M9: `lower-lit` keeps slots, where upstream's `LowerLIT`
   lowers memory**
 

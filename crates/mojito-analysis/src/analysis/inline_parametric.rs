@@ -374,6 +374,11 @@ pub fn inline_calls(
         .map(|reg| reg.0)
         .collect();
     let addresses = operand_addresses(function, declarations);
+    let lowered_caller = if function.is_lowered() {
+        lowered::CallerBody::of(function)
+    } else {
+        lowered::CallerBody::default()
+    };
     let mut blocks = std::mem::take(&mut function.body);
     let closures = Closures::of(&blocks);
     let mut inliner = Inliner {
@@ -381,6 +386,7 @@ pub fn inline_calls(
         declarations,
         callees,
         closures,
+        lowered_caller,
         addresses,
         function_values,
         caller: name,
@@ -463,6 +469,8 @@ struct Inliner<'f, 'c> {
     callees: &'c Callees<'c>,
     /// The closures the caller makes, which a call through one calls.
     closures: Closures,
+    /// What a caller of both forms' whole body says to the lowered splice.
+    lowered_caller: lowered::CallerBody,
     /// The storage each of the caller's `ref.make`s addresses: what a
     /// by-address operand binds its parameter to, the ones of every body
     /// spliced since included.
@@ -1003,7 +1011,7 @@ impl<'c> Inliner<'_, 'c> {
                     caller,
                     index,
                     (self.declarations, self.callees, self.admission),
-                    (self.caller, &self.loop_binders),
+                    (self.caller, &self.loop_binders, &self.lowered_caller),
                 )
             {
                 changed = true;
