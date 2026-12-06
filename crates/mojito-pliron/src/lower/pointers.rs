@@ -126,7 +126,9 @@ impl FnLowering<'_> {
     }
 
     /// `pointer + index * sizeof(element)` as an opaque address, the
-    /// already-lowered `Int` index value `index_value` scaled.
+    /// already-lowered `Int` index value `index_value` scaled. The address
+    /// arithmetic checks nothing, as upstream's GEP does not: an access
+    /// through the result checks `pointer` ([`Self::guard_offset_operands`]).
     pub(super) fn pointer_offset_address(
         &mut self,
         ctx: &mut Context,
@@ -143,7 +145,7 @@ impl FnLowering<'_> {
         // read and upstream emits no load. The aligned sentinel a
         // zero-size `mjrt_alloc` returns is therefore never checked.
         if element_layout.size != 0 {
-            self.guard_pointer_dereference(ctx, pointer, dest)?;
+            self.offset_bases.insert(dest.0, pointer);
         }
         let size = self.uint_constant(ctx, element_layout.size);
         let bytes = MulOp::new_with_overflow_flag(ctx, index_value, size, no_overflow_flags());
@@ -157,6 +159,77 @@ impl FnLowering<'_> {
         );
         self.append(ctx, gep.get_operation(), Some(dest));
         Ok(gep.get_result(ctx))
+    }
+
+    /// Check the pointer of each `pop.offset` an address in `operands`
+    /// derives from, before an instruction that may access it lowers, as
+    /// the VM checks an access rather than its address arithmetic: a
+    /// speculatable instruction (`speculatable`) only computes another
+    /// address or reads one as an integer, so it checks nothing and a
+    /// `pop.offset` hoisted out of the arm that uses it does not trap. A
+    /// terminator carrying the address out of its region checks nothing
+    /// either, as a stale address carried but never accessed does not trap
+    /// on the VM. An offset a guard checked earlier in the block, with no
+    /// call since, is not checked again. Returns the offsets the operands
+    /// derive from.
+    pub(super) fn guard_offset_operands(
+        &mut self,
+        ctx: &mut Context,
+        operands: &[Reg],
+        speculatable: bool,
+    ) -> Result<Vec<u32>, PlironError> {
+        let mut roots: Vec<u32> = operands
+            .iter()
+            .filter_map(|operand| self.offset_roots.get(&operand.0))
+            .flatten()
+            .copied()
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        if speculatable {
+            return Ok(roots);
+        }
+        for &root in &roots {
+            if let Some(&base) = self.offset_bases.get(&root)
+                && self.checked_offsets.insert(root)
+            {
+                self.guard_pointer_dereference(ctx, base, Reg(root))?;
+            }
+        }
+        Ok(roots)
+    }
+
+    /// Record the offsets each of `results` derives from once a
+    /// speculatable instruction (`speculatable`) over operands deriving
+    /// from `roots` defines it, when the result may hold an address, and
+    /// forget any other definition's. A `pop.offset` over an element with
+    /// a size is a root of its own result.
+    pub(super) fn track_offset_results(
+        &mut self,
+        results: &[Reg],
+        speculatable: bool,
+        roots: &[u32],
+    ) {
+        for result in results {
+            let mut derived = if speculatable {
+                roots.to_vec()
+            } else {
+                Vec::new()
+            };
+            if self.offset_bases.contains_key(&result.0) {
+                derived.push(result.0);
+            }
+            let holds_address = self
+                .func
+                .reg_types
+                .get(&result.0)
+                .is_none_or(|ty| !mojito_mir::mir::core::lane_type(ty));
+            if derived.is_empty() || !holds_address {
+                self.offset_roots.remove(&result.0);
+            } else {
+                self.offset_roots.insert(result.0, derived);
+            }
+        }
     }
 
     /// `pointer` as the runtime's generic `ptr`: an address in another

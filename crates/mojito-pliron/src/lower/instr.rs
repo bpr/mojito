@@ -40,17 +40,38 @@ impl FnLowering<'_> {
         self.lower_body_block(ctx, body_block)
     }
 
+    /// Lower `instr`, first checking the pointer of each `pop.offset` an
+    /// operand's address derives from when `instr` may access it
+    /// ([`Self::guard_offset_operands`]).
+    pub(super) fn lower_instr(
+        &mut self,
+        ctx: &mut Context,
+        instr: &MirInstr,
+    ) -> Result<(), PlironError> {
+        let effects = mojito_mir::mir::core::effects(instr, &self.func.reg_types);
+        let mut operands = Vec::new();
+        mojito_mir::mir::verify::instruction_operand_regs(instr, &mut operands);
+        let roots = self.guard_offset_operands(ctx, &operands, effects.speculatable())?;
+        let mut results = Vec::new();
+        mojito_mir::mir::verify::instruction_result_regs(instr, &mut results);
+        for result in &results {
+            self.offset_bases.remove(&result.0);
+        }
+        self.lower_instr_edge(ctx, instr)?;
+        self.track_offset_results(&results, effects.speculatable(), &roots);
+        if effects.contains(mojito_mir::mir::core::Effects::CALLS) {
+            self.checked_offsets.clear();
+        }
+        Ok(())
+    }
+
     /// Lower `instr` and, when it raises, its raise edge: its call's
     /// outcome branch lands the callee's error in the edge's storage, and
     /// both paths join, the flag telling them apart, once the instruction's
     /// post-call effects have run on the normal one, as upstream's throwing
     /// call returns its error flag. What follows the instruction, up to its
     /// error region's `if`, runs on both paths, as in MIR.
-    pub(super) fn lower_instr(
-        &mut self,
-        ctx: &mut Context,
-        instr: &MirInstr,
-    ) -> Result<(), PlironError> {
+    fn lower_instr_edge(&mut self, ctx: &mut Context, instr: &MirInstr) -> Result<(), PlironError> {
         let Some(raises) = instr.raise_edge() else {
             return self.lower_instr_body(ctx, instr);
         };

@@ -430,12 +430,15 @@ impl FnLowering<'_> {
     /// When `edges_known`
     /// and every edge carried the same compile-time constant, the register
     /// is that constant, as a block argument with one incoming value folds
-    /// to it.
+    /// to it. A carried address derives from no `pop.offset`, so an access
+    /// through it checks no pointer.
     fn bind_carried(&mut self, ctx: &mut Context, carrier: usize, edges_known: bool) {
         let block = self.carriers[carrier].block;
         let regs = self.carriers[carrier].regs.clone();
         let mut argument = 0;
         for (position, reg) in regs.into_iter().enumerate() {
+            self.offset_roots.remove(&reg.0);
+            self.offset_bases.remove(&reg.0);
             let facts = self.carriers[carrier].edges[position].clone();
             let constant = match facts.constant {
                 Constant::Same(src) if edges_known => Some(src),
@@ -492,6 +495,9 @@ impl FnLowering<'_> {
             CarrierBinding::Complete(carrier) => self.bind_carried(ctx, carrier, true),
             CarrierBinding::Partial(carrier) => self.bind_carried(ctx, carrier, false),
         }
+        // A block may run again after a call that freed what an earlier
+        // guard checked, as a loop body does.
+        self.checked_offsets.clear();
         for instr in &block.instrs {
             self.lower_instr(ctx, instr)?;
         }

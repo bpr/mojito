@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The native backend now checks a raw pointer for a dangling or freed
+  address where an access through the address a `pop.offset` computes
+  from it happens, not at the offset, as the VM checks the access. So
+  `pop.offset` is pure again and `hoist-trivial-invariants` hoists it, as
+  upstream hoists the GEP, without a hoisted offset trapping where the
+  program never reads through it (R2894).
 - The native backend promotes a byte stack slot every load and store
   accesses at one type to a register of that type, as LLVM's SROA
   retypes it, instead of joining its stores in an `i8` block argument

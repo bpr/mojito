@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2896**.
+Next free ID: **R2897**.
 
 ## Ordered Work
 
@@ -878,23 +878,27 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2894 The native backend checks a raw pointer for a dangling or
-  freed address at `pop.offset`, where the VM checks it at the access**
+- [ ] **R2896 The native backend never checks a dereference of a raw
+  pointer that no `pop.offset` computes**
 
-  `pointer_offset_address` (`mojito-pliron/src/lower/pointers.rs`) calls
-  `mjrt_pointer_status` before the offset, so a pure GEP traps natively
-  where the VM, which traps only at a load or store, computes the address.
-  - `core::effects` therefore marks `pop.offset` may-trap, and
-    `hoist-trivial-invariants` keeps it in its arm, where upstream hoists
-    the GEP (R2877).
-  - Probe: with `PopOp::Offset` dropped from the may-trap arm of
-    `core::effects`, `run --backend pliron`
-    on `assets/ok/with_statement.mojo` traps "vm: dereference of dangling
-    Pointer" in `std.os._makedirs`, where the String copy's refcount
-    address is hoisted out of its heap-allocated test.
-  - Lever: guard the `pop.load`, `pop.store`, and atomic whose address
-    derives from a `pop.offset`, then let `pop.offset` speculate again.
-  - Found while landing R2877 (2026-12-06).
+  `p[]` reads its pointee through `lit.ref.from_pointer`, a
+  `pointer.convert` from the pointer to a reference. The native backend
+  checks a pointer against its allocation registry only at a use of an
+  address derived from a `pop.offset` (`guard_offset_operands`,
+  `mojito-pliron/src/lower/pointers.rs`), so that read is never checked,
+  where the VM checks every access.
+  - Probe: `run --backend pliron` on
+    `assets/runtime_error/allocation_use_after_dealloc.mojo` prints `1`,
+    where the VM traps "use after Pointer deallocation" and
+    `conformance/pliron-parity.tsv` records `error-differential`.
+  - Lever: make a `pointer.convert` from a pointer to a reference a root
+    of its own in `track_offset_results`, the pointer it converts being
+    the base its uses check.
+  - An address carried out of its region (a loop argument, an `if`
+    result) or returned is not followed either, since a stale one carried
+    but never accessed must not trap. A `pop.offset` over it, or a `select`
+    the canonicalizer made of it, is checked.
+  - Found while landing R2894 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

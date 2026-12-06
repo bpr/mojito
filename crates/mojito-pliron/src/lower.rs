@@ -258,6 +258,9 @@ pub fn lower_body(
             .map(|reg| reg.0)
             .collect(),
         lazy_values: Vec::new(),
+        offset_bases: HashMap::new(),
+        offset_roots: HashMap::new(),
+        checked_offsets: HashSet::new(),
         erased: HashSet::new(),
         addressed: mojito_mir::mir::addressed_registers(func, env.mir_declarations),
         storage_reads: HashSet::new(),
@@ -385,6 +388,19 @@ struct FnLowering<'a> {
     /// order, each with the value it replaced: a region's own revert when
     /// it ends, since its block does not dominate its siblings.
     lazy_values: Vec<(u32, Option<Value>)>,
+    /// Each `pop.offset` register over an element with a size, with the
+    /// pointer it offsets: the instructions that use an address derived
+    /// from it, other than speculatable ones, first check that pointer for
+    /// a dangling or freed address ([`FnLowering::guard_offset_operands`]),
+    /// as the VM checks an access and not the address arithmetic.
+    offset_bases: HashMap<u32, Value>,
+    /// The `pop.offset` registers ([`Self::offset_bases`]) each register
+    /// that may hold an address derives from through speculatable
+    /// instructions (conversions, geps, struct construction and reads).
+    offset_roots: HashMap<u32, Vec<u32>>,
+    /// The offsets whose pointer a guard has checked in the block being
+    /// lowered since its last call, which alone may free it.
+    checked_offsets: HashSet<u32>,
     /// Registers written by semantically erased instructions (analysis
     /// markers, void call results). Reading one is an internal invariant
     /// violation surfaced as a diagnostic, never a silent miscompile.

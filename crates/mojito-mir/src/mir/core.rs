@@ -90,9 +90,9 @@ pub enum EffectRule {
     /// with no operator method, where a binary op other than the ones
     /// `binary_never_traps` lists may trap; a call otherwise.
     Operator,
-    /// `pop`: pure, where a division or remainder may trap, and so may
-    /// `pop.offset`, whose pointer the native backend checks against its
-    /// allocation registry, as it bounds-checks an element access.
+    /// `pop`: pure, where a division or remainder may trap. `pop.offset`
+    /// is pure address arithmetic, as upstream's GEP is: the access through
+    /// its result checks the pointer.
     Pop,
     /// `llvm.intrinsic`: pure but trapping when declared without side
     /// effects, as MLIR reads `pop.call_llvm_intrinsic`'s
@@ -638,7 +638,7 @@ pub fn effects<S: BuildHasher>(instruction: &MirInstr, reg_types: &HashMap<u32, 
         },
         EffectRule::Pop => match instruction {
             MirInstr::Pop {
-                op: PopOp::Div | PopOp::Rem | PopOp::Offset,
+                op: PopOp::Div | PopOp::Rem,
                 ..
             } => Effects::MAY_TRAP,
             _ => Effects::PURE,
@@ -893,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn pointer_offset_is_not_speculatable() {
+    fn pointer_offset_is_speculatable() {
         let offset = |op| MirInstr::Pop {
             dest: crate::mir::Reg(2),
             op,
@@ -902,8 +902,8 @@ mod tests {
         };
         let types = HashMap::new();
         let effects_of = |op| effects(&offset(op), &types);
-        assert!(effects_of(PopOp::Offset).free_of_effects());
-        assert!(!effects_of(PopOp::Offset).speculatable());
+        assert!(effects_of(PopOp::Offset).speculatable());
+        assert!(!effects_of(PopOp::Div).speculatable());
         assert!(effects_of(PopOp::Max).speculatable());
     }
 
