@@ -47,8 +47,7 @@ pub struct ConsumeJudge<'p> {
 /// Every producer addresses the pointee itself, at the constant offset 0;
 /// an op at another offset stays, and concrete verification refuses it.
 pub fn lower_pointer_consumes(function: &mut MirFunction, judge: &ConsumeJudge<'_>) -> usize {
-    let mut zero = HashSet::new();
-    zero_constants(&function.body, &mut zero);
+    let zero = zero_constants(&function.body);
     let mut body = std::mem::take(&mut function.body);
     let lowered = lower_list(&mut body, judge, function, &zero);
     function.body = body;
@@ -218,9 +217,14 @@ fn untracked_reference(
     ))
 }
 
-/// Add to `zero` every register of `block` and its regions a constant
-/// `Int` 0 defines.
-fn zero_constants(block: &MirBlock, zero: &mut HashSet<u32>) {
+/// Every register of `block` and its regions a constant `Int` 0 defines.
+pub(super) fn zero_constants(block: &MirBlock) -> HashSet<u32> {
+    let mut zero = HashSet::new();
+    collect_zero_constants(block, &mut zero);
+    zero
+}
+
+fn collect_zero_constants(block: &MirBlock, zero: &mut HashSet<u32>) {
     for instruction in &block.instrs {
         if let MirInstr::Const {
             dest,
@@ -230,7 +234,7 @@ fn zero_constants(block: &MirBlock, zero: &mut HashSet<u32>) {
             zero.insert(dest.0);
         }
         for region in super::instruction_regions(instruction) {
-            zero_constants(region, zero);
+            collect_zero_constants(region, zero);
         }
     }
 }

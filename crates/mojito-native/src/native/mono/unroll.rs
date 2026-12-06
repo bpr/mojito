@@ -804,9 +804,10 @@ fn simplify_param_for_loop(instruction: MirInstr, folded: &mut HashMap<u32, Reg>
     }
 }
 
-/// The registers `function` reads that no instruction of it defines.
+/// The registers `function` reads that no instruction of it defines, nor
+/// its entry, which defines a lowered body's entry registers.
 fn dangling_registers(function: &mut MirFunction) -> HashSet<u32> {
-    let mut defined = Vec::new();
+    let mut defined = function.entry_regs.clone();
     defined_registers(&function.body, &mut defined);
     let defined: HashSet<u32> = defined.into_iter().map(|reg| reg.0).collect();
     let mut dangling = HashSet::new();

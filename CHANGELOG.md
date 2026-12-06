@@ -1483,6 +1483,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `lower-memory` now runs before the elaborator on each program body it
+  can lower whole, the seventh slice of `docs/memory-lowering-plan.md`
+  (M7, R2872), so the elaborator instantiates those bodies from stack
+  allocations, GEPs, loads, and stores, as upstream elaborates after
+  `LowerLIT`. An instance rebinds an entry register its concrete types
+  pass differently, as upstream's `LowerCallingConventions` does, and the
+  slots the elaborator spills into one are lowered at its end. No
+  program's run output changes.
 - `lower-memory` now opens the post-elaboration and mandatory pipelines,
   the sixth slice of `docs/memory-lowering-plan.md` (M6, R2871), so every
   pass after the elaborator runs on stack allocations, GEPs, loads, and

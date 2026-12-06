@@ -4685,7 +4685,7 @@ fn comptime_exits_in(
 }
 
 /// Whether `block` or one of its regions holds a `pop.stack_allocation`.
-fn holds_allocation(block: &MirBlock) -> bool {
+pub fn holds_allocation(block: &MirBlock) -> bool {
     block.instrs.iter().any(|instruction| {
         matches!(instruction, MirInstr::StackAllocation { .. })
             || instruction_regions(instruction)

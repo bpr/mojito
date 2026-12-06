@@ -1153,6 +1153,7 @@ impl<'a> Specializer<'a> {
             }
         };
         let unreached_failures = std::mem::take(&mut self.unreached_failures);
+        let lowered = function.is_lowered_only();
         function.removed_params.clear();
         function.callee_removed_params.clear();
         function.callee_removed_args.clear();
@@ -1234,25 +1235,14 @@ impl<'a> Specializer<'a> {
         });
         self.name_lifecycle_calls(&key.template, &mut function)?;
         // An instance's destructor names only a member available in it.
-        mojito_mir::mir::lower_pointer_consumes(
-            &mut function,
-            &mojito_mir::mir::ConsumeJudge {
-                unconditional: &|_| true,
-                register_passable: &|ty| self.source.declarations.register_passable(ty),
-                // A struct element names its `__deinit__` by now when it
-                // has one.
-                runs_no_code: &|ty| {
-                    ty.kind().as_non_simd_struct().is_some()
-                        || self.source.declarations.drop_runs_no_code(ty)
-                },
-                instance: true,
-            },
-        );
+        self.lower_instance_consumes(&mut function);
         // A symbolic scalar's truth test is its instance's `__bool__` body.
         mojito_mir::mir::lower_scalar_truth(&mut function);
         // A drop naming no destructor destroys its parts, each by the
-        // destructor it names.
+        // destructor it names: a lowered body's storage through the
+        // destroys the consumes then lower.
         self.expand_by_type_drops(&key.template, &mut function)?;
+        self.lower_instance_consumes(&mut function);
         // A copy of `Variant` storage naming no constructor copies its
         // payload by the constructor each alternative names.
         self.expand_by_type_copies(&key.template, &mut function)?;
@@ -1264,6 +1254,11 @@ impl<'a> Specializer<'a> {
             &|instance| self.template_declaration(instance),
             false,
         );
+        // What the instance spilled to storage, in a body lowered before
+        // elaboration, is lowered as the rest was.
+        if lowered {
+            mojito_mir::mir::lower_residual_memory(&name, &mut function, &self.source.declarations);
+        }
         ensure_concrete_function(&key.template, &name, &function)?;
         self.output_positions
             .insert(name.clone(), self.output_functions.len());
@@ -4789,6 +4784,26 @@ impl<'a> Specializer<'a> {
         )
     }
 
+    /// Lower each consuming pointer load of the instance `function`
+    /// ([`mojito_mir::mir::lower_pointer_consumes`]), every destructor it
+    /// names available in the instance.
+    fn lower_instance_consumes(&self, function: &mut MirFunction) {
+        mojito_mir::mir::lower_pointer_consumes(
+            function,
+            &mojito_mir::mir::ConsumeJudge {
+                unconditional: &|_| true,
+                register_passable: &|ty| self.source.declarations.register_passable(ty),
+                // A struct element names its `__deinit__` by now when it
+                // has one.
+                runs_no_code: &|ty| {
+                    ty.kind().as_non_simd_struct().is_some()
+                        || self.source.declarations.drop_runs_no_code(ty)
+                },
+                instance: true,
+            },
+        );
+    }
+
     /// Write every drop of `function`, an instance of `owner`, that names no
     /// destructor as the named drops of its parts
     /// ([`mojito_mir::mir::expand_by_type_drops`]), demanding each part's
@@ -5223,7 +5238,8 @@ fn erase_dropped_argument_reads(function: &mut MirFunction, arguments: &HashSet<
 
 /// Erase the definition of each generic callable value no instruction
 /// reads once its calls have folded to their callee's direct call, and
-/// each slot that held one and is no longer read: a generic function has
+/// each slot or stack allocation that held one and is no longer read: a
+/// generic function has
 /// no run-time value, and upstream's `kgen.call` names such a callee as an
 /// attribute, its symbol or the `#kgen.param.decl.ref` of the binder
 /// holding it, so the instance holds no register or slot for one. A
@@ -5250,7 +5266,8 @@ fn erase_folded_generic_callees(function: &mut MirFunction) {
             function.spans.0.remove(reg);
         }
         let slots = erase_unread_generic_slots(function);
-        if erased.is_empty() && !slots {
+        let allocations = erase_unread_generic_allocations(function);
+        if erased.is_empty() && !slots && !allocations {
             return;
         }
     }
@@ -5280,6 +5297,63 @@ fn erase_unread_generic_slots(function: &mut MirFunction) -> bool {
     erase_slot_mentions(&mut function.body, &unread);
     retire_slots(function, &unread);
     true
+}
+
+/// Retire each stack allocation of `function` holding a generic callable
+/// that nothing reads but the stores into it, those stores with it;
+/// whether one was.
+fn erase_unread_generic_allocations(function: &mut MirFunction) -> bool {
+    let generic: HashSet<u32> = function
+        .reg_types
+        .iter()
+        .filter(|(_, ty)| {
+            ty.kind()
+                .kgen_pointee()
+                .is_some_and(|element| matches!(element.kind(), TyKind::GenericFunc(_)))
+        })
+        .map(|(reg, _)| *reg)
+        .collect();
+    if generic.is_empty() {
+        return false;
+    }
+    let mut reads = vec![0; function.n_regs as usize];
+    mojito_mir::mir::count_register_reads(&mut function.body, &mut reads);
+    let mut stores = HashMap::new();
+    for instruction in mojito_mir::mir::nested_instructions(&function.body) {
+        if let MirInstr::PopStore { pointer, .. } = instruction
+            && generic.contains(&pointer.0)
+        {
+            *stores.entry(pointer.0).or_insert(0) += 1;
+        }
+    }
+    let unread: HashSet<u32> = generic
+        .into_iter()
+        .filter(|reg| reads.get(*reg as usize) == Some(stores.get(reg).unwrap_or(&0)))
+        .collect();
+    if unread.is_empty() {
+        return false;
+    }
+    erase_allocation_mentions(&mut function.body, &unread);
+    for reg in &unread {
+        function.reg_types.remove(reg);
+        function.spans.0.remove(reg);
+    }
+    true
+}
+
+/// Remove each definition of one of `allocations` in `block`, and each
+/// store into one, its regions included.
+fn erase_allocation_mentions(block: &mut MirBlock, allocations: &HashSet<u32>) {
+    block.instrs.retain(|instruction| match instruction {
+        MirInstr::StackAllocation { dest, .. } => !allocations.contains(&dest.0),
+        MirInstr::PopStore { pointer, .. } => !allocations.contains(&pointer.0),
+        _ => true,
+    });
+    for instruction in &mut block.instrs {
+        for region in mojito_mir::mir::instruction_regions_mut(instruction) {
+            erase_allocation_mentions(region, allocations);
+        }
+    }
 }
 
 /// Record in `read` each of `generic` an instruction of `block`, its
@@ -5361,10 +5435,14 @@ fn erase_constants(block: &mut MirBlock, dead: &HashSet<u32>, erased: &mut HashS
 
 /// Remove each definition in `blocks`, their regions included, of one of
 /// `dead`, a generic callee's constant, its capture-free closure, or a read
-/// of the whole slot holding it, recording its register in `erased`.
+/// of the whole slot or allocation holding it, recording its register in `erased`.
 fn erase_callee_definitions(block: &mut MirBlock, dead: &HashSet<u32>, erased: &mut HashSet<u32>) {
     block.instrs.retain(|instruction| match instruction {
-        MirInstr::Const { dest, .. } | MirInstr::UseVar { dest, .. } if dead.contains(&dest.0) => {
+        MirInstr::Const { dest, .. }
+        | MirInstr::UseVar { dest, .. }
+        | MirInstr::PopLoad { dest, .. }
+            if dead.contains(&dest.0) =>
+        {
             erased.insert(dest.0);
             false
         }

@@ -30,7 +30,7 @@ use super::{
     VarId, addressed_operand, fresh_register, instruction_regions_mut,
 };
 use mojito_ast::ast::ArgConvention;
-use mojito_types::types::{ParamDecl, Ty, TyArg};
+use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 use std::collections::{HashMap, HashSet};
 
 /// A function's declaration, by the function's name.
@@ -101,18 +101,35 @@ fn lower_blocks(
             .flatten();
         match &instruction {
             MirInstr::ReadRef { dest, reference }
-                if function
-                    .reg_types
-                    .get(&reference.0)
-                    .zip(function.reg_types.get(&dest.0))
-                    .is_some_and(|(reference, value)| {
-                        addressed_operand(reference, value).is_some()
-                    }) =>
+            | MirInstr::PopLoad {
+                dest,
+                pointer: reference,
+            } if function
+                .reg_types
+                .get(&reference.0)
+                .zip(function.reg_types.get(&dest.0))
+                .is_some_and(|(reference, value)| {
+                    addressed_operand(reference, value).is_some()
+                }) =>
             {
                 read_through.insert(dest.0, *reference);
             }
             MirInstr::LoadPlace { dest, place } => {
                 loaded.insert(dest.0, (place.clone(), lowered.len()));
+            }
+            // A lowered load from storage the copy can lend.
+            MirInstr::PopLoad { dest, pointer }
+                if function
+                    .reg_types
+                    .get(&pointer.0)
+                    .and_then(kgen_pointee)
+                    .zip(function.reg_types.get(&dest.0))
+                    .is_some_and(|(element, value)| {
+                        mojito_types::types::lit_lowered_type(element)
+                            == mojito_types::types::lit_lowered_type(value)
+                    }) =>
+            {
+                read_through.insert(dest.0, *pointer);
             }
             // The end of a slot that runs no destructor keeps the places
             // loaded from it: a copy of one ends the slot after the call
@@ -259,14 +276,43 @@ fn call_of(
                     ));
                 }
             }
-            let source = sources
-                .read_through
-                .get(&value.0)
-                .copied()
-                .unwrap_or(*value);
+            let Some(&through) = sources.read_through.get(&value.0) else {
+                return Some(Lowered::Read(
+                    None,
+                    constructor_call(*dest, constructor, *value, argument),
+                ));
+            };
+            // A load from a `!kgen.pointer` lends its storage through an
+            // untracked reference, upstream's `!lit.ref` the pointer is.
+            let pointee = function
+                .reg_types
+                .get(&through.0)
+                .and_then(kgen_pointee)
+                .cloned();
+            let Some(referent) = pointee else {
+                return Some(Lowered::Read(
+                    None,
+                    constructor_call(*dest, constructor, through, argument),
+                ));
+            };
+            let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
+            let reference = fresh_register(
+                function,
+                TyKind::Ref(mojito_types::origin::RefTy {
+                    referent,
+                    origin: mojito_types::origin::Origin::Untracked { mutable: false },
+                    mutability: mojito_types::origin::Mutability::Immutable,
+                    address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+                })
+                .into(),
+                span.as_ref(),
+            );
             Some(Lowered::Read(
-                None,
-                constructor_call(*dest, constructor, source, argument),
+                Some(MirInstr::PointerConvert {
+                    dest: reference,
+                    value: through,
+                }),
+                constructor_call(*dest, constructor, reference, argument),
             ))
         }
         _ => None,
@@ -339,6 +385,14 @@ fn restated_arguments(decls: &[ParamDecl], ty: &Ty) -> Option<Vec<TyArg>> {
             })
             .collect()
     })
+}
+
+/// The element a `!kgen.pointer` of type `ty` addresses.
+fn kgen_pointee(ty: &Ty) -> Option<&Ty> {
+    match ty.kind() {
+        TyKind::KgenPointer { element, .. } => Some(element),
+        _ => None,
+    }
 }
 
 /// Whether `instruction` only reads, so a referent read or a place loaded

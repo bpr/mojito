@@ -115,8 +115,9 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    ```text
    source -> lex -> parse -> link -> prepare -> comptime elaboration
           -> one check (CheckedProgram) -> HIR region tree -> MIR -> ownership/liveness
-          -> drop elaboration -> concrete MIR (native::mono)
-          -> lower-memory -> post-elaboration passes -> VM
+          -> drop elaboration -> pre-elaboration passes -> lower-memory
+          -> concrete MIR (native::mono) -> lower-memory
+          -> post-elaboration passes -> VM
    ```
 
 4. `CheckedProgram` is the semantic handoff. Later phases consume checked facts;

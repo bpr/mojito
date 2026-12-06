@@ -25,15 +25,23 @@ use std::collections::{HashMap, HashSet};
 /// reference to one. A variable names its callable
 /// only while nothing writes it but its definitions (see
 /// [`rebound_variables`]) and every definition holds the same callable
-/// (`var g = use; g = use`). The walk descends into every region.
+/// (`var g = use; g = use`). A stack allocation holding a generic
+/// function, which has no run-time value, holds its callable as such a
+/// variable does while only whole stores and loads name it
+/// ([`generic_allocations`]). The walk descends into every region.
 pub fn callable_targets(function: &MirFunction) -> HashMap<u32, (SymbolRef, bool)> {
-    let mut rebound = rebound_variables(function);
+    let allocations = generic_allocations(function);
+    let mut rebound: HashSet<Holder> = rebound_variables(function)
+        .into_iter()
+        .map(Holder::Var)
+        .collect();
     loop {
         let mut registers = HashMap::new();
         let mut variables = HashMap::new();
         let mut conflicting = HashSet::new();
         while visit_callables(
             &function.body,
+            &allocations,
             &rebound,
             &mut registers,
             &mut variables,
@@ -61,15 +69,24 @@ pub fn nested_instructions(block: &MirBlock) -> Vec<&MirInstr> {
     instructions
 }
 
+/// What holds a callable across instructions: a variable slot, or a stack
+/// allocation [`generic_allocations`] admits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Holder {
+    Var(u32),
+    Allocation(u32),
+}
+
 /// One round of [`callable_targets`]' fixed point; returns whether it
-/// resolved anything new. A variable whose definitions hold different
+/// resolved anything new. A holder whose definitions hold different
 /// callables joins `conflicting` and resolves nothing.
 fn visit_callables(
     block: &MirBlock,
-    rebound: &HashSet<u32>,
+    allocations: &HashSet<u32>,
+    rebound: &HashSet<Holder>,
     registers: &mut HashMap<u32, (SymbolRef, bool)>,
-    variables: &mut HashMap<u32, (SymbolRef, bool)>,
-    conflicting: &mut HashSet<u32>,
+    variables: &mut HashMap<Holder, (SymbolRef, bool)>,
+    conflicting: &mut HashSet<Holder>,
 ) -> bool {
     let mut changed = false;
     for instruction in &block.instrs {
@@ -88,24 +105,29 @@ fn visit_callables(
                 .get(&value.0)
                 .cloned()
                 .map(|value| (dest.0, value)),
-            MirInstr::UseVar { dest, var, .. } => {
-                variables.get(var).cloned().map(|value| (dest.0, value))
-            }
+            MirInstr::UseVar { dest, var, .. } => variables
+                .get(&Holder::Var(*var))
+                .cloned()
+                .map(|value| (dest.0, value)),
             MirInstr::LoadPlace { dest, place }
                 if place.through.is_none() && place.proj.is_empty() =>
             {
                 variables
-                    .get(&place.root)
+                    .get(&Holder::Var(place.root))
                     .cloned()
                     .map(|value| (dest.0, value))
             }
+            MirInstr::PopLoad { dest, pointer } => variables
+                .get(&Holder::Allocation(pointer.0))
+                .cloned()
+                .map(|value| (dest.0, value)),
             // A reference to a callable's whole slot, as a `def(...)`
             // bound's call passes its callee, and the value read through it.
             MirInstr::MakeRef { dest, place }
                 if place.through.is_none() && place.proj.is_empty() =>
             {
                 variables
-                    .get(&place.root)
+                    .get(&Holder::Var(place.root))
                     .cloned()
                     .map(|value| (dest.0, value))
             }
@@ -121,26 +143,40 @@ fn visit_callables(
             registers.insert(dest, value);
             changed = true;
         }
-        if let MirInstr::DefVar { var, src, .. } = instruction
-            && !rebound.contains(var)
-            && !conflicting.contains(var)
+        let defined = match instruction {
+            MirInstr::DefVar { var, src, .. } => Some((Holder::Var(*var), src)),
+            MirInstr::PopStore { value, pointer } if allocations.contains(&pointer.0) => {
+                Some((Holder::Allocation(pointer.0), value))
+            }
+            _ => None,
+        };
+        if let Some((holder, src)) = defined
+            && !rebound.contains(&holder)
+            && !conflicting.contains(&holder)
             && let Some(value) = registers.get(&src.0).cloned()
         {
-            match variables.get(var) {
+            match variables.get(&holder) {
                 Some(existing) if *existing != value => {
-                    variables.remove(var);
-                    conflicting.insert(*var);
+                    variables.remove(&holder);
+                    conflicting.insert(holder);
                     changed = true;
                 }
                 Some(_) => {}
                 None => {
-                    variables.insert(*var, value);
+                    variables.insert(holder, value);
                     changed = true;
                 }
             }
         }
         for region in instruction_regions(instruction) {
-            changed |= visit_callables(region, rebound, registers, variables, conflicting);
+            changed |= visit_callables(
+                region,
+                allocations,
+                rebound,
+                registers,
+                variables,
+                conflicting,
+            );
         }
     }
     changed
@@ -207,6 +243,45 @@ fn rebound_variables(function: &MirFunction) -> HashSet<u32> {
         }
     }
     rebound
+}
+
+/// The stack allocations of `function` holding a generic function that no
+/// instruction names but to store it whole or load it: as a slot of one,
+/// such an allocation holds the callable its stores name.
+fn generic_allocations(function: &MirFunction) -> HashSet<u32> {
+    let instructions = nested_instructions(&function.body);
+    let mut held: HashSet<u32> = instructions
+        .iter()
+        .filter_map(|instruction| match instruction {
+            MirInstr::StackAllocation { dest, .. }
+                if function.reg_types.get(&dest.0).is_some_and(|ty| {
+                    ty.kind()
+                        .kgen_pointee()
+                        .is_some_and(|element| matches!(element.kind(), TyKind::GenericFunc(_)))
+                }) =>
+            {
+                Some(dest.0)
+            }
+            _ => None,
+        })
+        .collect();
+    if held.is_empty() {
+        return held;
+    }
+    for instruction in instructions {
+        match instruction {
+            MirInstr::PopStore { value, .. } => {
+                held.remove(&value.0);
+            }
+            MirInstr::PopLoad { .. } | MirInstr::StackAllocation { .. } => {}
+            _ => {
+                for read in crate::mir::instruction_read_regs_mut(&mut instruction.clone()) {
+                    held.remove(&read.0);
+                }
+            }
+        }
+    }
+    held
 }
 
 /// Whether `register` of `function` holds an immutable reference, a

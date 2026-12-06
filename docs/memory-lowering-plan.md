@@ -3,7 +3,9 @@
 **Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. M1
 (R2866) landed 2026-12-05, and M2 (R2867) landed for the VM the same day,
 its native half (R2875) too. M3 (R2868), M4 (R2869), and M5 (R2870)
-landed the same day, and so did M6 (R2871); the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+landed the same day, and so did M6 (R2871). M7 (R2872) landed
+2026-12-06 for the program bodies `lower-memory` lowers whole, its
+remainder filed as R2879–R2881; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -460,6 +462,51 @@ Every slice that adds or removes an op bumps the MIR text schema.
   lifecycle calls; `spread.rs`'s collector reads; `substitute.rs` and
   `unroll.rs`; and the per-instance `lower_drops` and
   `lower_copies_and_moves`.
+- As landed:
+  - `Compiler::elaborated_mir` runs `analysis::lower_program_memory`
+    after the pre-elaboration pipeline, whether that pipeline runs or
+    not. It lowers each program body, `__toplevel__` included, through
+    `mir::lower_parametric_functions_memory`.
+  - That lowering keeps a body's slots when it would write an
+    `unsupported` op the slot form did not hold, so a body keeps every
+    slot or none. The causes that remain are each an entry:
+    - a field of a struct applied to a type pack (R2879);
+    - a `Rebind` or `FieldAt` place step (R2880);
+    - a move whose constructor the elaborator names (R2881);
+    - a body with `remove-unused-params` removals, or a caller of one,
+      whose removed operands the elaborator erases through slot chains
+      (R2873).
+  - A package's bodies keep their slots until M9 (R2874), and each
+    instance of one is lowered by the concrete pipelines, as before.
+  - A parametric body's drop elaboration survives the lowering: a
+    `drop.var` of a register-passable value is a `pop.load` and a `drop`,
+    and of a memory-only value a `pointer.destroy` through an untracked
+    reference, which the instance's `lower_pointer_consumes` and
+    `expand_by_type_drops` (now with an address target, reading fields
+    through `kgen.struct.gep`) lower per type. A copy the elaborator
+    names (a symbolic type's, or one naming its constructor) is a
+    `pop.load` and a `value.copy`, which `lower_copies_and_moves` calls,
+    lending the callee the address the value was loaded from.
+  - A slot declared inside a `comptime for` body is allocated in that
+    body's first iteration arm, so each unrolled iteration allocates its
+    own, typed by its iteration. `unroll` treats a body's entry registers
+    as defined at entry, not as an iteration's registers.
+  - An instance of a lowered generator may pass a parameter differently
+    than the generator did: a `T` taken by address is an `Int` passed by
+    value. `lower_functions_memory` rebinds such an entry register (a
+    value entry stored to a fresh allocation, or an address entry
+    loaded), as upstream's `LowerCallingConventions` rebinds an
+    instance's arguments.
+  - The slots the elaborator still writes into an instance (spills,
+    captures, lifecycle calls, `spread.rs`'s collector reads) are lowered
+    at the instance's end by `mir::lower_residual_memory`, beside the
+    lowered ops the generator held, and that lowering bitcasts a load or
+    store the instance's types make a view. So `specializer.rs`,
+    `spread.rs`, and `substitute.rs` write slot forms still; each moves to
+    lowered ops with M9, when no body reaches them in slot form.
+  - A generic callable held in a stack allocation resolves as one held in
+    a slot does (`mir::callable_targets`), and the elaborator erases the
+    allocation once its calls fold.
 
 ### M8. The pre-elaboration pipeline's passes on lowered MIR (R2873)
 

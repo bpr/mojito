@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2879**.
+Next free ID: **R2882**.
 
 ## Ordered Work
 
@@ -113,13 +113,71 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2872 M7: The elaborator still runs on slots**
+- [ ] **R2879 `lower-memory` cannot address a field of a struct applied to a
+  type pack**
 
-  M7 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-  - `lower-memory` moves before elaboration.
-  - `specializer.rs`, `spread.rs`, `substitute.rs`, `unroll.rs`, and the
-    per-instance drop and copy lowering emit lowered ops.
-  - Depends on R2871.
+  `MirDeclarations::field_types` answers no struct whose parameter is a
+  variadic type pack, so `lower-memory` cannot write the `kgen.struct.gep`
+  of its field before elaboration, where upstream's `LowerLIT` makes every
+  `lit.ref.struct.ger` one.
+  - A program body reaching such a field keeps its slots until the
+    concrete pipelines lower each instance, whose struct the elaborator
+    respells with concrete fields.
+  - It holds for a concrete application too: `Tuple[Int, Int]`, and
+    `Tuple`, `Variant`, `VariadicPack`, and `TString` at any arguments,
+    about 585 program bodies across the corpus.
+  - Probe: `assets/ok/access_beside_live_ref_binding.mojo`'s
+    `tuple_elements` ("ref.make of a field of `Tuple[Int, Int]`, which
+    declares none", the `lower-memory` reason
+    `lower_parametric_functions_memory` refuses the body for).
+  - Probe: `assets/extensions/ok/union_tuple_payload_patterns.mojo`'s
+    `describe`.
+  - Fix: bind the struct's pack arguments in `field_types`
+    (`types::declared_pack_arguments`), as the struct's construction does.
+  - Found while landing R2872 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2880 `lower-memory` has no lowered form of a place step only the
+  elaborator closes**
+
+  A parametric place may hold `Proj::Rebind` (`rebind[Dest](place)`) or
+  `Proj::FieldAt` (`reflect[T].field_ref[idx](s)`), which the elaborator
+  judges and erases per instance; `lower-memory` refuses both, so the body
+  keeps its slots until the concrete pipelines lower each instance.
+  - Upstream lowers the first as `kgen.rebind` of the pointer and the
+    second as a `lit.ref.struct.ger` at a parameter index, both before
+    elaboration.
+  - About 325 program bodies across the corpus.
+  - Probe: `assets/ok/rebind_generic_body.mojo`'s `bump` and
+    `Box.get_int`.
+  - Probe: `assets/ok/reflection_field_ref_generic.mojo`'s `Pair.bump`
+    and `total`.
+  - Fix: lower `Rebind` to a `pop.pointer.bitcast` the elaborator keeps
+    its judgment of, and `FieldAt` to a `kgen.struct.gep` whose index is
+    a parameter expression the elaborator closes.
+  - Found while landing R2872 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2881 MIR has no lowered move of a value whose move constructor the
+  elaborator names**
+
+  A `var.use move` of a symbolic type, or one naming a `__moveinit__` drop
+  elaboration left a use, runs the move constructor each instance names;
+  lowered MIR has a `value.copy` for the copy but no op for the move, so
+  `lower-memory` refuses the use and the body keeps its slots.
+  - Upstream's destructor insertion leaves the move as a call of the
+    type's `__moveinit__`, through its witness for a parameter type.
+  - About 290 program bodies across the corpus, many a generic
+    initializer moving an owned argument into a field (`self.v = v^`).
+  - Probe: `assets/ok/associated_type_return.mojo`'s `Box.__init__`.
+  - Probe: `assets/extensions/ok/template_served_iterable_def.mojo`'s
+    `copies`, `count`, and `pick`.
+  - Fix: a move of the loaded value that the elaborator names and
+    `lower_copies_and_moves` calls per instance, beside `value.copy`.
+  - Found while landing R2872 (2026-12-06).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2873 M8: The pre-elaboration pipeline's passes cannot run on
@@ -133,7 +191,16 @@ stores in R2866–R2874, one entry per slice of
     removed, through `mojito opt --pass lower-memory` fails to verify. A
     nested body's `remove-unused-params` removals still name its
     enclosing function's parameter slots.
-  - Depends on R2872.
+  - Probe: a program body whose parameters `remove-unused-params`
+    removed, or which calls one, keeps its slots before elaboration
+    (`removes_parameters` and `calls_any` in
+    `mir/lower_memory.rs`), about 4,000 bodies across the corpus. The
+    elaborator's removed-argument erasure
+    (`with_removed_argument_forwards_erased`) and the verifier's
+    removed-parameter check read slot-form chains: lowered, `g` in
+    `assets/ok/default_evaluated_at_compile_time.mojo` evaluates its
+    unused default `Q(11)`.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2874 M9: `lower-lit` keeps slots, where upstream's `LowerLIT`
@@ -146,8 +213,13 @@ stores in R2866–R2874, one entry per slice of
     inliner's binding.
   - The `tests/mir_passes` harness runs `lower-lit` on a slot-form case,
     and expectations are re-blessed and reviewed.
+  - Probe: the elaborator's spills, captures, and lifecycle calls
+    (`specializer.rs`), its collector reads (`spread.rs`), and
+    `substitute.rs` still write slot forms into an instance of a lowered
+    body, which `mir::lower_residual_memory` lowers at the instance's
+    end. Each writes lowered ops once no body reaches it in slot form.
   - Update `docs/architecture.md` and `docs/symbol-map.md`.
-  - Depends on R2873.
+  - Depends on R2873, R2879, R2880, R2881.
   - Model: Opus, Not Planned.
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**

@@ -17,11 +17,13 @@
 //! so a drop of a value no part of which names a destructor is erased.
 
 use super::{
-    MirBlock, MirFunction, MirInstr, MirPlace, MirTerm, Proj, Reg, VarId, fresh_register,
+    Const, MirBlock, MirFunction, MirInstr, MirPlace, MirTerm, Proj, Reg, VarId, fresh_register,
     instruction_regions_mut,
 };
+use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind, VariantIndex};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, VariantIndex};
+use std::collections::HashSet;
 
 /// What [`expand_by_type_drops`] asks of the elaborator about a struct.
 pub trait DropParts {
@@ -43,18 +45,20 @@ pub trait DropParts {
 /// A drop no part of which runs code is erased. One whose parts cannot be
 /// named stays, and concrete verification refuses it.
 pub fn expand_by_type_drops(function: &mut MirFunction, parts: &mut dyn DropParts) {
+    let zero = super::pointer_consumes::zero_constants(&function.body);
     let mut body = std::mem::take(&mut function.body);
-    expand_block(&mut body, function, parts);
+    expand_block(&mut body, function, parts, &zero);
     function.body = body;
 }
 
-/// What a drop destroys: a whole slot, a part of one, or an owned
-/// register.
+/// What a drop destroys: a whole slot, a part of one, an owned register,
+/// or the storage a `!kgen.pointer` addresses in a lowered body.
 #[derive(Clone)]
 enum Target {
     Var(VarId),
     Place(MirPlace),
     Reg(Reg),
+    Address(Reg),
 }
 
 impl Target {
@@ -64,28 +68,61 @@ impl Target {
         match self {
             Self::Var(var) => Some(MirPlace::root(*var, function.var_tys.get(var).cloned())),
             Self::Place(place) => Some(place.clone()),
-            Self::Reg(_) => None,
+            Self::Reg(_) | Self::Address(_) => None,
         }
     }
 
-    /// The drop of this target naming `destructor`.
-    fn named_drop(self, destructor: SymbolRef) -> MirInstr {
+    /// The drop of this target, of type `ty`, naming `destructor`, pushed
+    /// to `out`. Storage at an address is destroyed through it
+    /// (`pointer.destroy`), as upstream's destructor call consumes it.
+    fn named_drop(
+        self,
+        ty: &Ty,
+        destructor: SymbolRef,
+        function: &mut MirFunction,
+        out: &mut Vec<MirInstr>,
+    ) {
         let destructor = Some(destructor);
-        match self {
+        let drop = match self {
             Self::Var(var) => MirInstr::DropVar { var, destructor },
             Self::Place(place) => MirInstr::DropPlace { place, destructor },
             Self::Reg(reg) => MirInstr::Drop { reg, destructor },
-        }
+            Self::Address(address) => {
+                let pointer = fresh_register(function, mutable_reference(ty), None);
+                out.push(MirInstr::PointerConvert {
+                    dest: pointer,
+                    value: address,
+                });
+                let index = fresh_register(function, Ty::int(), None);
+                out.push(MirInstr::Const {
+                    dest: index,
+                    k: Const::Int(0),
+                });
+                MirInstr::PointerStorageDestroy {
+                    dest: fresh_register(function, Ty::none(), None),
+                    pointer,
+                    index,
+                    element: ty.clone(),
+                    destructor,
+                }
+            }
+        };
+        out.push(drop);
     }
 }
 
 /// Expand the drops of `block` and of its regions.
-fn expand_block(block: &mut MirBlock, function: &mut MirFunction, parts: &mut dyn DropParts) {
+fn expand_block(
+    block: &mut MirBlock,
+    function: &mut MirFunction,
+    parts: &mut dyn DropParts,
+    zero: &HashSet<u32>,
+) {
     let instructions = std::mem::take(&mut block.instrs);
     block.instrs = Vec::with_capacity(instructions.len());
     for mut instruction in instructions {
         for region in instruction_regions_mut(&mut instruction) {
-            expand_block(region, function, parts);
+            expand_block(region, function, parts, zero);
         }
         let (target, ty) = match &instruction {
             MirInstr::DropVar {
@@ -100,6 +137,35 @@ fn expand_block(block: &mut MirBlock, function: &mut MirFunction, parts: &mut dy
                 reg,
                 destructor: None,
             } => (Target::Reg(*reg), function.reg_types.get(&reg.0).cloned()),
+            MirInstr::PointerStorageDestroy {
+                pointer,
+                index,
+                element,
+                destructor: None,
+                ..
+            } if zero.contains(&index.0) => {
+                let address = fresh_register(
+                    function,
+                    Ty::kgen_pointer(element.clone(), AddressSpaceSlot::GENERIC),
+                    None,
+                );
+                let mut expansion = vec![MirInstr::PointerConvert {
+                    dest: address,
+                    value: *pointer,
+                }];
+                if destroy(
+                    Target::Address(address),
+                    element,
+                    function,
+                    parts,
+                    &mut expansion,
+                ) {
+                    block.instrs.extend(expansion);
+                } else {
+                    block.instrs.push(instruction);
+                }
+                continue;
+            }
             _ => {
                 block.instrs.push(instruction);
                 continue;
@@ -166,27 +232,37 @@ fn destroy(
     match ty.kind() {
         struct_ty if struct_ty.as_non_simd_struct().is_some() => {
             if let Some(destructor) = parts.destructor(ty) {
-                out.push(target.named_drop(destructor));
+                target.named_drop(ty, destructor, function, out);
                 return true;
             }
             let Some(fields) = parts.fields(ty) else {
                 return false;
             };
-            fields.into_iter().all(|(name, field)| {
-                if runs_code(&field, parts) == Some(false) {
-                    return true;
-                }
-                part(&target, Proj::Field(name), &field, function, out)
-                    .is_some_and(|part| destroy(part, &field, function, parts, out))
-            })
+            fields
+                .into_iter()
+                .enumerate()
+                .all(|(index, (name, field))| {
+                    if runs_code(&field, parts) == Some(false) {
+                        return true;
+                    }
+                    part(&target, Proj::Field(name), index, &field, function, out)
+                        .is_some_and(|part| destroy(part, &field, function, parts, out))
+                })
         }
         TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => {
             elements.iter().enumerate().all(|(index, element)| {
                 if runs_code(element, parts) == Some(false) {
                     return true;
                 }
-                part(&target, Proj::ConstIndex(index), element, function, out)
-                    .is_some_and(|part| destroy(part, element, function, parts, out))
+                part(
+                    &target,
+                    Proj::ConstIndex(index),
+                    index,
+                    element,
+                    function,
+                    out,
+                )
+                .is_some_and(|part| destroy(part, element, function, parts, out))
             })
         }
         TyKind::Variant(alternatives) => {
@@ -212,6 +288,14 @@ fn destroy_variant(
     let place = target.place(function);
     let storage = match (target, &place) {
         (Target::Reg(reg), _) => *reg,
+        (Target::Address(address), _) => {
+            let storage = fresh_register(function, ty.clone(), None);
+            out.push(MirInstr::PopLoad {
+                dest: storage,
+                pointer: *address,
+            });
+            storage
+        }
         (_, Some(place)) => {
             let storage = fresh_register(function, ty.clone(), None);
             out.push(MirInstr::LoadPlace {
@@ -228,7 +312,19 @@ fn destroy_variant(
         }
         let index = VariantIndex::Known(index);
         let mut arm = Vec::new();
-        let payload = if let Some(place) = &place {
+        let payload = if let Target::Address(address) = target {
+            let payload = fresh_register(
+                function,
+                Ty::kgen_pointer(alternative.clone(), AddressSpaceSlot::GENERIC),
+                None,
+            );
+            arm.push(MirInstr::VariantBitcast {
+                dest: payload,
+                variant: *address,
+                index: index.clone(),
+            });
+            Target::Address(payload)
+        } else if let Some(place) = &place {
             let mut payload = place.clone();
             payload.project(Proj::Variant(index.clone()), alternative.clone());
             Target::Place(payload)
@@ -268,17 +364,45 @@ fn destroy_variant(
     true
 }
 
-/// The part of `target` the projection `projection` of type `ty` selects: a
-/// place for a slot or a place, and for a register a `field.get` of it,
-/// pushed to `out`. `None` for a register's projection no op reads.
+/// An untracked mutable reference to a `ty`, which `pointer.destroy`
+/// destroys its pointee through.
+fn mutable_reference(ty: &Ty) -> Ty {
+    TyKind::Ref(RefTy {
+        referent: ty.clone(),
+        origin: Origin::Untracked { mutable: true },
+        mutability: Mutability::Mutable,
+        address_space: AddressSpaceSlot::GENERIC,
+    })
+    .into()
+}
+
+/// The part of `target` the projection `projection` of type `ty`, the
+/// aggregate's element `index`, selects: a place for a slot or a place,
+/// for a register a `field.get` of it, and for an address its
+/// `kgen.struct.gep`, pushed to `out`. `None` for a register's projection
+/// no op reads.
 fn part(
     target: &Target,
     projection: Proj,
+    index: usize,
     ty: &Ty,
     function: &mut MirFunction,
     out: &mut Vec<MirInstr>,
 ) -> Option<Target> {
     match (target, projection) {
+        (Target::Address(container), _) => {
+            let dest = fresh_register(
+                function,
+                Ty::kgen_pointer(ty.clone(), AddressSpaceSlot::GENERIC),
+                None,
+            );
+            out.push(MirInstr::StructGep {
+                dest,
+                container: *container,
+                index,
+            });
+            Some(Target::Address(dest))
+        }
         (Target::Reg(base), Proj::Field(field)) => {
             let dest = fresh_register(function, ty.clone(), None);
             out.push(MirInstr::GetField {

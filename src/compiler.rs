@@ -115,6 +115,10 @@ impl CompiledProgram {
                     &self.exports,
                 );
             }
+            {
+                let _lower = timing::span("lower-memory");
+                crate::analysis::lower_program_memory(&mut mir);
+            }
             let _verify = timing::span("mir.verify.post_drop");
             let findings = crate::mir::verify::verify(&mir);
             mir.invariant_errors.extend(findings);

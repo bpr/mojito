@@ -88,7 +88,7 @@ each named by its accessor and each computed once:
 | Phase | Accessor | What it is | Who consumes it |
 |---|---|---|---|
 | Parametric MIR | `mir()` | The ownership-verified, pre-drop `MirProgram` the driver lowered; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | Ownership analysis |
-| Drop-elaborated MIR | `elaborated_mir()` | Parametric MIR with drops inserted and the pre-elaboration pipeline run, re-verified; may still be generic, and its control flow is still structured (one block per region) | The elaborator, beside an imported package's bodies |
+| Drop-elaborated MIR | `elaborated_mir()` | Parametric MIR with drops inserted, the pre-elaboration pipeline run, and each program body `lower-memory` lowers whole lowered (`analysis::lower_program_memory`), re-verified; may still be generic, and its control flow is still structured (one block per region) | The elaborator, beside an imported package's bodies |
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`SpecializedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete`, lowered by `lower-memory` at the head of the post-elaboration (or mandatory) pipeline, so its bodies hold stack allocations, GEPs, loads, and stores, never a slot | The VM and the native backend |
@@ -122,7 +122,8 @@ import (every compilation that links the bundled library):
     -> MIR of the program's own declarations, with the package's
        declaration records attached (each decoded on first lookup)
     -> verify + ownership (own functions)
-    -> drop elaboration + pre-elaboration pipeline (own functions)
+    -> drop elaboration + pre-elaboration pipeline + lower-memory
+       (own functions)
     -> native::mono, which, when it first reaches a package body,
        lowers the body's unit (checked arena -> HIR region tree -> MIR),
        inserts its drops, and runs the pipeline then
@@ -482,10 +483,16 @@ that is lowered and no slot-form body (`MirFunction::is_lowered_only`)
 with their lowered form (`inline_parametric/lowered.rs`), which binds each
 entry register as `mir::parameter_bindings` passes its parameter, and
 `lower-arg-conventions` loads a lowered body's register-passable operands
-with `pop.load`. The concrete pipelines run these forms; the
-pre-elaboration pipeline and the elaborator still run on slots until
-`lower-memory` moves before them (`docs/memory-lowering-plan.md`, M7 and
-M8). The corpus binary's `artifact` group
+with `pop.load`. The concrete pipelines run these forms, and so
+does the elaborator: `Compiler::elaborated_mir` lowers each program body
+after the pre-elaboration pipeline (`analysis::lower_program_memory`,
+`mir::lower_parametric_functions_memory`), keeping the slots of one it
+cannot lower whole, and the elaborator rebinds an instance's entry
+registers its concrete types pass differently (`lower_functions_memory`)
+and lowers the slots it spills into an instance at the instance's end
+(`mir::lower_residual_memory`). The pre-elaboration pipeline and an
+imported package's bodies still run on slots until `lower-memory` moves
+before them (`docs/memory-lowering-plan.md`, M8 and M9). The corpus binary's `artifact` group
 compares the production run with the serialized artifact's run per fixture.
 
 `CompiledProgram::emit_mir` serializes the artifact program
