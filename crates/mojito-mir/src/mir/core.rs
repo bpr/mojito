@@ -873,7 +873,7 @@ mod tests {
             MirInstr::StructGep {
                 dest: crate::mir::Reg(1),
                 container: crate::mir::Reg(0),
-                index: 0,
+                index: mojito_types::types::FieldIndex::Known(0),
             },
             MirInstr::VariantBitcast {
                 dest: crate::mir::Reg(1),

@@ -1,7 +1,8 @@
 //! The per-instance judgement of a generator's `rebind`s.
 //!
 //! A template reads a `rebind[Dest](x)` operand at `Dest` through a value
-//! rebind or a place's [`Proj::Rebind`] step. Once an instance's bindings
+//! rebind, a place's [`Proj::Rebind`] step, or the `kgen.rebind` of the
+//! address `lower-memory` lowers such a step to. Once an instance's bindings
 //! close both types and its compile-time branches are decided, the
 //! elaborator asserts each surviving rebind's two types equal as LLVM
 //! translation sees them (`NoneType` is its `!kgen.none` field) and erases
@@ -14,7 +15,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_mir::mir::Proj;
-use mojito_mir::mir::verify::{instruction_places_mut, place_base_ty, types_agree};
+use mojito_mir::mir::verify::{instruction_places_mut, place_base_ty, rebound_types, types_agree};
 use mojito_mir::mir::{
     count_register_reads, instruction_regions_mut, instruction_regs_mut, terminator_regs_mut,
 };
@@ -130,6 +131,7 @@ fn judge_blocks(
         }
         if let MirInstr::Rebind { dest, value } = instruction {
             if let (Some(input), Some(result)) = (reg_types.get(&value.0), reg_types.get(&dest.0))
+                && let (input, result) = rebound_types(input, result)
                 && !agree(input, result)
             {
                 return Err(Box::new((input.clone(), result.clone())));

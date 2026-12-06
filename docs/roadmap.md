@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2883**.
+Next free ID: **R2885**.
 
 ## Ordered Work
 
@@ -113,34 +113,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2880 `lower-memory` has no lowered form of a place step only the
-  elaborator closes**
-
-  A parametric place may hold `Proj::Rebind` (`rebind[Dest](place)`) or
-  `Proj::FieldAt` (`reflect[T].field_ref[idx](s)`), which the elaborator
-  judges and erases per instance; `lower-memory` refuses both, so the body
-  keeps its slots until the concrete pipelines lower each instance.
-  - Upstream lowers the first as `kgen.rebind` of the pointer and the
-    second as a `lit.ref.struct.ger` at a parameter index, both before
-    elaboration.
-  - About 325 program bodies across the corpus.
-  - Probe: `assets/ok/rebind_generic_body.mojo`'s `bump` and
-    `Box.get_int`.
-  - Probe: `assets/ok/reflection_field_ref_generic.mojo`'s `Pair.bump`
-    and `total`.
-  - Probe: `assets/extensions/ok/union_tuple_payload_patterns.mojo`'s
-    `Token._unsafe_get_union_payload` ("ref.make of the symbolic Variant
-    alternative `id`"), a `Proj::Variant` whose index is a parameter the
-    elaborator closes, which upstream lowers as a `pop.variant.bitcast`
-    at that parameter index.
-  - Fix: lower `Rebind` to a `pop.pointer.bitcast` the elaborator keeps
-    its judgment of, `FieldAt` to a `kgen.struct.gep` whose index is
-    a parameter expression the elaborator closes, and a symbolic
-    `Variant` step to a `pop.variant.bitcast` at its symbolic index.
-  - Found while landing R2872 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2881 MIR has no lowered move of a value whose move constructor the
   elaborator names**
 
@@ -158,6 +130,53 @@ stores in R2866–R2874, one entry per slice of
   - Fix: a move of the loaded value that the elaborator names and
     `lower_copies_and_moves` calls per instance, beside `value.copy`.
   - Found while landing R2872 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2883 `lower-memory` cannot address a field of a struct applied to a
+  symbolic type pack**
+
+  `MirDeclarations::field_types` answers no struct whose pack argument is
+  still a spread (`Tuple[*Ts]`), since its field count waits on the pack,
+  so a generic body reaching such a field keeps its slots.
+  - Upstream's `Tuple` holds one field, the `!kgen.pack` of its element
+    types, so `LowerLIT` addresses it with one `kgen.struct.gep` before
+    elaboration and an element at a parameter index after it.
+  - Probe: `assets/ok/pack_struct_pair.mojo`'s `Pair.__init__` and
+    `Pair.__copyinit__` ("place.load of a field of `Tuple[*Ts]`, which
+    declares none", the reason `lower_parametric_functions_memory`
+    refuses the body for).
+  - Probe: the same body's inlined `Tuple.__copyinit__` storage
+    (`Tuple.__copyinit__$$lambda$…$__storage[*Ts]`) and
+    `VariadicPack[…, *Ts]`, in `assets/ok/pack_struct_inferred_args.mojo`.
+  - Probe: `assets/ok/forwarded_callable_binder_argument.mojo`'s `V.red`,
+    a struct applied to the residual `SIMDLength(n // 2)`.
+  - About 130 refusals in a third of the corpus (2026-12-06).
+  - Found while landing R2880 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2884 `lower-memory` cannot address a pack element whose index is a
+  parameter it reads as a register**
+
+  A heterogeneous pack's element (`tuple[0]` on `Tuple[Int, Bool]`) is a
+  `Proj::Index` of a register, which `lower-memory` addresses only when
+  the register is a constant it reads, so a body whose index register is
+  defined otherwise keeps its slots.
+  - Upstream's `lit.ref.pack.get` takes the index as a parameter
+    attribute, which elaboration closes, never a run-time value.
+  - Probe: `assets/ok/explicit_transfer_convention.mojo`'s `main`
+    ("ref.make of a heterogeneous pack's element by a run-time index").
+  - Probe: `assets/ok/pack_struct_pair.mojo`'s `main`.
+  - Probe: `assets/ok/generic_struct_tuple_field.mojo`'s `Keeper.__init__`,
+    `assets/ok/pack_drop_names_element_destructors.mojo`'s
+    `Holder.__init__`, and `assets/ok/pack_struct_inferred_args.mojo`'s
+    `wrap`.
+  - 36 refusals in a third of the corpus (2026-12-06).
+  - Fix: spell such an element as an index attribute, as R2880 spelled a
+    `field_ref` at a parameter index (`FieldIndex`), and lower it to a GEP
+    at that index.
+  - Found while landing R2880 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -209,7 +228,7 @@ stores in R2866–R2874, one entry per slice of
     body, which `mir::lower_residual_memory` lowers at the instance's
     end. Each writes lowered ops once no body reaches it in slot form.
   - Update `docs/architecture.md` and `docs/symbol-map.md`.
-  - Depends on R2873, R2879, R2880, R2881, R2882.
+  - Depends on R2873, R2879, R2880, R2881, R2882, R2883, R2884.
   - Model: Opus, Not Planned.
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**

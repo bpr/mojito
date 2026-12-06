@@ -11,8 +11,11 @@
 //! address; a by-value one holds the operand, which the entry stores into
 //! an allocation of its own. A place becomes a chain of `kgen.struct.gep`,
 //! `array.gep`, `pop.offset`, and `pop.variant.bitcast` ops from its
-//! root's address, a load of a stored pointer where it reads through one;
-//! a slot or place access becomes a `pop.load` or a `pop.store`, and
+//! root's address, a load of a stored pointer where it reads through one,
+//! and a `rebind` step a `kgen.rebind` (`value.rebind`) of the address; a
+//! template's field or `Variant` step at a parameter index keeps that
+//! parameter as its GEP's index, which the elaborator closes. A slot or
+//! place access becomes a `pop.load` or a `pop.store`, and
 //! `ref.read` and `ref.write` are those ops. A move is a plain load, as at
 //! the pin. A raise edge, a `try`, and the function name the address of
 //! their error slot's allocation, and a closure the addresses of the
@@ -31,7 +34,7 @@ use crate::mir::{
 };
 use mojito_hir::hir::VarId;
 use mojito_types::mlir::PopOp;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type};
+use mojito_types::types::{AddressSpaceSlot, FieldIndex, Ty, TyKind, lit_lowered_type};
 use std::collections::{HashMap, HashSet};
 
 /// Lower every function of the concrete `program` and admit the result as
@@ -944,13 +947,16 @@ impl Lowering<'_> {
                     let TyKind::Variant(alternatives) = ty.kind() else {
                         return Err(format!(" of a Variant payload of `{ty}`"));
                     };
-                    let tag = index
-                        .known()
-                        .ok_or_else(|| format!(" of the symbolic Variant alternative `{index}`"))?;
-                    let selected = alternatives
-                        .get(tag)
-                        .cloned()
-                        .ok_or_else(|| format!(" of the absent Variant alternative {tag}"))?;
+                    // A symbolic alternative's payload is the type the
+                    // place records, which the elaborator closes with the
+                    // index.
+                    let selected = match index.known() {
+                        Some(tag) => alternatives
+                            .get(tag)
+                            .cloned()
+                            .ok_or_else(|| format!(" of the absent Variant alternative {tag}"))?,
+                        None => recorded_step_ty(place, step)?,
+                    };
                     let dest = self.fresh(kgen_pointer(selected.clone()));
                     out.push(MirInstr::VariantBitcast {
                         dest,
@@ -960,8 +966,27 @@ impl Lowering<'_> {
                     address = dest;
                     ty = selected;
                 }
-                Proj::Rebind | Proj::FieldAt(_) => {
-                    return Err(" of a place step the elaborator erases".to_string());
+                Proj::Rebind => {
+                    let rebound = recorded_step_ty(place, step)?;
+                    if rebound != ty {
+                        address = self.rebind_address(address, rebound.clone(), out)?;
+                        ty = rebound;
+                    }
+                }
+                Proj::FieldAt(index) => {
+                    let field = recorded_step_ty(place, step)?;
+                    let index = index
+                        .as_i64()
+                        .and_then(|known| usize::try_from(known).ok())
+                        .map_or_else(|| FieldIndex::Expr(index.clone()), FieldIndex::Known);
+                    let dest = self.fresh(kgen_pointer(field.clone()));
+                    out.push(MirInstr::StructGep {
+                        dest,
+                        container: address,
+                        index,
+                    });
+                    address = dest;
+                    ty = field;
                 }
             }
         }
@@ -1033,6 +1058,29 @@ impl Lowering<'_> {
         }
     }
 
+    /// `kgen.rebind` of the `!kgen.pointer` `address` to a pointer to
+    /// `rebound` in its address space, which the elaborator judges per
+    /// instance, as upstream's reference `rebind` applies `kgen.rebind` to
+    /// the pointer it returns.
+    fn rebind_address(
+        &mut self,
+        address: Reg,
+        rebound: Ty,
+        out: &mut Vec<MirInstr>,
+    ) -> Result<Reg, String> {
+        let space = self
+            .reg_type(address)
+            .and_then(|ty| ty.kind().address_parts())
+            .map(|(_, space)| space)
+            .ok_or_else(|| format!(" rebinding the untyped address %r{}", address.0))?;
+        let dest = self.fresh(Ty::kgen_pointer(rebound, space));
+        out.push(MirInstr::Rebind {
+            dest,
+            value: address,
+        });
+        Ok(dest)
+    }
+
     /// `kgen.struct.gep` of field `index`, of type `field`, of the struct
     /// `container` addresses.
     fn struct_gep(
@@ -1046,7 +1094,7 @@ impl Lowering<'_> {
         out.push(MirInstr::StructGep {
             dest,
             container,
-            index,
+            index: FieldIndex::Known(index),
         });
         dest
     }
@@ -1355,6 +1403,15 @@ fn count_unsupported(block: &MirBlock) -> usize {
         .sum()
 }
 
+/// The type `place` records after its step `step`.
+fn recorded_step_ty(place: &MirPlace, step: usize) -> Result<Ty, String> {
+    place
+        .projection_tys
+        .get(step)
+        .cloned()
+        .ok_or_else(|| format!(" of the untyped place step {step}"))
+}
+
 /// A `!kgen.pointer` to `element` in the generic address space.
 fn kgen_pointer(element: Ty) -> Ty {
     Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC)
@@ -1570,6 +1627,8 @@ fn projections_agree(recorded: &Proj, used: &Proj) -> bool {
         (Proj::Index(_), Proj::Index(_)) => true,
         (Proj::ConstIndex(a), Proj::ConstIndex(b)) => a == b,
         (Proj::Variant(a), Proj::Variant(b)) => a.may_equal(b),
+        (Proj::FieldAt(a), Proj::FieldAt(b)) => a == b,
+        (Proj::Rebind, Proj::Rebind) => true,
         _ => false,
     }
 }

@@ -1073,6 +1073,9 @@ impl Loader<'_> {
                 index,
             } => {
                 let ty = pointee(*container)?;
+                let index = index
+                    .known()
+                    .ok_or_else(|| format!(" of `{ty}`'s symbolic field `{index}`"))?;
                 let fields = self
                     .mir
                     .declarations
@@ -1083,7 +1086,7 @@ impl Loader<'_> {
                     .struct_layout(&fields)
                     .map_err(|error| format!(" of a field of `{ty}` ({error:?})"))?
                     .offsets
-                    .get(*index)
+                    .get(index)
                     .copied()
                     .ok_or_else(|| format!(" of `{ty}`'s absent field {index}"))?;
                 (*dest, *container, offset)

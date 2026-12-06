@@ -115,6 +115,22 @@ pub fn types_agree(found: &Ty, expected: &Ty) -> bool {
     types_compatible(found, expected) || types_compatible(&lowered(found), &lowered(expected))
 }
 
+/// The types a `value.rebind` from `input` to `result` judges: a rebound
+/// `!kgen.pointer`'s elements, the storage `lower-memory` lowers a place's
+/// rebind step to address, or the value's own types.
+pub fn rebound_types<'a>(input: &'a Ty, result: &'a Ty) -> (&'a Ty, &'a Ty) {
+    use mojito_types::types::TyKind;
+    match (input.kind(), result.kind()) {
+        (
+            TyKind::KgenPointer { element: input, .. },
+            TyKind::KgenPointer {
+                element: result, ..
+            },
+        ) => (input, result),
+        _ => (input, result),
+    }
+}
+
 /// Whether a `pop.load` or `pop.store` moves a value of type `found`
 /// through an address of `element`, or a `kgen.struct.gep` addresses a
 /// field of type `element` as `found`.

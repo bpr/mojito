@@ -938,7 +938,7 @@ impl Decoder {
             "kgen.struct.gep" => Some(MirInstr::StructGep {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 container: self.req(value, fields, "container", Self::reg)?,
-                index: self.req(value, fields, "index", Self::uint)?,
+                index: self.req(value, fields, "index", Self::index_attr)?,
             }),
             "pop.load" => Some(MirInstr::PopLoad {
                 dest: self.req(value, fields, "dest", Self::reg)?,
@@ -951,7 +951,7 @@ impl Decoder {
             "pop.variant.bitcast" => Some(MirInstr::VariantBitcast {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 variant: self.req(value, fields, "variant", Self::reg)?,
-                index: self.req(value, fields, "index", Self::variant_index)?,
+                index: self.req(value, fields, "index", Self::index_attr)?,
             }),
             "pop.variant.discr_gep" => Some(MirInstr::VariantDiscrGep {
                 dest: self.req(value, fields, "dest", Self::reg)?,
@@ -960,7 +960,7 @@ impl Decoder {
             "variant.make" => Some(MirInstr::MakeVariant {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 alternatives: self.req(value, fields, "alternatives", |d, v| Some(d.types(v)))?,
-                index: self.req(value, fields, "index", Self::variant_index)?,
+                index: self.req(value, fields, "index", Self::index_attr)?,
                 value: self.req(value, fields, "value", Self::reg)?,
                 constructor: self.lifecycle_symbol(fields, "constructor"),
             }),
@@ -971,7 +971,7 @@ impl Decoder {
             "variant.is" | "variant.get" => {
                 let dest = self.req(value, fields, "dest", Self::reg)?;
                 let variant = self.req(value, fields, "variant", Self::reg)?;
-                let index = self.req(value, fields, "index", Self::variant_index)?;
+                let index = self.req(value, fields, "index", Self::index_attr)?;
                 Some(if tag == "variant.is" {
                     MirInstr::VariantIs {
                         dest,
@@ -1000,13 +1000,13 @@ impl Decoder {
                 Some(MirInstr::VariantTake {
                     dest: self.req(value, fields, "dest", Self::reg)?,
                     variant: self.req(value, fields, "variant", Self::reg)?,
-                    index: self.req(value, fields, "index", Self::variant_index)?,
+                    index: self.req(value, fields, "index", Self::index_attr)?,
                 })
             }
             "variant.copy" => Some(MirInstr::VariantCopy {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 variant: self.req(value, fields, "variant", Self::reg)?,
-                index: self.req(value, fields, "index", Self::variant_index)?,
+                index: self.req(value, fields, "index", Self::index_attr)?,
                 constructor: self.lifecycle_symbol(fields, "constructor"),
             }),
             "simd.make" => Some(MirInstr::MakeSimd {

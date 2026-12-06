@@ -610,6 +610,16 @@ impl crate::mir::visit::MutTypeVisitor for StorageBinders {
         Ok(())
     }
 
+    fn visit_field_index(
+        &mut self,
+        index: &mut mojito_types::types::FieldIndex,
+    ) -> Result<(), Self::Error> {
+        let Ok(()) = index
+            .try_map_expr(|expr| Ok::<_, std::convert::Infallible>(self.moved_expr(expr)))
+            .map(|moved| *index = moved);
+        Ok(())
+    }
+
     fn visit_field_step(&mut self, step: &mut Proj, _: Option<&Ty>) -> Result<(), Self::Error> {
         if let Proj::FieldAt(index) = step {
             *index = self.moved_expr(index);
@@ -2238,6 +2248,13 @@ impl<R: mojito_types::types::TyRewrite> crate::mir::visit::MutTypeVisitor for Re
     fn visit_variant_index(
         &mut self,
         _: &mut mojito_types::types::VariantIndex,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn visit_field_index(
+        &mut self,
+        _: &mut mojito_types::types::FieldIndex,
     ) -> Result<(), Self::Error> {
         Ok(())
     }

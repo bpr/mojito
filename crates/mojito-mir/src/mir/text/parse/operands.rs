@@ -174,7 +174,7 @@ impl Decoder {
                 "field" => self.symbol(inner).map(Proj::Field),
                 "index" => self.reg(inner).map(Proj::Index),
                 "const_index" => self.uint(inner).map(Proj::ConstIndex),
-                "variant" => self.variant_index(inner).map(Proj::Variant),
+                "variant" => self.index_attr(inner).map(Proj::Variant),
                 "field_at" => match &inner.kind {
                     ValueKind::Positional(tag, index) if tag == "ct_expr" => {
                         self.param_expr(index).map(Proj::FieldAt)

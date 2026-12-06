@@ -953,6 +953,19 @@ impl TypeVisitor for ConcreteCx<'_> {
         Ok(())
     }
 
+    fn visit_field_index(
+        &mut self,
+        index: &mojito_types::types::FieldIndex,
+    ) -> Result<(), Self::Error> {
+        if index.is_symbolic() {
+            self.errors.push(format!(
+                "{} keeps the symbolic field index `{index}` in elaborated MIR",
+                self.head
+            ));
+        }
+        Ok(())
+    }
+
     fn visit_field_step(&mut self, step: &Proj, _: Option<&Ty>) -> Result<(), Self::Error> {
         if let Proj::FieldAt(index) = step {
             self.errors.push(format!(

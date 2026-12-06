@@ -399,7 +399,7 @@ fn part(
             out.push(MirInstr::StructGep {
                 dest,
                 container: *container,
-                index,
+                index: mojito_types::types::FieldIndex::Known(index),
             });
             Some(Target::Address(dest))
         }

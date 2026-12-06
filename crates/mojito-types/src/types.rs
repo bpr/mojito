@@ -777,6 +777,15 @@ pub fn simd_length_of_image(lanes: &ParamExpr) -> Option<&ParamExpr> {
         .then_some(base)
 }
 
+/// An operation's index attribute: a known position, or a parameter
+/// expression of a template that each instantiation closes. Concrete MIR
+/// holds only `Known`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum IndexAttr {
+    Known(usize),
+    Expr(ParamExpr),
+}
+
 /// The alternative a `Variant` storage operation selects: the index
 /// attribute upstream's `pop.variant` operations take, computed by
 /// `_get_type_index[T, *Ts]()`.
@@ -784,14 +793,17 @@ pub fn simd_length_of_image(lanes: &ParamExpr) -> Option<&ParamExpr> {
 /// An operation in a template over the variant's pack, or over a method's
 /// own type parameter, keeps that query, which each instantiation closes;
 /// one naming no alternative fails the instance, as upstream's
-/// `Variant._check[T]()` does. Concrete MIR holds only `Known`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum VariantIndex {
-    Known(usize),
-    Expr(ParamExpr),
-}
+/// `Variant._check[T]()` does.
+pub type VariantIndex = IndexAttr;
 
-impl VariantIndex {
+/// The field a `kgen.struct.gep` addresses.
+///
+/// A template's index is a parameter (`reflect[T].field_ref[idx]`'s `idx`,
+/// or a `comptime for` variable), which each instantiation closes, as
+/// upstream's `lit.ref.struct.ger` at a parameter index lowers.
+pub type FieldIndex = IndexAttr;
+
+impl IndexAttr {
     pub const fn known(&self) -> Option<usize> {
         match self {
             Self::Known(index) => Some(*index),
@@ -833,7 +845,7 @@ impl VariantIndex {
     }
 }
 
-impl fmt::Display for VariantIndex {
+impl fmt::Display for IndexAttr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Known(index) => write!(f, "{index}"),

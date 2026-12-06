@@ -483,6 +483,12 @@ impl mojito_mir::mir::visit::TypeVisitor for PlaceTypes<'_> {
     ) -> Result<(), Self::Error> {
         Ok(())
     }
+    fn visit_field_index(
+        &mut self,
+        _: &mojito_types::types::FieldIndex,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
     fn visit_field_step(
         &mut self,
         _: &mojito_mir::mir::Proj,

@@ -215,7 +215,7 @@ use mojito_types::param_expr::{
 };
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex, default_literal,
+    FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex, default_literal,
     erase_origins, is_operand_verification_message, is_scalar_simd, names_binder, nominal_parts,
     pack_spread, replace_argument_parameters, replace_parameters, replace_value_parameters,
     rewrite_ty, rewrite_tyargs, scalar_simd_dtype, simd_storage,
@@ -3407,6 +3407,10 @@ impl MutTypeVisitor for BoundMutabilities {
         Ok(())
     }
 
+    fn visit_field_index(&mut self, _: &mut FieldIndex) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     fn visit_field_step(&mut self, _: &mut Proj, _: Option<&Ty>) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -5288,6 +5292,11 @@ impl MutTypeVisitor for Instantiation<'_> {
         }
     }
 
+    fn visit_field_index(&mut self, index: &mut FieldIndex) -> Result<(), ParamError> {
+        *index = index.try_map_expr(|expr| self.context.replace(expr, &self.bindings))?;
+        Ok(())
+    }
+
     /// A symbolic field step's index over the bound parameters; the
     /// elaborator names the field once the base struct is closed.
     fn visit_field_step(&mut self, step: &mut Proj, _: Option<&Ty>) -> Result<(), ParamError> {
@@ -5470,6 +5479,10 @@ impl MutTypeVisitor for NamesBinder<'_> {
     }
 
     fn visit_variant_index(&mut self, _: &mut VariantIndex) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn visit_field_index(&mut self, _: &mut FieldIndex) -> Result<(), Self::Error> {
         Ok(())
     }
 

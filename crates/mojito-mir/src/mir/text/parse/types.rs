@@ -1055,18 +1055,13 @@ impl Decoder {
         }
     }
 
-    /// A `Variant` alternative: its position, or a template's `ct_expr`.
-    pub(super) fn variant_index(
-        &mut self,
-        value: &Value,
-    ) -> Option<mojito_types::types::VariantIndex> {
+    /// An index attribute: its position, or a template's `ct_expr`.
+    pub(super) fn index_attr(&mut self, value: &Value) -> Option<mojito_types::types::IndexAttr> {
         match &value.kind {
             ValueKind::Positional(tag, inner) if tag == "ct_expr" => self
                 .param_expr(inner)
-                .map(mojito_types::types::VariantIndex::Expr),
-            _ => self
-                .uint(value)
-                .map(mojito_types::types::VariantIndex::Known),
+                .map(mojito_types::types::IndexAttr::Expr),
+            _ => self.uint(value).map(mojito_types::types::IndexAttr::Known),
         }
     }
 

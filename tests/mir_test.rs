@@ -212,6 +212,66 @@ fn dying_copy_at_read_parameter_lends_its_source() {
 }
 
 #[test]
+fn place_steps_the_elaborator_closes_lower_before_it() {
+    // A `rebind` step lowers to a `value.rebind` of its address, a
+    // `field_ref` at a parameter index to a `kgen.struct.gep` at that
+    // parameter, and a union payload at a parameter index to a
+    // `pop.variant.bitcast` at it, as upstream's `LowerLIT` lowers each, so
+    // every such body reaches the elaborator lowered.
+    let source = "def bump[T: Copyable](mut x: T):\n    rebind[Int](x) += 1\n\ndef total[T: AnyType](x: T) -> Int:\n    comptime r = reflect[T]\n    var sum = 0\n    comptime for i in range(r.field_count()):\n        sum += rebind[Int](r.field_ref[i](x))\n    return sum\n\n@fieldwise_init\nstruct P(Copyable):\n    var x: Int\n    var y: Int\n\nunion Token(Copyable):\n    case eof()\n    case integer(Int)\n\ndef main():\n    var v = 3\n    bump(v)\n    print(v, total(P(1, 2)))\n    _ = Token.integer(4)\n";
+    let compiled = Compiler::default()
+        .compile_source(source, Path::new("mir_test.mojo"))
+        .expect("compile");
+    let mir = compiled.elaborated_mir();
+    let lowered = |name: &str| {
+        let function = mir_function(mir, name);
+        assert_eq!(function.n_vars, 0, "{name} keeps its slots: {function:#?}");
+        function
+    };
+    let bump = lowered("bump");
+    assert!(
+        nested_instructions(&bump.body).iter().any(|instr| matches!(
+            instr,
+            MirInstr::Rebind { dest, .. } if matches!(
+                bump.reg_types.get(&dest.0).map(Ty::kind),
+                Some(TyKind::KgenPointer { element, .. }) if *element == Ty::int()
+            )
+        )),
+        "{bump:#?}"
+    );
+    let total = lowered("total");
+    assert!(
+        nested_instructions(&total.body)
+            .iter()
+            .any(|instr| matches!(
+                instr,
+                MirInstr::StructGep {
+                    index: mojito::types::FieldIndex::Expr(_),
+                    ..
+                }
+            )),
+        "{total:#?}"
+    );
+    let payload = lowered("Token._unsafe_get_union_payload");
+    assert!(
+        nested_instructions(&payload.body)
+            .iter()
+            .any(|instr| matches!(
+                instr,
+                MirInstr::VariantBitcast { index, .. } if index.is_symbolic()
+            )),
+        "{payload:#?}"
+    );
+    let main = lowered("main");
+    assert!(
+        !nested_instructions(&main.body)
+            .iter()
+            .any(|instr| matches!(instr, MirInstr::Unsupported(_))),
+        "{main:#?}"
+    );
+}
+
+#[test]
 fn dying_copy_at_read_receiver_lends_its_source() {
     // `M(copy=a).show()` at `a`'s last use binds no receiver temporary and
     // runs no copy: `show` drops its unused receiver, so `main` reaches the

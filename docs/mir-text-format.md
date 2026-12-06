@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.263
+mojito-mir 1.264
 ```
 
-The writer emits 1.263. The reader accepts 1.0 through 1.263; *Schema 1.0*
+The writer emits 1.264. The reader accepts 1.0 through 1.264; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,12 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.264 lets a template's `kgen.struct.gep` take its `index` as
+a `ct_expr(...)`, the parameter `reflect[T].field_ref[idx]` or a
+`comptime for` variable names, which the elaborator closes per
+instance, as `pop.variant.bitcast`'s index already could (R2880). The
+package format moves to `mojito-package 337`.
 
 Schema 1.263 adds what `lower-memory` writes (R2867,
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md) M2): a
@@ -3396,7 +3402,7 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `ArrayRepeat` / `ArrayGet` / `ArrayReplace` | `array.repeat { dest, value }` / `array.get { dest, array, index }` / `array.replace { dest, array, value, index }` (schema 1.137): upstream's `pop.array.repeat`, the `!pop.array` of `dest`'s register type holding `value` in every element, `pop.array.get`, element `index` of `array`, and `pop.array.replace`, `array` with element `index` replaced by `value`; `index` is a closed `index` constant, or a template's `param(...)` constant elaboration closes and checks against the array's size; the element is trivially register-passable, and the verifier checks the value against it and a closed index against a known size |
 | `ArrayGep` | `array.gep { dest, array, index }` (schema 1.141): upstream's `pop.array.gep`, the `kgen_pointer` to element `index` (an `index` register) of the `pop_array` the `kgen_pointer` `array` addresses; it reads nothing and checks no bound, and the verifier checks the operand, index, and result types |
 | `StackAllocation` | `pop.stack_allocation { dest, name: "<symbol>"? }` (schema 1.262): upstream's `pop.stack_allocation` of count 1, fresh storage for one value of the element type of `dest`'s `kgen_pointer`, holding no value until a store writes it and living until its frame returns; `name` is the source name of the variable it holds. The verifier checks that `dest` is a `kgen_pointer` |
-| `StructGep` | `kgen.struct.gep { dest, container, index: N }` (schema 1.262): upstream's `kgen.struct.gep` at a constant index, the `kgen_pointer` to field `N` of the declared struct, `tuple`, or `SIMD` (its one `kgen_simd` field) the `kgen_pointer` `container` addresses; it reads nothing, and the verifier checks the index and the result's element type |
+| `StructGep` | `kgen.struct.gep { dest, container, index: N }` (schema 1.262): upstream's `kgen.struct.gep`, the `kgen_pointer` to field `N` of the declared struct, `tuple`, or `SIMD` (its one `kgen_simd` field) the `kgen_pointer` `container` addresses, where a template's `N` may be a `ct_expr(...)` (schema 1.264) that elaboration closes to a decimal; it reads nothing, and the verifier checks the index and the result's element type |
 | `PopLoad` / `PopStore` | `pop.load { dest, pointer }` / `pop.store { value, pointer }` (schema 1.262): upstream's `pop.load` and `pop.store` through a `kgen_pointer`, the result or stored value typed as its element |
 | `VariantBitcast` / `VariantDiscrGep` | `pop.variant.bitcast { dest, variant, index }` / `pop.variant.discr_gep { dest, variant }` (schema 1.262): upstream's ops over a `kgen_pointer` to a `variant`, the `kgen_pointer` to alternative `index`'s payload (no tag check) or to the tag, a one-lane `ui32` `kgen_simd` at the variant layout's tag width; neither reads memory |
 | `MakeVariant` / `VariantIs` / `VariantGet` | `variant.make` / `variant.is` / `variant.get`; through schema 1.253 also `VariantSet`'s `variant.set` (schema 1.71: `variant.make` and `variant.set` carry `constructor: "<symbol>"` after their operands when the payload names the constructor it runs, the `__copyinit__` through schema 1.100 and the `__moveinit__` from 1.101, which takes `value` by move; schema 1.73: `variant.set` carries `destructors: [present("<symbol>") | absent, ...]`, one entry per alternative, naming the `__deinit__` the replaced payload runs under that tag, omitted while it names none) |

@@ -135,10 +135,12 @@ impl Census {
                 index,
             } => (
                 *container,
-                PointerUse::StructGep {
-                    dest: *dest,
-                    index: *index,
-                },
+                index
+                    .known()
+                    .map_or(PointerUse::Other, |index| PointerUse::StructGep {
+                        dest: *dest,
+                        index,
+                    }),
             ),
             MirInstr::ArrayGep { dest, array, index } => {
                 self.add(*index, region, PointerUse::Other);

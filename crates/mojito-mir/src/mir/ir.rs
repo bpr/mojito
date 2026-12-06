@@ -2742,13 +2742,14 @@ pub enum MirInstr {
     },
     /// The `!kgen.pointer` to field `index` of the struct (a declared
     /// struct, a literal struct, or a `SIMD`'s one `!kgen.simd` field) the
-    /// `!kgen.pointer` `container` addresses: upstream's `kgen.struct.gep`
-    /// at a constant index, which `LowerLIT` makes of a
-    /// `lit.ref.struct.ger`. It reads nothing.
+    /// `!kgen.pointer` `container` addresses: upstream's `kgen.struct.gep`,
+    /// which `LowerLIT` makes of a `lit.ref.struct.ger`. It reads nothing.
+    /// A template's index may be a parameter ([`Proj::FieldAt`]'s), which
+    /// the elaborator closes per instance.
     StructGep {
         dest: Reg,
         container: Reg,
-        index: usize,
+        index: mojito_types::types::FieldIndex,
     },
     /// Load the value the `!kgen.pointer` `pointer` addresses into `dest`,
     /// typed its element type: upstream's `pop.load`.

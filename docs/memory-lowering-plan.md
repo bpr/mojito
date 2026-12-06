@@ -7,8 +7,8 @@ landed the same day, and so did M6 (R2871). M7 (R2872) landed
 2026-12-06 for the program bodies `lower-memory` lowers whole, its
 remainder filed as R2879–R2881. M8 (R2873) landed the same day for
 `remove-unused-params`, whose bodies now lower before elaboration, its
-remainder, the inliner's lowered generic binding, filed as R2882; M9 is
-open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+remainder, the inliner's lowered generic binding, filed as R2882. Of
+M7's remainder, R2879 and R2880 landed 2026-12-06; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -473,11 +473,21 @@ Every slice that adds or removes an op bumps the MIR text schema.
   - That lowering keeps a body's slots when it would write an
     `unsupported` op the slot form did not hold, so a body keeps every
     slot or none. The causes that remain are each an entry:
-    - a field of a struct applied to a type pack (R2879);
-    - a `Rebind` or `FieldAt` place step (R2880);
-    - a move whose constructor the elaborator names (R2881).
+    - a move whose constructor the elaborator names (R2881);
+    - a field of a struct applied to a symbolic type pack (R2883);
+    - a pack element at a parameter index read as a register (R2884).
+  - A field of a struct applied to a type pack kept its slots too, until
+    R2879 lowered it.
   - A body with `remove-unused-params` removals, or a caller of one,
     kept its slots too, until M8 lowered them (R2873).
+  - So did a place step only the elaborator closes, until R2880 lowered
+    each as upstream's `LowerLIT` does: a `rebind` step is a
+    `kgen.rebind` (`value.rebind`) of the pointer, which the elaborator
+    judges by its pointees as it judged the step; a `field_ref` at a
+    parameter index (`Proj::FieldAt`) is a `kgen.struct.gep` whose index
+    is that parameter, closed per instance; and a `Variant` step at a
+    parameter index is a `pop.variant.bitcast` at it, its payload the
+    type the place records.
   - A package's bodies keep their slots until M9 (R2874), and each
     instance of one is lowered by the concrete pipelines, as before.
   - A parametric body's drop elaboration survives the lowering: a

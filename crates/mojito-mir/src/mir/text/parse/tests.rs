@@ -6,7 +6,9 @@ use mojito_symbol::symbol::OV_SEP;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
-use mojito_types::types::{FuncTy, GenericFuncTy, LaneMask, VariantIndex};
+use mojito_types::types::{
+    AddressSpaceSlot, FieldIndex, FuncTy, GenericFuncTy, LaneMask, VariantIndex,
+};
 
 fn int_parameter(owner: &str, slot: usize, name: &str) -> ParamExpr {
     ParamContext::detached().decl_ref(ParamId::new(owner, slot), name, MetaTy::int())
@@ -1534,7 +1536,7 @@ fn instruction_families_reprint_byte_identically() {
         MirInstr::StructGep {
             dest: Reg(4),
             container: Reg(3),
-            index: 1,
+            index: FieldIndex::Known(1),
         },
         MirInstr::PopLoad {
             dest: Reg(1),
@@ -4777,6 +4779,35 @@ fn symbolic_field_step_round_trips() {
     let instrs = &parsed.program.functions[0].1.body.instrs;
     assert!(matches!(&instrs[0], MirInstr::LoadPlace { place, .. }
         if matches!(place.proj.as_slice(), [Proj::FieldAt(read)] if *read == i)));
+}
+
+/// A template's `kgen.struct.gep` at a symbolic index, which
+/// `lower-memory` makes of a [`Proj::FieldAt`] step, reads back to the
+/// same index.
+#[test]
+fn symbolic_struct_gep_index_round_trips() {
+    let i = int_parameter("f", 0, "i");
+    let pointer = |element| Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC);
+    let program = program_with(vec![(
+        "main".into(),
+        function_with(
+            vec![pointer(Ty::int()), pointer(Ty::int())],
+            vec![MirInstr::StructGep {
+                dest: Reg(1),
+                container: Reg(0),
+                index: FieldIndex::Expr(i.clone()),
+            }],
+        ),
+    )]);
+    assert_reprints(&program);
+    let text = write::program(&program);
+    assert!(text.contains("index: ct_expr("));
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    let instrs = &parsed.program.functions[0].1.body.instrs;
+    assert!(
+        matches!(&instrs[0], MirInstr::StructGep { index: FieldIndex::Expr(read), .. }
+        if *read == i)
+    );
 }
 
 /// The three forms only a generator carries — a pack element, a reflection

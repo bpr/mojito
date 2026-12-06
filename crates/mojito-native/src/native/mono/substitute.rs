@@ -17,7 +17,7 @@ use mojito_types::param_expr::ParamRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::LaneMask;
 use mojito_types::types::TyKind;
-use mojito_types::types::{AddressSpaceSlot, ArraySize, FuncTy, VariantIndex};
+use mojito_types::types::{AddressSpaceSlot, ArraySize, FieldIndex, FuncTy, VariantIndex};
 
 /// The declarations a reflected field-name list's construction names: the
 /// list-literal initializer ([`array_display_construction`]), and the
@@ -1122,6 +1122,11 @@ impl MutTypeVisitor for Substitution<'_> {
         close_variant_index(index, self.bindings)
     }
 
+    fn visit_field_index(&mut self, index: &mut FieldIndex) -> Result<(), MonoError> {
+        close_field_index(index, self.bindings);
+        Ok(())
+    }
+
     fn visit_field_step(&mut self, step: &mut Proj, base: Option<&Ty>) -> Result<(), MonoError> {
         close_field_step(step, base, self.bindings)
     }
@@ -1298,6 +1303,22 @@ fn close_field_step(
         })?;
     *step = Proj::Field(name);
     Ok(())
+}
+
+/// Close a template's `kgen.struct.gep` index once the instance binds it,
+/// as upstream's elaborator folds the parameter attribute. An index the
+/// bindings leave open stays for the concreteness check to name, and one
+/// out of the struct's range for the verifier.
+fn close_field_index(index: &mut FieldIndex, bindings: &Bindings) {
+    if let FieldIndex::Expr(expr) = &*index
+        && let Some(position) = eval_ct(expr, bindings)
+            .ok()
+            .and_then(|value| mojito_types::param_expr::fold::integer_value(&value))
+            .and_then(|value| value.to_u64())
+            .and_then(|value| usize::try_from(value).ok())
+    {
+        *index = FieldIndex::Known(position);
+    }
 }
 
 /// Close a template's `_get_type_index[T, *Ts]()` once the instance binds

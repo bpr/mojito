@@ -936,6 +936,17 @@ impl TypeVisitor for ScopeCx<'_> {
         Ok(())
     }
 
+    fn visit_field_index(
+        &mut self,
+        index: &mojito_types::types::FieldIndex,
+    ) -> Result<(), Self::Error> {
+        if let mojito_types::types::FieldIndex::Expr(value) = index {
+            let role = "field index";
+            self.expr_nodes(role, role, value, &mut Vec::new());
+        }
+        Ok(())
+    }
+
     fn visit_field_step(&mut self, step: &Proj, _: Option<&Ty>) -> Result<(), Self::Error> {
         if let Proj::FieldAt(index) = step {
             let role = "field step";

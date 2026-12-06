@@ -1529,7 +1529,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
             &[
                 ("dest", reg_value(*dest)),
                 ("container", reg_value(*container)),
-                ("index", index.to_string()),
+                ("index", index_attr(index)),
             ],
         ),
         MirInstr::PopLoad { dest, pointer } => record(
@@ -1552,7 +1552,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
             &[
                 ("dest", reg_value(*dest)),
                 ("variant", reg_value(*variant)),
-                ("index", variant_index(index)),
+                ("index", index_attr(index)),
             ],
         ),
         MirInstr::VariantDiscrGep { dest, variant } => record(
@@ -1571,7 +1571,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 vec![
                     ("dest", reg_value(*dest)),
                     ("alternatives", list(alternatives.iter().map(ty_value))),
-                    ("index", variant_index(index)),
+                    ("index", index_attr(index)),
                     ("value", reg_value(*value)),
                 ],
                 "constructor",
@@ -1592,7 +1592,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
             &[
                 ("dest", reg_value(*dest)),
                 ("variant", reg_value(*variant)),
-                ("index", variant_index(index)),
+                ("index", index_attr(index)),
             ],
         ),
         MirInstr::VariantTag { dest, variant } => record(
@@ -1608,7 +1608,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
             &[
                 ("dest", reg_value(*dest)),
                 ("variant", reg_value(*variant)),
-                ("index", variant_index(index)),
+                ("index", index_attr(index)),
             ],
         ),
         MirInstr::VariantCopy {
@@ -1622,7 +1622,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 vec![
                     ("dest", reg_value(*dest)),
                     ("variant", reg_value(*variant)),
-                    ("index", variant_index(index)),
+                    ("index", index_attr(index)),
                 ],
                 "constructor",
                 constructor.as_deref(),
@@ -2018,7 +2018,7 @@ fn projection_value(projection: &Proj) -> String {
         Proj::Field(v) => positional("field", &symbol(v)),
         Proj::Index(v) => positional("index", &reg_value(*v)),
         Proj::ConstIndex(v) => positional("const_index", &v.to_string()),
-        Proj::Variant(v) => positional("variant", &variant_index(v)),
+        Proj::Variant(v) => positional("variant", &index_attr(v)),
         Proj::Rebind => "rebind".into(),
         Proj::FieldAt(index) => positional("field_at", &positional("ct_expr", &param_expr(index))),
     }
@@ -2823,11 +2823,11 @@ fn lit_origin_mut_slot(mutability: &mojito_types::types::LitOriginMut) -> String
     }
 }
 
-/// A known alternative is its position, a template's `ct_expr(...)`.
-fn variant_index(index: &mojito_types::types::VariantIndex) -> String {
+/// A known index attribute is its position, a template's `ct_expr(...)`.
+fn index_attr(index: &mojito_types::types::IndexAttr) -> String {
     match index {
-        mojito_types::types::VariantIndex::Known(index) => index.to_string(),
-        mojito_types::types::VariantIndex::Expr(expr) => positional("ct_expr", &param_expr(expr)),
+        mojito_types::types::IndexAttr::Known(index) => index.to_string(),
+        mojito_types::types::IndexAttr::Expr(expr) => positional("ct_expr", &param_expr(expr)),
     }
 }
 

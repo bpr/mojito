@@ -357,6 +357,9 @@ impl FnLowering<'_> {
         let pointee = pointee.clone();
         let offset = match (instruction, pointee.kind()) {
             (MirInstr::StructGep { index, .. }, _) => {
+                let index = index.known().ok_or_else(|| {
+                    self.unsupported_reg(format!("`{pointee}`'s symbolic field `{index}`"), dest)
+                })?;
                 let fields = self
                     .mir_declarations
                     .struct_gep_fields(&pointee)
@@ -364,7 +367,7 @@ impl FnLowering<'_> {
                         self.unsupported_reg(format!("kgen.struct.gep over `{pointee}`"), dest)
                     })?;
                 let offsets = self.struct_layout_of(&fields, dest)?.offsets;
-                offsets.get(*index).copied().ok_or_else(|| {
+                offsets.get(index).copied().ok_or_else(|| {
                     self.unsupported_reg(format!("`{pointee}`'s absent field {index}"), dest)
                 })?
             }

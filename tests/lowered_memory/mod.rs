@@ -77,7 +77,7 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
             .map(|(index, dest)| MirInstr::StructGep {
                 dest: *dest,
                 container: slots,
-                index,
+                index: mojito::types::FieldIndex::Known(index),
             }),
     );
     lowered.extend(

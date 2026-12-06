@@ -2210,7 +2210,14 @@ value is, becomes that constant at the rebind's type, as `kgen.rebind`
 folds over a constant attribute (R1256). A field reference at a symbolic index
 (`reflect[T].field_ref[i](s)` in a `comptime for`) is a place's
 `Proj::FieldAt` step, upstream's index-form `lit.ref.struct.ger`, which the
-elaborator closes to the field's `Proj::Field` per instance.
+elaborator closes to the field's `Proj::Field` per instance. A body
+`lower-memory` lowers before the elaborator carries each step as `LowerLIT`
+lowers it (R2880): a `Proj::Rebind` step is a `MirInstr::Rebind` of the
+step's `!kgen.pointer`, which `discharge_rebinds` judges by its pointees
+(`verify::rebound_types`), and a `Proj::FieldAt` step a `kgen.struct.gep`
+whose `types::FieldIndex` is the step's parameter, which substitution closes
+to a known index; a `Variant` step at a parameter alternative is likewise a
+`pop.variant.bitcast` at its `types::VariantIndex`.
 Every generic `def` is a template, whatever its binders — type parameters,
 scalar or aggregate value parameters, type packs, and value packs alike: a
 `comptime if`, a `comptime for`, and a `rebind` stay in the template whatever

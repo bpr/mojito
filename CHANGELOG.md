@@ -1483,6 +1483,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `lower-memory` now lowers a place step only the elaborator closes before
+  the elaborator, as upstream's `LowerLIT` does (R2880): a `rebind` step
+  is a `kgen.rebind` of its address, which each instance judges by the
+  pointees, and a `field_ref` or union payload at a parameter index is a
+  `kgen.struct.gep` or `pop.variant.bitcast` at that parameter, which each
+  instance closes. Generic bodies such as `rebind[Int](x) += 1` and a
+  `reflect[T].field_ref[i]` sum now reach the elaborator lowered instead
+  of keeping their slots, and no program's run output changes. MIR text
+  moves to schema 1.264 and the package format to `mojito-package 337`.
 - `lower-memory` now addresses a field of a struct applied to a type pack
   before the elaborator (R2879): `MirDeclarations::field_types` binds the
   pack's arguments as the struct's construction does, so a body reaching

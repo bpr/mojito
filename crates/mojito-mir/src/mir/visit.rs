@@ -161,6 +161,12 @@ macro_rules! type_visitor {
                 &mut self,
                 index: &$($m)? VariantIndex,
             ) -> Result<(), Self::Error>;
+            /// A `kgen.struct.gep`'s field index, a parameter expression
+            /// in a template ([`MirInstr::StructGep`]).
+            fn visit_field_index(
+                &mut self,
+                index: &$($m)? mojito_types::types::FieldIndex,
+            ) -> Result<(), Self::Error>;
             /// A symbolic field step ([`Proj::FieldAt`]) over the type of the
             /// storage it selects into, already visited: a client closing the
             /// step rewrites it to its [`Proj::Field`].
@@ -270,6 +276,7 @@ macro_rules! type_visitor {
                 | I::VariantTake { index, .. }
                 | I::VariantCopy { index, .. }
                 | I::VariantBitcast { index, .. } => visitor.visit_variant_index(index),
+                I::StructGep { index, .. } => visitor.visit_field_index(index),
                 I::SimdCast {
                     dtype,
                     width,
@@ -486,7 +493,6 @@ macro_rules! type_visitor {
                 | I::PointerBitcast { .. }
                 | I::ArrayGep { .. }
                 | I::StackAllocation { .. }
-                | I::StructGep { .. }
                 | I::PopLoad { .. }
                 | I::PopStore { .. }
                 | I::VariantDiscrGep { .. }
@@ -669,6 +675,7 @@ mod tests {
         ty_args: usize,
         variant_lists: usize,
         variant_indices: usize,
+        field_indices: usize,
         field_steps: usize,
         lane_masks: usize,
         param_args: Vec<ParamArgSite>,
@@ -695,6 +702,10 @@ mod tests {
         }
         fn visit_variant_index(&mut self, _: &VariantIndex) -> Result<(), ()> {
             self.variant_indices += 1;
+            Ok(())
+        }
+        fn visit_field_index(&mut self, _: &mojito_types::types::FieldIndex) -> Result<(), ()> {
+            self.field_indices += 1;
             Ok(())
         }
         fn visit_field_step(&mut self, _: &Proj, _: Option<&Ty>) -> Result<(), ()> {
@@ -744,6 +755,10 @@ mod tests {
         }
         fn visit_variant_index(&mut self, _: &mut VariantIndex) -> Result<(), ()> {
             self.variant_indices += 1;
+            Ok(())
+        }
+        fn visit_field_index(&mut self, _: &mut mojito_types::types::FieldIndex) -> Result<(), ()> {
+            self.field_indices += 1;
             Ok(())
         }
         fn visit_field_step(&mut self, _: &mut Proj, _: Option<&Ty>) -> Result<(), ()> {

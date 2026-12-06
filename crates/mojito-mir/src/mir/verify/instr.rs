@@ -841,8 +841,9 @@ fn verify_value_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &m
 /// `select` over a non-`bool` mask after its `comptime assert`.
 fn verify_rebind(cx: &InstrCx<'_>, dest: Reg, value: Reg, errors: &mut Vec<String>) {
     if let (Some(found), Some(expected)) = (cx.reg_ty(value), cx.reg_ty(dest))
-        && !types_compatible(found, expected)
-        && !types_compatible(
+        && let (found, expected) = super::rebound_types(found, expected)
+        && !super::types_agree(found, expected)
+        && !super::types_agree(
             &cx.declarations.translated_type(found),
             &cx.declarations.translated_type(expected),
         )
@@ -1914,6 +1915,9 @@ pub(super) fn verify_lowered_memory(
             let Some(container) = check_address(*container, "operand") else {
                 return;
             };
+            let Some(index) = index.known() else {
+                return;
+            };
             if mojito_types::types::is_symbolic(container) {
                 return;
             }
@@ -1923,7 +1927,7 @@ pub(super) fn verify_lowered_memory(
                 ));
                 return;
             };
-            let Some(field) = fields.get(*index) else {
+            let Some(field) = fields.get(index) else {
                 errors.push(format!(
                     "{prefix}: kgen.struct.gep index {index} is out of bounds of {} fields",
                     fields.len()
@@ -2240,7 +2244,7 @@ mod tests {
         let gep = |index| MirInstr::StructGep {
             dest: Reg(1),
             container: Reg(0),
-            index,
+            index: mojito_types::types::FieldIndex::Known(index),
         };
         assert!(findings(gep(1), vec![pointer(pair()), pointer(Ty::bool())]).is_empty());
         assert_eq!(
