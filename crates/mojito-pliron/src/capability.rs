@@ -133,7 +133,7 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
         "param_list.address",
         CapabilityStatus::Supported,
-        "the address of the interned constant element array (`mjplist_<n>`)",
+        "the address of the interned constant element image (`mjconst_<n>`)",
     ),
     (
         "store_to_mem",

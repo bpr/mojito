@@ -1,8 +1,8 @@
 # The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
 
-**Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 (R2855), F2
-(R2856), F3 (R2857), F4 (R2858), F5 (R2859), F6 (R2860), F7 (R2861),
-and the cut-over, F8 (R2862), have landed; F9 and F10 remain.
+**Status:** plan recorded 2026-12-05 at `f5c4873b6`. every slice has
+landed: F1 (R2855) through F7 (R2861), the cut-over F8 (R2862), F9
+(R2863), and F10 (R2864).
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
 R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
@@ -176,7 +176,7 @@ written in full.
   `CtValue` at a type into a byte image plus relocations: addresses of
   other images, interned text, and function symbols.
   - The VM uses it for constants and for compile-time arguments.
-  - Pliron adopts it in F10.
+  - Pliron stores its image too (F10).
   - Freezing stays type-directed. It reads typed bytes and walks the
     allocation behind each pointer into `CtValue::Pointer`.
 
@@ -735,6 +735,19 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
 - `consts.rs` stores the materializer's image and relocations, and its own
   `store_parameter_value` walk goes.
 - Acceptance: `scripts/smoke` passes natively.
+- Landed (2026-12-05).
+  - Pliron interns an image as a private constant global, `mjconst_<n>`
+    (`ModuleShared::intern_image`). Each address that names a symbol sits
+    in the global's initializer: interned text, a function value's
+    `invoke` thunk, or a `#lit.store_to_mem` referent's compile-time
+    memory, a private `mjcomptime_<n>` global.
+  - An aggregate constant copies its image into fresh storage, and each
+    address into a frozen pointer's memory, a fresh allocation the
+    nested image writes, is stored over it (`store_image`). A pointer
+    register holds the address its image's one relocation names.
+  - A parameter list is the address of its elements' image
+    (`materialize_array`), so the three per-kind list globals
+    (`mjplist_`, `mjklist_`, `mjflist_`) and Pliron's own lane encoder go.
 
 ## Out of scope
 

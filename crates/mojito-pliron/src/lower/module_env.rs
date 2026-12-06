@@ -5,7 +5,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::types::TyKind;
-use pliron_llvm::ops::InsertValueOp;
+use pliron::builtin::attr_interfaces::TypedAttrInterface;
+use pliron_llvm::attributes::{AggregateAttr, SymbolAddrAttr};
 use pliron_llvm::types::{StructLayout, StructType};
 
 impl ModuleShared {
@@ -16,9 +17,8 @@ impl ModuleShared {
             extern_types: HashMap::new(),
             strings: HashMap::new(),
             thunks: HashMap::new(),
-            param_lists: HashMap::new(),
-            kgen_string_lists: HashMap::new(),
-            function_lists: HashMap::new(),
+            images: HashMap::new(),
+            comptime_images: 0,
         }
     }
 
@@ -52,166 +52,47 @@ impl ModuleShared {
         name
     }
 
-    /// Intern a closed parameter list's element bytes as a private constant
-    /// global `mjplist_<n>` aligned for its element, deduplicated by content
-    /// and numbered in first-interning order, and return its symbol.
-    pub(super) fn intern_param_list(
+    /// Intern a materialized image (`mojito_native_core::materialize`) as
+    /// a private constant global `mjconst_<n>` of `align`, deduplicated by
+    /// content and numbered in first-interning order, and return its
+    /// symbol. Each of `relocations` puts its symbol's address in the
+    /// pointer-sized slot at its offset, as upstream's LLVM lowering emits a
+    /// constant holding an address.
+    pub(super) fn intern_image(
         &mut self,
         ctx: &mut Context,
-        bytes: &[u8],
-        align: u32,
+        image: StaticImage<'_>,
+        align: u64,
     ) -> Identifier {
-        let key = (bytes.to_vec(), align);
-        if let Some(name) = self.param_lists.get(&key) {
+        let key = (image.bytes.to_vec(), image.relocations.to_vec(), align);
+        if let Some(name) = self.images.get(&key) {
             return name.clone();
         }
-        let name: Identifier = format!("mjplist_{}", self.param_lists.len())
+        let name: Identifier = format!("mjconst_{}", self.images.len())
             .try_into()
             .expect("constant-pool names are identifier-safe");
-        let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-        let array_ty: TypeHandle = ArrayType::get(ctx, i8_ty, bytes.len() as u64).into();
-        let global = GlobalOp::new(ctx, name.clone(), array_ty);
-        global.set_initializer_value(ctx, Box::new(BytesAttr::new(bytes.to_vec())));
-        global.set_attr_llvm_global_linkage(ctx, LinkageAttr::PrivateLinkage);
+        let global = image_global(ctx, name.clone(), image, align);
         global.set_constant(ctx, true);
-        global.set_alignment(ctx, align);
         self.module.append_operation(ctx, global.get_operation(), 0);
-        self.param_lists.insert(key, name.clone());
+        self.images.insert(key, name.clone());
         name
     }
 
-    /// Intern a closed parameter list of `!kgen.string` elements as a
-    /// private constant global `mjklist_<n>`: an array of `MjStrDesc`
-    /// descriptors over each string's interned bytes, built by its
-    /// initializer region since each holds a constant-pool address.
-    pub(super) fn intern_kgen_string_list(
+    /// A fresh private global `mjcomptime_<n>` holding `image`: the
+    /// compile-time memory a frozen `#lit.store_to_mem` reference
+    /// addresses, which the program may write and never frees.
+    pub(super) fn comptime_image(
         &mut self,
         ctx: &mut Context,
-        strings: &[Vec<u8>],
+        image: StaticImage<'_>,
+        align: u64,
     ) -> Identifier {
-        if let Some(name) = self.kgen_string_lists.get(strings) {
-            return name.clone();
-        }
-        let globals: Vec<Identifier> = strings
-            .iter()
-            .map(|bytes| self.intern_string(ctx, bytes))
-            .collect();
-        let name: Identifier = format!("mjklist_{}", self.kgen_string_lists.len())
+        let name: Identifier = format!("mjcomptime_{}", self.comptime_images)
             .try_into()
             .expect("constant-pool names are identifier-safe");
-        let ptr_ty: TypeHandle = PointerType::get(ctx, 0).into();
-        let i64_int = IntegerType::get(ctx, 64, Signedness::Signless);
-        let descriptor_ty: TypeHandle =
-            StructType::get_unnamed(ctx, (vec![ptr_ty, i64_int.into()], StructLayout::Unpacked))
-                .into();
-        let array_ty: TypeHandle = ArrayType::get(ctx, descriptor_ty, strings.len() as u64).into();
-        let global = GlobalOp::new(ctx, name.clone(), array_ty);
-        global.set_attr_llvm_global_linkage(ctx, LinkageAttr::PrivateLinkage);
-        global.set_constant(ctx, true);
-        global.set_alignment(ctx, 8);
-        global.add_initializer_region(ctx);
-        let block = global
-            .get_initializer_block(ctx)
-            .expect("an initializer region has its entry block");
-        let undef = UndefOp::new(ctx, array_ty);
-        undef.get_operation().insert_at_back(block, ctx);
-        let mut array = undef.get_result(ctx);
-        for (index, (bytes, string)) in (0u32..).zip(strings.iter().zip(globals)) {
-            let descriptor = UndefOp::new(ctx, descriptor_ty);
-            descriptor.get_operation().insert_at_back(block, ctx);
-            let address = AddressOfOp::new(ctx, string, 0);
-            address.get_operation().insert_at_back(block, ctx);
-            let with_data = InsertValueOp::new(
-                ctx,
-                descriptor.get_result(ctx),
-                address.get_result(ctx),
-                vec![0],
-            );
-            with_data.get_operation().insert_at_back(block, ctx);
-            let length = IntegerAttr::new(i64_int, APInt::from_u64(bytes.len() as u64, bw(64)));
-            let length = ConstantOp::new(ctx, Box::new(length));
-            length.get_operation().insert_at_back(block, ctx);
-            let with_length = InsertValueOp::new(
-                ctx,
-                with_data.get_result(ctx),
-                length.get_result(ctx),
-                vec![1],
-            );
-            with_length.get_operation().insert_at_back(block, ctx);
-            let element = InsertValueOp::new(ctx, array, with_length.get_result(ctx), vec![index]);
-            element.get_operation().insert_at_back(block, ctx);
-            array = element.get_result(ctx);
-        }
-        ReturnOp::new(ctx, Some(array))
-            .get_operation()
-            .insert_at_back(block, ctx);
+        self.comptime_images += 1;
+        let global = image_global(ctx, name.clone(), image, align);
         self.module.append_operation(ctx, global.get_operation(), 0);
-        self.kgen_string_lists
-            .insert(strings.to_vec(), name.clone());
-        name
-    }
-
-    /// Intern a closed parameter list of thin callables as a private
-    /// constant global `mjflist_<n>`: an array of the two-word `{ invoke,
-    /// env }` values, each the address of its function's thunk beside a
-    /// null environment, built by its initializer region since each holds
-    /// a function's address.
-    pub(super) fn intern_function_list(
-        &mut self,
-        ctx: &mut Context,
-        thunks: &[Identifier],
-    ) -> Identifier {
-        if let Some(name) = self.function_lists.get(thunks) {
-            return name.clone();
-        }
-        let name: Identifier = format!("mjflist_{}", self.function_lists.len())
-            .try_into()
-            .expect("constant-pool names are identifier-safe");
-        let ptr_ty: TypeHandle = PointerType::get(ctx, 0).into();
-        let callable_ty: TypeHandle =
-            StructType::get_unnamed(ctx, (vec![ptr_ty, ptr_ty], StructLayout::Unpacked)).into();
-        let array_ty: TypeHandle = ArrayType::get(ctx, callable_ty, thunks.len() as u64).into();
-        let global = GlobalOp::new(ctx, name.clone(), array_ty);
-        global.set_attr_llvm_global_linkage(ctx, LinkageAttr::PrivateLinkage);
-        global.set_constant(ctx, true);
-        global.set_alignment(ctx, 8);
-        global.add_initializer_region(ctx);
-        let block = global
-            .get_initializer_block(ctx)
-            .expect("an initializer region has its entry block");
-        let undef = UndefOp::new(ctx, array_ty);
-        undef.get_operation().insert_at_back(block, ctx);
-        let mut array = undef.get_result(ctx);
-        for (index, thunk) in (0u32..).zip(thunks) {
-            let callable = UndefOp::new(ctx, callable_ty);
-            callable.get_operation().insert_at_back(block, ctx);
-            let invoke = AddressOfOp::new(ctx, thunk.clone(), 0);
-            invoke.get_operation().insert_at_back(block, ctx);
-            let with_invoke = InsertValueOp::new(
-                ctx,
-                callable.get_result(ctx),
-                invoke.get_result(ctx),
-                vec![0],
-            );
-            with_invoke.get_operation().insert_at_back(block, ctx);
-            let env = ZeroOp::new(ctx, ptr_ty);
-            env.get_operation().insert_at_back(block, ctx);
-            let with_env = InsertValueOp::new(
-                ctx,
-                with_invoke.get_result(ctx),
-                env.get_result(ctx),
-                vec![1],
-            );
-            with_env.get_operation().insert_at_back(block, ctx);
-            let element = InsertValueOp::new(ctx, array, with_env.get_result(ctx), vec![index]);
-            element.get_operation().insert_at_back(block, ctx);
-            array = element.get_result(ctx);
-        }
-        ReturnOp::new(ctx, Some(array))
-            .get_operation()
-            .insert_at_back(block, ctx);
-        self.module.append_operation(ctx, global.get_operation(), 0);
-        self.function_lists.insert(thunks.to_vec(), name.clone());
         name
     }
 
@@ -714,5 +595,68 @@ pub(super) fn reference_outcome(
         err_offset: composed.offsets[2],
         ok: LowerTy::Scalar(ScalarTy::PTR),
         ok_is_reference: true,
+    })
+}
+
+/// A materialized image whose addresses are all symbols: its bytes, and
+/// the symbol whose address fills the pointer slot at each offset.
+#[derive(Clone, Copy)]
+pub(super) struct StaticImage<'a> {
+    pub bytes: &'a [u8],
+    pub relocations: &'a [(u64, Identifier)],
+    pub pointer_size: u64,
+}
+
+/// An unappended private global of `align` holding `image`: its bytes, or,
+/// when it holds addresses, a packed struct of its byte runs and the
+/// addresses between them.
+fn image_global(
+    ctx: &mut Context,
+    name: Identifier,
+    image: StaticImage<'_>,
+    align: u64,
+) -> GlobalOp {
+    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
+    let global = if image.relocations.is_empty() {
+        let array_ty: TypeHandle = ArrayType::get(ctx, i8_ty, image.bytes.len() as u64).into();
+        let global = GlobalOp::new(ctx, name, array_ty);
+        global.set_initializer_value(ctx, Box::new(BytesAttr::new(image.bytes.to_vec())));
+        global
+    } else {
+        let ptr_ty = PointerType::get(ctx, 0);
+        let mut fields: Vec<(TypeHandle, Box<dyn TypedAttrInterface>)> = Vec::new();
+        let mut relocations = image.relocations.to_vec();
+        relocations.sort_by_key(|(offset, _)| *offset);
+        let mut at = 0;
+        for (offset, symbol) in &relocations {
+            fields.extend(byte_run(ctx, &image.bytes[at as usize..*offset as usize]));
+            fields.push((
+                ptr_ty.into(),
+                Box::new(SymbolAddrAttr::new(symbol.clone(), ptr_ty)),
+            ));
+            at = offset + image.pointer_size;
+        }
+        fields.extend(byte_run(ctx, &image.bytes[at as usize..]));
+        let (field_tys, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+        let struct_ty: TypeHandle =
+            StructType::get_unnamed(ctx, (field_tys, StructLayout::Packed)).into();
+        let global = GlobalOp::new(ctx, name, struct_ty);
+        global.set_initializer_value(ctx, Box::new(AggregateAttr::new(values, struct_ty)));
+        global
+    };
+    global.set_attr_llvm_global_linkage(ctx, LinkageAttr::PrivateLinkage);
+    global.set_alignment(ctx, u32::try_from(align).unwrap_or(u32::MAX));
+    global
+}
+
+/// A packed image's field holding `bytes`, or none for an empty run.
+fn byte_run(ctx: &Context, bytes: &[u8]) -> Option<(TypeHandle, Box<dyn TypedAttrInterface>)> {
+    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
+    (!bytes.is_empty()).then(|| {
+        let ty: TypeHandle = ArrayType::get(ctx, i8_ty, bytes.len() as u64).into();
+        (
+            ty,
+            Box::new(BytesAttr::new(bytes.to_vec())) as Box<dyn TypedAttrInterface>,
+        )
     })
 }

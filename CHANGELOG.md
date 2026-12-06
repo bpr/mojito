@@ -1483,6 +1483,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The native backend now materializes a compile-time constant (a struct,
+  tuple, string, `#pop.array`, pointer, or parameter list) through the
+  materializer the VM uses: it stores the shared image from a private
+  `mjconst_<n>` constant global and patches in each address the image
+  holds, so the two backends write one byte form (F10 of
+  `docs/vm-memory-plan.md`, R2864). A frozen `#lit.store_to_mem`
+  reference now lowers natively, to a private `mjcomptime_<n>` global.
 - The register VM runs concrete MIR over byte-addressed memory at the
   native data layout: the byte engine replaces the dynamically typed
   `Value` interpreter for programs and compile-time evaluation alike, and

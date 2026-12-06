@@ -1316,9 +1316,11 @@ change that needs a new `MJRT_ABI_VERSION`.
   A `StaticString` parameter read in a loop allocates its bytes once per
   iteration natively and never frees them, where the pin addresses one
   constant global.
-  - Pliron's `store_parameter_value` (`mojito-pliron/src/lower/consts.rs`)
-    materializes every frozen `CtValue::Pointer` with `emit_alloc`
-    (`mjrt_alloc`) and writes its slots, at every materialization.
+  - The shared materializer (`mojito-native-core/src/materialize.rs`)
+    images a frozen `CtValue::Pointer` nested in an aggregate as
+    `Target::Memory`, which Pliron's `store_image`
+    (`mojito-pliron/src/lower/consts.rs`) allocates with `emit_alloc`
+    (`mjrt_alloc`) and writes, at every materialization.
   - The pin holds a static-origin view's memory as a `const_global`
     (`#interp.memory_handle<…, const_global>` in its diagnostics), with a
     trailing NUL byte that Mojito's frozen bytes lack.
@@ -6245,8 +6247,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `CtValue::is_closed_leaf` (`crates/mojito-types/src/ct.rs`) does not
     accept, and `crossing::ct_to_vm` refuses.
   - Its run-time form is a reference to fresh storage holding the
-    referent: the VM's `thaw` already builds one, and Pliron's
-    `store_parameter_value` (`lower/consts.rs`) has no arm for it.
+    referent: the shared materializer images one as `Target::Comptime`,
+    which the VM writes into compile-time memory and Pliron into a
+    private `mjcomptime_<n>` global (`store_image`, `lower/consts.rs`).
   - Found while landing R793 (2026-10-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -9379,20 +9382,6 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
-
-F's remaining slice, R2864, closes what the cut-over to the
-byte-addressed VM (F1 to F9 landed) ends, as the last slice of
-[`docs/vm-memory-plan.md`](vm-memory-plan.md).
-
-- [ ] **R2864 F10: Pliron materializes a constant by its own walk, not the
-  shared materializer**
-
-  F10 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-  - `crates/mojito-pliron/src/lower/consts.rs` stores the materializer's
-    image and relocations, and `store_parameter_value`'s walk goes.
-  - Acceptance: `scripts/smoke` passes natively.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R867 A conditional's literal arm reaches its carrier
   unmaterialized**

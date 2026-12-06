@@ -293,7 +293,7 @@ Rules:
   not NUL-terminated, never owned by the consumer. A constant is its
   interned bytes', `pop.string.address`
   reads its `data`, and `pop.string.size` its `len`. A closed parameter
-  list of them is a private constant global `mjklist_<n>` of descriptors
+  list of them is a private constant global `mjconst_<n>` of descriptors
   over the interned bytes.
 - The **nominal `String`** is its declared stdlib fields laid out by the
   ordinary aggregate rules — upstream's `{ _ptr_or_data: *mut u8,
@@ -469,8 +469,10 @@ becomes `_u`, any other byte becomes `_hh` (two lowercase hex digits).
 
 Reserved namespaces, all outside the `mj_` image: the wrapper `main`, the
 runtime family `mjrt_*` (the `mojito-runtime` exports), and the
-constant-pool family `mjstr_*` (private
-linkage — never exported from produced objects).
+constant-pool families `mjstr_*` (interned text), `mjconst_*` (a
+materialized constant's image), and `mjcomptime_*` (a frozen reference's
+compile-time memory), all private
+linkage — never exported from produced objects.
 
 The only other foreign symbols generated code references are the libc
 callees of `mojito_types::ffi::CALLEES` behind the `external_call` builtin

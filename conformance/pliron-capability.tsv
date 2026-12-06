@@ -18,7 +18,7 @@ instruction	ref.write	partial	typed referent registers
 instruction	closure.make	partial	two-word `{invoke, env}` values over per-target thunks with frame-local records of captured place addresses
 instruction	lifetime.keep_alive	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
 instruction	const	partial	Int/Float/Bool/Str/DType/None (a numeric literal is zero-sized) and function references as two-word callable values
-instruction	param_list.address	supported	the address of the interned constant element array (`mjplist_<n>`)
+instruction	param_list.address	supported	the address of the interned constant element image (`mjconst_<n>`)
 instruction	store_to_mem	unsupported	compile-time memory has no run-time form; only a lifted compile-time evaluation holds one
 instruction	type.construct	unsupported	monomorphization leaves no type parameter to construct; one that survives rejects
 instruction	type.construct_expr	unsupported	monomorphization leaves no type expression to construct; one that survives rejects

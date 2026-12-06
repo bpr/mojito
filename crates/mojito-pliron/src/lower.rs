@@ -171,15 +171,11 @@ pub struct ModuleShared {
     /// Interned callable thunks, keyed by (mangled target, count of
     /// leading capture parameters).
     thunks: HashMap<(String, usize), Identifier>,
-    /// Interned parameter-list element arrays (`mjplist_<n>`), keyed by
-    /// their bytes and alignment.
-    param_lists: HashMap<(Vec<u8>, u32), Identifier>,
-    /// Interned arrays of `!kgen.string` descriptors (`mjklist_<n>`), keyed
-    /// by their strings' bytes.
-    kgen_string_lists: HashMap<Vec<Vec<u8>>, Identifier>,
-    /// Interned arrays of thin callables (`mjflist_<n>`), keyed by their
-    /// functions' thunks.
-    function_lists: HashMap<Vec<Identifier>, Identifier>,
+    /// Interned constant images (`mjconst_<n>`), keyed by their bytes,
+    /// their symbol relocations, and their alignment.
+    images: HashMap<ImageKey, Identifier>,
+    /// How many compile-time memory globals (`mjcomptime_<n>`) exist.
+    comptime_images: usize,
 }
 
 mod abi;
@@ -470,6 +466,10 @@ struct OpenEdge {
     storage: Value,
     error_block: Option<Ptr<BasicBlock>>,
 }
+
+/// An interned image's identity: its bytes, the symbol at each relocated
+/// offset, and its alignment.
+type ImageKey = (Vec<u8>, Vec<(u64, Identifier)>, u64);
 
 /// The error slot of every `try` in `block`, at any depth.
 fn error_slots(block: &MirBlock) -> HashSet<u32> {

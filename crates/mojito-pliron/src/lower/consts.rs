@@ -1,7 +1,9 @@
 //! Constant and literal materialization plus unary operators.
 
+use super::module_env::StaticImage;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_native_core::materialize::{Image, Relocation, Target, materialize, materialize_array};
 use mojito_types::types::TyKind;
 use mojito_types::types::storage_simd;
 
@@ -121,7 +123,8 @@ impl FnLowering<'_> {
     }
 
     /// The static address of a closed parameter list's elements: a private
-    /// constant global holding each element at its native layout.
+    /// constant global holding the elements' image at their native layout
+    /// ([`materialize_array`]).
     pub(super) fn lower_param_list_address(
         &mut self,
         ctx: &mut Context,
@@ -142,109 +145,31 @@ impl FnLowering<'_> {
                 dest,
             ));
         };
-        // A `!kgen.string` element is a descriptor over constant-pool bytes.
-        if matches!(element.kind(), TyKind::KgenString)
-            && let Some(strings) = elements
-                .iter()
-                .map(|value| match value {
-                    CtValue::KgenString(text) => Some(text.as_bytes().to_vec()),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-        {
-            let global = self.shared.intern_kgen_string_list(ctx, &strings);
-            let address = self.global_address(ctx, &global, dest);
-            self.reg_values.insert(dest.0, address);
-            return Ok(());
-        }
-        // A thin callable element is the `{ invoke, env }` value of its
-        // function's thunk.
-        if matches!(element.kind(), TyKind::Func(_)) {
-            let mut thunks = Vec::with_capacity(elements.len());
-            for value in elements {
-                let target = match value {
-                    // Concrete MIR's list holds instances by their bare
-                    // symbol; the elaborator names every specialization.
-                    CtValue::FuncSymbol(function) if function.is_bare() => {
-                        self.signatures.get(function.symbol.as_str())
-                    }
-                    _ => None,
-                };
-                let Some(target) = target else {
-                    return Err(self.unsupported_reg(
-                        format!("a static parameter list of `{element}` elements (`{value}`)"),
-                        dest,
-                    ));
-                };
-                thunks.push(self.shared.ensure_thunk(ctx, target, 0));
-            }
-            let global = self.shared.intern_function_list(ctx, &thunks);
-            let address = self.global_address(ctx, &global, dest);
-            self.reg_values.insert(dest.0, address);
-            return Ok(());
-        }
-        let mut bytes = Vec::new();
-        for value in elements {
-            let encoded = match (element.kind(), value) {
-                (kind, CtValue::Int(value)) if kind.is_int() => Some(value.to_le_bytes().to_vec()),
-                (kind, CtValue::IntLiteral(value)) if kind.is_int() => {
-                    value.to_i64().map(|v| v.to_le_bytes().to_vec())
-                }
-                (kind, CtValue::UInt(value)) if kind.is_uint() => {
-                    Some(value.to_le_bytes().to_vec())
-                }
-                (TyKind::Index, CtValue::Index(value)) => Some(value.to_le_bytes().to_vec()),
-                (kind, CtValue::IntLiteral(value)) if kind.is_uint() => {
-                    value.to_u64().map(|v| v.to_le_bytes().to_vec())
-                }
-                (kind, CtValue::Float(bits)) if kind.is_float64() => {
-                    Some(bits.to_le_bytes().to_vec())
-                }
-                (kind, CtValue::FloatLiteral(value)) if kind.is_float64() => {
-                    value.to_f64().map(|v| v.to_bits().to_le_bytes().to_vec())
-                }
-                (kind, CtValue::Bool(value)) if kind.is_bool() => Some(vec![u8::from(*value)]),
-                (TyKind::KgenDtype, CtValue::Dtype(dtype)) => Some(vec![dtype.code()]),
-                (_, value)
-                    if mojito_types::types::is_dtype(element)
-                        && let Some(dtype) = mojito_types::types::dtype_of_value(value) =>
-                {
-                    Some(vec![dtype.code()])
-                }
-                (ty, value) if let Some(dtype) = scalar_simd_dtype(ty) => {
-                    mojito_types::ct::CtLane::from_value(value, dtype)
-                        .map(|lane| scalar_lane_bytes(dtype, &lane))
-                }
-                _ => None,
-            };
-            let Some(encoded) = encoded else {
-                return Err(self.unsupported_reg(
-                    format!("a static parameter list of `{element}` elements (`{value}`)"),
-                    dest,
-                ));
-            };
-            bytes.extend(encoded);
-        }
-        let align = match element.kind() {
-            kind if kind.is_bool() => 1,
-            TyKind::KgenDtype => 1,
-            _ if mojito_types::types::is_dtype(element) => 1,
-            ty if let Some(dtype) = scalar_simd_dtype(ty) => lane_bytes(dtype) as u32,
-            _ => 8,
+        let unsupported = |error: String| {
+            self.unsupported_reg(
+                format!("a static parameter list of `{element}` elements ({error})"),
+                dest,
+            )
         };
-        let global = self.shared.intern_param_list(ctx, &bytes, align);
+        let image = materialize_array(self.layout, elements, element)
+            .map_err(|error| unsupported(error.to_string()))?;
+        let align = self
+            .layout
+            .layout_of(element)
+            .map_err(|error| unsupported(error.to_string()))?
+            .align;
+        let global = self.image_symbol(ctx, &image, align, true, dest)?;
         let address = self.global_address(ctx, &global, dest);
         self.reg_values.insert(dest.0, address);
         Ok(())
     }
 
     /// A parameter value constant (`Self.key`, `Self.e`, a `comptime for`
-    /// variable over pairs): a `UInt` as its scalar, a vector built lane by lane as its explicit
-    /// construction is (a one-lane vector is its lane scalar), and an
-    /// aggregate — or a string read at the nominal `String` — written
-    /// fieldwise into fresh storage, each string leaf a fresh buffer. A
-    /// pointer into frozen bytes (a literal's address) is the address of
-    /// those bytes interned as a constant global.
+    /// variable over pairs): a `UInt` as its scalar, a vector built lane by
+    /// lane as its explicit construction is (a one-lane vector is its lane
+    /// scalar), a pointer as the address its image holds, and an aggregate
+    /// — or a string read at the nominal `String` — as its image written
+    /// into fresh storage ([`Self::store_image`]).
     fn lower_parameter_value(
         &mut self,
         ctx: &mut Context,
@@ -299,12 +224,14 @@ impl FnLowering<'_> {
             CtValue::Struct { .. }
             | CtValue::Tuple(_)
             | CtValue::Str(_)
-            | CtValue::PopArray { .. } => {
+            | CtValue::PopArray { .. }
+            | CtValue::Pointer { .. }
+            | CtValue::StoreToMem(_) => {
                 // A struct value is typed by its own name, a `#pop.array` by
-                // its attribute type; a tuple, a string, and a pack's `{}`
-                // (whose name is the `ParameterList`/`TypeList` template, its
-                // list carried by the type) by the nominal instance their
-                // register names.
+                // its attribute type; a tuple, a string, a pointer, and a
+                // pack's `{}` (whose name is the `ParameterList`/`TypeList`
+                // template, its list carried by the type) by the nominal
+                // instance their register names.
                 let ty = match value {
                     CtValue::Struct { name, .. }
                         if !mojito_types::types::ParamDecl::is_pack_value(value) =>
@@ -329,8 +256,9 @@ impl FnLowering<'_> {
                     self.reg_span(dest),
                 )? {
                     LowerTy::Aggregate { layout, .. } => {
+                        let image = self.materialized(value, &ty, dest)?;
                         let storage = self.entry_alloca(ctx, layout.size, layout.align);
-                        self.store_parameter_value(ctx, storage, value, &ty, dest)?;
+                        self.store_image(ctx, storage, &image, layout.align, dest)?;
                         self.reg_values.insert(dest.0, storage);
                         Ok(())
                     }
@@ -338,29 +266,23 @@ impl FnLowering<'_> {
                         self.erased.insert(dest.0);
                         Ok(())
                     }
+                    LowerTy::Scalar(ScalarTy::Ptr(space)) => {
+                        let pointer = self.parameter_pointer(ctx, value, &ty, dest)?;
+                        let pointer = if space == 0 {
+                            pointer
+                        } else {
+                            let pointer_ty = ScalarTy::Ptr(space).handle(ctx);
+                            let cast = AddrSpaceCastOp::new(ctx, pointer, pointer_ty);
+                            self.append(ctx, cast.get_operation(), Some(dest));
+                            cast.get_result(ctx)
+                        };
+                        self.reg_values.insert(dest.0, pointer);
+                        Ok(())
+                    }
                     LowerTy::Scalar(_) => {
                         Err(self.unsupported_reg(format!("parameter value `{value}`"), dest))
                     }
                 }
-            }
-            CtValue::Pointer {
-                memory: Some(slots),
-                offset,
-            } if let Some(bytes) = frozen_bytes(slots) => {
-                let global = self.shared.intern_string(ctx, &bytes);
-                let base = self.global_address(ctx, &global, dest);
-                let pointer = if *offset == 0 {
-                    base
-                } else {
-                    let bytes = self.int_constant(ctx, *offset);
-                    let byte_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-                    let gep =
-                        GetElementPtrOp::new(ctx, base, vec![GepIndex::Value(bytes)], byte_ty);
-                    self.append(ctx, gep.get_operation(), Some(dest));
-                    gep.get_result(ctx)
-                };
-                self.reg_values.insert(dest.0, pointer);
-                Ok(())
             }
             _ => Err(self.unsupported_reg(
                 format!("parameter value `{value}` reached native lowering"),
@@ -372,7 +294,7 @@ impl FnLowering<'_> {
     /// A frozen held struct (one field, `TrivialRegisterPassable`) lowered
     /// as its innermost field's value when its type classifies as a scalar
     /// or as zero-sized, as `lower_ty` holds it; `false` for any other value,
-    /// which keeps its fieldwise storage.
+    /// which keeps its storage.
     fn held_parameter_value(
         &mut self,
         ctx: &mut Context,
@@ -401,6 +323,11 @@ impl FnLowering<'_> {
             self.mir_declarations,
             self.reg_span(dest),
         )? {
+            LowerTy::Scalar(ScalarTy::Ptr(_)) => {
+                let pointer = self.parameter_pointer(ctx, value, &ty, dest)?;
+                self.reg_values.insert(dest.0, pointer);
+                Ok(true)
+            }
             LowerTy::Scalar(scalar) => {
                 let constant = self.parameter_scalar(ctx, leaf, scalar, dest)?;
                 self.reg_values.insert(dest.0, constant);
@@ -414,180 +341,182 @@ impl FnLowering<'_> {
         }
     }
 
-    /// Store a frozen value of type `ty` at `address`: a struct's fields at
-    /// its layout offsets, a nominal `Tuple`'s elements in its pack storage,
-    /// and a scalar leaf as its constant.
-    fn store_parameter_value(
-        &mut self,
-        ctx: &mut Context,
-        address: Value,
+    /// The image of the frozen `value` at `ty` ([`materialize`]).
+    fn materialized(
+        &self,
         value: &mojito_types::ct::CtValue,
         ty: &Ty,
         dest: Reg,
+    ) -> Result<Image, PlironError> {
+        materialize(self.layout, value, ty).map_err(|error| {
+            self.unsupported_reg(
+                format!("parameter value `{value}` at `{ty}` ({error})"),
+                dest,
+            )
+        })
+    }
+
+    /// The generic-space address a frozen pointer of `ty` holds: the
+    /// address its image's one relocation names, or null.
+    fn parameter_pointer(
+        &mut self,
+        ctx: &mut Context,
+        value: &mojito_types::ct::CtValue,
+        ty: &Ty,
+        dest: Reg,
+    ) -> Result<Value, PlironError> {
+        let image = self.materialized(value, ty, dest)?;
+        match image.relocations.as_slice() {
+            [] => {
+                let null = ZeroOp::new(ctx, ScalarTy::PTR.handle(ctx));
+                self.append(ctx, null.get_operation(), Some(dest));
+                Ok(null.get_result(ctx))
+            }
+            [relocation] if relocation.offset == 0 => {
+                self.relocation_address(ctx, relocation, dest)
+            }
+            _ => Err(self.unsupported_reg(format!("parameter pointer `{value}`"), dest)),
+        }
+    }
+
+    /// Write `image` at `address`: its bytes and every address a symbol
+    /// holds copied from its interned constant, then each address into
+    /// owned memory, or past a symbol's start, stored over it.
+    fn store_image(
+        &mut self,
+        ctx: &mut Context,
+        address: Value,
+        image: &Image,
+        align: u64,
+        dest: Reg,
     ) -> Result<(), PlironError> {
-        use mojito_types::ct::CtValue;
-        let (leaves, leaf_tys): (Vec<&CtValue>, Vec<Ty>) = match (value, ty.kind()) {
-            (CtValue::Simd { dtype, lanes }, _) if lanes.len() > 1 => {
-                let vector = self.parameter_vector(ctx, *dtype, lanes, dest)?;
-                let store = StoreOp::new(ctx, vector, address);
-                self.append(ctx, store.get_operation(), Some(dest));
-                return Ok(());
+        let mut fixed = Vec::new();
+        let mut patched = Vec::new();
+        for relocation in &image.relocations {
+            match &relocation.target {
+                Target::Memory { .. } => patched.push(relocation),
+                _ if relocation.addend != 0 => patched.push(relocation),
+                target => {
+                    fixed.push((
+                        relocation.offset,
+                        self.relocation_symbol(ctx, target, dest)?,
+                    ));
+                }
             }
-            (CtValue::Pointer { memory, offset }, pointer)
-                if let Some((element, _)) = pointer.address_parts() =>
-            {
-                let layout = self.layout.layout_of(element).map_err(|error| {
-                    self.unsupported_reg(format!("frozen pointer element layout ({error})"), dest)
-                })?;
-                let pointer_ty = self.pointer_handle(ctx, ty, dest)?;
-                let base = if let Some(slots) = memory {
-                    let bytes = layout.size.checked_mul(slots.len() as u64).ok_or_else(|| {
-                        self.unsupported_reg(
-                            "frozen pointer allocation size overflows".to_string(),
-                            dest,
-                        )
-                    })?;
-                    let bytes = self.uint_constant(ctx, bytes);
-                    let base = self.emit_alloc(ctx, bytes, layout.align, dest);
-                    for (index, slot) in slots.iter().enumerate() {
-                        if let Some(slot) = slot {
-                            let address =
-                                self.gep_byte(ctx, base, index as u64 * layout.size, dest);
-                            self.store_parameter_value(ctx, address, slot, element, dest)?;
-                        }
-                    }
-                    if pointer_ty == ScalarTy::PTR.handle(ctx) {
-                        base
-                    } else {
-                        let cast = AddrSpaceCastOp::new(ctx, base, pointer_ty);
-                        self.append(ctx, cast.get_operation(), Some(dest));
-                        cast.get_result(ctx)
-                    }
-                } else {
-                    let null = ZeroOp::new(ctx, pointer_ty);
-                    self.append(ctx, null.get_operation(), Some(dest));
-                    null.get_result(ctx)
-                };
-                let pointer = if *offset == 0 {
-                    base
-                } else {
-                    let bytes = self.int_constant(ctx, offset.wrapping_mul(layout.size as i64));
-                    let byte_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-                    let gep =
-                        GetElementPtrOp::new(ctx, base, vec![GepIndex::Value(bytes)], byte_ty);
-                    self.append(ctx, gep.get_operation(), Some(dest));
-                    gep.get_result(ctx)
-                };
-                let store = StoreOp::new(ctx, pointer, address);
-                self.append(ctx, store.get_operation(), Some(dest));
-                return Ok(());
+        }
+        let global = self.shared.intern_image(
+            ctx,
+            StaticImage {
+                bytes: &image.bytes,
+                relocations: &fixed,
+                pointer_size: self.layout.target.triple.pointer_size(),
+            },
+            align,
+        );
+        let source = self.global_address(ctx, &global, dest);
+        let size = self.uint_constant(ctx, image.bytes.len() as u64);
+        self.mem_copy_dynamic(ctx, address, source, size, dest);
+        for relocation in patched {
+            let target = self.relocation_address(ctx, relocation, dest)?;
+            let slot = self.gep_byte(ctx, address, relocation.offset, dest);
+            let store = StoreOp::new(ctx, target, slot);
+            self.append(ctx, store.get_operation(), Some(dest));
+        }
+        Ok(())
+    }
+
+    /// The address `relocation` holds, `addend` bytes into its target: a
+    /// symbol's, or a fresh allocation its image writes, which the program
+    /// owns.
+    fn relocation_address(
+        &mut self,
+        ctx: &mut Context,
+        relocation: &Relocation,
+        dest: Reg,
+    ) -> Result<Value, PlironError> {
+        let base = match &relocation.target {
+            Target::Memory { image, align } => {
+                let size = self.uint_constant(ctx, image.bytes.len() as u64);
+                let memory = self.emit_alloc(ctx, size, *align, dest);
+                self.store_image(ctx, memory, image, *align, dest)?;
+                memory
             }
-            (CtValue::Str(text), TyKind::Struct(name, _))
-                if mojito_symbol::symbol::is_stdlib_string_struct(name) =>
-            {
-                // The static form over the interned bytes, as the library's
-                // literal constructor builds it.
-                let global = self.shared.intern_string(ctx, text.as_bytes());
-                let source = self.global_address(ctx, &global, dest);
-                let length = self.uint_constant(ctx, text.len() as u64);
-                self.store_static_string(ctx, address, source, length, dest);
-                return Ok(());
+            target => {
+                let symbol = self.relocation_symbol(ctx, target, dest)?;
+                self.global_address(ctx, &symbol, dest)
             }
-            // A function's symbol is the two-word callable a bare function
-            // value is: its thunk, then a null environment.
-            (CtValue::FuncSymbol(function), TyKind::Func(_)) if function.is_bare() => {
-                let Some(target) = self.signatures.get(function.symbol.as_str()) else {
+        };
+        if relocation.addend == 0 {
+            return Ok(base);
+        }
+        let addend = self.int_constant(ctx, relocation.addend);
+        let byte_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
+        let gep = GetElementPtrOp::new(ctx, base, vec![GepIndex::Value(addend)], byte_ty);
+        self.append(ctx, gep.get_operation(), Some(dest));
+        Ok(gep.get_result(ctx))
+    }
+
+    /// The private global holding `image` with every address a symbol's:
+    /// a constant, or compile-time memory the program may write. An
+    /// address into owned memory, or past a symbol's start, has no such
+    /// form.
+    fn image_symbol(
+        &mut self,
+        ctx: &mut Context,
+        image: &Image,
+        align: u64,
+        constant: bool,
+        dest: Reg,
+    ) -> Result<Identifier, PlironError> {
+        let mut relocations = Vec::with_capacity(image.relocations.len());
+        for relocation in &image.relocations {
+            if relocation.addend != 0 {
+                return Err(self.unsupported_reg(
+                    "a static constant addressing past a symbol's start".to_string(),
+                    dest,
+                ));
+            }
+            let symbol = self.relocation_symbol(ctx, &relocation.target, dest)?;
+            relocations.push((relocation.offset, symbol));
+        }
+        let image = StaticImage {
+            bytes: &image.bytes,
+            relocations: &relocations,
+            pointer_size: self.layout.target.triple.pointer_size(),
+        };
+        Ok(if constant {
+            self.shared.intern_image(ctx, image, align)
+        } else {
+            self.shared.comptime_image(ctx, image, align)
+        })
+    }
+
+    /// The symbol a relocation's target is: interned text, the `invoke`
+    /// thunk of a function's value, or the global holding compile-time
+    /// memory. Owned memory is a fresh allocation, never a symbol.
+    fn relocation_symbol(
+        &mut self,
+        ctx: &mut Context,
+        target: &Target,
+        dest: Reg,
+    ) -> Result<Identifier, PlironError> {
+        match target {
+            Target::Text(bytes) => Ok(self.shared.intern_string(ctx, bytes)),
+            Target::Function(symbol) => {
+                let Some(signature) = self.signatures.get(symbol.as_str()) else {
                     return Err(self.unsupported_reg(
-                        format!("a function value of uncompiled `{function}`"),
+                        format!("a function value of uncompiled `{symbol}`"),
                         dest,
                     ));
                 };
-                let thunk = self.shared.ensure_thunk(ctx, target, 0);
-                let invoke = AddressOfOp::new(ctx, thunk, 0);
-                self.append(ctx, invoke.get_operation(), Some(dest));
-                let store_invoke = StoreOp::new(ctx, invoke.get_result(ctx), address);
-                self.append(ctx, store_invoke.get_operation(), Some(dest));
-                let ptr_ty: TypeHandle = PointerType::get(ctx, 0).into();
-                let null = ZeroOp::new(ctx, ptr_ty);
-                self.append(ctx, null.get_operation(), Some(dest));
-                let env_address = self.gep_byte(ctx, address, 8, dest);
-                let store_env = StoreOp::new(ctx, null.get_result(ctx), env_address);
-                self.append(ctx, store_env.get_operation(), Some(dest));
-                return Ok(());
+                Ok(self.shared.ensure_thunk(ctx, signature, 0))
             }
-            // A frozen enum case: its tag, then its payload, if any, at the
-            // variant's payload offset.
-            (CtValue::Variant { index, payload, .. }, TyKind::Variant(alternatives)) => {
-                let layout = self.layout.variant_layout(alternatives).map_err(|error| {
-                    self.unsupported_reg(format!("frozen variant layout ({error})"), dest)
-                })?;
-                let tag = self.tag_constant(ctx, *index as u32);
-                let store = StoreOp::new(ctx, tag, address);
-                self.append(ctx, store.get_operation(), Some(dest));
-                if let (Some(payload), Some(payload_ty)) = (payload, alternatives.get(*index)) {
-                    let payload_address = self.gep_byte(ctx, address, layout.payload_offset, dest);
-                    self.store_parameter_value(ctx, payload_address, payload, payload_ty, dest)?;
-                }
-                return Ok(());
-            }
-            (CtValue::Struct { .. } | CtValue::Tuple(_), TyKind::Struct(name, _))
-                if !ty.is_simd() =>
-            {
-                let Some(decl) = self.struct_decls.get(name.as_str()) else {
-                    return Err(self.unsupported_reg(format!("parameter value of `{name}`"), dest));
-                };
-                let field_tys: Vec<Ty> = decl.fields.iter().map(|(_, ty)| ty.clone()).collect();
-                match (value, field_tys.as_slice()) {
-                    (CtValue::Struct { fields, .. }, _) => {
-                        (fields.iter().map(|(_, field)| field).collect(), field_tys)
-                    }
-                    // A `Tuple` is one field, its private pack storage.
-                    (CtValue::Tuple(_), [storage]) => {
-                        return self.store_parameter_value(ctx, address, value, storage, dest);
-                    }
-                    _ => {
-                        return Err(
-                            self.unsupported_reg(format!("parameter value `{value}`"), dest)
-                        );
-                    }
-                }
-            }
-            (
-                CtValue::Tuple(elements),
-                TyKind::Tuple(element_tys) | TyKind::RuntimePack(element_tys),
-            ) => (elements.iter().collect(), element_tys.clone()),
-            // A `#pop.array`'s elements at its element stride.
-            (CtValue::PopArray { elements, .. }, TyKind::PopArray { element, .. }) => (
-                elements.iter().collect(),
-                vec![element.clone(); elements.len()],
-            ),
-            _ => {
-                let LowerTy::Scalar(scalar) = lower_ty(
-                    self.name,
-                    ty,
-                    &self.layout,
-                    self.mir_declarations,
-                    self.reg_span(dest),
-                )?
-                else {
-                    return Err(self.unsupported_reg(format!("parameter value `{value}`"), dest));
-                };
-                let constant = self.parameter_scalar(ctx, value, scalar, dest)?;
-                let store = StoreOp::new(ctx, constant, address);
-                self.append(ctx, store.get_operation(), Some(dest));
-                return Ok(());
-            }
-        };
-        let composed = self.struct_layout_of(&leaf_tys, dest)?;
-        for ((leaf, leaf_ty), offset) in leaves.into_iter().zip(&leaf_tys).zip(&composed.offsets) {
-            let leaf_address = if *offset == 0 {
-                address
-            } else {
-                self.gep_byte(ctx, address, *offset, dest)
-            };
-            self.store_parameter_value(ctx, leaf_address, leaf, leaf_ty, dest)?;
+            Target::Comptime { image, align } => self.image_symbol(ctx, image, *align, false, dest),
+            Target::Memory { .. } => Err(self.unsupported_reg(
+                "a static constant addressing owned memory".to_string(),
+                dest,
+            )),
         }
-        Ok(())
     }
 
     fn parameter_vector(
@@ -861,43 +790,4 @@ impl FnLowering<'_> {
             )),
         }
     }
-}
-
-/// The bytes one lane of `dtype` occupies in memory (a `bool` lane is a
-/// byte).
-const fn lane_bytes(dtype: Dtype) -> usize {
-    (dtype.bit_width() as usize).div_ceil(8)
-}
-
-/// One scalar lane of `dtype` at its native layout, little-endian, the bits
-/// the VM keeps for it: an integer wrapped to the lane, a float rounded to
-/// it.
-fn scalar_lane_bytes(dtype: Dtype, lane: &mojito_types::ct::CtLane) -> Vec<u8> {
-    use mojito_types::ct::CtLane;
-    let bits = match lane {
-        CtLane::Int(value) => *value as u64,
-        CtLane::Float(bits) => match dtype {
-            Dtype::Float16 => u64::from(mojito_common::float::f16_bits(f64::from_bits(*bits))),
-            Dtype::Float32 => u64::from((f64::from_bits(*bits) as f32).to_bits()),
-            _ => *bits,
-        },
-        CtLane::Bool(value) => u64::from(*value),
-    };
-    bits.to_le_bytes()[..lane_bytes(dtype)].to_vec()
-}
-
-/// The bytes a frozen pointer's memory holds when every slot is an
-/// initialized `UInt8` lane, as a string literal's are.
-fn frozen_bytes(slots: &[Option<mojito_types::ct::CtValue>]) -> Option<Vec<u8>> {
-    use mojito_types::ct::{CtLane, CtValue};
-    slots
-        .iter()
-        .map(|slot| match slot {
-            Some(CtValue::Simd {
-                dtype: mojito_ast::ast::Dtype::UInt8,
-                lanes,
-            }) if let [CtLane::Int(byte)] = lanes.as_slice() => u8::try_from(*byte).ok(),
-            _ => None,
-        })
-        .collect()
 }

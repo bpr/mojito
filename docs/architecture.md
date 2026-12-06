@@ -1804,7 +1804,8 @@ members with the binder symbolic, its template crosses MIR, and
 struct, or tuple binder to a `Const::Value` and a field of a struct-typed one
 (`ParamKind::Field`) to its constant. A `Const::Value` tuple is the nominal
 `Tuple` its register's checked type names, over the private pack storage
-(the VM's materializer, Pliron's `store_parameter_value`);
+(the shared materializer, `mojito_native_core::materialize`, which both
+backends store);
 a tuple-typed value parameter (`g[p: Tuple[Int, Int]]`) reads the same way.
 A tuple or struct value whose leaves include a `String`
 (`CtValue::is_constructed_parameter_value`) is the same typed constant
@@ -3461,7 +3462,9 @@ separate from a dangling pointer. Dead allocations and cycles reject
 explicitly. Each pointer freezes independently, so allocation aliasing is
 not preserved (R522). A `CtValue::StoreToMem` is a frozen reference into
 compile-time memory, upstream's `#lit.store_to_mem`: the value it reads,
-which thaw stores in fresh compile-time memory. It has no run-time form.
+which thaw stores in fresh compile-time memory. Its run-time form is the
+materializer's: compile-time memory holding the referent, never freed
+(Pliron's private `mjcomptime_<n>` global).
 A compile-time call of a callable returning a reference (a subscript
 `l[0]` spelled as its getter's application, `t.__getitem_param__[0]()`)
 is that application read by the parameter domain's `load_from_mem`
@@ -3470,9 +3473,10 @@ returns, into compile-time memory or the heap, as a `CtValue::StoreToMem`,
 over which the op folds to the referent.
 
 A `Const::Value` carries these values across the verified MIR waist. The
-VM's typed `thaw` and Pliron's `store_parameter_value` allocate fresh storage
-at each materialization, write initialized slots at the checked element
-type, and reconstruct nested strings. CTFE call arguments use the same VM
+VM and Pliron both store the shared materializer's image
+(`mojito_native_core::materialize`), allocating a frozen pointer's memory
+fresh at each materialization, with its initialized slots written at the
+checked element type, and a nested string as its static form. CTFE call arguments use the same VM
 thaw path before execution. Nominal collections retain their memory and
 layout rather than rerunning their constructors. The checker owns the
 `ImplicitlyCopyable` crossing rule; an explicit `materialize[...]()` can
