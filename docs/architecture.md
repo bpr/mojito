@@ -9700,8 +9700,14 @@ upstream's nested pipeline.
   a moving load that stays gives its slot a fresh value; a forwarding
   `var.use` of a memory-only type hands over storage, as upstream's
   `owned_in_mem` argument passes an address, and escapes.
-  `optimizeReadOnlyMemory` (R2073) and views through `ref.make` (R2074)
-  are not ported.
+  `optimizeReadOnlyMemory` (R2073) and views through `ref.make` are not
+  ported. On a body `lower-memory` lowered, the pass runs its lowered form
+  (`stack_reuse/lowered.rs`), `StackReuse.cpp` over
+  `pop.stack_allocation`s: an allocation starts uninitialized, a
+  `kgen.struct.gep`, `pop.array.gep`, `pop.offset`, or
+  `pop.pointer.bitcast` of it is an alias whose loads are its own, and a
+  redirected load reads the reused allocation through its view chain,
+  cloned before it.
 - **Which callees.** A callee in the caller's own component has no body
   to read (`Cycles::CallerComponent`, upstream's `canInlineCallee`), so a
   recursive callee inlines once into a caller outside its cycle and keeps

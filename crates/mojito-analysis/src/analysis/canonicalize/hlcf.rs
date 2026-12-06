@@ -37,7 +37,7 @@ pub(super) fn hlcf_patterns(
         let mut reads = vec![0_u32; function.n_regs as usize];
         count_register_reads(&mut function.body, &mut reads);
         let mut blocks = std::mem::take(&mut function.body);
-        let definitions = definition_counts(&mut blocks, function.n_regs);
+        let definitions = definition_counts(&mut blocks, function.n_regs, &function.entry_regs);
         let mut constants = HashMap::new();
         bool_constants(&blocks, &definitions, &mut constants);
         let mut walk = Walk {

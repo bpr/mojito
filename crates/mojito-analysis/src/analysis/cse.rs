@@ -32,7 +32,10 @@
 //! trivial value that runs no constructor or destructor (which upstream does
 //! not emit), where an instruction holding regions writes when its own kind
 //! does (a `try`) or what its regions hold does. A read that misses becomes the one later
-//! reads match.
+//! reads match. A lowered body's `pop.load` is such a read and its
+//! `pop.store` a write; its `kgen.struct.gep` and `pop.pointer.bitcast` are
+//! free of effects; and a `pop.stack_allocation`, whose effect is MLIR's
+//! `MemAlloc`, is never merged and is no write.
 //!
 //! Only a result of a register-passable trivial type
 //! ([`MirDeclarations::copy_is_identity`]) or a reference handle is merged,
@@ -42,7 +45,8 @@
 //! A value of any other type may own what a consuming reader takes. Each
 //! merged result and every operand of
 //! the matched instructions has one definition, which the walk has passed
-//! on the dominating path: MIR does not verify that a definition dominates
+//! on the dominating path (a lowered body defines its entry registers at
+//! its entry): MIR does not verify that a definition dominates
 //! its reads, and an operand redefined between the two would hold another
 //! value.
 
@@ -50,6 +54,7 @@ use super::canonicalize::{definition_counts, forward};
 use super::pre_elaboration::BodyPass;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
+use mojito_mir::mir::core::Effects;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, UseMode, instruction_regions,
@@ -70,14 +75,14 @@ pub const CSE: BodyPass = BodyPass {
 /// matches, or a read that one earlier in its block matches with no write
 /// between; its result's reads are renamed to the matched one's result.
 pub fn cse(_name: &str, function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
-    let definitions = definition_counts(&mut function.body, function.n_regs);
+    let definitions = definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
     let mut table = Table {
         declarations,
         reg_types: &function.reg_types,
         var_types: &function.var_tys,
         definitions,
         available: HashMap::new(),
-        defined: HashSet::new(),
+        defined: function.entry_regs.iter().map(|reg| reg.0).collect(),
         scope: Vec::new(),
         replaced: HashMap::new(),
         blocks: 0,
@@ -98,15 +103,6 @@ pub fn cse(_name: &str, function: &mut MirFunction, declarations: &MirDeclaratio
         .0
         .retain(|reg, _| !replaced.contains_key(reg));
     true
-}
-
-/// Whether `instruction` reads nothing but its operands, as an op MLIR's
-/// `MemoryEffectOpInterface` declares free of effects does: `cse` merges
-/// such an instruction wherever a dominating one matches it, and
-/// `hoist-trivial-invariants` moves it out of the regions that hold it.
-/// The core table's effects answer it ([`mojito_mir::mir::core::effects`]).
-pub(super) fn free_of_effects(instruction: &MirInstr, reg_types: &HashMap<u32, Ty>) -> bool {
-    mojito_mir::mir::core::effects(instruction, reg_types).free_of_effects()
 }
 
 /// The arguments of each region of `instruction`, in
@@ -295,8 +291,12 @@ impl Table<'_> {
     /// `MemoryEffectOpInterface` declares it.
     fn effect(&self, instruction: &MirInstr) -> Effect {
         let trivial = |ty: Option<&Ty>| ty.is_some_and(|ty| self.declarations.copy_is_identity(ty));
-        if free_of_effects(instruction, self.reg_types) {
+        let effects = mojito_mir::mir::core::effects(instruction, self.reg_types);
+        if effects.free_of_effects() {
             return Effect::Free;
+        }
+        if effects == Effects::ALLOCATES {
+            return Effect::Nested;
         }
         match instruction {
             MirInstr::If { .. }
@@ -355,7 +355,8 @@ enum Effect {
     /// It may write.
     Write,
     /// Nothing of its own, besides what any region it holds does, which the
-    /// walk counts: a structured control-flow op, a declaration, or a copy
-    /// or drop that runs no code.
+    /// walk counts: a structured control-flow op, a declaration, a copy or
+    /// drop that runs no code, or a `pop.stack_allocation`, whose fresh
+    /// storage MLIR never merges and which writes nothing.
     Nested,
 }

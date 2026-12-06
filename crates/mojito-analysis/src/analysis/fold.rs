@@ -79,7 +79,7 @@ pub(super) fn materialize_constants(
     declarations: &MirDeclarations,
     only: Option<&HashSet<u32>>,
 ) -> usize {
-    let definitions = definition_counts(&mut function.body, function.n_regs);
+    let definitions = definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
     let mut plan = Plan {
         reg_types: &function.reg_types,
         declarations,

@@ -3,7 +3,9 @@
 //! and a `Canonicalizer` on each generator.
 //!
 //! Each register takes a lattice value: unknown, one constant, or
-//! overdefined. The body is walked region by region, as `SCCP` walks `hlcf`
+//! overdefined. A lowered body's entry registers start overdefined, as
+//! `SCCP` marks the entry arguments of a callable it cannot see every
+//! call of; a `pop.load` result is overdefined, as any other op's. The body is walked region by region, as `SCCP` walks `hlcf`
 //! through `getEntryTargets` and `getBranchTargets`: an `if` enters only the
 //! arm a constant condition takes, or the first elif's condition region
 //! when it is false, and an `if.elifcond.yield` enters its arm, the next
@@ -65,8 +67,14 @@ pub const SCCP: BodyPass = BodyPass {
 /// Propagate `function`'s constants over its executable regions and replace
 /// each instruction they decide by its constant; returns whether any was.
 pub fn sccp(_name: &str, function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
+    let mut lattice = vec![Lattice::Unknown; function.n_regs as usize];
+    for reg in &function.entry_regs {
+        if let Some(value) = lattice.get_mut(reg.0 as usize) {
+            *value = Lattice::Overdefined;
+        }
+    }
     let mut solver = Solver {
-        lattice: vec![Lattice::Unknown; function.n_regs as usize],
+        lattice,
         reg_types: &function.reg_types,
         declarations,
         changed: true,

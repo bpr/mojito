@@ -9,7 +9,7 @@
 //! owned part of it), a store (a `var.store`, or a `place.store` of the
 //! slot or of an owned part), or a lifetime marker (`var.declare`, and a
 //! `drop.var` or `var.consume` of a type whose copy is the identity, which
-//! runs no code). A borrow, a `ref.make` (R2074), a projection through a
+//! runs no code). A borrow, a `ref.make`, a projection through a
 //! pointer or reference, a constructor's run, a destructor's, or a
 //! forwarding `var.use` of a memory-only type whose register is not only
 //! stored, which hands the slot's storage to its consumer as upstream
@@ -48,6 +48,12 @@
 //! Upstream's `optimizeReadOnlyMemory`, which promotes a slot stored once
 //! from a large `pop.array` constant to a global constant, is not ported
 //! (R2073).
+//!
+//! A body `lower-memory` lowered ([`MirFunction::is_lowered`]) has no slot;
+//! its allocations are `pop.stack_allocation`s, and the pass runs its
+//! lowered form over them, upstream's `StackReuse.cpp` itself, where a
+//! view of an allocation (a GEP, an offset, or a bitcast) is an alias of
+//! it rather than an escape.
 
 use super::canonicalize::definition_counts;
 use super::pre_elaboration::BodyPass;
@@ -62,6 +68,8 @@ use mojito_mir::mir::{
 use mojito_types::types::{Ty, TyKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod lowered;
+
 /// The pass, under upstream's flag spelling.
 pub const STACK_REUSE: BodyPass = BodyPass {
     name: "stack-reuse",
@@ -75,6 +83,9 @@ pub fn stack_reuse(
     function: &mut MirFunction,
     declarations: &MirDeclarations,
 ) -> bool {
+    if function.is_lowered() {
+        return lowered::stack_reuse(function);
+    }
     let analysis = Analysis::of(function, declarations);
     if analysis.slots.is_empty() {
         return false;
@@ -182,7 +193,8 @@ struct Allocation {
 
 impl Analysis {
     fn of(function: &mut MirFunction, declarations: &MirDeclarations) -> Self {
-        let definitions = definition_counts(&mut function.body, function.n_regs);
+        let definitions =
+            definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
         let mut reads = vec![0_u32; function.n_regs as usize];
         count_register_reads(&mut function.body, &mut reads);
         let mut stores = vec![0_u32; function.n_regs as usize];

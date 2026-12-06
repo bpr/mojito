@@ -81,16 +81,6 @@ stores in R2866–R2875, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2869 M4: `stack-reuse` and the effect-based passes cannot run on
-  lowered MIR**
-
-  M4 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-  - Port upstream's `StackReuse.cpp` as the lowered form of `stack-reuse`.
-  - `cse`, `canonicalize`, `sccp`, `simplify-cf`, and
-    `hoist-trivial-invariants` take the lowered ops through their effects.
-  - Depends on R2868.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2870 M5: The inliner and `lower-arg-conventions` cannot run on
   lowered MIR**
 
@@ -108,6 +98,10 @@ stores in R2866–R2875, one entry per slice of
     `MANDATORY_PIPELINE`.
   - Acceptance: an unchanged release run sweep. A `measure` change is
     filed.
+  - Probe (from R2074): an inlined `ref self` accessor reading a field of a
+    memory-only local copied from another keeps one allocation in concrete
+    MIR, as the lowered `stack-reuse` already does in
+    `tests/mir_passes/stack-reuse/lowered_view_reads.mir`.
   - Depends on R2870 and R2875.
   - Model: Opus, Not Planned.
 
@@ -200,23 +194,6 @@ stores in R2866–R2875, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**
-
-  Upstream's `StackReuse` follows a stack allocation's views
-  (`kgen.struct.gep`, `pop.array_gep`, `pop.offset`, `pop.pointer.bitcast`)
-  and counts a load or store through one as the allocation's own, but
-  Mojito's `stack-reuse` treats any `ref.make` of a slot as an escape.
-  - A `ref.make` whose register only `ref.read` and `ref.write` take is
-    such a view; `mem-2-reg` already reads it so (`slot_use`'s
-    `Mention::Address`).
-  - The rewrite must clone the `ref.make` onto the reused slot at each
-    redirected read, as upstream's `processRegion` clones the GEP chain.
-  - Probe: an inlined `ref self` accessor reading a field of a
-    memory-only local copied from another keeps both slots in concrete
-    MIR.
-  - Depends on R2869 (M4 ports upstream's `StackReuse`, which may close it).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2073 `stack-reuse` has no `optimizeReadOnlyMemory`**
 
   Upstream's `StackReuse` ends by promoting a non-escaping stack
@@ -229,7 +206,9 @@ stores in R2866–R2875, one entry per slice of
   - Probe: a function storing a large compile-time `InlineArray` of
     `Int` into a local and only reading it keeps the slot and its store
     in concrete MIR.
-  - Depends on R2869 (M4 ports upstream's `StackReuse`, which may close it).
+  - The M4 port of `StackReuse` (`analysis/stack_reuse/lowered.rs`) left
+    it out for this gap; the peephole belongs at the end of that form.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R1429 An erased (`_REMOVED_ARG`) instance spells a capturing

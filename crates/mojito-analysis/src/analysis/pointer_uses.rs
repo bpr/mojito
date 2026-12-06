@@ -1,13 +1,14 @@
 //! The users of each register of a lowered body, by how each uses it: the
-//! use lists upstream's `SROA` and `Mem2Reg` walk from a
-//! `pop.stack_allocation` (`alloc->getUsers()`), and from the GEPs, loads,
-//! and bitcasts of its address.
+//! use lists upstream's `SROA`, `Mem2Reg`, and `StackReuse` walk from a
+//! `pop.stack_allocation` (`alloc->getUsers()`), and from the GEPs,
+//! offsets, loads, and bitcasts of its address.
 
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, ErrorSlot, MirBlock, MirFunction, MirInstr, Reg, instruction_regions_mut,
     instruction_regs_mut, terminator_regs,
 };
+use mojito_types::mlir::PopOp;
 use mojito_types::types::{Ty, TyKind, erase_origins};
 use std::collections::HashMap;
 
@@ -42,6 +43,8 @@ pub(super) enum PointerUse {
     ArrayGep { dest: Reg, index: Reg },
     /// `pop.pointer.bitcast` of it into `dest`.
     Bitcast { dest: Reg },
+    /// `pop.offset` of it by the register `delta` into `dest`.
+    Offset { dest: Reg, delta: Reg },
     /// `field.get` of its field `name` into `dest`: upstream's
     /// `kgen.struct.extract` of a declared struct's field.
     Field { dest: Reg, name: String },
@@ -154,6 +157,21 @@ impl Census {
             }
             MirInstr::PointerBitcast { dest, value } => {
                 (*value, PointerUse::Bitcast { dest: *dest })
+            }
+            MirInstr::Pop {
+                dest,
+                op: PopOp::Offset,
+                operands,
+                ..
+            } if operands.len() == 2 => {
+                self.add(operands[1], region, PointerUse::Other);
+                (
+                    operands[0],
+                    PointerUse::Offset {
+                        dest: *dest,
+                        delta: operands[1],
+                    },
+                )
             }
             MirInstr::GetField { dest, base, field } => (
                 *base,

@@ -1,0 +1,104 @@
+  functions: [
+      fn {
+        name: take,
+        registers: 6,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r4],
+        param_types: [kgen_simd { dtype: float32, width: 4 }],
+        owned_params: [true],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(kgen_simd { dtype: float32, width: 4 }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(99))] } }, reg_type { reg: %r1, type: kgen_simd { dtype: float32, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r3, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r4, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r5, type: kgen_pointer { element: kgen_simd { dtype: float32, width: 4 } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 180, end: 182, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 180, end: 182, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 180, end: 182, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 194, end: 195, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r5, name: v },
+              pop.store { value: %r4, pointer: %r5 },
+              const { dest: %r0, value: int_literal(99) },
+              literal.materialize { dest: %r1, value: %r0, target: kgen_simd { dtype: float32, width: 1 } },
+              simd.make { dest: %r2, dtype: float32, width: 4, elems: [%r1] },
+              pop.store { value: %r2, pointer: %r5 },
+              pop.load { dest: %r3, pointer: %r5 }
+            ],
+            terminator: return { value: present(%r3) }
+          }
+        ]
+      },
+      fn {
+        name: splats,
+        registers: 12,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r8],
+        param_types: [kgen_simd { dtype: float32, width: 1 }],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(kgen_simd { dtype: float32, width: 4 }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: float32, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r2, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r3, type: kgen_simd { dtype: float32, width: 1 } }, reg_type { reg: %r5, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r6, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r7, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r8, type: kgen_simd { dtype: float32, width: 1 } }, reg_type { reg: %r9, type: kgen_pointer { element: kgen_simd { dtype: float32, width: 1 } } }, reg_type { reg: %r10, type: kgen_pointer { element: kgen_simd { dtype: float32, width: 4 } } }, reg_type { reg: %r11, type: kgen_pointer { element: kgen_simd { dtype: float32, width: 4 } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 288, end: 289, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 265, end: 290, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 260, end: 291, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 327, end: 328, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 341, end: 342, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 345, end: 346, origin: absent }) }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 341, end: 346, origin: absent }) }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r9, name: a },
+              pop.store { value: %r8, pointer: %r9 },
+              pop.stack_allocation { dest: %r10, name: u },
+              pop.stack_allocation { dest: %r11, name: w },
+              pop.load { dest: %r0, pointer: %r9 },
+              simd.make { dest: %r1, dtype: float32, width: 4, elems: [%r0] },
+              call { dest: %r2, func: take, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.store { value: %r2, pointer: %r10 },
+              pop.store { value: %r1, pointer: %r11 },
+              pop.load { dest: %r5, pointer: %r10 },
+              pop.load { dest: %r6, pointer: %r11 },
+              binary { op: add, dest: %r7, a: %r5, b: %r6, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: present(%r7) }
+          }
+        ]
+      },
+      fn {
+        name: fields,
+        registers: 7,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r3],
+        param_types: [struct_type { name: P, arguments: [] }],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(kgen_simd { dtype: float32, width: 4 }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r2, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r3, type: struct_type { name: P, arguments: [] } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: P, arguments: [] } } }, reg_type { reg: %r5, type: kgen_pointer { element: kgen_simd { dtype: float32, width: 4 } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 404, end: 407, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 404, end: 413, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r4, name: p },
+              pop.store { value: %r3, pointer: %r4 },
+              kgen.struct.gep { dest: %r5, container: %r4, index: 1 },
+              pop.load { dest: %r0, pointer: %r5 },
+              binary { op: add, dest: %r2, a: %r0, b: %r0, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: present(%r2) }
+          }
+        ]
+      }
+  ]

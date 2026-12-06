@@ -1,0 +1,51 @@
+mojito-mir 1.263
+artifact {
+  features: [],
+  files: [
+  ],
+  traits: [],
+  structs: [
+    struct { name: P, fields: [field { name: x, type: Int }, field { name: v, type: kgen_simd { dtype: float32, width: 4 } }], fieldwise_init: true, param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: TrivialRegisterPassable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], register_passable: true }
+  ],
+  decls: [
+    decl { lowered_name: view_reads, param_names: [p], param_types: [struct_type { name: P, arguments: [] }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: kgen_simd { dtype: float32, width: 4 }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: view_reads,
+        registers: 9,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        param_types: [struct_type { name: P, arguments: [] }],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(kgen_simd { dtype: float32, width: 4 }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: struct_type { name: P, arguments: [] } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: P, arguments: [] } } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: P, arguments: [] } } }, reg_type { reg: %r3, type: struct_type { name: P, arguments: [] } }, reg_type { reg: %r4, type: kgen_pointer { element: kgen_simd { dtype: float32, width: 4 } } }, reg_type { reg: %r5, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r6, type: kgen_pointer { element: kgen_simd { dtype: float32, width: 4 } } }, reg_type { reg: %r7, type: kgen_simd { dtype: float32, width: 4 } }, reg_type { reg: %r8, type: kgen_simd { dtype: float32, width: 4 } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r1, name: a },
+              pop.store { value: %r0, pointer: %r1 },
+              pop.stack_allocation { dest: %r2, name: b },
+              pop.load { dest: %r3, pointer: %r1 },
+              pop.store { value: %r3, pointer: %r2 },
+              kgen.struct.gep { dest: %r4, container: %r2, index: 1 },
+              pop.load { dest: %r5, pointer: %r4 },
+              kgen.struct.gep { dest: %r6, container: %r1, index: 1 },
+              pop.load { dest: %r7, pointer: %r6 },
+              binary { op: add, dest: %r8, a: %r5, b: %r7, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: present(%r8) }
+          }
+        ]
+      }
+  ]
+}

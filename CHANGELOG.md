@@ -1483,6 +1483,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `stack-reuse` now also runs on MIR that `lower-memory` lowered, as a
+  port of upstream's `StackReuse.cpp` that follows an allocation's GEPs,
+  offsets, and bitcasts as aliases of it, the fourth slice of
+  `docs/memory-lowering-plan.md` (M4, R2869). `cse`, `sccp`, and
+  `hoist-trivial-invariants` now read a lowered body's entry registers as
+  defined at its entry, so `sccp` no longer folds a loop value an entry
+  register feeds, and `cse` no longer merges two `pop.stack_allocation`s.
+  No pipeline runs these forms on lowered MIR yet.
 - `sroa` and `mem-2-reg` now also run on MIR that `lower-memory` lowered,
   as ports of upstream's `SROA.cpp` and `Mem2Reg.cpp` over
   `pop.stack_allocation`s, the third slice of

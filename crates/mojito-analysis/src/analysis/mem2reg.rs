@@ -314,7 +314,8 @@ struct Facts {
 
 impl Facts {
     fn of(function: &mut MirFunction) -> Self {
-        let definitions = definition_counts(&mut function.body, function.n_regs);
+        let definitions =
+            definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
         let mut reads = vec![0_u32; function.n_regs as usize];
         count_register_reads(&mut function.body, &mut reads);
         let mut closures = HashSet::new();

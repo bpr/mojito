@@ -1,0 +1,35 @@
+  functions: [
+      fn {
+        name: escape_kept,
+        registers: 7,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        param_types: [struct_type { name: P, arguments: [] }],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(kgen_simd { dtype: float32, width: 4 }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: struct_type { name: P, arguments: [] } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: P, arguments: [] } } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: P, arguments: [] } } }, reg_type { reg: %r3, type: struct_type { name: P, arguments: [] } }, reg_type { reg: %r4, type: kgen_pointer { element: kgen_simd { dtype: float32, width: 4 } } }, reg_type { reg: %r5, type: kgen_simd { dtype: float32, width: 4 } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r1, name: a },
+              pop.store { value: %r0, pointer: %r1 },
+              pop.stack_allocation { dest: %r2, name: b },
+              pop.load { dest: %r3, pointer: %r1 },
+              pop.store { value: %r3, pointer: %r2 },
+              kgen.struct.gep { dest: %r4, container: %r2, index: 1 },
+              pop.load { dest: %r5, pointer: %r4 }
+            ],
+            terminator: return { value: present(%r5) }
+          }
+        ]
+      }
+  ]

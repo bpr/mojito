@@ -4,8 +4,8 @@
 //! An allocation is promoted when every user is a `pop.load` through it or
 //! a `pop.store` through it of a value other than its address
 //! (`canPromote`), each of the allocation's type, origins aside, and each
-//! stored value defined once or an entry register, as a lowered body's
-//! registers are. Upstream asks nothing of the type, and neither does this
+//! stored value defined once, an entry register included, as a lowered
+//! body's registers are. Upstream asks nothing of the type, and neither does this
 //! form: the slot form's test of a trivially register-passable type guards
 //! a read that runs a copy constructor, which a load never does.
 //!
@@ -31,8 +31,7 @@ use std::rc::Rc;
 /// any was.
 pub(super) fn mem_2_reg(function: &mut MirFunction) -> bool {
     let census = Census::of(function);
-    let definitions = definition_counts(&mut function.body, function.n_regs);
-    let entry: HashSet<u32> = function.entry_regs.iter().map(|reg| reg.0).collect();
+    let definitions = definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
     let mut regions = Vec::new();
     collect_regions(&function.body, None, &mut regions, &mut 0);
     let mut promoted = BTreeSet::new();
@@ -46,8 +45,7 @@ pub(super) fn mem_2_reg(function: &mut MirFunction) -> bool {
         let promotable = uses.iter().all(|(_, used)| match used {
             PointerUse::Load { dest } => typed(function, *dest, &element),
             PointerUse::Store { value } => {
-                typed(function, *value, &element)
-                    && (entry.contains(&value.0) || definitions.get(value.0 as usize) == Some(&1))
+                typed(function, *value, &element) && definitions.get(value.0 as usize) == Some(&1)
             }
             _ => false,
         });

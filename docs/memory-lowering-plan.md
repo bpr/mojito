@@ -2,8 +2,8 @@
 
 **Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. M1
 (R2866) landed 2026-12-05, and M2 (R2867) landed for the VM the same day,
-its native half filed as R2875. M3 (R2868) landed the same day; the rest
-are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+its native half filed as R2875. M3 (R2868) and M4 (R2869) landed the
+same day; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -302,13 +302,35 @@ Every slice that adds or removes an op bumps the MIR text schema.
     all of whose bodies are lowered with `verify_lowered` too.
   - A raise edge's error slot now reads back from text as an address.
 
-### M4. Stack reuse and the effect-based passes over the lowered ops (R2869)
+### M4. Stack reuse and the effect-based passes over the lowered ops (R2869, landed)
 
 - Port `StackReuse.cpp`'s potential-value analysis, with views as aliases,
-  as the lowered form of `stack-reuse`. It subsumes R2073 and R2074.
+  as the lowered form of `stack-reuse`. It subsumes R2074; R2073 stays
+  open (below).
 - `cse`, `canonicalize`, `sccp`, `simplify-cf`, and
   `hoist-trivial-invariants` take the lowered ops through their core
   effects.
+- As landed:
+  - `stack-reuse` runs its lowered form (`analysis/stack_reuse/lowered.rs`)
+    on a lowered body: `runAnalysis`, `scanRegion`, and `processRegion`
+    over the use census, which now records `pop.offset` as a view. A load
+    of an elided allocation reads the reused one through its view chain,
+    cloned before the load. An allocation nothing loads is elided with its
+    stores, as upstream's is.
+  - Two allocations serve each other's loads only at one pointer type, and
+    a stored or loaded register counts as a potential value only when it
+    has one definition, since MIR is not SSA.
+  - `optimizeReadOnlyMemory` is not ported: MIR still has no global
+    constant of an array parameter constant (R2073). R2074's shape, a
+    `ref self` read of a copied local, is the lowered form's view case; its
+    concrete-MIR probe closes when M6 runs the form (R2871).
+  - A lowered body's entry registers are defined once, at its entry
+    (`definition_counts`). So `cse` merges a GEP of one, `sccp` starts
+    them overdefined, and `hoist-trivial-invariants` moves an instruction
+    reading one out of a loop.
+  - `cse` neither merges a `pop.stack_allocation` (MLIR's `MemAlloc`) nor
+    counts one as a write. `canonicalize` erases an unused allocation or
+    load as trivially dead, and `simplify-cf` reads no memory op.
 
 ### M5. The inliner and argument lowering over the lowered ops (R2870)
 

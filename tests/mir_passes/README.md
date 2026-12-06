@@ -55,9 +55,11 @@ below. Labels are `<pass>/<case>.mir`, so the reports hold no machine path.
 
 ## Lowered cases
 
-A `sroa` or `mem-2-reg` case named `lowered_*` is in lowered form: no slot,
-one entry register per parameter, and memory as `pop.stack_allocation`s,
-GEPs, loads, and stores, which each pass reads through its lowered form.
+A case named `lowered_*` is in lowered form: no slot, one entry register
+per parameter, and memory as `pop.stack_allocation`s, GEPs, loads, and
+stores. `sroa`, `mem-2-reg`, and `stack-reuse` read it through their
+lowered forms; `cse`, `canonicalize`, `sccp`, `simplify-cf`, and
+`hoist-trivial-invariants` through the ops' effects.
 Write one from a slot-form case of a concrete body: remove its `drop.var`
 and `consume.var` lines, which concrete MIR holds none of, then
 `mojito opt --pass lower-lit --pass lower-memory case.pre.mir >

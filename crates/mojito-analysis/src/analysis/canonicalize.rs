@@ -158,9 +158,15 @@ fn erase_trivial_drops(
 }
 
 /// How many times `blocks` and their regions define each of `n_regs`
-/// registers.
-pub(super) fn definition_counts(blocks: &mut MirBlock, n_regs: u32) -> Vec<u32> {
+/// registers, each of a lowered body's `entry` registers once, as
+/// upstream's entry block defines its arguments.
+pub(super) fn definition_counts(blocks: &mut MirBlock, n_regs: u32, entry: &[Reg]) -> Vec<u32> {
     let mut definitions = vec![0_u32; n_regs as usize];
+    for reg in entry {
+        if let Some(count) = definitions.get_mut(reg.0 as usize) {
+            *count += 1;
+        }
+    }
     visit_blocks(blocks, &mut |block| {
         for instruction in &block.instrs {
             let mut results = Vec::new();
@@ -205,7 +211,7 @@ fn fold_constants(function: &mut MirFunction, declarations: &MirDeclarations) ->
 
 /// The folded constant each singly defined register of `function` holds.
 fn folded_constants(function: &mut MirFunction) -> HashMap<u32, Const> {
-    let definitions = definition_counts(&mut function.body, function.n_regs);
+    let definitions = definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
     let mut constants = HashMap::new();
     visit_blocks(&mut function.body, &mut |block| {
         for instruction in &block.instrs {
@@ -271,9 +277,10 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
         body: blocks,
         reg_types,
         n_regs,
+        entry_regs,
         ..
     } = function;
-    let definitions = definition_counts(blocks, *n_regs);
+    let definitions = definition_counts(blocks, *n_regs, entry_regs);
     let mut reads = vec![0_u32; *n_regs as usize];
     count_register_reads(blocks, &mut reads);
     let mut closures = HashSet::new();
@@ -601,7 +608,7 @@ fn erase_dead(
 /// callee was forwarded to its constant already; one read out of a slot
 /// is not a known callee.
 fn fold_known_callees(function: &mut MirFunction, declarations: &MirDeclarations) -> usize {
-    let definitions = definition_counts(&mut function.body, function.n_regs);
+    let definitions = definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
     let mut callees = HashMap::new();
     visit_blocks(&mut function.body, &mut |block| {
         for instruction in &block.instrs {

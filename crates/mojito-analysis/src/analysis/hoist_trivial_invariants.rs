@@ -9,8 +9,11 @@
 //! operands are all defined outside the instruction holding the region, is
 //! moved to the earliest point its operands allow: just after the
 //! definition of the operand every other operand's definition dominates,
-//! or to the start of the region whose argument that operand is, or to the
-//! function's entry when it has no operand. An instruction moved out of an
+//! or to the start of the region whose argument that operand is (a lowered
+//! body's entry registers are its body's arguments), or to the function's
+//! entry when it has no operand. A `pop.stack_allocation` allocates and a
+//! `pop.load` reads, so neither moves; a `kgen.struct.gep` or
+//! `pop.pointer.bitcast` is pure and moves. An instruction moved out of an
 //! inner region is not visited again for the region it lands in, as
 //! upstream's pre-order walk has passed it; one moved out first is an
 //! operand defined outside for those after it, so a chain of invariants
@@ -59,7 +62,7 @@ pub fn hoist_trivial_invariants(
     function: &mut MirFunction,
     declarations: &MirDeclarations,
 ) -> bool {
-    let definitions = definition_counts(&mut function.body, function.n_regs);
+    let definitions = definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
     let mut walk = Walk {
         declarations,
         reg_types: &function.reg_types,
@@ -69,7 +72,7 @@ pub fn hoist_trivial_invariants(
         fresh: 0,
         hoisted: 0,
     };
-    walk.block(&mut function.body, 0, false, &[]);
+    walk.block(&mut function.body, 0, false, &function.entry_regs);
     timing::count("hoisted_instructions", walk.hoisted);
     walk.hoisted > 0
 }
