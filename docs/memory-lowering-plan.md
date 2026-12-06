@@ -448,9 +448,11 @@ Every slice that adds or removes an op bumps the MIR text schema.
     allocation. So an `@inline(.always)` `caller_site()` still inlines and
     reports its caller (`assets/ok/reflection_source_location.mojo`).
   - It keeps a call whose operand is not the parameter's type as a load
-    or store sees it (`verify::accessible_as`). The elaborator spells a
-    homogeneous collector's `VariadicList` operand by its template name
-    and the parameter by its instance's (R2876).
+    or store sees it (`verify::accessible_as`). The elaborator types
+    every register and slot of a reflected field-name list's construction
+    by the instance's bindings (`mono::array_display_construction`), so
+    the `VariadicList` its list-literal initializer takes is the instance
+    the parameter names and the call splices (R2876).
   - A lowered body has many more registers than its slot form had, so a
     walk over an instruction's reads skips its results with one pass
     (`mir::instruction_read_regs_mut`), and `cse` and

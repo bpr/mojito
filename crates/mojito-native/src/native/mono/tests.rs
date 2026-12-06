@@ -812,6 +812,47 @@ fn a_homogeneous_variadic_has_one_instance_for_every_arity() {
 }
 
 #[test]
+fn a_reflected_field_name_list_spells_its_collector_by_the_instance() {
+    let source = "@fieldwise_init\n\
+                  struct Point(ImplicitlyCopyable, Writable):\n\
+                  \x20   var x: Int\n\
+                  \n\
+                  def main():\n\
+                  \x20   print(String(Point(6)))\n";
+    let compiled = mojito::Compiler::default()
+        .with_snippet_module_scope()
+        .compile_source(source, std::path::Path::new("mono_test.mojo"))
+        .expect("compile the reflecting program");
+    let concrete = compiled.concrete_mir().expect("elaborate the program");
+    let (name, _) = concrete
+        .program
+        .functions
+        .iter()
+        .find(|(name, _)| name.starts_with("Writable.write_to$mono$TPoint"))
+        .expect("the reflecting `write_to` instance");
+    let template_spelled: Vec<String> = concrete
+        .program
+        .functions
+        .iter()
+        .flat_map(|(name, function)| {
+            function
+                .reg_types
+                .values()
+                .chain(function.var_tys.values())
+                .map(ToString::to_string)
+                .filter(|ty| ty.contains("VariadicList["))
+                .map(move |ty| format!("{name}: {ty}"))
+        })
+        .collect();
+    assert_eq!(
+        template_spelled,
+        Vec::<String>::new(),
+        "`{name}` builds its field names' `VariadicList` as the instance its \
+         initializer's parameter names"
+    );
+}
+
+#[test]
 fn subscript_value_parameters_join_the_accessor_instance_identity() {
     let source = "def main():\n\
                   \x20   var pair: Tuple[Int, Int] = (10, 32)\n\

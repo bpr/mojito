@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The elaborator types a reflected field-name list's construction by the
+  instance's bindings, so the `VariadicList` that
+  `Writable.write_to`'s default passes `Array`'s list-literal initializer
+  is the instance the parameter names, and the post-elaboration splice
+  inlines the call instead of keeping it (R2876).
 - `call_location()` and `debug_assert` now run where a
   `Tuple[index, index, !kgen.string]` is destroyed, instead of failing
   elaboration with "deinit receiver destroys … of memory-only type": a

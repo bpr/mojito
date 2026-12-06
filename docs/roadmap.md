@@ -66,32 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2876 The elaborator spells a homogeneous collector's
-  `VariadicList` operand by its template name**
-
-  A spread call's collector operand keeps the template's struct name,
-  `VariadicList[true, …, String, true]`, while the instance's parameter is
-  spelled by the instance's name, `VariadicList$mono$Vtrue$TString$Vtrue`.
-  Upstream has one type for both.
-  - The splice (`analysis/inline_parametric/splice.rs`) keeps
-    such a call, since storing the operand into the parameter's storage
-    fails `pop.store` verification (`verify::accessible_as`).
-  - Probe: `assets/ok/bracket_function_application.mojo`'s
-    `Writable.write_to$mono$TPoint$TString` keeps its call of
-    `Array$mono$TString$V1.__init__…__list_literal__`, whose operand
-    `%r215` is spelled `VariadicList`.
-  - Admitting such a call in `entry_bindings` fails verification in
-    eight `assets/ok` fixtures: this one, `print_library_keywords`,
-    `repr_library_function`, `string_format_declared`,
-    `where_refined_bound_members`, `writable_extra_write_to_overload`,
-    `writable_string_writer_type`, and `writable_trait_library`.
-  - Fix: respell the collector's type to its instance in the elaborator
-    (`crates/mojito-native/src/native/mono/spread.rs`), as it respells
-    every other struct type.
-  - Found while landing R2871 (2026-12-05).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2878 `canonicalize` re-walks a whole lowered body every round**
 
   Since R2871, `assets/extensions/ok/union_many_cases.mojo` compiles in
