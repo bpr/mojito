@@ -13,8 +13,9 @@
 //! `array.gep`, `pop.offset`, and `pop.variant.bitcast` ops from its
 //! root's address, a load of a stored pointer where it reads through one,
 //! and a `rebind` step a `kgen.rebind` (`value.rebind`) of the address; a
-//! template's field or `Variant` step at a parameter index keeps that
-//! parameter as its GEP's index, which the elaborator closes. A slot or
+//! template's field, `Variant`, or pack element step at a parameter index
+//! keeps that parameter as its GEP's index, which the elaborator closes,
+//! as does an element of a pack still open (`Tuple[*Ts]`). A slot or
 //! place access becomes a `pop.load` or a `pop.store`, and
 //! `ref.read` and `ref.write` are those ops. A move is a plain load, as at
 //! the pin. A raise edge, a `try`, and the function name the address of
@@ -224,7 +225,7 @@ fn lower_function(
         function.error_slot,
     );
     let in_loop = looped.values().flatten().copied().collect();
-    let int_consts = int_constants(&function.body);
+    let index_consts = index_constants(&function.body);
     let mut body = std::mem::take(&mut function.body);
     let reg_types = std::mem::take(&mut function.reg_types);
     let locals = residual.then(|| MirFunction {
@@ -251,7 +252,7 @@ fn lower_function(
             addresses: Vec::new(),
             made: HashMap::new(),
             bound: HashMap::new(),
-            int_consts,
+            index_consts,
             n_regs: function.n_regs,
             reg_types,
         };
@@ -313,8 +314,10 @@ struct Lowering<'a> {
     /// The place each reference binding binds, by its slot, when it
     /// binds a made reference.
     bound: HashMap<VarId, (MirPlace, Ty)>,
-    /// The `Int` constants of the function's registers.
-    int_consts: HashMap<u32, i64>,
+    /// The index attribute each register holding an `Int` constant or a
+    /// compile-time parameter reads as: the index a pack element's
+    /// `kgen.struct.gep` takes.
+    index_consts: HashMap<u32, FieldIndex>,
     n_regs: u32,
     reg_types: HashMap<u32, Ty>,
 }
@@ -921,12 +924,36 @@ impl Lowering<'_> {
                 Proj::Index(reg) => {
                     if let TyKind::Tuple(elements) | TyKind::RuntimePack(elements) = ty.kind() {
                         let elements = elements.clone();
-                        if spreads_open_pack(&elements) {
-                            return Err(format!(" of an element of the open pack `{ty}`"));
-                        }
-                        if let Some(element) = self.constant_index(*reg, elements.len()) {
-                            (address, ty) = self.element_address(address, &ty, element, out)?;
-                            continue;
+                        let open = spreads_open_pack(&elements);
+                        match self.index_attr(*reg).cloned() {
+                            Some(FieldIndex::Known(element))
+                                if !open && element < elements.len() =>
+                            {
+                                (address, ty) = self.element_address(address, &ty, element, out)?;
+                                continue;
+                            }
+                            // An element at a parameter index, or of a pack
+                            // whose length is still open, is the type the
+                            // place records, at the index the elaborator
+                            // closes, as upstream's `lit.ref.pack.get`.
+                            Some(index) if open || index.is_symbolic() => {
+                                let element = recorded_step_ty(place, step)?;
+                                let dest = self.fresh(kgen_pointer(element.clone()));
+                                out.push(MirInstr::StructGep {
+                                    dest,
+                                    container: address,
+                                    index,
+                                });
+                                address = dest;
+                                ty = element;
+                                continue;
+                            }
+                            _ if open => {
+                                return Err(format!(
+                                    " of an element of the open pack `{ty}` by a run-time index"
+                                ));
+                            }
+                            _ => {}
                         }
                         // An empty pack's projection is never reached; it
                         // keeps the type the place records.
@@ -1314,10 +1341,11 @@ impl Lowering<'_> {
             .ok_or_else(|| format!(" of `{ty}`'s absent field `{field}`"))
     }
 
-    /// The element of a `len`-element pack the constant `index` names.
-    fn constant_index(&self, index: Reg, len: usize) -> Option<usize> {
-        let value = self.int_consts.get(&index.0).copied()?;
-        usize::try_from(value).ok().filter(|value| *value < len)
+    /// The index attribute the register `index` holds, a known position or
+    /// a parameter the elaborator closes, as upstream's `lit.ref.pack.get`
+    /// takes its index.
+    fn index_attr(&self, index: Reg) -> Option<&FieldIndex> {
+        self.index_consts.get(&index.0)
     }
 
     /// Whether `place` is a whole slot holding an address by declaration.
@@ -1607,19 +1635,36 @@ impl Census {
     }
 }
 
-/// The `Int` constants `block`'s registers hold, its regions' included.
-fn int_constants(block: &MirBlock) -> HashMap<u32, i64> {
+/// The index attributes `block`'s registers hold, its regions' included:
+/// each non-negative `Int` constant's position, and each compile-time
+/// parameter's (a `comptime for` variable's) expression, or its position
+/// where it folds to one.
+fn index_constants(block: &MirBlock) -> HashMap<u32, FieldIndex> {
     let mut constants = HashMap::new();
     for instruction in &block.instrs {
-        if let MirInstr::Const {
-            dest,
-            k: Const::Int(value) | Const::Value(mojito_types::ct::CtValue::Int(value)),
-        } = instruction
-        {
-            constants.insert(dest.0, *value);
+        let index = match instruction {
+            MirInstr::Const {
+                dest,
+                k: Const::Int(value) | Const::Value(mojito_types::ct::CtValue::Int(value)),
+            } => usize::try_from(*value)
+                .ok()
+                .map(|position| (dest, FieldIndex::Known(position))),
+            MirInstr::Const {
+                dest,
+                k: Const::Param(expr),
+            } => Some((
+                dest,
+                expr.as_i64()
+                    .and_then(|known| usize::try_from(known).ok())
+                    .map_or_else(|| FieldIndex::Expr(expr.clone()), FieldIndex::Known),
+            )),
+            _ => None,
+        };
+        if let Some((dest, index)) = index {
+            constants.insert(dest.0, index);
         }
         for region in instruction_regions(instruction) {
-            constants.extend(int_constants(region));
+            constants.extend(index_constants(region));
         }
     }
     constants

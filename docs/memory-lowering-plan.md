@@ -10,7 +10,7 @@ remainder filed as R2879–R2881. M8 (R2873) landed the same day for
 remainder, the inliner's lowered generic binding, filed as R2882. Of
 M7's remainder, R2879, R2880, and R2881 landed 2026-12-06, and so did
 R2882, its own remainder, the move of `lower-memory` before the pipeline
-at both seams, filed as R2885 behind R2886–R2888; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+at both seams, filed as R2885 behind R2887 and R2888; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -474,12 +474,16 @@ Every slice that adds or removes an op bumps the MIR text schema.
     `mir::lower_parametric_functions_memory`.
   - That lowering keeps a body's slots when it would write an
     `unsupported` op the slot form did not hold, so a body keeps every
-    slot or none. The cause that remains is an entry: a pack element at
-    a parameter index read as a register, or of a pack still open
-    (R2884).
+    slot or none. A pack element at a run-time index of a pack whose
+    elements differ, or of one still open, is the one refusal left; no
+    program's body spells one before the elaborator, which closes it.
   - A field of a struct applied to a type pack kept its slots too, until
     R2879 lowered it, and one applied to a spread of an open pack or to
-    an argument over the struct's own binders, until R2883 did.
+    an argument over the struct's own binders, until R2883 did, and a
+    pack element at a parameter index (a `comptime for` variable) or of a
+    pack still open (`other[0]` on `Tuple[*Ts]`), until R2884 lowered it
+    to a `kgen.struct.gep` at that index attribute, typed as the element
+    the place records, as upstream's `lit.ref.pack.get` takes its index.
   - So did a move the elaborator names, a symbolic type's or one naming
     its `__moveinit__`, until R2881 lowered it to the slot's `pop.load`
     and a `value.move` of the register, which the elaborator calls
@@ -588,10 +592,11 @@ Every slice that adds or removes an op bumps the MIR text schema.
   - Lowering each package body as the importer finishes it fails 581
     fixtures on its own, since a slot-form program body then splices no
     `std` callee either. So the package seam's lowering and the program's
-    move land together (R2885), after a lowered `Tuple.__getitem_param__`
-    instance stops keeping a runtime pack's pointer (R2886), a lowered
-    package body's storage destroy names its destructor (R2887), and the
-    lowered splice takes a resolved method call (R2888).
+    move land together (R2885), after a lowered package body's storage
+    destroy names its destructor (R2887) and the lowered splice takes a
+    resolved method call (R2888). A lowered `Tuple.__getitem_param__`
+    instance no longer keeps a runtime pack's pointer (R2886's finding,
+    gone at the corpus by 2026-12-06).
 
 ### M9. `lower-lit` lowers memory, as upstream's `LowerLIT` does (R2874)
 

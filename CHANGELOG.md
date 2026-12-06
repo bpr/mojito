@@ -1483,6 +1483,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `lower-memory` now addresses a pack element at a parameter index (a
+  `comptime for` variable's `self.storage[i]`, as an inlined
+  `Tuple.__copyinit__` reads it) or of a pack still open (`other[0]` on
+  `Tuple[*Ts]`) before the elaborator (R2884): the element is a
+  `kgen.struct.gep` at that index attribute, typed as the element the
+  place records, which each instance closes, as upstream's
+  `lit.ref.pack.get` takes its index as a parameter attribute. No program
+  body in the corpus now keeps its slots, and no program's run output
+  changes.
 - The lowered inline splice now binds a callee's compile-time parameters,
   its own and its struct's, as upstream's `inlineGeneratorCall`
   substitutes the call's parameter application (R2882): the call's

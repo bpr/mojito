@@ -272,6 +272,44 @@ fn place_steps_the_elaborator_closes_lower_before_it() {
 }
 
 #[test]
+fn pack_elements_at_parameter_indices_lower_before_the_elaborator() {
+    // A pack element at a `comptime for` variable (the inlined
+    // `Tuple.__copyinit__`'s `self.storage[i]`) or of a pack still open
+    // (`other[0]` on `Tuple[*Ts]`) lowers to a `kgen.struct.gep` at that
+    // index attribute, as upstream's `lit.ref.pack.get` takes its index, so
+    // both bodies reach the elaborator lowered.
+    let source = "def first_of[*Ts: Writable & Movable](other: Tuple[*Ts]) -> String:\n    return String(other[0])\n\ndef main():\n    var t: Tuple[Int, Bool] = (7, True)\n    var u = t\n    print(u[0], t[1], first_of(t))\n";
+    let compiled = Compiler::default()
+        .compile_source(source, Path::new("mir_test.mojo"))
+        .expect("compile");
+    let mir = compiled.elaborated_mir();
+    let geps = |name: &str| {
+        let function = mir_function(mir, name);
+        assert_eq!(function.n_vars, 0, "{name} keeps its slots: {function:#?}");
+        let body = nested_instructions(&function.body);
+        assert!(
+            !body
+                .iter()
+                .any(|instr| matches!(instr, MirInstr::Unsupported(_))),
+            "{function:#?}"
+        );
+        body.iter()
+            .filter_map(|instr| match instr {
+                MirInstr::StructGep { index, .. } => Some(index.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        geps("main")
+            .iter()
+            .any(mojito::types::FieldIndex::is_symbolic),
+        "main addresses no element at the copy's parameter index"
+    );
+    assert!(geps("first_of").contains(&mojito::types::FieldIndex::Known(0)));
+}
+
+#[test]
 fn moves_the_elaborator_names_lower_before_it() {
     // A move of a symbolic type is the slot's `pop.load` and a `value.move`
     // of the register, so `Holder.__init__` and `relay` reach the elaborator

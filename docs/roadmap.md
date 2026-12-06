@@ -113,39 +113,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2884 `lower-memory` cannot address a pack element whose index is a
-  parameter it reads as a register**
-
-  A heterogeneous pack's element (`tuple[0]` on `Tuple[Int, Bool]`) is a
-  `Proj::Index` of a register, which `lower-memory` addresses only when
-  the register is a constant it reads, so a body whose index register is
-  defined otherwise keeps its slots.
-  - Upstream's `lit.ref.pack.get` takes the index as a parameter
-    attribute, which elaboration closes, never a run-time value.
-  - Probe: `assets/ok/explicit_transfer_convention.mojo`'s `main`
-    ("ref.make of a heterogeneous pack's element by a run-time index").
-  - Probe: `assets/ok/pack_struct_pair.mojo`'s `main`.
-  - Probe: `assets/ok/generic_struct_tuple_field.mojo`'s `Keeper.__init__`,
-    `assets/ok/pack_drop_names_element_destructors.mojo`'s
-    `Holder.__init__`, and `assets/ok/pack_struct_inferred_args.mojo`'s
-    `wrap`.
-  - 36 refusals in a third of the corpus (2026-12-06).
-  - Probe: an element of a pack whose length is still open (`other[0]`
-    on `Tuple[*Ts]`, a `Tuple.__copyinit__` element inlined into
-    `assets/ok/pack_struct_pair.mojo`'s `Pair.__init__`), refused as "an
-    element of the open pack", since its position waits on the pack: 35
-    refusals in 20 fixtures, among them
-    `assets/ok/pack_inferred_through_tuple.mojo`'s `first_of` and
-    `assets/ok/pack_struct_getitem.mojo`'s `Pair.__getitem__`
-    (2026-12-06). Addressing it at index 0 of `[*Ts]` gives each
-    instance a `!kgen.pointer<$pack[…]>` the verifier rejects (R2886).
-  - Fix: spell such an element as an index attribute, as R2880 spelled a
-    `field_ref` at a parameter index (`FieldIndex`), and lower it to a GEP
-    at that index.
-  - Found while landing R2880 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2885 `lower-memory` runs after the pre-elaboration pipeline, at
   both seams**
 
@@ -170,8 +137,9 @@ stores in R2866–R2874, one entry per slice of
   - Probe: with the move alone, `assets/ok/pointer_mlir_values.mojo`'s
     `read` keeps its call of `Pointer.__init__`.
   - Probe: the package-seam lowering alone fails 581 fixtures
-    (2026-12-06), mostly by R2886 and R2887. The rest are program bodies
-    that no longer splice a `std` callee.
+    (2026-12-06), mostly by R2887 and by a runtime pack's pointer that no
+    longer occurs. The rest are program bodies that no longer splice a
+    `std` callee.
   - Probe: a lowered caller splices a generic callee whose instance reads
     a compile-time parameter the caller's `remove-unused-params` removed.
     `std`'s `bit_width_of[dtype]` removes its `$_mlir_value_target`, which
@@ -183,26 +151,6 @@ stores in R2866–R2874, one entry per slice of
     ("deinit receiver destroys … of memory-only type T") and passes with
     the program move.
   - Depends on R2886, R2887, and R2888.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2886 A lowered `Tuple.__getitem_param__` instance keeps a pointer
-  to a runtime pack**
-
-  With package bodies lowered at the seam, each instance of
-  `Tuple.__getitem_param__` (`self.storage[index]`) holds a
-  `!kgen.pointer<$pack[…]>` register, which the verifier rejects as
-  ABI-only.
-  - Upstream's `Tuple` holds one `!kgen.pack` field, whose element at a
-    parameter index the elaborator addresses once the index closes.
-  - Probe: lowering package bodies in `finish_package_drops` fails 324
-    fixtures this way (2026-12-06), among them
-    `assets/ok/bracket_capitalized_module_constant.mojo` ("register r4
-    retains ABI-only RuntimePack type `!kgen.pointer<$pack[Int, Int]>`").
-  - Probe: dozens more fail as compile-time applications over such an
-    instance (`Tuple.__init__`, `$comptime$M$module`).
-  - Related: R2884 is the program seam's refusal of the same pack
-    storage.
-  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2887 A lowered package body's storage destroy names no
