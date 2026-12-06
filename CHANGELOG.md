@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The native backend promotes a byte stack slot every load and store
+  accesses at one type to a register of that type, as LLVM's SROA
+  retypes it, instead of joining its stores in an `i8` block argument
+  that fails verification (R2891). R1477's generic vector-plus-literal
+  at two dtypes no longer reproduces natively, so its entry is closed.
 - `remove-unused-params` again removes an argument a lowered body only
   passes back to itself at its own position, by its entry register, a
   pointer conversion of it, or a load of its spill, so `frec[n](a: Arr[n],

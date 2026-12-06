@@ -2509,7 +2509,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   optimization policy: the shared pliron cleanup stage, the private
   `PinPunnedSlots` that keeps a slot its loads and stores access at more
   than one type in memory before pliron-llvm 0.20.0's mem2reg would forward its
-  stored value regardless, mem2reg, the private `EraseDeadBlockArgs` that clears dead block arguments before DCE
+  stored value regardless, and types a slot only ever loaded and stored at
+  one type by that type, since mem2reg types its joins by the allocated type,
+  mem2reg, the private `EraseDeadBlockArgs` that clears dead block arguments before DCE
   around pliron 0.20.0's double erasure (R1265), and DCE, and each
   profile's LLVM pipeline selection, snapshot-pinned),
   `backend/pliron/toolchain.rs` (`ResolvedToolchain`: PATH-resolved

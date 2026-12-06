@@ -10,6 +10,7 @@
 //! change and must update the snapshot tests below.
 
 use pliron::basic_block::BasicBlock;
+use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::{BranchOpInterface, OneResultInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::{IntegerType, Signedness};
@@ -136,7 +137,9 @@ impl Pipeline {
 }
 
 /// Keep each stack slot whose loads and stores access it at more than one
-/// type in memory, as LLVM's `isAllocaPromotable` keeps it.
+/// type in memory, as LLVM's `isAllocaPromotable` keeps it, and type each
+/// slot only ever accessed at one type by that type, as LLVM's SROA
+/// rewrites a byte alloca to the type its accesses share.
 ///
 /// pliron-llvm 0.20.0's `LoadOp` and `StoreOp` report a promotable use
 /// whatever their access type, so its mem2reg forwards an `i64` stored
@@ -145,9 +148,11 @@ impl Pipeline {
 /// read as a pointer. Each access at a type other than the slot's own
 /// then addresses the slot through a zero-offset GEP, which is no
 /// promotable use, so the slot stays an alloca and the access reads or
-/// writes its bytes. A slot every access reads and writes at one type
-/// stays promotable whatever its allocated type: a byte slot only ever
-/// moved as one vector promotes to that vector.
+/// writes its bytes. mem2reg also types the block argument that joins a
+/// slot's stores, and the poison read before any store, by the slot's
+/// allocated type, so a byte slot every access reads and writes as one
+/// `i64` would join its stores in an `i8`; such a slot, when its loads and
+/// stores are its only uses, takes the access type as its own.
 #[derive(Default)]
 struct PinPunnedSlots;
 
@@ -175,10 +180,14 @@ impl Pass for PinPunnedSlots {
                     access_type(user, index, ctx).map(|access| (user, index, access))
                 })
                 .collect();
-            if accesses
-                .iter()
-                .all(|(_, _, access)| *access == accesses[0].2)
-            {
+            let Some(&(_, _, first)) = accesses.first() else {
+                continue;
+            };
+            if accesses.iter().all(|(_, _, access)| *access == first) {
+                if first != element && accesses.len() == slot.num_uses(ctx) {
+                    alloca.set_attr_llvm_alloca_element_type(ctx, TypeAttr::new(first));
+                    result.ir_changed = IRStatus::Changed;
+                }
                 continue;
             }
             let punned = accesses
@@ -513,6 +522,52 @@ mod tests {
                 .is_none(),
             "a nested change must evict module-level analyses"
         );
+    }
+
+    /// A byte slot every access reads and writes as one `i64`, stored on a
+    /// loop's back edge, promotes to an `i64` block argument rather than to
+    /// one typed by the slot's `i8` storage.
+    #[test]
+    fn byte_slot_accessed_at_one_type_promotes_at_that_type() {
+        use pliron::irfmt::parsers::spaced;
+        use pliron::parsable::parse_from_str;
+        use pliron::result::ExpectOk;
+
+        const LOOP: &str = "builtin.module @m
+{
+  ^entry():
+    llvm.func @f: llvm.func <builtin.integer i64(builtin.integer i64) variadic = false>
+      []
+    {
+      ^b0(a: builtin.integer i64):
+        n = llvm.constant <builtin.integer <8: i64>> : builtin.integer i64;
+        s = llvm.alloca [builtin.integer i8 x n] [align : 8] : llvm.ptr (0);
+        llvm.store *s <- a ;
+        llvm.br ^b1()
+
+      ^b1():
+        x = llvm.load s  : builtin.integer i64;
+        c = llvm.icmp x <SLT> n : builtin.integer i1;
+        llvm.cond_br if c ^b2() else ^b3()
+
+      ^b2():
+        y = llvm.add x, n <{nsw=false,nuw=false}>: builtin.integer i64;
+        llvm.store *s <- y ;
+        llvm.br ^b1()
+
+      ^b3():
+        llvm.return x
+    }
+}
+";
+        let mut ctx = Context::new();
+        let module =
+            parse_from_str(spaced(Operation::top_level_parser()), &mut ctx, LOOP).expect_ok(&ctx);
+        let module = Operation::get_op::<ModuleOp>(module, &ctx).expect("a module");
+        Pipeline::run_pliron_passes(&mut ctx, module).expect("cleanup runs");
+        pliron::operation::verify_operation(module.get_operation(), &ctx).expect_ok(&ctx);
+        let text = module.get_operation().disp(&ctx).to_string();
+        assert!(!text.contains("llvm.alloca"), "the slot promotes:\n{text}");
     }
 
     #[test]
