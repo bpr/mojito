@@ -564,6 +564,22 @@ impl MirDeclarations {
             .map(Cow::Owned)
     }
 
+    /// The element types a `kgen.struct.gep` of a pointer to a value of
+    /// `ty` indexes, in layout order: a declared struct's fields
+    /// ([`Self::field_types`]), a literal struct's elements, or a `SIMD`'s
+    /// one `!kgen.simd` field. `None` for any other type.
+    pub fn struct_gep_fields(&self, ty: &Ty) -> Option<Vec<Ty>> {
+        if let Some(storage) = mojito_types::types::simd_storage(ty) {
+            return Some(vec![storage]);
+        }
+        match ty.kind() {
+            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => Some(elements.clone()),
+            _ => self
+                .field_types(ty)
+                .map(|fields| fields.iter().map(|(_, field)| field.clone()).collect()),
+        }
+    }
+
     /// Whether a copy of a value of `ty` is the value itself, as upstream's
     /// parser loads a register-passable trivial value into an SSA value: a
     /// compiler-known type upstream declares `TrivialRegisterPassable`

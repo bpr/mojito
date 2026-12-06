@@ -117,6 +117,12 @@ pub(super) fn verify_instruction(
         MirInstr::ArrayGep { dest, array, index } => {
             verify_array_gep(&cx, *dest, *array, *index, errors);
         }
+        MirInstr::StackAllocation { .. }
+        | MirInstr::StructGep { .. }
+        | MirInstr::PopLoad { .. }
+        | MirInstr::PopStore { .. }
+        | MirInstr::VariantBitcast { .. }
+        | MirInstr::VariantDiscrGep { .. } => verify_lowered_memory(&cx, instruction, errors),
         MirInstr::CallLlvmIntrinsic { .. } => verify_llvm_intrinsic(&cx, instruction, errors),
         MirInstr::ExternalCall { .. } => verify_external_call(&cx, instruction, errors),
         MirInstr::Atomic { .. } => verify_atomic(&cx, instruction, errors),
@@ -1830,6 +1836,143 @@ fn verify_array_gep(cx: &InstrCx<'_>, dest: Reg, array: Reg, index: Reg, errors:
     }
 }
 
+/// Upstream's verifiers of the lowered memory ops: each address operand
+/// is a `!kgen.pointer`, and a result or stored value is typed as the
+/// element it addresses. `pop.stack_allocation`'s result is a
+/// `!kgen.pointer`; `kgen.struct.gep` indexes a field of the struct its
+/// operand addresses, and `pop.variant.bitcast` an alternative of the
+/// `Variant`; `pop.variant.discr_gep` addresses the tag, at the variant
+/// layout's `u32` width.
+fn verify_lowered_memory(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
+    let prefix = cx.prefix;
+    let op = crate::mir::text::instruction_mnemonic(instruction);
+    let pointee = |reg: Reg| match cx.reg_ty(reg).map(Ty::kind) {
+        Some(TyKind::KgenPointer { element, .. }) => Some(element),
+        _ => None,
+    };
+    let mut check_address = |reg: Reg, what: &str| {
+        let found = pointee(reg);
+        if found.is_none() && cx.reg_ty(reg).is_some() {
+            errors.push(format!(
+                "{prefix}: {op} {what} %r{} is no `!kgen.pointer`",
+                reg.0
+            ));
+        }
+        found
+    };
+    let (dest, expected) = match instruction {
+        MirInstr::StackAllocation { dest, .. } => {
+            check_address(*dest, "result");
+            return;
+        }
+        MirInstr::PopLoad { dest, pointer } => {
+            let Some(element) = check_address(*pointer, "operand") else {
+                return;
+            };
+            if let Some(found) = cx.reg_ty(*dest)
+                && !types_compatible(found, element)
+            {
+                errors.push(format!(
+                    "{prefix}: pop.load result has type {found}, not the element type {element}"
+                ));
+            }
+            return;
+        }
+        MirInstr::PopStore { value, pointer } => {
+            let Some(element) = check_address(*pointer, "operand") else {
+                return;
+            };
+            if let Some(found) = cx.reg_ty(*value)
+                && !types_compatible(found, element)
+            {
+                errors.push(format!(
+                    "{prefix}: pop.store value has type {found}, not the element type {element}"
+                ));
+            }
+            return;
+        }
+        MirInstr::StructGep {
+            dest,
+            container,
+            index,
+        } => {
+            let Some(container) = check_address(*container, "operand") else {
+                return;
+            };
+            if mojito_types::types::is_symbolic(container) {
+                return;
+            }
+            let Some(fields) = cx.declarations.struct_gep_fields(container) else {
+                errors.push(format!(
+                    "{prefix}: kgen.struct.gep over a pointer to {container}, which is no struct"
+                ));
+                return;
+            };
+            let Some(field) = fields.get(*index) else {
+                errors.push(format!(
+                    "{prefix}: kgen.struct.gep index {index} is out of bounds of {} fields",
+                    fields.len()
+                ));
+                return;
+            };
+            (*dest, field.clone())
+        }
+        MirInstr::VariantBitcast {
+            dest,
+            variant,
+            index,
+        } => {
+            let Some(variant) = check_address(*variant, "operand") else {
+                return;
+            };
+            let TyKind::Variant(alternatives) = variant.kind() else {
+                errors.push(format!(
+                    "{prefix}: pop.variant.bitcast over a pointer to {variant}, which is no Variant"
+                ));
+                return;
+            };
+            let Some(at) = index.known() else {
+                return;
+            };
+            let Some(payload) = alternatives.get(at) else {
+                errors.push(format!(
+                    "{prefix}: pop.variant.bitcast index {at} is out of bounds of {} alternatives",
+                    alternatives.len()
+                ));
+                return;
+            };
+            (*dest, payload.clone())
+        }
+        MirInstr::VariantDiscrGep { dest, variant } => {
+            let Some(variant) = check_address(*variant, "operand") else {
+                return;
+            };
+            if !matches!(variant.kind(), TyKind::Variant(_)) {
+                errors.push(format!(
+                    "{prefix}: pop.variant.discr_gep over a pointer to {variant}, which is no Variant"
+                ));
+                return;
+            }
+            (*dest, variant_discriminant_ty())
+        }
+        _ => return,
+    };
+    if let Some(result) = cx.reg_ty(dest)
+        && !matches!(result.kind(), TyKind::KgenPointer { element: found, .. }
+            if types_compatible(found, &expected))
+    {
+        errors.push(format!(
+            "{prefix}: {op} result {result} is not a `!kgen.pointer` to {expected}"
+        ));
+    }
+}
+
+/// The `!kgen.scalar` a `pop.variant.discr_gep` addresses: the variant
+/// layout's `u32` tag.
+fn variant_discriminant_ty() -> Ty {
+    mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::UInt32, 1)
+}
+
 /// A `pointer.convert` retypes an address among a `Pointer`, a
 /// `!kgen.pointer`, and a `!lit.ref` of one element; origins erase at the
 /// waist, as they do for a `Pointer`.
@@ -1987,5 +2130,134 @@ fn same_address(found: &Ty, expected: &Ty) -> bool {
                         == mojito_types::types::erase_origins(&expected_element))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::mir::{MirBlock, MirDeclarations, MirFunction, MirInstr, MirProgram, MirTerm, Reg};
+    use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, VariantIndex};
+    use std::collections::HashMap;
+
+    fn pointer(element: Ty) -> Ty {
+        Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC)
+    }
+
+    /// The findings naming `instruction`'s op, its registers typed by
+    /// `reg_types` in order.
+    fn findings(instruction: MirInstr, reg_types: Vec<Ty>) -> Vec<String> {
+        let op = crate::mir::text::instruction_mnemonic(&instruction);
+        let function = MirFunction {
+            body: MirBlock {
+                instrs: vec![instruction],
+                term: MirTerm::Return(None),
+            },
+            n_regs: reg_types.len() as u32,
+            ret_ty: Some(Ty::none()),
+            reg_types: reg_types
+                .into_iter()
+                .enumerate()
+                .map(|(index, ty)| (index as u32, ty))
+                .collect::<HashMap<_, _>>(),
+            ..MirFunction::default()
+        };
+        let program = MirProgram {
+            functions: vec![("f".into(), function)],
+            declarations: MirDeclarations::default(),
+            invariant_errors: Vec::new(),
+        };
+        super::super::verify(&program)
+            .into_iter()
+            .filter(|finding| finding.contains(op))
+            .collect()
+    }
+
+    fn pair() -> Ty {
+        TyKind::Tuple(vec![Ty::int(), Ty::bool()]).into()
+    }
+
+    fn variant() -> Ty {
+        TyKind::Variant(vec![Ty::int(), Ty::bool()]).into()
+    }
+
+    #[test]
+    fn a_stack_allocation_is_a_kgen_pointer() {
+        let allocation = || MirInstr::StackAllocation {
+            dest: Reg(0),
+            name: Some("x".into()),
+        };
+        assert!(findings(allocation(), vec![pointer(Ty::int())]).is_empty());
+        assert_eq!(findings(allocation(), vec![Ty::int()]).len(), 1);
+    }
+
+    #[test]
+    fn a_load_and_a_store_are_typed_at_the_pointee() {
+        let load = || MirInstr::PopLoad {
+            dest: Reg(1),
+            pointer: Reg(0),
+        };
+        let store = || MirInstr::PopStore {
+            value: Reg(1),
+            pointer: Reg(0),
+        };
+        for op in [load, store] {
+            assert!(findings(op(), vec![pointer(Ty::int()), Ty::int()]).is_empty());
+            assert_eq!(
+                findings(op(), vec![pointer(Ty::int()), Ty::bool()]).len(),
+                1
+            );
+            assert_eq!(findings(op(), vec![Ty::int(), Ty::int()]).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_struct_gep_addresses_its_field() {
+        let gep = |index| MirInstr::StructGep {
+            dest: Reg(1),
+            container: Reg(0),
+            index,
+        };
+        assert!(findings(gep(1), vec![pointer(pair()), pointer(Ty::bool())]).is_empty());
+        assert_eq!(
+            findings(gep(1), vec![pointer(pair()), pointer(Ty::int())]).len(),
+            1
+        );
+        assert_eq!(
+            findings(gep(2), vec![pointer(pair()), pointer(Ty::int())]).len(),
+            1
+        );
+        assert_eq!(
+            findings(gep(0), vec![pointer(Ty::none()), pointer(Ty::int())]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_variant_gep_addresses_its_payload_or_its_tag() {
+        let bitcast = |index| MirInstr::VariantBitcast {
+            dest: Reg(1),
+            variant: Reg(0),
+            index: VariantIndex::Known(index),
+        };
+        assert!(findings(bitcast(1), vec![pointer(variant()), pointer(Ty::bool())]).is_empty());
+        assert_eq!(
+            findings(bitcast(0), vec![pointer(variant()), pointer(Ty::bool())]).len(),
+            1
+        );
+        assert_eq!(
+            findings(bitcast(2), vec![pointer(variant()), pointer(Ty::bool())]).len(),
+            1
+        );
+        let discr = || MirInstr::VariantDiscrGep {
+            dest: Reg(1),
+            variant: Reg(0),
+        };
+        let tag = pointer(super::variant_discriminant_ty());
+        assert!(findings(discr(), vec![pointer(variant()), tag.clone()]).is_empty());
+        assert_eq!(findings(discr(), vec![pointer(pair()), tag]).len(), 1);
+        assert_eq!(
+            findings(discr(), vec![pointer(variant()), pointer(Ty::int())]).len(),
+            1
+        );
     }
 }

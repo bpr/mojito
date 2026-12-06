@@ -66,21 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2866 M1: MIR has no stack-allocation, GEP, load, or store op of
-  upstream's**
-
-  Upstream's `LowerLIT` makes `pop.stack_allocation`, `kgen.struct.gep`,
-  `pop.load`, and `pop.store`, and MIR has none of them
-  ([`docs/memory-lowering-plan.md`](memory-lowering-plan.md), M1).
-  - Add those four plus `pop.variant.bitcast` and `pop.variant.discr_gep`:
-    the variants, core rows with effects, text, the parser, verifier
-    typing, and unit tests.
-  - The VM implements them from `machine/access.rs`, and Pliron from
-    `abi.rs`'s `entry_alloca`, `load_from`, `store_to`, and `gep_byte`.
-  - Nothing emits them yet.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2867 M2: The backends still resolve slots and places themselves**
 
   M2 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
@@ -89,6 +74,8 @@ stores in R2866–R2874, one entry per slice of
     loads and stores, parameters into entry registers, and slots into
     allocations.
   - The slot ops leave the concrete core.
+  - `ref.read` and `ref.write` merge into M1's `pop.load` and `pop.store`,
+    which today duplicate them over `!kgen.pointer` operands.
   - Delete the VM's `machine/place.rs` and its `Var*`, `Place*`, and `Ref*`
     ops, and Pliron's `place_address`, `lower/vars.rs`, and `var_slots`
     aliasing.
@@ -11410,6 +11397,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Its tag is the variant's `u32`, where upstream's
     `__enum_discriminant_dtype` picks `u8`, `u16`, or `u32` by case count,
     so `size_of` of an enum differs from the pin's.
+  - Probe (from R2866): `pop.variant.discr_gep`'s result addresses a
+    `!kgen.scalar<ui32>`, the layout's tag, where the pin's addresses the
+    narrowest unsigned scalar that holds the case count
+    (`verify/instr.rs` `variant_discriminant_ty`).
   - Port upstream's struct, with its conditional conformances and lifecycle
     bodies, once `__mlir_type` and `__mlir_op` accept the variant type and
     ops, and delete the intrinsic's checker arms.

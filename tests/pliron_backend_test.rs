@@ -18,6 +18,9 @@ const FIXTURE_NAME: &str = "pliron_fixture.mojo";
 #[path = "pliron_support/mod.rs"]
 mod support;
 
+#[path = "lowered_memory/mod.rs"]
+mod lowered_memory;
+
 use support::{host_target, runtime_jit_symbols};
 
 /// The JIT mapping is the whole runtime function contract, in its order.
@@ -1662,4 +1665,34 @@ def main():
             }
         }
     }
+}
+
+/// Upstream's lowered memory ops, which no lowering emits yet, lower
+/// natively: allocation, field and variant GEPs, loads, and stores print
+/// what the source prints.
+#[test]
+fn lowered_memory_ops_run_natively() {
+    let compiled = Compiler::default()
+        .with_target(host_target())
+        .compile_source(lowered_memory::SOURCE, Path::new(FIXTURE_NAME))
+        .expect("compiles");
+    let program = lowered_memory::lowered(compiled.drop_elaborated_mir());
+    let options = CompileOptions {
+        entries: vec!["main".to_string()],
+        sources: vec![(FIXTURE_NAME.to_string(), lowered_memory::SOURCE.to_string())],
+        target: host_target(),
+        trace_lifecycle: false,
+    };
+    let mut module = native::compile_mir(&program, &options)
+        .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = dir.path().join("lowered_memory");
+    module
+        .write_executable(&exe, OptLevel::O0, DebugInfo::Lines)
+        .expect("exe emission");
+    let run = std::process::Command::new(&exe)
+        .output()
+        .expect("the executable runs");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), lowered_memory::OUTPUT);
 }

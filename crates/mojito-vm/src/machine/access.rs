@@ -16,7 +16,8 @@ use crate::runtime::RuntimeError;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, Lane, PopOp};
 
 /// Run the memory op `op` over the register block `registers` of a frame
-/// whose variable slots' storage is at `variables`. `false` when `op` is
+/// whose variable slots' storage, then its `pop.stack_allocation`s', is at
+/// `variables`. `false` when `op` is
 /// no memory op. Under compile-time `evaluating`, a typed scalar load of a
 /// byte holding no value reads it as undefined instead of trapping, as the
 /// pin's interpreter reads its emulated memory and LLVM's load yields
@@ -79,6 +80,20 @@ pub(super) fn access(
         Op::RefWrite { reference, value } => {
             let address = address_in(registers, *reference)?;
             store(memory, address, registers, *value)?;
+        }
+        Op::StackAllocation { site, size, dest } => {
+            if *size > 0 {
+                memory.uninit(variables[*site], *size)?;
+            }
+            set_address(registers, *dest, variables[*site]);
+        }
+        Op::Gep {
+            pointer,
+            offset,
+            dest,
+        } => {
+            let address = address_in(registers, *pointer)?;
+            set_address(registers, *dest, advance(address, *offset as i64));
         }
         Op::StoreToMem {
             src, align, dest, ..

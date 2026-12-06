@@ -819,6 +819,23 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             out.extend([dest, value]);
         }
         MirInstr::WriteRef { reference, value } => out.extend([reference, value]),
+        MirInstr::StackAllocation { dest, .. } => out.push(dest),
+        MirInstr::StructGep {
+            dest,
+            container: pointer,
+            ..
+        }
+        | MirInstr::PopLoad { dest, pointer }
+        | MirInstr::VariantBitcast {
+            dest,
+            variant: pointer,
+            ..
+        }
+        | MirInstr::VariantDiscrGep {
+            dest,
+            variant: pointer,
+        } => out.extend([dest, pointer]),
+        MirInstr::PopStore { value, pointer } => out.extend([value, pointer]),
         MirInstr::MakeClosure { dest, captures, .. } => {
             out.push(dest);
             places_regs_mut(
@@ -2619,6 +2636,54 @@ pub enum MirInstr {
         array: Reg,
         index: Reg,
     },
+    /// Fresh stack storage for one value of the element type of `dest`'s
+    /// `!kgen.pointer`, whose address `dest` holds: upstream's
+    /// `pop.stack_allocation` of count 1, which `LowerLIT` makes of a
+    /// `lit.var.decl`. The storage holds no value until a store writes
+    /// it, and it lives until its frame returns. `name` is the source name
+    /// of the variable it holds, if any.
+    StackAllocation {
+        dest: Reg,
+        name: Option<String>,
+    },
+    /// The `!kgen.pointer` to field `index` of the struct (a declared
+    /// struct, a literal struct, or a `SIMD`'s one `!kgen.simd` field) the
+    /// `!kgen.pointer` `container` addresses: upstream's `kgen.struct.gep`
+    /// at a constant index, which `LowerLIT` makes of a
+    /// `lit.ref.struct.ger`. It reads nothing.
+    StructGep {
+        dest: Reg,
+        container: Reg,
+        index: usize,
+    },
+    /// Load the value the `!kgen.pointer` `pointer` addresses into `dest`,
+    /// typed its element type: upstream's `pop.load`.
+    PopLoad {
+        dest: Reg,
+        pointer: Reg,
+    },
+    /// Store `value` where the `!kgen.pointer` `pointer` addresses, typed
+    /// its element type: upstream's `pop.store`.
+    PopStore {
+        value: Reg,
+        pointer: Reg,
+    },
+    /// The `!kgen.pointer` to alternative `index`'s payload of the
+    /// `Variant` the `!kgen.pointer` `variant` addresses: upstream's
+    /// `pop.variant.bitcast`. It reads nothing and checks no tag.
+    VariantBitcast {
+        dest: Reg,
+        variant: Reg,
+        index: mojito_types::types::VariantIndex,
+    },
+    /// The `!kgen.pointer` to the tag of the `Variant` the `!kgen.pointer`
+    /// `variant` addresses, an unsigned integer scalar at the variant
+    /// layout's tag width: upstream's `pop.variant.discr_gep`. It reads
+    /// nothing.
+    VariantDiscrGep {
+        dest: Reg,
+        variant: Reg,
+    },
     /// Build a struct value of `dest`'s type from one register per field,
     /// in declaration order, running no constructor: upstream's
     /// `kgen.struct.create`, which `sroa` emits for a whole read of a split
@@ -3199,6 +3264,11 @@ impl MirInstr {
             | Self::ArrayGet { .. }
             | Self::ArrayReplace { .. }
             | Self::ArrayGep { .. }
+            | Self::StackAllocation { .. }
+            | Self::StructGep { .. }
+            | Self::PopLoad { .. }
+            | Self::VariantBitcast { .. }
+            | Self::VariantDiscrGep { .. }
             | Self::SimdCast { .. }
             | Self::SimdBitcast { .. }
             | Self::SimdShuffle { .. }
@@ -3222,6 +3292,7 @@ impl MirInstr {
             | Self::Rebind { .. }
             | Self::CopyValue { .. }
             | Self::WriteRef { .. }
+            | Self::PopStore { .. }
             | Self::KeepAlive { .. }
             | Self::ConstructTypeParam { .. }
             | Self::ConstructType { .. }

@@ -416,6 +416,12 @@ impl FnLowering<'_> {
             MirInstr::ArrayGep { dest, array, index } => {
                 self.lower_array_gep(ctx, *dest, *array, *index)
             }
+            MirInstr::StackAllocation { dest, .. } => self.lower_stack_allocation(ctx, *dest),
+            MirInstr::StructGep { .. }
+            | MirInstr::VariantBitcast { .. }
+            | MirInstr::VariantDiscrGep { .. } => self.lower_gep(ctx, instr),
+            MirInstr::PopLoad { dest, pointer } => self.lower_read_ref(ctx, *dest, *pointer),
+            MirInstr::PopStore { value, pointer } => self.lower_write_ref(ctx, *pointer, *value),
             MirInstr::Call {
                 dest,
                 func,

@@ -268,7 +268,8 @@ macro_rules! type_visitor {
                 I::VariantIs { index, .. }
                 | I::VariantGet { index, .. }
                 | I::VariantTake { index, .. }
-                | I::VariantCopy { index, .. } => visitor.visit_variant_index(index),
+                | I::VariantCopy { index, .. }
+                | I::VariantBitcast { index, .. } => visitor.visit_variant_index(index),
                 I::SimdCast {
                     dtype,
                     width,
@@ -484,6 +485,11 @@ macro_rules! type_visitor {
                 | I::PointerConvert { .. }
                 | I::PointerBitcast { .. }
                 | I::ArrayGep { .. }
+                | I::StackAllocation { .. }
+                | I::StructGep { .. }
+                | I::PopLoad { .. }
+                | I::PopStore { .. }
+                | I::VariantDiscrGep { .. }
                 | I::IsRunInComptimeInterpreter { .. }
                 | I::Select { .. }
                 | I::SimdSelect { .. }

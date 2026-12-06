@@ -1504,6 +1504,49 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 ("index", reg_value(*index)),
             ],
         ),
+        MirInstr::StackAllocation { dest, name } => record(
+            tag,
+            &with_symbol(vec![("dest", reg_value(*dest))], "name", name.as_deref()),
+        ),
+        MirInstr::StructGep {
+            dest,
+            container,
+            index,
+        } => record(
+            tag,
+            &[
+                ("dest", reg_value(*dest)),
+                ("container", reg_value(*container)),
+                ("index", index.to_string()),
+            ],
+        ),
+        MirInstr::PopLoad { dest, pointer } => record(
+            tag,
+            &[("dest", reg_value(*dest)), ("pointer", reg_value(*pointer))],
+        ),
+        MirInstr::PopStore { value, pointer } => record(
+            tag,
+            &[
+                ("value", reg_value(*value)),
+                ("pointer", reg_value(*pointer)),
+            ],
+        ),
+        MirInstr::VariantBitcast {
+            dest,
+            variant,
+            index,
+        } => record(
+            tag,
+            &[
+                ("dest", reg_value(*dest)),
+                ("variant", reg_value(*variant)),
+                ("index", variant_index(index)),
+            ],
+        ),
+        MirInstr::VariantDiscrGep { dest, variant } => record(
+            tag,
+            &[("dest", reg_value(*dest)), ("variant", reg_value(*variant))],
+        ),
         MirInstr::MakeVariant {
             dest,
             alternatives,

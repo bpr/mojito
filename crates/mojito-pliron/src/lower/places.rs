@@ -628,6 +628,88 @@ impl FnLowering<'_> {
         Ok(())
     }
 
+    /// `pop.stack_allocation`: entry storage for one value of the
+    /// pointee, hoisted to the function's entry as a constant-size
+    /// allocation may be.
+    pub(super) fn lower_stack_allocation(
+        &mut self,
+        ctx: &mut Context,
+        dest: Reg,
+    ) -> Result<(), PlironError> {
+        let Some(TyKind::KgenPointer { element, .. }) =
+            self.func.reg_types.get(&dest.0).map(Ty::kind)
+        else {
+            return Err(self.unsupported_reg("untyped pop.stack_allocation".into(), dest));
+        };
+        let element = element.clone();
+        let layout = self.layout.layout_of(&element).map_err(|error| {
+            self.unsupported_reg(format!("stack allocation layout ({error})"), dest)
+        })?;
+        let storage = self.value_storage(ctx, &element, layout);
+        self.reg_values.insert(dest.0, storage);
+        Ok(())
+    }
+
+    /// `kgen.struct.gep`, `pop.variant.bitcast`, and
+    /// `pop.variant.discr_gep`: the operand's address advanced to the
+    /// field's offset in its struct's layout, the payload's in the
+    /// variant's, or the tag's at offset 0. None reads memory.
+    pub(super) fn lower_gep(
+        &mut self,
+        ctx: &mut Context,
+        instruction: &MirInstr,
+    ) -> Result<(), PlironError> {
+        let (dest, pointer) = match instruction {
+            MirInstr::StructGep {
+                dest, container, ..
+            } => (*dest, *container),
+            MirInstr::VariantBitcast { dest, variant, .. }
+            | MirInstr::VariantDiscrGep { dest, variant } => (*dest, *variant),
+            _ => return Err(self.unsupported("a non-GEP op".into(), None)),
+        };
+        let Some(TyKind::KgenPointer {
+            element: pointee, ..
+        }) = self.func.reg_types.get(&pointer.0).map(Ty::kind)
+        else {
+            return Err(self.unsupported_reg("untyped GEP operand".into(), dest));
+        };
+        let pointee = pointee.clone();
+        let offset = match (instruction, pointee.kind()) {
+            (MirInstr::StructGep { index, .. }, _) => {
+                let fields = self
+                    .mir_declarations
+                    .struct_gep_fields(&pointee)
+                    .ok_or_else(|| {
+                        self.unsupported_reg(format!("kgen.struct.gep over `{pointee}`"), dest)
+                    })?;
+                let offsets = self.struct_layout_of(&fields, dest)?.offsets;
+                offsets.get(*index).copied().ok_or_else(|| {
+                    self.unsupported_reg(format!("`{pointee}`'s absent field {index}"), dest)
+                })?
+            }
+            (MirInstr::VariantBitcast { .. }, TyKind::Variant(alternatives)) => {
+                self.layout
+                    .variant_layout(alternatives)
+                    .map_err(|error| {
+                        self.unsupported_reg(format!("Variant layout ({error})"), dest)
+                    })?
+                    .payload_offset
+            }
+            (MirInstr::VariantDiscrGep { .. }, TyKind::Variant(_)) => 0,
+            _ => {
+                return Err(self.unsupported_reg(format!("a variant GEP over `{pointee}`"), dest));
+            }
+        };
+        let base = self.reg_value(ctx, pointer, ScalarTy::PTR)?;
+        let address = if offset == 0 {
+            base
+        } else {
+            self.gep_byte(ctx, base, offset, dest)
+        };
+        self.reg_values.insert(dest.0, address);
+        Ok(())
+    }
+
     /// The element type, element count, and element stride of the
     /// `!pop.array` register `array`.
     fn array_shape(&self, array: Reg, dest: Reg) -> Result<(Ty, u64, u64), PlironError> {

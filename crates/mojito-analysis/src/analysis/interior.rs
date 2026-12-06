@@ -553,6 +553,12 @@ pub(super) fn interior_reference_uses(
         | MirInstr::ArrayGet { .. }
         | MirInstr::ArrayReplace { .. }
         | MirInstr::ArrayGep { .. }
+        | MirInstr::StackAllocation { .. }
+        | MirInstr::StructGep { .. }
+        | MirInstr::PopLoad { .. }
+        | MirInstr::PopStore { .. }
+        | MirInstr::VariantBitcast { .. }
+        | MirInstr::VariantDiscrGep { .. }
         | MirInstr::MakeVariant { .. }
         | MirInstr::VariantIs { .. }
         | MirInstr::VariantTag { .. }

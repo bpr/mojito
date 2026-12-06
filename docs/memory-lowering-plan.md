@@ -1,7 +1,7 @@
 # MIR's Memory Ops Lower To Stack Allocations, GEPs, Loads, And Stores: Staged Plan
 
-**Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. No slice
-has landed. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+**Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. M1
+(R2866) landed 2026-12-05; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -182,13 +182,32 @@ raises lowered MIR back to slots.
 
 Every slice that adds or removes an op bumps the MIR text schema.
 
-### M1. The lowered memory ops exist (R2866)
+### M1. The lowered memory ops exist (R2866, landed)
 
 - Add the six ops: `MirInstr` variants, core rows with effects and
   typing, text, the parser, verifier typing, and unit tests.
 - The VM implements them from its `machine/access.rs` pieces, and Pliron
   from `abi.rs`'s `entry_alloca`, `load_from`, `store_to`, and `gep_byte`.
 - Nothing emits them yet.
+- As landed:
+  - The variants are `StackAllocation { dest, name }`,
+    `StructGep { dest, container, index }`, `PopLoad`, `PopStore`,
+    `VariantBitcast { dest, variant, index }`, and
+    `VariantDiscrGep { dest, variant }`, spelled by their upstream names
+    in schema 1.262.
+  - An allocation's effect is the new `Effects::ALLOCATES`, MLIR's
+    `MemAlloc`: two allocations never merge, and an unused one is dead.
+  - `MirDeclarations::struct_gep_fields` is the one statement of the
+    fields a struct GEP indexes: a declared struct's, a literal struct's
+    elements, or a `SIMD`'s storage field.
+  - The VM gives each allocation op storage in its frame after the slots'
+    and marks it as holding no value each time the op runs; Pliron
+    hoists it to the entry as `value_storage`.
+  - The tag `pop.variant.discr_gep` addresses is the layout's `ui32`
+    (R1408 owns the pin's narrower tag).
+  - `tests/lowered_memory/mod.rs` splices the ops into a compiled
+    program's `main`, which `tests/artifact_exec_test.rs` runs on the VM
+    and `tests/pliron_backend_test.rs` natively.
 
 ### M2. Concrete MIR is lowered before the backends (R2867)
 

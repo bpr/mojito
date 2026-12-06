@@ -42,8 +42,11 @@ impl Effects {
     pub const MAY_TRAP: Self = Self(4);
     /// Runs a callee, which may read, write, and trap.
     pub const CALLS: Self = Self(8);
+    /// Allocates fresh storage, so two such ops are never one: MLIR's
+    /// `MemAlloc`. An unused allocation is still dead.
+    pub const ALLOCATES: Self = Self(16);
     /// Whatever an op may do: an op with no row, or one holding regions.
-    pub const ANY: Self = Self(15);
+    pub const ANY: Self = Self(31);
 
     /// Both sets of effects.
     #[must_use]
@@ -56,11 +59,12 @@ impl Effects {
         self.0 & other.0 == other.0
     }
 
-    /// Whether the op reads nothing but its operands, writes nothing, and
-    /// calls nothing, so a dominating identical op computes its value. It
-    /// may still trap: the dominating one traps first.
+    /// Whether the op reads nothing but its operands, writes nothing,
+    /// calls nothing, and allocates nothing, so a dominating identical op
+    /// computes its value. It may still trap: the dominating one traps
+    /// first.
     pub const fn free_of_effects(self) -> bool {
-        self.0 & (Self::READS.0 | Self::WRITES.0 | Self::CALLS.0) == 0
+        self.0 & (Self::READS.0 | Self::WRITES.0 | Self::CALLS.0 | Self::ALLOCATES.0) == 0
     }
 
     /// Whether the op is free of effects and cannot trap, so it may run
@@ -235,6 +239,12 @@ pub static CORE_OPS: &[CoreOp] = &[
         Typing::Structural,
     ),
     core(
+        "kgen.struct.gep",
+        "kgen.struct.gep",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
         "literal.materialize",
         "kgen.param.constant of the literal at its scalar type",
         pure(),
@@ -299,6 +309,36 @@ pub static CORE_OPS: &[CoreOp] = &[
         "pop",
         "the pop op it names",
         EffectRule::Pop,
+        Typing::Structural,
+    ),
+    core(
+        "pop.load",
+        "pop.load",
+        fixed(Effects::READS),
+        Typing::Structural,
+    ),
+    core(
+        "pop.stack_allocation",
+        "pop.stack_allocation",
+        fixed(Effects::ALLOCATES),
+        Typing::Structural,
+    ),
+    core(
+        "pop.store",
+        "pop.store",
+        fixed(Effects::WRITES),
+        Typing::Structural,
+    ),
+    core(
+        "pop.variant.bitcast",
+        "pop.variant.bitcast",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
+        "pop.variant.discr_gep",
+        "pop.variant.discr_gep",
+        pure(),
         Typing::Structural,
     ),
     core(
@@ -804,6 +844,50 @@ mod tests {
         assert!(copy_of(TyKind::Tuple(vec![noisy.clone()]).into(), None).is_some());
         assert_eq!(copy_of(noisy.clone(), Some("Noisy.__copyinit__")), None);
         assert!(copy_of(TyKind::Variant(vec![Ty::int(), noisy]).into(), None).is_some());
+    }
+
+    #[test]
+    fn the_lowered_memory_ops_have_upstreams_effects() {
+        let types = HashMap::new();
+        let allocation = effects(
+            &MirInstr::StackAllocation {
+                dest: crate::mir::Reg(0),
+                name: None,
+            },
+            &types,
+        );
+        assert!(!allocation.free_of_effects());
+        assert!(allocation.writes_nothing());
+        let load = MirInstr::PopLoad {
+            dest: crate::mir::Reg(1),
+            pointer: crate::mir::Reg(0),
+        };
+        assert!(effects(&load, &types).writes_nothing());
+        assert!(!effects(&load, &types).free_of_effects());
+        let store = MirInstr::PopStore {
+            value: crate::mir::Reg(1),
+            pointer: crate::mir::Reg(0),
+        };
+        assert!(!effects(&store, &types).writes_nothing());
+        let geps = [
+            MirInstr::StructGep {
+                dest: crate::mir::Reg(1),
+                container: crate::mir::Reg(0),
+                index: 0,
+            },
+            MirInstr::VariantBitcast {
+                dest: crate::mir::Reg(1),
+                variant: crate::mir::Reg(0),
+                index: mojito_types::types::VariantIndex::Known(0),
+            },
+            MirInstr::VariantDiscrGep {
+                dest: crate::mir::Reg(1),
+                variant: crate::mir::Reg(0),
+            },
+        ];
+        for gep in geps {
+            assert!(effects(&gep, &types).speculatable());
+        }
     }
 
     #[test]

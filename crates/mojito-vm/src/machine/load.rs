@@ -114,9 +114,14 @@ pub(super) struct LoadedFunction {
     pub(super) variables: Vec<Result<Layout, String>>,
     /// The frame's stack allocation: every slot with a layout at its
     /// offset, as the slots' `pop.stack_allocation`s are laid out in one
-    /// native frame. A call binding a slot to its caller's storage
-    /// ([`Binding::Address`]) leaves the slot's own bytes unused.
+    /// native frame, then the storage of each `pop.stack_allocation` op.
+    /// A call binding a slot to its caller's storage ([`Binding::Address`])
+    /// leaves the slot's own bytes unused.
     pub(super) frame: FrameLayout,
+    /// Each `pop.stack_allocation` op's storage, by its result register:
+    /// its index among the frame's addresses (after every slot's), and its
+    /// size, or why it has no layout.
+    allocations: HashMap<u32, Result<(usize, usize), String>>,
     /// Every op of the body, region by region in preorder.
     pub(super) ops: Vec<Op>,
     /// A raising function's error slot: what a `lit.error_return` hands
@@ -179,8 +184,9 @@ pub(super) struct Edge {
     pub(super) catch: Option<Trace>,
 }
 
-/// A frame's stack allocation: its size and alignment, and each variable
-/// slot's offset in it.
+/// A frame's stack allocation: its size and alignment, and the offset in
+/// it of each variable slot, then of each `pop.stack_allocation` op's
+/// storage.
 #[derive(Debug, Default)]
 pub(super) struct FrameLayout {
     pub(super) size: u64,
@@ -373,16 +379,34 @@ pub(super) enum Op {
     PlaceStore { place: Place, src: Slot },
     /// `ref.make`: the place's address.
     PlaceAddress { place: Place, dest: Slot },
-    /// `ref.read`, and `field.get` through a reference: a load `offset`
-    /// bytes past the address the reference holds.
+    /// `ref.read`, `pop.load`, and `field.get` through a reference: a
+    /// load `offset` bytes past the address the reference holds.
     RefRead {
         reference: Slot,
         offset: u64,
         dest: Slot,
         checked: bool,
     },
-    /// `ref.write`: a store through the address the reference holds.
+    /// `ref.write` and `pop.store`: a store through the address the
+    /// reference holds.
     RefWrite { reference: Slot, value: Slot },
+    /// `pop.stack_allocation`: the address of the op's own `size`-byte
+    /// storage in the frame, the frame address `site` names, which holds
+    /// no value from here on. One op reuses its storage each time it runs,
+    /// as a native frame's hoisted `alloca` does.
+    StackAllocation {
+        site: usize,
+        size: usize,
+        dest: Slot,
+    },
+    /// `kgen.struct.gep`, `pop.variant.bitcast`, and
+    /// `pop.variant.discr_gep`: the address `offset` bytes past the one
+    /// `pointer` holds.
+    Gep {
+        pointer: Slot,
+        offset: u64,
+        dest: Slot,
+    },
     /// `store_to_mem`: the register's bytes stored into fresh compile-time
     /// memory, whose address is the result. `held` is the type stored,
     /// which a frozen address into the memory reads it at.
@@ -572,13 +596,29 @@ impl Loader<'_> {
                     .map_err(|error| format!("a variable of type `{ty}` ({error:?})"))
             })
             .collect();
-        let frame = Self::frame_layout(&variables);
+        let sites = self.allocation_sites();
+        let frame = Self::frame_layout(
+            variables
+                .iter()
+                .chain(sites.iter().map(|(_, layout)| layout)),
+        );
+        let allocations = sites
+            .into_iter()
+            .enumerate()
+            .map(|(at, (reg, layout))| {
+                (
+                    reg,
+                    layout.map(|layout| (variables.len() + at, layout.size as usize)),
+                )
+            })
+            .collect();
         let mut loaded = LoadedFunction {
             registers,
             attributes,
             block_size,
             variables,
             frame,
+            allocations,
             ops: Vec::new(),
             blocks: HashMap::new(),
             error: self.function.error_slot.map(|var| ErrorSlot {
@@ -665,15 +705,37 @@ impl Loader<'_> {
         }
     }
 
-    /// The frame allocation holding each slot of `variables` with a
-    /// layout.
-    fn frame_layout(variables: &[Result<Layout, String>]) -> FrameLayout {
+    /// Each `pop.stack_allocation` op of the body, by its result register,
+    /// with the layout of the value its storage holds.
+    fn allocation_sites(&self) -> Vec<(u32, Result<Layout, String>)> {
+        mojito_mir::mir::nested_instructions(&self.function.body)
+            .into_iter()
+            .filter_map(|instruction| match instruction {
+                MirInstr::StackAllocation { dest, .. } => Some(*dest),
+                _ => None,
+            })
+            .map(|dest| {
+                let layout = match self.reg_type(dest).map(Ty::kind) {
+                    Some(TyKind::KgenPointer { element, .. }) => self
+                        .layout
+                        .layout_of(element)
+                        .map_err(|error| format!("a stack allocation of `{element}` ({error:?})")),
+                    _ => Err(format!("the stack allocation {}", self.described(dest))),
+                };
+                (dest.0, layout)
+            })
+            .collect()
+    }
+
+    /// The frame allocation holding each storage of `layouts` with a
+    /// layout, in order.
+    fn frame_layout<'a>(layouts: impl Iterator<Item = &'a Result<Layout, String>>) -> FrameLayout {
         let mut frame = FrameLayout {
             size: 0,
             align: 1,
-            offsets: Vec::with_capacity(variables.len()),
+            offsets: Vec::new(),
         };
-        for layout in variables {
+        for layout in layouts {
             frame.offsets.push(match layout {
                 Ok(layout) => {
                     let offset = frame.size.next_multiple_of(layout.align);
@@ -952,6 +1014,61 @@ impl Loader<'_> {
         })
     }
 
+    /// `kgen.struct.gep`, `pop.variant.bitcast`, or
+    /// `pop.variant.discr_gep`: its operand's address advanced to the
+    /// field's offset in its struct's layout, the payload's in the
+    /// variant's, or the tag's at offset 0.
+    fn decode_gep(&self, instruction: &MirInstr, loaded: &LoadedFunction) -> Result<Op, String> {
+        let slot =
+            |reg: Reg| register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)));
+        let pointee = |reg: Reg| match self.reg_type(reg).map(Ty::kind) {
+            Some(TyKind::KgenPointer { element, .. }) => Ok(element.clone()),
+            _ => Err(format!(" of {}", self.described(reg))),
+        };
+        let (dest, pointer, offset) = match instruction {
+            MirInstr::StructGep {
+                dest,
+                container,
+                index,
+            } => {
+                let ty = pointee(*container)?;
+                let fields = self
+                    .mir
+                    .declarations
+                    .struct_gep_fields(&ty)
+                    .ok_or_else(|| format!(" of a field of `{ty}`, which declares none"))?;
+                let offset = self
+                    .layout
+                    .struct_layout(&fields)
+                    .map_err(|error| format!(" of a field of `{ty}` ({error:?})"))?
+                    .offsets
+                    .get(*index)
+                    .copied()
+                    .ok_or_else(|| format!(" of `{ty}`'s absent field {index}"))?;
+                (*dest, *container, offset)
+            }
+            MirInstr::VariantBitcast { dest, variant, .. } => {
+                let ty = pointee(*variant)?;
+                let TyKind::Variant(alternatives) = ty.kind() else {
+                    return Err(format!(" of a Variant payload of `{ty}`"));
+                };
+                let offset = self
+                    .layout
+                    .variant_layout(alternatives)
+                    .map_err(|error| format!(" of a Variant ({error:?})"))?
+                    .payload_offset;
+                (*dest, *variant, offset)
+            }
+            MirInstr::VariantDiscrGep { dest, variant } => (*dest, *variant, 0),
+            _ => return Err(String::new()),
+        };
+        Ok(Op::Gep {
+            pointer: slot(pointer)?,
+            offset,
+            dest: slot(dest)?,
+        })
+    }
+
     /// The variable, place, reference, or pointer op `instruction` is,
     /// `None` when it is none of them.
     fn decode_memory(
@@ -1042,16 +1159,42 @@ impl Loader<'_> {
                     dest: slot(*dest)?,
                 }
             }
-            MirInstr::ReadRef { dest, reference } => Op::RefRead {
+            MirInstr::ReadRef { dest, reference }
+            | MirInstr::PopLoad {
+                dest,
+                pointer: reference,
+            } => Op::RefRead {
                 reference: slot(*reference)?,
                 offset: 0,
                 dest: moved(slot(*dest)?, self.reg_type(*dest)),
                 checked: self.reg_type(*dest).is_some_and(scalar),
             },
-            MirInstr::WriteRef { reference, value } => Op::RefWrite {
+            MirInstr::WriteRef { reference, value }
+            | MirInstr::PopStore {
+                value,
+                pointer: reference,
+            } => Op::RefWrite {
                 reference: slot(*reference)?,
                 value: moved(slot(*value)?, self.reg_type(*value)),
             },
+            MirInstr::StackAllocation { dest, .. } => {
+                let (site, size) = loaded
+                    .allocations
+                    .get(&dest.0)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        Err(format!("the stack allocation {}", self.described(*dest)))
+                    })
+                    .map_err(|what| format!(" of {what}"))?;
+                Op::StackAllocation {
+                    site,
+                    size,
+                    dest: slot(*dest)?,
+                }
+            }
+            MirInstr::StructGep { .. }
+            | MirInstr::VariantBitcast { .. }
+            | MirInstr::VariantDiscrGep { .. } => self.decode_gep(instruction, loaded)?,
             MirInstr::StoreToMem { dest, src } => {
                 let align = self
                     .reg_type(*src)

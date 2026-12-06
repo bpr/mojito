@@ -51,6 +51,11 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::StructExtract { dest, .. }
         | MirInstr::ArrayReplace { dest, .. }
         | MirInstr::ArrayGep { dest, .. }
+        | MirInstr::StackAllocation { dest, .. }
+        | MirInstr::StructGep { dest, .. }
+        | MirInstr::PopLoad { dest, .. }
+        | MirInstr::VariantBitcast { dest, .. }
+        | MirInstr::VariantDiscrGep { dest, .. }
         | MirInstr::MakeVariant { dest, .. }
         | MirInstr::MakeSimd { dest, .. }
         | MirInstr::SimdCast { dest, .. }
@@ -146,7 +151,14 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::BuiltinCast { value, .. }
         | MirInstr::PointerConvert { value, .. }
         | MirInstr::PointerBitcast { value, .. }
-        | MirInstr::StoreToMem { src: value, .. } => out.push(*value),
+        | MirInstr::StoreToMem { src: value, .. }
+        | MirInstr::StructGep {
+            container: value, ..
+        }
+        | MirInstr::PopLoad { pointer: value, .. }
+        | MirInstr::VariantBitcast { variant: value, .. }
+        | MirInstr::VariantDiscrGep { variant: value, .. } => out.push(*value),
+        MirInstr::PopStore { value, pointer } => out.extend([*value, *pointer]),
         MirInstr::WriteRef {
             reference: array,
             value,
@@ -319,6 +331,7 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::UseVar { .. }
         | MirInstr::KeepAlive { .. }
         | MirInstr::DeclareVar { .. }
+        | MirInstr::StackAllocation { .. }
         | MirInstr::DropVar { .. }
         | MirInstr::ConsumeVar { .. }
         | MirInstr::Unsupported(_)

@@ -4,6 +4,9 @@
 use mojito::{ArtifactRunError, BackendKind, Compiler, run_artifact};
 use std::path::Path;
 
+#[path = "lowered_memory/mod.rs"]
+mod lowered_memory;
+
 const MINIMAL: &[u8] = include_bytes!("snapshots/mir/minimal.mir");
 const CONTROL_FLOW: &[u8] = include_bytes!("snapshots/mir/control_flow.mir");
 const METADATA: &[u8] = include_bytes!("snapshots/mir/metadata.mir");
@@ -358,4 +361,19 @@ fn vm_runs_compile_time_evaluation() {
         .expect_err("the evaluation never ends")
         .to_string();
     assert!(error.contains("exceeded the VM CTFE fuel quota"), "{error}");
+}
+
+/// Upstream's lowered memory ops, which no lowering emits yet, run on the
+/// VM through the artifact path: allocation, field and variant GEPs,
+/// loads, and stores print what the source prints.
+#[test]
+fn lowered_memory_ops_execute_on_the_vm() {
+    let compiled = Compiler::default()
+        .compile_source(lowered_memory::SOURCE, Path::new("lowered_memory.mojo"))
+        .expect("compiles");
+    let program = lowered_memory::lowered(compiled.drop_elaborated_mir());
+    let text = mojito::mir::text::disassemble(&program).expect("the lowered program disassembles");
+    let execution = run_artifact(text.as_bytes(), "lowered_memory.mir", BackendKind::Vm)
+        .expect("the lowered program runs");
+    assert_eq!(execution.output, lowered_memory::OUTPUT);
 }

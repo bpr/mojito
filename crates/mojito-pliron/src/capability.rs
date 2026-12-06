@@ -327,6 +327,36 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "the element's address at its stride from the array's `ptr`; no load, no bound check",
     ),
     (
+        "pop.stack_allocation",
+        CapabilityStatus::Supported,
+        "entry storage for one value of the pointee, hoisted to the function's entry; MIR emits none yet",
+    ),
+    (
+        "kgen.struct.gep",
+        CapabilityStatus::Supported,
+        "the field's address at its offset in the struct's normative layout; no load; MIR emits none yet",
+    ),
+    (
+        "pop.load",
+        CapabilityStatus::Partial,
+        "typed result registers, as `ref.read`; MIR emits none yet",
+    ),
+    (
+        "pop.store",
+        CapabilityStatus::Partial,
+        "typed value registers, as `ref.write`; MIR emits none yet",
+    ),
+    (
+        "pop.variant.bitcast",
+        CapabilityStatus::Supported,
+        "the payload's address at the normative Variant layout's payload offset; no tag check; MIR emits none yet",
+    ),
+    (
+        "pop.variant.discr_gep",
+        CapabilityStatus::Supported,
+        "the `u32` tag's address at offset 0 of the normative Variant layout; MIR emits none yet",
+    ),
+    (
         "variant.make",
         CapabilityStatus::Supported,
         "tagged aggregate construction over the normative Variant layout",

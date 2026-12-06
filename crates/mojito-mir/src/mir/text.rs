@@ -171,7 +171,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 261;
+pub const VERSION_MINOR: u16 = 262;
 
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "loans.establish",
@@ -225,6 +225,12 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "array.get",
     "array.replace",
     "array.gep",
+    "pop.stack_allocation",
+    "kgen.struct.gep",
+    "pop.load",
+    "pop.store",
+    "pop.variant.bitcast",
+    "pop.variant.discr_gep",
     "variant.make",
     "variant.is",
     "variant.tag",
@@ -390,6 +396,12 @@ pub const fn instruction_mnemonic(instruction: &MirInstr) -> &'static str {
         MirInstr::ArrayGet { .. } => "array.get",
         MirInstr::ArrayReplace { .. } => "array.replace",
         MirInstr::ArrayGep { .. } => "array.gep",
+        MirInstr::StackAllocation { .. } => "pop.stack_allocation",
+        MirInstr::StructGep { .. } => "kgen.struct.gep",
+        MirInstr::PopLoad { .. } => "pop.load",
+        MirInstr::PopStore { .. } => "pop.store",
+        MirInstr::VariantBitcast { .. } => "pop.variant.bitcast",
+        MirInstr::VariantDiscrGep { .. } => "pop.variant.discr_gep",
         MirInstr::MakeVariant { .. } => "variant.make",
         MirInstr::VariantIs { .. } => "variant.is",
         MirInstr::VariantTag { .. } => "variant.tag",

@@ -1521,6 +1521,36 @@ fn instruction_families_reprint_byte_identically() {
             array: Reg(2),
             index: Reg(1),
         },
+        MirInstr::StackAllocation {
+            dest: Reg(3),
+            name: Some("x".into()),
+        },
+        MirInstr::StackAllocation {
+            dest: Reg(3),
+            name: None,
+        },
+        MirInstr::StructGep {
+            dest: Reg(4),
+            container: Reg(3),
+            index: 1,
+        },
+        MirInstr::PopLoad {
+            dest: Reg(1),
+            pointer: Reg(4),
+        },
+        MirInstr::PopStore {
+            value: Reg(1),
+            pointer: Reg(4),
+        },
+        MirInstr::VariantBitcast {
+            dest: Reg(4),
+            variant: Reg(3),
+            index: VariantIndex::Known(1),
+        },
+        MirInstr::VariantDiscrGep {
+            dest: Reg(4),
+            variant: Reg(3),
+        },
         MirInstr::MakeVariant {
             dest: Reg(27),
             alternatives: vec![Ty::int(), Ty::none()],

@@ -915,6 +915,35 @@ impl Decoder {
                 array: self.req(value, fields, "array", Self::reg)?,
                 index: self.req(value, fields, "index", Self::reg)?,
             }),
+            "pop.stack_allocation" => Some(MirInstr::StackAllocation {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                name: self
+                    .field(fields, "name")
+                    .ok()
+                    .and_then(|name| self.symbol(name)),
+            }),
+            "kgen.struct.gep" => Some(MirInstr::StructGep {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                container: self.req(value, fields, "container", Self::reg)?,
+                index: self.req(value, fields, "index", Self::uint)?,
+            }),
+            "pop.load" => Some(MirInstr::PopLoad {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                pointer: self.req(value, fields, "pointer", Self::reg)?,
+            }),
+            "pop.store" => Some(MirInstr::PopStore {
+                value: self.req(value, fields, "value", Self::reg)?,
+                pointer: self.req(value, fields, "pointer", Self::reg)?,
+            }),
+            "pop.variant.bitcast" => Some(MirInstr::VariantBitcast {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                variant: self.req(value, fields, "variant", Self::reg)?,
+                index: self.req(value, fields, "index", Self::variant_index)?,
+            }),
+            "pop.variant.discr_gep" => Some(MirInstr::VariantDiscrGep {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                variant: self.req(value, fields, "variant", Self::reg)?,
+            }),
             "variant.make" => Some(MirInstr::MakeVariant {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 alternatives: self.req(value, fields, "alternatives", |d, v| Some(d.types(v)))?,

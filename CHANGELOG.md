@@ -3021,6 +3021,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR has upstream's lowered memory ops, the first slice of
+  `docs/memory-lowering-plan.md` (M1, R2866): `pop.stack_allocation`,
+  `kgen.struct.gep`, `pop.load`, `pop.store`, `pop.variant.bitcast`, and
+  `pop.variant.discr_gep`, each a core op with upstream's effects (a new
+  `ALLOCATES` effect keeps two allocations apart), MIR text (schema
+  1.262, package format 335), and verifier typing. The VM and the native
+  backend both run them; no lowering emits them yet.
 - Compile-time evaluation runs on the byte engine under
   `--backend=vm-bytes`, the seventh slice of `docs/vm-memory-plan.md`
   (F7, R2861): the elaborator's VM follows the backend switch, a
