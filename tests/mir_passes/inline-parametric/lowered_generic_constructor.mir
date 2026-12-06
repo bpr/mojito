@@ -1,0 +1,116 @@
+mojito-mir 1.265
+artifact {
+  features: [],
+  files: [
+    file { id: file0, path: present("ctor.mojo"), module: absent }
+  ],
+  traits: [],
+  structs: [
+    struct { name: Box, fields: [field { name: v, type: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } }], fieldwise_init: false, param_decls: [type_param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [and { left: constraint_bool(true), right: trivial { lifecycle: movable, operand: operand_type(param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }) } }] }, conformance { trait: IsTriviallyDeinitable, conditions: [and { left: constraint_bool(true), right: trivial { lifecycle: deinitable, operand: operand_type(param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }) } }] }], declared: [conformance { trait: Movable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], module: "ctor", members: [member { name: __deinit__, symbol: "Box.__deinit__" }, member { name: __moveinit__, symbol: "Box.__moveinit__" }] }
+  ],
+  decls: [
+    decl { lowered_name: "Box.__deinit__", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(deinit), param_conventions: [], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [], inline: nodebug, synthesized: true },
+    decl { lowered_name: "Box.__init__", param_names: [v], param_types: [param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [type_param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], has_receiver: true, receiver_convention: present(out), param_conventions: [absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [], inline: nodebug },
+    decl { lowered_name: constructor, param_names: [x], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: "Box.__init__",
+        registers: 6,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r1, %r2],
+        param_types: [struct_type { name: Box, arguments: [type_arg(param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent })] }, param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [false, false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Box, arguments: [type_arg(param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent })] } } }, reg_type { reg: %r2, type: kgen_pointer { element: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } } }, reg_type { reg: %r3, type: ref { referent: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r4, type: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } }, reg_type { reg: %r5, type: kgen_pointer { element: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 162, end: 163, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pointer.convert { dest: %r3, value: %r2 },
+              pop.load { dest: %r4, pointer: %r3 },
+              value.copy { dest: %r0, value: %r4 },
+              kgen.struct.gep { dest: %r5, container: %r1, index: 0 },
+              pop.store { value: %r0, pointer: %r5 }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "Box.__deinit__",
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        param_types: [struct_type { name: Box, arguments: [type_arg(param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent })] }],
+        owned_params: [false],
+        deinit_params: [true],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: kgen_pointer { element: struct_type { name: Box, arguments: [type_arg(param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent })] } } }, reg_type { reg: %r1, type: kgen_pointer { element: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } } }, reg_type { reg: %r2, type: ref { referent: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: None }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              kgen.struct.gep { dest: %r1, container: %r0, index: 0 },
+              pointer.convert { dest: %r2, value: %r1 },
+              const { dest: %r3, value: int(0) },
+              pointer.destroy { dest: %r4, pointer: %r2, index: %r3, element: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: constructor,
+        registers: 10,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r6],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: Box, arguments: [type_arg(Int)] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Box, arguments: [type_arg(Int)] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r5, type: None }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: kgen_pointer { element: Int } }, reg_type { reg: %r8, type: kgen_pointer { element: struct_type { name: Box, arguments: [type_arg(Int)] } } }, reg_type { reg: %r9, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 219, end: 220, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 210, end: 221, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 233, end: 236, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 233, end: 236, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 233, end: 236, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 233, end: 236, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r7, name: x },
+              pop.store { value: %r6, pointer: %r7 },
+              pop.stack_allocation { dest: %r8, name: b },
+              pointer.convert { dest: %r0, value: %r7 },
+              call { dest: %r1, func: "Box.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [param_arg { name: present(T), value: absent, expr: absent }], receiver: absent, instantiated_args: [type_arg(Int)], spread: absent },
+              pop.store { value: %r1, pointer: %r8 },
+              kgen.struct.gep { dest: %r9, container: %r8, index: 0 },
+              pop.load { dest: %r2, pointer: %r9 },
+              pointer.convert { dest: %r4, value: %r8 },
+              call { dest: %r5, func: "Box.__deinit__", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              value.copy { dest: %r3, value: %r2 }
+            ],
+            terminator: return { value: present(%r3) }
+          }
+        ]
+      }
+  ]
+}

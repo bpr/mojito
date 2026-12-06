@@ -8,7 +8,9 @@ landed the same day, and so did M6 (R2871). M7 (R2872) landed
 remainder filed as R2879–R2881. M8 (R2873) landed the same day for
 `remove-unused-params`, whose bodies now lower before elaboration, its
 remainder, the inliner's lowered generic binding, filed as R2882. Of
-M7's remainder, R2879, R2880, and R2881 landed 2026-12-06; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+M7's remainder, R2879, R2880, and R2881 landed 2026-12-06, and so did
+R2882, its own remainder, the move of `lower-memory` before the pipeline
+at both seams, filed as R2885 behind R2886–R2888; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -573,8 +575,22 @@ Every slice that adds or removes an op bumps the MIR text schema.
     each by-value parameter, which is the local it writes.
     `eliminate-dead-symbols` reads no slot.
   - Run before the pipeline, `lower-memory` changes 53 fixtures, each
-    because the lowered splice binds no compile-time parameter, so a
-    generic callee stays a call. That is R2882, which moves the lowering.
+    because a callee stays a call. R2882 (2026-12-06) bound the lowered
+    splice's compile-time parameters, the callee's own and its struct's,
+    through the slot form's `instantiated`, its entry registers bound as
+    the generator takes its operands. A caller of both forms (no
+    parameter, slot, or allocation) leaves its generic callees to the slot
+    form, whose binding reads the parameters its `remove-unused-params`
+    removed. Most of the 53 remained: their
+    callee is a `std` body, which the package seam keeps in slot form, and
+    the lowered splice takes only lowered callees.
+  - Lowering each package body as the importer finishes it fails 581
+    fixtures on its own, since a slot-form program body then splices no
+    `std` callee either. So the package seam's lowering and the program's
+    move land together (R2885), after a lowered `Tuple.__getitem_param__`
+    instance stops keeping a runtime pack's pointer (R2886), a lowered
+    package body's storage destroy names its destructor (R2887), and the
+    lowered splice takes a resolved method call (R2888).
 
 ### M9. `lower-lit` lowers memory, as upstream's `LowerLIT` does (R2874)
 

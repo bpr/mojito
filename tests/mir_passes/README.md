@@ -69,7 +69,9 @@ and `consume.var` lines, which concrete MIR holds none of, then
 still holds; a `ref` binding a `loans.establish` defined in older text has
 no store left, so rewrite its reads as loads of the bound storage. `opt`
 verifies a program all of whose bodies are lowered with the lowered
-verifier too.
+verifier too. A parametric case comes straight from `emit-mir` with
+`MOJITO_PRE_ELABORATION=0`, whose program bodies `lower-memory` has
+already lowered (`inline-parametric/lowered_generic_constructor.mir`).
 
 `mojito opt --pass NAME [--pass NAME]… FILE` prints the whole artifact after
 the passes, for inspecting a case by hand.

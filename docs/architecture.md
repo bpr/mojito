@@ -502,7 +502,7 @@ walk reads a memory op `lower-memory` writes (an allocation, a GEP, a
 load, a store, a reference cast, a view `pointer.bitcast`) by its layout
 alone, as it reads the slot op it replaces. The pre-elaboration pipeline
 and an imported package's bodies still run on slots until `lower-memory`
-moves before them (`docs/memory-lowering-plan.md`, R2882 and M9). The corpus binary's `artifact` group
+moves before them (`docs/memory-lowering-plan.md`, R2885 and M9). The corpus binary's `artifact` group
 compares the production run with the serialized artifact's run per fixture.
 
 `CompiledProgram::emit_mir` serializes the artifact program

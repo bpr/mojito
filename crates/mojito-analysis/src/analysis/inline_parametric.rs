@@ -359,7 +359,7 @@ pub fn inline_calls(
     admission: Admission,
 ) -> bool {
     if function.is_lowered_only() {
-        return lowered::inline_calls(function, declarations, callees, admission);
+        return lowered::inline_calls(name, function, declarations, callees, admission);
     }
     let mut reads = vec![0; function.n_regs as usize];
     count_register_reads(&mut function.body, &mut reads);
@@ -986,6 +986,7 @@ impl<'c> Inliner<'_, 'c> {
                     caller,
                     index,
                     (self.declarations, self.callees, self.admission),
+                    (self.caller, &self.loop_binders),
                 )
             {
                 changed = true;
@@ -1106,46 +1107,6 @@ impl<'c> Inliner<'_, 'c> {
                 .flatten(),
             Receiver::Argument(recv) => self.function.reg_types.get(&recv.0).map(peel_refs),
         }
-    }
-
-    /// The declaration of `name`, when every binder of the regions it, and
-    /// each declaration it is nested in, is declared in is in scope
-    /// everywhere in the call being inlined: a binder of the caller's own
-    /// scope or of a `comptime for` region enclosing the block list being
-    /// inlined into. A body declared in a `comptime for` inlines only
-    /// inside that loop, whose binder the inlined body names itself.
-    fn scoped_declaration(&self, name: &str) -> Option<&'c MirFunctionDeclaration> {
-        let declaration = self.declarations.function(name)?;
-        let mut caller_scope: Vec<&ParamId> = Vec::new();
-        let mut link = Some(self.caller);
-        while let Some(current) = link {
-            let scope = self.declarations.function(current);
-            if let Some(scope) = scope {
-                caller_scope.extend(
-                    scope
-                        .argument_binders()
-                        .chain(&scope.region_binders)
-                        .map(ParamDecl::id),
-                );
-            }
-            link = scope.and_then(|scope| scope.enclosing.as_deref());
-        }
-        let mut link = Some(declaration);
-        while let Some(current) = link {
-            if !current
-                .region_binders
-                .iter()
-                .map(ParamDecl::id)
-                .all(|id| caller_scope.contains(&id) || self.loop_binders.contains(id))
-            {
-                return None;
-            }
-            link = current
-                .enclosing
-                .as_deref()
-                .and_then(|name| self.declarations.function(name));
-        }
-        Some(declaration)
     }
 
     /// Inline into the regions `instruction` holds; returns whether it
@@ -1375,7 +1336,8 @@ impl<'c> Inliner<'_, 'c> {
             .callees
             .body(&target)
             .filter(|full| !full.is_lowered_only())?;
-        let full_declaration = self.scoped_declaration(&target)?;
+        let full_declaration =
+            scoped_declaration(self.declarations, self.caller, &self.loop_binders, &target)?;
         // A direct call names the generator without its removed arguments,
         // as upstream's `RemoveUnusedParams` rewrote it, and passes no
         // operand for them; that generator is the body inlined.
@@ -1458,7 +1420,9 @@ impl<'c> Inliner<'_, 'c> {
         if let Some(position) = spread {
             bind_spread(&matched, position).ok()?;
         }
-        let owner = match owner_ty.map(|ty| self.owner(full, ty)) {
+        let owner = match owner_ty
+            .map(|ty| owner_instance(self.admission, self.caller, full, ty, self.declarations))
+        {
             Some(Some(Owner::Applied(owner))) => Some(owner),
             Some(Some(Owner::Unbound)) | None => None,
             Some(None) => return None,
@@ -1758,62 +1722,6 @@ impl<'c> Inliner<'_, 'c> {
                 }
             }
         }
-    }
-
-    /// The struct whose method `callee` is, instantiated at `ty`, the type
-    /// of the call's receiver or result; `None` when `ty` is no application
-    /// of it.
-    ///
-    /// After elaboration a callee is an instance, its owner's binders
-    /// already bound, as upstream's `AutomaticInline` meets only concrete
-    /// generators: there is nothing to bind, and the owner's template need
-    /// not survive among the declarations (`SIMD`, whose instances keep its
-    /// name).
-    fn owner(&self, callee: &MirFunction, ty: &Ty) -> Option<Owner<'c>> {
-        if matches!(self.admission, Admission::Automatic { .. }) {
-            return Some(Owner::Unbound);
-        }
-        let (template, _) = nominal_parts(callee.param_types.first()?)?;
-        let structure = self.declarations.structure(template)?;
-        let decls = structure.argument_view();
-        // An origin's `mut=` binder is no argument binder, but `Self` holds
-        // it, so a body's types may read it.
-        if decls.is_empty()
-            && ParamDecl::mutability_binders(&structure.param_decls)
-                .next()
-                .is_none()
-        {
-            return Some(Owner::Unbound);
-        }
-        match ty.kind() {
-            // `Self` in a body of the struct's own member, the struct at its
-            // own parameters, binds them to themselves: they are the
-            // callee's too.
-            struct_ty
-                if let Some((name, arguments)) = struct_ty.as_non_simd_struct()
-                    && name == template
-                    && self.is_member_of(template)
-                    && *arguments == ParamDecl::self_arguments(&structure.param_decls) =>
-            {
-                Some(Owner::Unbound)
-            }
-            _ if nominal_parts(ty).is_some_and(|(name, _)| name == template) => {
-                Some(Owner::Applied(OwnerInstance {
-                    ty: ty.clone(),
-                    decls,
-                    declared: &structure.param_decls,
-                    fields: &structure.fields,
-                }))
-            }
-            _ => None,
-        }
-    }
-
-    /// Whether the caller is `template` or one of its members.
-    fn is_member_of(&self, template: &str) -> bool {
-        self.caller == template
-            || mojito_symbol::symbol::split_method_symbol(self.caller)
-                .is_some_and(|(owner, _)| owner == template)
     }
 
     /// The callee's blocks, their regions included, with its slots and
@@ -4367,6 +4275,110 @@ fn result_of(callee: &MirFunction) -> Returned {
         Returned::None
     } else {
         Returned::Value
+    }
+}
+
+/// The declaration of `name`, when every binder of the regions it, and
+/// each declaration it is nested in, is declared in is in scope everywhere
+/// in a call `caller` makes: a binder of the caller's own scope or of a
+/// `comptime for` region whose binder `loop_binders` holds, enclosing the
+/// call. A body declared in a `comptime for` inlines only inside that
+/// loop, whose binder the inlined body names itself.
+fn scoped_declaration<'d>(
+    declarations: &'d MirDeclarations,
+    caller: &str,
+    loop_binders: &[ParamId],
+    name: &str,
+) -> Option<&'d MirFunctionDeclaration> {
+    let declaration = declarations.function(name)?;
+    let mut caller_scope: Vec<&ParamId> = Vec::new();
+    let mut link = Some(caller);
+    while let Some(current) = link {
+        let scope = declarations.function(current);
+        if let Some(scope) = scope {
+            caller_scope.extend(
+                scope
+                    .argument_binders()
+                    .chain(&scope.region_binders)
+                    .map(ParamDecl::id),
+            );
+        }
+        link = scope.and_then(|scope| scope.enclosing.as_deref());
+    }
+    let mut link = Some(declaration);
+    while let Some(current) = link {
+        if !current
+            .region_binders
+            .iter()
+            .map(ParamDecl::id)
+            .all(|id| caller_scope.contains(&id) || loop_binders.contains(id))
+        {
+            return None;
+        }
+        link = current
+            .enclosing
+            .as_deref()
+            .and_then(|name| declarations.function(name));
+    }
+    Some(declaration)
+}
+
+/// The struct whose method `callee` is, instantiated at `ty`, the type of
+/// a call's receiver or result, the call made in `caller` by a pass
+/// admitting callees by `admission`; `None` when `ty` is no application
+/// of it.
+///
+/// After elaboration a callee is an instance, its owner's binders already
+/// bound, as upstream's `AutomaticInline` meets only concrete generators:
+/// there is nothing to bind, and the owner's template need not survive
+/// among the declarations (`SIMD`, whose instances keep its name).
+fn owner_instance<'d>(
+    admission: Admission,
+    caller: &str,
+    callee: &MirFunction,
+    ty: &Ty,
+    declarations: &'d MirDeclarations,
+) -> Option<Owner<'d>> {
+    if matches!(admission, Admission::Automatic { .. }) {
+        return Some(Owner::Unbound);
+    }
+    let (template, _) = nominal_parts(callee.param_types.first()?)?;
+    let structure = declarations.structure(template)?;
+    let decls = structure.argument_view();
+    // An origin's `mut=` binder is no argument binder, but `Self` holds
+    // it, so a body's types may read it.
+    if decls.is_empty()
+        && ParamDecl::mutability_binders(&structure.param_decls)
+            .next()
+            .is_none()
+    {
+        return Some(Owner::Unbound);
+    }
+    // Whether the caller is `template` or one of its members.
+    let member_of = caller == template
+        || mojito_symbol::symbol::split_method_symbol(caller)
+            .is_some_and(|(owner, _)| owner == template);
+    match ty.kind() {
+        // `Self` in a body of the struct's own member, the struct at its
+        // own parameters, binds them to themselves: they are the callee's
+        // too.
+        struct_ty
+            if let Some((name, arguments)) = struct_ty.as_non_simd_struct()
+                && name == template
+                && member_of
+                && *arguments == ParamDecl::self_arguments(&structure.param_decls) =>
+        {
+            Some(Owner::Unbound)
+        }
+        _ if nominal_parts(ty).is_some_and(|(name, _)| name == template) => {
+            Some(Owner::Applied(OwnerInstance {
+                ty: ty.clone(),
+                decls,
+                declared: &structure.param_decls,
+                fields: &structure.fields,
+            }))
+        }
+        _ => None,
     }
 }
 

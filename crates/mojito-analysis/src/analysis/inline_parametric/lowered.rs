@@ -34,40 +34,64 @@
 //! An operand whose type is not the parameter's as a load or store sees
 //! it ([`accessible_as`]) keeps the call.
 //!
+//! The callee's compile-time parameters, its own and its struct's, are
+//! bound first, as upstream's `inlineGeneratorCall` substitutes the call's
+//! parameter application: [`super::instantiated`] binds its own to the
+//! call's compile-time arguments, a callable one to the capture-free
+//! function its register holds ([`callable_targets`]), and its struct's to
+//! the type of the receiver the call passes, or of the value an
+//! initializer constructs, as the slot form binds them. The entry
+//! registers bind as the generator's parameters do, since the call passes
+//! its operands as the generator takes them; their types are the
+//! instance's.
+//!
 //! A callee that is both forms at once (no parameter, slot, or
 //! allocation: [`MirFunction::is_lowered`]) is spliced as a lowered one.
-//! A call of any other shape stays a call: one naming a slot-form callee
-//! or one with compile-time parameters, its own or its struct's, which only
-//! the slot form binds; one
-//! passing a reference where the callee takes the parameter by value, which
-//! `lower-arg-conventions` loads first; and one whose callee raises where
-//! the caller has no error storage to bind it to.
+//! A caller of both forms binds no compile-time parameter here: the slot
+//! form splices its generic callees.
+//! A call of any other shape stays a call: one naming a slot-form callee;
+//! one whose compile-time binding keeps the call in the slot form too, or
+//! binds a callable parameter to a closure, whose captures only the slot
+//! form binds; one passing a reference where the callee takes the
+//! parameter by value, which `lower-arg-conventions` loads first; and one
+//! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Callees, LOOP_COST, RAISES_COST, ReturnExit, Returned, TRY_COST, carried_values,
-    extend_source_locations, merge_callee_removals, record_lowered_callees, references_and_returns,
-    result_of, splice_region, structured_back_edges,
+    Admission, Arguments, CallableArgument, Callees, Instantiated, LOOP_COST, Owner, RAISES_COST,
+    ReturnExit, Returned, TRY_COST, carried_values, extend_source_locations, instantiated,
+    merge_callee_removals, owner_instance, peel_refs, record_lowered_callees,
+    references_and_returns, result_of, scoped_declaration, splice_region, structured_back_edges,
 };
+use mojito_ast::ast::ArgConvention;
 use mojito_mir::mir::verify::accessible_as;
 use mojito_mir::mir::{
-    ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirInstr, ParameterBinding, Reg,
-    fresh_register, instruction_regions, instruction_regions_mut, instruction_regs_mut,
-    parameter_bindings, terminator_regs_mut,
+    ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
+    MirParamArg, ParameterBinding, Reg, callable_targets, fresh_register, instruction_regions,
+    instruction_regions_mut, instruction_regs_mut, parameter_bindings, passes_receiver,
+    terminator_regs_mut,
 };
-use mojito_types::types::{Ty, TyKind, erase_origins};
+use mojito_types::param_expr::ParamId;
+use mojito_types::types::{Ty, TyArg, TyKind, erase_origins};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 /// Inline into the lowered `function` every direct call [`Callees::body`]
 /// answers a lowered body for whose callee `admission` admits, in its
 /// regions too; returns whether it inlined one.
 pub(super) fn inline_calls(
+    caller: &str,
     function: &mut MirFunction,
     declarations: &MirDeclarations,
     callees: &Callees<'_>,
     admission: Admission,
 ) -> bool {
     let mut body = std::mem::take(&mut function.body);
-    let changed = inline_in_block(function, &mut body, declarations, callees, admission);
+    let changed = inline_in_block(
+        function,
+        &mut body,
+        (declarations, callees, admission),
+        (caller, &mut Vec::new()),
+    );
     function.body = body;
     if changed {
         record_lowered_callees(function, callees);
@@ -78,12 +102,16 @@ pub(super) fn inline_calls(
 /// Inline the call at `index` of `block`, a block of the lowered
 /// `function`, when its callee has a lowered body `admission` admits and
 /// the call a shape the splice binds; returns the position of the body's
-/// wrapper loop in `block`.
+/// wrapper loop in `block`. `caller` names `function`, and
+/// `loop_binders` are the binders of the `comptime for` loops enclosing
+/// `block`, outermost first, in whose scope a callee declared in such a
+/// loop inlines ([`scoped_declaration`]).
 pub(super) fn inline_call(
     function: &mut MirFunction,
     block: &mut MirBlock,
     index: usize,
     (declarations, callees, admission): (&MirDeclarations, &Callees<'_>, Admission),
+    (caller, loop_binders): (&str, &[ParamId]),
 ) -> Option<usize> {
     let MirInstr::Call {
         dest,
@@ -99,18 +127,22 @@ pub(super) fn inline_call(
     else {
         return None;
     };
-    if !(capture_accesses.is_empty() && param_arg_regs.is_empty() && instantiated_args.is_empty()) {
+    if !capture_accesses.is_empty() {
         return None;
     }
     let name = func.0.as_str();
-    let callee = callees.body(name).filter(|callee| callee.is_lowered())?;
-    let declaration = declarations.function(name)?;
-    if !declaration.param_decls.is_empty()
-        || !mojito_mir::mir::method_owner_params(name, declarations).is_empty()
-        || !admission.admits(declaration, callee, declarations)
-    {
+    let generator = callees.body(name).filter(|callee| callee.is_lowered())?;
+    let declaration = scoped_declaration(declarations, caller, loop_binders, name)?;
+    if !admission.admits(declaration, generator, declarations) {
         return None;
     }
+    let callee = instance(
+        function,
+        (name, generator, declaration),
+        (*dest, args, param_arg_regs, instantiated_args),
+        (declarations, admission, caller),
+    )?;
+    let callee = callee.as_ref();
     let (dest, raises, args) = (*dest, raises.clone(), args.clone());
     // The callee's error slot, and the storage it binds: the call's raise
     // edge's, or the caller's own when the call has none.
@@ -133,7 +165,9 @@ pub(super) fn inline_call(
         }
         Some(ErrorSlot::Var(_)) => return None,
     };
-    let bindings = parameter_bindings(name, callee, declarations);
+    // The call passes its operands as the generator takes them, which an
+    // instance may take otherwise (an `Int` for a `T` read by address).
+    let bindings = parameter_bindings(name, generator, declarations);
     let bound = entry_bindings(function, callee, &bindings, &args)?;
     let result_ty = function.reg_types.get(&dest.0).cloned();
     if bindings.first() == Some(&ParameterBinding::Out) && result_ty.is_none() {
@@ -327,26 +361,110 @@ fn entry_bindings(
     (bound.len() == callee.entry_regs.len() && operands.next().is_none()).then_some(bound)
 }
 
+/// `generator`, the lowered body of `name` so declared, with its
+/// compile-time parameters bound at the call defining `dest` and passing
+/// `args`, `param_arg_regs`, and `compile_time` in `function`, made in
+/// `caller` by a pass admitting callees by `admission`, as the slot form
+/// binds them ([`instantiated`]): its own to the call's arguments, and its
+/// struct's to the type of the receiver or of the constructed value. The
+/// generator itself when it declares none; `None` when the binding keeps
+/// the call, binds a callable parameter to a closure, or binds any
+/// parameter for a caller of both forms, which the slot form binds.
+fn instance<'c>(
+    function: &MirFunction,
+    (name, generator, declaration): (&str, &'c MirFunction, &MirFunctionDeclaration),
+    (dest, args, param_arg_regs, compile_time): (Reg, &[Reg], &[MirParamArg], &[TyArg]),
+    (declarations, admission, caller): (&MirDeclarations, Admission, &str),
+) -> Option<Cow<'c, MirFunction>> {
+    let owner_ty = if passes_receiver(declaration) {
+        let receiver = function.reg_types.get(&args.first()?.0)?;
+        Some(match receiver.kind() {
+            TyKind::KgenPointer { element, .. } => element,
+            _ => peel_refs(receiver),
+        })
+    } else if mojito_symbol::symbol::is_initializer_symbol(name) {
+        Some(
+            (declaration.receiver_convention == Some(ArgConvention::Out))
+                .then(|| function.reg_types.get(&dest.0))
+                .flatten()?,
+        )
+    } else {
+        None
+    };
+    let owner =
+        match owner_ty.map(|ty| owner_instance(admission, caller, generator, ty, declarations)) {
+            Some(Some(Owner::Applied(owner))) => Some(owner),
+            Some(Some(Owner::Unbound)) | None => None,
+            Some(None) => return None,
+        };
+    let targets = param_arg_regs
+        .iter()
+        .any(|argument| argument.value.is_some())
+        .then(|| callable_targets(function));
+    let callables: Vec<Option<CallableArgument>> = declaration
+        .argument_binders()
+        .map(|decl| {
+            let keyword = mojito_ast::call::CompileTimeParam::keyword(decl);
+            let value = param_arg_regs
+                .iter()
+                .find(|argument| argument.name.as_deref() == Some(keyword))?
+                .value?;
+            match targets.as_ref()?.get(&value.0)? {
+                (target, true) => Some(CallableArgument::Function(target.to_string())),
+                (_, false) => None,
+            }
+        })
+        .collect();
+    let Instantiated { body, closures } = instantiated(
+        generator,
+        declaration,
+        owner.as_ref(),
+        &Arguments {
+            compile_time,
+            callables: &callables,
+        },
+        declarations,
+    )?;
+    // A caller of both forms is a slot-form body to the pipeline, whose
+    // splice binds a generic callee against the parameters the caller's
+    // `remove-unused-params` removed.
+    (closures.is_empty() && (function.is_lowered_only() || matches!(body, Cow::Borrowed(_))))
+        .then_some(body)
+}
+
 /// [`inline_call`] over every call of `block` and its regions, the regions
-/// of an instruction before the instruction itself; returns whether it
-/// inlined one.
+/// of an instruction before the instruction itself, `loop_binders` holding
+/// the binders of the `comptime for` loops enclosing `block`; returns
+/// whether it inlined one.
 fn inline_in_block(
     function: &mut MirFunction,
     block: &mut MirBlock,
-    declarations: &MirDeclarations,
-    callees: &Callees<'_>,
-    admission: Admission,
+    pass: (&MirDeclarations, &Callees<'_>, Admission),
+    (caller, loop_binders): (&str, &mut Vec<ParamId>),
 ) -> bool {
     let mut changed = false;
     let mut index = 0;
     // After elaboration the spliced body is skipped, as the slot form skips
     // it: the callee's own calls were decided when it was processed.
-    let resumed = usize::from(matches!(admission, Admission::Automatic { .. }));
+    let resumed = usize::from(matches!(pass.2, Admission::Automatic { .. }));
     while index < block.instrs.len() {
-        for region in instruction_regions_mut(&mut block.instrs[index]) {
-            changed |= inline_in_block(function, region, declarations, callees, admission);
+        if let MirInstr::ComptimeFor {
+            binder,
+            body,
+            orelse,
+            ..
+        } = &mut block.instrs[index]
+        {
+            loop_binders.push(binder.id.clone());
+            changed |= inline_in_block(function, body, pass, (caller, loop_binders));
+            loop_binders.pop();
+            changed |= inline_in_block(function, orelse, pass, (caller, loop_binders));
+        } else {
+            for region in instruction_regions_mut(&mut block.instrs[index]) {
+                changed |= inline_in_block(function, region, pass, (caller, loop_binders));
+            }
         }
-        match inline_call(function, block, index, (declarations, callees, admission)) {
+        match inline_call(function, block, index, pass, (caller, loop_binders)) {
             Some(at) => {
                 changed = true;
                 index = at + resumed;

@@ -1483,6 +1483,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The lowered inline splice now binds a callee's compile-time parameters,
+  its own and its struct's, as upstream's `inlineGeneratorCall`
+  substitutes the call's parameter application (R2882): the call's
+  compile-time arguments, a callable one's capture-free function, and the
+  type of the receiver or of the constructed value bind as the slot form
+  binds them, and the entry registers bind as the generator takes its
+  operands. So `ident[T]`, `scaled[k]`, and `Box[T].__init__` splice into
+  a lowered caller (`tests/mir_passes/inline-parametric/lowered_generic_*`).
+  No program's run output changes, since the pre-elaboration pipeline
+  still runs on slots: moving `lower-memory` before it is R2885.
 - `lower-memory` now lowers a move the elaborator names before the
   elaborator (R2881): a `var.use move` of a symbolic type, or one naming
   a `__moveinit__` drop elaboration left a use, is the slot's `pop.load`
