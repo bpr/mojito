@@ -2122,3 +2122,34 @@ other fixture's `generator_instances` moves; the stage fixture,
 `assets/ok/member_call_unread_struct_parameter_instances.mojo`, gains
 `fbound`, one instance for every `n`. The nightly
 `scripts/instantiation-report` refreshes `benchmarks/instantiation.tsv`.
+
+## Constant registers are found through an index (2026-12-06, R2878)
+
+R2878 filed `assets/extensions/ok/union_many_cases.mojo`'s 78 s release
+compile against `canonicalize` re-walking a lowered body every round. By
+this date the cost it measured had gone: post-elaboration took 3.1 s
+(13.8 s when filed), `pre_elaboration.canonicalize` 2.0 s, and each
+`canonicalize` call ran about one `hlcf` round and two `forward_copies`
+rounds. Cutting the fixture to 64 and 128 cases, post-elaboration grows
+0.67 s → 1.31 s → 3.09 s, about linearly with the case count, where the
+entry measured 14× from 64 to 256 cases.
+
+The fixture still took 83 s, 65 s of it the elaborator's own time
+(`total.elaborate` self). A stack sample put that in
+`native::mono::function_constant_values`, which looked up every
+register's constant by scanning every instruction of the body, quadratic
+in the body's size. It now builds one index of each register's candidate
+definitions (`const`, `materialize_literal`, a one-field `struct.create`)
+in body order and reads only those, so a register's first defining
+instruction is the same as before. Release binary, the parent commit
+before:
+
+| phase | before | after |
+|---|---:|---:|
+| `total` | 88.5 s | 25.0 s |
+| `total.elaborate` | 69.9 s | 6.7 s |
+| `total.elaborate` self | 65.5 s | 2.1 s |
+
+`emit-mir` output was byte-identical to the parent commit's on 365
+`assets/ok` fixtures (every sixth, plus a sample of `SIMD` and `comptime`
+users).

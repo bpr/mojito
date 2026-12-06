@@ -92,9 +92,10 @@ pub(super) fn ty_equivalent(a: &Ty, b: &Ty) -> bool {
 /// when that constant has a `CtValue` form — the resolver for value-parameter
 /// arguments spelled as materialized literal registers.
 pub(super) fn const_reg_value(function: &MirFunction, reg: Reg) -> Option<CtValue> {
+    let instructions = nested_instructions(&function.body);
     register_constant(
         &function.reg_types,
-        &nested_instructions(&function.body),
+        &ConstantDefinitions::new(&instructions),
         reg,
         &mut HashSet::new(),
     )
@@ -102,13 +103,14 @@ pub(super) fn const_reg_value(function: &MirFunction, reg: Reg) -> Option<CtValu
 
 pub(super) fn function_constant_values(function: &MirFunction) -> HashMap<u32, CtValue> {
     let instructions = nested_instructions(&function.body);
+    let definitions = ConstantDefinitions::new(&instructions);
     function
         .reg_types
         .keys()
         .filter_map(|reg| {
             register_constant(
                 &function.reg_types,
-                &instructions,
+                &definitions,
                 Reg(*reg),
                 &mut HashSet::new(),
             )
@@ -410,20 +412,49 @@ pub(super) fn reg_ty<'a>(
     })
 }
 
-/// The compile-time value `reg` holds when `instructions` define it by a
+/// The instructions of one body that may define a register's constant (a
+/// `const`, a literal materialization, or a one-field `struct.create`), in
+/// body order, by result register: a constant scan reads only a register's
+/// own definitions.
+struct ConstantDefinitions<'a> {
+    by_dest: HashMap<u32, Vec<&'a MirInstr>>,
+}
+
+impl<'a> ConstantDefinitions<'a> {
+    fn new(instructions: &[&'a MirInstr]) -> Self {
+        let mut by_dest: HashMap<u32, Vec<&'a MirInstr>> = HashMap::new();
+        for instruction in instructions {
+            let (MirInstr::Const { dest, .. }
+            | MirInstr::MaterializeLiteral { dest, .. }
+            | MirInstr::MakeStruct { dest, .. }) = instruction
+            else {
+                continue;
+            };
+            by_dest.entry(dest.0).or_default().push(instruction);
+        }
+        Self { by_dest }
+    }
+
+    /// The candidate definitions of `reg`, in body order.
+    fn of(&self, reg: Reg) -> impl Iterator<Item = &'a MirInstr> + '_ {
+        self.by_dest.get(&reg.0).into_iter().flatten().copied()
+    }
+}
+
+/// The compile-time value `reg` holds when `definitions` define it by a
 /// constant, directly, through a literal materialization, or as the
 /// `SIMD` created over a constant storage (`StructCreateOp::fold`).
 fn register_constant(
     reg_types: &HashMap<u32, Ty>,
-    instructions: &[&MirInstr],
+    definitions: &ConstantDefinitions<'_>,
     reg: Reg,
     visiting: &mut HashSet<u32>,
 ) -> Option<CtValue> {
     if !visiting.insert(reg.0) {
         return None;
     }
-    instructions
-        .iter()
+    definitions
+        .of(reg)
         .find_map(|instr| match instr {
             MirInstr::Const { dest, k } if *dest == reg => Some(match k {
                 Const::Int(value) => Some(CtValue::Int(*value)),
@@ -453,11 +484,11 @@ fn register_constant(
                 value,
                 target,
             } if *dest == reg => Some(
-                literal_constant(instructions, *value)
+                literal_constant(definitions, *value)
                     .and_then(|literal| {
                         storage_simd(target).and_then(|t| literal.materialize_as(&t))
                     })
-                    .or_else(|| register_constant(reg_types, instructions, *value, visiting)),
+                    .or_else(|| register_constant(reg_types, definitions, *value, visiting)),
             ),
             MirInstr::MakeStruct { dest, fields }
                 if *dest == reg
@@ -468,7 +499,7 @@ fn register_constant(
             {
                 Some(register_constant(
                     reg_types,
-                    instructions,
+                    definitions,
                     fields[0],
                     visiting,
                 ))
@@ -479,8 +510,8 @@ fn register_constant(
 }
 
 /// The literal constant `reg` holds, unmaterialized.
-fn literal_constant(instructions: &[&MirInstr], reg: Reg) -> Option<CtValue> {
-    instructions.iter().find_map(|instr| match instr {
+fn literal_constant(definitions: &ConstantDefinitions<'_>, reg: Reg) -> Option<CtValue> {
+    definitions.of(reg).find_map(|instr| match instr {
         MirInstr::Const {
             dest,
             k: Const::IntLiteral(literal),

@@ -66,27 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2878 `canonicalize` re-walks a whole lowered body every round**
-
-  Since R2871, `assets/extensions/ok/union_many_cases.mojo` compiles in
-  78 s in release, against 69 s for the slot-form pipeline. The added
-  time is in the concrete pipeline's `automatic-inline`.
-  - Post-elaboration takes 13.8 s against 4 s. Most of it is the nested
-    `canonicalize` the inliner runs after each splice, in `hlcf` and
-    `forward_copies`.
-  - Each `hlcf_patterns` round, and each `canonicalize` round around it,
-    recounts every register's reads and definitions over the whole body
-    and allocates per-register tables. A lowered body has more registers
-    and instructions than its slot form, and the 256-case dispatch takes
-    many rounds.
-  - Post-elaboration grows 14× from a copy of the fixture cut to 64
-    cases to the full 256, against 6× before.
-  - Fix: follow upstream's greedy pattern driver, which keeps a worklist
-    of changed ops and their users rather than rescanning the function.
-  - Found while landing R2871 (2026-12-05).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2889 `remove-unused-params` keeps a lowered body's argument
   whose only use is a self-recursive forward**
 
