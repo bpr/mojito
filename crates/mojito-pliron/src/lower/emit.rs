@@ -382,22 +382,6 @@ impl FnLowering<'_> {
         }
     }
 
-    pub(super) fn var_lower_ty(&self, var: u32) -> Result<LowerTy, PlironError> {
-        let Some(ty) = self.func.var_tys.get(&var) else {
-            return Err(self.unsupported(
-                format!(
-                    "untyped variable `{}`",
-                    self.func
-                        .var_names
-                        .get(var as usize)
-                        .map_or("?", String::as_str)
-                ),
-                None,
-            ));
-        };
-        lower_ty(self.name, ty, &self.layout, self.mir_declarations, None)
-    }
-
     /// Whether `reg` is typed as a held struct (one field,
     /// `TrivialRegisterPassable`) that `lower_ty` classifies as its scalar
     /// or zero-sized field, so the register is that value, never storage.
@@ -465,21 +449,6 @@ impl FnLowering<'_> {
                 reg,
             )),
         }
-    }
-
-    /// The lowered type of the pointer or reference `ty`, upstream's
-    /// `ptr addrspace(N)` in its space: what a load of a pointer held in
-    /// memory produces.
-    pub(super) fn pointer_handle(
-        &self,
-        ctx: &Context,
-        ty: &Ty,
-        at: Reg,
-    ) -> Result<TypeHandle, PlironError> {
-        let space = address_space_slot(ty).ok_or_else(|| {
-            self.unsupported_reg(format!("a pointer load of the non-pointer `{ty}`"), at)
-        })?;
-        Ok(pointer_scalar(self.name, ty, &space, self.reg_span(at))?.handle(ctx))
     }
 }
 

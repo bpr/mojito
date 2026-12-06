@@ -52,6 +52,9 @@ mod toolchain;
 /// Compile the call-graph closure of `options.entries` in a concrete
 /// program to an LLVM-dialect module.
 ///
+/// It runs `lower-memory` last ([`mojito_mir::mir::lower_memory`]) and
+/// lowers the resulting `LoweredMir`, as the VM does: entry registers,
+/// stack allocations, GEPs, loads, and stores, never a slot or a place.
 /// It verifies the constructed IR, runs the mem2reg/DCE cleanup pipeline,
 /// verifies again, and caches the canonical Pliron text. `specialized` is the elaborator's output, which this backend never
 /// elaborates again; every entry in `options.entries` must be one of its
@@ -63,12 +66,25 @@ mod toolchain;
 ///
 /// Panics if the verified MIR names a register or declaration absent from the
 /// program it came from, which `mir::verify` rules out.
+///
+/// # Errors
+///
+/// A lowered program the lowered verifier refuses reports its findings as
+/// invariant violations.
 pub fn compile(
     specialized: &SpecializedProgram,
     options: &CompileOptions,
 ) -> Result<NativeModule, PlironError> {
-    let program: &MirProgram = &specialized.program;
-    check_invariants(program)?;
+    check_invariants(&specialized.program)?;
+    let lowered =
+        mojito_mir::mir::lower_memory(specialized.program.clone()).map_err(|findings| {
+            PlironError {
+                function: None,
+                kind: PlironErrorKind::InvariantViolations(findings),
+                location: None,
+            }
+        })?;
+    let program: &MirProgram = &lowered;
     let concrete_entries = options
         .entries
         .iter()

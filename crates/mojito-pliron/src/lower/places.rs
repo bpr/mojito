@@ -1,5 +1,6 @@
-//! Place addressing: `place_address`, field offsets/layout, `GetField`,
-//! tuple construction, and the `!pop.array` ops.
+//! Memory addressing: field offsets/layout, `GetField`, tuple
+//! construction, the `!pop.array` ops, and the lowered memory ops'
+//! allocations and GEPs.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -7,299 +8,6 @@ use mojito_mir::mir::Const;
 use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
-    /// Resolve a place to the address and checked type of its designated
-    /// storage: the root variable slot plus statically composed field and
-    /// tuple-element offsets from the shared layout engine. A pointer
-    /// subscript projection loads the pointer value and continues at
-    /// `pointer + index * sizeof(element)` — the VM's unchecked heap
-    /// addressing.
-    pub(super) fn place_address(
-        &mut self,
-        ctx: &mut Context,
-        place: &MirPlace,
-        dest: Reg,
-    ) -> Result<(Value, Ty), PlironError> {
-        let root_ty = self
-            .func
-            .var_tys
-            .get(&place.root)
-            .cloned()
-            .or_else(|| place.root_ty.clone())
-            .ok_or_else(|| {
-                self.unsupported_reg(format!("untyped place root ${}", place.root), dest)
-            })?;
-        let root_slot = self
-            .var_slots
-            .get(place.root as usize)
-            .copied()
-            .ok_or_else(|| {
-                self.unsupported_reg(format!("place root ${} out of range", place.root), dest)
-            })?;
-        // A place through a local reference designates the referent behind
-        // the handle stored in the reference's slot. A static `ref` binding's
-        // handle already addresses its loan place, so only the projections
-        // beyond that place apply on top of it; a reference-result handle
-        // (no recorded place) designates the root's referent and takes the
-        // whole projection.
-        let through_var = place.through.unwrap_or(place.root);
-        let recorded_prefix = place
-            .through
-            .filter(|through| *through != place.root)
-            .and_then(|through| self.reference_places.get(&through))
-            .filter(|recorded| {
-                recorded.root == place.root
-                    && recorded.ty.is_some()
-                    && recorded.proj.len() <= place.proj.len()
-                    && recorded
-                        .proj
-                        .iter()
-                        .zip(&place.proj)
-                        .all(|(a, b)| projections_agree(a, b))
-            })
-            .map(|recorded| {
-                (
-                    recorded.ty.clone().expect("recorded place is typed"),
-                    recorded.proj.len(),
-                )
-            });
-        let through_slot = self
-            .var_slots
-            .get(through_var as usize)
-            .copied()
-            .ok_or_else(|| {
-                self.unsupported_reg(format!("place handle ${through_var} out of range"), dest)
-            })?;
-        let through_ty = self
-            .func
-            .var_tys
-            .get(&through_var)
-            .cloned()
-            .unwrap_or_else(|| root_ty.clone());
-        let ref_param_root = (through_var as usize) < self.func.n_params
-            && self
-                .func
-                .ref_params
-                .get(through_var as usize)
-                .copied()
-                .unwrap_or(false);
-        // A pointer local read through itself designates its pointee; a
-        // `mut`/`ref` pointer parameter's handle designates the caller's
-        // pointer.
-        let designated_ty = match root_ty.kind() {
-            TyKind::Ref(reference) if self.func.binds_reference(place.root) => {
-                reference.referent.clone()
-            }
-            pointer
-                if place.through == Some(place.root)
-                    && !ref_param_root
-                    && let Some((element, _)) = pointer.pointer_layout() =>
-            {
-                element.clone()
-            }
-            _ => root_ty.clone(),
-        };
-        let (mut ty, mut address, projected) =
-            if let Some((recorded_ty, projected)) = recorded_prefix {
-                let handle = self.pointer_handle(ctx, &through_ty, dest)?;
-                let load = LoadOp::new(ctx, through_slot, handle);
-                self.append(ctx, load.get_operation(), Some(dest));
-                (recorded_ty, load.get_result(ctx), projected)
-            } else if place.through.is_some() || self.func.binds_reference(place.root) {
-                let (ty, address) = match through_ty.kind() {
-                    // A `mut`/`ref` parameter is typed as its referent and its
-                    // aliased slot already IS the referent address.
-                    pointer if pointer.is_pointer_layout() && ref_param_root => {
-                        (designated_ty, through_slot)
-                    }
-                    kind if kind.is_pointer_layout() || self.func.binds_reference(through_var) => {
-                        let handle = self.pointer_handle(ctx, &through_ty, dest)?;
-                        let load = LoadOp::new(ctx, through_slot, handle);
-                        self.append(ctx, load.get_operation(), Some(dest));
-                        (designated_ty, load.get_result(ctx))
-                    }
-                    // A `mut`/`ref` parameter is typed as its referent and its
-                    // aliased slot already IS the referent address.
-                    _ if ref_param_root => (designated_ty, through_slot),
-                    _ => {
-                        return Err(self.unsupported_reg(
-                            format!("place through non-reference handle `{through_ty}`"),
-                            dest,
-                        ));
-                    }
-                };
-                (ty, address, 0)
-            } else {
-                (root_ty, root_slot, 0)
-            };
-        let mut offset: u64 = 0;
-        for (step, proj) in place.proj.iter().enumerate().skip(projected) {
-            match proj {
-                Proj::Field(field) => {
-                    let (field_offset, field_ty) = self.field_offset(&ty, field, dest)?;
-                    offset += field_offset;
-                    // An instance erasing an argument declares a pointer
-                    // field's pointee as `None`; the place records the
-                    // pointee a subscript through the field strides by.
-                    ty = match (field_ty.kind(), place.projection_tys.get(step)) {
-                        (field_kind, Some(recorded))
-                            if field_kind.is_pointer_layout() && recorded.is_pointer_layout() =>
-                        {
-                            recorded.clone()
-                        }
-                        _ => field_ty,
-                    };
-                }
-                Proj::ConstIndex(index) => {
-                    if let TyKind::PopArray { size, element } = ty.kind() {
-                        let element = element.clone();
-                        if size.known().is_none_or(|size| {
-                            u64::try_from(*index).map_or(true, |index| index >= size)
-                        }) {
-                            return Err(self.unsupported_reg(
-                                format!("array-element projection index {index} out of range"),
-                                dest,
-                            ));
-                        }
-                        let stride = self
-                            .layout
-                            .layout_of(&element)
-                            .map_err(|error| {
-                                self.unsupported_reg(
-                                    format!("array element layout ({error})"),
-                                    dest,
-                                )
-                            })?
-                            .size;
-                        offset += stride * *index as u64;
-                        ty = element;
-                        continue;
-                    }
-                    let (TyKind::Tuple(elements) | TyKind::RuntimePack(elements)) = ty.kind()
-                    else {
-                        return Err(self
-                            .unsupported_reg(format!("tuple-element projection on `{ty}`"), dest));
-                    };
-                    let elements = elements.clone();
-                    let composed = self.struct_layout_of(&elements, dest)?;
-                    let Some(element_offset) = composed.offsets.get(*index).copied() else {
-                        return Err(self.unsupported_reg(
-                            format!("tuple-element projection index {index} out of range"),
-                            dest,
-                        ));
-                    };
-                    offset += element_offset;
-                    ty = elements[*index].clone();
-                }
-                Proj::Index(index) => {
-                    // A literal index into pack storage projects statically,
-                    // like `Proj::ConstIndex` (the Tuple accessor bodies'
-                    // `self.storage[0]` shape); a runtime one traps outside
-                    // `0..len` and addresses homogeneous storage by stride.
-                    if let TyKind::Tuple(elements) | TyKind::RuntimePack(elements) = ty.kind() {
-                        let elements = elements.clone();
-                        if let Some(element) = self.constant_pack_index(*index, elements.len()) {
-                            let composed = self.struct_layout_of(&elements, dest)?;
-                            offset += composed.offsets[element];
-                            ty = elements[element].clone();
-                            continue;
-                        }
-                        if offset != 0 {
-                            address = self.gep_byte(ctx, address, offset, dest);
-                            offset = 0;
-                        }
-                        self.emit_index_guard(ctx, *index, elements.len(), dest)?;
-                        // An empty pack's projection is never reached; it
-                        // keeps the checked element type the place records.
-                        let Some(first) = elements.first() else {
-                            ty = place.projection_tys.get(step).cloned().ok_or_else(|| {
-                                self.unsupported_reg(
-                                    "untyped projection into an empty pack".into(),
-                                    dest,
-                                )
-                            })?;
-                            continue;
-                        };
-                        let stride = self.homogeneous_pack_stride(
-                            &elements,
-                            "runtime pack projection",
-                            dest,
-                        )?;
-                        let position = self.reg_value(ctx, *index, ScalarTy::Int)?;
-                        address =
-                            self.strided_element_address(ctx, address, position, stride, dest);
-                        ty = first.clone();
-                        continue;
-                    }
-                    let Some((element, _)) = ty.pointer_layout() else {
-                        return Err(
-                            self.unsupported_reg(format!("subscript projection on `{ty}`"), dest)
-                        );
-                    };
-                    let element = element.clone();
-                    // The address so far designates pointer storage; load the
-                    // pointer value and address its element.
-                    if offset != 0 {
-                        address = self.gep_byte(ctx, address, offset, dest);
-                        offset = 0;
-                    }
-                    let ptr_handle = self.pointer_handle(ctx, &ty, dest)?;
-                    let load = LoadOp::new(ctx, address, ptr_handle);
-                    self.append(ctx, load.get_operation(), Some(dest));
-                    address = self.pointer_element_address(
-                        ctx,
-                        load.get_result(ctx),
-                        *index,
-                        &element,
-                        dest,
-                    )?;
-                    ty = element;
-                }
-                Proj::Variant(index) => {
-                    let TyKind::Variant(alternatives) = ty.kind() else {
-                        return Err(
-                            self.unsupported_reg(format!("Variant projection on `{ty}`"), dest)
-                        );
-                    };
-                    let alternatives = alternatives.clone();
-                    let index = self.known_variant_index(index)?;
-                    let Some(selected) = alternatives.get(index).cloned() else {
-                        return Err(
-                            self.unsupported_reg("Variant projection checked tag".into(), dest)
-                        );
-                    };
-                    if offset != 0 {
-                        address = self.gep_byte(ctx, address, offset, dest);
-                        offset = 0;
-                    }
-                    self.emit_variant_tag_guard(ctx, address, index, dest)?;
-                    let layout = self.layout.variant_layout(&alternatives).map_err(|error| {
-                        self.unsupported_reg(format!("Variant layout ({error})"), dest)
-                    })?;
-                    address = self.offset_address(ctx, address, layout.payload_offset);
-                    ty = selected;
-                }
-                // The elaborator erases every rebound place's step and closes
-                // every symbolic field step.
-                Proj::Rebind => {
-                    return Err(
-                        self.unsupported_reg("rebound place in elaborated MIR".into(), dest)
-                    );
-                }
-                Proj::FieldAt(_) => {
-                    return Err(
-                        self.unsupported_reg("symbolic field step in elaborated MIR".into(), dest)
-                    );
-                }
-            }
-        }
-        let address = if offset == 0 {
-            address
-        } else {
-            self.gep_byte(ctx, address, offset, dest)
-        };
-        Ok((address, ty))
-    }
-
     /// The byte offset and checked type of `field` within struct type `ty`.
     pub(super) fn field_offset(
         &self,
@@ -336,8 +44,8 @@ impl FnLowering<'_> {
             .map_err(|error| self.unsupported_reg(format!("aggregate layout ({error})"), dest))
     }
 
-    /// `GetField` on an aggregate-valued register (field reads through places
-    /// use `LoadPlace`; this covers direct register bases).
+    /// `GetField` on an aggregate-valued register (a field read through
+    /// memory is a `kgen.struct.gep` and a `pop.load`).
     pub(super) fn lower_get_field(
         &mut self,
         ctx: &mut Context,
@@ -401,24 +109,6 @@ impl FnLowering<'_> {
             self.gep_byte(ctx, base_ptr, offset, dest)
         };
         self.load_from(ctx, address, &field_ty, dest)
-    }
-
-    /// Move a variable through the compiled `__moveinit__` it names — the VM's
-    /// `move_value` over a `^` transfer: fresh `out self` storage, the source
-    /// storage as the consumed `move` argument, and a vacated source slot.
-    pub(super) fn move_via_moveinit(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        var: u32,
-        moveinit: &str,
-        layout: Layout,
-    ) -> Result<(), PlironError> {
-        let storage = self.entry_alloca(ctx, layout.size, layout.align);
-        let src = self.var_slots[var as usize];
-        self.emit_constructor_call(ctx, moveinit, storage, src, dest)?;
-        self.reg_values.insert(dest.0, storage);
-        Ok(())
     }
 
     /// `array.create`: fresh `!pop.array` storage holding `elems` in order,
@@ -485,15 +175,6 @@ impl FnLowering<'_> {
             self.gep_byte(ctx, base_ptr, offset, dest)
         };
         self.load_from(ctx, address, &elements[element], dest)
-    }
-
-    /// The element a constant pack index selects, when it is in `0..len`.
-    pub(super) fn constant_pack_index(&self, index: Reg, len: usize) -> Option<usize> {
-        let value = match self.register_literal(index) {
-            Some(ExactNum::Int(literal)) => literal.to_i64(),
-            _ => self.int_consts.get(&index.0).copied(),
-        }?;
-        usize::try_from(value).ok().filter(|value| *value < len)
     }
 
     pub(super) fn emit_index_guard(
@@ -773,63 +454,5 @@ impl FnLowering<'_> {
             self.store_to(ctx, address, element, *elem)?;
         }
         Ok(storage)
-    }
-
-    /// The byte stride between the elements of homogeneous pack storage
-    /// `elements` (non-empty); `what` names the rejected heterogeneous use.
-    pub(super) fn homogeneous_pack_stride(
-        &self,
-        elements: &[Ty],
-        what: &str,
-        dest: Reg,
-    ) -> Result<u64, PlironError> {
-        if elements.iter().any(|element| element != &elements[0]) {
-            return Err(self.unsupported_reg(format!("heterogeneous {what}"), dest));
-        }
-        let composed = self.struct_layout_of(elements, dest)?;
-        Ok(if elements.len() > 1 {
-            composed.offsets[1] - composed.offsets[0]
-        } else {
-            0
-        })
-    }
-
-    /// `base + position * stride` bytes: the address of element `position`
-    /// of homogeneous pack storage.
-    pub(super) fn strided_element_address(
-        &mut self,
-        ctx: &mut Context,
-        base: Value,
-        position: Value,
-        stride: u64,
-        dest: Reg,
-    ) -> Value {
-        let stride_value = self.int_constant(ctx, stride as i64);
-        let scaled =
-            MulOp::new_with_overflow_flag(ctx, position, stride_value, no_overflow_flags());
-        self.append(ctx, scaled.get_operation(), Some(dest));
-        let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-        let address = GetElementPtrOp::new(
-            ctx,
-            base,
-            vec![GepIndex::Value(scaled.get_result(ctx))],
-            i8_ty,
-        );
-        self.append(ctx, address.get_operation(), Some(dest));
-        address.get_result(ctx)
-    }
-}
-
-/// Whether a recorded loan-place projection and a later use's projection
-/// select the same storage step: dynamic indices agree regardless of the
-/// register that carries them (a rebound `ref` binding's index register is
-/// not the use's).
-fn projections_agree(recorded: &Proj, used: &Proj) -> bool {
-    match (recorded, used) {
-        (Proj::Field(a), Proj::Field(b)) => a == b,
-        (Proj::Index(_), Proj::Index(_)) => true,
-        (Proj::ConstIndex(a), Proj::ConstIndex(b)) => a == b,
-        (Proj::Variant(a), Proj::Variant(b)) => a.may_equal(b),
-        _ => false,
     }
 }

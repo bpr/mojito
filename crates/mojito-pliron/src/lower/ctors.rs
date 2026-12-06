@@ -1,5 +1,5 @@
-//! Constructor and `String` constructor/builtin lowering, plus
-//! `MakeRef`/`ReadRef`/`WriteRef`.
+//! Constructor and `String` constructor/builtin lowering, plus `pop.load`
+//! and `pop.store`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -104,61 +104,10 @@ impl FnLowering<'_> {
         }
     }
 
-    /// `MakeRef`: materialize a reference to a verified place — its address.
-    /// A `ref` binding's own slot forwards (and extends) the handle it
-    /// stores.
-    pub(super) fn lower_make_ref(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        place: &MirPlace,
-    ) -> Result<(), PlironError> {
-        let place = place.clone();
-        let (address, ty) = self.place_address(ctx, &place, dest)?;
-        // A bare slot that holds an address by declaration (a `ref`
-        // binding, a by-address parameter) re-borrows: its slot stores a
-        // handle (reference slots always hold real referent addresses), and
-        // the made reference is that stored handle, collapsing the chain
-        // like the VM's recursive `Value::Ref` reads. A projected place
-        // ending at a stored reference (a `!lit.ref` field) instead
-        // addresses the slot, as does one whose designated element is itself a
-        // reference (a `List[ref T]` element): its consumers load the
-        // stored handle with a `ref.read`.
-        if mojito_mir::mir::place_holds_reference(&place, self.func.binds_address(place.root))
-            && let TyKind::Ref(reference) = ty.kind()
-        {
-            self.made_ref_places.insert(
-                dest.0,
-                MirPlace {
-                    ty: Some(reference.referent.clone()),
-                    ..place.clone()
-                },
-            );
-            let handle = self.pointer_handle(ctx, &ty, dest)?;
-            let load = LoadOp::new(ctx, address, handle);
-            self.append(ctx, load.get_operation(), Some(dest));
-            self.reg_values.insert(dest.0, load.get_result(ctx));
-            return Ok(());
-        }
-        // The handle designates the place's storage, as upstream's
-        // `!lit.ref` does: a handle to a slot holding a `Pointer` reads and
-        // writes that pointer, never its pointee.
-        self.made_ref_places.insert(
-            dest.0,
-            MirPlace {
-                ty: Some(ty),
-                ..place
-            },
-        );
-        self.reg_values.insert(dest.0, address);
-        Ok(())
-    }
-
-    /// `ReadRef`: read the referent behind a handle. The read itself is a
-    /// plain structural snapshot; an explicit following `CopyValue` owns
-    /// user-visible copy construction. Keeping those operations distinct
-    /// prevents reference adapters from invoking `__copyinit__` twice.
-    pub(super) fn lower_read_ref(
+    /// `pop.load`: read the value behind an address. The read itself is a
+    /// plain structural snapshot, as a move is; an explicit following
+    /// `value.copy` owns user-visible copy construction.
+    pub(super) fn lower_pop_load(
         &mut self,
         ctx: &mut Context,
         dest: Reg,
@@ -166,13 +115,15 @@ impl FnLowering<'_> {
     ) -> Result<(), PlironError> {
         let pointer = self.reg_value(ctx, reference, ScalarTy::PTR)?;
         let Some(ty) = self.func.reg_types.get(&dest.0).cloned() else {
-            return Err(self.unsupported_reg("untyped reference read".into(), dest));
+            return Err(self.unsupported_reg("untyped pop.load".into(), dest));
         };
         self.load_moved_from(ctx, pointer, &ty, dest)
     }
 
-    /// `WriteRef`: write a value through a handle into the referent storage.
-    pub(super) fn lower_write_ref(
+    /// `pop.store`: write a value through an address into its storage. A
+    /// store through an error address is a raise's, which stages the error
+    /// ([`Self::stage_error`]).
+    pub(super) fn lower_pop_store(
         &mut self,
         ctx: &mut Context,
         reference: Reg,
@@ -180,7 +131,7 @@ impl FnLowering<'_> {
     ) -> Result<(), PlironError> {
         let pointer = self.reg_value(ctx, reference, ScalarTy::PTR)?;
         let Some(ty) = self.func.reg_types.get(&value.0).cloned() else {
-            return Err(self.unsupported_reg("untyped reference write".into(), value));
+            return Err(self.unsupported_reg("untyped pop.store".into(), value));
         };
         self.store_to(ctx, pointer, &ty, value)
     }

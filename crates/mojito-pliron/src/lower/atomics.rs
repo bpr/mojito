@@ -56,9 +56,9 @@ impl FnLowering<'_> {
         };
         if success == AtomicOrdering::NotAtomic {
             return match op {
-                AtomicOp::Load => self.lower_read_ref(ctx, dest, reference),
+                AtomicOp::Load => self.lower_pop_load(ctx, dest, reference),
                 AtomicOp::Store => {
-                    self.lower_write_ref(ctx, reference, operands[0])?;
+                    self.lower_pop_store(ctx, reference, operands[0])?;
                     self.erased.insert(dest.0);
                     Ok(())
                 }

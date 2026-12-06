@@ -1,8 +1,10 @@
 //! Per-function lowering of scalar MIR to pliron's LLVM dialect.
 //!
-//! Registers map to SSA values; variable slots lower to entry-block allocas
-//! with `load`/`store` at each `UseVar`/`DefVar` (pliron's mem2reg pass
-//! rebuilds SSA afterwards). Region ops lower as upstream's
+//! The body is `LoweredMir`: registers map to SSA values, each parameter's
+//! entry register binds its incoming argument, and each
+//! `pop.stack_allocation` is an entry-block alloca that `pop.load` and
+//! `pop.store` access through GEPs (pliron's mem2reg pass rebuilds SSA
+//! afterwards). Region ops lower as upstream's
 //! `LowerControlFlow` lowers `hlcf`: each region's block becomes an LLVM
 //! block, and each value a region terminator carries becomes an argument of
 //! the block it enters (`regions.rs`). Integer and float literals fold through their
@@ -58,9 +60,8 @@ use mojito_checked::checked::CheckedConst;
 use mojito_common::literal::FloatLiteral;
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::{
-    Const as MirConst, ErrorSlot, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirPlace, MirStructDeclaration, MirTerm, Proj, Raises, Reg,
-    RegionFrame, TryLabel, UseMode,
+    Const as MirConst, ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration,
+    MirInstr, MirStructDeclaration, MirTerm, Raises, Reg, RegionFrame, TryLabel,
 };
 use mojito_types::types::{Ty, canonical_simd_ty, scalar_simd_dtype};
 use mojito_vm::runtime::ExactNum;
@@ -204,7 +205,6 @@ mod term;
 mod try_flow;
 mod types;
 mod variants;
-mod vars;
 
 pub use module_env::*;
 pub use support::*;
@@ -259,12 +259,8 @@ pub fn lower_body(
             .collect(),
         lazy_values: Vec::new(),
         erased: HashSet::new(),
-        aliased_load_regs: collect_aliased_load_regs(func, env.declarations, env.mir_declarations),
         addressed: mojito_mir::mir::addressed_registers(func, env.mir_declarations),
         storage_reads: HashSet::new(),
-        made_ref_places: HashMap::new(),
-        reference_places: HashMap::new(),
-        var_slots: Vec::new(),
         carriers: Vec::new(),
         region_targets: Vec::new(),
         try_frames: Vec::new(),
@@ -275,7 +271,7 @@ pub fn lower_body(
         outcome_ptr: None,
         err_slot: None,
         propagate_block: None,
-        error_slots: error_slots(&func.body),
+        error_addresses: error_addresses(func),
         open_edge: None,
         current: None,
     };
@@ -393,10 +389,6 @@ struct FnLowering<'a> {
     /// markers, void call results). Reading one is an internal invariant
     /// violation surfaced as a diagnostic, never a silent miscompile.
     erased: HashSet<u32>,
-    /// `LoadPlace` results whose every consumer borrows them: the register
-    /// holds its place's address and no copy lifecycle runs (MIR's aggregate
-    /// load is a shallow read; `CopyValue` is the copy boundary).
-    aliased_load_regs: HashSet<u32>,
     /// The registers this function's calls pass as a reference to the value
     /// a parameter or receiver takes ([`mojito_mir::mir::addressed_registers`]),
     /// the `!lit.ref` operands a call passes as their pointer.
@@ -405,18 +397,6 @@ struct FnLowering<'a> {
     /// element, a payload): byte snapshots sharing their storage's buffers,
     /// which the storage's drop may free while the register is still read.
     storage_reads: HashSet<u32>,
-    /// The place each `MakeRef` result addresses, typed as what the handle
-    /// designates (the referent, where the handle forwards a stored one).
-    made_ref_places: HashMap<u32, MirPlace>,
-    /// The place whose address each `ref` binding's slot holds (the
-    /// `MakeRef` its `DefVar` stores): a place accessed through that binding
-    /// addresses from the stored handle with only the projections beyond
-    /// that place.
-    reference_places: HashMap<u32, MirPlace>,
-    /// Alloca (pointer) value of each variable slot; aggregate parameter
-    /// slots alias the incoming pointer (write-through), but an owned one of
-    /// a register-passable trivial type, which the callee copies.
-    var_slots: Vec<Value>,
     /// The blocks region values enter (arena — region targets and region
     /// ends refer by index).
     carriers: Vec<Carrier>,
@@ -448,10 +428,12 @@ struct FnLowering<'a> {
     /// destructor — the VM abandons raising frames), and returns. Created
     /// lazily.
     propagate_block: Option<Ptr<BasicBlock>>,
-    /// The error slots of the function's `try`s: a store into one is a
-    /// raise's, staging the error as an `MjError` when the slot holds an
-    /// `Error` ([`FnLowering::stage_error`]).
-    error_slots: HashSet<u32>,
+    /// The registers addressing an error allocation, the function's or a
+    /// `try`'s, or a retyped view of one, each with the allocation's
+    /// register: a store through one is a raise's, staging the error as
+    /// an `MjError` when the allocation holds an `Error`
+    /// ([`FnLowering::stage_error`]).
+    error_addresses: HashMap<u32, ErrorAddress>,
     /// The raise edge of the instruction being lowered ([`OpenEdge`]).
     open_edge: Option<OpenEdge>,
     current: Option<Ptr<BasicBlock>>,
@@ -471,13 +453,48 @@ struct OpenEdge {
 /// offset, and its alignment.
 type ImageKey = (Vec<u8>, Vec<(u64, Identifier)>, u64);
 
-/// The error slot of every `try` in `block`, at any depth.
-fn error_slots(block: &MirBlock) -> HashSet<u32> {
-    mojito_mir::mir::nested_instructions(block)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Try { error, .. } => error.and_then(ErrorSlot::var),
-            _ => None,
-        })
-        .collect()
+/// The allocation an error address designates, and whose it is.
+#[derive(Clone, Copy)]
+struct ErrorAddress {
+    /// The register holding the allocation's address.
+    allocation: Reg,
+    /// Whether the allocation is a `try`'s, whose catch a landed error
+    /// logs, rather than the function's own.
+    caught: bool,
+}
+
+/// The error addresses of `function` ([`FnLowering::error_addresses`]):
+/// its own error allocation's and each `try`'s at any depth, and every
+/// register a `pop.pointer.bitcast` or `pointer.convert` retypes one to.
+fn error_addresses(function: &MirFunction) -> HashMap<u32, ErrorAddress> {
+    let mut addresses = HashMap::new();
+    if let Some(allocation) = function.error_slot.and_then(ErrorSlot::address) {
+        addresses.insert(
+            allocation.0,
+            ErrorAddress {
+                allocation,
+                caught: false,
+            },
+        );
+    }
+    let instructions = mojito_mir::mir::nested_instructions(&function.body);
+    for instruction in &instructions {
+        if let MirInstr::Try { error, .. } = instruction
+            && let Some(allocation) = error.and_then(ErrorSlot::address)
+        {
+            addresses.entry(allocation.0).or_insert(ErrorAddress {
+                allocation,
+                caught: true,
+            });
+        }
+    }
+    for instruction in instructions {
+        if let MirInstr::PointerBitcast { dest, value } | MirInstr::PointerConvert { dest, value } =
+            instruction
+            && let Some(address) = addresses.get(&value.0).copied()
+        {
+            addresses.insert(dest.0, address);
+        }
+    }
+    addresses
 }

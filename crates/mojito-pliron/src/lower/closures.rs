@@ -15,7 +15,7 @@ impl FnLowering<'_> {
         ctx: &mut Context,
         dest: Reg,
         function: &str,
-        captures: &[MirClosureCapture],
+        captures: &[Reg],
     ) -> Result<(), PlironError> {
         let Some(contract) = self.func.reg_types.get(&dest.0).cloned() else {
             return Err(self.unsupported_reg("untyped closure result".into(), dest));
@@ -26,8 +26,8 @@ impl FnLowering<'_> {
             return Err(self.unsupported_reg(format!("closure over uncompiled `{function}`"), dest));
         };
         self.check_contract_target(&abi, target, captures.len(), function, dest)?;
-        // The environment record: one slot per capture, each storing the
-        // captured place's address.
+        // The environment record: one word per capture, each storing the
+        // captured address.
         let env = if captures.is_empty() {
             let ptr_ty: TypeHandle = PointerType::get(ctx, 0).into();
             let null = ZeroOp::new(ctx, ptr_ty);
@@ -41,7 +41,7 @@ impl FnLowering<'_> {
                 } else {
                     self.gep_byte(ctx, record, 8 * index as u64, dest)
                 };
-                let (source, _) = self.place_address(ctx, &capture.place, dest)?;
+                let source = self.reg_value(ctx, *capture, ScalarTy::PTR)?;
                 let store = StoreOp::new(ctx, source, slot);
                 self.append(ctx, store.get_operation(), Some(dest));
             }

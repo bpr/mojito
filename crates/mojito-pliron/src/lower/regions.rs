@@ -338,8 +338,7 @@ impl FnLowering<'_> {
         let mut operands = Vec::new();
         for (position, src) in values.iter().enumerate() {
             let facts = EdgeFacts {
-                shared: self.storage_reads.contains(&src.0)
-                    || self.aliased_load_regs.contains(&src.0),
+                shared: self.storage_reads.contains(&src.0),
                 constant: if self.register_literal(*src).is_some()
                     || self.is_string_constant(*src)
                     || self.int_consts.contains_key(&src.0)

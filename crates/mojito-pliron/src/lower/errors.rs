@@ -1,5 +1,5 @@
-//! Error-path plumbing: traces, error slots, raise edges, the propagate
-//! block, and `raise` lowering.
+//! Error-path plumbing: traces, error allocations, raise edges, the
+//! propagate block, and `raise` lowering.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -38,18 +38,22 @@ impl FnLowering<'_> {
     }
 
     /// The entry-block `MjError` staging slot of the error a raise out of
-    /// the function hands out: the storage of its error slot
-    /// ([`mojito_mir::mir::MirFunction::error_slot`]). A slot holding an
-    /// `Error` (or a String) is that variable's own storage, as a `try`'s
-    /// slot is, so a place read of it — a `finally` that swallows the
-    /// pending error destroys it field by field — sees what the raise
-    /// staged; only a typed error's slot, of no fields, stages apart.
+    /// the function hands out: the storage of its error allocation
+    /// ([`mojito_mir::mir::MirFunction::error_slot`]). An allocation
+    /// holding an `Error` (or a String) is that storage itself, as a
+    /// `try`'s is, so a load of it — a `finally` that swallows the pending
+    /// error destroys it field by field — sees what the raise staged; only
+    /// a typed error's allocation, of no fields, stages apart.
     pub(super) fn ensure_err_slot(&mut self, ctx: &mut Context) -> Value {
         if let Some(slot) = self.err_slot {
             return slot;
         }
-        let slot = match self.func.error_slot.and_then(ErrorSlot::var) {
-            Some(var) if self.holds_message(var) => self.var_slots[var as usize],
+        let slot = match self.func.error_slot.and_then(ErrorSlot::address) {
+            Some(allocation) if self.holds_message(allocation) => self
+                .reg_values
+                .get(&allocation.0)
+                .copied()
+                .unwrap_or_else(|| self.entry_alloca(ctx, 24, 8)),
             _ => self.entry_alloca(ctx, 24, 8),
         };
         self.err_slot = Some(slot);
@@ -177,7 +181,7 @@ impl FnLowering<'_> {
 
     /// A `lit.error_return`: jump to the raising function's propagate
     /// block, the raise having stored its error into the function's error
-    /// slot first ([`Self::stage_function_error`]).
+    /// allocation first ([`Self::stage_error`]).
     pub(super) fn lower_error_return(&mut self, ctx: &mut Context) -> Result<(), PlironError> {
         let target = self.ensure_propagate_block(ctx)?;
         let jump = BrOp::new(ctx, target, Vec::new());
@@ -185,23 +189,10 @@ impl FnLowering<'_> {
         Ok(())
     }
 
-    /// The store of the raised register `src` into the function's error
-    /// slot, which a raise out of the function makes before its
-    /// `lit.error_return`: the error, materialized as an owned `MjError`
-    /// in the staging slot the propagate block hands out, logging the
-    /// raise.
-    pub(super) fn stage_function_error(
-        &mut self,
-        ctx: &mut Context,
-        src: Reg,
-    ) -> Result<(), PlironError> {
-        let err_slot = self.ensure_err_slot(ctx);
-        self.store_raised(ctx, err_slot, src)
-    }
-
     /// A `try.raise`: jump to the landing block of the `try` labelled
     /// `label`, carrying `values` into the handler's arguments. The raise
-    /// stored its error into the `try`'s slot first ([`Self::stage_error`]).
+    /// stored its error into the `try`'s allocation first
+    /// ([`Self::stage_error`]).
     pub(super) fn lower_try_raise(
         &mut self,
         ctx: &mut Context,
@@ -215,85 +206,107 @@ impl FnLowering<'_> {
         Ok(())
     }
 
-    /// The store of the raised register `src` into the slot `var` of the
-    /// `try` it raises to, which catches it. A slot holding an `Error` (or
-    /// a String, which a raise converts to one) holds the raised error as
-    /// an owned `MjError`, as the staging slot does, and logs the catch;
-    /// a typed error is the value itself, of no fields.
+    /// The store of the raised register `src` through the error address
+    /// `address`, which a raise makes before its `lit.error_return` or
+    /// `lit.try.raise`. The function's own allocation stages the error, as
+    /// an owned `MjError`, in the slot the propagate block hands out. A
+    /// `try`'s allocation holding an `Error` (or a String, which a raise
+    /// converts to one) holds the raised error as an owned `MjError` too,
+    /// logging the catch; a typed error is the value itself, of no fields.
     pub(super) fn stage_error(
         &mut self,
         ctx: &mut Context,
-        var: u32,
+        address: ErrorAddress,
         src: Reg,
     ) -> Result<(), PlironError> {
-        let slot = self.var_slots[var as usize];
-        if self.holds_message(var) {
+        if !address.caught {
+            let err_slot = self.ensure_err_slot(ctx);
+            return self.store_raised(ctx, err_slot, src);
+        }
+        if self.holds_message(address.allocation) {
+            let slot = self.reg_value(ctx, address.allocation, ScalarTy::PTR)?;
             self.store_raised(ctx, slot, src)?;
             if self.trace_lifecycle {
                 self.emit_trace_error(ctx, mojito_native::native::rt_abi::TRACE_CATCH, slot);
             }
             return Ok(());
         }
-        self.fieldless_error(var, src).map(drop)
+        self.fieldless_error(address.allocation, src)
     }
 
     /// Land the error the callee of the raise edge `raises` raised, the
-    /// `MjError` its outcome's error area held, copied to `storage`, in
-    /// the slot the edge writes, as upstream's callee writes its
-    /// `ByRefError` argument: the function's staged error, or a slot
-    /// holding an `Error` (or a String), takes it whole, a `try`'s
-    /// logging the catch; a typed error is the value itself, of no
+    /// `MjError` its outcome's error area held, copied to `storage`, at
+    /// the edge's error address, as upstream's callee writes its
+    /// `ByRefError` argument: the function's staged error, or an
+    /// allocation holding an `Error` (or a String), takes it whole, a
+    /// `try`'s logging the catch; a typed error is the value itself, of no
     /// fields, and the `MjError` naming its type is released on arrival.
+    /// An address no `try` and not the function names is an edge's own
+    /// error allocation, which its error region reads.
     pub(super) fn land_edge_error(
         &mut self,
         ctx: &mut Context,
         raises: &Raises,
         storage: Value,
     ) -> Result<(), PlironError> {
-        let Some(var) = raises.error.var() else {
+        let Some(target) = raises.error.address() else {
             return Err(self.unsupported_reg(
-                "a raise edge into an error slot's address".to_string(),
+                "a raise edge into an error slot `lower-memory` left".to_string(),
                 raises.flag,
             ));
         };
-        if self.func.error_slot == Some(ErrorSlot::Var(var)) {
+        let address = self
+            .error_addresses
+            .get(&target.0)
+            .copied()
+            .unwrap_or(ErrorAddress {
+                allocation: target,
+                caught: false,
+            });
+        if !address.caught && self.is_function_error(address.allocation) {
             let err_slot = self.ensure_err_slot(ctx);
             self.mem_copy(ctx, err_slot, storage, 24, raises.flag);
             return Ok(());
         }
-        if self.holds_message(var) {
-            let slot = self.var_slots[var as usize];
+        if self.holds_message(target) {
+            let slot = self.reg_value(ctx, target, ScalarTy::PTR)?;
             self.mem_copy(ctx, slot, storage, 24, raises.flag);
-            if self.trace_lifecycle && self.error_slots.contains(&var) {
+            if self.trace_lifecycle && address.caught {
                 self.emit_trace_error(ctx, mojito_native::native::rt_abi::TRACE_CATCH, slot);
             }
             return Ok(());
         }
-        self.fieldless_error(var, raises.flag)?;
+        self.fieldless_error(target, raises.flag)?;
         self.emit_drop_value(ctx, storage, &Ty::error())
     }
 
-    /// Whether the slot `var` holds its error as an owned `MjError`: an
-    /// `Error`, or a String, which a raise converts to one.
-    fn holds_message(&self, var: u32) -> bool {
-        match self.func.var_tys.get(&var).map(Ty::kind) {
-            Some(kind) if kind.is_error() => true,
-            Some(struct_ty) if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
+    /// The type of the error the address `allocation` addresses.
+    fn error_ty(&self, allocation: Reg) -> Ty {
+        self.func
+            .reg_types
+            .get(&allocation.0)
+            .and_then(|ty| ty.kind().address_parts())
+            .map_or_else(Ty::error, |(element, _)| element.clone())
+    }
+
+    /// Whether the error allocation `allocation` holds its error as an
+    /// owned `MjError`: an `Error`, or a String, which a raise converts to
+    /// one.
+    fn holds_message(&self, allocation: Reg) -> bool {
+        match self.error_ty(allocation).kind() {
+            kind if kind.is_error() => true,
+            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
                 mojito_symbol::symbol::is_stdlib_string_struct(name)
             }
             _ => false,
         }
     }
 
-    /// Refuse a slot `var` holding a typed error with fields, which the
-    /// error ABI carries no value of, at the register `at`.
-    fn fieldless_error(&self, var: u32, at: Reg) -> Result<(), PlironError> {
-        let ty = self
-            .func
-            .var_tys
-            .get(&var)
-            .cloned()
-            .unwrap_or_else(Ty::error);
+    /// Refuse an error allocation `allocation` holding a typed error with
+    /// fields, which the error ABI carries no value of, at the register
+    /// `at`.
+    fn fieldless_error(&self, allocation: Reg, at: Reg) -> Result<(), PlironError> {
+        let ty = self.error_ty(allocation);
         if self
             .layout
             .layout_of(&ty)
@@ -357,5 +370,10 @@ impl FnLowering<'_> {
         let data = self.global_address(ctx, &global, at);
         let len = self.uint_constant(ctx, message.len() as u64);
         self.store_static_string(ctx, storage, data, len, at);
+    }
+
+    /// Whether `allocation` is the function's own error allocation.
+    fn is_function_error(&self, allocation: Reg) -> bool {
+        self.func.error_slot.and_then(ErrorSlot::address) == Some(allocation)
     }
 }

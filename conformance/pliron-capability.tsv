@@ -10,12 +10,12 @@
 #   cargo nextest run --features backend-pliron capability_matrix
 instruction	loans.establish	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
 instruction	interiors.invalidate	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
-instruction	ref.make	supported	materializes a verified place address
-instruction	ref.read	partial	typed referent registers
+instruction	ref.make	unsupported	`lower-memory`, which runs first, lowers it to its place's address; one that survives rejects
+instruction	ref.read	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load`; one that survives rejects
 instruction	value.copy	partial	compiled `__copyinit__` only; raising or uncompiled copy constructors reject
 instruction	value.rebind	unsupported	the elaborator judges and erases every rebind; one that survives rejects
-instruction	ref.write	partial	typed referent registers
-instruction	closure.make	partial	two-word `{invoke, env}` values over per-target thunks with frame-local records of captured place addresses
+instruction	ref.write	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store`; one that survives rejects
+instruction	closure.make	partial	two-word `{invoke, env}` values over per-target thunks with frame-local records of the captured addresses
 instruction	lifetime.keep_alive	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
 instruction	const	partial	Int/Float/Bool/Str/DType/None (a numeric literal is zero-sized) and function references as two-word callable values
 instruction	param_list.address	supported	the address of the interned constant element image (`mjconst_<n>`)
@@ -30,10 +30,10 @@ instruction	llvm.intrinsic	partial	a call of the LLVM intrinsic itself for the `
 instruction	atomic	partial	LLVM's atomic load, store, atomicrmw, cmpxchg, and fence over an integer, float, or pointer element; `unordered` lowers monotonic and a weak cmpxchg strong; an element of another type rejects
 instruction	is_run_in_comptime_interpreter	supported	the constant `false`: compiled code never runs in the comptime interpreter
 instruction	kgen.source_loc	unsupported	`source_locations` folds every site to its constants after inlining; one that survives rejects
-instruction	var.use	supported	copy/move/borrow
-instruction	var.declare	supported	a declaration marker; the slot is allocated at entry and it lowers to nothing
-instruction	place.move	partial	marks the root partially initialized; later whole-variable drops of it reject
-instruction	var.store	supported	sets the initialization flag
+instruction	var.use	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load`, the slot's address, or its constructor's call; one that survives rejects
+instruction	var.declare	unsupported	`lower-memory`, which runs first, lowers it to the slot's `pop.stack_allocation`; one that survives rejects
+instruction	place.move	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load` of the place's address; one that survives rejects
+instruction	var.store	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store`; one that survives rejects
 instruction	unary	partial	checked scalar operand types
 instruction	binary	partial	checked scalar operand types plus pointer `+` element arithmetic; nominal left operands monomorphize to operator-method calls; other forms reject
 instruction	call	partial	positional and keyword arguments (including `mut`/`ref` places) with constant defaults, plus conversion-dunder rewrites, and the `Pointer` allocation family; value param-args reject
@@ -45,9 +45,9 @@ instruction	field.get	partial	layoutable base aggregates
 instruction	index.get	unsupported	elaboration names every subscript as the call of its accessor, and a literal struct's element read is `struct.extract`; one that survives rejects
 instruction	index.multi	supported	variadic `__getitem__` dispatch with index actuals, a slice literal's constructed value among them, positional or keyword
 instruction	index.multi_set	supported	`__setitem__` dispatch with the keyword or trailing-positional value slot and `mut self` write-back
-instruction	place.store	supported	whole-variable stores set the initialization flag
-instruction	place.store_ref	supported	stores the reference handle
-instruction	place.load	partial	layoutable, typed places
+instruction	place.store	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store` to the place's address; one that survives rejects
+instruction	place.store_ref	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store` of the reference; one that survives rejects
+instruction	place.load	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load` of the place's address; one that survives rejects
 instruction	tuple.make	supported	typed element lists; variadic call sites build packs by relocation
 instruction	struct.create	supported	the struct's storage built from its field values; a literal struct's from its elements, a `!lit.ref.pack`'s one address per element, the `!kgen.struct` of pointers upstream lowers it to
 instruction	array.create	supported	the `!pop.array` storage built from its element values
@@ -58,12 +58,12 @@ instruction	array.repeat	supported	fresh `!pop.array` storage holding the value 
 instruction	array.get	partial	a closed constant index (the elaborator closes a parametric one), the element read at its stride; an unclosed index rejects
 instruction	array.replace	partial	a closed constant index, a fresh copy of the storage with the element stored at its stride; an unclosed index rejects
 instruction	array.gep	supported	the element's address at its stride from the array's `ptr`; no load, no bound check
-instruction	pop.stack_allocation	supported	entry storage for one value of the pointee, hoisted to the function's entry; MIR emits none yet
-instruction	kgen.struct.gep	supported	the field's address at its offset in the struct's normative layout; no load; MIR emits none yet
-instruction	pop.load	partial	typed result registers, as `ref.read`; MIR emits none yet
-instruction	pop.store	partial	typed value registers, as `ref.write`; MIR emits none yet
-instruction	pop.variant.bitcast	supported	the payload's address at the normative Variant layout's payload offset; no tag check; MIR emits none yet
-instruction	pop.variant.discr_gep	supported	the `u32` tag's address at offset 0 of the normative Variant layout; MIR emits none yet
+instruction	pop.stack_allocation	supported	entry storage for one value of the pointee, hoisted to the function's entry
+instruction	kgen.struct.gep	supported	the field's address at its offset in the struct's normative layout; no load
+instruction	pop.load	partial	typed result registers; a by-address read of an aggregate copies its bytes
+instruction	pop.store	partial	typed value registers; a store through an error allocation's address stages the raise as an `MjError`
+instruction	pop.variant.bitcast	supported	the payload's address at the normative Variant layout's payload offset; no tag check
+instruction	pop.variant.discr_gep	supported	the `u32` tag's address at offset 0 of the normative Variant layout
 instruction	variant.make	supported	tagged aggregate construction over the normative Variant layout
 instruction	variant.is	supported	checked tag comparison
 instruction	variant.tag	supported	the active alternative's discriminant widened to `Int`

@@ -8,8 +8,7 @@ use mojito_types::types::{SimdDtype, SimdWidth};
 impl FnLowering<'_> {
     /// The bound operand value of one argument at its expected lowered type.
     /// A consuming (`owned`) parameter takes ownership — the register passed
-    /// there transfers to the callee, which destroys it, so a register that
-    /// merely aliases a variable's storage can never reach one.
+    /// there transfers to the callee, which destroys it.
     pub(super) fn arg_value(
         &mut self,
         ctx: &mut Context,
@@ -18,9 +17,6 @@ impl FnLowering<'_> {
         owned: bool,
         dest: Reg,
     ) -> Result<Value, PlironError> {
-        if owned && self.aliased_load_regs.contains(&reg.0) {
-            return Err(self.unsupported_reg("owning use of a place-aliased register".into(), dest));
-        }
         match expected {
             LowerTy::Scalar(scalar) => self.reg_value(ctx, reg, *scalar),
             LowerTy::Aggregate { ty, .. } => {

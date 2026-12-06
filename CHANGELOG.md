@@ -1483,6 +1483,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The native backend now runs `lower-memory` last and lowers the MIR it
+  writes, as the VM does, completing the second slice of
+  `docs/memory-lowering-plan.md` (M2, R2875): each parameter binds an entry
+  register, each local is a stack allocation, and every access is a GEP,
+  load, or store. Its own slot and place resolution (`place_address`,
+  `lower/vars.rs`, the slot aliasing) is gone, and a raise stages its
+  error through the error allocation's address. Compiling
+  `assets/ok/pointer_tuple_field_write.mojo` natively now gives the same
+  LLVM IR on every run, as no place type is compared any more (R1069).
 - `inline-parametric`, `automatic-inline`, and `lower-arg-conventions`
   now also run on MIR that `lower-memory` lowered, the fifth slice of
   `docs/memory-lowering-plan.md` (M5, R2870). The inliner binds a lowered

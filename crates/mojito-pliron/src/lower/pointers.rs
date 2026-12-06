@@ -1,9 +1,104 @@
-//! Pointer indexing/dereference guards and aggregate copy/fork.
+//! Pointer indexing/dereference guards, aggregate copy/fork, `value.copy`,
+//! and `select`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 
 impl FnLowering<'_> {
+    /// `CopyValue` — materialize an owned copy of a register: scalars and
+    /// compile-time literals alias (their SSA values are already owned);
+    /// an aggregate runs the `constructor` the copy names, else copies its
+    /// bytes.
+    pub(super) fn lower_copy_value(
+        &mut self,
+        ctx: &mut Context,
+        dest: Reg,
+        value: Reg,
+        constructor: Option<&str>,
+    ) -> Result<(), PlironError> {
+        // A literal is zero-sized: its copy is the same type.
+        if self.register_literal(value).is_some() || self.register_string_literal(value).is_some() {
+            return Ok(());
+        }
+        if let Some(bytes) = self.str_consts.get(&value.0).cloned() {
+            self.str_consts.insert(dest.0, bytes);
+            return Ok(());
+        }
+        let Some(ty) = self.func.reg_types.get(&value.0).cloned() else {
+            return Err(self.unsupported_reg(format!("untyped copy source %r{}", value.0), dest));
+        };
+        match lower_ty(
+            self.name,
+            &ty,
+            &self.layout,
+            self.mir_declarations,
+            self.reg_span(dest),
+        )? {
+            LowerTy::Scalar(scalar) => {
+                if constructor.is_some() && ty.kind().as_non_simd_struct().is_some() {
+                    return Err(self.unsupported_reg(
+                        "copy of a held struct naming its constructor".into(),
+                        dest,
+                    ));
+                }
+                let copied = self.reg_value(ctx, value, scalar)?;
+                self.reg_values.insert(dest.0, copied);
+                Ok(())
+            }
+            LowerTy::Aggregate { ty, layout } => {
+                let src = self.reg_ptr(ctx, value)?;
+                self.copy_named_aggregate(ctx, dest, &ty, layout, src, constructor)
+            }
+            LowerTy::ZeroSized => {
+                self.erased.insert(dest.0);
+                Ok(())
+            }
+        }
+    }
+
+    /// `select` — one `select` over two scalar cases, or over the
+    /// addresses of two aggregate cases, the chosen one then copied as a
+    /// trivially register-passable value is.
+    pub(super) fn lower_select(
+        &mut self,
+        ctx: &mut Context,
+        dest: Reg,
+        condition: Reg,
+        yes: Reg,
+        no: Reg,
+    ) -> Result<(), PlironError> {
+        let Some(ty) = self.func.reg_types.get(&dest.0).cloned() else {
+            return Err(self.unsupported_reg("untyped select result".into(), dest));
+        };
+        let condition = self.reg_value(ctx, condition, ScalarTy::Bool)?;
+        match lower_ty(
+            self.name,
+            &ty,
+            &self.layout,
+            self.mir_declarations,
+            self.reg_span(dest),
+        )? {
+            LowerTy::Scalar(scalar) => {
+                let yes = self.reg_value(ctx, yes, scalar)?;
+                let no = self.reg_value(ctx, no, scalar)?;
+                let select = SelectOp::new(ctx, condition, yes, no);
+                self.define(ctx, dest, select.get_operation(), select.get_result(ctx))
+            }
+            LowerTy::Aggregate { ty, layout } => {
+                let yes = self.reg_ptr(ctx, yes)?;
+                let no = self.reg_ptr(ctx, no)?;
+                let select = SelectOp::new(ctx, condition, yes, no);
+                self.append(ctx, select.get_operation(), Some(dest));
+                self.copy_aggregate(ctx, dest, &ty, layout, select.get_result(ctx));
+                Ok(())
+            }
+            LowerTy::ZeroSized => {
+                self.erased.insert(dest.0);
+                Ok(())
+            }
+        }
+    }
+
     /// A pointer retyped (`pop.pointer.bitcast`, a `Pointer`/`!kgen.pointer`/
     /// `!lit.ref` conversion): the one `ptr` within its address space,
     /// upstream's `addrspacecast` from one space to another.
@@ -30,21 +125,8 @@ impl FnLowering<'_> {
         }
     }
 
-    /// `pointer + index * sizeof(element)` as an opaque address.
-    pub(super) fn pointer_element_address(
-        &mut self,
-        ctx: &mut Context,
-        pointer: Value,
-        index: Reg,
-        element: &Ty,
-        dest: Reg,
-    ) -> Result<Value, PlironError> {
-        let index_value = self.reg_value(ctx, index, ScalarTy::Int)?;
-        self.pointer_offset_address(ctx, pointer, index_value, element, dest)
-    }
-
-    /// [`Self::pointer_element_address`] over an already-lowered `Int`
-    /// index value.
+    /// `pointer + index * sizeof(element)` as an opaque address, the
+    /// already-lowered `Int` index value `index_value` scaled.
     pub(super) fn pointer_offset_address(
         &mut self,
         ctx: &mut Context,

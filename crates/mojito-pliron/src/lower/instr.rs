@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
     pub(super) fn run(&mut self, ctx: &mut Context, func_op: FuncOp) -> Result<(), PlironError> {
@@ -22,98 +21,18 @@ impl FnLowering<'_> {
         let body = BasicBlock::new(ctx, None, vec![]);
         body.insert_at_back(region, ctx);
 
-        // Entry: one alloca per variable slot, parameter stores, then a jump
-        // to the body. An aggregate-returning function receives its sret
-        // out-pointer as argument 0, shifting every parameter right by one;
-        // aggregate parameter slots alias the incoming pointer directly
-        // (write-through — `out`/`mut` receivers mutate caller storage), so
-        // they allocate nothing. An owned aggregate of a register-passable
-        // trivial type is copied into a slot of the callee's own, as
-        // upstream passes such a value by value: the caller's register is a
-        // value other readers may share.
+        // Entry: each parameter's entry register binds its incoming
+        // argument, then a jump to the body. An aggregate-returning function
+        // receives its sret out-pointer as argument 0, shifting every
+        // parameter right by one.
         self.current = Some(entry);
         let signature = &self.signatures[self.name];
-        let arg_offset = usize::from(signature.sret.is_some() || signature.outcome.is_some());
         if signature.outcome.is_some() {
             self.outcome_ptr = Some(entry.deref(ctx).get_argument(0));
         } else if signature.sret.is_some() {
             self.sret_ptr = Some(entry.deref(ctx).get_argument(0));
         }
-        let param_tys: Vec<Option<LowerTy>> = (0..self.func.n_vars)
-            .map(|var| {
-                (var < self.func.n_params).then(|| self.signatures[self.name].params[var].clone())
-            })
-            .collect();
-        let ref_params = self.signatures[self.name].ref_params.clone();
-        let param_by_pointer = |var: usize, param_ty: &Option<LowerTy>| {
-            matches!(param_ty, Some(LowerTy::Aggregate { .. }))
-                || (param_ty.is_some() && ref_params.get(var).copied().unwrap_or(false))
-        };
-        let one = self.int_constant(ctx, 1);
-        let by_reference = |var: usize| ref_params.get(var).copied().unwrap_or(false);
-        // By-value zero-sized parameters have no physical argument; later
-        // parameters' argument indexes shift left past them.
-        let physical_index = |var: usize| {
-            arg_offset
-                + param_tys[..var]
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, ty)| {
-                        ty.as_ref()
-                            .is_some_and(|ty| ty.has_slot(by_reference(*index)))
-                    })
-                    .count()
-        };
-        for (var, param_ty) in param_tys.iter().enumerate() {
-            match param_ty {
-                // A by-value zero-sized parameter has no physical argument
-                // and its value uses erase, but a reference to it is still
-                // an address: its slot is one-byte storage, as a fieldless
-                // struct's is, never a null pointer that a dereference guard
-                // would classify as dangling. A by-address one aliases its
-                // incoming pointer below.
-                Some(LowerTy::ZeroSized) if !by_reference(var) => {
-                    let slot = self.entry_alloca(ctx, 0, 1);
-                    self.var_slots.push(slot);
-                }
-                Some(LowerTy::Aggregate { ty, layout }) if self.copied_param(var) => {
-                    let incoming = entry.deref(ctx).get_argument(physical_index(var));
-                    let slot = self.value_storage(ctx, ty, *layout);
-                    self.copy_value(ctx, slot, incoming, ty, *layout, Reg(u32::MAX));
-                    self.var_slots.push(slot);
-                }
-                // Aggregate and `mut`/`ref` parameter slots alias the
-                // incoming pointer (write-through).
-                _ if param_by_pointer(var, param_ty) => {
-                    let incoming = entry.deref(ctx).get_argument(physical_index(var));
-                    self.var_slots.push(incoming);
-                }
-                _ => {
-                    let slot = match self.var_lower_ty(var as u32)? {
-                        LowerTy::Scalar(scalar) => {
-                            let handle = scalar.handle(ctx);
-                            let alloca = AllocaOp::new(ctx, handle, one, 0);
-                            self.append(ctx, alloca.get_operation(), None);
-                            alloca.get_result(ctx)
-                        }
-                        LowerTy::Aggregate { ty, layout } => self.value_storage(ctx, &ty, layout),
-                        // A zero-sized local holds nothing (its stores and
-                        // reads erase), but `ref.make` of it yields its slot,
-                        // so the slot is real one-byte storage.
-                        LowerTy::ZeroSized => self.entry_alloca(ctx, 0, 1),
-                    };
-                    self.var_slots.push(slot);
-                }
-            }
-        }
-        for (param, param_ty) in param_tys.iter().take(self.func.n_params).enumerate() {
-            if param_by_pointer(param, param_ty) || matches!(param_ty, Some(LowerTy::ZeroSized)) {
-                continue;
-            }
-            let value = entry.deref(ctx).get_argument(physical_index(param));
-            let store = StoreOp::new(ctx, value, self.var_slots[param]);
-            self.append(ctx, store.get_operation(), None);
-        }
+        self.bind_entry_registers(ctx, entry)?;
         let jump = BrOp::new(ctx, body, vec![]);
         self.append(ctx, jump.get_operation(), None);
 
@@ -320,81 +239,6 @@ impl FnLowering<'_> {
                     self.lower_binop(ctx, *op, *dest, (*a, *b), fastmath_attr(fastmath.as_ref()))
                 }
             },
-            MirInstr::UseVar {
-                dest,
-                var,
-                mode,
-                constructor,
-            } => self.lower_use_var(ctx, *dest, *var, *mode, constructor.as_deref()),
-            MirInstr::DefVar { var, src, .. } => self.lower_def_var(ctx, *var, *src),
-            MirInstr::LoadPlace { dest, place } => {
-                if self.aliased_load_regs.contains(&dest.0) {
-                    let address = self.aliased_receiver_address(ctx, place, *dest)?;
-                    self.reg_values.insert(dest.0, address);
-                    return Ok(());
-                }
-                let (mut address, mut ty) = self.place_address(ctx, place, *dest)?;
-                // A load of a whole `ref` binding's slot into a register
-                // typed as its referent reads through the handle, as the
-                // VM's does; one whose referent is itself a reference loads
-                // that handle. A `!lit.ref` field's place loads the
-                // reference it stores, which a `ref.read` reads through.
-                if let TyKind::Ref(reference) = ty.kind()
-                    && mojito_mir::mir::place_holds_reference(
-                        place,
-                        self.func.binds_address(place.root),
-                    )
-                    && self
-                        .func
-                        .reg_types
-                        .get(&dest.0)
-                        .is_some_and(|loaded| !matches!(loaded.kind(), TyKind::Ref(_)))
-                {
-                    let handle = self.pointer_handle(ctx, &ty, *dest)?;
-                    let load = LoadOp::new(ctx, address, handle);
-                    self.append(ctx, load.get_operation(), Some(*dest));
-                    address = load.get_result(ctx);
-                    ty = reference.referent.clone();
-                }
-                self.load_from(ctx, address, &ty, *dest)
-            }
-            MirInstr::MovePlace { dest, place } => {
-                let (address, ty) = self.place_address(ctx, place, *dest)?;
-                // A move relocates the bytes — ownership transfers to the
-                // destination register (the VM's `mem::replace`; no clone
-                // runs).
-                match lower_ty(
-                    self.name,
-                    &ty,
-                    &self.layout,
-                    self.mir_declarations,
-                    self.reg_span(*dest),
-                )? {
-                    LowerTy::Scalar(scalar) => {
-                        let handle = scalar.handle(ctx);
-                        let load = LoadOp::new(ctx, address, handle);
-                        self.define(ctx, *dest, load.get_operation(), load.get_result(ctx))
-                    }
-                    LowerTy::Aggregate { ty, layout } => {
-                        let storage = self.value_storage(ctx, &ty, layout);
-                        self.copy_value(ctx, storage, address, &ty, layout, *dest);
-                        self.reg_values.insert(dest.0, storage);
-                        Ok(())
-                    }
-                    LowerTy::ZeroSized => {
-                        self.erased.insert(dest.0);
-                        Ok(())
-                    }
-                }
-            }
-            MirInstr::Store { place, src } => {
-                // The VM overwrites the designated storage without dropping
-                // the old value (drop elaboration emits explicit drops), so a
-                // plain store/copy is exact.
-                let (address, ty) = self.place_address(ctx, place, *src)?;
-                self.store_to(ctx, address, &ty, *src)?;
-                Ok(())
-            }
             MirInstr::GetField {
                 dest, base, field, ..
             } => self.lower_get_field(ctx, *dest, *base, field),
@@ -420,8 +264,11 @@ impl FnLowering<'_> {
             MirInstr::StructGep { .. }
             | MirInstr::VariantBitcast { .. }
             | MirInstr::VariantDiscrGep { .. } => self.lower_gep(ctx, instr),
-            MirInstr::PopLoad { dest, pointer } => self.lower_read_ref(ctx, *dest, *pointer),
-            MirInstr::PopStore { value, pointer } => self.lower_write_ref(ctx, *pointer, *value),
+            MirInstr::PopLoad { dest, pointer } => self.lower_pop_load(ctx, *dest, *pointer),
+            MirInstr::PopStore { value, pointer } => match self.error_addresses.get(&pointer.0) {
+                Some(address) => self.stage_error(ctx, *address, *value),
+                None => self.lower_pop_store(ctx, *pointer, *value),
+            },
             MirInstr::Call {
                 dest,
                 func,
@@ -443,34 +290,17 @@ impl FnLowering<'_> {
                 let _ = capture_accesses;
                 self.lower_call(ctx, *dest, &func.0, args)
             }
-            // The slot's alloca already exists from function entry.
-            MirInstr::DeclareVar { .. } => Ok(()),
             MirInstr::CopyValue {
                 dest,
                 value,
                 constructor,
             } => self.lower_copy_value(ctx, *dest, *value, constructor.as_deref()),
-            // References are place addresses: ownership verified the
-            // discipline; the backend materializes plain pointers.
-            MirInstr::MakeRef { dest, place } => self.lower_make_ref(ctx, *dest, place),
-            MirInstr::ReadRef { dest, reference } => self.lower_read_ref(ctx, *dest, *reference),
-            MirInstr::WriteRef { reference, value } => {
-                self.lower_write_ref(ctx, *reference, *value)
-            }
-            MirInstr::StoreRef { place, reference } => {
-                let place = place.clone();
-                let (address, _) = self.place_address(ctx, &place, *reference)?;
-                let handle = self.reg_value(ctx, *reference, ScalarTy::PTR)?;
-                let store = StoreOp::new(ctx, handle, address);
-                self.append(ctx, store.get_operation(), Some(*reference));
-                Ok(())
-            }
             MirInstr::MakeClosure {
                 dest,
                 function,
-                captures,
+                captured,
                 ..
-            } => self.lower_make_closure(ctx, *dest, function, captures),
+            } => self.lower_make_closure(ctx, *dest, function, captured),
             MirInstr::CallIndirect {
                 dest,
                 callee,
@@ -642,9 +472,20 @@ impl FnLowering<'_> {
                 else_args,
                 orelse,
             } => self.lower_match(ctx, results, cases, (else_args, orelse)),
-            // Concrete verification refuses every op with no core row, and
-            // every variant is named so a new op forces a decision here.
-            MirInstr::EstablishLoans { .. }
+            // Concrete verification refuses every op with no core row, the
+            // lowered verifier every op naming a slot or a place, and every
+            // variant is named so a new op forces a decision here.
+            MirInstr::DeclareVar { .. }
+            | MirInstr::UseVar { .. }
+            | MirInstr::DefVar { .. }
+            | MirInstr::LoadPlace { .. }
+            | MirInstr::MovePlace { .. }
+            | MirInstr::Store { .. }
+            | MirInstr::StoreRef { .. }
+            | MirInstr::MakeRef { .. }
+            | MirInstr::ReadRef { .. }
+            | MirInstr::WriteRef { .. }
+            | MirInstr::EstablishLoans { .. }
             | MirInstr::InvalidateInteriors { .. }
             | MirInstr::MarkInitialized { .. }
             | MirInstr::MarkDestroyed { .. }
@@ -696,18 +537,80 @@ impl FnLowering<'_> {
         }
     }
 
-    /// Whether the parameter `var` is an owned (`var`) one of a
-    /// register-passable trivial type, whose callee copies the caller's
-    /// value rather than writing through to it.
-    fn copied_param(&self, var: usize) -> bool {
-        let flag = |flags: &[bool]| flags.get(var).copied().unwrap_or(false);
-        flag(&self.func.owned_params)
-            && !flag(&self.func.deinit_params)
-            && !flag(&self.func.ref_params)
-            && self
-                .func
-                .param_types
-                .get(var)
-                .is_some_and(|ty| self.mir_declarations.copy_is_identity(ty))
+    /// Bind each parameter's entry register to its incoming argument in
+    /// `entry`, as `mir::parameter_bindings` binds it.
+    ///
+    /// A by-address (or `out self`) entry register is the incoming
+    /// pointer; a by-value one the incoming value, an aggregate's being
+    /// its pointer, which `lower-memory`'s entry store copies into the
+    /// parameter's own allocation. A parameter of no physical argument (a
+    /// by-value zero-sized one) erases its value, but its address is
+    /// one-byte storage, never a null pointer a dereference guard would
+    /// classify as dangling. A by-address parameter whose signature passes
+    /// the value spills it to an allocation of its own, and a by-value one
+    /// whose signature passes a pointer loads it.
+    fn bind_entry_registers(
+        &mut self,
+        ctx: &mut Context,
+        entry: Ptr<BasicBlock>,
+    ) -> Result<(), PlironError> {
+        let func = self.func;
+        let signature = &self.signatures[self.name];
+        let params = signature.params.clone();
+        let ref_params = signature.ref_params.clone();
+        let mut argument = usize::from(signature.sret.is_some() || signature.outcome.is_some());
+        let bindings = mojito_mir::mir::parameter_bindings(self.name, func, self.mir_declarations);
+        for (index, param) in params.iter().enumerate() {
+            let by_reference = ref_params.get(index).copied().unwrap_or(false);
+            let incoming = param.has_slot(by_reference).then(|| {
+                let value = entry.deref(ctx).get_argument(argument);
+                argument += 1;
+                value
+            });
+            let Some(&reg) = func.entry_regs.get(index) else {
+                continue;
+            };
+            let by_pointer = by_reference || matches!(param, LowerTy::Aggregate { .. });
+            let binding = bindings
+                .get(index)
+                .copied()
+                .unwrap_or(mojito_mir::mir::ParameterBinding::Value);
+            let value = match (binding, param, incoming) {
+                (mojito_mir::mir::ParameterBinding::Value, _, None) => {
+                    self.erased.insert(reg.0);
+                    continue;
+                }
+                (
+                    mojito_mir::mir::ParameterBinding::Value,
+                    LowerTy::Scalar(scalar),
+                    Some(value),
+                ) if by_reference => {
+                    let load = LoadOp::new(ctx, value, scalar.handle(ctx));
+                    self.append(ctx, load.get_operation(), None);
+                    load.get_result(ctx)
+                }
+                (mojito_mir::mir::ParameterBinding::Value, _, Some(value)) => value,
+                (_, _, None) => self.entry_alloca(ctx, 0, 1),
+                (_, _, Some(value)) if by_pointer => value,
+                (_, LowerTy::Scalar(scalar), Some(value)) => {
+                    let one = self.int_constant(ctx, 1);
+                    let handle = scalar.handle(ctx);
+                    let alloca = AllocaOp::new(ctx, handle, one, 0);
+                    self.append(ctx, alloca.get_operation(), None);
+                    let slot = alloca.get_result(ctx);
+                    let store = StoreOp::new(ctx, value, slot);
+                    self.append(ctx, store.get_operation(), None);
+                    slot
+                }
+                (_, _, Some(_)) => {
+                    return Err(self.unsupported_reg(
+                        format!("the by-address parameter {index} its signature passes by value"),
+                        reg,
+                    ));
+                }
+            };
+            self.reg_values.insert(reg.0, value);
+        }
+        Ok(())
     }
 }

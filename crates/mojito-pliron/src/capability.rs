@@ -92,13 +92,13 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "ref.make",
-        CapabilityStatus::Supported,
-        "materializes a verified place address",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to its place's address; one that survives rejects",
     ),
     (
         "ref.read",
-        CapabilityStatus::Partial,
-        "typed referent registers",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to a `pop.load`; one that survives rejects",
     ),
     (
         "value.copy",
@@ -112,13 +112,13 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "ref.write",
-        CapabilityStatus::Partial,
-        "typed referent registers",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to a `pop.store`; one that survives rejects",
     ),
     (
         "closure.make",
         CapabilityStatus::Partial,
-        "two-word `{invoke, env}` values over per-target thunks with frame-local records of captured place addresses",
+        "two-word `{invoke, env}` values over per-target thunks with frame-local records of the captured addresses",
     ),
     (
         "lifetime.keep_alive",
@@ -190,21 +190,25 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         CapabilityStatus::Unsupported,
         "`source_locations` folds every site to its constants after inlining; one that survives rejects",
     ),
-    ("var.use", CapabilityStatus::Supported, "copy/move/borrow"),
+    (
+        "var.use",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to a `pop.load`, the slot's address, or its constructor's call; one that survives rejects",
+    ),
     (
         "var.declare",
-        CapabilityStatus::Supported,
-        "a declaration marker; the slot is allocated at entry and it lowers to nothing",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to the slot's `pop.stack_allocation`; one that survives rejects",
     ),
     (
         "place.move",
-        CapabilityStatus::Partial,
-        "marks the root partially initialized; later whole-variable drops of it reject",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to a `pop.load` of the place's address; one that survives rejects",
     ),
     (
         "var.store",
-        CapabilityStatus::Supported,
-        "sets the initialization flag",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to a `pop.store`; one that survives rejects",
     ),
     (
         "unary",
@@ -263,18 +267,18 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "place.store",
-        CapabilityStatus::Supported,
-        "whole-variable stores set the initialization flag",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to a `pop.store` to the place's address; one that survives rejects",
     ),
     (
         "place.store_ref",
-        CapabilityStatus::Supported,
-        "stores the reference handle",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to a `pop.store` of the reference; one that survives rejects",
     ),
     (
         "place.load",
-        CapabilityStatus::Partial,
-        "layoutable, typed places",
+        CapabilityStatus::Unsupported,
+        "`lower-memory`, which runs first, lowers it to a `pop.load` of the place's address; one that survives rejects",
     ),
     (
         "tuple.make",
@@ -329,32 +333,32 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
         "pop.stack_allocation",
         CapabilityStatus::Supported,
-        "entry storage for one value of the pointee, hoisted to the function's entry; MIR emits none yet",
+        "entry storage for one value of the pointee, hoisted to the function's entry",
     ),
     (
         "kgen.struct.gep",
         CapabilityStatus::Supported,
-        "the field's address at its offset in the struct's normative layout; no load; MIR emits none yet",
+        "the field's address at its offset in the struct's normative layout; no load",
     ),
     (
         "pop.load",
         CapabilityStatus::Partial,
-        "typed result registers, as `ref.read`; MIR emits none yet",
+        "typed result registers; a by-address read of an aggregate copies its bytes",
     ),
     (
         "pop.store",
         CapabilityStatus::Partial,
-        "typed value registers, as `ref.write`; MIR emits none yet",
+        "typed value registers; a store through an error allocation's address stages the raise as an `MjError`",
     ),
     (
         "pop.variant.bitcast",
         CapabilityStatus::Supported,
-        "the payload's address at the normative Variant layout's payload offset; no tag check; MIR emits none yet",
+        "the payload's address at the normative Variant layout's payload offset; no tag check",
     ),
     (
         "pop.variant.discr_gep",
         CapabilityStatus::Supported,
-        "the `u32` tag's address at offset 0 of the normative Variant layout; MIR emits none yet",
+        "the `u32` tag's address at offset 0 of the normative Variant layout",
     ),
     (
         "variant.make",

@@ -134,12 +134,12 @@ fn fib_lowers_verifies_and_prints_canonically() {
                 llvm.br ^block8v1()
 
               ^block8v1():
-                v14 = llvm.constant <builtin.integer <9: i64>> : builtin.integer i64;
-                v15 = llvm.constant <builtin.integer <8: i64>> : builtin.integer i64;
-                v16 = llvm.call @mj_fib (v14) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !9;
-                v17 = llvm.call @mj_fib (v15) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !10;
-                v18 = llvm.add v16, v17 <{nsw=false,nuw=false}>: builtin.integer i64 !11;
-                llvm.return v18 !12
+                v13 = llvm.constant <builtin.integer <9: i64>> : builtin.integer i64;
+                v14 = llvm.constant <builtin.integer <8: i64>> : builtin.integer i64;
+                v15 = llvm.call @mj_fib (v13) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !9;
+                v16 = llvm.call @mj_fib (v14) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !10;
+                v17 = llvm.add v15, v16 <{nsw=false,nuw=false}>: builtin.integer i64 !11;
+                llvm.return v17 !12
             } !13
         }
 

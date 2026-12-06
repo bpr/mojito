@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
     /// A `call` of a method, which passes its receiver as operand 0
@@ -180,27 +179,5 @@ impl FnLowering<'_> {
         };
         let value = self.reg_value(ctx, arg, ty)?;
         self.format_scalar(ctx, ty, value, repr, dest)
-    }
-
-    /// The storage a `mut`/`ref` receiver aliases: the place's address,
-    /// dereferenced once when the place is a whole `ref` binding's slot,
-    /// whose read reaches its referent.
-    pub(super) fn aliased_receiver_address(
-        &mut self,
-        ctx: &mut Context,
-        place: &MirPlace,
-        anchor: Reg,
-    ) -> Result<Value, PlironError> {
-        let (address, ty) = self.place_address(ctx, place, anchor)?;
-        if mojito_mir::mir::place_holds_reference(place, self.func.binds_address(place.root))
-            && matches!(ty.kind(), TyKind::Ref(_))
-        {
-            let handle = self.pointer_handle(ctx, &ty, anchor)?;
-            let load = LoadOp::new(ctx, address, handle);
-            self.append(ctx, load.get_operation(), Some(anchor));
-            Ok(load.get_result(ctx))
-        } else {
-            Ok(address)
-        }
     }
 }

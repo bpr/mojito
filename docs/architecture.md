@@ -461,8 +461,8 @@ builds (`VmBackend::evaluate`), whose calls the caller half of
 first (`Specializer::verified_fragment`), so a fragment's call passes a
 by-value parameter its value as the program's calls do, and which
 `lower-memory` lowers before the VM loads it
-(`Specializer::lowered_fragment`). The native backend still lowers
-slot-form concrete MIR itself (R2875). `sroa` and `mem-2-reg` dispatch on
+(`Specializer::lowered_fragment`). The native backend runs it last too
+(`mojito_pliron::compile`) and lowers only `LoweredMir`. `sroa` and `mem-2-reg` dispatch on
 a body's form (`MirFunction::is_lowered`): on a lowered body they run
 their ports of upstream's `SROA.cpp` and `Mem2Reg.cpp` over the
 allocations. `inline-parametric` and `automatic-inline` splice a callee
@@ -2834,9 +2834,9 @@ capture loads the reference its storage's `!lit.ref` value field holds,
 a `ref.make` of the field's slot and a `ref.read` of that borrow
 (`capture_storage_prologue`, `Flatten::load_field_handle`). Neither
 backend reads or writes through a projected place's stored reference:
-only a whole `ref` binding's slot reads and writes its referent (the VM's
-`Loader::holds_reference`, Pliron's `LoadPlace` arm and
-`aliased_receiver_address`). The operand is the only record of the
+only a whole `ref` binding's slot reads and writes its referent
+(`lower-memory`'s `holds_reference`, whose loads and stores both
+backends run). The operand is the only record of the
 storage a call names: no call-shaped instruction carries a place table
 beside its operands, as upstream's `lit.call` carries none. The inliner
 binds a parameter passed a reference register with no place to that
@@ -3758,8 +3758,9 @@ loads it with a `ref.make` of the field and a `ref.read`, as upstream's
 
 Both backends decide by the same declarations. The VM and Pliron read
 through or write through a stored handle only where
-`place_holds_reference` says a place holds one (`Loader::holds_reference`,
-Pliron's `LoadPlace`, receiver, and `ref.make` arms), and re-borrow one
+`place_holds_reference` says a place holds one (`lower-memory`'s
+`holds_reference`, in its `place.load`, `ref.make`, and capture
+lowering), and re-borrow one
 only from a whole `ref` binding's slot: a `ref.make` of a `!lit.ref`
 field's place is the slot's address, whose reference a `ref.read` loads;
 a walk chases a handle mid-place only at a non-final pointer step
@@ -5387,14 +5388,15 @@ The handler reads the error from the slot, which dies as a variable: drop
 elaboration destroys it where it dies, right after the store when the
 handler never reads it. Both backends stage a store into an error slot as
 the raise's: the VM's test-only lifecycle log records the raise and its
-catch there (`load::Trace`), and Pliron stores an owned
-`MjError` into an `Error`-typed slot (`FnLowering::stage_error`), a typed
-error being the value itself. A store into the function's error slot
-stages its raise the same way, logging no catch: the VM keeps the error
-in the slot until `error_return` moves it out into the caller's raise
-edge, and Pliron stores it into the function's `MjError` staging slot
-(`FnLowering::stage_function_error`), which the propagate block hands
-out and a `drop.var` of the slot releases. MIR lowering labels each `try` with the
+catch there (`load::Trace`), and Pliron, reading the `pop.store`
+through the slot's allocation address that `lower-memory` makes of the
+store, stores an owned `MjError` into an `Error`-typed allocation
+(`FnLowering::stage_error`), a typed error being the value itself. A
+store into the function's error slot stages its raise the same way,
+logging no catch: the VM keeps the error in the slot until
+`error_return` moves it out into the caller's raise edge, and Pliron
+stores it into the function's `MjError` staging slot, which the
+propagate block hands out and a drop of the slot releases. MIR lowering labels each `try` with the
 function's next `try` number (`Flatten::next_try`, upstream's
 `tryCounter`) and lowers a raise in its body naming it and its slot
 (`Flatten::raise_target`), and one in its handler, `else`, or `finally`
@@ -5442,7 +5444,8 @@ raised value to its error slot's type. The VM sets the flag and writes
 the slot when the instruction raises, a child frame's `raise` popping
 into its caller's call; Pliron joins the callee's outcome branch after
 the instruction, its raise path copying the outcome's error area into
-the slot (`FnLowering::land_edge_error`), and branches on the flag;
+the slot's allocation (`FnLowering::land_edge_error`), and branches on
+the flag;
 `inline-parametric` binds an inlined callee's error slot to the call's
 edge slot (the caller's own when the call has no edge), so the body's
 raises write it and break the wrapper loop with the flag, whose results

@@ -2,7 +2,7 @@
 
 **Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. M1
 (R2866) landed 2026-12-05, and M2 (R2867) landed for the VM the same day,
-its native half filed as R2875. M3 (R2868), M4 (R2869), and M5 (R2870)
+its native half (R2875) too. M3 (R2868), M4 (R2869), and M5 (R2870)
 landed the same day; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
@@ -229,7 +229,7 @@ Every slice that adds or removes an op bumps the MIR text schema.
     aliasing.
 - Acceptance: run output is unchanged across the corpus (release sweep)
   on the VM, and `scripts/smoke` is clean on both backends.
-- As landed (the VM half; the native half is R2875):
+- As landed (the VM half, R2867):
   - The pass is `mojito_mir::mir::lower_memory`
     (`crates/mojito-mir/src/mir/lower_memory.rs`), not in
     `mojito-analysis`: the specializer in `mojito-native`, which lowers
@@ -262,9 +262,25 @@ Every slice that adds or removes an op bumps the MIR text schema.
   - The VM's memory ops are `Op::Load`, `Op::Store`,
     `Op::StackAllocation`, and `Op::Gep`. `machine/place.rs`, the `Var*`,
     `Place*`, and `Ref*` ops, and slot binding are deleted.
-  - Not landed: Pliron still lowers slot-form concrete MIR itself. So the
-    slot ops stay in the concrete core, and `place_address`,
-    `lower/vars.rs`, and `var_slots` remain (R2875).
+- As landed (the native half, R2875):
+  - Pliron's `compile` runs `lower_memory` on the concrete program and
+    lowers only `LoweredMir`, as the VM does.
+  - `FnLowering::bind_entry_registers` binds each entry register as
+    `parameter_bindings` binds its parameter: a by-address one (and `out
+    self`) to the incoming pointer, a by-value one to the incoming value,
+    an aggregate's being its pointer, which `lower-memory`'s entry store
+    copies into the parameter's own allocation. A parameter with no
+    physical argument binds one-byte storage, as before.
+  - A `pop.store` through an error address (the function's or a `try`'s
+    error allocation, or a retyped view of one, `error_addresses`) stages
+    the raise as an owned `MjError`, as a `var.store` into the slot did.
+    A raise edge lands its error at its error address.
+  - `closure.make` stores its `captured` addresses in the environment.
+  - Deleted: `place_address`, `lower/vars.rs`, `var_slots`, the
+    `place.load` aliasing (`collect_aliased_load_regs`), and the slot
+    form's error staging.
+  - The slot ops stay in the concrete core: the post-elaboration passes
+    still run on slots until M6 moves `lower-memory` before them.
 
 ### M3. Upstream's SROA and Mem2Reg over the lowered ops (R2868, landed)
 
