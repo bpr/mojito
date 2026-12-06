@@ -66,27 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2889 `remove-unused-params` keeps a lowered body's argument
-  whose only use is a self-recursive forward**
-
-  Upstream's `RemoveUnusedParams` reads a self-recursive call through
-  (`isRecursive`): an argument every such call passes back at its own
-  position, used nowhere else, is unused. Mojito's walk finds those
-  forwards only among slots, and since R2874 no body reaches the pass with
-  slots.
-  - `self_forwarded_arguments` (`analysis/unused_params.rs`) reads whole
-    slot reads and `operand_addresses`. A lowered body forwards an entry
-    register, or a `pointer.convert` of one, which it never matches.
-  - Probe: `tests/mir_passes/remove-unused-params/recursive_argument`.
-    `frec[n](a: Arr[n], k)` keeps `a` and `n`, which the slot form
-    removed before R2874 re-blessed the case.
-  - Fix: match a forward of an entry register, through its view chain, at
-    its own operand position, and key the assumed removals by parameter
-    index rather than `VarId`.
-  - Found while landing R2874 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2890 The elaborator writes slots into an instance of a lowered
   body, which `lower_residual_memory` lowers afterwards**
 

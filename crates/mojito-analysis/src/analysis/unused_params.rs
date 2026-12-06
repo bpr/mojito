@@ -83,16 +83,16 @@
 use super::pre_elaboration::{CallGraphPass, Callees, Cycles};
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::{
-    Const, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirPlace,
+    Const, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     OperandAddresses, OperandSlot, Reg, call_operands, instruction_regions,
     instruction_subscript_call, lifecycle_callees, method_owner_params, named_lifted_bodies,
     operand_addresses, operator_method, removed_argument_operands, supplied_parameter_arguments,
-    unread_parameters_of, unused_arguments, without_removed_argument_forwards,
+    terminator_regs, unread_parameters_of, unused_arguments, without_removed_argument_forwards,
     without_removed_arguments, without_removed_forwards,
 };
 use mojito_types::param_expr::{ParamId, ParamKind};
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const REMOVE_UNUSED_PARAMS: CallGraphPass = CallGraphPass {
     name: "remove-unused-params",
@@ -320,11 +320,12 @@ fn self_forwarded_parameters(
     forwarded.unwrap_or_default()
 }
 
-/// The parameter slots of `name`, the body `function`, that every call of
-/// `name` in it ([`SelfCall::of`]) passes as themselves at their own
-/// position: the operand bound to the slot is a whole read of it, or its
-/// place. None when `name` never calls itself, or calls itself
-/// through a spread, which binds as many slots as its pack holds.
+/// The parameters of `name`, the lowered body `function`, by index, that
+/// every call of `name` in it ([`SelfCall::of`]) passes back at their own
+/// position: the operand bound to the parameter holds it as the body
+/// received it ([`parameter_views`]). None when `name` never calls itself,
+/// or calls itself through a spread, which binds as many parameters as its
+/// pack holds.
 fn self_forwarded_arguments(
     name: &str,
     function: &MirFunction,
@@ -333,16 +334,14 @@ fn self_forwarded_arguments(
     let Some(declaration) = declarations.function(name) else {
         return Vec::new();
     };
-    let mut reads = HashMap::new();
-    whole_slot_reads(&function.body, &mut reads);
-    let addresses = operand_addresses(function, declarations);
+    let views = parameter_views(function);
     let mut forwarded = None;
     self_argument_forwards(
         name,
         declaration,
-        function.n_params,
+        function.entry_regs.len(),
         &function.body,
-        (&reads, &addresses),
+        &views,
         &mut forwarded,
     );
     forwarded.unwrap_or_default()
@@ -621,99 +620,68 @@ fn names_parameter(argument: &TyArg, decl: &ParamDecl) -> bool {
     }
 }
 
-/// The slot each register of `block` and their regions reads whole, by a
-/// slot use or a load of its unprojected place.
-fn whole_slot_reads(block: &MirBlock, reads: &mut HashMap<u32, VarId>) {
-    for instruction in &block.instrs {
-        match instruction {
-            MirInstr::UseVar { dest, var, .. } => {
-                reads.insert(dest.0, *var);
-            }
-            MirInstr::LoadPlace { dest, place } if place.proj.is_empty() => {
-                reads.insert(dest.0, place.root);
-            }
-            _ => {}
-        }
-        for region in instruction_regions(instruction) {
-            whole_slot_reads(region, reads);
-        }
-    }
-}
-
-/// Narrow `forwarded` to the slots of `name`, declared with `n_params`
-/// slots, each call of `name` in `block` and their regions passes as
-/// themselves ([`self_forwarded_arguments`]); the first call sets it.
+/// Narrow `forwarded` to the parameters of `name`, declared with
+/// `n_params` of them, each call of `name` in `block` and their regions
+/// passes back at their own position ([`self_forwarded_arguments`]), by
+/// the parameter each register holds as received, `views`; the first call
+/// sets it.
 fn self_argument_forwards(
     name: &str,
     declaration: &MirFunctionDeclaration,
     n_params: usize,
     block: &MirBlock,
-    (reads, addresses): (&HashMap<u32, VarId>, &OperandAddresses),
+    views: &HashMap<u32, VarId>,
     forwarded: &mut Option<Vec<VarId>>,
 ) {
-    let itself = |slot: VarId, (reg, place): Operand<'_>| {
-        reg.is_some_and(|reg| reads.get(&reg.0) == Some(&slot))
-            || place.is_some_and(|place| place.root == slot && place.proj.is_empty())
-    };
+    let itself = |parameter: VarId, reg: Reg| views.get(&reg.0) == Some(&parameter);
     for instruction in &block.instrs {
-        if let Some(call) = SelfCall::of(name, declaration, instruction, addresses) {
+        if let Some(call) = SelfCall::of(name, declaration, instruction) {
             let passed: Vec<VarId> = (0..n_params as VarId)
-                .filter(|&slot| {
+                .filter(|&parameter| {
                     if call.spread {
                         return false;
                     }
-                    if declaration.has_receiver && slot == 0 {
-                        return call.receiver.is_some_and(|(recv, recv_place)| {
-                            itself(slot, (Some(recv), recv_place))
-                        });
+                    if declaration.has_receiver && parameter == 0 {
+                        return call.receiver.is_some_and(|recv| itself(parameter, recv));
                     }
                     let positional =
-                        removed_argument_operands(declaration, &[slot], call.args.len());
+                        removed_argument_operands(declaration, &[parameter], call.args.len());
                     positional.len() == 1
                         && positional
                             .iter()
-                            .all(|&index| itself(slot, call.args[index]))
+                            .all(|&index| itself(parameter, call.args[index]))
                 })
                 .collect();
             match forwarded {
-                Some(slots) => slots.retain(|slot| passed.contains(slot)),
+                Some(parameters) => parameters.retain(|parameter| passed.contains(parameter)),
                 None => *forwarded = Some(passed),
             }
         }
         for region in instruction_regions(instruction) {
-            self_argument_forwards(
-                name,
-                declaration,
-                n_params,
-                region,
-                (reads, addresses),
-                forwarded,
-            );
+            self_argument_forwards(name, declaration, n_params, region, views, forwarded);
         }
     }
 }
 
-/// The operands a call of a function passes it.
-struct SelfCall<'a> {
-    receiver: Option<(Reg, Option<&'a MirPlace>)>,
-    args: Vec<Operand<'a>>,
-    /// Whether the call spreads a pack, which binds as many slots as it
-    /// holds.
+/// The runtime operands a call of a function passes it.
+struct SelfCall {
+    receiver: Option<Reg>,
+    args: Vec<Reg>,
+    /// Whether the call spreads a pack, which binds as many parameters as
+    /// it holds.
     spread: bool,
 }
 
-impl<'a> SelfCall<'a> {
+impl SelfCall {
     /// The operands `instruction` passes `name`, so declared, if it calls
     /// it: a direct call, whose operand 0 is the receiver of a method
     /// ([`mojito_mir::mir::passes_receiver`]), a resolved method call, a
     /// resolved operator, whose left operand is the receiver, or a
-    /// subscript read of its accessor. Each operand's place is the storage
-    /// `addresses` says it addresses.
+    /// subscript read of its accessor.
     fn of(
         name: &str,
         declaration: &MirFunctionDeclaration,
-        instruction: &'a MirInstr,
-        addresses: &'a OperandAddresses,
+        instruction: &MirInstr,
     ) -> Option<Self> {
         let calls = match instruction {
             MirInstr::Call { func, .. } => func.0 == name,
@@ -729,8 +697,8 @@ impl<'a> SelfCall<'a> {
                 ..
             } => {
                 return (target == name && operator_method(*op).is_some()).then(|| Self {
-                    receiver: Some((*a, None)),
-                    args: vec![(Some(*b), None)],
+                    receiver: Some(*a),
+                    args: vec![*b],
                     spread: false,
                 });
             }
@@ -760,10 +728,9 @@ impl<'a> SelfCall<'a> {
             ),
         };
         for operand in call_operands(instruction) {
-            let entry = (Some(operand.reg), addresses.address(&operand));
             match operand.slot {
-                OperandSlot::Receiver => call.receiver = Some((operand.reg, entry.1)),
-                OperandSlot::Positional(_) | OperandSlot::Index => call.args.push(entry),
+                OperandSlot::Receiver => call.receiver = Some(operand.reg),
+                OperandSlot::Positional(_) | OperandSlot::Index => call.args.push(operand.reg),
                 OperandSlot::Keyword(_) | OperandSlot::Callee | OperandSlot::Value => {}
             }
         }
@@ -771,12 +738,108 @@ impl<'a> SelfCall<'a> {
             && mojito_mir::mir::passes_receiver(declaration)
             && !call.args.is_empty()
         {
-            let (recv, place) = call.args.remove(0);
-            call.receiver = recv.map(|recv| (recv, place));
+            call.receiver = Some(call.args.remove(0));
         }
         Some(call)
     }
 }
 
-/// One operand of a call, its register and its place.
-type Operand<'a> = (Option<Reg>, Option<&'a MirPlace>);
+/// The parameter, by index, each register of the lowered body `function`
+/// holds as the body received it: its entry register, a pointer conversion
+/// or bitcast of one, or a load of the allocation it spills into
+/// ([`parameter_spills`]).
+///
+/// These are the forwards of a parameter upstream's `RemoveUnusedParams`
+/// sees a self-recursive call pass back (`isRecursive`), and the chain
+/// each leaves goes with the operand once the rewritten call passes none.
+fn parameter_views(function: &MirFunction) -> HashMap<u32, VarId> {
+    let mut views: HashMap<u32, VarId> = function
+        .entry_regs
+        .iter()
+        .enumerate()
+        .map(|(parameter, reg)| (reg.0, parameter as VarId))
+        .collect();
+    let spills = parameter_spills(function, &views);
+    view_chains(&function.body, &spills, &mut views);
+    views
+}
+
+/// Each allocation of the lowered body `function` that holds an entry
+/// register's parameter, of those `entries` maps, throughout: the entry's
+/// store is its one store, and every other read of it a load.
+fn parameter_spills(function: &MirFunction, entries: &HashMap<u32, VarId>) -> HashMap<u32, VarId> {
+    #[derive(Default)]
+    struct Uses {
+        allocations: HashSet<u32>,
+        stores: HashMap<u32, Vec<Reg>>,
+        loads: HashMap<u32, u32>,
+        reads: HashMap<u32, u32>,
+    }
+    fn walk(block: &MirBlock, uses: &mut Uses) {
+        let mut operands = Vec::new();
+        for instruction in &block.instrs {
+            match instruction {
+                MirInstr::StackAllocation { dest, .. } => {
+                    uses.allocations.insert(dest.0);
+                }
+                MirInstr::PopStore { value, pointer } => {
+                    uses.stores.entry(pointer.0).or_default().push(*value);
+                }
+                MirInstr::PopLoad { pointer, .. } => {
+                    *uses.loads.entry(pointer.0).or_default() += 1;
+                }
+                _ => {}
+            }
+            mojito_mir::mir::verify::instruction_operand_regs(instruction, &mut operands);
+            for region in instruction_regions(instruction) {
+                walk(region, uses);
+            }
+        }
+        operands.extend(terminator_regs(&block.term));
+        for reg in operands {
+            *uses.reads.entry(reg.0).or_default() += 1;
+        }
+    }
+    let mut uses = Uses::default();
+    walk(&function.body, &mut uses);
+    uses.stores
+        .iter()
+        .filter_map(|(&allocation, stored)| {
+            let [value] = stored.as_slice() else {
+                return None;
+            };
+            let loads = uses.loads.get(&allocation).copied().unwrap_or(0);
+            (uses.allocations.contains(&allocation)
+                && uses.reads.get(&allocation) == Some(&(loads + 1)))
+            .then(|| {
+                entries
+                    .get(&value.0)
+                    .map(|&parameter| (allocation, parameter))
+            })
+            .flatten()
+        })
+        .collect()
+}
+
+/// Add to `views` each register `block` and their regions define as a view
+/// of one it holds ([`parameter_views`]), by the parameter `spills` says
+/// each spill allocation holds.
+fn view_chains(block: &MirBlock, spills: &HashMap<u32, VarId>, views: &mut HashMap<u32, VarId>) {
+    for instruction in &block.instrs {
+        let view = match instruction {
+            MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value } => {
+                views.get(&value.0).map(|&parameter| (*dest, parameter))
+            }
+            MirInstr::PopLoad { dest, pointer } => {
+                spills.get(&pointer.0).map(|&parameter| (*dest, parameter))
+            }
+            _ => None,
+        };
+        if let Some((dest, parameter)) = view {
+            views.insert(dest.0, parameter);
+        }
+        for region in instruction_regions(instruction) {
+            view_chains(region, spills, views);
+        }
+    }
+}

@@ -8,6 +8,10 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `remove-unused-params` again removes an argument a lowered body only
+  passes back to itself at its own position, by its entry register, a
+  pointer conversion of it, or a load of its spill, so `frec[n](a: Arr[n],
+  k)` loses `a` and `n` as it did before memory lowered first (R2889).
 - The elaborator types a reflected field-name list's construction by the
   instance's bindings, so the `VariadicList` that
   `Writable.write_to`'s default passes `Array`'s list-literal initializer

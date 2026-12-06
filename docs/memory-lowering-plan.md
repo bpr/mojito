@@ -12,7 +12,7 @@ M7's remainder, R2879, R2880, and R2881 landed 2026-12-06, and so did
 R2882, its own remainder, the move of `lower-memory` before the pipeline
 at both seams, filed as R2885 behind R2887 and R2888; all three landed
 2026-12-06 too, closing M8. M9 (R2874) landed 2026-12-06, closing the
-plan, its remainder filed as R2889 and R2890. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+plan, its remainder filed as R2889 (landed 2026-12-06) and R2890. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -654,7 +654,7 @@ Every slice that adds or removes an op bumps the MIR text schema.
     lowered body (`RegisterTable::lowered`), and the elaborator's
     `copy_builtin_receivers`, read through a `pop.load`; MIR lowering
     keeps the `ref.read` copy elision reads.
-  - Remainder: R2889 (a self-recursive forward in a lowered body) and
+  - Remainder: R2889 (a self-recursive forward in a lowered body, landed) and
     R2890 (the elaborator's own spills).
 
 A slice that turns out larger than one session (M2 and M9 are the
