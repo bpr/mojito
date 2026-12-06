@@ -1,33 +1,31 @@
   functions: [
       fn {
         name: reassigned_in_block,
-        registers: 8,
-        vars: 1,
-        var_names: [a],
+        registers: 11,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r8],
         param_types: [Int],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 123, end: 124, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 125, end: 130, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 134, end: 135, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 134, end: 135, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 125, end: 130, origin: absent }) }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 147, end: 148, origin: absent }) }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 134, end: 135, origin: absent }) }],
+        register_types: [reg_type { reg: %r2, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r8, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 134, end: 135, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 134, end: 135, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 125, end: 130, origin: absent }) }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 134, end: 135, origin: absent }) }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r0, var: $v0, mode: copy },
-              value.copy { dest: %r1, value: %r0 },
               const { dest: %r2, value: int_literal(1) },
               literal.materialize { dest: %r7, value: %r2, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r3, fields: [%r7] },
-              binary { op: add, dest: %r4, a: %r1, b: %r3, resolved: absent, raises: absent },
-              value.copy { dest: %r6, value: %r4 }
+              binary { op: add, dest: %r4, a: %r8, b: %r3, resolved: absent, raises: absent }
             ],
-            terminator: return { value: present(%r6) }
+            terminator: return { value: present(%r4) }
           }
         ]
       }

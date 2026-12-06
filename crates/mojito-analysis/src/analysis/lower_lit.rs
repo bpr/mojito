@@ -23,9 +23,9 @@
 //! of the six markers is legal: concrete verification refuses one, and so
 //! do both backends.
 //!
-//! `var.declare` stays. It is `lit.var.decl`, which upstream lowers to a
-//! stack allocation rather than erasing, and `mem-2-reg` reads it as the
-//! point where a slot declared in a loop is uninitialized again.
+//! `var.declare` is `lit.var.decl`, which upstream lowers to a stack
+//! allocation rather than erasing: the memory lowering below allocates
+//! the slot there.
 //!
 //! `pointer.take` and `pointer.destroy` are upstream's `lit.load.consume`,
 //! which `LowerLIT` makes a plain load: this pass lowers each to a
@@ -50,36 +50,76 @@
 //! already `struct.extract`, upstream's `kgen.struct.extract`, which MIR
 //! lowering emits for `lit.ref.pack.extract` too.
 //!
-//! The rest of upstream's `LowerLIT`, its memory lowering, is
-//! [`LOWER_MEMORY`], which runs only on concrete MIR: first in the
-//! post-elaboration and mandatory pipelines, and again before each backend
-//! ([`mojito_mir::mir::lower_memory`]), which admits what those lowered. A
-//! pass test names it to write a case in lowered form.
+//! The rest of upstream's `LowerLIT`, its type phase (`lowerLITTypes`),
+//! lowers memory: each body's slots, places, and references become stack
+//! allocations, GEPs, loads, and stores
+//! ([`lower_parametric_functions_memory`]), after the ops above, as
+//! upstream's `lowerLITOps` runs before `lowerLITTypes`. So every pass
+//! after `lower-lit`, the elaborator, and both backends read lowered
+//! memory, at the program seam and at the package seam alike.
+//!
+//! [`LOWER_MEMORY`] is that lowering over concrete MIR, first in the
+//! post-elaboration and mandatory pipelines and again before each backend
+//! ([`mojito_mir::mir::lower_memory`]): it rebinds an instance's entry
+//! registers its concrete types pass otherwise, as upstream's
+//! `LowerCallingConventions` does, lowers the slots the elaborator wrote
+//! into an instance, and lowers each compile-time application's fragment.
 
-use super::pre_elaboration::{BodiesPass, BodyPass};
+use super::pre_elaboration::BodiesPass;
 use mojito_common::timing;
 use mojito_mir::mir::{
     ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut,
-    lower_functions_memory, lower_pointer_consumes, lower_scalar_truth,
+    lower_functions_memory, lower_parametric_function_memory, lower_parametric_functions_memory,
+    lower_pointer_consumes, lower_scalar_truth,
 };
 use std::collections::HashSet;
 
-/// The pass, under upstream's name for the lowering it is part of.
-pub const LOWER_LIT: BodyPass = BodyPass {
+/// The pass, under upstream's name: [`lower_lit`] over a program's bodies.
+pub const LOWER_LIT: BodiesPass = BodiesPass {
     name: "lower-lit",
     run: lower_lit,
 };
 
-/// `lower-memory` as a named pass, the first of the concrete pipelines:
-/// the program's slots, places, and references lowered to stack
-/// allocations, GEPs, loads, and stores ([`lower_functions_memory`]).
+/// `lower-memory` as a named pass, the first of the concrete pipelines.
+///
+/// It lowers the slots the elaborator wrote into an instance, and rebinds
+/// each entry register its instance passes otherwise
+/// ([`lower_functions_memory`]).
 pub const LOWER_MEMORY: BodiesPass = BodiesPass {
     name: "lower-memory",
     run: lower_functions_memory,
 };
 
-/// Erase the lifetime-only markers of `function` and lower its consuming
-/// pointer loads, its regions included.
+/// Upstream's `LowerLIT` over `functions`, a program's bodies.
+///
+/// It runs right after drop elaboration: each body's lifetime-only ops are
+/// erased and its LIT ops lowered ([`lower_lit_ops`]), then its memory lowered
+/// ([`lower_parametric_functions_memory`]). Returns the index of each body
+/// changed, ascending.
+pub fn lower_lit(
+    functions: &mut [(String, MirFunction)],
+    declarations: &MirDeclarations,
+) -> Vec<usize> {
+    let mut changed: Vec<usize> = functions
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(at, (_, function))| lower_lit_ops(function, declarations).then_some(at))
+        .collect();
+    changed.extend(lower_parametric_functions_memory(functions, declarations));
+    changed.sort_unstable();
+    changed.dedup();
+    changed
+}
+
+/// [`lower_lit`] for the one body `function`, named `name`, of an imported
+/// package, as the package seam finishes it.
+pub fn lower_lit_function(name: &str, function: &mut MirFunction, declarations: &MirDeclarations) {
+    lower_lit_ops(function, declarations);
+    lower_parametric_function_memory(name, function, declarations);
+}
+
+/// Upstream's `lowerLITOps` over `function`: erase its lifetime-only
+/// markers and lower its consuming pointer loads, its regions included.
 ///
 /// The markers are `lifetime.keep_alive`, `loans.establish`,
 /// `interiors.invalidate`, `ownership.mark_initialized`,
@@ -91,7 +131,7 @@ pub const LOWER_MEMORY: BodiesPass = BodiesPass {
 /// erased loan and interior markers' registers lose their types and spans,
 /// and registers are not renumbered. Returns whether any instruction was
 /// erased or lowered.
-pub fn lower_lit(_name: &str, function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
+fn lower_lit_ops(function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
     let mut erased_markers = HashSet::new();
     let erased = erase_markers(&mut function.body, &mut erased_markers);
     function

@@ -62,7 +62,6 @@ fn function(blocks: MirBlock, n_regs: u32, reg_types: &[(u32, Ty)]) -> MirFuncti
         callee_removed_args: Vec::new(),
         removed_args: Vec::new(),
         lowered_calls: Vec::new(),
-        fresh_splices: None,
     }
 }
 

@@ -1,25 +1,27 @@
   functions: [
       fn {
         name: widen,
-        registers: 2,
-        vars: 1,
-        var_names: [h],
+        registers: 4,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r2],
         param_types: [struct_type { name: Holder, arguments: [] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Holder, arguments: [] } }],
+        var_types: [],
         return_type: present(simd { dtype: int32, width: 4 }),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: simd { dtype: int32, width: 4 } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 242, end: 248, origin: present($v0) }) }, reg_loc { reg: %r1, location: absent }],
+        register_types: [reg_type { reg: %r0, type: simd { dtype: int32, width: 4 } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Holder, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: simd { dtype: int32, width: 4 } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 242, end: 248, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Holder, arguments: [] }), projections: [projection { op: field(wide), type: simd { dtype: int32, width: 4 } }], type: present(simd { dtype: int32, width: 4 }), through: absent } }
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
+              pop.load { dest: %r0, pointer: %r3 }
             ],
             terminator: return { value: present(%r0) }
           }
@@ -27,25 +29,27 @@
       },
       fn {
         name: corner,
-        registers: 2,
-        vars: 1,
-        var_names: [h],
+        registers: 4,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r2],
         param_types: [struct_type { name: Holder, arguments: [] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Holder, arguments: [] } }],
+        var_types: [],
         return_type: present(struct_type { name: Point, arguments: [] }),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: Point, arguments: [] } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 294, end: 301, origin: present($v0) }) }, reg_loc { reg: %r1, location: absent }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: Point, arguments: [] } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Holder, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Point, arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 294, end: 301, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Holder, arguments: [] }), projections: [projection { op: field(point), type: struct_type { name: Point, arguments: [] } }], type: present(struct_type { name: Point, arguments: [] }), through: absent } }
+              kgen.struct.gep { dest: %r3, container: %r2, index: 1 },
+              pop.load { dest: %r0, pointer: %r3 }
             ],
             terminator: return { value: present(%r0) }
           }

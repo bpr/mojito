@@ -1,7 +1,6 @@
-//! The lowered form of the inliner's splice: upstream's
-//! `inlineGeneratorCall` over a body `lower-memory` lowered
-//! (`docs/memory-lowering-plan.md`, M5), where a parameter is an entry
-//! register and every variable a `pop.stack_allocation`.
+//! The inliner's splice: upstream's `inlineGeneratorCall` over a body
+//! `lower-lit` lowered, where a parameter is an entry register and every
+//! variable a `pop.stack_allocation`.
 //!
 //! A call binds each entry register of its callee as
 //! [`parameter_bindings`] says the call passes the parameter, as MLIR's
@@ -27,8 +26,7 @@
 //! The callee's error slot is the storage the call's raise edge writes, or
 //! the caller's own when the call has none, as the callee's raises write
 //! the error argument the call passes it; the allocation the callee made
-//! for it goes. The body is placed as the slot form places it
-//! ([`splice_region`]): in a loop labelled `INLINED_CF_SCOPE`, whose
+//! for it goes. The body is placed by [`splice_region`]: in a loop labelled `INLINED_CF_SCOPE`, whose
 //! returns, and raises when the call has an edge, break it.
 //!
 //! An operand whose type is not the parameter's as a load or store sees
@@ -40,7 +38,7 @@
 //! call's compile-time arguments, a callable one to the capture-free
 //! function its register holds ([`callable_targets`]), and its struct's to
 //! the type of the receiver the call passes, or of the value an
-//! initializer constructs, as the slot form binds them. The entry
+//! initializer constructs. The entry
 //! registers bind as the generator's parameters do, since the call passes
 //! its operands as the generator takes them; their types are the
 //! instance's.
@@ -56,28 +54,25 @@
 //!
 //! A callee `remove-unused-params` removed arguments from is spliced as
 //! the generator without them ([`reduced_generator`]), the call's
-//! operands for them dropped, as upstream's rewritten call passes none and
-//! the slot form splices it. A returned reference's defining call records
-//! the call's reference type, as the slot form retypes it.
+//! operands for them dropped, as upstream's rewritten call passes none. A
+//! returned reference's defining call records the call's reference type.
+//! What computed only a spliced call's compile-time argument registers goes
+//! with the call, as those arguments are attributes at the pin.
 //!
-//! A callee that is both forms at once (no parameter, slot, or
-//! allocation: [`MirFunction::is_lowered`]) is spliced as a lowered one.
-//! A caller of both forms binds no compile-time parameter here: the slot
-//! form splices its generic callees.
-//! A call of any other shape stays a call: one naming a slot-form callee;
+//! A call of any other shape stays a call: one naming a callee whose body
+//! keeps its slots (`lower-lit` lowers every body the corpus spells);
 //! a method call adapting the reference its method returns, which upstream
 //! reads and copies past the call; a method call of a static method; a
 //! call through a closure with captures, which no checked program makes
 //! (a body without storage captures nothing);
-//! one whose compile-time binding keeps the call in the slot form too, or
-//! binds a callable parameter to a closure, whose captures only the slot
-//! form binds; one passing a reference where the callee takes the
+//! one whose compile-time binding keeps the call, or binds a callable
+//! parameter to a closure; one passing a reference where the callee takes the
 //! parameter by value, which `lower-arg-conventions` loads first; and one
 //! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Arguments, CallableArgument, Callees, Instantiated, LOOP_COST, Owner, RAISES_COST,
-    ReturnExit, Returned, TRY_COST, carried_values, extend_source_locations, instantiated,
+    Admission, Arguments, CallableArgument, Callees, LOOP_COST, Owner, RAISES_COST, ReturnExit,
+    Returned, TRY_COST, carried_values, extend_source_locations, instantiated,
     merge_callee_removals, owner_instance, peel_refs, record_lowered_callees, reduced_generator,
     references_and_returns, result_of, retype_reference_results, scoped_declaration, splice_region,
     structured_back_edges,
@@ -87,10 +82,10 @@ use mojito_mir::mir::verify::accessible_as;
 use mojito_mir::mir::verify::instruction_operand_regs;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-    MirParamArg, ParameterBinding, Reg, callable_targets, fresh_register, instruction_regions,
-    instruction_regions_mut, instruction_regs_mut, parameter_bindings, passes_receiver,
-    removed_call_operands, subscript_read_call, subscript_store_call, terminator_regs,
-    terminator_regs_mut,
+    MirParamArg, ParameterBinding, Reg, callable_targets, count_register_reads,
+    erase_removed_operands, fresh_register, instruction_regions, instruction_regions_mut,
+    instruction_regs_mut, parameter_bindings, passes_receiver, removed_call_operands,
+    subscript_read_call, subscript_store_call, terminator_regs, terminator_regs_mut,
 };
 use mojito_types::param_expr::ParamId;
 use mojito_types::symbol_ref::SymbolRef;
@@ -109,6 +104,8 @@ pub(super) fn inline_calls(
     admission: Admission,
 ) -> bool {
     let facts = CallerBody::of(function);
+    let mut reads = vec![0; function.n_regs as usize];
+    count_register_reads(&mut function.body, &mut reads);
     let mut body = std::mem::take(&mut function.body);
     let changed = inline_in_block(
         function,
@@ -118,6 +115,9 @@ pub(super) fn inline_calls(
     );
     function.body = body;
     if changed {
+        // A spliced call's compile-time arguments are attributes at the
+        // pin: what computed only their registers goes with the call.
+        erase_removed_operands(function, declarations, &reads);
         record_lowered_callees(function, callees);
     }
     changed
@@ -161,9 +161,6 @@ pub(super) fn inline_call(
 /// before the walk takes the body out of the function.
 #[derive(Default)]
 pub(super) struct CallerBody {
-    /// Whether the caller is lowered MIR alone
-    /// ([`MirFunction::is_lowered_only`]), not a body of both forms.
-    lowered_only: bool,
     /// The function each register statically holds ([`callable_targets`]).
     callables: HashMap<u32, (SymbolRef, bool)>,
     /// The function each register holding a capture-free closure the
@@ -193,7 +190,6 @@ impl CallerBody {
         let mut closures = made;
         closures.extend(loaded);
         Self {
-            lowered_only: function.is_lowered_only(),
             callables: callable_targets(function),
             closures,
         }
@@ -231,8 +227,7 @@ fn inline_direct_call(
     let full_declaration = scoped_declaration(declarations, caller, loop_binders, name)?;
     // A direct call names the generator without its removed arguments, as
     // upstream's `RemoveUnusedParams` rewrote it, and passes no operand
-    // for them; that generator is the body inlined, as the slot form
-    // inlines it. An initializer's `out self` is no argument.
+    // for them; that generator is the body inlined. An initializer's `out self` is no argument.
     let removed = if mojito_symbol::symbol::is_initializer_symbol(name) {
         &[][..]
     } else {
@@ -410,16 +405,16 @@ fn inline_direct_call(
     Some(splice_region(function, block, blocks, resumed, &exit))
 }
 
-/// The cost of the lowered `callee`, as [`super::inline_cost`] prices a
-/// slot-form body: upstream's `getNumOperations` over the body its nested
-/// pipeline cleaned, but for the three operations every body holds there.
+/// The cost of `callee` ([`super::inline_cost`]): upstream's
+/// `getNumOperations` over the body its nested pipeline cleaned, but for
+/// the three operations every body holds there.
 ///
 /// Each operation costs one, an allocation, a GEP, a load, and a store
 /// included, as upstream counts them, and each constant once by its
 /// value. A pointer conversion or bitcast costs nothing, as `LowerLIT`
 /// makes a reference cast the operand itself, and neither does a region
 /// op but an `if`, one more per `elif`, and a `try`. Each reached
-/// `continue` and a raising body cost what the slot form's walk adds.
+/// `continue` costs [`LOOP_COST`], and a raising body [`RAISES_COST`].
 pub(super) fn inline_cost(callee: &MirFunction) -> usize {
     let mut constants = BTreeSet::new();
     block_cost(&callee.body, &mut constants)
@@ -485,12 +480,10 @@ fn entry_bindings(
 /// compile-time parameters bound at the call defining `dest` and passing
 /// `args`, `param_arg_regs`, and `compile_time` in `function`, whose
 /// whole body says `facts`, made in
-/// `caller` by a pass admitting callees by `admission`, as the slot form
-/// binds them ([`instantiated`]): its own to the call's arguments, and its
-/// struct's to the type of the receiver or of the constructed value. The
-/// generator itself when it declares none; `None` when the binding keeps
-/// the call, binds a callable parameter to a closure, or binds any
-/// parameter for a caller of both forms, which the slot form binds.
+/// `caller` by a pass admitting callees by `admission` ([`instantiated`]):
+/// its own to the call's arguments, and its struct's to the type of the
+/// receiver or of the constructed value. The generator itself when it
+/// declares none; `None` when the binding keeps the call.
 fn instance<'c>(
     (function, facts): (&MirFunction, &CallerBody),
     (name, generator, declaration, full): (
@@ -537,7 +530,7 @@ fn instance<'c>(
             }
         })
         .collect();
-    let Instantiated { body, closures } = instantiated(
+    instantiated(
         generator,
         declaration,
         owner.as_ref(),
@@ -546,12 +539,7 @@ fn instance<'c>(
             callables: &callables,
         },
         declarations,
-    )?;
-    // A caller of both forms is a slot-form body to the pipeline, whose
-    // splice binds a generic callee against the parameters the caller's
-    // `remove-unused-params` removed.
-    (closures.is_empty() && (facts.lowered_only || matches!(body, Cow::Borrowed(_))))
-        .then_some(body)
+    )
 }
 
 /// The direct `call` the call-shaped `instruction` of `function` is, as
@@ -672,8 +660,8 @@ fn inline_in_block(
 ) -> bool {
     let mut changed = false;
     let mut index = 0;
-    // After elaboration the spliced body is skipped, as the slot form skips
-    // it: the callee's own calls were decided when it was processed.
+    // After elaboration the spliced body is skipped: the callee's own calls
+    // were decided when it was processed.
     let resumed = usize::from(matches!(pass.2, Admission::Automatic { .. }));
     while index < block.instrs.len() {
         if let MirInstr::ComptimeFor {

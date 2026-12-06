@@ -35,17 +35,21 @@ pub trait ConstructionTypes {
 }
 
 /// The register table of the function a construction rewrite runs in,
-/// which allocates the `ref.read` an addressed `copy=` source needs.
+/// which allocates the read an addressed `copy=` source needs.
 pub struct RegisterTable<'a> {
     pub n_regs: &'a mut u32,
     pub reg_types: &'a mut HashMap<u32, Ty>,
+    /// Whether the function's memory is lowered, so the read is a
+    /// `pop.load` rather than the `ref.read` MIR lowering writes, which
+    /// copy elision reads before `lower-lit`.
+    pub lowered: bool,
 }
 
 impl RegisterTable<'_> {
     /// `copy` as the instructions that run it: a [`MirInstr::CopyValue`]
     /// of an addressed `copy=` source, which lowering passes as the
     /// reference its copy initializer's `read copy: Self` takes, copies the
-    /// value a `ref.read` of it reads; any other instruction stands alone.
+    /// value a read through it reads; any other instruction stands alone.
     pub fn read_through(&mut self, copy: MirInstr) -> Vec<MirInstr> {
         let MirInstr::CopyValue {
             dest,
@@ -67,8 +71,8 @@ impl RegisterTable<'_> {
 
     /// Read `source` through, where the construction's operand is
     /// `ref<P>` against the value `P` its copy into `dest` reads
-    /// ([`addressed_operand`]): the fresh register and the `ref.read`
-    /// defining it, or `source` alone when it passes the value itself.
+    /// ([`addressed_operand`]): the fresh register and the read defining
+    /// it, or `source` alone when it passes the value itself.
     fn value_of(&mut self, source: Reg, dest: Reg) -> (Reg, Option<MirInstr>) {
         let Some(referent) = self
             .reg_types
@@ -82,13 +86,18 @@ impl RegisterTable<'_> {
         let loaded = Reg(*self.n_regs);
         *self.n_regs += 1;
         self.reg_types.insert(loaded.0, referent);
-        (
-            loaded,
-            Some(MirInstr::ReadRef {
+        let read = if self.lowered {
+            MirInstr::PopLoad {
+                dest: loaded,
+                pointer: source,
+            }
+        } else {
+            MirInstr::ReadRef {
                 dest: loaded,
                 reference: source,
-            }),
-        )
+            }
+        };
+        (loaded, Some(read))
     }
 }
 

@@ -1,30 +1,34 @@
   functions: [
       fn {
         name: fi,
-        registers: 3,
-        vars: 2,
-        var_names: [b, c],
+        registers: 8,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r3],
         param_types: [struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] } }, var_type { var: $v1, type: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] } }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 47, end: 48, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 60, end: 63, origin: present($v1) }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 60, end: 63, origin: present($v1) }) }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r5, type: ref { referent: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r6, type: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r7, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 47, end: 48, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 60, end: 63, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 60, end: 63, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
         removed_params: [param_id { owner: "fi", slot: 0 }],
         callee_removed_params: [callee_params { callee: "IBox.__copyinit__", params: [param_id { owner: "IBox", slot: 0 }] }],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r0, var: $v0, mode: copy, constructor: "IBox.__copyinit__" },
-              var.store { var: $v1, src: %r0, binding_type: present(struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] }), in_place: false },
-              place.load { dest: %r1, place: place { root: $v1, root_type: present(struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent } },
-              drop.var { var: $v1 },
+              pop.stack_allocation { dest: %r4, name: c },
+              pointer.convert { dest: %r5, value: %r3 },
+              pop.load { dest: %r6, pointer: %r5 },
+              value.copy { dest: %r0, value: %r6, constructor: "IBox.__copyinit__" },
+              pop.store { value: %r0, pointer: %r4 },
+              kgen.struct.gep { dest: %r7, container: %r4, index: 0 },
+              pop.load { dest: %r1, pointer: %r7 },
               value.copy { dest: %r2, value: %r1 }
             ],
             terminator: return { value: present(%r2) }
@@ -33,30 +37,35 @@
       },
       fn {
         name: fm,
-        registers: 3,
-        vars: 2,
-        var_names: [b, c],
+        registers: 8,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r3],
         param_types: [struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] }],
         owned_params: [true],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] } }, var_type { var: $v1, type: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] } }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 117, end: 119, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 131, end: 134, origin: present($v1) }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 131, end: 134, origin: present($v1) }) }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r5, type: kgen_pointer { element: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r6, type: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r7, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 117, end: 119, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 131, end: 134, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 131, end: 134, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
         removed_params: [param_id { owner: "fm", slot: 0 }],
         callee_removed_params: [callee_params { callee: "MBox.__moveinit__", params: [param_id { owner: "MBox", slot: 0 }] }],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r0, var: $v0, mode: move, constructor: "MBox.__moveinit__" },
-              var.store { var: $v1, src: %r0, binding_type: present(struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] }), in_place: false },
-              place.load { dest: %r1, place: place { root: $v1, root_type: present(struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent } },
-              drop.var { var: $v1 },
+              pop.stack_allocation { dest: %r4, name: b },
+              pop.store { value: %r3, pointer: %r4 },
+              pop.stack_allocation { dest: %r5, name: c },
+              pop.load { dest: %r6, pointer: %r4 },
+              value.move { dest: %r0, value: %r6, constructor: "MBox.__moveinit__" },
+              pop.store { value: %r0, pointer: %r5 },
+              kgen.struct.gep { dest: %r7, container: %r5, index: 0 },
+              pop.load { dest: %r1, pointer: %r7 },
               value.copy { dest: %r2, value: %r1 }
             ],
             terminator: return { value: present(%r2) }
@@ -65,25 +74,30 @@
       },
       fn {
         name: fk,
-        registers: 0,
-        vars: 1,
-        var_names: [b],
+        registers: 5,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r0],
         param_types: [struct_type { name: KBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fk", slot: 0, name: n, type: meta_value(Int) }))] }],
         owned_params: [true],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: KBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fk", slot: 0, name: n, type: meta_value(Int) }))] } }],
+        var_types: [],
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [],
-        locations: [],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: KBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fk", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: KBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fk", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r2, type: ref { referent: struct_type { name: KBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fk", slot: 0, name: n, type: meta_value(Int) }))] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: None }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              drop.var { var: $v0, destructor: "KBox.__deinit__" }
+              pop.stack_allocation { dest: %r1, name: b },
+              pop.store { value: %r0, pointer: %r1 },
+              pointer.convert { dest: %r2, value: %r1 },
+              const { dest: %r3, value: int(0) },
+              pointer.destroy { dest: %r4, pointer: %r2, index: %r3, element: struct_type { name: KBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fk", slot: 0, name: n, type: meta_value(Int) }))] }, destructor: "KBox.__deinit__" }
             ],
             terminator: return { value: absent }
           }
@@ -91,28 +105,31 @@
       },
       fn {
         name: "IBox.__copyinit__",
-        registers: 2,
-        vars: 2,
-        var_names: [self, copy],
+        registers: 6,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r2, %r3],
         param_types: [struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "IBox", slot: 0, name: n, type: meta_value(Int) }))] }, struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "IBox", slot: 0, name: n, type: meta_value(Int) }))] }],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "IBox", slot: 0, name: n, type: meta_value(Int) }))] } }, var_type { var: $v1, type: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "IBox", slot: 0, name: n, type: meta_value(Int) }))] } }],
+        var_types: [],
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 428, end: 434, origin: present($v1) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 428, end: 434, origin: present($v1) }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "IBox", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "IBox", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 428, end: 434, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 428, end: 434, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
         removed_params: [param_id { owner: "IBox", slot: 0 }],
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v1, root_type: present(struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "IBox", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent } },
+              kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
+              pop.load { dest: %r0, pointer: %r4 },
               value.copy { dest: %r1, value: %r0 },
-              place.store { place: place { root: $v0, root_type: present(struct_type { name: IBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "IBox", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent }, src: %r1 }
+              kgen.struct.gep { dest: %r5, container: %r2, index: 0 },
+              pop.store { value: %r1, pointer: %r5 }
             ],
             terminator: return { value: absent }
           }
@@ -120,29 +137,31 @@
       },
       fn {
         name: "MBox.__moveinit__",
-        registers: 2,
-        vars: 2,
-        var_names: [self, move],
+        registers: 6,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r2, %r3],
         param_types: [struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "MBox", slot: 0, name: n, type: meta_value(Int) }))] }, struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "MBox", slot: 0, name: n, type: meta_value(Int) }))] }],
         owned_params: [false, false],
         deinit_params: [false, true],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "MBox", slot: 0, name: n, type: meta_value(Int) }))] } }, var_type { var: $v1, type: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "MBox", slot: 0, name: n, type: meta_value(Int) }))] } }],
+        var_types: [],
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 606, end: 612, origin: present($v1) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 606, end: 612, origin: present($v1) }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "MBox", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "MBox", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 606, end: 612, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 606, end: 612, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
         removed_params: [param_id { owner: "MBox", slot: 0 }],
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v1, root_type: present(struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "MBox", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent } },
+              kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
+              pop.load { dest: %r0, pointer: %r4 },
               value.copy { dest: %r1, value: %r0 },
-              consume.var { var: $v1 },
-              place.store { place: place { root: $v0, root_type: present(struct_type { name: MBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "MBox", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent }, src: %r1 }
+              kgen.struct.gep { dest: %r5, container: %r2, index: 0 },
+              pop.store { value: %r1, pointer: %r5 }
             ],
             terminator: return { value: absent }
           }
@@ -150,25 +169,25 @@
       },
       fn {
         name: "KBox.__deinit__",
-        registers: 2,
-        vars: 1,
-        var_names: [self],
+        registers: 3,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r2],
         param_types: [struct_type { name: KBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "KBox", slot: 0, name: n, type: meta_value(Int) }))] }],
         owned_params: [false],
         deinit_params: [true],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: KBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "KBox", slot: 0, name: n, type: meta_value(Int) }))] } }],
+        var_types: [],
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: None }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 764, end: 770, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 758, end: 771, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: None }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: KBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "KBox", slot: 0, name: n, type: meta_value(Int) }))] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 764, end: 770, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 758, end: 771, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              consume.var { var: $v0 },
               const { dest: %r0, value: param(param_decl_ref { owner: "KBox", slot: 0, name: n, type: meta_value(Int) }) },
               call { dest: %r1, func: print, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],

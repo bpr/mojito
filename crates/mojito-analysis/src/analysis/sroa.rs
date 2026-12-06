@@ -1,87 +1,51 @@
-//! `sroa`: upstream's `SROA` (`ReplaceStructs`), which replaces a struct
-//! allocation by one allocation per field, so that `mem-2-reg` can promote
-//! each field a body reads and writes through field places.
+//! `sroa`: upstream's `SROA` (`SROA.cpp`), which replaces an aggregate
+//! allocation by one allocation per part, so that `mem-2-reg` can promote
+//! each part a body reads and writes. It runs after `lower-lit`, whose
+//! allocations are `pop.stack_allocation`s.
 //!
-//! A MIR variable slot is the allocation. One is split when it is a local
-//! (an argument `imm-arguments` or `lower-arg-conventions` stored into one
-//! included, [`splittable_parameters`]) of a declared struct type whose
-//! fields its arguments resolve, none of them a pointer or a `ref`,
-//! whatever its fields' types and whatever its drop runs, as upstream
-//! tests only that the element types resolve, and every
-//! mention of it is one of:
-//! - a whole store (`var.store`, or `place.store` on the whole slot), which
-//!   becomes one `field.get` of the stored value and one `var.store` per
-//!   field, as upstream's whole store becomes a `kgen.struct.extract` and a
-//!   store per element;
-//! - a whole read that runs no constructor (`var.use`, or `place.load` of
-//!   the whole slot), which becomes one read per field and a
-//!   `struct.create` of them;
-//! - a lifetime marker (`var.declare`, `drop.var`, or `consume.var`),
-//!   which marks each field's slot instead, but for a field some instruction ends whole (a field
-//!   move), which the slot's drop or consumption does not end again;
-//! - an instruction each of whose places on the slot projects a declared
-//!   field first, which then addresses that field's slot: upstream replaces
-//!   each `struct_gep` by its element's allocation, whatever its users, so
-//!   a borrowed field keeps only its own slot. A `place.store` left on a
-//!   whole field slot becomes a `var.store`, a `drop.place` a `drop.var`,
-//!   and a `place.move` a `forward` read, so a nested struct's field slot
-//!   splits in the next round.
+//! - A struct allocation (`ReplaceStructs`) splits into one allocation per
+//!   field when every user is a `kgen.struct.gep`, a `pop.load`, or a
+//!   `pop.store` of a value of the struct's type through it, and one
+//!   reads it. Each GEP becomes its field's allocation. A store becomes
+//!   one extraction and one store per field. A load becomes one load per
+//!   field its users extract, and a `struct.create` of every field's load
+//!   for any other user. A struct of a generic body splits as its
+//!   declaration lays its fields out at its arguments, and a
+//!   register-passable struct of one field into that field, the type
+//!   upstream's lowering has already flattened it to
+//!   (`SingletonTypeHelper.h`). A struct whose field list its arguments
+//!   leave open (`Tuple[*Ts]`) stays whole, and so does a runtime pack
+//!   (upstream's `getIsParamPack`) and a struct one of whose fields would
+//!   name a parameter `remove-unused-params` removed from the body. After
+//!   elaboration, an application that keeps its template's name shares
+//!   one declaration with others alike but in pointer element types, so
+//!   it splits only at its round trips, as any other allocation. An
+//!   allocation only stored to is dead, for `mem-2-reg` to erase whole.
+//! - A `!pop.array` allocation of a known size of at most 256 elements
+//!   (`ReplaceArray`) splits into one allocation per element when every
+//!   user is a load, a store, or a `pop.array.gep` at a constant in-bounds
+//!   index whose own users are only GEPs, loads, and stores through it.
+//! - Any other allocation a `pop.pointer.bitcast` or a reference cast
+//!   takes (`ReplaceStack`'s `foldRoundTrips`), a struct that does not
+//!   split among them, keeps its storage, and each bitcast that only round
+//!   trips back to the allocation's own pointer type, through offset-zero
+//!   GEPs, to load or store it, folds into the allocation, so `mem-2-reg`
+//!   can promote it. Upstream's count-N `ReplaceStack` split has nothing to
+//!   split here: every allocation holds one value.
 //!
-//! A heterogeneous collector slot (upstream's loaded `!kgen.pack`) of
-//! trivially register-passable elements splits too, one slot per element,
-//! its places' `ConstIndex` steps naming them, when every whole store
-//! stores the `struct.create` of its literal struct and no pack spread
-//! reads it whole: the store becomes one `var.store` per element of the
-//! `struct.create`, which goes once nothing else reads it, and a whole read
-//! rebuilds the `struct.create`. So a
-//! constant passed through an `llvm_intrinsic` pack folds to the immediate
-//! LLVM translation requires, as upstream's canonicalization extracts it
-//! from the promoted pack.
-//!
-//! Any other mention keeps the slot whole: a borrow, a capture, a loan
-//! interior, a `through` place, or a whole read that names a
-//! constructor, as any other user of upstream's allocation does. So does
-//! an address user of a memory-only slot, as `getRegisterPassability`
-//! passes a memory-only value to and from a call by address
-//! ([`MirDeclarations::register_passable`]): a store of a call's result, a
-//! whole-slot `ref.make` a direct call takes as a by-address operand, as
-//! MIR lowering forms it (`Flatten::address_operand`), a whole read a call
-//! takes,
-//! such as a destructor's `deinit self`, which
-//! upstream's `emitDestructorCall` passes by reference, so the slot splits
-//! once `inline-parametric` has inlined the destructor. Each field
-//! slot is typed at the slot type's arguments, as upstream's element
-//! allocation has the `!kgen.struct` element type, so a generic body splits
-//! a slot of its own struct application (`Arr[n]`). A slot
-//! nothing stores, declares, or marks is a compile-time parameter's
-//! binding, which the elaborator substitutes, and is never split.
-//!
-//! The pass never reads control flow, so it splits structured and lowered
-//! bodies alike. It repeats until nothing splits, at most ten times
-//! (upstream's `loopLimit`), so a nested struct splits one level a round.
-//!
-//! A body `lower-memory` lowered ([`MirFunction::is_lowered`]) has no slot;
-//! its allocations are `pop.stack_allocation`s, and the pass runs its
-//! lowered form over them, upstream's `SROA.cpp` itself.
+//! The pass repeats until nothing splits, at most ten times, as upstream's
+//! `loopLimit` bounds it, so a nested struct splits one level a round.
 
 use super::pre_elaboration::BodyPass;
-use mojito_common::timing;
-use mojito_hir::hir::VarId;
-use mojito_mir::mir::verify::{
-    instruction_operand_regs, instruction_places, instruction_places_mut, instruction_result_regs,
-};
+use crate::analysis::pointer_uses::{Census, PointerUse, pointee, typed};
 use mojito_mir::mir::{
-    ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirTerm,
-    OperandAddresses, Proj, Reg, UseMode, count_register_reads, fresh_register,
-    instruction_regions, instruction_regions_mut, instruction_slots, operand_addresses,
-    retire_slots, terminator_regs,
+    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, fresh_register,
+    instruction_regions_mut, replace_register_reads, resolve_replacements,
 };
-use mojito_types::types::{GenericConstraint, Ty, TyKind};
-use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
-
-mod lowered;
+use mojito_types::types::{
+    AddressSpaceSlot, ArraySize, Ty, TyKind, lit_lowered_type, names_any_binder,
+};
+use std::collections::{HashMap, HashSet};
 
 /// The pass, under upstream's flag spelling.
 pub const SROA: BodyPass = BodyPass {
@@ -89,800 +53,545 @@ pub const SROA: BodyPass = BodyPass {
     run: sroa,
 };
 
-/// Split each local struct slot of `function` that upstream's `SROA` would
-/// split into one slot per field, and remove it from the function; returns
-/// whether any was.
+/// Split each allocation of `function` that upstream's `SROA` would
+/// split, and fold each round-trip bitcast of an allocation it would
+/// fold; returns whether any was.
 pub fn sroa(_name: &str, function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
-    if function.is_lowered() {
-        return lowered::sroa(function, declarations);
-    }
-    let mut retired = BTreeSet::new();
-    let mut field_slots = 0;
+    let mut changed = false;
     for _ in 0..LOOP_LIMIT {
-        let candidates = splittable_slots(function, declarations);
-        if candidates.is_empty() {
+        let census = Census::of(function);
+        let mut rewrite = Rewrite::default();
+        for &(allocation, _) in &census.allocations {
+            let Some(element) = pointee(function, allocation) else {
+                continue;
+            };
+            match shape(&element, declarations) {
+                Shape::Aggregate(parts) => {
+                    if splittable(function, &census, allocation, &element, &parts)
+                        && !names_removed_parameter(function, &parts)
+                    {
+                        rewrite.split(function, &census, allocation, parts);
+                    } else {
+                        rewrite.fold_round_trips(function, &census, allocation);
+                    }
+                }
+                Shape::Whole => {}
+                Shape::Scalar => rewrite.fold_round_trips(function, &census, allocation),
+            }
+        }
+        if rewrite.is_empty() {
             break;
         }
-        let mut split = HashMap::new();
-        for Candidate { var, fields, ended } in candidates {
-            let base = function.var_names[var as usize].clone();
-            let slots: Rc<[FieldSlot]> = fields
-                .into_iter()
-                .map(|(name, ty)| {
-                    let slot = function.n_vars as VarId;
-                    function.n_vars += 1;
-                    function.var_names.push(format!("{base}.{name}"));
-                    function.var_tys.insert(slot, ty.clone());
-                    let ended = ended.contains(&name);
-                    FieldSlot {
-                        name,
-                        slot,
-                        ty,
-                        ended,
-                    }
-                })
-                .collect();
-            field_slots += slots.len();
-            split.insert(var, slots);
-            retired.insert(var);
-        }
-        let mut blocks = std::mem::take(&mut function.body);
-        let makes = tuple_creates(&blocks, &function.reg_types);
-        let mut splitter = Splitter {
-            split,
-            makes,
-            stored: HashSet::new(),
-            function,
-        };
-        splitter.rewrite(&mut blocks);
-        let stored = splitter.stored;
-        if !stored.is_empty() {
-            let mut reads = vec![0; function.n_regs as usize];
-            count_register_reads(&mut blocks, &mut reads);
-            let dead: HashSet<u32> = stored
-                .into_iter()
-                .filter(|reg| reads.get(*reg as usize) == Some(&0))
-                .collect();
-            remove_tuple_creates(&mut blocks, &dead);
-            function.reg_types.retain(|reg, _| !dead.contains(reg));
-        }
-        function.body = blocks;
+        rewrite.apply(function);
+        changed = true;
     }
-    if retired.is_empty() {
-        return false;
-    }
-    for (_, origin) in function.spans.0.values_mut() {
-        if origin.is_some_and(|var| retired.contains(&var)) {
-            *origin = None;
-        }
-    }
-    retire_slots(function, &retired);
-    timing::count("split_slots", retired.len() as u64);
-    timing::count("split_field_slots", field_slots as u64);
-    true
-}
-
-/// The parameters among `params` of `function` whose slot [`sroa`] would
-/// split were it a local the entry stores whole, as
-/// `lower-arg-conventions` stores one: upstream's `SROA` splits the stack
-/// allocation `LowerArgConventions` stores a register-passable argument
-/// into, whatever reads it.
-pub fn splittable_parameters(
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-    params: &BTreeSet<VarId>,
-) -> BTreeSet<VarId> {
-    let fields = judged_slots(function, declarations, |var| params.contains(&var));
-    unkept_census(function, declarations, &fields)
-        .into_keys()
-        .filter(|var| fields.contains_key(var))
-        .collect()
+    changed
 }
 
 /// Upstream's `loopLimit`: the most rounds one run splits.
 const LOOP_LIMIT: usize = 10;
 
-/// One field's slot of a split slot.
-struct FieldSlot {
-    name: String,
-    slot: VarId,
+/// The limit on the elements of an array upstream's `SROA` splits, its
+/// `max-num-elements` option's default.
+const MAX_NUM_ELEMENTS: u64 = 256;
+
+/// How upstream's `SROA` treats an allocation of one type.
+enum Shape {
+    /// A struct or array it splits into these parts, if its users allow.
+    Aggregate(Vec<Part>),
+    /// A struct or array it leaves whole: one whose fields or size the
+    /// type's arguments leave open, a runtime pack, or an array of more
+    /// than [`MAX_NUM_ELEMENTS`].
+    Whole,
+    /// Any other type, whose round-trip bitcasts it folds.
+    Scalar,
+}
+
+/// The [`Shape`] of an allocation of `ty`.
+fn shape(ty: &Ty, declarations: &MirDeclarations) -> Shape {
+    if matches!(ty.kind(), TyKind::RuntimePack(_)) {
+        return Shape::Whole;
+    }
+    if let TyKind::PopArray { size, element } = ty.kind() {
+        return match size {
+            ArraySize::Known(size) if *size <= MAX_NUM_ELEMENTS => Shape::Aggregate(
+                (0..*size)
+                    .map(|index| Part {
+                        ty: element.clone(),
+                        label: index.to_string(),
+                        extract: Extract::Element(index as i64),
+                        array: true,
+                    })
+                    .collect(),
+            ),
+            _ => Shape::Whole,
+        };
+    }
+    if shares_template_declaration(ty, declarations) {
+        return Shape::Scalar;
+    }
+    let Some(fields) = declarations.struct_gep_fields(ty) else {
+        return Shape::Scalar;
+    };
+    // A runtime pack stays whole, and so does a field list spreading a
+    // pack or list still open (`Tuple[*Ts]`), whose length only
+    // elaboration closes.
+    if fields.iter().any(|field| {
+        matches!(field.kind(), TyKind::RuntimePack(_))
+            || mojito_types::types::pack_spread(std::slice::from_ref(field)).is_some()
+            || mojito_types::types::list_spread(field).is_some()
+    }) {
+        return Shape::Whole;
+    }
+    // A struct whose declaration is not at hand has no field to name, and
+    // only a literal struct's elements extract by index.
+    let names = declarations.field_types(ty);
+    if names.is_none() && mojito_types::types::literal_struct_elements(ty).is_none() {
+        return Shape::Scalar;
+    }
+    Shape::Aggregate(
+        fields
+            .into_iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                let name = names
+                    .as_ref()
+                    .and_then(|names| names.get(index))
+                    .map(|(name, _)| name.clone());
+                Part {
+                    ty,
+                    label: name.clone().unwrap_or_else(|| index.to_string()),
+                    extract: name.map_or(Extract::Element(index as i64), Extract::Field),
+                    array: false,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// One part of a split aggregate: its type, the suffix its allocation's
+/// name takes, how a whole value's part is extracted, and whether the
+/// aggregate is an array.
+#[derive(Clone)]
+struct Part {
     ty: Ty,
-    /// Whether some instruction ends the field whole (a field move), so
-    /// the slot's drop or consumption, which ends only what is left, does
-    /// not end it again.
-    ended: bool,
+    label: String,
+    extract: Extract,
+    array: bool,
 }
 
-/// A whole mention of a slot, which a split slot expands per field.
-#[derive(Clone, Copy)]
-enum Whole {
-    /// A store of the register.
-    Store(Reg),
-    /// A read into the register, by `var.use` in this mode, or by a
-    /// `place.load` when `None`.
-    Read {
-        dest: Reg,
-        mode: Option<UseMode>,
-    },
-    Declare,
-    Drop,
-    Consume,
+/// How a part is extracted from a whole value.
+#[derive(Clone)]
+enum Extract {
+    /// `field.get` of a declared struct's field.
+    Field(String),
+    /// `struct.extract` of a literal struct's element, or `pop.array.get`
+    /// of an array's.
+    Element(i64),
 }
 
-/// A slot a round splits.
-struct Candidate {
-    var: VarId,
-    /// Its struct's declared fields.
-    fields: Vec<(String, Ty)>,
-    /// The fields some instruction ends whole.
-    ended: BTreeSet<String>,
-}
-
-/// A struct's fields at a slot type's arguments, each a name and a type.
-type Fields<'a> = Cow<'a, [(String, Ty)]>;
-
-/// The census of one candidate slot.
-#[derive(Default)]
-struct Census {
-    kept: bool,
-    /// Whether some mention stores, declares, or marks it.
-    defined: bool,
-    /// The fields some instruction ends whole.
-    ended: BTreeSet<String>,
-    /// The registers its whole stores store.
-    stores: Vec<Reg>,
-    /// The registers its whole reads define.
-    reads: Vec<Reg>,
-}
-
-/// A candidate slot's fields, and whether its type is memory-only
-/// ([`MirDeclarations::register_passable`] answers no).
-type Judged<'a> = (Fields<'a>, bool);
-
-/// How the instruction defining a register defines it, as far as a
-/// memory-only slot's whole store asks.
-#[derive(Clone, Copy)]
-enum Def {
-    /// A whole read of a slot that runs no constructor, a `struct.create`,
-    /// or a `field.get`, none of which passes its operand by address.
-    Value,
-    /// Anything else: a call result, which upstream returns into its
-    /// destination's address, an operator, a region result, a reference
-    /// read.
-    Other,
-}
-
-/// The registers of a body as the address rules ask about them.
-#[derive(Default)]
-struct Registers {
-    /// Each register's definition, by number.
-    defs: HashMap<u32, Def>,
-    /// The registers some instruction or terminator takes other than as a
-    /// store's source, a `struct.create` field, a `field.get` base, or a
-    /// `yield`, `break`, `continue`, or `return` value.
-    taken: HashSet<u32>,
-}
-
-impl Registers {
-    /// Record how each instruction of `blocks` and the regions they hold
-    /// defines and takes its registers.
-    fn record(&mut self, block: &MirBlock) {
-        let mut regs = Vec::new();
-        for instruction in &block.instrs {
-            for region in instruction_regions(instruction) {
-                self.record(region);
-            }
-            regs.clear();
-            instruction_result_regs(instruction, &mut regs);
-            let def = match (instruction, whole_mention(instruction)) {
-                (_, Some((_, Whole::Read { .. })))
-                | (MirInstr::MakeStruct { .. } | MirInstr::GetField { .. }, _) => Def::Value,
-                _ => Def::Other,
-            };
-            self.defs.extend(regs.iter().map(|reg| (reg.0, def)));
-            regs.clear();
-            instruction_operand_regs(instruction, &mut regs);
-            let exempt: &[Reg] = match instruction {
-                MirInstr::DefVar { src, .. } | MirInstr::Store { src, .. } => {
-                    std::slice::from_ref(src)
-                }
-                MirInstr::MakeStruct { fields, .. } => fields,
-                MirInstr::GetField { base, .. } => std::slice::from_ref(base),
-                _ => &[],
-            };
-            for reg in exempt {
-                if let Some(at) = regs.iter().position(|taken| taken == reg) {
-                    regs.swap_remove(at);
-                }
-            }
-            self.taken.extend(regs.iter().map(|reg| reg.0));
-        }
-        if !matches!(
-            block.term,
-            MirTerm::Return(_)
-                | MirTerm::Yield(_)
-                | MirTerm::Break { .. }
-                | MirTerm::Continue { .. }
-        ) {
-            self.taken
-                .extend(terminator_regs(&block.term).iter().map(|reg| reg.0));
-        }
-    }
-}
-
-/// The slots of `function` a round splits, each with its fields, sorted:
-/// never its error slot, which a raise out of it hands out whole.
-fn splittable_slots(function: &MirFunction, declarations: &MirDeclarations) -> Vec<Candidate> {
-    let fields = judged_slots(function, declarations, |var| {
-        var as usize >= function.n_params && function.error_slot != Some(ErrorSlot::Var(var))
-    });
-    // A `SIMD` slot a register of another type is stored to or read into
-    // (an unmaterialized literal) keeps its whole accesses: its field has
-    // no such value to take apart.
-    let typed_wholes = |var: VarId, entry: &Census| {
-        let slot = function.var_tys.get(&var);
-        slot.is_none_or(|slot| !slot.is_simd())
-            || entry.stores.iter().chain(&entry.reads).all(|reg| {
-                function
-                    .reg_types
-                    .get(&reg.0)
-                    .is_none_or(|ty| Some(ty) == slot)
-            })
-    };
-    let mut slots: Vec<Candidate> = unkept_census(function, declarations, &fields)
-        .into_iter()
-        .filter(|(var, entry)| entry.defined && typed_wholes(*var, entry))
-        .filter_map(|(var, entry)| {
-            Some(Candidate {
-                var,
-                fields: fields.get(&var)?.0.to_vec(),
-                ended: entry.ended,
-            })
-        })
-        .collect();
-    slots.sort_unstable_by_key(|candidate| candidate.var);
-    slots
-}
-
-/// The slots of `function` that `admitted` admits and whose type
-/// [`splittable_type`] splits, each with its fields and whether its type
-/// is memory-only.
-fn judged_slots<'a>(
+/// Whether every user of `allocation`, holding an `element` that splits
+/// into `parts`, is one upstream's `canRun` accepts, and one reads it.
+///
+/// An allocation only stored to is dead, which `mem-2-reg` erases whole:
+/// split, the spill of a parameter `remove-unused-params` removed would
+/// read the parameter's entry register into each part.
+fn splittable(
     function: &MirFunction,
-    declarations: &'a MirDeclarations,
-    admitted: impl Fn(VarId) -> bool,
-) -> HashMap<VarId, Judged<'a>> {
-    let mut judged: HashMap<&Ty, Option<Judged<'_>>> = HashMap::new();
-    function
-        .var_tys
+    census: &Census,
+    allocation: Reg,
+    element: &Ty,
+    parts: &[Part],
+) -> bool {
+    let array = parts.first().is_some_and(|part| part.array);
+    let uses = census.uses_of(allocation);
+    !uses
         .iter()
-        .filter(|&(&var, _)| admitted(var))
-        .filter_map(|(&var, ty)| {
-            let fields = judged.entry(ty).or_insert_with(|| {
-                splittable_type(ty, declarations)
-                    .map(|fields| (fields, !declarations.register_passable(ty)))
-            });
-            Some((var, fields.clone()?))
-        })
-        .collect()
-}
-
-/// The census of each slot `fields` names that `function` mentions and no
-/// mention keeps, an address user of a memory-only one included
-/// ([`keep_address_users`]).
-fn unkept_census(
-    function: &MirFunction,
-    declarations: &MirDeclarations,
-    fields: &HashMap<VarId, Judged<'_>>,
-) -> HashMap<VarId, Census> {
-    if fields.is_empty() {
-        return HashMap::new();
-    }
-    let mut census = HashMap::new();
-    let addresses = operand_addresses(function, declarations);
-    take_census(&function.body, fields, &addresses, &mut census);
-    let collectors: Vec<VarId> = census
-        .keys()
-        .copied()
-        .filter(|var| is_collector(function, *var))
-        .collect();
-    if !collectors.is_empty() {
-        let makes = tuple_creates(&function.body, &function.reg_types);
-        let mut spread = HashSet::new();
-        spread_packs(&function.body, &mut spread);
-        for var in collectors {
-            if let Some(entry) = census.get_mut(&var) {
-                entry.kept |= entry.stores.iter().any(|src| !makes.contains_key(&src.0))
-                    || entry.reads.iter().any(|dest| spread.contains(&dest.0));
+        .all(|(_, used)| matches!(used, PointerUse::Store { .. }))
+        && uses.iter().all(|(_, used)| match used {
+            PointerUse::StructGep { index, .. } => !array && *index < parts.len(),
+            PointerUse::ArrayGep { dest, index } => {
+                array
+                    && census
+                        .constant(*index)
+                        .is_some_and(|at| usize::try_from(at).is_ok_and(|at| at < parts.len()))
+                    && element_users_safe(census, *dest)
             }
-        }
-    }
-    if fields.values().any(|(_, memory_only)| *memory_only) {
-        let mut registers = Registers::default();
-        registers.record(&function.body);
-        keep_address_users(&mut census, fields, &registers);
-    }
-    census.retain(|_, entry| !entry.kept);
-    census
+            PointerUse::Load { dest } => typed(function, *dest, element),
+            PointerUse::Store { value } => typed(function, *value, element),
+            _ => false,
+        })
 }
 
-/// The fields of a slot of `ty` [`sroa`] may split, at its arguments
-/// ([`MirDeclarations::field_types`]): any declared struct whose fields
-/// they resolve, as upstream's only test is that the element types are,
-/// whatever its fields' types and whatever its drop runs, and a
-/// heterogeneous collector of trivially register-passable elements, its
-/// fields named by position: upstream's loaded `!kgen.pack` is such a
-/// value, which `mem-2-reg` promotes and canonicalization extracts from,
-/// so a constant passed through the pack folds. A struct with a
-/// pointer or `!lit.ref` field is never one: the VM reads a place on
-/// a whole slot that holds a reference handle through the handle, and a
-/// place past such a field's own slot would need that slot as its
-/// `through`, which the rewrite does not give it, so the field's own slot
-/// would not read as the field did.
-fn splittable_type<'a>(ty: &Ty, declarations: &'a MirDeclarations) -> Option<Fields<'a>> {
-    if let TyKind::Tuple(elements) = ty.kind() {
-        return elements
-            .iter()
-            .all(|element| declarations.copy_is_identity(element))
-            .then(|| {
-                Cow::Owned(
-                    elements
-                        .iter()
-                        .enumerate()
-                        .map(|(index, element)| (index.to_string(), element.clone()))
-                        .collect(),
-                )
-            });
-    }
-    let fields = declarations.field_types(ty)?;
-    // A struct declaring `TrivialRegisterPassable` copies and drops whole
-    // without naming a member, which a field whose type records one cannot
-    // (`OptionalReg[T]`'s `Optional[T]`).
-    let records_lifecycle = |ty: &Ty| {
-        ["__copyinit__", "__deinit__"]
-            .iter()
-            .any(|member| declarations.struct_member(ty, member).is_some())
-    };
-    let trivial = declares_trivially_register_passable(ty, declarations);
-    fields
+/// Whether `ty`, a struct applied to arguments, is an elaborated instance
+/// that keeps its template's name: the elaborator declares one such
+/// instance for every application alike but in pointer element types, so
+/// its fields type no other application's parts exactly. A `SIMD` splits
+/// into its storage, which its own type spells.
+fn shares_template_declaration(ty: &Ty, declarations: &MirDeclarations) -> bool {
+    mojito_types::types::simd_storage(ty).is_none()
+        && declarations
+            .struct_instance(ty)
+            .is_some_and(|(declaration, arguments)| {
+                !arguments.is_empty() && declaration.argument_binders().next().is_none()
+            })
+}
+
+/// Whether a part of a split names a compile-time parameter
+/// `remove-unused-params` removed from `function`: its own registers would
+/// read the parameter, which only the whole aggregate's type, an argument
+/// the instance erases, names.
+fn names_removed_parameter(function: &MirFunction, parts: &[Part]) -> bool {
+    parts
         .iter()
-        .all(|(_, field)| {
-            let addressed = field.is_pointer_layout() || matches!(field.kind(), TyKind::Ref(_));
-            let unnamed_lifecycle = trivial && records_lifecycle(field);
-            !(addressed || unnamed_lifecycle)
-        })
-        .then_some(fields)
+        .any(|part| names_any_binder(&part.ty, &function.removed_params))
 }
 
-/// Whether the struct `ty` declares `TrivialRegisterPassable`, or a trait
-/// refining it, unconditionally.
-fn declares_trivially_register_passable(ty: &Ty, declarations: &MirDeclarations) -> bool {
-    let TyKind::Struct(name, _) = ty.kind() else {
-        return false;
-    };
-    declarations.structure(name).is_some_and(|declaration| {
-        declaration.declared.iter().any(|row| {
-            declarations.is_or_refines(
-                &row.trait_name,
-                mojito_ast::lang_items::LangItem::TrivialRegisterPassable,
-            ) && matches!(row.conditions.as_slice(), [GenericConstraint::Bool(true)])
-        })
+/// Whether every user of the element address `gep` is a GEP, a load, or a
+/// store through it (upstream's `areAllGEPUsersSafeToPromote`): no
+/// `pop.offset` computes a neighbor's address from it.
+fn element_users_safe(census: &Census, gep: Reg) -> bool {
+    census.uses_of(gep).iter().all(|(_, used)| {
+        matches!(
+            used,
+            PointerUse::StructGep { .. }
+                | PointerUse::ArrayGep { .. }
+                | PointerUse::Load { .. }
+                | PointerUse::Store { .. }
+        )
     })
 }
 
-/// Keep each memory-only candidate in `census` that upstream passes by
-/// address to an op other than a field address, load, or store, as
-/// `getRegisterPassability` makes a memory-only value's call operand and
-/// result an address (`OwnedMem`, `ImmMem`, `DeinitMem`, `ByRefResult`):
-/// - a whole store of a register any instruction but a constructor-less
-///   whole read, a `struct.create`, or a `field.get` defines, such as a
-///   call result, which upstream's callee initializes through the slot's
-///   address;
-/// - a whole read whose register an instruction takes ([`Registers`]), such
-///   as a call argument or a `__deinit__` receiver.
-fn keep_address_users(
-    census: &mut HashMap<VarId, Census>,
-    fields: &HashMap<VarId, Judged<'_>>,
-    registers: &Registers,
-) {
-    let memory_only = |var: &VarId| fields.get(var).is_some_and(|(_, memory_only)| *memory_only);
-    for (var, entry) in census.iter_mut() {
-        if memory_only(var) {
-            entry.kept |= entry
-                .stores
-                .iter()
-                .any(|src| matches!(registers.defs.get(&src.0), None | Some(Def::Other)))
-                || entry
-                    .reads
-                    .iter()
-                    .any(|dest| registers.taken.contains(&dest.0));
-        }
-    }
+/// One round's rewrite of a body.
+#[derive(Default)]
+struct Rewrite {
+    /// Each split allocation's parts and their allocations, by its
+    /// register.
+    splits: HashMap<u32, Split>,
+    /// Each load through a split allocation, by its dest: the allocation,
+    /// the part loads it becomes, and whether its dest is rebuilt whole.
+    loads: HashMap<u32, LoadSplit>,
+    /// The dests of the instructions that go: the GEPs and extractions the
+    /// split replaces, and the bitcasts and GEPs a fold replaces.
+    erased: HashSet<u32>,
+    /// The registers that go, by the register each read of one reads
+    /// instead.
+    replaced: HashMap<u32, Reg>,
 }
 
-/// Record every mention of the candidate slots `fields` names in `blocks`
-/// and the regions they hold in `census`.
-fn take_census(
-    block: &MirBlock,
-    fields: &HashMap<VarId, Judged<'_>>,
-    addresses: &OperandAddresses,
-    census: &mut HashMap<VarId, Census>,
-) {
-    for instruction in &block.instrs {
-        for region in instruction_regions(instruction) {
-            take_census(region, fields, addresses, census);
-        }
-        if let Some(place) = ended_places(instruction, addresses)
-            && let Some((declared, _)) = fields.get(&place.root)
-            && place
-                .proj
-                .get(1..)
-                .is_some_and(|rest| rest.iter().all(|step| matches!(step, Proj::Rebind)))
-            && let Some(field) = first_field(place, declared)
-        {
-            census
-                .entry(place.root)
-                .or_default()
-                .ended
-                .insert(field.to_string());
-        }
-        let slots = instruction_slots(instruction);
-        if let Some((var, whole)) = whole_mention(instruction)
-            && slots == [var]
-        {
-            let entry = census.entry(var).or_default();
-            entry.defined |= matches!(whole, Whole::Store(_) | Whole::Declare);
-            match whole {
-                Whole::Store(src) => entry.stores.push(src),
-                Whole::Read { dest, .. } => entry.reads.push(dest),
+/// A split allocation.
+struct Split {
+    parts: Vec<Part>,
+    allocations: Vec<Reg>,
+}
+
+/// A load through a split allocation.
+struct LoadSplit {
+    allocation: u32,
+    /// Each part loaded, beside the register it loads into.
+    parts: Vec<(usize, Reg)>,
+    /// Whether some user reads the whole value, which the part loads then
+    /// rebuild into the load's dest.
+    whole: bool,
+}
+
+impl Rewrite {
+    fn is_empty(&self) -> bool {
+        self.splits.is_empty() && self.erased.is_empty()
+    }
+
+    /// Plan the split of `allocation` into `parts`: one allocation per
+    /// part, each GEP replaced by its part's, and each load's part loads.
+    fn split(
+        &mut self,
+        function: &mut MirFunction,
+        census: &Census,
+        allocation: Reg,
+        parts: Vec<Part>,
+    ) {
+        let allocations: Vec<Reg> = parts
+            .iter()
+            .map(|part| {
+                fresh_register(
+                    function,
+                    Ty::kgen_pointer(part.ty.clone(), AddressSpaceSlot::GENERIC),
+                    None,
+                )
+            })
+            .collect();
+        for (_, used) in census.uses_of(allocation) {
+            match used {
+                PointerUse::StructGep { dest, index } => {
+                    self.erased.insert(dest.0);
+                    self.replaced.insert(dest.0, allocations[*index]);
+                }
+                PointerUse::ArrayGep { dest, index } => {
+                    let at = census
+                        .constant(*index)
+                        .and_then(|at| usize::try_from(at).ok())
+                        .unwrap_or_default();
+                    self.erased.insert(dest.0);
+                    self.replaced.insert(dest.0, allocations[at]);
+                }
+                PointerUse::Load { dest } => {
+                    let split = self.load_split(function, census, allocation, *dest, &parts);
+                    self.loads.insert(dest.0, split);
+                }
                 _ => {}
             }
-            continue;
         }
-        let places = instruction_places(instruction);
-        let distinct: BTreeSet<VarId> = slots.iter().copied().collect();
-        for var in distinct {
-            let Some((declared, _)) = fields.get(&var) else {
-                continue;
-            };
-            let mentions = slots.iter().filter(|&&slot| slot == var).count();
-            let projected = places
-                .iter()
-                .filter(|place| place.root == var && first_field(place, declared).is_some())
-                .count();
-            let entry = census.entry(var).or_default();
-            entry.kept |= mentions != projected;
-        }
+        self.splits
+            .insert(allocation.0, Split { parts, allocations });
     }
-}
 
-/// The places `instruction` ends: a place move or drop, and the storage
-/// a call's `deinit` receiver operand addresses (`addresses`), which the
-/// call consumes, as upstream's call consumes a `deinit` operand's address.
-fn ended_places<'a>(
-    instruction: &'a MirInstr,
-    addresses: &'a OperandAddresses,
-) -> Option<&'a MirPlace> {
-    match instruction {
-        MirInstr::MovePlace { place, .. } | MirInstr::DropPlace { place, .. } => Some(place),
-        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
-            instruction.consumed_receiver(addresses)
-        }
-        _ => None,
-    }
-}
-
-/// The declared field `place` projects first, directly on its root.
-fn first_field<'a>(place: &MirPlace, declared: &'a [(String, Ty)]) -> Option<&'a str> {
-    if place.through.is_some() {
-        return None;
-    }
-    let field = projected_field(place.proj.first()?)?;
-    declared
-        .iter()
-        .find(|(name, _)| *name == field)
-        .map(|(name, _)| name.as_str())
-}
-
-/// The field a projection step names: a struct field by name, a
-/// collector's element by its position.
-fn projected_field(step: &Proj) -> Option<Cow<'_, str>> {
-    match step {
-        Proj::Field(field) => Some(Cow::Borrowed(field)),
-        Proj::ConstIndex(index) => Some(Cow::Owned(index.to_string())),
-        _ => None,
-    }
-}
-
-/// Whether `var` is a heterogeneous collector slot of `function`.
-fn is_collector(function: &MirFunction, var: VarId) -> bool {
-    function
-        .var_tys
-        .get(&var)
-        .is_some_and(|ty| matches!(ty.kind(), TyKind::Tuple(_)))
-}
-
-/// Record in `packs` each register a call or an LLVM intrinsic call in
-/// `blocks` or the regions they hold spreads, which the elaborator expands
-/// by reading the collector it was read from element by element.
-fn spread_packs(block: &MirBlock, packs: &mut HashSet<u32>) {
-    for instruction in &block.instrs {
-        for region in instruction_regions(instruction) {
-            spread_packs(region, packs);
-        }
-        let (MirInstr::Call { spread, args, .. }
-        | MirInstr::MethodCall { spread, args, .. }
-        | MirInstr::CallIndirect { spread, args, .. }
-        | MirInstr::CallLlvmIntrinsic { spread, args, .. }) = instruction
-        else {
-            continue;
+    /// The loads the load into `dest` through `allocation` becomes: one
+    /// per part an extraction reads, which replaces the extraction, and
+    /// every part's when any other user reads the whole value.
+    fn load_split(
+        &mut self,
+        function: &mut MirFunction,
+        census: &Census,
+        allocation: Reg,
+        dest: Reg,
+        parts: &[Part],
+    ) -> LoadSplit {
+        let mut loaded: HashMap<usize, Reg> = HashMap::new();
+        let mut part_load = |function: &mut MirFunction, at: usize| {
+            *loaded
+                .entry(at)
+                .or_insert_with(|| fresh_register(function, parts[at].ty.clone(), None))
         };
-        packs.extend(
-            spread
-                .and_then(|position| args.get(position))
-                .map(|pack| pack.0),
+        let mut whole = false;
+        for (_, used) in census.uses_of(dest) {
+            let extracted = match used {
+                PointerUse::Field { dest, name } => parts
+                    .iter()
+                    .position(
+                        |part| matches!(&part.extract, Extract::Field(field) if field == name),
+                    )
+                    .map(|at| (*dest, at)),
+                PointerUse::Element {
+                    dest,
+                    index: Some(index),
+                } => parts
+                    .iter()
+                    .position(|part| matches!(part.extract, Extract::Element(at) if at == *index))
+                    .map(|at| (*dest, at)),
+                _ => None,
+            };
+            match extracted {
+                Some((extraction, at)) => {
+                    let value = part_load(function, at);
+                    self.erased.insert(extraction.0);
+                    self.replaced.insert(extraction.0, value);
+                }
+                None => whole = true,
+            }
+        }
+        if whole {
+            for at in 0..parts.len() {
+                part_load(function, at);
+            }
+        }
+        let mut parts: Vec<(usize, Reg)> = loaded.into_iter().collect();
+        parts.sort_unstable_by_key(|&(at, _)| at);
+        LoadSplit {
+            allocation: allocation.0,
+            parts,
+            whole,
+        }
+    }
+
+    /// Plan the fold of each bitcast of `allocation` that round trips back
+    /// to it (upstream's `foldRoundTrips`).
+    fn fold_round_trips(&mut self, function: &MirFunction, census: &Census, allocation: Reg) {
+        let Some(slot) = function.reg_types.get(&allocation.0) else {
+            return;
+        };
+        let puns: Vec<Reg> = census
+            .uses_of(allocation)
+            .iter()
+            .filter_map(|(_, used)| match used {
+                PointerUse::Bitcast { dest } if round_trips(function, census, *dest, slot) => {
+                    Some(*dest)
+                }
+                _ => None,
+            })
+            .collect();
+        for pun in puns {
+            self.rewrite_round_trip(function, census, pun, allocation);
+            self.erased.insert(pun.0);
+        }
+    }
+
+    /// Point the round trip from `pointer` at `target`: each bitcast and
+    /// GEP along it goes, and each address of `target`'s type is `target`
+    /// (upstream's `rewriteRoundTrip`).
+    fn rewrite_round_trip(
+        &mut self,
+        function: &MirFunction,
+        census: &Census,
+        pointer: Reg,
+        target: Reg,
+    ) {
+        for (_, used) in census.uses_of(pointer) {
+            if let PointerUse::Bitcast { dest }
+            | PointerUse::StructGep { dest, .. }
+            | PointerUse::ArrayGep { dest, .. } = used
+            {
+                self.rewrite_round_trip(function, census, *dest, target);
+                self.erased.insert(dest.0);
+            }
+        }
+        if lowered_alike(function, pointer, function.reg_types.get(&target.0)) {
+            self.replaced.insert(pointer.0, target);
+        }
+    }
+
+    /// Rewrite `function` as planned.
+    fn apply(self, function: &mut MirFunction) {
+        let mut body = std::mem::take(&mut function.body);
+        let mut gone: Vec<u32> = self.erased.iter().copied().collect();
+        gone.extend(self.splits.keys());
+        gone.extend(
+            self.loads
+                .iter()
+                .filter(|(_, split)| !split.whole)
+                .map(|(dest, _)| *dest),
         );
-    }
-}
-
-/// Remove each `struct.create` in `blocks` and the regions they hold
-/// whose register is one of `dead`, a collector's literal struct
-/// ([`tuple_creates`]).
-fn remove_tuple_creates(block: &mut MirBlock, dead: &HashSet<u32>) {
-    if dead.is_empty() {
-        return;
-    }
-    block.instrs.retain(
-        |instruction| !matches!(instruction, MirInstr::MakeStruct { dest, .. } if dead.contains(&dest.0)),
-    );
-    for instruction in &mut block.instrs {
-        for region in instruction_regions_mut(instruction) {
-            remove_tuple_creates(region, dead);
+        self.rewrite_block(function, &mut body);
+        replace_register_reads(&mut body, &resolve_replacements(&self.replaced));
+        function.body = body;
+        for reg in gone {
+            function.reg_types.remove(&reg);
+            function.spans.0.remove(&reg);
         }
+        mojito_common::timing::count("sroa_lowered_allocations", self.splits.len() as u64);
     }
-}
 
-/// The elements of each register the `struct.create` of a literal struct
-/// of values (a `TyKind::Tuple`, upstream's `kgen.struct.create`) in
-/// `blocks` or the regions they hold defines, by register number.
-fn tuple_creates(block: &MirBlock, reg_types: &HashMap<u32, Ty>) -> HashMap<u32, Vec<Reg>> {
-    let mut makes = HashMap::new();
-    for instruction in &block.instrs {
-        for region in instruction_regions(instruction) {
-            makes.extend(tuple_creates(region, reg_types));
-        }
-        if let MirInstr::MakeStruct { dest, fields } = instruction
-            && reg_types
-                .get(&dest.0)
-                .is_some_and(|ty| matches!(ty.kind(), TyKind::Tuple(_)))
-        {
-            makes.insert(dest.0, fields.clone());
-        }
-    }
-    makes
-}
-
-/// The slot `instruction` mentions whole, and how, when a split slot
-/// expands it per field.
-fn whole_mention(instruction: &MirInstr) -> Option<(VarId, Whole)> {
-    let whole = |place: &MirPlace| place.proj.is_empty() && place.through.is_none();
-    match instruction {
-        MirInstr::DefVar { var, src, .. } => Some((*var, Whole::Store(*src))),
-        MirInstr::Store { place, src } if whole(place) => Some((place.root, Whole::Store(*src))),
-        MirInstr::UseVar {
-            dest,
-            var,
-            mode: mode @ (UseMode::Copy | UseMode::Move | UseMode::Forward),
-            constructor: None,
-        } => Some((
-            *var,
-            Whole::Read {
-                dest: *dest,
-                mode: Some(*mode),
-            },
-        )),
-        MirInstr::LoadPlace { dest, place } if whole(place) => Some((
-            place.root,
-            Whole::Read {
-                dest: *dest,
-                mode: None,
-            },
-        )),
-        MirInstr::DeclareVar { var } => Some((*var, Whole::Declare)),
-        MirInstr::DropVar {
-            var,
-            destructor: None,
-        } => Some((*var, Whole::Drop)),
-        MirInstr::ConsumeVar { var } => Some((*var, Whole::Consume)),
-        _ => None,
-    }
-}
-
-/// One round's rewrite: each mention of a split slot becomes its fields'.
-struct Splitter<'a> {
-    split: HashMap<VarId, Rc<[FieldSlot]>>,
-    /// The elements of each collector `struct.create` register, which a
-    /// split collector's whole store stores per element.
-    makes: HashMap<u32, Vec<Reg>>,
-    /// The collector `struct.create` registers split collectors' whole
-    /// stores stored, whose `struct.create` goes once nothing else reads it, so each element
-    /// register is read by its own store alone, as `mem-2-reg` requires.
-    stored: HashSet<u32>,
-    /// The function, its blocks taken out.
-    function: &'a mut MirFunction,
-}
-
-impl Splitter<'_> {
-    fn rewrite(&mut self, block: &mut MirBlock) {
+    fn rewrite_block(&self, function: &mut MirFunction, block: &mut MirBlock) {
         let mut out = Vec::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
+            match &instruction {
+                MirInstr::StackAllocation { dest, name } => {
+                    if let Some(split) = self.splits.get(&dest.0) {
+                        out.extend(split.parts.iter().zip(&split.allocations).map(
+                            |(part, allocation)| MirInstr::StackAllocation {
+                                dest: *allocation,
+                                name: name.as_ref().map(|name| format!("{name}.{}", part.label)),
+                            },
+                        ));
+                        continue;
+                    }
+                }
+                MirInstr::StructGep { dest, .. }
+                | MirInstr::ArrayGep { dest, .. }
+                | MirInstr::PointerBitcast { dest, .. }
+                | MirInstr::PointerConvert { dest, .. }
+                | MirInstr::GetField { dest, .. }
+                | MirInstr::StructExtract { dest, .. }
+                | MirInstr::ArrayGet { dest, .. }
+                    if self.erased.contains(&dest.0) =>
+                {
+                    continue;
+                }
+                MirInstr::PopStore { value, pointer } => {
+                    if let Some(split) = self.splits.get(&pointer.0) {
+                        for (part, allocation) in split.parts.iter().zip(&split.allocations) {
+                            let element = fresh_register(function, part.ty.clone(), None);
+                            out.push(extraction(part, element, *value));
+                            out.push(MirInstr::PopStore {
+                                value: element,
+                                pointer: *allocation,
+                            });
+                        }
+                        continue;
+                    }
+                }
+                MirInstr::PopLoad { dest, .. } => {
+                    if let Some(load) = self.loads.get(&dest.0) {
+                        let split = &self.splits[&load.allocation];
+                        out.extend(load.parts.iter().map(|&(at, value)| MirInstr::PopLoad {
+                            dest: value,
+                            pointer: split.allocations[at],
+                        }));
+                        if load.whole {
+                            let values = load.parts.iter().map(|&(_, value)| value).collect();
+                            let array = function
+                                .reg_types
+                                .get(&dest.0)
+                                .is_some_and(|ty| matches!(ty.kind(), TyKind::PopArray { .. }));
+                            out.push(if array {
+                                MirInstr::MakeArray {
+                                    dest: *dest,
+                                    elems: values,
+                                }
+                            } else {
+                                MirInstr::MakeStruct {
+                                    dest: *dest,
+                                    fields: values,
+                                }
+                            });
+                        }
+                        continue;
+                    }
+                }
+                _ => {}
+            }
             for region in instruction_regions_mut(&mut instruction) {
-                self.rewrite(region);
+                self.rewrite_block(function, region);
             }
-            if let Some((var, whole)) = whole_mention(&instruction)
-                && let Some(fields) = self.split.get(&var).cloned()
-            {
-                let collector = is_collector(self.function, var);
-                self.expand(whole, &fields, collector, &mut out);
-                continue;
-            }
-            self.reroot(&mut instruction);
             out.push(instruction);
         }
         block.instrs = out;
     }
+}
 
-    /// The per-field instructions of the whole mention `whole` of a slot
-    /// split into `fields`, pushed onto `out`. A `collector` slot stores
-    /// the elements its `struct.create` built and rebuilds a whole read with
-    /// one.
-    fn expand(
-        &mut self,
-        whole: Whole,
-        fields: &[FieldSlot],
-        collector: bool,
-        out: &mut Vec<MirInstr>,
-    ) {
-        match whole {
-            Whole::Store(src) if collector => {
-                self.stored.insert(src.0);
-                let elements = self.makes.get(&src.0).cloned().unwrap_or_default();
-                out.extend(
-                    fields
-                        .iter()
-                        .zip(elements)
-                        .map(|(field, element)| MirInstr::DefVar {
-                            var: field.slot,
-                            src: element,
-                            binding_ty: Some(field.ty.clone()),
-                            in_place: false,
-                        }),
-                );
-            }
-            Whole::Store(src) => {
-                for field in fields {
-                    let value = self.fresh_register(&field.ty, src);
-                    out.push(MirInstr::GetField {
-                        dest: value,
-                        base: src,
-                        field: field.name.clone(),
-                    });
-                    out.push(MirInstr::DefVar {
-                        var: field.slot,
-                        src: value,
-                        binding_ty: Some(field.ty.clone()),
-                        in_place: false,
-                    });
-                }
-            }
-            Whole::Read { dest, mode } => {
-                let values = fields
-                    .iter()
-                    .map(|field| {
-                        let value = self.fresh_register(&field.ty, dest);
-                        out.push(match mode {
-                            Some(mode) => MirInstr::UseVar {
-                                dest: value,
-                                var: field.slot,
-                                mode,
-                                constructor: None,
-                            },
-                            None => MirInstr::LoadPlace {
-                                dest: value,
-                                place: MirPlace::root(field.slot, Some(field.ty.clone())),
-                            },
-                        });
-                        value
-                    })
-                    .collect();
-                out.push(MirInstr::MakeStruct {
-                    dest,
-                    fields: values,
-                });
-            }
-            Whole::Declare => out.extend(
-                fields
-                    .iter()
-                    .map(|field| MirInstr::DeclareVar { var: field.slot }),
-            ),
-            Whole::Drop => out.extend(fields.iter().filter(|field| !field.ended).map(|field| {
-                MirInstr::DropVar {
-                    var: field.slot,
-                    destructor: None,
-                }
-            })),
-            Whole::Consume => out.extend(
-                fields
-                    .iter()
-                    .filter(|field| !field.ended)
-                    .map(|field| MirInstr::ConsumeVar { var: field.slot }),
-            ),
-        }
+/// The extraction of `part` of the whole `value` into `dest`.
+fn extraction(part: &Part, dest: Reg, value: Reg) -> MirInstr {
+    match &part.extract {
+        Extract::Field(field) => MirInstr::GetField {
+            dest,
+            base: value,
+            field: field.clone(),
+        },
+        Extract::Element(index) if part.array => MirInstr::ArrayGet {
+            dest,
+            array: value,
+            index: Const::Int(*index),
+        },
+        Extract::Element(index) => MirInstr::StructExtract {
+            dest,
+            base: value,
+            index: Const::Int(*index),
+        },
     }
+}
 
-    /// Readdress each place of `instruction` on a split slot to the slot of
-    /// the field it projects first; a store left on a whole field slot
-    /// becomes a `var.store`, a drop a `drop.var`, and a move a `forward`
-    /// read, which, as the move, runs no move initializer and vacates the
-    /// slot.
-    fn reroot(&self, instruction: &mut MirInstr) {
-        let mut rerooted = false;
-        for place in instruction_places_mut(instruction) {
-            let Some(fields) = self.split.get(&place.root) else {
-                continue;
-            };
-            let Some(name) = place.proj.first().and_then(projected_field) else {
-                continue;
-            };
-            let Some(field) = fields.iter().find(|field| field.name == name) else {
-                continue;
-            };
-            place.root = field.slot;
-            place.root_ty = Some(field.ty.clone());
-            place.proj.remove(0);
-            if !place.projection_tys.is_empty() {
-                place.projection_tys.remove(0);
-            }
-            rerooted = true;
+/// Whether `pointer` reaches the allocation of pointer type `slot` only
+/// through offset-zero bitcasts and GEPs, and is used solely to load and
+/// store at `slot`'s own type, as `LowerLIT` types it (upstream's
+/// `isRoundTripAlias`).
+fn round_trips(function: &MirFunction, census: &Census, pointer: Reg, slot: &Ty) -> bool {
+    let own = lowered_alike(function, pointer, Some(slot));
+    census.uses_of(pointer).iter().all(|(_, used)| match used {
+        PointerUse::Load { .. } | PointerUse::Store { .. } => own,
+        PointerUse::Bitcast { dest } | PointerUse::StructGep { dest, index: 0 } => {
+            round_trips(function, census, *dest, slot)
         }
-        if !rerooted {
-            return;
+        PointerUse::ArrayGep { dest, index } => {
+            census.constant(*index) == Some(0) && round_trips(function, census, *dest, slot)
         }
-        match instruction {
-            MirInstr::Store { place, src } if place.proj.is_empty() => {
-                *instruction = MirInstr::DefVar {
-                    var: place.root,
-                    src: *src,
-                    binding_ty: place.root_ty.clone(),
-                    in_place: false,
-                };
-            }
-            MirInstr::DropPlace { place, destructor } if place.proj.is_empty() => {
-                *instruction = MirInstr::DropVar {
-                    var: place.root,
-                    destructor: destructor.take(),
-                };
-            }
-            MirInstr::MovePlace { dest, place } if place.proj.is_empty() => {
-                *instruction = MirInstr::UseVar {
-                    dest: *dest,
-                    var: place.root,
-                    mode: UseMode::Forward,
-                    constructor: None,
-                };
-            }
-            _ => {}
-        }
-    }
+        _ => false,
+    })
+}
 
-    /// A fresh register of type `ty`, at the span of the register `at`.
-    fn fresh_register(&mut self, ty: &Ty, at: Reg) -> Reg {
-        let span = self
-            .function
-            .spans
-            .0
-            .get(&at.0)
-            .map(|(span, _)| span.clone());
-        fresh_register(self.function, ty.clone(), span.as_ref())
-    }
+/// Whether `pointer` has the type `ty` once `LowerLIT` types both
+/// ([`lit_lowered_type`]): a reference cast of an address is that address.
+fn lowered_alike(function: &MirFunction, pointer: Reg, ty: Option<&Ty>) -> bool {
+    function
+        .reg_types
+        .get(&pointer.0)
+        .zip(ty)
+        .is_some_and(|(found, ty)| lit_lowered_type(found) == lit_lowered_type(ty))
 }

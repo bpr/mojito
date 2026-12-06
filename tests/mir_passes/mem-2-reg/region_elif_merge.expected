@@ -1,32 +1,32 @@
   functions: [
       fn {
         name: elif_merge,
-        registers: 17,
-        vars: 2,
-        var_names: [c, d],
+        registers: 20,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r14, %r15],
         param_types: [Bool, Bool],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Bool }, var_type { var: $v1, type: Bool }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Bool }, reg_type { reg: %r3, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(2))] } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r6, type: Bool }, reg_type { reg: %r7, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(3))] } }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r12, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r13, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r14, type: Int }, reg_type { reg: %r15, type: Int }, reg_type { reg: %r16, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Bool }, reg_type { reg: %r3, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(2))] } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r6, type: Bool }, reg_type { reg: %r7, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(3))] } }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r11, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r12, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r13, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r14, type: kgen_pointer { element: Bool } }, reg_type { reg: %r15, type: kgen_pointer { element: Bool } }, reg_type { reg: %r17, type: Int }, reg_type { reg: %r18, type: Int }, reg_type { reg: %r19, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               const { dest: %r0, value: int_literal(1) },
               literal.materialize { dest: %r11, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r11] },
-              var.use { dest: %r2, var: $v0, mode: copy },
-              if { results: [%r16], condition: %r2, then: [bb0 { instructions: [const { dest: %r3, value: int_literal(2) }, literal.materialize { dest: %r12, value: %r3, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r4, fields: [%r12] }], terminator: yield { values: [%r4] } }], elifs: [elif { condition_arguments: [], condition: [bb0 { instructions: [var.use { dest: %r6, var: $v1, mode: copy }], terminator: if.elifcond.yield { condition: %r6, values: [%r1] } }], then_arguments: [%r14], then: [bb0 { instructions: [const { dest: %r7, value: int_literal(3) }, literal.materialize { dest: %r13, value: %r7, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r8, fields: [%r13] }], terminator: yield { values: [%r8] } }] }], else_arguments: [%r15], else: [bb0 { instructions: [], terminator: yield { values: [%r15] } }] },
-              value.copy { dest: %r10, value: %r16 }
+              pop.load { dest: %r2, pointer: %r14 },
+              if { results: [%r19], condition: %r2, then: [bb0 { instructions: [const { dest: %r3, value: int_literal(2) }, literal.materialize { dest: %r12, value: %r3, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r4, fields: [%r12] }], terminator: yield { values: [%r4] } }], elifs: [elif { condition_arguments: [], condition: [bb0 { instructions: [pop.load { dest: %r6, pointer: %r15 }], terminator: if.elifcond.yield { condition: %r6, values: [%r1] } }], then_arguments: [%r17], then: [bb0 { instructions: [const { dest: %r7, value: int_literal(3) }, literal.materialize { dest: %r13, value: %r7, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r8, fields: [%r13] }], terminator: yield { values: [%r8] } }] }], else_arguments: [%r18], else: [bb0 { instructions: [], terminator: yield { values: [%r18] } }] }
             ],
-            terminator: return { value: present(%r10) }
+            terminator: return { value: present(%r19) }
           }
         ]
       }

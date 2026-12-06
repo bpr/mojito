@@ -4137,65 +4137,6 @@ pub struct MirFunction {
     /// empty once lowering is done.
     #[serde(skip)]
     pub lowered_calls: Vec<LoweredCall>,
-    /// The register and slot counts the body had when `inline-parametric`
-    /// first spliced a callee into it since its last `mem-2-reg`, which
-    /// clears it: the registers and slots from them on are those of bodies
-    /// spliced since, which upstream's `InlineParametric` measures before
-    /// its `Mem2Reg` cleans them. Not encoded: a finished body has had its
-    /// last `mem-2-reg`.
-    #[serde(skip)]
-    pub fresh_splices: Option<FreshSplices>,
-}
-
-/// Where the bodies spliced into a function since its last `mem-2-reg`
-/// begin ([`MirFunction::fresh_splices`]), beside the operations their
-/// splices hold upstream that no instruction of theirs stands for.
-///
-/// It also records which of them were spliced already cleaned.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FreshSplices {
-    pub regs: u32,
-    pub vars: usize,
-    /// The operations upstream's `InlineParametric` leaves in those bodies
-    /// for binding a non-builtin callee's type parameters, which the
-    /// substitution here leaves no trace of.
-    pub rebinds: usize,
-    /// The registers and slots of each splice of a program body that had
-    /// had its `mem-2-reg` since its own last splice: a body upstream's
-    /// second `InlineParametric` splices as its earlier round cleaned it.
-    pub clean: Vec<CleanSplice>,
-}
-
-impl FreshSplices {
-    /// Whether `reg` was made by a body spliced since.
-    pub const fn reg(&self, reg: Reg) -> bool {
-        reg.0 >= self.regs
-    }
-
-    /// Whether `var` is a slot of a body spliced since.
-    pub const fn var(&self, var: VarId) -> bool {
-        var as usize >= self.vars
-    }
-
-    /// Whether `reg` was made by a splice of a cleaned body.
-    pub fn clean_reg(&self, reg: Reg) -> bool {
-        self.clean.iter().any(|splice| splice.regs.contains(&reg.0))
-    }
-
-    /// Whether `var` is a slot of a splice of a cleaned body.
-    pub fn clean_var(&self, var: VarId) -> bool {
-        self.clean
-            .iter()
-            .any(|splice| splice.vars.contains(&(var as usize)))
-    }
-}
-
-/// The registers and slots one splice of a cleaned body made
-/// ([`FreshSplices::clean`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CleanSplice {
-    pub regs: std::ops::Range<u32>,
-    pub vars: std::ops::Range<usize>,
 }
 
 /// A call's keyword operands by name, as the fill binds them.

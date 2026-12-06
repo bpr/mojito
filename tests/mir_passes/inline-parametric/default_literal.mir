@@ -1,4 +1,4 @@
-mojito-mir 1.202
+mojito-mir 1.265
 artifact {
   features: [],
   files: [
@@ -6,6 +6,7 @@ artifact {
   ],
   traits: [],
   structs: [
+    struct { name: Bool, fields: [field { name: _mlir_value, type: kgen_simd { dtype: bool, width: 1 } }], fieldwise_init: false, param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: Boolable, conditions: [constraint_bool(true)] }, conformance { trait: Comparable, conditions: [constraint_bool(true)] }, conformance { trait: Defaultable, conditions: [constraint_bool(true)] }, conformance { trait: "__module$std$builtin$enum$like$EnumLike", conditions: [constraint_bool(true)] }, conformance { trait: Floatable, conditions: [constraint_bool(true)] }, conformance { trait: Hashable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Intable, conditions: [constraint_bool(true)] }, conformance { trait: TrivialRegisterPassable, conditions: [constraint_bool(true)] }, conformance { trait: Writable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [associated_value { name: MAX, value: param_constant(ct_bool(true)) }, associated_value { name: MIN, value: param_constant(ct_bool(false)) }, associated_value { name: __copy_ctor_is_trivial, value: param_constant(ct_bool(true)) }, associated_value { name: __del__is_trivial, value: param_constant(ct_bool(true)) }, associated_value { name: __move_ctor_is_trivial, value: param_constant(ct_bool(true)) }, associated_value { name: _enum_case_names, value: param_constant(ct_tuple([ct_kgen_string("False"), ct_kgen_string("True")])) }, associated_value { name: _enum_case_types, value: param_constant(ct_tuple([ct_type(struct_type { name: NoneType, arguments: [] }), ct_type(struct_type { name: NoneType, arguments: [] })])) }, associated_value { name: _enum_is_exhaustive, value: param_constant(ct_bool(true)) }], register_passable: true, module: "std.builtin.bool", witness_tables: [witness_table { trait: Boolable, witnesses: [witness { requirement: "__trait_dispatch.__bool__$ov$", member: "Bool.__bool__" }] }, witness_table { trait: Comparable, witnesses: [witness { requirement: "__trait_dispatch.__eq__$ov$Self", member: "Bool.__eq__" }, witness { requirement: "__trait_dispatch.__ge__$ov$Self", member: "Bool.__ge__" }, witness { requirement: "__trait_dispatch.__gt__$ov$Self", member: "Bool.__gt__" }, witness { requirement: "__trait_dispatch.__le__$ov$Self", member: "Bool.__le__" }, witness { requirement: "__trait_dispatch.__lt__$ov$Self", member: "Bool.__lt__" }, witness { requirement: "__trait_dispatch.__ne__$ov$Self", member: "Bool.__ne__" }] }, witness_table { trait: Copyable, witnesses: [witness { requirement: "__trait_dispatch.copy$ov$", member: "Bool.copy" }] }, witness_table { trait: Defaultable, witnesses: [witness { requirement: "__trait_dispatch.__init__$ov$", member: "Bool.__init__$ov$" }] }, witness_table { trait: Floatable, witnesses: [witness { requirement: "__trait_dispatch.__float__$ov$", member: "Bool.__float__" }] }, witness_table { trait: Hashable, witnesses: [witness { requirement: "__trait_dispatch.__hash__$ov$Some$u5B$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher$u5D$$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher", member: "Bool.__hash__" }] }, witness_table { trait: Intable, witnesses: [witness { requirement: "__trait_dispatch.__int__$ov$", member: "Bool.__int__" }] }, witness_table { trait: Writable, witnesses: [witness { requirement: "__trait_dispatch.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer", member: "Bool.write_repr_to" }, witness { requirement: "__trait_dispatch.write_to$ov$Some$u5B$Writer$u5D$$Writer", member: "Bool.write_to" }] }, witness_table { trait: "__module$std$builtin$enum$like$EnumLike", witnesses: [witness { requirement: "__trait_dispatch._get_enum_discriminant$ov$", member: "Bool._get_enum_discriminant" }, witness { requirement: "__trait_dispatch._unsafe_get_enum_payload$ov$$ct$id", member: "Bool._unsafe_get_enum_payload" }] }] },
     struct { name: SIMD, fields: [field { name: _mlir_value, type: kgen_simd { dtype: ct_expr(param_decl_ref { owner: "SIMD", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: ct_expr(param_decl_ref { owner: "SIMD", slot: 1, name: length, type: meta_value(struct_type { name: SIMDLength, arguments: [] }) }) } }], fieldwise_init: false, param_decls: [value_param { owner: "SIMD", slot: 0, name: dtype, type: struct_type { name: DType, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }, value_param { owner: "SIMD", slot: 1, name: length, type: struct_type { name: SIMDLength, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [], associated_types: [], parameterized_associated_types: [], associated_values: [], module: "std.simd" }
   ],
   decls: [
@@ -47,7 +48,7 @@ artifact {
       },
       fn {
         name: defaults,
-        registers: 2,
+        registers: 4,
         vars: 1,
         var_names: [x],
         params: 1,
@@ -60,13 +61,15 @@ artifact {
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 239, end: 240, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 233, end: 241, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 239, end: 240, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 233, end: 241, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               var.use { dest: %r0, var: $v0, mode: copy },
-              call { dest: %r1, func: scale, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              const { dest: %r2, value: int(2) },
+              const { dest: %r3, value: int(0) },
+              call { dest: %r1, func: scale, raises: absent, args: [%r0, %r2, %r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
           }
@@ -104,7 +107,7 @@ artifact {
       },
       fn {
         name: literal_defaults,
-        registers: 1,
+        registers: 3,
         vars: 0,
         var_names: [],
         params: 0,
@@ -117,12 +120,14 @@ artifact {
         return_type: present(Float64),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Float64 }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 412, end: 417, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Float64 }, reg_type { reg: %r1, type: Float64 }, reg_type { reg: %r2, type: Bool }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 412, end: 417, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              call { dest: %r0, func: mix, raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              const { dest: %r1, value: float(3ff8000000000000) },
+              const { dest: %r2, value: bool(true) },
+              call { dest: %r0, func: mix, raises: absent, args: [%r1, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r0) }
           }

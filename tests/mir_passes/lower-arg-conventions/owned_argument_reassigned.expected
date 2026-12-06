@@ -1,35 +1,34 @@
   functions: [
       fn {
         name: owned_argument_reassigned,
-        registers: 8,
-        vars: 2,
-        var_names: [n, n],
+        registers: 9,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r7],
         param_types: [Int],
         owned_params: [true],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: Int }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1000, end: 1001, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 1000, end: 1001, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 1018, end: 1019, origin: present($v0) }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 1000, end: 1001, origin: present($v0) }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1000, end: 1001, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 1000, end: 1001, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 1018, end: 1019, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 1005, end: 1006, origin: absent }) }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r7, var: $v0, mode: copy },
-              var.store { var: $v1, src: %r7, binding_type: present(Int), in_place: false },
-              var.use { dest: %r0, var: $v1, mode: copy },
-              drop.var { var: $v1 },
+              pop.stack_allocation { dest: %r8, name: n },
+              pop.store { value: %r7, pointer: %r8 },
+              pop.load { dest: %r0, pointer: %r8 },
               const { dest: %r1, value: int_literal(1) },
               literal.materialize { dest: %r6, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r6] },
               binary { op: add, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
-              var.store { var: $v1, src: %r3, binding_type: absent, in_place: false },
-              var.use { dest: %r5, var: $v1, mode: copy },
-              drop.var { var: $v1 }
+              pop.store { value: %r3, pointer: %r8 },
+              pop.load { dest: %r5, pointer: %r8 }
             ],
             terminator: return { value: present(%r5) }
           }

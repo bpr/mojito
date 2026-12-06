@@ -1,26 +1,30 @@
   functions: [
       fn {
         name: "Wrap.__init__",
-        registers: 1,
-        vars: 2,
-        var_names: [self, v],
+        registers: 5,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r1, %r2],
         param_types: [struct_type { name: Wrap, arguments: [] }, Int],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Wrap, arguments: [] } }, var_type { var: $v1, type: Int }],
+        var_types: [],
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 524, end: 525, origin: present($v1) }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 524, end: 525, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r0, var: $v1, mode: copy },
-              place.store { place: place { root: $v0, root_type: present(struct_type { name: Wrap, arguments: [] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent }, src: %r0 }
+              pop.stack_allocation { dest: %r3, name: v },
+              pop.store { value: %r2, pointer: %r3 },
+              pop.load { dest: %r0, pointer: %r3 },
+              kgen.struct.gep { dest: %r4, container: %r1, index: 0 },
+              pop.store { value: %r0, pointer: %r4 }
             ],
             terminator: return { value: absent }
           }
@@ -28,25 +32,25 @@
       },
       fn {
         name: "Wrap.__deinit__",
-        registers: 0,
-        vars: 1,
-        var_names: [self],
+        registers: 1,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r0],
         param_types: [struct_type { name: Wrap, arguments: [] }],
         owned_params: [false],
         deinit_params: [true],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Wrap, arguments: [] } }],
+        var_types: [],
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [],
-        locations: [],
+        register_types: [reg_type { reg: %r0, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              consume.var { var: $v0 }
             ],
             terminator: return { value: absent }
           }
@@ -54,25 +58,27 @@
       },
       fn {
         name: peek,
-        registers: 2,
-        vars: 1,
-        var_names: [w],
+        registers: 4,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r2],
         param_types: [struct_type { name: Wrap, arguments: [] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Wrap, arguments: [] } }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 638, end: 641, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 638, end: 641, origin: present($v0) }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 638, end: 641, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 638, end: 641, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Wrap, arguments: [] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent } },
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
+              pop.load { dest: %r0, pointer: %r3 },
               value.copy { dest: %r1, value: %r0 }
             ],
             terminator: return { value: present(%r1) }
@@ -81,32 +87,33 @@
       },
       fn {
         name: constructed_default,
-        registers: 9,
-        vars: 1,
-        var_names: ["w$inline0"],
+        registers: 11,
+        vars: 0,
+        var_names: [],
         params: 0,
         param_types: [],
         owned_params: [],
         deinit_params: [],
         ref_params: [],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Wrap, arguments: [] } }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(3))] } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r6, type: struct_type { name: Wrap, arguments: [] } }, reg_type { reg: %r7, type: ref { referent: struct_type { name: Wrap, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r8, type: None }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: Wrap, arguments: [] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Wrap, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r5, type: ref { referent: struct_type { name: Wrap, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r6, type: None }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }, reg_type { reg: %r10, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
-              const { dest: %r3, value: int_literal(3) },
-              literal.materialize { dest: %r5, value: %r3, target: kgen_simd { dtype: int, width: 1 } },
-              struct.create { dest: %r4, fields: [%r5] },
-              call { dest: %r6, func: Wrap, raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              var.store { var: $v0, src: %r6, binding_type: present(struct_type { name: Wrap, arguments: [] }), in_place: false },
-              loop { results: [%r0], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [place.load { dest: %r1, place: place { root: $v0, root_type: present(struct_type { name: Wrap, arguments: [] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent } }, value.copy { dest: %r2, value: %r1 }], terminator: break { label: present(loop4294967295), values: [%r2] } }] },
-              ref.make { dest: %r7, place: place { root: $v0, root_type: present(struct_type { name: Wrap, arguments: [] }), projections: [], type: present(struct_type { name: Wrap, arguments: [] }), through: absent } },
-              call { dest: %r8, func: "Wrap.__deinit__", raises: absent, args: [%r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              pop.stack_allocation { dest: %r3 },
+              const { dest: %r1, value: int(3) },
+              call { dest: %r2, func: "Wrap.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.store { value: %r2, pointer: %r3 },
+              pointer.convert { dest: %r4, value: %r3 },
+              pointer.convert { dest: %r9, value: %r4 },
+              loop { results: [%r0], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [kgen.struct.gep { dest: %r10, container: %r9, index: 0 }, pop.load { dest: %r7, pointer: %r10 }, value.copy { dest: %r8, value: %r7 }], terminator: break { label: present(loop4294967295), values: [%r8] } }] },
+              pointer.convert { dest: %r5, value: %r3 },
+              call { dest: %r6, func: "Wrap.__deinit__", raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r0) }
           }

@@ -1,31 +1,32 @@
   functions: [
       fn {
         name: fail,
-        registers: 7,
-        vars: 2,
-        var_names: [x, "$error"],
+        registers: 10,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r7],
         param_types: [Int],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: struct_type { name: Error, arguments: [] } }],
+        var_types: [],
         return_type: present(None),
         raises: true,
         error_type: present(struct_type { name: Error, arguments: [] }),
-        error_slot: $v1,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(5))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Bool }, reg_type { reg: %r4, type: struct_type { name: StringLiteral, arguments: [value_arg(ct_kgen_string("big"))] } }, reg_type { reg: %r5, type: struct_type { name: Error, arguments: [] } }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
+        error_slot: %r9,
+        register_types: [reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(5))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Bool }, reg_type { reg: %r4, type: struct_type { name: StringLiteral, arguments: [value_arg(ct_kgen_string("big"))] } }, reg_type { reg: %r5, type: struct_type { name: Error, arguments: [] } }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: Error, arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_allocation { dest: %r9 },
               const { dest: %r1, value: int_literal(5) },
               literal.materialize { dest: %r6, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r6] },
-              var.use { dest: %r0, var: $v0, mode: copy },
-              binary { op: gt, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
-              if { results: [], condition: %r3, then: [bb0 { instructions: [const { dest: %r4, value: string("big") }, call { dest: %r5, func: Error, raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }, var.store { var: $v1, src: %r5, binding_type: present(struct_type { name: Error, arguments: [] }), in_place: false }], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }
+              binary { op: gt, dest: %r3, a: %r7, b: %r2, resolved: absent, raises: absent },
+              if { results: [], condition: %r3, then: [bb0 { instructions: [const { dest: %r4, value: string("big") }, call { dest: %r5, func: Error, raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }, pop.store { value: %r5, pointer: %r9 }], terminator: error_return {} }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }
             ],
             terminator: return { value: absent }
           }
@@ -33,32 +34,33 @@
       },
       fn {
         name: try_store_else,
-        registers: 25,
-        vars: 3,
-        var_names: [c, "$try_error0", "$edge_error5"],
+        registers: 30,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r22],
         param_types: [Int],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: struct_type { name: Error, arguments: [] } }, var_type { var: $v2, type: struct_type { name: Error, arguments: [] } }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(0))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: None }, reg_type { reg: %r4, type: Bool }, reg_type { reg: %r5, type: struct_type { name: Error, arguments: [] } }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(100))] } }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: Int }, reg_type { reg: %r13, type: Int }, reg_type { reg: %r14, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(2))] } }, reg_type { reg: %r15, type: Int }, reg_type { reg: %r16, type: Int }, reg_type { reg: %r18, type: Int }, reg_type { reg: %r19, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r20, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r21, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r22, type: Int }, reg_type { reg: %r23, type: Int }, reg_type { reg: %r24, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }, reg_loc { reg: %r20, location: absent }, reg_loc { reg: %r21, location: absent }, reg_loc { reg: %r22, location: absent }, reg_loc { reg: %r23, location: absent }, reg_loc { reg: %r24, location: absent }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(0))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r3, type: None }, reg_type { reg: %r4, type: Bool }, reg_type { reg: %r5, type: struct_type { name: Error, arguments: [] } }, reg_type { reg: %r9, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(100))] } }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: Int }, reg_type { reg: %r14, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(2))] } }, reg_type { reg: %r15, type: Int }, reg_type { reg: %r16, type: Int }, reg_type { reg: %r19, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r20, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r21, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r22, type: Int }, reg_type { reg: %r25, type: kgen_pointer { element: struct_type { name: Error, arguments: [] } } }, reg_type { reg: %r26, type: kgen_pointer { element: struct_type { name: Error, arguments: [] } } }, reg_type { reg: %r27, type: Int }, reg_type { reg: %r28, type: Int }, reg_type { reg: %r29, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }, reg_loc { reg: %r20, location: absent }, reg_loc { reg: %r21, location: absent }, reg_loc { reg: %r22, location: absent }, reg_loc { reg: %r23, location: absent }, reg_loc { reg: %r24, location: absent }, reg_loc { reg: %r25, location: absent }, reg_loc { reg: %r26, location: absent }, reg_loc { reg: %r27, location: absent }, reg_loc { reg: %r28, location: absent }, reg_loc { reg: %r29, location: absent }],
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_allocation { dest: %r26 },
               const { dest: %r0, value: int_literal(0) },
               literal.materialize { dest: %r19, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r19] },
-              var.declare { var: $v1 },
-              try { label: try0, error: present($v1), results: [%r24], body: [bb0 { instructions: [var.use { dest: %r2, var: $v0, mode: copy }, call { dest: %r3, func: fail, raises: present(raises { type: struct_type { name: Error, arguments: [] }, flag: %r4, error: $v2 }), args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }, if { results: [], condition: %r4, then: [bb0 { instructions: [ownership.mark_initialized { place: place { root: $v2, root_type: present(struct_type { name: Error, arguments: [] }), projections: [], type: present(struct_type { name: Error, arguments: [] }), through: absent } }, var.use { dest: %r5, var: $v2, mode: move }, var.store { var: $v1, src: %r5, binding_type: present(struct_type { name: Error, arguments: [] }), in_place: false }], terminator: try.raise { label: try0, values: [%r1] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }, var.use { dest: %r6, var: $v0, mode: copy }], terminator: try.yield { values: [%r6] } }], handler_arguments: [%r22], handler: present([bb0 { instructions: [const { dest: %r9, value: int_literal(100) }, literal.materialize { dest: %r20, value: %r9, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r10, fields: [%r20] }, value.copy { dest: %r8, value: %r22 }, binary { op: add, dest: %r11, a: %r8, b: %r10, resolved: absent, raises: absent }], terminator: try.yield { values: [%r11] } }]), else_arguments: [%r23], orelse: present([bb0 { instructions: [const { dest: %r14, value: int_literal(2) }, literal.materialize { dest: %r21, value: %r14, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r15, fields: [%r21] }, value.copy { dest: %r13, value: %r23 }, binary { op: mul, dest: %r16, a: %r13, b: %r15, resolved: absent, raises: absent }], terminator: try.yield { values: [%r16] } }]) },
-              value.copy { dest: %r18, value: %r24 }
+              pop.stack_allocation { dest: %r25 },
+              try { label: try0, error: present(%r25), results: [%r29], body: [bb0 { instructions: [call { dest: %r3, func: fail, raises: present(raises { type: struct_type { name: Error, arguments: [] }, flag: %r4, error: %r26 }), args: [%r22], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }, if { results: [], condition: %r4, then: [bb0 { instructions: [pop.load { dest: %r5, pointer: %r26 }, pop.store { value: %r5, pointer: %r25 }], terminator: try.raise { label: try0, values: [%r1] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }], terminator: try.yield { values: [%r22] } }], handler_arguments: [%r27], handler: present([bb0 { instructions: [const { dest: %r9, value: int_literal(100) }, literal.materialize { dest: %r20, value: %r9, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r10, fields: [%r20] }, binary { op: add, dest: %r11, a: %r27, b: %r10, resolved: absent, raises: absent }], terminator: try.yield { values: [%r11] } }]), else_arguments: [%r28], orelse: present([bb0 { instructions: [const { dest: %r14, value: int_literal(2) }, literal.materialize { dest: %r21, value: %r14, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r15, fields: [%r21] }, binary { op: mul, dest: %r16, a: %r28, b: %r15, resolved: absent, raises: absent }], terminator: try.yield { values: [%r16] } }]) }
             ],
-            terminator: return { value: present(%r18) }
+            terminator: return { value: present(%r29) }
           }
         ]
       }

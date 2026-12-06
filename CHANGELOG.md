@@ -1496,6 +1496,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `lower-lit` now lowers memory itself, as upstream's `LowerLIT` does
+  (R2874): after erasing the lifetime markers it lowers every body at
+  both seams, so no corpus body reaches the pre-elaboration pipeline with
+  slots. The slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, and the
+  inliner's splice are deleted, and so are `imm-arguments`, whose work is
+  `lower-lit`'s entry spill, and `MirFunction::fresh_splices`. The splice
+  erases what only computed a spliced call's compile-time arguments. The
+  MIR pass tests run `lower-lit` before a case written with slots, and
+  their expectations are lowered. No program's run output changes, and
+  `float_literal_generic_return`'s failed constraint now names the
+  program's `k`, into which `SIMD`'s literal constructor is spliced.
 - `lower-memory` now runs before the pre-elaboration pipeline at both
   seams, as upstream runs that pipeline after `LowerLIT` (R2885):
   `Compiler::elaborated_mir` lowers each program body before it, and the

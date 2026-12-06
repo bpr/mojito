@@ -1,25 +1,26 @@
   functions: [
       fn {
         name: dup,
-        registers: 2,
-        vars: 1,
-        var_names: [x],
+        registers: 3,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r2],
         param_types: [param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent } }],
+        var_types: [],
         return_type: present(param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent }),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: ref { referent: param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 77, end: 78, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 70, end: 79, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent } }, reg_type { reg: %r2, type: kgen_pointer { element: param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 77, end: 78, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 70, end: 79, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              ref.make { dest: %r0, place: place { root: $v0, root_type: present(param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent }), projections: [], type: present(param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent }), through: absent } },
+              pointer.convert { dest: %r0, value: %r2 },
               type.construct { dest: %r1, owner: "dup", slot: 0, param: T, kwargs: [keyword { name: copy, value: %r0 }], element: absent }
             ],
             terminator: return { value: present(%r1) }
@@ -28,28 +29,30 @@
       },
       fn {
         name: "Counter.__init__",
-        registers: 3,
-        vars: 1,
-        var_names: [self],
+        registers: 5,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r3],
         param_types: [struct_type { name: Counter, arguments: [] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Counter, arguments: [] } }],
+        var_types: [],
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(0))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 169, end: 170, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 169, end: 170, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 169, end: 170, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(0))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 169, end: 170, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 169, end: 170, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 169, end: 170, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               const { dest: %r0, value: int_literal(0) },
               literal.materialize { dest: %r2, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r2] },
-              place.store { place: place { root: $v0, root_type: present(struct_type { name: Counter, arguments: [] }), projections: [projection { op: field(n), type: Int }], type: present(Int), through: absent }, src: %r1 }
+              kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
+              pop.store { value: %r1, pointer: %r4 }
             ],
             terminator: return { value: absent }
           }
@@ -57,30 +60,33 @@
       },
       fn {
         name: "Counter.__copyinit__",
-        registers: 5,
-        vars: 2,
-        var_names: [self, copy],
+        registers: 9,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r5, %r6],
         param_types: [struct_type { name: Counter, arguments: [] }, struct_type { name: Counter, arguments: [] }],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Counter, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Counter, arguments: [] } }],
+        var_types: [],
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(100))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 232, end: 238, origin: present($v1) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 241, end: 244, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 241, end: 244, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 232, end: 244, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 241, end: 244, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(100))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r6, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r7, type: kgen_pointer { element: Int } }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 232, end: 238, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 241, end: 244, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 241, end: 244, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 232, end: 244, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 241, end: 244, origin: absent }) }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               const { dest: %r1, value: int_literal(100) },
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r4] },
-              place.load { dest: %r0, place: place { root: $v1, root_type: present(struct_type { name: Counter, arguments: [] }), projections: [projection { op: field(n), type: Int }], type: present(Int), through: absent } },
+              kgen.struct.gep { dest: %r7, container: %r6, index: 0 },
+              pop.load { dest: %r0, pointer: %r7 },
               binary { op: add, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
-              place.store { place: place { root: $v0, root_type: present(struct_type { name: Counter, arguments: [] }), projections: [projection { op: field(n), type: Int }], type: present(Int), through: absent }, src: %r3 }
+              kgen.struct.gep { dest: %r8, container: %r5, index: 0 },
+              pop.store { value: %r3, pointer: %r8 }
             ],
             terminator: return { value: absent }
           }
@@ -88,25 +94,26 @@
       },
       fn {
         name: "Counter.copy",
-        registers: 2,
-        vars: 1,
-        var_names: [self],
+        registers: 3,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r2],
         param_types: [struct_type { name: Counter, arguments: [] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Counter, arguments: [] } }],
+        var_types: [],
         return_type: present(struct_type { name: Counter, arguments: [] }),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: Counter, arguments: [] } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 82, end: 244, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 82, end: 244, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 82, end: 244, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 82, end: 244, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Counter, arguments: [] }), projections: [], type: present(struct_type { name: Counter, arguments: [] }), through: absent } },
+              pointer.convert { dest: %r0, value: %r2 },
               call { dest: %r1, func: "Counter.__copyinit__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
@@ -115,39 +122,38 @@
       },
       fn {
         name: main,
-        registers: 13,
-        vars: 6,
-        var_names: [a, c, d, "$mat_r1", "x$inline4", "x$inline5"],
+        registers: 19,
+        vars: 0,
+        var_names: [],
         params: 0,
         param_types: [],
         owned_params: [],
         deinit_params: [],
         ref_params: [],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: struct_type { name: Counter, arguments: [] } }, var_type { var: $v2, type: struct_type { name: Counter, arguments: [] } }, var_type { var: $v3, type: Int }, var_type { var: $v4, type: Int }, var_type { var: $v5, type: struct_type { name: Counter, arguments: [] } }],
+        var_types: [],
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(7))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r5, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r9, type: Int }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r12, type: struct_type { name: Counter, arguments: [] } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 271, end: 277, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 290, end: 299, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 316, end: 317, origin: present($v1) }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 271, end: 277, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 271, end: 277, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 271, end: 277, origin: absent }) }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(7))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r5, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r11, type: kgen_pointer { element: Int } }, reg_type { reg: %r12, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r13, type: Int }, reg_type { reg: %r14, type: kgen_pointer { element: Int } }, reg_type { reg: %r15, type: Int }, reg_type { reg: %r16, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r17, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r18, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 271, end: 277, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 290, end: 299, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 316, end: 317, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 275, end: 276, origin: absent }) }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 271, end: 277, origin: absent }) }, reg_loc { reg: %r13, location: present(loc { file: file0, start: 271, end: 277, origin: absent }) }, reg_loc { reg: %r14, location: present(loc { file: file0, start: 271, end: 277, origin: absent }) }, reg_loc { reg: %r15, location: present(loc { file: file0, start: 271, end: 277, origin: absent }) }, reg_loc { reg: %r16, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r18, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_allocation { dest: %r9, name: c },
+              pop.stack_allocation { dest: %r11 },
               const { dest: %r0, value: int_literal(7) },
               literal.materialize { dest: %r6, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r6] },
-              var.store { var: $v3, src: %r1, binding_type: present(Int), in_place: false },
-              ref.make { dest: %r7, place: place { root: $v3, root_type: present(Int), projections: [], type: present(Int), through: absent } },
-              loop { results: [%r2], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [place.load { dest: %r10, place: place { root: $v3, root_type: present(Int), projections: [], type: present(Int), through: absent } }, value.copy { dest: %r9, value: %r10 }], terminator: break { label: present(loop4294967295), values: [%r9] } }] },
-              var.store { var: $v0, src: %r2, binding_type: present(Int), in_place: false },
-              drop.var { var: $v0 },
+              pop.store { value: %r1, pointer: %r11 },
+              pointer.convert { dest: %r7, value: %r11 },
+              pointer.convert { dest: %r14, value: %r7 },
+              loop { results: [%r2], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pointer.convert { dest: %r12, value: %r14 }, pop.load { dest: %r15, pointer: %r12 }, value.copy { dest: %r13, value: %r15 }], terminator: break { label: present(loop4294967295), values: [%r13] } }] },
               call { dest: %r3, func: "Counter.__init__", raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              var.store { var: $v1, src: %r3, binding_type: present(struct_type { name: Counter, arguments: [] }), in_place: true },
-              ref.make { dest: %r4, place: place { root: $v1, root_type: present(struct_type { name: Counter, arguments: [] }), projections: [], type: present(struct_type { name: Counter, arguments: [] }), through: absent } },
-              loop { results: [%r5], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [ref.make { dest: %r11, place: place { root: $v1, root_type: present(struct_type { name: Counter, arguments: [] }), projections: [], type: present(struct_type { name: Counter, arguments: [] }), through: absent } }, call { dest: %r12, func: "Counter.__copyinit__", raises: absent, args: [%r11], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: break { label: present(loop4294967295), values: [%r12] } }] },
-              var.store { var: $v2, src: %r5, binding_type: present(struct_type { name: Counter, arguments: [] }), in_place: false },
-              drop.var { var: $v2 },
-              drop.var { var: $v1 }
+              pop.store { value: %r3, pointer: %r9 },
+              pointer.convert { dest: %r4, value: %r9 },
+              pointer.convert { dest: %r18, value: %r4 },
+              loop { results: [%r5], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pointer.convert { dest: %r16, value: %r18 }, call { dest: %r17, func: "Counter.__copyinit__", raises: absent, args: [%r16], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: break { label: present(loop4294967295), values: [%r17] } }] }
             ],
             terminator: return { value: absent }
           }

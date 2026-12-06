@@ -8,7 +8,8 @@
 //! operand, the `copy=` construction the fill passes positionally
 //! (`S(copy=x)` at a struct whose copy initializer is synthesized), becomes
 //! that struct's copy ([`crate::mir::struct_copy`]), a value copy reading
-//! the addressed source lowering passed through a `ref.read`
+//! the addressed source lowering passed through a `ref.read` (a `pop.load`
+//! in a lowered body)
 //! ([`RegisterTable::read_through`]), so the symbol walk, the elaborator's respell, and
 //! `eliminate-dead-symbols` follow it as they follow a call's callee, and no
 //! backend looks the constructor up from the value's type again. A site
@@ -31,12 +32,14 @@ use std::collections::{HashMap, HashSet};
 /// Name the constructor of every copy and move in `function`, regions
 /// included.
 pub fn name_constructors(function: &mut MirFunction, declarations: &MirDeclarations) {
+    let lowered = function.is_lowered();
     name_in_blocks(
         &mut function.body,
         &function.var_tys,
         &mut RegisterTable {
             n_regs: &mut function.n_regs,
             reg_types: &mut function.reg_types,
+            lowered,
         },
         declarations,
     );

@@ -1,29 +1,34 @@
   functions: [
       fn {
         name: pick,
-        registers: 5,
-        vars: 3,
-        var_names: [c, a, b],
+        registers: 10,
+        vars: 0,
+        var_names: [],
         params: 3,
+        entry_registers: [%r4, %r5, %r7],
         param_types: [Bool, Int, Int],
         owned_params: [false, false, false],
         deinit_params: [false, false, false],
         ref_params: [false, false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Bool }, var_type { var: $v1, type: Int }, var_type { var: $v2, type: Int }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Bool }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_simd { dtype: bool, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Bool }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_pointer { element: Bool } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_pointer { element: Int } }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }, reg_type { reg: %r9, type: kgen_simd { dtype: bool, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r0, var: $v0, mode: copy },
-              var.use { dest: %r1, var: $v1, mode: copy },
-              var.use { dest: %r2, var: $v2, mode: copy },
-              field.get { dest: %r4, base: %r0, field: _mlir_value },
-              select { dest: %r3, condition: %r4, on_true: %r1, on_false: %r2 }
+              pop.stack_allocation { dest: %r6, name: a },
+              pop.store { value: %r5, pointer: %r6 },
+              pop.stack_allocation { dest: %r8, name: b },
+              pop.store { value: %r7, pointer: %r8 },
+              pop.load { dest: %r0, pointer: %r4 },
+              pop.load { dest: %r1, pointer: %r6 },
+              pop.load { dest: %r2, pointer: %r8 },
+              field.get { dest: %r9, base: %r0, field: _mlir_value },
+              select { dest: %r3, condition: %r9, on_true: %r1, on_false: %r2 }
             ],
             terminator: return { value: present(%r3) }
           }

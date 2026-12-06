@@ -19,8 +19,8 @@ use super::duplicate_functions::ELIMINATE_DUPLICATE_FUNCTIONS;
 use super::elaborate_drops_function;
 use super::hoist_trivial_invariants::HOIST_TRIVIAL_INVARIANTS;
 use super::inline_parametric::INLINE_PARAMETRIC;
-use super::lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit};
-use super::mem2reg::{IMM_ARGUMENTS, LOWER_ARG_CONVENTIONS, MEM_2_REG};
+use super::lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit_function};
+use super::mem2reg::{LOWER_ARG_CONVENTIONS, MEM_2_REG};
 use super::sccp::SCCP;
 use super::simplify_cf::SIMPLIFY_CF;
 use super::sroa::SROA;
@@ -237,11 +237,10 @@ impl Pass {
 /// the same with `SCCP` before the `Canonicalizer` in the second; an
 /// `InlineParametric`, then `SROA`, `Mem2Reg`, and `Canonicalizer` in the
 /// third; and `CSEPass` in the fourth. Mojito runs each of them, as `sroa`,
-/// `mem-2-reg`, `sccp`, `canonicalize`, and `cse`, after `imm-arguments`,
-/// which gives each register-passable `read` argument the one value
-/// upstream's parser passes it as.
+/// `mem-2-reg`, `sccp`, `canonicalize`, and `cse`. `lower-lit` has already
+/// stored each by-value argument into an allocation of its own, which
+/// `mem-2-reg` promotes to the one value upstream's parser passes it as.
 pub const PIPELINE: &[Pass] = &[
-    Pass::Body(IMM_ARGUMENTS),
     Pass::CallGraph(REMOVE_UNUSED_PARAMS),
     Pass::Program(ELIMINATE_DEAD_SYMBOLS),
     Pass::Body(SROA),
@@ -420,24 +419,22 @@ pub fn finish_package_body(
     function
 }
 
-/// The package seam's drops hook: a lowered body's drops inserted, its
-/// lifetime-only markers erased, and its memory lowered.
+/// The package seam's drops hook: a lowered body's drops inserted, then
+/// `lower-lit`, which erases its lifetime-only markers and lowers its
+/// memory.
 ///
-/// It runs [`elaborate_drops_function`], then [`lower_lit`], then
-/// `lower-memory` ([`mojito_mir::mir::lower_parametric_function_memory`]),
-/// as the program seam lowers its bodies before the pipeline, so the
-/// pipeline runs on stack allocations, loads, and stores, as upstream's
-/// runs after `LowerLIT`; the pipeline and [`PackageBodies::on_cycle`]'s
-/// walk both read the body it makes. A body the lowering cannot lower whole
-/// keeps its slots.
+/// It runs [`elaborate_drops_function`], then [`lower_lit_function`], as
+/// the program seam lowers its bodies before the pipeline, so the pipeline
+/// runs on stack allocations, loads, and stores, as upstream's runs after
+/// `LowerLIT`; the pipeline and [`PackageBodies::on_cycle`]'s walk both
+/// read the body it makes.
 pub fn finish_package_drops(
     name: &str,
     function: MirFunction,
     declarations: &MirDeclarations,
 ) -> MirFunction {
     let mut function = elaborate_drops_function(name, function, declarations);
-    lower_lit(name, &mut function, declarations);
-    mojito_mir::mir::lower_parametric_function_memory(name, &mut function, declarations);
+    lower_lit_function(name, &mut function, declarations);
     function
 }
 
@@ -531,7 +528,7 @@ struct ProgramCallees<'a> {
 /// Passes outside [`PIPELINE`] that [`pass_named`] still answers.
 const REGISTERED: &[Pass] = &[
     Pass::Body(ELABORATE_DROPS),
-    Pass::Body(LOWER_LIT),
+    Pass::Bodies(LOWER_LIT),
     Pass::Bodies(LOWER_MEMORY),
     Pass::Body(LOWER_ARG_CONVENTIONS),
     Pass::Body(SIMPLIFY_CF),

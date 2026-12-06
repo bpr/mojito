@@ -42,11 +42,8 @@ pub use inline_parametric::{INLINE_PARAMETRIC, inline_parametric, is_inlined_bef
 use interior::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use loans::*;
-pub use lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit};
-pub use mem2reg::{
-    IMM_ARGUMENTS, LOWER_ARG_CONVENTIONS, MEM_2_REG, imm_arguments, lower_arg_conventions,
-    mem_2_reg,
-};
+pub use lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit, lower_lit_function};
+pub use mem2reg::{LOWER_ARG_CONVENTIONS, MEM_2_REG, lower_arg_conventions, mem_2_reg};
 use mojito_ast::call::LayoutSlot;
 use mojito_common::error::OwnershipError;
 use mojito_common::timing;
@@ -258,31 +255,20 @@ pub fn elaborate_drops_program(prog: MirProgram) -> MirProgram {
     }
 }
 
-/// Erase the lifetime-only markers from every function of `program`,
-/// `__toplevel__` included, once drop elaboration has read them: [`lower_lit`]
-/// over each body.
-pub fn lower_lit_program(program: &mut MirProgram) {
-    for (name, function) in &mut program.functions {
-        lower_lit(name, function, &program.declarations);
-    }
-}
-
-/// Lower the memory of each function of `program`, `__toplevel__`
-/// included, before the pre-elaboration pipeline reads it.
+/// Upstream's `LowerLIT` over every function of `program` ([`lower_lit`]).
 ///
-/// Its slots, places, and references become stack allocations, GEPs,
-/// loads, and stores ([`mojito_mir::mir::lower_parametric_functions_memory`]),
-/// as upstream's `LowerLIT` runs before its pre-elaboration passes. An
-/// imported package's bodies are lowered as each is finished
-/// ([`finish_package_drops`]). A body the lowering cannot lower whole keeps
-/// its slots until the concrete pipelines lower each instance.
-pub fn lower_program_memory(program: &mut MirProgram) {
+/// It runs on `__toplevel__` too, once drop elaboration has read the
+/// bodies: the lifetime-only markers erased and memory lowered, so the pre-elaboration
+/// pipeline, the elaborator, and the backends read stack allocations,
+/// GEPs, loads, and stores. An imported package's bodies are lowered as
+/// each is finished ([`finish_package_drops`]).
+pub fn lower_lit_program(program: &mut MirProgram) {
     let MirProgram {
         functions,
         declarations,
         ..
     } = program;
-    mojito_mir::mir::lower_parametric_functions_memory(functions, declarations);
+    lower_lit(functions, declarations);
 }
 
 /// [`elaborate_drops_program`] for the one function `name` of a program
@@ -418,7 +404,6 @@ mod constant_tuple_place_tests {
             callee_removed_args: Vec::new(),
             removed_args: Vec::new(),
             lowered_calls: Vec::new(),
-            fresh_splices: None,
         };
 
         assert!(!is_droppable_root(&function, 1));
@@ -452,7 +437,6 @@ mod constant_tuple_place_tests {
             callee_removed_args: Vec::new(),
             removed_args: Vec::new(),
             lowered_calls: Vec::new(),
-            fresh_splices: None,
         };
         assert!(is_droppable_root(&function, 0));
         assert!(!is_droppable_root(&function, 1));
@@ -602,7 +586,6 @@ mod interior_origin_tests {
             callee_removed_args: Vec::new(),
             removed_args: Vec::new(),
             lowered_calls: Vec::new(),
-            fresh_splices: None,
         }
     }
 

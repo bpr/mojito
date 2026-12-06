@@ -1,4 +1,4 @@
-mojito-mir 1.213
+mojito-mir 1.265
 artifact {
   features: [],
   files: [
@@ -181,7 +181,7 @@ artifact {
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Gone, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Gone", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(n), type: Int }], type: present(Int), through: absent } },
+              const { dest: %r0, value: param(param_decl_ref { owner: "Gone", slot: 0, name: n, type: meta_value(Int) }) },
               value.copy { dest: %r1, value: %r0 }
             ],
             terminator: return { value: present(%r1) }
@@ -233,7 +233,7 @@ artifact {
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Held, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Held", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(n), type: Int }], type: present(Int), through: absent } },
+              const { dest: %r0, value: param(param_decl_ref { owner: "Held", slot: 0, name: n, type: meta_value(Int) }) },
               value.copy { dest: %r1, value: %r0 }
             ],
             terminator: return { value: present(%r1) }

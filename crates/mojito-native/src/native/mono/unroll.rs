@@ -396,6 +396,7 @@ impl Specializer<'_> {
             &mut mojito_mir::mir::RegisterTable {
                 n_regs: tables.n_regs,
                 reg_types: tables.reg_types,
+                lowered: true,
             },
         )?;
         let conforms = |subject: &ParamExpr, trait_name: &str| {

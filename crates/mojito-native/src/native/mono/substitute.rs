@@ -126,7 +126,7 @@ pub(super) type ConformsAnswer<'a> = dyn Fn(&ParamExpr, &str) -> Option<bool> + 
 /// built-in with a value-read copy into that value copy. `Copyable.copy` is
 /// `Self(copy=self)`, so at such a `Self` it is the [`MirInstr::CopyValue`]
 /// [`mojito_mir::mir::construct_type_parameters`] writes for `T(copy=x)`,
-/// or the [`MirInstr::ReadRef`] of a receiver passed by address.
+/// or the [`MirInstr::PopLoad`] of a receiver passed by address.
 /// The copy is no call, so a binding of its result is no longer in place.
 pub(super) fn copy_builtin_receivers(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) {
     let mut copied = HashSet::new();
@@ -150,9 +150,9 @@ pub(super) fn copy_builtin_receivers(block: &mut MirBlock, reg_types: &HashMap<u
             {
                 copied.insert(dest.0);
                 *instruction = if by_reference {
-                    MirInstr::ReadRef {
+                    MirInstr::PopLoad {
                         dest: *dest,
-                        reference: *recv,
+                        pointer: *recv,
                     }
                 } else {
                     MirInstr::CopyValue {

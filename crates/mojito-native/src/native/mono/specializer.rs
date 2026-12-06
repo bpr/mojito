@@ -1349,6 +1349,7 @@ impl<'a> Specializer<'a> {
             &mut mojito_mir::mir::RegisterTable {
                 n_regs: &mut function.n_regs,
                 reg_types: &mut function.reg_types,
+                lowered: true,
             },
         )?;
         self.elaborate_comptime_ops(name, &mut function, bindings)?;

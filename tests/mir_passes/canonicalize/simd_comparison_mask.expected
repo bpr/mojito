@@ -1,26 +1,31 @@
   functions: [
       fn {
         name: less,
-        registers: 8,
-        vars: 2,
-        var_names: [x, y],
+        registers: 12,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r8, %r10],
         param_types: [Int, Int],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: Int }],
+        var_types: [],
         return_type: present(Bool),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Bool }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Bool }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: kgen_pointer { element: Int } }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r0, var: $v0, mode: copy },
-              var.use { dest: %r1, var: $v1, mode: copy },
+              pop.stack_allocation { dest: %r9, name: x },
+              pop.store { value: %r8, pointer: %r9 },
+              pop.stack_allocation { dest: %r11, name: y },
+              pop.store { value: %r10, pointer: %r11 },
+              pop.load { dest: %r0, pointer: %r9 },
+              pop.load { dest: %r1, pointer: %r11 },
               binary { op: lt, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r2) }

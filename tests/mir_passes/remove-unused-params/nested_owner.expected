@@ -1,27 +1,29 @@
   functions: [
       fn {
         name: "S.get",
-        registers: 2,
-        vars: 1,
-        var_names: [self],
+        registers: 4,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r2],
         param_types: [struct_type { name: S, arguments: [value_arg(ct_expr(param_decl_ref { owner: "S", slot: 0, name: n, type: meta_value(Int) }))] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: S, arguments: [value_arg(ct_expr(param_decl_ref { owner: "S", slot: 0, name: n, type: meta_value(Int) }))] } }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 195, end: 201, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 190, end: 202, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: S, arguments: [value_arg(ct_expr(param_decl_ref { owner: "S", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 195, end: 201, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 190, end: 202, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         removed_params: [param_id { owner: "S", slot: 0 }],
         callee_removed_params: [callee_params { callee: "S.get$bump", params: [param_id { owner: "S", slot: 0 }] }],
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: S, arguments: [value_arg(ct_expr(param_decl_ref { owner: "S", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent } },
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
+              pop.load { dest: %r0, pointer: %r3 },
               call { dest: %r1, func: "S.get$bump", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
@@ -30,29 +32,32 @@
       },
       fn {
         name: "S.get$bump",
-        registers: 5,
-        vars: 1,
-        var_names: [y],
+        registers: 7,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r5],
         param_types: [Int],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 168, end: 169, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 172, end: 173, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 172, end: 173, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 168, end: 173, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 172, end: 173, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 168, end: 169, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 172, end: 173, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 172, end: 173, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 168, end: 173, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 172, end: 173, origin: absent }) }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
         removed_params: [param_id { owner: "S", slot: 0 }],
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_allocation { dest: %r6, name: y },
+              pop.store { value: %r5, pointer: %r6 },
               const { dest: %r1, value: int_literal(1) },
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r4] },
-              var.use { dest: %r0, var: $v0, mode: copy },
+              pop.load { dest: %r0, pointer: %r6 },
               binary { op: add, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r3) }
@@ -61,25 +66,27 @@
       },
       fn {
         name: "S.reads",
-        registers: 2,
-        vars: 1,
-        var_names: [self],
+        registers: 4,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r2],
         param_types: [struct_type { name: S, arguments: [value_arg(ct_expr(param_decl_ref { owner: "S", slot: 0, name: n, type: meta_value(Int) }))] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: S, arguments: [value_arg(ct_expr(param_decl_ref { owner: "S", slot: 0, name: n, type: meta_value(Int) }))] } }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 316, end: 322, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 311, end: 323, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: S, arguments: [value_arg(ct_expr(param_decl_ref { owner: "S", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 316, end: 322, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 311, end: 323, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: S, arguments: [value_arg(ct_expr(param_decl_ref { owner: "S", slot: 0, name: n, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent } },
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
+              pop.load { dest: %r0, pointer: %r3 },
               call { dest: %r1, func: "S.reads$bump", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
@@ -88,26 +95,29 @@
       },
       fn {
         name: "S.reads$bump",
-        registers: 3,
-        vars: 1,
-        var_names: [y],
+        registers: 5,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r3],
         param_types: [Int],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 284, end: 285, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 288, end: 294, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 284, end: 294, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 284, end: 285, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 288, end: 294, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 284, end: 294, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_allocation { dest: %r4, name: y },
+              pop.store { value: %r3, pointer: %r4 },
               const { dest: %r1, value: param(param_decl_ref { owner: "S", slot: 0, name: n, type: meta_value(Int) }) },
-              var.use { dest: %r0, var: $v0, mode: copy },
+              pop.load { dest: %r0, pointer: %r4 },
               binary { op: add, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r2) }

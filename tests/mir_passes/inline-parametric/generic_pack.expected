@@ -1,26 +1,29 @@
   functions: [
       fn {
         name: arity,
-        registers: 3,
-        vars: 2,
-        var_names: [t, x],
+        registers: 6,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r3, %r4],
         param_types: [struct_type { name: Tuple, arguments: [type_arg(param { owner: "arity", slot: 0, name: "*Ts", bounds: [Copyable], callable_bound: absent })] }, Int],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Tuple, arguments: [type_arg(param { owner: "arity", slot: 0, name: "*Ts", bounds: [Copyable], callable_bound: absent })] } }, var_type { var: $v1, type: Int }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 93, end: 94, origin: present($v1) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 97, end: 104, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 93, end: 104, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Tuple, arguments: [type_arg(param { owner: "arity", slot: 0, name: "*Ts", bounds: [Copyable], callable_bound: absent })] } } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 93, end: 94, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 97, end: 104, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 93, end: 104, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_allocation { dest: %r5, name: x },
+              pop.store { value: %r4, pointer: %r5 },
               const { dest: %r1, value: param(param_pack_query { pack: param_decl_ref { owner: "arity", slot: 0, name: Ts, type: meta_param_list(meta_type) }, query: pack_length }) },
-              var.use { dest: %r0, var: $v1, mode: copy },
+              pop.load { dest: %r0, pointer: %r5 },
               binary { op: add, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r2) }
@@ -29,28 +32,29 @@
       },
       fn {
         name: generic_pack,
-        registers: 6,
-        vars: 4,
-        var_names: [t, x, "t$inline2", "x$inline2"],
+        registers: 13,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r3, %r5],
         param_types: [struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(Int)] }, Int],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(Int)] } }, var_type { var: $v1, type: Int }, var_type { var: $v2, type: struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(Int)] } }, var_type { var: $v3, type: Int }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(Int)] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 177, end: 178, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 180, end: 181, origin: present($v1) }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }],
+        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(Int)] } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_pointer { element: Int } }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: Int }, reg_type { reg: %r12, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 177, end: 178, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 180, end: 181, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 171, end: 182, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
-              ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(Int)] }), projections: [], type: present(struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(Int)] }), through: absent } },
-              var.use { dest: %r1, var: $v1, mode: copy },
-              var.store { var: $v3, src: %r1, binding_type: present(Int), in_place: false },
-              loop { results: [%r2], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [const { dest: %r4, value: int(2) }, var.use { dest: %r3, var: $v3, mode: copy }, binary { op: add, dest: %r5, a: %r3, b: %r4, resolved: absent, raises: absent }], terminator: break { label: present(loop4294967295), values: [%r5] } }] }
+              pop.stack_allocation { dest: %r6, name: x },
+              pop.store { value: %r5, pointer: %r6 },
+              pop.load { dest: %r1, pointer: %r6 },
+              loop { results: [%r2], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r12, name: x }, pop.store { value: %r1, pointer: %r12 }, const { dest: %r8, value: int(2) }, pop.load { dest: %r7, pointer: %r12 }, binary { op: add, dest: %r9, a: %r7, b: %r8, resolved: absent, raises: absent }], terminator: break { label: present(loop4294967295), values: [%r9] } }] }
             ],
             terminator: return { value: present(%r2) }
           }
@@ -58,30 +62,29 @@
       },
       fn {
         name: generic_pack_forwarded,
-        registers: 8,
-        vars: 3,
-        var_names: [t, "t$inline1", "x$inline1"],
+        registers: 12,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r5],
         param_types: [struct_type { name: Tuple, arguments: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent })] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Tuple, arguments: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent })] } }, var_type { var: $v1, type: struct_type { name: Tuple, arguments: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent })] } }, var_type { var: $v2, type: Int }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Tuple, arguments: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent })] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 267, end: 268, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 270, end: 271, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 270, end: 271, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 270, end: 271, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }],
+        register_types: [reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: kgen_pointer { element: struct_type { name: Tuple, arguments: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent })] } } }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r11, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 267, end: 268, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 270, end: 271, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 270, end: 271, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 270, end: 271, origin: absent }) }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 261, end: 272, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
               const { dest: %r1, value: int_literal(1) },
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r4] },
-              ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Tuple, arguments: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent })] }), projections: [], type: present(struct_type { name: Tuple, arguments: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent })] }), through: absent } },
-              var.store { var: $v2, src: %r2, binding_type: present(Int), in_place: false },
-              loop { results: [%r3], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [const { dest: %r6, value: param(param_pack_query { pack: param_decl_ref { owner: "generic_pack_forwarded", slot: 0, name: Us, type: meta_param_list(meta_type) }, query: pack_length }) }, var.use { dest: %r5, var: $v2, mode: copy }, binary { op: add, dest: %r7, a: %r5, b: %r6, resolved: absent, raises: absent }], terminator: break { label: present(loop4294967295), values: [%r7] } }] }
+              loop { results: [%r3], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r11, name: x }, pop.store { value: %r2, pointer: %r11 }, const { dest: %r7, value: param(param_pack_query { pack: param_decl_ref { owner: "generic_pack_forwarded", slot: 0, name: Us, type: meta_param_list(meta_type) }, query: pack_length }) }, pop.load { dest: %r6, pointer: %r11 }, binary { op: add, dest: %r8, a: %r6, b: %r7, resolved: absent, raises: absent }], terminator: break { label: present(loop4294967295), values: [%r8] } }] }
             ],
             terminator: return { value: present(%r3) }
           }

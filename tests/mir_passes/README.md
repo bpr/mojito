@@ -55,23 +55,25 @@ below. Labels are `<pass>/<case>.mir`, so the reports hold no machine path.
 
 ## Lowered cases
 
-A case named `lowered_*` is in lowered form: no slot, one entry register
-per parameter, and memory as `pop.stack_allocation`s, GEPs, loads, and
-stores. `sroa`, `mem-2-reg`, `stack-reuse`, `inline-parametric`,
-`automatic-inline`, `lower-arg-conventions`, and `remove-unused-params`
-read it through their lowered forms; `cse`, `canonicalize`, `sccp`,
-`simplify-cf`, and `hoist-trivial-invariants` through the ops' effects.
-A body's `remove-unused-params` removals survive `lower-memory`.
+Every pass after `lower-lit` reads lowered MIR: no slot, one entry
+register per parameter, and memory as `pop.stack_allocation`s, GEPs,
+loads, and stores. A case written with slots runs `lower-lit` first: the
+harness prepends it for every pass but `elaborate-drops` and `lower-lit`
+itself, and fails a case whose body keeps its slots past it. Its
+`.expected` is therefore lowered too. A case named `lowered_*` is
+written in lowered form already, which `lower-lit` leaves as it is. A
+body's `remove-unused-params` removals survive the lowering.
 Write one from a slot-form case of a concrete body: remove its `drop.var`
 and `consume.var` lines, which concrete MIR holds none of, then
-`mojito opt --pass lower-lit --pass lower-memory case.pre.mir >
-<pass>/lowered_<case>.mir`. `lower-lit` erases any lifetime marker the case
-still holds; a `ref` binding a `loans.establish` defined in older text has
-no store left, so rewrite its reads as loads of the bound storage. `opt`
-verifies a program all of whose bodies are lowered with the lowered
-verifier too. A parametric case comes straight from `emit-mir` with
-`MOJITO_PRE_ELABORATION=0`, whose program bodies `lower-memory` has
-already lowered (`inline-parametric/lowered_generic_constructor.mir`).
+`mojito opt --pass lower-lit case.pre.mir > <pass>/lowered_<case>.mir`.
+A `ref` binding a `loans.establish` defined in older text has no store
+left, so rewrite its reads as loads of the bound storage. `opt` verifies
+a program all of whose bodies are lowered with the lowered verifier too.
+A parametric case comes straight from `emit-mir` with
+`MOJITO_PRE_ELABORATION=0`, whose program bodies `lower-lit` has already
+lowered (`inline-parametric/lowered_generic_constructor.mir`). A call in
+such text passes every argument its callee defaults, as MIR lowering
+fills each one at the call.
 
 `mojito opt --pass NAME [--pass NAME]… FILE` prints the whole artifact after
 the passes, for inspecting a case by hand.

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2889**.
+Next free ID: **R2892**.
 
 ## Ordered Work
 
@@ -73,7 +73,7 @@ stores in R2866–R2874, one entry per slice of
   `VariadicList[true, …, String, true]`, while the instance's parameter is
   spelled by the instance's name, `VariadicList$mono$Vtrue$TString$Vtrue`.
   Upstream has one type for both.
-  - The lowered splice (`analysis/inline_parametric/lowered.rs`) keeps
+  - The splice (`analysis/inline_parametric/splice.rs`) keeps
     such a call, since storing the operand into the parameter's storage
     fails `pop.store` verification (`verify::accessible_as`).
   - Probe: `assets/ok/bracket_function_application.mojo`'s
@@ -113,24 +113,46 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2874 M9: `lower-lit` keeps slots, where upstream's `LowerLIT`
-  lowers memory**
+- [ ] **R2889 `remove-unused-params` keeps a lowered body's argument
+  whose only use is a self-recursive forward**
 
-  M9 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-  - `lower-memory` becomes part of `lower-lit` at both seams, which R2885
-    already lowers.
-  - Delete the slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, and the
-    inliner's binding.
-  - The `tests/mir_passes` harness runs `lower-lit` on a slot-form case,
-    and expectations are re-blessed and reviewed.
-  - Probe: the elaborator's spills, captures, and lifecycle calls
-    (`specializer.rs`), its collector reads (`spread.rs`), and
-    `substitute.rs` still write slot forms into an instance of a lowered
-    body, which `mir::lower_residual_memory` lowers at the instance's
-    end. Each writes lowered ops once no body reaches it in slot form.
-  - Update `docs/architecture.md` and `docs/symbol-map.md`.
-  - Depends on R2873, R2879, R2880, R2881, R2882, R2883, R2884, R2885.
+  Upstream's `RemoveUnusedParams` reads a self-recursive call through
+  (`isRecursive`): an argument every such call passes back at its own
+  position, used nowhere else, is unused. Mojito's walk finds those
+  forwards only among slots, and since R2874 no body reaches the pass with
+  slots.
+  - `self_forwarded_arguments` (`analysis/unused_params.rs`) reads whole
+    slot reads and `operand_addresses`. A lowered body forwards an entry
+    register, or a `pointer.convert` of one, which it never matches.
+  - Probe: `tests/mir_passes/remove-unused-params/recursive_argument`.
+    `frec[n](a: Arr[n], k)` keeps `a` and `n`, which the slot form
+    removed before R2874 re-blessed the case.
+  - Fix: match a forward of an entry register, through its view chain, at
+    its own operand position, and key the assumed removals by parameter
+    index rather than `VarId`.
+  - Found while landing R2874 (2026-12-06).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R2890 The elaborator writes slots into an instance of a lowered
+  body, which `lower_residual_memory` lowers afterwards**
+
+  Upstream's elaborator only ever sees lowered memory, and what it adds is
+  lowered ops. Mojito's still spills to variable slots and lowers them at
+  the instance's end (`mir::lower_residual_memory`, `specializer.rs`).
+  - Sites: `Specializer::address_deinit_receiver`
+    (`$deinit_receiver_r…`) and `address_copied_values` (`$copied_r…`) in
+    `specializer.rs`, and the collectors `mir::variadics` builds through
+    `substitute.rs`'s `FrameSlots::fresh_slot` (`$list_element_r…`,
+    `__passed_varargs__`, `$pack_element_r…`).
+  - `unroll.rs`'s `fresh_slots` clones only slots, so a lowered body
+    gives it none.
+  - Fix: emit `pop.stack_allocation`, `pop.store`, and a
+    `pointer.convert` at each site, then delete `lower_residual_memory`.
+  - Found while landing R2874 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**
 
@@ -196,7 +218,7 @@ stores in R2866–R2874, one entry per slice of
   - Probe: a function storing a large compile-time `InlineArray` of
     `Int` into a local and only reading it keeps the slot and its store
     in concrete MIR.
-  - The M4 port of `StackReuse` (`analysis/stack_reuse/lowered.rs`) left
+  - The M4 port of `StackReuse` (`analysis/stack_reuse.rs`) left
     it out for this gap; the peephole belongs at the end of that form.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -391,7 +413,7 @@ stores in R2866–R2874, one entry per slice of
   `__bool__()`, or a mask condition unlike the pin**
 
   Before cleanup, the pin prices these `Bool`-producing comparisons
-  differently from `CostWalk` (`inline_parametric.rs`), so the first
+  differently from `inline_cost` (`inline_parametric/splice.rs`), so the first
   `inline-parametric` run can disagree on refusing a plain callee holding
   one. Comparisons through `__gt__` and `__lt__` (`if x > 0`) already agree.
   - Prices below are for `H` in R2108's harness: ten `sink(H(x + i))` in
@@ -409,6 +431,8 @@ stores in R2866–R2874, one entry per slice of
     `__bool__`'s body (a `field.get`, a `const`, a `binary ne`, and a
     `struct.create`), so remeasure. The pin splices the `nodebug`
     `Bool.__init__(Scalar[bool])` and its `__bool__`.
+  - Remeasure first: these prices were taken on the slot form, whose
+    pricing R2874 deleted.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -417,12 +441,13 @@ stores in R2866–R2874, one entry per slice of
 
   The pin's first `InlineParametric` holds more operations for a
   non-builtin callee generic over a type parameter than for its concrete
-  twin. `parametric_rebinds` (`inline_parametric.rs`) counts one per
+  twin. The slot form's `parametric_rebinds`, deleted by R2874, counted one per
   binder the signature names, one for a parametric result, and two per
   parametric `mut` parameter. That matches `g6[dt](a: Scalar[dt]) ->
   Scalar[dt]: return a`, its two-binder and two-argument variants,
   `put5[dt](mut a, b): a = b`, `bump5[dt](mut a, b): a = a + b`, and
-  SIMD's in-place dunders. Prices below are as R2103 measures them.
+  SIMD's in-place dunders. Prices below are as R2103 measures them, on
+  the slot form; remeasure on the lowered `inline_cost` first.
   - `g5[dt](a: Scalar[dt]) -> Scalar[dt]: return a * a`, as `H`'s
     result: pin 11, Mojito 10.
   - `g11[dt](a: Scalar[dt]): pass`, called after `sink(x * x)`: pin 10,
@@ -437,7 +462,7 @@ stores in R2866–R2874, one entry per slice of
   `inline_cost` and nothing at the pin**
 
   `comptime assert True, "x"` in a `nodebug` callee costs nothing in the
-  pin's first-run price of a body it is spliced into. `CostWalk` prices
+  pin's first-run price of a body it is spliced into. `inline_cost` prices
   every spliced `ComptimeAssert` at one, and MIR no longer tells a closed
   source assertion from one a substitution closed.
   - Probe: `bump3(mut a: Int, b: Int)` holding that assert and `a = a +
@@ -506,7 +531,7 @@ stores in R2866–R2874, one entry per slice of
     reached through a `nodebug` intermediary.
   - Lever: `Admission::admits` or `Callees::body`
     (`inline_parametric.rs`, `pre_elaboration.rs`), given a record of what
-    the callee's own run refused beside `FreshSplices`. At the package
+    the callee's own run refused. At the package
     seam a body is finished through both runs before any caller reads it,
     so its first-run state is gone.
   - Pin it with an `assets/type_error` fixture through R2108's trace.
@@ -556,8 +581,8 @@ stores in R2866–R2874, one entry per slice of
   - Lever: `Callees::body`'s `Cycles::Reached` arm (`pre_elaboration.rs`).
     It needs a caller-side reach set over every row, which
     `bottom_up_order` lacks (its `reaching` holds followed rows only), and
-    a count of the sites spliced since the last `mem-2-reg` in
-    `FreshSplices`.
+    a count of the sites spliced since the last `mem-2-reg`, which R2874
+    deleted with the slot form's `FreshSplices`.
   - Fixture: an `assets/type_error` twin of
     `always_inline_nodebug_reaches_cycle_kept.mojo` with `sink(W(x + i))`
     ×2 +4, beside its INLINED counterpart at +3.
@@ -687,13 +712,15 @@ stores in R2866–R2874, one entry per slice of
   `owned_in_mem` argument to a register only when the target's store size
   of its type is at most `maxInlineSize` (256 bytes); a larger one stays
   behind its address, so `SROA` and `Mem2Reg` never see a temporary for it.
-  - `store_arguments` (`analysis/mem2reg.rs`) has no size test, so a large
-    register-passable owned argument is stored into a local, split by
-    `sroa`, and promoted.
-  - Lever: give `lower_arg_conventions` the target's store size (the
-    layout `crates/mojito-native-core` owns) and skip an owned parameter
-    over 256 bytes; `imm-arguments` keeps none, since upstream's parser
-    passes every register-passable `read` argument as `imm`.
+  - `lower-lit`'s entry spill (`mir/lower_memory.rs`, by
+    `mir::parameter_bindings`) has no size test, so a large
+    register-passable owned argument is stored into an allocation, split
+    by `sroa`, and promoted.
+  - Lever: give that spill the target's store size (the layout
+    `crates/mojito-native-core` owns) and keep an owned parameter over
+    256 bytes behind its address; a `read` one stays a value, since
+    upstream's parser passes every register-passable `read` argument as
+    `imm`.
   - Probe: `@no_inline def f(var b: Big) -> Int: return b.n + 1`, over a
     `TrivialRegisterPassable` `Big` of a `SIMD[DType.float64, 64]` and an
     `Int` (520 bytes), reads `b.n` as a `field.get` of `b`'s whole value
@@ -1104,6 +1131,29 @@ change that needs a new `MJRT_ABI_VERSION`.
     "Forwarded operand at 0 is of type builtin.fp32, but should've been
     builtin.integer i64".
   - Found while landing R1380 (2026-10-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2891 Natively, a `for` over a value pack fails verification,
+  since Pliron's mem2reg types the iterator's index by its byte storage**
+
+  `assets/ok/value_pack_runtime_read.mojo` stops natively with
+  "Forwarded operand at 1 is of type builtin.integer i64, but should've
+  been builtin.integer i8", where the VM prints its output. It fails the
+  same way at `a43493018`, before R2874.
+  - Probe: `total[*values: Int]` with `for v in values: s += v`, called
+    as `total[1, 2, 3]()`. `flags`, `kinds`, and `floats` fail too;
+    `at`, `whole`, `cloned`, and `indexed` run.
+  - Concrete MIR keeps the `_ParameterListIter` allocation: its uses go
+    through `pointer.convert` views, which `sroa` and `mem-2-reg` do not
+    read through.
+  - Pliron lowers that allocation as an `[i8 x 8]` alloca whose loads
+    and stores are all `i64`, so `PinPunnedSlots`
+    (`crates/mojito-pliron/src/pipeline.rs`) leaves it promotable, and
+    pliron's mem2reg gives the loop's block argument the alloca's `i8`.
+  - Fix: retype a byte alloca that every access reads and writes at one
+    type to that type before mem2reg, or pin it.
+  - Found while landing R2874 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -1,30 +1,33 @@
   functions: [
       fn {
         name: memory_only_argument_kept,
-        registers: 7,
-        vars: 1,
-        var_names: [p],
+        registers: 10,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r7],
         param_types: [struct_type { name: Pt, arguments: [] }],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Pt, arguments: [] } }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(10))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 288, end: 291, origin: present($v0) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 294, end: 296, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 294, end: 296, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 288, end: 296, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 299, end: 302, origin: present($v0) }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 288, end: 302, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 294, end: 296, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(10))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r7, type: kgen_pointer { element: struct_type { name: Pt, arguments: [] } } }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }, reg_type { reg: %r9, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 288, end: 291, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 294, end: 296, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 294, end: 296, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 288, end: 296, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 299, end: 302, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 288, end: 302, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 294, end: 296, origin: absent }) }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               const { dest: %r1, value: int_literal(10) },
               literal.materialize { dest: %r6, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r6] },
-              place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Pt, arguments: [] }), projections: [projection { op: field(x), type: Int }], type: present(Int), through: absent } },
+              kgen.struct.gep { dest: %r8, container: %r7, index: 0 },
+              pop.load { dest: %r0, pointer: %r8 },
               binary { op: mul, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
-              place.load { dest: %r4, place: place { root: $v0, root_type: present(struct_type { name: Pt, arguments: [] }), projections: [projection { op: field(y), type: Int }], type: present(Int), through: absent } },
+              kgen.struct.gep { dest: %r9, container: %r7, index: 1 },
+              pop.load { dest: %r4, pointer: %r9 },
               binary { op: add, dest: %r5, a: %r3, b: %r4, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r5) }

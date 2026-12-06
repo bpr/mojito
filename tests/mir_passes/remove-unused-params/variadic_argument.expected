@@ -1,27 +1,30 @@
   functions: [
       fn {
         name: fv,
-        registers: 1,
-        vars: 2,
-        var_names: [k, args],
+        registers: 4,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r1, %r3],
         param_types: [Int, variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fv", slot: 0, name: n, type: meta_value(Int) }))] })],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fv", slot: 0, name: n, type: meta_value(Int) }))] }) }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }, reg_type { reg: %r3, type: kgen_pointer { element: variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fv", slot: 0, name: n, type: meta_value(Int) }))] }) } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         removed_params: [param_id { owner: "fv", slot: 0 }],
         removed_args: [$v1],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r0, var: $v0, mode: copy }
+              pop.stack_allocation { dest: %r2, name: k },
+              pop.store { value: %r1, pointer: %r2 },
+              pop.load { dest: %r0, pointer: %r2 }
             ],
             terminator: return { value: present(%r0) }
           }
@@ -29,26 +32,29 @@
       },
       fn {
         name: fw,
-        registers: 1,
-        vars: 2,
-        var_names: [k, args],
+        registers: 4,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r1, %r3],
         param_types: [Int, variadic_pack(Int)],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: variadic_pack(Int) }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }, reg_type { reg: %r3, type: kgen_pointer { element: variadic_pack(Int) } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         removed_args: [$v1],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r0, var: $v0, mode: copy }
+              pop.stack_allocation { dest: %r2, name: k },
+              pop.store { value: %r1, pointer: %r2 },
+              pop.load { dest: %r0, pointer: %r2 }
             ],
             terminator: return { value: present(%r0) }
           }
@@ -56,27 +62,28 @@
       },
       fn {
         name: fpre,
-        registers: 2,
-        vars: 2,
-        var_names: [a, args],
+        registers: 4,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r2, %r3],
         param_types: [struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fpre", slot: 0, name: n, type: meta_value(Int) }))] }, variadic_pack(Int)],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fpre", slot: 0, name: n, type: meta_value(Int) }))] } }, var_type { var: $v1, type: variadic_pack(Int) }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: variadic_pack(Int) }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }],
+        register_types: [reg_type { reg: %r0, type: variadic_pack(Int) }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fpre", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: variadic_pack(Int) } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         removed_params: [param_id { owner: "fpre", slot: 0 }],
         removed_args: [$v0],
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v1, root_type: present(variadic_pack(Int)), projections: [], type: present(variadic_pack(Int)), through: absent } },
+              pop.load { dest: %r0, pointer: %r3 },
               call { dest: %r1, func: len, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
@@ -85,26 +92,33 @@
       },
       fn {
         name: fo,
-        registers: 1,
-        vars: 2,
-        var_names: [k, args],
+        registers: 8,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r1, %r3],
         param_types: [Int, variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fo", slot: 0, name: n, type: meta_value(Int) }))] })],
         owned_params: [false, true],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fo", slot: 0, name: n, type: meta_value(Int) }))] }) }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }, reg_type { reg: %r3, type: variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fo", slot: 0, name: n, type: meta_value(Int) }))] }) }, reg_type { reg: %r4, type: kgen_pointer { element: variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fo", slot: 0, name: n, type: meta_value(Int) }))] }) } }, reg_type { reg: %r5, type: ref { referent: variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fo", slot: 0, name: n, type: meta_value(Int) }))] }), origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: None }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              drop.var { var: $v1 },
-              var.use { dest: %r0, var: $v0, mode: copy }
+              pop.stack_allocation { dest: %r2, name: k },
+              pop.store { value: %r1, pointer: %r2 },
+              pop.stack_allocation { dest: %r4, name: args },
+              pop.store { value: %r3, pointer: %r4 },
+              pointer.convert { dest: %r5, value: %r4 },
+              const { dest: %r6, value: int(0) },
+              pointer.destroy { dest: %r7, pointer: %r5, index: %r6, element: variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fo", slot: 0, name: n, type: meta_value(Int) }))] }) },
+              pop.load { dest: %r0, pointer: %r2 }
             ],
             terminator: return { value: present(%r0) }
           }
@@ -112,25 +126,26 @@
       },
       fn {
         name: fused,
-        registers: 2,
-        vars: 1,
-        var_names: [args],
+        registers: 3,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r2],
         param_types: [variadic_pack(Int)],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: variadic_pack(Int) }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: variadic_pack(Int) }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }],
+        register_types: [reg_type { reg: %r0, type: variadic_pack(Int) }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: variadic_pack(Int) } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              place.load { dest: %r0, place: place { root: $v0, root_type: present(variadic_pack(Int)), projections: [], type: present(variadic_pack(Int)), through: absent } },
+              pop.load { dest: %r0, pointer: %r2 },
               call { dest: %r1, func: len, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }

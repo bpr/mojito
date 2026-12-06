@@ -1,4 +1,4 @@
-mojito-mir 1.202
+mojito-mir 1.265
 artifact {
   features: [],
   files: [
@@ -98,7 +98,7 @@ artifact {
       },
       fn {
         name: constructed_default,
-        registers: 1,
+        registers: 7,
         vars: 0,
         var_names: [],
         params: 0,
@@ -111,12 +111,19 @@ artifact {
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: Wrap, arguments: [] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Wrap, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r5, type: ref { referent: struct_type { name: Wrap, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r6, type: None }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              call { dest: %r0, func: peek, raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              pop.stack_allocation { dest: %r3 },
+              const { dest: %r1, value: int(3) },
+              call { dest: %r2, func: "Wrap.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.store { value: %r2, pointer: %r3 },
+              pointer.convert { dest: %r4, value: %r3 },
+              call { dest: %r0, func: peek, raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pointer.convert { dest: %r5, value: %r3 },
+              call { dest: %r6, func: "Wrap.__deinit__", raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r0) }
           }

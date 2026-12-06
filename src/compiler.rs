@@ -87,8 +87,8 @@ impl CompiledProgram {
     }
 
     /// The program's own drop-elaborated MIR, re-verified: [`Self::mir`]
-    /// with drops inserted, the lifetime-only markers erased (`lower-lit`),
-    /// its memory lowered (`lower-memory`), and the pre-elaboration
+    /// with drops inserted, then `lower-lit`, which erases the lifetime-only
+    /// markers and lowers its memory, and the pre-elaboration
     /// pipeline run, as upstream runs that pipeline after `LowerLIT`. Its
     /// bodies keep their structured control flow, as upstream's generators
     /// keep `hlcf`, through elaboration and the post-elaboration pipeline;
@@ -107,10 +107,6 @@ impl CompiledProgram {
             {
                 let _lower = timing::span("lower-lit");
                 crate::analysis::lower_lit_program(&mut mir);
-            }
-            {
-                let _lower = timing::span("lower-memory");
-                crate::analysis::lower_program_memory(&mut mir);
             }
             if self.pre_elaboration {
                 let _passes = timing::span("pre_elaboration");

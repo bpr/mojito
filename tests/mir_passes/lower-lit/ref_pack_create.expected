@@ -1,29 +1,32 @@
   functions: [
       fn {
         name: second,
-        registers: 5,
-        vars: 2,
-        var_names: [a, b],
+        registers: 8,
+        vars: 0,
+        var_names: [],
         params: 2,
+        entry_registers: [%r5, %r7],
         param_types: [Int, Bool],
         owned_params: [false, false],
         deinit_params: [false, false],
         ref_params: [false, false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: Bool }],
+        var_types: [],
         return_type: present(Bool),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: ref { referent: Bool, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r2, type: lit_ref_pack { elements: [Int, Bool], origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r3, type: ref { referent: Bool, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r4, type: Bool }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: ref { referent: Bool, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r2, type: lit_ref_pack { elements: [Int, Bool], origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r3, type: ref { referent: Bool, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r4, type: Bool }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_pointer { element: Int } }, reg_type { reg: %r7, type: kgen_pointer { element: Bool } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              ref.make { dest: %r0, place: place { root: $v0, root_type: present(Int), projections: [], type: present(Int), through: absent } },
-              ref.make { dest: %r1, place: place { root: $v1, root_type: present(Bool), projections: [], type: present(Bool), through: absent } },
+              pop.stack_allocation { dest: %r6, name: a },
+              pop.store { value: %r5, pointer: %r6 },
+              pointer.convert { dest: %r0, value: %r6 },
+              pointer.convert { dest: %r1, value: %r7 },
               struct.create { dest: %r2, fields: [%r0, %r1] },
               struct.extract { dest: %r3, base: %r2, index: int(1) },
-              ref.read { dest: %r4, reference: %r3 }
+              pop.load { dest: %r4, pointer: %r3 }
             ],
             terminator: return { value: present(%r4) }
           }

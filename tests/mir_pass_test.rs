@@ -2,8 +2,10 @@
 //! under `tests/mir_passes/<pass>/` is a canonical MIR artifact, `<case>.mir`,
 //! run through the pass its directory names; the printed `functions:`
 //! section is compared with `<case>.expected` (`UPDATE_EXPECT=1` rewrites
-//! it). A case with a `<case>.error` file instead expects `opt` to fail
-//! with that report, after `mlir-opt -verify-diagnostics`. See
+//! it). A case in slot form runs through `lower-lit` first, as every
+//! pipeline body does, unless its pass comes before `lower-lit`. A case
+//! with a `<case>.error` file instead expects `opt` to fail with that
+//! report, after `mlir-opt -verify-diagnostics`. See
 //! `tests/mir_passes/README.md`.
 
 use libtest_mimic::{Arguments, Failed, Trial};
@@ -78,10 +80,37 @@ fn run_case(pass_name: &str, path: &Path) -> Result<(), Failed> {
             "input is not canonical: pass it through `mojito opt` first",
         ));
     }
-    let program = opt(&input, &label, &[pass]).map_err(|error| error.to_string())?;
+    let lower_lit = pass_named("lower-lit").ok_or("`lower-lit` is not registered")?;
+    let passes = if runs_after_lower_lit(pass_name)
+        && loaded
+            .functions
+            .iter()
+            .any(|(_, function)| !function.is_lowered())
+    {
+        vec![lower_lit, pass]
+    } else {
+        vec![pass]
+    };
+    let program = opt(&input, &label, &passes).map_err(|error| error.to_string())?;
+    if let Some((name, _)) = program
+        .functions
+        .iter()
+        .find(|(_, function)| runs_after_lower_lit(pass_name) && !function.is_lowered())
+    {
+        return Err(Failed::from(format!(
+            "`{name}` keeps its slots past `lower-lit`, which lowers every body"
+        )));
+    }
     let printed = disassemble_functions(&program).map_err(|error| error.to_string())?;
     expect_test::expect_file![path.with_extension("expected")].assert_eq(&printed);
     Ok(())
+}
+
+/// Whether the pass `name` reads MIR past `lower-lit`, as every pass but
+/// drop elaboration and `lower-lit` itself does: a case written in slot
+/// form is lowered first, as the pipeline lowers each body before it.
+fn runs_after_lower_lit(name: &str) -> bool {
+    !matches!(name, "elaborate-drops" | "lower-lit")
 }
 
 /// The `functions: [ … ]` section of an artifact's text, as

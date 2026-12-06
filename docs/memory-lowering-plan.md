@@ -11,7 +11,8 @@ remainder, the inliner's lowered generic binding, filed as R2882. Of
 M7's remainder, R2879, R2880, and R2881 landed 2026-12-06, and so did
 R2882, its own remainder, the move of `lower-memory` before the pipeline
 at both seams, filed as R2885 behind R2887 and R2888; all three landed
-2026-12-06 too, closing M8, and M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+2026-12-06 too, closing M8. M9 (R2874) landed 2026-12-06, closing the
+plan, its remainder filed as R2889 and R2890. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -632,6 +633,27 @@ Every slice that adds or removes an op bumps the MIR text schema.
   - expectations are re-blessed with `UPDATE_EXPECT=1` and reviewed.
 - Updates `docs/architecture.md`, `docs/symbol-map.md`, and this plan's
   status.
+- As landed (R2874, 2026-12-06):
+  - `lower-lit` (`analysis::lower_lit`) runs its op phase, then its type
+    phase through `lower_parametric_functions_memory`;
+    `Compiler::elaborated_mir` runs it through `lower_lit_program`, the
+    package seam through `lower_lit_function`. No corpus body keeps a
+    slot past it.
+  - The slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, and the
+    inliner are gone. Each pass's lowered form moved into its own file,
+    and the inliner's splice is `inline_parametric/splice.rs`.
+  - `imm-arguments` is gone: `lower-lit`'s entry spill is the callee
+    half of `LowerArgConventions`, and `lower-arg-conventions` keeps the
+    caller half.
+  - `MirFunction::fresh_splices` and the slot form's cost walk went with
+    the slot-form inliner. `inline_cost` prices the lowered body.
+  - The splice erases what only computed a spliced call's compile-time
+    arguments (`mir::erase_removed_operands`). A `copy=` source read in a
+    lowered body (`RegisterTable::lowered`), and the elaborator's
+    `copy_builtin_receivers`, read through a `pop.load`; MIR lowering
+    keeps the `ref.read` copy elision reads.
+  - Remainder: R2889 (a self-recursive forward in a lowered body) and
+    R2890 (the elaborator's own spills).
 
 A slice that turns out larger than one session (M2 and M9 are the
 likeliest) ends by filing its remainder as chained entries, as the

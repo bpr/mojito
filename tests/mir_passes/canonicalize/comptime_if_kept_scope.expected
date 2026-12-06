@@ -1,27 +1,30 @@
   functions: [
       fn {
         name: comptime_scope,
-        registers: 5,
-        vars: 1,
-        var_names: [x],
+        registers: 7,
+        vars: 0,
+        var_names: [],
         params: 1,
+        entry_registers: [%r5],
         param_types: [Int],
         owned_params: [false],
         deinit_params: [false],
         ref_params: [false],
         returns_reference: false,
-        var_types: [var_type { var: $v0, type: Int }],
+        var_types: [],
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: None }, reg_type { reg: %r4, type: Int }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: None }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               const { dest: %r0, value: int(1) },
+              pop.stack_allocation { dest: %r6, name: x },
+              pop.store { value: %r5, pointer: %r6 },
               call { dest: %r1, func: print, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              var.use { dest: %r4, var: $v0, mode: copy },
+              pop.load { dest: %r4, pointer: %r6 },
               comptime.if { results: [], values: [bool(true)], arms: [[bb0 { instructions: [], terminator: return { value: present(%r4) } }]], else: [bb0 { instructions: [], terminator: unreachable {} }] }
             ],
             terminator: unreachable {}

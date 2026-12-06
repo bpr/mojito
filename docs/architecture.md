@@ -88,7 +88,7 @@ each named by its accessor and each computed once:
 | Phase | Accessor | What it is | Who consumes it |
 |---|---|---|---|
 | Parametric MIR | `mir()` | The ownership-verified, pre-drop `MirProgram` the driver lowered; generic bodies name their parameters. With an imported package, the program's own functions and declarations, with the package's MIR declarations attached and each resolved the first time a lookup names it | Ownership analysis |
-| Drop-elaborated MIR | `elaborated_mir()` | Parametric MIR with drops inserted, each program body `lower-memory` lowers whole lowered (`analysis::lower_program_memory`), and the pre-elaboration pipeline run on it, re-verified; may still be generic, and its control flow is still structured (one block per region) | The elaborator, beside an imported package's bodies |
+| Drop-elaborated MIR | `elaborated_mir()` | Parametric MIR with drops inserted, `lower-lit` run on every program body (`analysis::lower_lit_program`), which erases the lifetime-only markers and lowers memory, and the pre-elaboration pipeline run on it, re-verified; may still be generic, and its control flow is still structured (one block per region) | The elaborator, beside an imported package's bodies |
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`SpecializedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
 | Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete`, lowered by `lower-memory` at the head of the post-elaboration (or mandatory) pipeline, so its bodies hold stack allocations, GEPs, loads, and stores, never a slot | The VM and the native backend |
@@ -122,11 +122,11 @@ import (every compilation that links the bundled library):
     -> MIR of the program's own declarations, with the package's
        declaration records attached (each decoded on first lookup)
     -> verify + ownership (own functions)
-    -> drop elaboration + lower-memory + pre-elaboration pipeline
+    -> drop elaboration + lower-lit + pre-elaboration pipeline
        (own functions)
     -> native::mono, which, when it first reaches a package body,
        lowers the body's unit (checked arena -> HIR region tree -> MIR),
-       inserts its drops, lowers its memory, and runs the pipeline then
+       inserts its drops, runs lower-lit, and runs the pipeline then
     -> lower-memory, then the post-elaboration pipeline -> VM
 ```
 
@@ -480,21 +480,24 @@ by-value parameter its value as the program's calls do, and which
 a body's form (`MirFunction::is_lowered`): on a lowered body they run
 their ports of upstream's `SROA.cpp` and `Mem2Reg.cpp` over the
 allocations. `inline-parametric` and `automatic-inline` splice a callee
-that is lowered and no slot-form body (`MirFunction::is_lowered_only`)
-with their lowered form (`inline_parametric/lowered.rs`), which binds each
+with `inline_parametric/splice.rs`, which binds each
 entry register as `mir::parameter_bindings` passes its parameter and
 splices a resolved method call, a checked subscript read or store, and a
 call through a capture-free closure the caller makes as the direct call
-it is, the receiver operand 0 (`lowered::direct_call`), and
-`lower-arg-conventions` loads a lowered body's register-passable operands
-with `pop.load`. The concrete pipelines run these forms, and so
-does the elaborator: `Compiler::elaborated_mir` lowers each program body
-before the pre-elaboration pipeline (`analysis::lower_program_memory`,
-`mir::lower_parametric_functions_memory`), as upstream runs that
-pipeline after `LowerLIT`, and the package seam lowers each body it
-finishes after `lower-lit` (`analysis::finish_package_drops`,
-`mir::lower_parametric_function_memory`), each keeping the slots of one it
-cannot lower whole, and the elaborator rebinds an instance's entry
+it is, the receiver operand 0 (`splice::direct_call`), and
+`lower-arg-conventions` loads a body's register-passable operands
+with `pop.load`. The concrete pipelines run these passes, and so
+does the elaborator's input: `lower-lit` lowers memory, as upstream's
+`LowerLIT` does, at both seams. `Compiler::elaborated_mir` runs it on each
+program body before the pre-elaboration pipeline
+(`analysis::lower_lit_program`, `mir::lower_parametric_functions_memory`),
+and the package seam on each body it finishes
+(`analysis::finish_package_drops`, `analysis::lower_lit_function`). The
+slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, the inliner's binding,
+and `imm-arguments` are gone: no body reaches a pass after `lower-lit` in
+slot form, and a body the lowering could not lower whole would keep its
+slots, untouched by those passes, until the concrete pipelines lower each
+instance. The elaborator rebinds an instance's entry
 registers its concrete types pass differently (`lower_functions_memory`)
 and lowers the slots it spills into an instance at the instance's end
 (`mir::lower_residual_memory`). A body's `remove-unused-params`
@@ -504,11 +507,9 @@ entry registers bind in order. So a lowered generator's reduced view
 spill, and a lowered caller's view without its callees' removed
 arguments erases the allocations only their dropped operands read,
 as `mem-2-reg` erases an allocation only stored to. The parameter-use
-walk reads a memory op `lower-memory` writes (an allocation, a GEP, a
+walk reads a memory op `lower-lit` writes (an allocation, a GEP, a
 load, a store, a reference cast, a view `pointer.bitcast`) by its layout
-alone, as it reads the slot op it replaces. `lower-lit` itself still
-keeps slots, where upstream's `LowerLIT` lowers memory
-(`docs/memory-lowering-plan.md` M9). The corpus binary's `artifact`
+alone, as it reads the slot op it replaces. The corpus binary's `artifact`
 group compares the production run with the serialized artifact's run
 per fixture.
 
@@ -8384,7 +8385,7 @@ pinned compiler's `--mlir-timing` report shows them. Each of four rounds runs
 `Canonicalizer` on each generator, the second `SROA`, `Mem2Reg`, `SCCP`,
 and a `Canonicalizer`, the third an `InlineParametric`, `SROA`, `Mem2Reg`,
 and a `Canonicalizer`, and the fourth only `CSEPass`. So `PIPELINE` is
-`imm-arguments`; `remove-unused-params`, `eliminate-dead-symbols`, `sroa`, `mem-2-reg`,
+`remove-unused-params`, `eliminate-dead-symbols`, `sroa`, `mem-2-reg`,
 `canonicalize`; `inline-parametric`, `remove-unused-params`,
 `eliminate-dead-symbols`, `sroa`, `mem-2-reg`, `sccp`, `canonicalize`;
 `remove-unused-params`, `eliminate-dead-symbols`, `inline-parametric`,
@@ -8393,22 +8394,19 @@ and a `Canonicalizer`, and the fourth only `CSEPass`. So `PIPELINE` is
 yields a pass that runs more than once once, and all of a pass's runs count
 into one `--timings` span.
 
-`imm-arguments` (`analysis::IMM_ARGUMENTS`, `analysis/mem2reg.rs`, R1076)
-opens the list because upstream's parser passes a `read` argument of a
-register-passable type by its `imm` convention, one SSA value from the
-generator on, where MIR lowering gives every parameter a slot: it is
-`lower-arg-conventions`' store restricted to `read` parameters, so each
-such parameter slot is read once at the entry, into a local `mem-2-reg`
-promotes or `sroa` splits (a field read then upstream's
-`kgen.struct.extract` of the value), and every read of the argument is
-that one value. An owned
-argument keeps its slot, as upstream's `owned_in_mem` one stays in memory
-until `LowerArgConventions`. So `var s = x` then `s < x` compares one
-register with itself, which `canonicalize` folds.
+Upstream's parser passes a `read` argument of a register-passable type by
+its `imm` convention, one SSA value from the generator on. `lower-lit`
+already stores each by-value entry register into an allocation of its own
+at the entry, which `mem-2-reg` promotes or `sroa` splits (a field read
+then upstream's `kgen.struct.extract` of the value), so every read of the
+argument is that one value, and no pass of its own is needed. So
+`var s = x` then `s < x` compares one register with itself, which
+`canonicalize` folds.
 
 Before the pipeline, at both seams and whether or not the pipeline is on,
-`lower-lit` (`analysis::LOWER_LIT`, `analysis/lower_lit.rs`, R837) erases
-the lifetime-only markers, as upstream's `LowerLIT` erases the LIT
+`lower-lit` (`analysis::LOWER_LIT`, `analysis/lower_lit.rs`, R837, R2874)
+lowers each body as upstream's `LowerLIT` does: its op phase
+(`lowerLITOps`) erases the lifetime-only markers, as upstream's `LowerLIT` erases the LIT
 ownership ops after `CheckLifetimes`: every `lifetime.keep_alive`
 (upstream's `lit.ownership.use`), every `loans.establish`, and every
 `interiors.invalidate` (state upstream keeps inside `CheckLifetimes`, with
@@ -8416,8 +8414,8 @@ no op) goes, with its marker register's type and span. Mojito's lifetime
 check is the ownership analysis plus drop elaboration, which both read the
 markers, so they end right after `elaborate_drops_function`:
 `CompiledProgram::elaborated_mir` runs `lower_lit_program` over every body,
-`__toplevel__` included, and `finish_package_drops` runs `lower_lit` on each
-package body. Below it concrete verification and both backends refuse any
+`__toplevel__` included, and `finish_package_drops` runs `lower_lit_function`
+on each package body. Below it concrete verification and both backends refuse any
 of the three. It erases `consume.var` too: the exit `mark_destroyed` of a
 `deinit` parameter or pack whose parts drop elaboration destroyed, which
 told the slot-end verifier and the passes before it where the slot ended,
@@ -8426,9 +8424,15 @@ lowering substitutes by its place (`ref r = x.a[i]`) still stores that
 place's `MakeRef` handle in its slot, as upstream's `lit.ref` is a value,
 and the native backend addresses a place through the binding from the
 stored handle with only the projections beyond the `MakeRef` place.
-`var.declare` stays: it is `lit.var.decl`, which upstream lowers to a
-stack allocation rather than erasing, and `mem-2-reg` reads it as the
-point where a slot declared in a loop is uninitialized again.
+Its type phase (`lowerLITTypes`) then lowers memory
+(`mir::lower_parametric_functions_memory`): each slot becomes a
+`pop.stack_allocation`, `var.declare` (`lit.var.decl`) placing it, each
+place a GEP chain, each access a `pop.load` or `pop.store`, and each
+parameter an entry register. So every pass after `lower-lit`, the
+elaborator, and both backends read lowered memory. The corpus spells no
+body the lowering cannot lower whole; one would keep its slots, which the
+passes after it leave alone and the concrete pipelines lower per
+instance.
 
 `lower-lit` also writes each `scalar.cast` to `Bool`, the truthiness test
 MIR lowering emits for a numeric scalar, a numeric literal, or a `Bool`,
@@ -8648,463 +8652,104 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   upstream's `InlineParametric`. It follows the callees whose declaration's
   `InlineLevel` is `NoDebug`, `Builtin`, or `Always`
   (`is_inlined_before_elaboration`), and replaces a call to one with the
-  callee's finished body, drops already inserted. A call is a `call`, a
-  resolved `call.method` (a struct operator among them), a devirtualized
-  `call.indirect`, or a subscript read with its accessor's contract: an
-  `index.get` passing its one operand, and an `index.multi` passing its
-  bracket's operands where the contract takes each of them
-  (`subscript_operands`), or none to an accessor keyed on value
-  parameters of its own. It inlines a `nodebug` or `builtin`
-  callee at any size, as the pin inlines it, and a plain `@always_inline`
-  callee only while its body's `inline_cost` is below `INLINE_SIZE_BOUND`
-  (32), the pin's count of the operations its first round leaves,
-  calibrated on probe bodies: a slot's reads, stores, and declarations, a
-  copy or drop running no constructor or destructor, and a repeated
-  constant or `comptime assert` are free, an `if` costs one plus one per
-  `elif`, each reached `continue` four beyond its loop's test and body (the
-  private `structured_back_edges` counts them), a place's field projection
-  one `struct.gep` (a read-modify-write's store reusing its read's), a
-  raising body two, a `try` four beside its parts (a `for` loop's `try`
-  around its `__next__` call among them); each other instruction costs one. A loop's
-  `__iter__` and `__next__` are ordinary calls, priced as the bodies this
-  pass splices for them before it measures the caller. Upstream measures
-  a callee right after splicing its own callees, running no pipeline in
-  between, so the bodies spliced since a function's last `mem-2-reg` are
-  priced uncleaned: `inline_calls` records the register and slot counts
-  the function had before its first such splice
-  (`MirFunction::fresh_splices`, `mir::FreshSplices`, not encoded), which
-  `mem-2-reg` clears, and the private `CostWalk` prices each spliced body
-  at its callee's own uncleaned price, calibrated on pin probes: its
-  wrapper loop and breaks are free; each of their constants, `comptime
-  assert`s (but one standing for a `pop` verifier), and copies and drops
-  running no code cost one; a construction costs five, one more for each
-  after the first, and an `out` slot declared for one costs one; an
-  alloca and each whole read or write cost one for each of their slots and
-  each caller slot they reach, whose address the call passed, and a
-  computed value written into a caller slot one more; each `if` and
-  `elif` test costs two more, for the pin's `Bool.__mlir_i1__` splice.
-  The stores binding a parameter to its argument right before the wrapper
-  loop and the copies read from such a parameter stay free, as the pin
-  substitutes them by value. A splice of a program body that has had its
-  `mem-2-reg` since its own last splice is the pin's second-run splice of
-  a body its earlier round cleaned: `inline_calls` records its registers
-  and slots (`FreshSplices::clean`, `mir::CleanSplice`, through
-  `Callees::is_program_body`), and `CostWalk` walks it as a cleaned body,
-  its own slots promoted, pricing only the caller slots it reaches as
-  above. A splice of a non-builtin callee generic over
-  a type adds its binding operations to `FreshSplices::rebinds` (the
-  private `parametric_rebinds`): one per binder its signature names, one
-  for a parametric result, and two per parametric `mut` parameter. The bound is upstream's `getInlineThreshold` of 35 at `-O3`, which
-  `shouldInline` compares with `getNumOperations`, less three operations
-  every body holds there. Every body is placed as upstream's `inlineGeneratorCall`
-  places it (the private `splice_region`): in a `loop` labelled
-  `LoopLabel::INLINED_CF_SCOPE`, upstream's `inlined_cf_scope`, which no
-  source loop carries, appended to the call's block, so the callee's one
-  block goes into the caller's list's one block (a call in a list of more
-  blocks, or of a callee whose body has more, stays a call). Each return
-  becomes a `break` carrying its value, and the call's register is the
-  loop's one result (`Returned::Value`), as upstream's `hlcf.break`
-  carries it and `replaceOp` gives the call the loop's results, so no slot
-  is made and no move initializer runs; an initializer's call takes its
-  `out self` slot forwarded, `UseMode::Forward`. A value-less return in a
-  callee returning a value (after a raise, or the checker's fall-off) is
-  `unreachable`. A returned reference, and each one a region result it
-  returns merges (a loop's breaks, a loop argument's operands and
-  continues, an `if`'s yields: the private `carried_values`), takes the
-  call's reference type. A reference-returning callee inlines when each
-  returned reference, or each one so merged, is made to a place-bound
-  parameter's place, to a pointee (an index of a pointer at any depth of
-  the place), is the `pointer.convert` of a `!lit.ref` or pointer to a
-  `ref` (`__get_litref_as_mvalue`), or is the reference a subscript or
-  method of a static-origin pointer returns (a pointer whose origin the
-  instance erased included; `returns_bound_place`'s private
-  `pointee_results`), never by reading the returned reference's own
-  origin. The
-  body's registers and slots move past the caller's
-  (`mir::renumber_block_slots`), regions included, and its slot names gain
-  `$inline{n}`, so no binder name or `self` matches them. The call's block binds each owned
-  parameter, each `read` parameter of a scalar type
-  (`mir::has_no_destructor`), and each `read` parameter passed a trivial
-  copy of a closed-type slot (a `var.use copy` naming no constructor) or a
-  `struct.create`, with a `var.store` of the argument into the parameter's
-  fresh slot, and every other `read` parameter is the caller's place the
-  call retained for it or the argument was `place.load`ed from, directly,
-  through a `ref.read` of a `ref.make` the same block made (the private
-  `loaded_place`), or as a whole slot past region ops that never name it
-  (`loaded_slot_across_regions`: a temporary receiver loaded before a later
-  argument's inlined body), composed into each of the callee's places
-  rooted at it, as upstream substitutes the borrowed address. A `read`
-  parameter passed a reference with no place of its own (a `ref` getter's
-  result, a copy's source read through a reference) binds that reference
-  as its handle, as below, as upstream maps the callee's `!lit.ref`
-  argument to the caller's value; a pointer's pointee reaches the inliner
-  as a `ref.make` of the place projected through the pointer, which a
-  pointer-typed root read `through` itself designates, in
-  `verify::place_base_ty`, `lower-memory`'s place walk
-  (`mir/lower_memory.rs`), and Pliron's place walker. A `mut` or `ref` parameter
-  is the caller's place the call passes. A `read` argument with no
-  such place, an owned temporary such as a call's result, binds as a value
-  when its parameter type's drop runs no code
-  (`MirDeclarations::drop_runs_no_code`), as upstream substitutes a
-  register-passable SSA value; `sroa` leaves such arguments where it
-  splits the temporary they were loaded from. Any other such argument, an
-  owned register (`RegisterEnds`) the call's block defines before the call
-  and passes once, is lent (`Binding::Lent`): the block stores it into the
-  parameter's fresh slot, forwards the slot into a fresh register past the
-  body and before the call's error region, and every later read of the
-  argument register reads that one (`replace_register_reads`), as upstream
-  passes the address of the temporary its caller materializes and still
-  destroys. A homogeneous `read` collector the call builds as an owned
-  `VariadicList` is lent the same way. A whole-slot copy of a place-bound
-  parameter becomes a `place.load` of the caller's place and a
-  `value.copy` of the loaded register (the private
-  `copy_bound_parameters`, taking a fresh callee register), which
-  `name_constructors` then names the instantiated type's `__copyinit__`
-  as it names any copy, and a loan's interior of one is an interior of that slot; a
-  parameter bound so that the callee names it otherwise as a slot keeps
-  the call, a shape lowering never emits, since a `for` iterates a slot of
-  its own. In a wrapped body every return, at any depth, is a
-  `break` of the wrapper carrying the returned value, which defines the
-  wrapper's one result, the call's register, as upstream's `hlcf.break`
-  carries it. A `None` result is a constant, and
-  an `in_place` binding of the call's result drops the flag. The
-  caller-side reads that bind an argument (`loaded_place`,
-  `forwarded_slot`, `trivially_copied`, a register's defining constant,
-  and the forward a `deinit` slot binding removes) look back only over the
-  straight-line run lowering leaves the call in (the private
-  `run_start`), so a structured caller binds as its lowered form would. Every inlined
-  register takes the call's location with no origin slot, which is what
-  `nodebug` asks for and keeps the native debug attach's per-function call
-  correlation in the caller's file. A callee with its own compile-time
-  parameters is bound to the call's `instantiated_args`, one per binder in
-  declaration order, before its body is spliced: the call's arguments
-  replace its binders through every site `mir::visit` reaches
-  (`types::replace_parameters` and its siblings, with
-  `types::replace_constraint_parameters` for a `comptime if` condition),
-  as upstream's `InlineParametric` substitutes through MLIR's
-  `AttrTypeReplacer`. An argument over the caller's own binders stays
-  symbolic, for the elaborator to fold in each instance of the caller.
-  The substitution closes each associated projection it made concrete
-  (the private `ClosedProjections`): `T.IteratorType[o]` at `T =
-  List[Int]` becomes the type `List`'s associated-type rows declare
-  (`MirDeclarations::associated_type`, from
-  `StructDeclaration::associated_type` over the shared
-  `StructDeclaration::associated_member` lookup the elaborator also
-  reads, the member's type and value parameters and its own `mut=`
-  binders included), as upstream's substitution
-  resolves the alias from the conformance's witness. A template naming
-  the struct's own origin (`Span`'s `IteratorType` is `_SpanIter[T,
-  Self.origin]`) binds it from the instance's origin arguments, each
-  keyed by the id of the origin binder whose position it holds
-  (`ParamDecl::instance_origins`), beside the member's own origins, through
-  `types::substitute_origin_params`, as upstream's substitution binds a
-  struct's origin parameters like any other; in a member's `Self` that
-  origin is the binder itself. An instance spelled with no origin, an
-  argument only the elaborator binds stays open for the elaborator. The substitution then folds each witness
-  lookup it closed (the private `fold_witnesses`): a method call, a resolved operator, or a subscript
-  through a bound (`symbol::is_trait_dispatch_symbol`) whose receiver
-  (`mir::member_receiver_ty`) is now a struct names the member that
-  struct's witness table records for the requirement
-  (`MirDeclarations::witness`, from `StructDeclaration::witness_tables`,
-  which the checker's `verify_conformance` records per declared
-  conformance), a method call taking the member's own `param_decls` and an
-  operator becoming the member's `MethodCall`, as a struct operator is, as
-  upstream's substitution folds the witness. The call's compile-time
-  arguments follow (`witness_instantiation`): a positional binder keeps its
-  position, and a `ref` argument's implicit pair (`$self_is_mut`,
-  `$self_is_origin`) takes the requirement's of the same name, or drops
-  out for a witness that takes the argument by `read`; a witness declaring
-  a pair the requirement lacks keeps the dispatch for the elaborator. `remove-unused-params` then
-  reads only the struct arguments that member kept. An iteration step,
-  which the checker adapts to copy its element out of a reference
-  (`CopyIteratorReference`), folds too, keeping the adapter only when the
-  member returns a reference, as the elaborator's `Specializer` does. A
-  call with any other result adapter, a differing result ABI or parameter
-  count, and a builtin receiver keep the dispatch. A
-  value binder's read is already its parameter constant, which the
-  substitution closes (`Const::of_parameter_value`, or `Const::Param` while
-  symbolic). A `comptime if` whose one condition the substitution closed
-  keeps its live arm and an `unreachable` dead one, as its canonicalizer
-  leaves it (`purge_closed_comptime_arm`): the dead arm was written for
-  other bindings, so its places need not type at these (`Optional`'s
-  `_unsafe_get_union_payload[0]` rebinding its `Some` place). A callable value binder
-  (`f: def(Int) thin -> Int`, a `value_param` of function type bound to a
-  deferred value) is read as its parameter constant too; the call's
-  `param_arg_regs` entry naming the binder's declaration holds its
-  argument, which the pass resolves through `mir::callable_targets` over
-  the caller, or the `const function` the block defines, and binds the
-  binder to the function's symbol, which `fold_parameter_constants` reads
-  as `const function`.
-  A register naming a closure of reference captures the caller makes binds
-  the binder to that closure (`CallableArgument::Closure`): its reads
-  become reads of a fresh slot (`read_binder`), which the inlined entry
-  stores the closure into at the closure's type, so the body's call through
-  the slot inlines as a call through a caller's closure, and the call's
-  `capture_accesses` are that closure's (`accessed_through`); one naming a
-  closure with a copied or moved capture, or nothing, keeps the call. A
-  body declared in a `comptime for` inlines where the binders of its
-  regions are in scope: the caller's own, or a `comptime for` enclosing the
-  call (`Inliner::unscoped_region_binders`, `LoopBodies`), as upstream
-  inlines a generator in the loop it unrolls; the elaborator then
-  instantiates a body nested in it from the caller's unrolled copy
-  (`Specializer::region_binders_up_to`). A callable-bound type binder binds as any type. An origin
-  argument binds no binder (the private `without_origins`): the MIR
-  declaration's binders are its type and value parameters, and the body's
-  origin parameters stay symbolic in the caller as in an instance. A
-  binder's constraints, the callee's `where` clauses, and its
-  `availability` bind nothing: the checker judged them at the call, as the
-  pin rejects a call it cannot prove with "lacking evidence to prove
-  correctness", so the inlined body carries none. A `comptime for`
-  terminator passes `is_closed`, and its `ComptimeSequence` closes over the
-  bindings (`ComptimeSequence::try_map_exprs`), its loop binder staying the
-  body's own for the elaborator to unroll in the caller. The binding keeps
-  the call for a value only the elaborator folds (a deferred or marker
-  value), a type still
-  naming a bound binder after substitution (`types::names_binder`, which
-  counts a pack query), a construction of a binder the binding leaves
-  open (a symbolic non-binder type, `Ts[i]()` under a loop binder, R445),
-  or a value binder's slot used other than as a read. A `conforms_to` test
-  and a `TypeList` pack query (`contains`, `all`/`any`, `length`) hold the
-  type or list they ask of as a `ConstraintOperand`, and the test's `Bool`
-  value takes the pack as its `PackQuery` operand, so a concrete binding
-  substitutes the bound list into both. A compile-time application over a bound
-  type pack (`Tuple.reverse`'s `comptime for` bound, a thunk applied to
-  the owner's `Ts`) is applied to the bound element list, which
-  `Specializer::demand_application` binds to the thunk's variadic binder
-  as the pack's runtime type (R1079), and a non-variadic type binder's
-  `DeclRef` in such an application binds to its argument as a type shape.
-  A method of a parametric struct binds
-  the struct's binders to its receiver type's arguments, and a call naming
-  a struct whose one `__init__` is followed binds them to the constructed
-  type's, past the binders the initializer restates, and its origin
-  binders to that type's origins; `Self` in a body of the owner's own
-  member binds them to themselves, and a read of an owner value
-  binder through `self` (`Self.k`, a member load) becomes its argument as
-  a constant. A struct keyed on one pack applied to no element (`Tuple()`)
-  binds the pack to the empty list (R1093). A type whose arguments do not
-  align with the binders keeps the call. The
-  initializer's `out self` is a fresh slot that a `var.declare` opens
-  (upstream's `lit.var.decl`, the caller's stack allocation for the
-  result) and the call's register moves from after the body. Callee registers are renumbered before a place-bound
-  parameter is composed, so the caller's index registers in that place
-  stay the caller's. A `call.indirect` through a closure the caller makes
-  (the private `Closures` table: a `closure.make` register, or a slot
-  stored once from one that the callee's defining load reads,
-  `mir::callee_slots`, as the call names no slot beside its callee
-  operand) calls the nested `def` the closure lifts. Its
-  leading parameters, the captures, bind to the places the closure
-  captures by reference, as a `mut` parameter binds the caller's place,
-  and a read of an enclosing declaration's value binder, which the lifted
-  body spells as a slot of its own, becomes a `Const::Param` reference to
-  that binder, which the caller, a body in its scope, binds. The
-  call-graph walk follows a `closure.make` as an edge, so the nested body
-  is finished first and a nested `def` that makes its own closure lies on
-  a cycle. The callee must have no region binders, a struct receiver if
-  it has one, and, unless through
-  a closure, be called with no capture accesses, capture
-  nothing by copy or move, return a value rather than a reference, and
-  hold no `try`, closure, or compile-time assertion at any depth; any
-  other call stays a call. The call's operands bind the callee's regular
-  parameters and collectors by position in its `CallLayout`, as the VM
-  binds each to its parameter slot's `Binding`, the bindings laid out by
-  `FunctionDeclaration::slot_parameter` as the VM lays out the frame; a
-  subscript accessor's keyword operands still bind through
-  `mojito_ast::call::match_call_slots`, and a call that does not bind
-  stays a call. A
-  positional collector (`*xs: Int`, `*args: *Ts`) binds a fresh slot to
-  the `tuple.make` the call builds and passes, or to the `struct.create`
-  of a homogeneous one's `VariadicList` (the private
-  `builds_collector`); a heterogeneous `read` collector's slot is never
-  dropped, its elements being the caller's, and an owned one's drop is the
-  body's own. A
-  `deinit` argument a transfer loads before an inlined call's region that
-  evaluates a later argument still binds the caller's slot when no
-  instruction of the region names it (the private
-  `loaded_slot_across_regions`). A spread
-  (`show(*args)`, `take(*args^)`) binds the collector as the one argument
-  `mojito_ast::call::bind_spread` checks it is: the caller's place for a
-  `read` collector, the moved register for an owned one; a spread the
-  inlined body itself keeps, now typed the bound elements' tuple, stays
-  the one operand its call passes (`verify_pack_spread` admits it). A
-  keyword collector the call passes at its last slot, the dictionary it
-  builds or a forwarded `**kwargs^`, binds the callee's collector slot
-  whole as an owned argument. Each omitted argument
-  binds a fresh slot that the call's block initializes from its default
-  (the declaration's `CheckedConst`), materialized as upstream's parser
-  materializes it in the caller: a literal as a `const`, crossing the
-  literal boundary with a `literal.materialize` at a scalar parameter, or
-  a converting constructor's `call` (naming the struct for its one
-  `__init__`) run on such a literal, itself materialized at the
-  constructor's parameter (`CheckedConst::Construct`'s `parameter`). A
-  literal call argument, pointer write, or converted default reaches a
-  non-literal slot only through `literal.materialize`, as upstream's IR
-  has no implicit conversion; the verifier rejects a literal register at a
-  closed non-literal call argument, `place.store`, `DefVar` binding,
-  `return`, `WriteRef`, `tuple.make` element, or `simd.make` element (a
-  lane scalar, as upstream's `pop.simd.splat` takes), or at an index operand
-  (a place's `Index` projection, an intrinsic subscript, a pointer-storage
-  slot, a SIMD lane), which lowering converts at `Int`. The slot is dropped after the body
-  when the parameter only borrows a type with a destructor. A default
-  computed by a lowered default function (`CheckedConst::Evaluate`), or a
-  literal the parameter's type does not hold, keeps the call. A raising
-  callee's `raise`s break the wrapper loop as its returns do, as
-  upstream's inlined `lit.error_return` does: the loop's results after the
-  call's value are the call's error flag and error, a `raise` breaking
-  with the flag true and the error it stored into the callee's error slot
-  (a string converted to `Error`, as the raise converts it), a return with
-  it false and `uninitmem`, so the
-  call's error region after the loop destroys what the caller holds and
-  raises on, while the body's own error regions have destroyed the
-  callee's locals, as its frame does at the pin. A body raising another
-  value of another type than the call's error keeps the call. A
-  destructor's call at a whole slot's drop (the `MethodCall`
-  `mir::lower_drops` left, or the one the dropped default's slot
-  gets) is an ordinary call of the pass: its `deinit self` binds the
-  slot the receiver register forwards (`forwarded_slot`, `Binding::Slot`,
-  the slot renumbered to the caller's, the forwarding `var.use` removed
-  by the splice), so the body's `consume.var` ends it as the forward did,
-  and the struct's binders bind to the slot type's arguments as a
-  method's bind to its receiver's. A `deinit` parameter passed a
-  whole-slot `place.load` (an explicit destructor's receiver,
-  `t^.reverse()`) binds that slot too, the splice removing the caller's
-  `consume.var` of its residue after the call, which the body's own
-  consume now is, and one passed any other register (a copied receiver's
-  `__moveinit__` result, `pair.reverse()`) is a fresh slot the register
-  initializes for the body to consume (R1079). A `drop.var` the lowering
-  kept, whose slot some path leaves partial or empty, is no call and is
-  never expanded. A callee on a cycle of followed calls is never inlined: at
-  the program seam the cycles are the strongly connected components of the
-  program's followed calls, and at the package seam `PackageBodies::on_cycle`
-  decides one from drop-elaborated bodies, as the program seam's components
-  are, memoized by row, so a finishing hook never re-enters the body it
-  finishes around a cycle a destructor call closes. Nor is a callee whose
-  followed calls reach such a cycle (`Cycles::Reached`), as the pin keeps a
-  `nodebug` callee that calls one (R924): `bottom_up_order`'s reaching set
-  marks each component that is cyclic or calls into a marked one as it
-  pops, and at the package seam `PackageBodies::reaches_cycle` walks the
-  pass's own followed calls to a body `on_cycle` answers for, memoized by
-  row and pass. `remove-unused-params` still refuses only a callee on a
-  cycle.
+  callee's finished body, drops already inserted. It inlines a `nodebug`
+  or `builtin` callee at any size, as the pin inlines it, and a plain
+  `@always_inline` callee only while its body's `inline_cost` is below
+  `INLINE_SIZE_BOUND` (32): upstream's `getNumOperations` over the body
+  its nested pipeline cleaned, less the three operations every body holds
+  there, calibrated on probe bodies. Each operation costs one, an
+  allocation, a GEP, a load, and a store included, and each constant once
+  by its value; a pointer conversion or bitcast is free, an `if` costs one
+  plus one per `elif`, each reached `continue` four (the private
+  `structured_back_edges` counts them), a `try` four beside its parts, and
+  a raising body two.
+  The splice (`inline_parametric/splice.rs`, upstream's
+  `inlineGeneratorCall`) binds each entry register of the callee as
+  `mir::parameter_bindings` passes its parameter: a by-value one to the
+  operand, a by-address one to the address the operand holds, an owned
+  operand at a by-address parameter to a fresh caller allocation it is
+  stored into, and an initializer's `out self` to the caller's allocation
+  for the result, which the call's register loads past the body. A
+  resolved `call.method`, a checked subscript read or store, and a call
+  through a capture-free closure the caller makes are spliced as the
+  direct `call` each is, the receiver operand 0 (`splice::direct_call`).
+  The body sits in a loop labelled `INLINED_CF_SCOPE`, whose returns, and
+  raises when the call has an error edge, break it; the callee's error
+  allocation becomes the call's raise-edge storage or the caller's own.
+  The callee's compile-time parameters, its own and its struct's, are
+  bound first (`instantiated`), as upstream substitutes the call's
+  parameter application through MLIR's `AttrTypeReplacer`: an argument
+  over the caller's binders stays symbolic for the elaborator, a read of a
+  value binder (`Self.k` included) becomes its argument as a constant, a
+  callable value binder binds to the function the call's register names,
+  and a construction of a bound type binder is the bound type's own
+  (`mir::construct_type_parameters`, whose `T(copy=x)` of an addressed
+  source loads it with `pop.load`). What only computed a spliced call's
+  compile-time argument registers goes with the call
+  (`mir::erase_removed_operands`), as those arguments are attributes at
+  the pin. After a splice each copy, move, drop, and storage destroy the
+  binding makes concrete names its constructor or destructor and is
+  lowered to its call (`name_spliced_lifecycles`). A callee
+  `remove-unused-params` reduced is spliced as the generator without its
+  removed arguments (`reduced_generator`). A call stays a call when its
+  callee keeps its slots, when its compile-time binding keeps it (a value
+  only the elaborator folds, a type still naming a bound pack, a
+  construction left open, R445, or a callable bound to a closure), when it
+  passes a reference where the callee takes the parameter by value, and
+  when the callee raises a type the caller's storage does not hold. Every
+  inlined register takes the call's location, which is what `nodebug`
+  asks for; a
+  `kgen.source_loc` keeps its own call-site chain instead
+  (`extend_source_locations`). A callee on a cycle of followed calls is
+  never inlined: at the program seam the cycles are the strongly connected
+  components of the program's followed calls, and at the package seam
+  `PackageBodies::on_cycle` decides one from drop-elaborated bodies,
+  memoized by row. Nor is a callee whose followed calls reach such a cycle
+  (`Cycles::Reached`), as the pin keeps a `nodebug` callee that calls one
+  (R924): `bottom_up_order`'s reaching set marks each component that is
+  cyclic or calls into a marked one as it pops, and at the package seam
+  `PackageBodies::reaches_cycle` walks the pass's own followed calls.
+  `remove-unused-params` still refuses only a callee on a cycle.
 - **`sroa` runs before each round's `mem-2-reg`** (`analysis::SROA`,
-  `analysis/sroa.rs`, R928), upstream's `SROA` (`ReplaceStructs`), which
-  replaces a struct allocation by one allocation per element when every
-  user is a constant `struct_gep`, a load, a store, or a lifetime marker.
-  A slot is split when it is a local of a declared struct whose fields
-  its type's arguments resolve (`MirDeclarations::field_types`, over
-  `types::struct_field_types`), none of them a pointer, whatever the
-  fields' types and whatever its drop runs, as upstream's only type test
-  is that `getElementTypes` resolves, and every mention of it is a whole
-  store
-  (`var.store`, or `place.store` of the whole slot), which becomes a
-  `field.get` and a `var.store` per field, as upstream's store becomes a
-  `kgen.struct.extract` and a store per element; a whole read that names
-  no constructor (`var.use` in copy, move, or forward mode, or a
-  whole-root `place.load`), which becomes a read per field and a
-  `struct.create` (`MirInstr::MakeStruct`, upstream's `kgen.struct.create`)
-  of them; a `var.declare`, `drop.var`, or `var.consume`, which marks
-  each field's slot, but a field
-  some instruction ends whole (a field move, or a call whose `deinit`
-  receiver consumes it), which the slot's drop or consumption does not end
-  again; or an instruction each of whose places
-  on the slot projects a declared field first, which is then rerooted at
-  that field's slot, as upstream replaces a `struct_gep` by its element's
-  allocation whatever its users, so a borrowed field keeps only its own
-  slot (a `place.store` left on a whole field slot becomes a
-  `var.store`, a `drop.place` a `drop.var`, and a `place.move` a
-  `forward` read, which runs no move
-  initializer either and vacates the slot, so a nested struct's field
-  slot splits the next round). Each
-  field slot is typed at the slot type's arguments, as upstream's element
-  allocation has the `!kgen.struct` element type, so a generic body splits
-  a slot of its own application (`Arr[n]`'s field slot is a
-  `SIMD[DType.int64, n]` over the body's `n`), and `P[T]` over a field
-  `T` splits into a `T` slot. A memory-only slot (one whose type
-  `MirDeclarations::register_passable`, upstream's
-  `getRegisterPassability`, does not answer for: anything that declares
-  neither `RegisterPassable` nor `TrivialRegisterPassable`
-  unconditionally) also stays whole under an address user, as upstream
-  passes a memory-only value to and from a call by address (`OwnedMem`,
-  `ImmMem`, `DeinitMem`, `ByRefResult`): a whole store of a register
-  anything but a constructor-less whole read, a `struct.create`, or a
-  `field.get` defines (a call's result, an operator's, a region's); a
-  whole read some instruction or terminator takes other than as a store's
-  source, a `struct.create` field, a `field.get` base, or a `yield`,
-  `break`, `continue`, or `return` value (a call argument, a destructor's
-  `deinit self`, which `emitDestructorCall` passes by reference). A whole
-  store of a forwarded whole read splits as any other, so `var w = W(3)`
-  over an inlined initializer splits `w` beside the `out self` slot the
-  caller forwards (R1308). So `var s = S(1, String("a"))` keeps
-  `s` in the first round, where its whole drop is a `S.__deinit__` call
-  taking it, and splits it in the second, once `inline-parametric` has
-  inlined the synthesized initializer and destructor (`AlwaysNoDebug`
-  upstream), as at the pin; a written destructor the inliner keeps keeps
-  the slot there too. A borrow, capture, loan interior, `through` place,
-  cleanup list, or a whole read naming a constructor keeps the slot, as
-  does a slot nothing stores, declares, or marks, which is a compile-time
-  parameter's binding. The pass reads no control flow, so it splits
-  structured and lowered bodies alike, and repeats until nothing splits,
-  at most ten rounds (upstream's `loopLimit`), so a nested struct splits a
-  level a round. A pointer field keeps the slot until its own slot takes
-  the instance's pointer type and places past it read as the field's did
-  (R2181, R2182), and so does a `!lit.ref` field, a closure storage's
-  by-reference capture, which `splittable_type` refuses by its type
-  (R2676). The `--timings` counters are `split_slots`
-  and `split_field_slots`.
+  `analysis/sroa.rs`, R928, R2868), upstream's `SROA.cpp`. A struct
+  allocation (`ReplaceStructs`) splits into one allocation per field when
+  every user is a `kgen.struct.gep`, a `pop.load`, or a `pop.store` of the
+  struct's type through it; each GEP becomes its field's allocation, a
+  store one extraction and one store per field, and a load one load per
+  field its users extract, with a `struct.create` of every field's load
+  for any other user. A struct of a generic body splits as its
+  declaration lays its fields out at its arguments
+  (`MirDeclarations::struct_gep_fields`), and a register-passable struct
+  of one field into that field, as upstream has flattened it
+  (`SingletonTypeHelper.h`). A struct whose field list its arguments
+  leave open (`Tuple[*Ts]`), a runtime pack, and a struct a field of which
+  would name a parameter `remove-unused-params` removed stay whole. A
+  `!pop.array` allocation of at most 256 elements (`ReplaceArray`) splits
+  when its users are loads, stores, and constant in-bounds
+  `pop.array.gep`s with safe users. Any other allocation folds each
+  bitcast round trip through it (`ReplaceStack`'s `foldRoundTrips`), so
+  `mem-2-reg` can promote it. The pass repeats until nothing splits, at
+  most ten rounds (upstream's `loopLimit`), so a nested struct splits a
+  level a round.
 - **`mem-2-reg` runs before each round's `canonicalize`**
-  (`analysis::MEM_2_REG`, `analysis/mem2reg.rs`, R787), upstream's
-  `Mem2Reg`, which promotes an allocation whose every user is a load, a
-  store, or a lifetime marker. A slot is promoted when its type is
-  trivially register-passable (`MirDeclarations::copy_is_identity`, which
-  judges a struct's fields at its arguments), whatever binders it names,
-  as upstream's `canPromote` has no type test (a `SIMD[DType.int64, n]`
-  slot in a body over `n` is promoted, and so is a slot of a `T` whose
-  bound is or refines `TrivialRegisterPassable`), it is no parameter, and
-  every
-  mention of it is a `var.store` or whole-root `place.store` of a register
-  defined once and read by the store alone (an inlined initializer's
-  `self._mlir_value = …` into a `SIMD` slot is one); a `var.use` (copy,
-  move, or forward)
-  or a whole-root `place.load` at the slot's type; or a `var.declare`,
-  `drop.var`, or `var.consume`, all of which do nothing to such a type
-  once drops are elaborated.
-  A destructor or copy constructor takes the slot's address, so its type is
-  never one, as upstream's never is; a borrow, capture, loan, projection,
-  or iterator keeps the slot. A slot every store of which is
-  a `closure.make` of reference captures is promoted at any type: that
-  closure is a struct of pointers, trivially register-passable as
-  upstream's is, and a `call.indirect` through the slot keeps it;
-  `canonicalize` then forwards a `value.copy` of such a closure and erases
-  the unread `closure.make` (`MirInstr::would_be_trivially_dead`).
-  A body is promoted as upstream's `processRegion` promotes `hlcf`: one scoped walk, each region
-  a scope, in which a `var.store` binds the slot's current value and goes,
-  a read becomes a `value.copy` of that value (the `canonicalize` after it
-  forwards it), and a `var.declare` binds nothing while a `drop.var` or
-  `var.consume` leaves the value, as upstream's lifetime markers do. A
-  slot is allocated in the innermost region holding every mention of it,
-  which is where its declaration sits. A store or declaration inside a
-  region op makes the slot variant across each op between it and that
+  (`analysis::MEM_2_REG`, `analysis/mem2reg.rs`, R787, R2868), upstream's
+  `Mem2Reg.cpp`. An allocation is promoted when every user is a
+  `pop.load` through it or a `pop.store` through it of a value other than
+  its address, each of the allocation's type as `LowerLIT` makes it
+  (`types::lit_lowered_type`), and each stored value defined once. The
+  walk (`Promoter`) is upstream's `processRegion` over `hlcf`: one scoped
+  walk, each region a scope, in which the allocation holds nothing, a
+  store binds its current value, and each use of a load reads that value
+  instead (`replaceAllUsesWith`), or an `uninitmem` constant
+  (`Const::UninitMem`, upstream's `currValueOrUndef`) where it holds
+  nothing, which the VM reads as uninitialized storage and the native
+  backend as `llvm.undef`. A store inside a region op makes the allocation
+  variant across each op between the store and the allocation's own
   region (`userCrossesFunctionCFG`'s `enclosingNodes`), and the walk
-  carries the value through the op's region values: one argument per
-  variant slot for each region a terminator enters (a loop body with a
-  `continue`, a `comptime for` body, an elif's arm, each later elif
-  condition, the else region after elifs, a `match` case after one a
-  `match.next` leaves, the else region after the last, a `try`'s handler
-  when a raise names the `try`, and its `else` when its body completes),
-  init operands for a body the op enters too, and one result per variant
-  slot, bound as the slot's value after the op; each region terminator
-  (a labelled `raise` included, as `lit.try.raise`) appends the
-  current values its target needs (`insertVariants`). Where a slot holds
-  nothing on an edge, the edge carries a `uninitmem` constant
-  (`Const::UninitMem`, upstream's `currValueOrUndef`), which the VM reads
-  as uninitialized storage, or as the struct itself for a struct with no
-  fields, which is whole with nothing stored (an inlined `out self` of
-  `E()`), and the native backend as `llvm.undef`. A read
-  needs no carrying, so one inside a `try` part or a `comptime for` body
-  of a value stored outside it is promoted (the elaborator renumbers only
-  the registers each clone of a body defines). The other mentions go and
-  the slot leaves the function (`mir::retire_slots`).
-  Its `--timings` counters are `promoted_slots` and
-  `erased_slot_instructions`.
+  carries the value through the op's region arguments, init operands, and
+  results, each region terminator appending the current values its target
+  needs (`insertVariants`). Its `--timings` counters are
+  `promoted_allocations` and `erased_allocation_instructions`.
 - **`sccp` runs between the two `canonicalize` runs** (`analysis::SCCP`,
   `analysis/sccp.rs`, R781), upstream's `SCCP` (MLIR's sparse conditional
   constant propagation). Each register takes a lattice value, unknown, one
@@ -9747,29 +9392,21 @@ upstream's nested pipeline.
   speculatable op; as in `cse`, the result and each operand must have
   one definition and the result be a register-passable trivial value or
   a reference.
-- **Reusing slots.** `stack-reuse` (`analysis/stack_reuse.rs`) is
-  upstream's `StackReuse`: a local slot no mention lets escape (loads,
-  stores, and lifetime markers only, a projection naming an owned part
-  being a view of it) carries a potential value through the body in
-  order, the register a whole store stored or, through a whole load's
-  register, the loaded slot's value; a store to a view, a marker, and a
-  write inside a region op give a fresh opaque value. A slot every load
-  of which finds a more dominating slot holding its value is elided: its
-  loads read that slot, its stores and markers go. MIR's moving
-  `var.use` ends its slot, where upstream's `pop.load` does not, so a
-  redirected moving load becomes a `place.load`, a relocation (a moving
-  load only a store into an elided slot reads) goes with that store, and
-  a moving load that stays gives its slot a fresh value; a forwarding
-  `var.use` of a memory-only type hands over storage, as upstream's
-  `owned_in_mem` argument passes an address, and escapes.
-  `optimizeReadOnlyMemory` (R2073) and views through `ref.make` are not
-  ported. On a body `lower-memory` lowered, the pass runs its lowered form
-  (`stack_reuse/lowered.rs`), `StackReuse.cpp` over
-  `pop.stack_allocation`s: an allocation starts uninitialized, a
-  `kgen.struct.gep`, `pop.array.gep`, `pop.offset`, or
-  `pop.pointer.bitcast` of it is an alias whose loads are its own, and a
-  redirected load reads the reused allocation through its view chain,
-  cloned before it.
+- **Reusing allocations.** `stack-reuse` (`analysis/stack_reuse.rs`) is
+  upstream's `StackReuse.cpp` over `pop.stack_allocation`s: an
+  allocation whose projection does not escape (every user a load, a store
+  of a value other than its address, or a view: a `kgen.struct.gep`,
+  `pop.array.gep`, `pop.offset`, or `pop.pointer.bitcast`) carries a
+  potential value through the body in order, starting uninitialized. A
+  store through its own address makes it the stored register, or, when
+  that register is a load through another allocation's own address, that
+  allocation's value then; a store through a view, and entering or
+  leaving a region op the allocation is variant across, gives a fresh
+  opaque value. An allocation every load of which finds a more dominating
+  allocation holding its value is elided: each load reads the reused
+  allocation through a copy of its view chain, cloned before the load,
+  and its views and stores go. `optimizeReadOnlyMemory` (R2073) is not
+  ported.
 - **Which callees.** A callee in the caller's own component has no body
   to read (`Cycles::CallerComponent`, upstream's `canInlineCallee`), so a
   recursive callee inlines once into a caller outside its cycle and keeps
