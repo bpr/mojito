@@ -113,31 +113,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2879 `lower-memory` cannot address a field of a struct applied to a
-  type pack**
-
-  `MirDeclarations::field_types` answers no struct whose parameter is a
-  variadic type pack, so `lower-memory` cannot write the `kgen.struct.gep`
-  of its field before elaboration, where upstream's `LowerLIT` makes every
-  `lit.ref.struct.ger` one.
-  - A program body reaching such a field keeps its slots until the
-    concrete pipelines lower each instance, whose struct the elaborator
-    respells with concrete fields.
-  - It holds for a concrete application too: `Tuple[Int, Int]`, and
-    `Tuple`, `Variant`, `VariadicPack`, and `TString` at any arguments,
-    about 585 program bodies across the corpus.
-  - Probe: `assets/ok/access_beside_live_ref_binding.mojo`'s
-    `tuple_elements` ("ref.make of a field of `Tuple[Int, Int]`, which
-    declares none", the `lower-memory` reason
-    `lower_parametric_functions_memory` refuses the body for).
-  - Probe: `assets/extensions/ok/union_tuple_payload_patterns.mojo`'s
-    `describe`.
-  - Fix: bind the struct's pack arguments in `field_types`
-    (`types::declared_pack_arguments`), as the struct's construction does.
-  - Found while landing R2872 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2880 `lower-memory` has no lowered form of a place step only the
   elaborator closes**
 
@@ -153,9 +128,15 @@ stores in R2866–R2874, one entry per slice of
     `Box.get_int`.
   - Probe: `assets/ok/reflection_field_ref_generic.mojo`'s `Pair.bump`
     and `total`.
+  - Probe: `assets/extensions/ok/union_tuple_payload_patterns.mojo`'s
+    `Token._unsafe_get_union_payload` ("ref.make of the symbolic Variant
+    alternative `id`"), a `Proj::Variant` whose index is a parameter the
+    elaborator closes, which upstream lowers as a `pop.variant.bitcast`
+    at that parameter index.
   - Fix: lower `Rebind` to a `pop.pointer.bitcast` the elaborator keeps
-    its judgment of, and `FieldAt` to a `kgen.struct.gep` whose index is
-    a parameter expression the elaborator closes.
+    its judgment of, `FieldAt` to a `kgen.struct.gep` whose index is
+    a parameter expression the elaborator closes, and a symbolic
+    `Variant` step to a `pop.variant.bitcast` at its symbolic index.
   - Found while landing R2872 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.

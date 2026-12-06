@@ -1483,6 +1483,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `lower-memory` now addresses a field of a struct applied to a type pack
+  before the elaborator (R2879): `MirDeclarations::field_types` binds the
+  pack's arguments as the struct's construction does, so a body reaching
+  a field of `Tuple[Int, Int]`, `Variant`, `VariadicPack`, or `TString`
+  lowers to its `kgen.struct.gep`, as upstream's `LowerLIT` makes every
+  `lit.ref.struct.ger` one, instead of keeping its slots.
 - A program body whose arguments `remove-unused-params` removed, and each
   caller of one, now lowers to stack allocations, GEPs, loads, and stores
   before the elaborator too, part of the eighth slice of

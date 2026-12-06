@@ -214,49 +214,45 @@ fn dying_copy_at_read_parameter_lends_its_source() {
 #[test]
 fn dying_copy_at_read_receiver_lends_its_source() {
     // `M(copy=a).show()` at `a`'s last use binds no receiver temporary and
-    // runs no copy: the method reads `a` where it lies, and `a` dies after it.
+    // runs no copy: `show` drops its unused receiver, so `main` reaches the
+    // elaborator lowered, and the method reads `a`'s own allocation.
     let source = "struct M(Copyable, Movable):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def show(self):\n        pass\n\ndef main():\n    var a = M(1)\n    M(copy=a).show()\n";
     let compiled = Compiler::default()
         .compile_source(source, Path::new("mir_test.mojo"))
         .expect("compile");
     let main = mir_function(compiled.elaborated_mir(), "main");
     let instrs = main.body.instrs.iter().collect::<Vec<_>>();
-    let a = main
-        .var_names
+    let a = instrs
         .iter()
-        .position(|slot| slot == "a")
-        .expect("a slot") as u32;
+        .find_map(|instr| match instr {
+            MirInstr::StackAllocation { dest, name } if name.as_deref() == Some("a") => Some(*dest),
+            _ => None,
+        })
+        .expect("a's allocation");
     assert!(
         !instrs.iter().any(|instr| match instr {
-            MirInstr::DefVar { var, .. } => {
-                let name = &main.var_names[*var as usize];
-                name.starts_with(mojito::mir::CALL_RESULT_SLOT)
-            }
+            MirInstr::StackAllocation { name, .. } => name
+                .as_deref()
+                .is_some_and(|name| name.starts_with(mojito::mir::CALL_RESULT_SLOT)),
             MirInstr::Call { func, .. } => func.0.contains("__copyinit__"),
             _ => false,
         }),
         "{main:#?}"
     );
-    let (call_at, recv) = instrs
+    let recv = instrs
         .iter()
-        .enumerate()
-        .find_map(|(at, instr)| match instr {
-            MirInstr::MethodCall { recv, method, .. } if method == "show" => Some((at, *recv)),
+        .find_map(|instr| match instr {
+            MirInstr::MethodCall { recv, method, .. } if method == "show" => Some(*recv),
             _ => None,
         })
         .expect("show call");
     assert!(
-        instrs.iter().any(|instr| matches!(
-            instr,
-            MirInstr::LoadPlace { dest, place } | MirInstr::MakeRef { dest, place }
-                if *dest == recv && place.root == a
-        )),
-        "{main:#?}"
-    );
-    assert!(
-        instrs[call_at..]
-            .iter()
-            .any(|instr| matches!(instr, MirInstr::DropVar { var, .. } if *var == a)),
+        recv == a
+            || instrs.iter().any(|instr| matches!(
+                instr,
+                MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value }
+                    if *dest == recv && *value == a
+            )),
         "{main:#?}"
     );
 }

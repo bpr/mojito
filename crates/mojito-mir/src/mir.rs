@@ -577,12 +577,18 @@ impl MirDeclarations {
     /// The fields of a value of the declared struct type `ty` at its
     /// arguments ([`Self::struct_instance`],
     /// [`mojito_types::types::struct_field_types`]); `None` for any other
-    /// type, or one whose fields its arguments do not close.
+    /// type, or one whose fields its arguments do not close. A struct
+    /// applied to its type pack element by element (`Tuple[Int, Int]`)
+    /// binds the pack to the list of those types
+    /// ([`mojito_types::types::declared_pack_arguments`]), as its
+    /// construction does.
     pub fn field_types(&self, ty: &Ty) -> Option<Cow<'_, [(String, Ty)]>> {
         let (declaration, arguments) = self.struct_instance(ty)?;
+        let decls = declaration.argument_view();
+        let view = declaration.view_arguments(arguments);
         let fields = mojito_types::types::struct_field_types(
-            &declaration.argument_view(),
-            &declaration.view_arguments(arguments),
+            &decls,
+            &mojito_types::types::declared_pack_arguments(&declaration.name, &decls, &view),
             &declaration.fields,
         )?;
         let decls = &declaration.param_decls;
