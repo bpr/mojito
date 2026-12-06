@@ -143,6 +143,12 @@ pub fn mem_2_reg(_name: &str, function: &mut MirFunction, declarations: &MirDecl
 /// an initializer's `out self`, which upstream's `byref_result` makes the
 /// function's result. Its own slot, the call ABI's, keeps the one read at
 /// the entry.
+///
+/// A body `lower-memory` lowered ([`MirFunction::is_lowered`]) has its
+/// callee half already: the lowering stores each by-value entry register
+/// into an allocation of its own at the entry, which `sroa` and
+/// `mem-2-reg` take from there. Its caller half loads each such operand
+/// through the address it passes with a `pop.load`.
 pub fn lower_arg_conventions(
     name: &str,
     function: &mut MirFunction,
@@ -184,6 +190,9 @@ fn store_arguments(
     declarations: &MirDeclarations,
     admitted: impl Fn(usize) -> bool,
 ) -> bool {
+    if function.is_lowered() {
+        return false;
+    }
     let out_self = is_initializer_symbol(name);
     let eligible: BTreeSet<VarId> = (0..function.n_params)
         .filter(|&param| {

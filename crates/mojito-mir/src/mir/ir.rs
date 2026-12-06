@@ -1360,10 +1360,24 @@ fn param_arg_regs_mut<'a>(args: &'a mut [MirParamArg], out: &mut Vec<&'a mut Reg
     out.extend(args.iter_mut().filter_map(|arg| arg.value.as_mut()));
 }
 
-/// A raise edge's flag, mutably.
+/// A raise edge's flag, and the address it raises into once `lower-memory`
+/// has lowered its error slot, mutably.
 fn raise_edge_regs_mut<'a>(raises: &'a mut Option<Raises>, out: &mut Vec<&'a mut Reg>) {
-    if let Some(Raises { flag, .. }) = raises {
+    if let Some(Raises { flag, error, .. }) = raises {
         out.push(flag);
+        if let ErrorSlot::Address(address) = error {
+            out.push(address);
+        }
+    }
+}
+
+/// The address a lowered error slot names, mutably: an operand of the
+/// instruction naming it, as upstream's throwing call takes the pointer to
+/// its error slot.
+const fn error_address_mut(error: &mut Option<ErrorSlot>) -> Option<&mut Reg> {
+    match error {
+        Some(ErrorSlot::Address(address)) => Some(address),
+        _ => None,
     }
 }
 
@@ -4191,6 +4205,18 @@ impl MirFunction {
         self.n_vars == 0 && self.entry_regs.len() == self.n_params
     }
 
+    /// Whether this body is lowered MIR and no slot-form body: lowered
+    /// ([`Self::is_lowered`]), and binding an entry register, raising
+    /// through an address, or holding a `pop.stack_allocation`, which only
+    /// `lower-memory` makes. A body with none of these is both forms at
+    /// once, and a pass reads it alike in either.
+    pub fn is_lowered_only(&self) -> bool {
+        self.is_lowered()
+            && (self.n_params > 0
+                || self.error_slot.is_some_and(|slot| slot.address().is_some())
+                || holds_allocation(&self.body))
+    }
+
     /// Whether slot `var` binds a reference ([`Self::ref_bindings`]).
     pub fn binds_reference(&self, var: VarId) -> bool {
         self.ref_bindings.contains(&var)
@@ -4554,11 +4580,13 @@ fn region_op_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             results,
             handler_args,
             else_args,
+            error,
             ..
         } => results
             .iter_mut()
             .chain(handler_args)
             .chain(else_args)
+            .chain(error_address_mut(error))
             .collect(),
         MirInstr::ComptimeIf { results, .. } => results.iter_mut().collect(),
         MirInstr::Loop {
@@ -4630,6 +4658,16 @@ fn comptime_exits_in(
         MirTerm::ComptimeBreak(values) if !resume => visit(values, site),
         _ => {}
     }
+}
+
+/// Whether `block` or one of its regions holds a `pop.stack_allocation`.
+fn holds_allocation(block: &MirBlock) -> bool {
+    block.instrs.iter().any(|instruction| {
+        matches!(instruction, MirInstr::StackAllocation { .. })
+            || instruction_regions(instruction)
+                .into_iter()
+                .any(holds_allocation)
+    })
 }
 
 #[cfg(test)]

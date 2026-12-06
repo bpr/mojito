@@ -105,13 +105,6 @@ impl Census {
 
     /// Record the uses `instruction`, in the region `region`, makes.
     fn instruction(&mut self, instruction: &mut MirInstr, region: usize) {
-        let error = match &*instruction {
-            MirInstr::Try { error, .. } => *error,
-            other => other.raise_edge().map(|raises| raises.error),
-        };
-        if let Some(reg) = error.and_then(ErrorSlot::address) {
-            self.add(reg, region, PointerUse::Other);
-        }
         let (reg, used) = match &*instruction {
             MirInstr::StackAllocation { dest, .. } => {
                 self.allocations.push((*dest, region));

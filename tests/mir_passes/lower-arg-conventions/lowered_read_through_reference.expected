@@ -1,0 +1,64 @@
+  functions: [
+      fn {
+        name: "take$mono$TInt",
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r2],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 56, end: 57, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 56, end: 64, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 56, end: 57, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r3, name: x },
+              pop.store { value: %r2, pointer: %r3 },
+              pointer.convert { dest: %r0, value: %r3 },
+              pop.load { dest: %r4, pointer: %r0 },
+              call { dest: %r1, func: "SIMD.copy$mono$VDType$2eint$VSIMDLength$281$29", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: "forward$mono$TInt",
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r2],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 131, end: 132, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 126, end: 133, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 131, end: 132, origin: absent }) }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r3, name: x },
+              pop.store { value: %r2, pointer: %r3 },
+              pointer.convert { dest: %r0, value: %r3 },
+              pop.load { dest: %r4, pointer: %r0 },
+              call { dest: %r1, func: "take$mono$TInt", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      }
+  ]

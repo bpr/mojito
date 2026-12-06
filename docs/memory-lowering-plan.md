@@ -2,8 +2,8 @@
 
 **Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. M1
 (R2866) landed 2026-12-05, and M2 (R2867) landed for the VM the same day,
-its native half filed as R2875. M3 (R2868) and M4 (R2869) landed the
-same day; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+its native half filed as R2875. M3 (R2868), M4 (R2869), and M5 (R2870)
+landed the same day; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -332,12 +332,51 @@ Every slice that adds or removes an op bumps the MIR text schema.
     counts one as a write. `canonicalize` erases an unused allocation or
     load as trivially dead, and `simplify-cf` reads no memory op.
 
-### M5. The inliner and argument lowering over the lowered ops (R2870)
+### M5. The inliner and argument lowering over the lowered ops (R2870, landed)
 
 - The inliner binds a lowered callee by substituting an argument for its
   entry register. An `out` result is the caller's allocation.
 - `lower-arg-conventions` loads a register-passable by-address argument
   through its entry register.
+- As landed:
+  - A body is lowered and no slot-form body
+    (`MirFunction::is_lowered_only`) when it also binds an entry register,
+    raises through an address, or holds an allocation. A body with none of
+    these is both forms at once, and either form's pass reads it.
+  - `inline-parametric` and `automatic-inline` splice a lowered callee
+    with the lowered form (`analysis/inline_parametric/lowered.rs`), and a
+    slot-form callee with the slot form. Each entry register binds as
+    `mir::parameter_bindings` passes its parameter: a by-value one to the
+    operand, a by-address one to the operand's address (through a
+    `pointer.convert` where the types differ), and an owned operand at a
+    by-address parameter to a fresh caller allocation it is stored into.
+    `out self` is a caller allocation, which the call's register loads
+    past the body, on the normal path only. The callee's error allocation
+    becomes the call's raise-edge storage, or the caller's own.
+  - A call keeps its call when its callee is slot-form or has
+    compile-time parameters, or when it passes a reference at a by-value
+    parameter, which `lower-arg-conventions` loads first. It also stays
+    when the callee raises a type the caller's storage does not hold.
+    The lowered inline cost counts ops as `getNumOperations` does: views,
+    casts, and region shells are free.
+  - `lower-arg-conventions` leaves a lowered body's callee half alone:
+    `lower-memory` already stores each by-value entry register into its
+    allocation. The caller half loads a register-passable operand or
+    receiver with `pop.load` and retires nothing.
+  - A raise edge's error address is an operand of its instruction
+    (`instruction_regs_mut`, `instruction_operand_regs`), as upstream's
+    throwing call takes the error pointer as an operand. So `canonicalize`
+    no longer erases an error allocation that only raise edges name.
+  - The drop verifier's slot-end check skips a lowered-only body, since
+    upstream's `CheckLifetimes` runs before `LowerLIT` and a lowered move
+    is a plain load. `pop.load` and `pop.store` take a `Pointer` struct
+    as its address, as upstream flattens `Pointer` to its address.
+  - A returned reference merged by a `pop.select` takes the call's
+    origin, as one merged by an `if` or a loop does.
+  - `sroa` reassembles a load of a zero-length `!pop.array` with
+    `pop.array.create`.
+  - Run against the corpus with `lower-memory` first in both pipelines,
+    every `assets/ok` fixture's run output matched the slot pipeline's.
 
 ### M6. The post-elaboration pipeline runs on lowered MIR (R2871)
 

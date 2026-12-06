@@ -1856,9 +1856,12 @@ pub(super) fn verify_lowered_memory(
         instruction,
         MirInstr::PopLoad { .. } | MirInstr::PopStore { .. }
     );
+    // A load or store reads through a `!lit.ref` too, and through a
+    // `Pointer`, which upstream flattens to its one `!kgen.pointer` field
+    // (`SingletonTypeHelper`).
     let pointee = |reg: Reg| match cx.reg_ty(reg).map(Ty::kind) {
         Some(TyKind::KgenPointer { element, .. }) => Some(element),
-        Some(TyKind::Ref(reference)) if accessed => Some(&reference.referent),
+        Some(address) if accessed => address.address_parts().map(|(element, _)| element),
         _ => None,
     };
     let mut check_address = |reg: Reg, what: &str| {

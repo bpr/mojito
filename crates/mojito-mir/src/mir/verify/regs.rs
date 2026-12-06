@@ -120,9 +120,15 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
     }
 }
 
-/// The registers an instruction reads (operands, arguments, stored values, and
-/// place index registers). Region ops' blocks are walked separately.
+/// The registers an instruction reads (operands, arguments, stored values,
+/// place index registers, and the address a lowered error slot names).
+/// Region ops' blocks are walked separately.
 pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
+    let error = match instruction {
+        MirInstr::Try { error, .. } => *error,
+        other => other.raise_edge().map(|raises| raises.error),
+    };
+    out.extend(error.and_then(crate::mir::ErrorSlot::address));
     match instruction {
         MirInstr::EstablishLoans { loans, .. } => {
             for loan in loans {

@@ -446,7 +446,11 @@ impl Rewrite {
                         }));
                         if load.whole {
                             let values = load.parts.iter().map(|&(_, value)| value).collect();
-                            out.push(if split.parts.first().is_some_and(|part| part.array) {
+                            let array = function
+                                .reg_types
+                                .get(&dest.0)
+                                .is_some_and(|ty| matches!(ty.kind(), TyKind::PopArray { .. }));
+                            out.push(if array {
                                 MirInstr::MakeArray {
                                     dest: *dest,
                                     elems: values,

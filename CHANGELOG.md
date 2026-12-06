@@ -1483,6 +1483,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `inline-parametric`, `automatic-inline`, and `lower-arg-conventions`
+  now also run on MIR that `lower-memory` lowered, the fifth slice of
+  `docs/memory-lowering-plan.md` (M5, R2870). The inliner binds a lowered
+  callee's entry registers to the call's operands or their addresses,
+  `out self` to a caller allocation, and its error allocation to the
+  call's raise-edge storage. `lower-arg-conventions` loads a
+  register-passable operand with `pop.load`. A raise edge's error address
+  is now an operand of its instruction, as upstream's is. No pipeline runs
+  these forms on lowered MIR yet.
 - `stack-reuse` now also runs on MIR that `lower-memory` lowered, as a
   port of upstream's `StackReuse.cpp` that follows an allocation's GEPs,
   offsets, and bitcasts as aliases of it, the fourth slice of

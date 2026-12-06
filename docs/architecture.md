@@ -465,8 +465,13 @@ by-value parameter its value as the program's calls do, and which
 slot-form concrete MIR itself (R2875). `sroa` and `mem-2-reg` dispatch on
 a body's form (`MirFunction::is_lowered`): on a lowered body they run
 their ports of upstream's `SROA.cpp` and `Mem2Reg.cpp` over the
-allocations, which no pipeline reaches until `lower-memory` moves earlier
-(`docs/memory-lowering-plan.md`, M6). The corpus binary's `artifact` group
+allocations. `inline-parametric` and `automatic-inline` splice a callee
+that is lowered and no slot-form body (`MirFunction::is_lowered_only`)
+with their lowered form (`inline_parametric/lowered.rs`), which binds each
+entry register as `mir::parameter_bindings` passes its parameter, and
+`lower-arg-conventions` loads a lowered body's register-passable operands
+with `pop.load`. No pipeline reaches these forms until `lower-memory` moves
+earlier (`docs/memory-lowering-plan.md`, M6). The corpus binary's `artifact` group
 compares the production run with the serialized artifact's run per fixture.
 
 `CompiledProgram::emit_mir` serializes the artifact program

@@ -224,6 +224,8 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod lowered;
+
 pub const INLINE_PARAMETRIC: CallGraphPass = CallGraphPass {
     name: "inline-parametric",
     follows: |declaration, _| is_inlined_before_elaboration(declaration),
@@ -281,6 +283,9 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// trivial copy keeps. A splice of a program body that had already been
 /// cleaned, as the pin's second run splices one, is priced as that body.
 pub fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
+    if callee.is_lowered_only() {
+        return lowered::inline_cost(callee);
+    }
     let mut walk = CostWalk::new(callee, declarations);
     walk.allocas()
         + callee
@@ -353,6 +358,9 @@ pub fn inline_calls(
     callees: &Callees<'_>,
     admission: Admission,
 ) -> bool {
+    if function.is_lowered_only() {
+        return lowered::inline_calls(function, declarations, callees, admission);
+    }
     let mut reads = vec![0; function.n_regs as usize];
     count_register_reads(&mut function.body, &mut reads);
     let function_values = callable_targets(function);
@@ -970,6 +978,20 @@ impl<'c> Inliner<'_, 'c> {
             if !instruction_regions(&caller.instrs[index]).is_empty() {
                 changed |= self.instruction_regions(&mut caller.instrs[index]);
             }
+            // A body that is both forms at once takes a lowered callee as a
+            // lowered body does.
+            if self.function.is_lowered()
+                && let Some(at) = lowered::inline_call(
+                    self.function,
+                    caller,
+                    index,
+                    (self.declarations, self.callees, self.admission),
+                )
+            {
+                changed = true;
+                index = at + usize::from(matches!(self.admission, Admission::Automatic { .. }));
+                continue;
+            }
             let store = self.setter_call(&mut caller.instrs[index]);
             let (regs, vars) = (self.function.n_regs, self.function.n_vars);
             let raises = caller.instrs[index].raise_edge().cloned();
@@ -1349,7 +1371,10 @@ impl<'c> Inliner<'_, 'c> {
             }
             _ => return None,
         };
-        let full = self.callees.body(&target)?;
+        let full = self
+            .callees
+            .body(&target)
+            .filter(|full| !full.is_lowered_only())?;
         let full_declaration = self.scoped_declaration(&target)?;
         // A direct call names the generator without its removed arguments,
         // as upstream's `RemoveUnusedParams` rewrote it, and passes no
@@ -3044,9 +3069,9 @@ fn pointee_results(
 
 /// Add to `returned` each value a region result it holds merges, at any
 /// depth: what a `break` of `block` carries for a loop result, each
-/// operand and `continue` value defining a loop argument, and what each
-/// arm of an `if` yields for its result, the merges a structured body's
-/// returns lower to. Outer regions go first, so a nested region's result
+/// operand and `continue` value defining a loop argument, what each arm
+/// of an `if` yields for its result, and both cases of a `pop.select`, the
+/// merges a structured body's returns lower to. Outer regions go first, so a nested region's result
 /// an outer one merges brings its own values. Returns the region results
 /// and arguments so expanded.
 fn carried_values(block: &mut MirBlock, returned: &mut Vec<Reg>) -> HashSet<u32> {
@@ -3098,6 +3123,15 @@ fn carried_values(block: &mut MirBlock, returned: &mut Vec<Reg>) -> HashSet<u32>
                         }
                     }
                 }
+            }
+            MirInstr::Select {
+                dest,
+                on_true,
+                on_false,
+                ..
+            } if returned.contains(dest) => {
+                merged.insert(dest.0);
+                returned.extend([*on_true, *on_false]);
             }
             _ => {}
         }

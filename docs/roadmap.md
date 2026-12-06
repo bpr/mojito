@@ -81,16 +81,6 @@ stores in R2866–R2875, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2870 M5: The inliner and `lower-arg-conventions` cannot run on
-  lowered MIR**
-
-  M5 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-  - The inliner binds a lowered callee by substituting an argument for its
-    entry register. An `out` result is the caller's allocation.
-  - `lower-arg-conventions` loads through entry registers.
-  - Depends on R2869.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2871 M6: The post-elaboration pipeline still runs on slots**
 
   M6 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
@@ -102,7 +92,10 @@ stores in R2866–R2875, one entry per slice of
     memory-only local copied from another keeps one allocation in concrete
     MIR, as the lowered `stack-reuse` already does in
     `tests/mir_passes/stack-reuse/lowered_view_reads.mir`.
-  - Depends on R2870 and R2875.
+  - With `lower-memory` moved first in both pipelines, every `assets/ok`
+    fixture's run output already matched the slot pipeline's on the VM
+    (checked when R2870 landed).
+  - Depends on R2875.
   - Model: Opus, Not Planned.
 
 - [ ] **R2872 M7: The elaborator still runs on slots**

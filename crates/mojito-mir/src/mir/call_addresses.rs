@@ -411,6 +411,11 @@ pub fn addressed_receiver(operand: &Ty) -> Option<&RefTy> {
 /// ([`MirInstr::take_place`]) just before the call, as upstream's pass
 /// passes a `DeinitMem` operand as an owned value there, and a `ref.make`
 /// the call alone read is retired. Returns whether any operand was read.
+///
+/// In a body `lower-memory` lowered ([`MirFunction::is_lowered`]) the
+/// read is a `pop.load` through the operand, and the take of a `deinit`
+/// receiver a `pop.load` through the address the receiver passes, as a
+/// move is a load there.
 pub fn load_register_passable_operands(
     function: &mut MirFunction,
     declarations: &MirDeclarations,
@@ -423,10 +428,12 @@ pub fn load_register_passable_operands(
     let mut reads = vec![0; function.n_regs as usize];
     count_register_reads(&mut function.body, &mut reads);
     let mut retired = Vec::new();
+    let lowered = function.is_lowered();
     let changed = load_in_blocks(
         &mut function.body,
         &function.reg_types,
         &mut LoadContext {
+            lowered,
             declarations,
             callees: &callees,
             next: &mut next,
@@ -1871,6 +1878,8 @@ fn forward_operands(block: &mut MirBlock, forwards: &HashMap<u32, Reg>) {
 }
 
 struct LoadContext<'a, 'b> {
+    /// Whether the body is lowered, where a read or take is a `pop.load`.
+    lowered: bool,
     declarations: &'a MirDeclarations,
     callees: &'a Callees<'b>,
     next: &'a mut u32,
@@ -1984,19 +1993,31 @@ fn take_register_passable_receiver(
     let Some(reference) = reg_types.get(&recv.0).and_then(addressed_receiver) else {
         return;
     };
-    let Some(place) = context.made.get(&recv.0) else {
+    let take = |taken: Reg| {
+        if context.lowered {
+            return Some(MirInstr::PopLoad {
+                dest: taken,
+                pointer: *recv,
+            });
+        }
+        context
+            .made
+            .get(&recv.0)
+            .map(|place| MirInstr::take_place(taken, place.clone()))
+    };
+    let taken = Reg(*context.next);
+    let Some(take) = take(taken) else {
         return;
     };
     if !context.declarations.register_passable(&reference.referent) {
         return;
     }
-    let taken = Reg(*context.next);
     *context.next += 1;
     context
         .types
         .push((taken.0, reference.referent.clone(), recv.0));
-    loads.push(MirInstr::take_place(taken, place.clone()));
-    if context.reads.get(recv.0 as usize) == Some(&1) {
+    loads.push(take);
+    if !context.lowered && context.reads.get(recv.0 as usize) == Some(&1) {
         context.retired.push(recv.0);
     }
     *recv = taken;
@@ -2049,9 +2070,16 @@ fn read_operand(
     context
         .types
         .push((loaded.0, reference.referent.clone(), register.0));
-    loads.push(MirInstr::ReadRef {
-        dest: loaded,
-        reference: *register,
+    loads.push(if context.lowered {
+        MirInstr::PopLoad {
+            dest: loaded,
+            pointer: *register,
+        }
+    } else {
+        MirInstr::ReadRef {
+            dest: loaded,
+            reference: *register,
+        }
     });
     *register = loaded;
 }

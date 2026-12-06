@@ -65,12 +65,20 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// `deinit`-receiver call) of a value a part of which some path reaching
 /// it has ended, and every end of an owned register some path reaching it
 /// has ended.
+///
+/// A body `lower-memory` lowered ([`MirFunction::is_lowered_only`]) has
+/// neither: it keeps no slot, and a move there is a plain load, as
+/// upstream's `CheckLifetimes` runs before `LowerLIT` and nothing tracks a
+/// value's ownership after it.
 pub(super) fn verify_slot_ends(
     name: &str,
     function: &MirFunction,
     declarations: &MirDeclarations,
     errors: &mut Vec<String>,
 ) {
+    if function.is_lowered_only() {
+        return;
+    }
     let owned = RegisterEnds::new(function, declarations);
     if owned.is_empty() && !ends_slots(&function.body, owned.addresses()) {
         return;
