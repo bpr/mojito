@@ -19,6 +19,7 @@ use super::cse::CSE;
 use super::dead_arguments::DEAD_ARGUMENT_ELIMINATION;
 use super::dead_symbols::ELIMINATE_DEAD_CONCRETE_SYMBOLS;
 use super::duplicate_functions::ELIMINATE_DUPLICATE_FUNCTIONS;
+use super::lower_lit::LOWER_MEMORY;
 use super::mem2reg::{LOWER_ARG_CONVENTIONS, MEM_2_REG};
 use super::pre_elaboration::{Pass, ProgramPass, run_call_graph_pass};
 use super::sccp::SCCP;
@@ -26,11 +27,16 @@ use super::sroa::SROA;
 use mojito_common::timing;
 use mojito_mir::mir::{MirDeclarations, MirFunction, MirProgram};
 
-/// The post-elaboration pipeline, in order. It holds no program pass: the
-/// symbol passes around it run separately ([`ELABORATED_SYMBOL_PASSES`]).
+/// The post-elaboration pipeline, in order. It holds no program pass that
+/// removes a function: the symbol passes around it run separately
+/// ([`ELABORATED_SYMBOL_PASSES`]).
 ///
-/// It is upstream's first optimization pipeline after elaboration as Mojito
-/// adopts it: `LowerArgConventions` (its callee half, which stores each
+/// It opens with `lower-memory`, the memory half of upstream's `LowerLIT`,
+/// which Mojito runs after elaboration, so every pass after it reads
+/// stack allocations, GEPs, loads, and stores, as upstream's do.
+///
+/// The rest is upstream's first optimization pipeline after elaboration as
+/// Mojito adopts it: `LowerArgConventions` (its callee half, which stores each
 /// register-passable argument into a temporary) and `Mem2Reg` on every
 /// function, then `AutomaticInline` with its nested function pipeline
 /// (`automatic-inline`), then the guaranteed `SROA`, `Mem2Reg`, and
@@ -38,6 +44,7 @@ use mojito_mir::mir::{MirDeclarations, MirFunction, MirProgram};
 /// `CSEPass`. Upstream's `RaiseForLoops` and `LoopUnrolling` between those
 /// two runs are not ported.
 pub const POST_ELABORATION_PIPELINE: &[Pass] = &[
+    Pass::Bodies(LOWER_MEMORY),
     Pass::Body(LOWER_ARG_CONVENTIONS),
     Pass::Body(MEM_2_REG),
     Pass::CallGraph(AUTOMATIC_INLINE),
@@ -54,12 +61,14 @@ pub const POST_ELABORATION_PIPELINE: &[Pass] = &[
 /// The pipeline the driver runs over the concrete program with the pre-
 /// and post-elaboration pipelines off.
 ///
-/// It is upstream's lowering that holds at every optimization level:
+/// It opens with `lower-memory`, as [`POST_ELABORATION_PIPELINE`] does, then
+/// runs upstream's lowering that holds at every optimization level:
 /// `lower-arg-conventions` loads each by-address `read` operand an instance
 /// proves register-passable (upstream's `imm_mem` lowered to `imm`), then
 /// `always-inline` inlines each `@always_inline` callee, in upstream's
 /// order.
 pub const MANDATORY_PIPELINE: &[Pass] = &[
+    Pass::Bodies(LOWER_MEMORY),
     Pass::Body(LOWER_ARG_CONVENTIONS),
     Pass::CallGraph(ALWAYS_INLINE),
 ];
@@ -154,6 +163,11 @@ fn run_concrete_pipeline(
         let _pass = timing::span(pass.name());
         match pass {
             Pass::Program(_) => {}
+            Pass::Bodies(pass) => {
+                for row in (pass.run)(functions, declarations) {
+                    changed[row] = true;
+                }
+            }
             Pass::Body(pass) => {
                 for ((name, function), changed) in functions.iter_mut().zip(&mut changed) {
                     // Module-scope (`__toplevel__`) variables keep their

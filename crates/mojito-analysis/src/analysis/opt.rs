@@ -59,6 +59,9 @@ pub fn opt(
     for pass in passes {
         match pass {
             Pass::Program(pass) => (pass.run)(&mut program, &[]),
+            Pass::Bodies(pass) => {
+                (pass.run)(&mut program.functions, &program.declarations);
+            }
             Pass::CallGraph(pass) => {
                 run_call_graph_pass(pass, &mut program.functions, &program.declarations, None);
             }

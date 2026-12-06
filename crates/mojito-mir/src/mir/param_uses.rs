@@ -491,13 +491,14 @@ pub fn erase_forward_chains(
 }
 
 /// Retire the storage no instruction of `function` names any more, which an
-/// erasure left behind: a register's type is dropped, and a local slot takes
+/// erasure left behind: a register's type is dropped (an entry register's
+/// never, as the entry defines it), and a local slot takes
 /// the `Int` placeholder erased callable storage takes and binds no
 /// reference. Neither then names
 /// a parameter an instance removed.
 pub fn retire_unnamed_storage(function: &mut MirFunction) {
     let reads = register_reads(function);
-    let mut defined = HashSet::new();
+    let mut defined: HashSet<u32> = function.entry_regs.iter().map(|reg| reg.0).collect();
     defined_registers(&function.body, &mut defined);
     function.reg_types.retain(|reg, _| {
         defined.contains(reg) || reads.get(*reg as usize).is_some_and(|count| *count > 0)

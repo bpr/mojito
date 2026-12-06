@@ -286,7 +286,9 @@ fn view(instruction: &MirInstr) -> Option<(Reg, Reg)> {
             dest, container, ..
         } => Some((*dest, *container)),
         MirInstr::ArrayGep { dest, array, .. } => Some((*dest, *array)),
-        MirInstr::PointerBitcast { dest, value } => Some((*dest, *value)),
+        MirInstr::PointerBitcast { dest, value } | MirInstr::PointerConvert { dest, value } => {
+            Some((*dest, *value))
+        }
         MirInstr::Pop {
             dest,
             op: PopOp::Offset,
@@ -312,6 +314,10 @@ fn rebased(mut instruction: MirInstr, dest: Reg, base: Reg) -> MirInstr {
             ..
         }
         | MirInstr::PointerBitcast {
+            dest: at,
+            value: from,
+        }
+        | MirInstr::PointerConvert {
             dest: at,
             value: from,
         } => {

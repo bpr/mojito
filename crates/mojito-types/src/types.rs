@@ -5969,6 +5969,18 @@ pub fn erase_origin_arguments(ty: &Ty) -> Ty {
     }
 }
 
+/// `ty` as upstream's `LowerLIT` types a value.
+///
+/// Its origins are erased ([`erase_origins`]), each `!lit.ref` is the
+/// `!kgen.pointer` to its referent, and each `!lit.ref.pack` is the
+/// `!kgen.struct` of its elements' pointers ([`ref_pack_pointers`]).
+///
+/// Two types it maps to one type are one type after `LowerLIT`, so a load
+/// or store of one through an address of the other needs no bitcast.
+pub fn lit_lowered_type(ty: &Ty) -> Ty {
+    lower_lit_references(&erase_origins(ty))
+}
+
 /// `ty` with every struct origin argument unbound and every pointer origin
 /// static.
 ///
@@ -11123,6 +11135,30 @@ impl TyRewrite for BinderFinder<'_> {
                     .any(|ty| names_binder(ty, self.binder));
         });
         Ok(expr.clone())
+    }
+}
+
+/// `ty` with each `!lit.ref` and `!lit.ref.pack` in it lowered to
+/// `!kgen.pointer`s, as [`lit_lowered_type`] lowers them.
+fn lower_lit_references(ty: &Ty) -> Ty {
+    let recur = lower_lit_references;
+    match ty.kind() {
+        TyKind::Ref(reference) => {
+            Ty::kgen_pointer(recur(&reference.referent), reference.address_space.clone())
+        }
+        TyKind::LitRefPack { elements, .. } => TyKind::Tuple(
+            elements
+                .iter()
+                .map(|element| Ty::kgen_pointer(recur(element), AddressSpaceSlot::GENERIC))
+                .collect(),
+        )
+        .into(),
+        TyKind::KgenPointer {
+            element,
+            address_space,
+        } => Ty::kgen_pointer(recur(element), address_space.clone()),
+        TyKind::Tuple(elements) => TyKind::Tuple(elements.iter().map(recur).collect()).into(),
+        _ => ty.clone(),
     }
 }
 

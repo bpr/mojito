@@ -18,8 +18,9 @@
 //! their error slot's allocation, and a closure the addresses of the
 //! places it captures.
 //!
-//! It runs last, over each concrete program the VM runs: the program's,
-//! and each compile-time application's fragment. An access the lowering
+//! It runs first in the concrete pipelines, over the elaborator's output,
+//! and again before each backend, which admits what those pipelines
+//! lowered and lowers each compile-time application's fragment. An access the lowering
 //! cannot address becomes an `unsupported` op, which traps only when
 //! reached.
 
@@ -30,7 +31,7 @@ use crate::mir::{
 };
 use mojito_hir::hir::VarId;
 use mojito_types::mlir::PopOp;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type};
 use std::collections::HashMap;
 
 /// Lower every function of the concrete `program` and admit the result as
@@ -41,29 +42,45 @@ use std::collections::HashMap;
 /// The findings of [`crate::mir::verify::verify_lowered`].
 pub fn lower_memory(program: ConcreteMir) -> Result<LoweredMir, Vec<String>> {
     let mut program = program.into_program();
-    lower_program_memory(&mut program);
+    let MirProgram {
+        functions,
+        declarations,
+        ..
+    } = &mut program;
+    lower_functions_memory(functions, declarations);
     LoweredMir::verified(program)
 }
 
-/// Lower every function of `program` in place, as [`lower_memory`] does.
+/// Lower each of `functions` that is not lowered already
+/// ([`MirFunction::is_lowered_only`]), and return the index of each
+/// function lowered, ascending.
 ///
-/// Neither the program's concreteness nor its lowering is verified: this
-/// is the `lower-memory` pass a pass test names, which writes a case in
-/// lowered form.
-pub fn lower_program_memory(program: &mut MirProgram) {
-    let bindings: HashMap<String, Vec<ParameterBinding>> = program
-        .functions
+/// It reads every function's parameter bindings first. It is the
+/// `lower-memory` pass at the head of the concrete pipelines. A lowered
+/// body is left alone, so the lowering before each backend admits what
+/// those pipelines already lowered.
+pub fn lower_functions_memory(
+    functions: &mut [(String, MirFunction)],
+    declarations: &MirDeclarations,
+) -> Vec<usize> {
+    let bindings: HashMap<String, Vec<ParameterBinding>> = functions
         .iter()
         .map(|(name, function)| {
             (
                 name.clone(),
-                parameter_bindings(name, function, &program.declarations),
+                parameter_bindings(name, function, declarations),
             )
         })
         .collect();
-    for (name, function) in &mut program.functions {
-        lower_function(name, function, &program.declarations, &bindings);
-    }
+    functions
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, (_, function))| !function.is_lowered_only())
+        .map(|(at, (name, function))| {
+            lower_function(name, function, declarations, &bindings);
+            at
+        })
+        .collect()
 }
 
 /// Lower `function`, named `name`, whose callees bind their parameters as
@@ -772,7 +789,8 @@ impl Lowering<'_> {
 
     /// `address` as a `!kgen.pointer` to `element`: itself when it is
     /// one, else retyped from the `!lit.ref` or `Pointer` it is, and
-    /// bitcast when it addresses another type.
+    /// bitcast when it addresses another type than `LowerLIT` makes of
+    /// `element` ([`lit_lowered_type`]).
     fn pointer_to(
         &mut self,
         address: Reg,
@@ -811,7 +829,9 @@ impl Lowering<'_> {
             dest
         };
         let target = space.unwrap_or_else(|| space_of.clone());
-        if found == *element && target == space_of {
+        if target == space_of
+            && (found == *element || lit_lowered_type(&found) == lit_lowered_type(element))
+        {
             return Ok(pointer);
         }
         let dest = self.fresh(Ty::kgen_pointer(element.clone(), target));

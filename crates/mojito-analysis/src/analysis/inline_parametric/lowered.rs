@@ -20,6 +20,10 @@
 //!   result, upstream's `lit.var.decl` of it, which the call's register
 //!   loads past the body, on the normal path alone.
 //!
+//! A concrete call's spread operand is the variadic pack its collector
+//! parameter takes, bound positionally like any other operand, as both
+//! backends bind it.
+//!
 //! The callee's error slot is the storage the call's raise edge writes, or
 //! the caller's own when the call has none, as the callee's raises write
 //! the error argument the call passes it; the allocation the callee made
@@ -27,6 +31,11 @@
 //! ([`splice_region`]): in a loop labelled `INLINED_CF_SCOPE`, whose
 //! returns, and raises when the call has an edge, break it.
 //!
+//! An operand whose type is not the parameter's as a load or store sees
+//! it ([`accessible_as`]) keeps the call.
+//!
+//! A callee that is both forms at once (no parameter, slot, or
+//! allocation: [`MirFunction::is_lowered`]) is spliced as a lowered one.
 //! A call of any other shape stays a call: one naming a slot-form callee
 //! or one with compile-time parameters, which only the slot form binds; one
 //! passing a reference where the callee takes the parameter by value, which
@@ -38,6 +47,7 @@ use super::{
     extend_source_locations, merge_callee_removals, record_lowered_callees, references_and_returns,
     result_of, splice_region, structured_back_edges,
 };
+use mojito_mir::mir::verify::accessible_as;
 use mojito_mir::mir::{
     ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirInstr, ParameterBinding, Reg,
     fresh_register, instruction_regions, instruction_regions_mut, instruction_regs_mut,
@@ -83,7 +93,7 @@ pub(super) fn inline_call(
         param_arg_regs,
         receiver: None,
         instantiated_args,
-        spread: None,
+        spread: _,
     } = &block.instrs[index]
     else {
         return None;
@@ -92,9 +102,7 @@ pub(super) fn inline_call(
         return None;
     }
     let name = func.0.as_str();
-    let callee = callees
-        .body(name)
-        .filter(|callee| callee.is_lowered_only())?;
+    let callee = callees.body(name).filter(|callee| callee.is_lowered())?;
     let declaration = declarations.function(name)?;
     if !declaration.param_decls.is_empty() || !admission.admits(declaration, callee, declarations) {
         return None;
@@ -300,8 +308,13 @@ fn entry_bindings(
                 ParameterBinding::Value if is_address(operand_ty) && !is_address(entry_ty) => {
                     return None;
                 }
-                ParameterBinding::Value => EntryBinding::Operand(operand),
-                _ if !is_address(operand_ty) => EntryBinding::Stored(operand),
+                ParameterBinding::Value => {
+                    accessible_as(operand_ty, entry_ty).then_some(EntryBinding::Operand(operand))?
+                }
+                _ if !is_address(operand_ty) => {
+                    let storage = entry_ty.kind().address_parts()?.0;
+                    accessible_as(operand_ty, storage).then_some(EntryBinding::Stored(operand))?
+                }
                 _ if operand_ty == entry_ty => EntryBinding::Operand(operand),
                 _ => EntryBinding::Converted(operand),
             })

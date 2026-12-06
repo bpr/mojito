@@ -3,7 +3,7 @@
 **Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. M1
 (R2866) landed 2026-12-05, and M2 (R2867) landed for the VM the same day,
 its native half (R2875) too. M3 (R2868), M4 (R2869), and M5 (R2870)
-landed the same day; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+landed the same day, and so did M6 (R2871); the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -400,6 +400,57 @@ Every slice that adds or removes an op bumps the MIR text schema.
   `MANDATORY_PIPELINE`, which now run M3–M5's forms.
 - Acceptance: run output is unchanged across the corpus. A `measure`
   ratchet change is filed as the batch runner files one.
+- As landed:
+  - `LOWER_MEMORY` is a `BodiesPass`, a new pass kind that reads every
+    body before it rewrites any, as upstream's `LowerLIT` is a module
+    pass. It runs `mir::lower_functions_memory`, which reads each
+    function's parameter bindings and then lowers each body
+    `MirFunction::is_lowered_only` does not answer. So the lowering
+    before each backend (`mir::lower_memory`) admits what the pipelines
+    lowered, and still lowers each compile-time fragment.
+  - The automatic inliner's nested pipeline already holds `stack-reuse`,
+    so its lowered form runs on concrete MIR: R2074's probe, an inlined
+    `ref self` accessor reading a field of a memory-only local copied
+    from another, keeps one allocation.
+  - `dead-argument-elimination`, a symbol pass after the pipeline, reads
+    a lowered body: a parameter is used when something reads its entry
+    register (`mir::read_entry_registers`), as upstream's pass asks
+    `use_empty`, and `retire_parameters` removes a lowered parameter's
+    entry register instead of renumbering slots.
+  - Two types `LowerLIT` makes one (`types::lit_lowered_type`: origins
+    erased, a `!lit.ref` a `!kgen.pointer`, a `!lit.ref.pack` the struct
+    of its pointers) are one type to the lowered passes. `lower-memory`
+    writes no bitcast between them, `pop.load` and `pop.store` verify
+    across them, and `mem-2-reg` promotes across them. Without this, an
+    `llvm_intrinsic` argument read through a `VariadicPack`'s stored pack
+    stayed a load, and the pin's `immarg` rule refused 42 fixtures.
+  - A `pointer.convert` is an address cast in the use census, as
+    `LowerLIT` makes a reference cast its operand. `sroa` folds a
+    round trip through one, and `stack-reuse` reads one as a view.
+  - An entry register's type survives `retire_unnamed_storage`, as the
+    entry defines it. The VM sizes a by-address parameter's storage from
+    that type.
+  - The lowered splice binds a concrete call's spread operand
+    positionally, as both backends do. So an `@always_inline` callee
+    taking `*messages` inlines, and its `call_location()` names the
+    caller (`assets/runtime_error/debug_assert_safe_mode_fails.mojo`).
+  - The lowered splice takes a callee that is both forms at once
+    (`MirFunction::is_lowered`), as `mem-2-reg` can leave one with no
+    allocation. So an `@inline(.always)` `caller_site()` still inlines and
+    reports its caller (`assets/ok/reflection_source_location.mojo`).
+  - It keeps a call whose operand is not the parameter's type as a load
+    or store sees it (`verify::accessible_as`). The elaborator spells a
+    homogeneous collector's `VariadicList` operand by its template name
+    and the parameter by its instance's (R2876).
+  - A lowered body has many more registers than its slot form had, so a
+    walk over an instruction's reads skips its results with one pass
+    (`mir::instruction_read_regs_mut`), and `cse` and
+    `hoist-trivial-invariants` drop region arguments from an
+    instruction's results through a set (`cse::defined_results`). Each
+    scan was quadratic in an `if`'s result count, and the 256-case
+    `union_many_cases` extension fixture timed out. `hlcf`'s condition
+    propagation asks whether an arm reads the condition with an
+    early-exit walk rather than a read count sized by the register count.
 
 ### M7. The elaborator runs on lowered MIR (R2872)
 

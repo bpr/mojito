@@ -38,7 +38,7 @@
 //! since every iteration of a loop then reads the one value.
 
 use super::canonicalize::definition_counts;
-use super::cse::region_arguments;
+use super::cse::{defined_results, region_arguments};
 use super::pre_elaboration::BodyPass;
 use mojito_common::timing;
 use mojito_mir::mir::verify::instruction_result_regs;
@@ -168,10 +168,7 @@ impl Walk<'_> {
             ordinal += 1;
             let arrived = self.regions(&mut block.instrs[index], depth);
             let instruction = &block.instrs[index];
-            let mut results = Vec::new();
-            instruction_result_regs(instruction, &mut results);
-            let arguments = region_arguments(instruction);
-            results.retain(|reg| !arguments.iter().any(|args| args.contains(reg)));
+            let mut results = defined_results(instruction);
             if let Some(raises) = instruction.raise_edge() {
                 undecided.insert(raises.flag.0, results);
                 results = Vec::new();

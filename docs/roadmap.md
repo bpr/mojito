@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2876**.
+Next free ID: **R2879**.
 
 ## Ordered Work
 
@@ -66,21 +66,51 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2871 M6: The post-elaboration pipeline still runs on slots**
+- [ ] **R2876 The elaborator spells a homogeneous collector's
+  `VariadicList` operand by its template name**
 
-  M6 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-  - `lower-memory` moves to the start of `POST_ELABORATION_PIPELINE` and
-    `MANDATORY_PIPELINE`.
-  - Acceptance: an unchanged release run sweep. A `measure` change is
-    filed.
-  - Probe (from R2074): an inlined `ref self` accessor reading a field of a
-    memory-only local copied from another keeps one allocation in concrete
-    MIR, as the lowered `stack-reuse` already does in
-    `tests/mir_passes/stack-reuse/lowered_view_reads.mir`.
-  - With `lower-memory` moved first in both pipelines, every `assets/ok`
-    fixture's run output already matched the slot pipeline's on the VM
-    (checked when R2870 landed).
-  - Depends on R2875.
+  A spread call's collector operand keeps the template's struct name,
+  `VariadicList[true, …, String, true]`, while the instance's parameter is
+  spelled by the instance's name, `VariadicList$mono$Vtrue$TString$Vtrue`.
+  Upstream has one type for both.
+  - The lowered splice (`analysis/inline_parametric/lowered.rs`) keeps
+    such a call, since storing the operand into the parameter's storage
+    fails `pop.store` verification (`verify::accessible_as`).
+  - Probe: `assets/ok/bracket_function_application.mojo`'s
+    `Writable.write_to$mono$TPoint$TString` keeps its call of
+    `Array$mono$TString$V1.__init__…__list_literal__`, whose operand
+    `%r215` is spelled `VariadicList`.
+  - Admitting such a call in `entry_bindings` fails verification in
+    eight `assets/ok` fixtures: this one, `print_library_keywords`,
+    `repr_library_function`, `string_format_declared`,
+    `where_refined_bound_members`, `writable_extra_write_to_overload`,
+    `writable_string_writer_type`, and `writable_trait_library`.
+  - Fix: respell the collector's type to its instance in the elaborator
+    (`crates/mojito-native/src/native/mono/spread.rs`), as it respells
+    every other struct type.
+  - Found while landing R2871 (2026-12-05).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2878 `canonicalize` re-walks a whole lowered body every round**
+
+  Since R2871, `assets/extensions/ok/union_many_cases.mojo` compiles in
+  78 s in release, against 69 s for the slot-form pipeline. The added
+  time is in the concrete pipeline's `automatic-inline`.
+  - Post-elaboration takes 13.8 s against 4 s. Most of it is the nested
+    `canonicalize` the inliner runs after each splice, in `hlcf` and
+    `forward_copies`.
+  - Each `hlcf_patterns` round, and each `canonicalize` round around it,
+    recounts every register's reads and definitions over the whole body
+    and allocates per-register tables. A lowered body has more registers
+    and instructions than its slot form, and the 256-case dispatch takes
+    many rounds.
+  - Post-elaboration grows 14× from a copy of the fixture cut to 64
+    cases to the full 256, against 6× before.
+  - Fix: follow upstream's greedy pattern driver, which keeps a worklist
+    of changed ops and their users rather than rescanning the function.
+  - Found while landing R2871 (2026-12-05).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2872 M7: The elaborator still runs on slots**
@@ -699,6 +729,34 @@ How much generic instantiation multiplies a program, and proof that a pass
 which shrinks it changes no program's behavior. The passes it serves are in
 the `pmir` track, staged in
 [`docs/pre-elaboration-optimization-plan.md`](pre-elaboration-optimization-plan.md).
+
+- [ ] **R2877 Concrete instructions grew by 359918 instructions (+4.76%) in R2871**
+
+  Running the post-elaboration pipeline on lowered MIR counts each slot
+  op as the stack allocations, GEPs, loads, and stores that replace it.
+  - Concrete instructions went from 7554951 to 7914869 over the 2002
+    fixtures both binaries elaborate. Concrete functions fell from 91240
+    to 88274, since the lowered splice inlines more.
+  - 1068 fixtures grew and 929 shrank. Largest per-fixture growth:
+    `assets/ok/path_operations.mojo` +10811,
+    `assets/ok/tempfile_mkdtemp.mojo` +9627,
+    `assets/ok/file_handle_roundtrip.mojo` +7732,
+    `assets/ok/with_multiple.mojo` +6787,
+    `assets/ok/with_statement.mojo` +6592,
+    `assets/ok/file_descriptor_stdout_order.mojo` +6461,
+    `benchmarks/compile/trait_defaults.mojo` +6148,
+    `assets/ok/simd_reductions_float.mojo` +6126,
+    `assets/ok/simd_pow_dunders.mojo` +5818, and
+    `assets/ok/simd_reductions_int.mojo` +5726.
+  - Measured with `scripts/instantiation-report --bin` on release
+    binaries built from da783de01 and from R2871's tree. The committed
+    `benchmarks/instantiation.tsv` predates both, so it was not refreshed.
+  - Lever: compare a top fixture's concrete MIR before and after, find
+    the loads and stores `mem-2-reg` and `sroa` leave, and teach the pass
+    to fold them, with a case under `tests/mir_passes/`.
+  - Found while landing R2871 (2026-12-05).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2523 Concrete instructions grew by 306273 instructions (+5.48%) over batch 4**
 

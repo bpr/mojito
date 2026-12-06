@@ -91,7 +91,7 @@ each named by its accessor and each computed once:
 | Drop-elaborated MIR | `elaborated_mir()` | Parametric MIR with drops inserted and the pre-elaboration pipeline run, re-verified; may still be generic, and its control flow is still structured (one block per region) | The elaborator, beside an imported package's bodies |
 | Whole drop-elaborated MIR | `drop_elaborated_mir()` | `elaborated_mir()` with every package body joined, decoded, drop-elaborated, and through the pre-elaboration pipeline; the same program when nothing is imported | Native compiles of a named root (`pliron::compile_mir`) |
 | Artifact MIR | `artifact_mir()` | `elaborated_mir()` with only the package bodies the elaboration looked up joined (`SpecializedProgram::imported`), as a linked executable holds only what its entry points reach; requires `concrete_mir()` to succeed | `emit_mir` and the serialized artifact |
-| Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete` | The VM and the native backend |
+| Concrete MIR | `concrete_mir()` | The elaborator's entry-rooted output, a `SpecializedProgram` whose `mir::ConcreteMir` passed `verify_concrete`, lowered by `lower-memory` at the head of the post-elaboration (or mandatory) pipeline, so its bodies hold stack allocations, GEPs, loads, and stores, never a slot | The VM and the native backend |
 
 ### The Bundled Library Is An Imported Package
 
@@ -126,7 +126,7 @@ import (every compilation that links the bundled library):
     -> native::mono, which, when it first reaches a package body,
        lowers the body's unit (checked arena -> HIR region tree -> MIR),
        inserts its drops, and runs the pipeline then
-    -> lower-memory -> VM
+    -> lower-memory, then the post-elaboration pipeline -> VM
 ```
 
 - **The package file** (`mir::text::package`) is a header followed by
@@ -446,9 +446,21 @@ Source execution, artifact execution, and a native executable all elaborate
 from them. A native caller that wants another root (a scalar entry under
 test) names it to `mono::specialize`, through `pliron::compile_mir`.
 
-`Compiler::execute` lowers concrete MIR with `lower-memory`
-(`mir::lower_memory`) and runs the `LoweredMir` it returns through
-`Backend::run_lowered`, the VM's one executable entry: the VM interprets
+`lower-memory` (`analysis::LOWER_MEMORY`, `mir::lower_functions_memory`)
+opens both concrete pipelines, `POST_ELABORATION_PIPELINE` and
+`MANDATORY_PIPELINE`, so every pass after the elaborator reads lowered
+bodies, as upstream's passes after `LowerLIT` do, and so do the symbol
+passes after them: `dead-argument-elimination` keeps a lowered parameter
+whose entry register something reads (`mir::read_entry_registers`) and
+removes the others' entry registers. The lowered passes compare types
+as `LowerLIT` makes them (`types::lit_lowered_type`), so `lower-memory`
+bitcasts no address between two types that differ only in origins or in
+reading a `!lit.ref.pack` as its pointers, and the use census reads a
+`pointer.convert` as an address cast, as `LowerLIT` makes a reference
+cast its operand. `Compiler::execute` admits that
+program with `mir::lower_memory`, which lowers only a body not yet
+lowered (`MirFunction::is_lowered_only`), and runs the `LoweredMir` it
+returns through `Backend::run_lowered`, the VM's one executable entry: the VM interprets
 lowered concrete MIR and nothing else, which holds no variable slot and no
 place (`verify::verify_lowered`), each parameter an entry register and
 every memory access a `pop.stack_allocation`, a GEP, a `pop.load`, or a
@@ -470,8 +482,10 @@ that is lowered and no slot-form body (`MirFunction::is_lowered_only`)
 with their lowered form (`inline_parametric/lowered.rs`), which binds each
 entry register as `mir::parameter_bindings` passes its parameter, and
 `lower-arg-conventions` loads a lowered body's register-passable operands
-with `pop.load`. No pipeline reaches these forms until `lower-memory` moves
-earlier (`docs/memory-lowering-plan.md`, M6). The corpus binary's `artifact` group
+with `pop.load`. The concrete pipelines run these forms; the
+pre-elaboration pipeline and the elaborator still run on slots until
+`lower-memory` moves before them (`docs/memory-lowering-plan.md`, M7 and
+M8). The corpus binary's `artifact` group
 compares the production run with the serialized artifact's run per fixture.
 
 `CompiledProgram::emit_mir` serializes the artifact program

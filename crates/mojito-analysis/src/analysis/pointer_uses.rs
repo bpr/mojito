@@ -3,13 +3,12 @@
 //! `pop.stack_allocation` (`alloc->getUsers()`), and from the GEPs,
 //! offsets, loads, and bitcasts of its address.
 
-use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    Const, ErrorSlot, MirBlock, MirFunction, MirInstr, Reg, instruction_regions_mut,
-    instruction_regs_mut, terminator_regs,
+    Const, ErrorSlot, MirBlock, MirFunction, MirInstr, Reg, instruction_read_regs_mut,
+    instruction_regions_mut, terminator_regs,
 };
 use mojito_types::mlir::PopOp;
-use mojito_types::types::{Ty, TyKind, erase_origins};
+use mojito_types::types::{Ty, TyKind, lit_lowered_type};
 use std::collections::HashMap;
 
 /// The element type of the `!kgen.pointer` `reg` holds in `function`.
@@ -20,13 +19,14 @@ pub(super) fn pointee(function: &MirFunction, reg: Reg) -> Option<Ty> {
     }
 }
 
-/// Whether `reg` holds a value of `ty` in `function`, origins aside, as
-/// upstream's lowered types carry none.
+/// Whether `reg` holds a value of `ty` in `function` as upstream's types
+/// after `LowerLIT` see it: origins aside, and a reference as its pointer
+/// ([`lit_lowered_type`]).
 pub(super) fn typed(function: &MirFunction, reg: Reg, ty: &Ty) -> bool {
     function
         .reg_types
         .get(&reg.0)
-        .is_some_and(|found| erase_origins(found) == erase_origins(ty))
+        .is_some_and(|found| lit_lowered_type(found) == lit_lowered_type(ty))
 }
 
 /// How one instruction uses a register.
@@ -41,7 +41,9 @@ pub(super) enum PointerUse {
     /// `pop.array.gep` of the element the register `index` names into
     /// `dest`.
     ArrayGep { dest: Reg, index: Reg },
-    /// `pop.pointer.bitcast` of it into `dest`.
+    /// `pop.pointer.bitcast` or `pointer.convert` of it into `dest`: the
+    /// same address at another pointer type, as `LowerLIT` makes a
+    /// reference cast its operand.
     Bitcast { dest: Reg },
     /// `pop.offset` of it by the register `delta` into `dest`.
     Offset { dest: Reg, delta: Reg },
@@ -148,7 +150,7 @@ impl Census {
                     },
                 )
             }
-            MirInstr::PointerBitcast { dest, value } => {
+            MirInstr::PointerBitcast { dest, value } | MirInstr::PointerConvert { dest, value } => {
                 (*value, PointerUse::Bitcast { dest: *dest })
             }
             MirInstr::Pop {
@@ -188,15 +190,12 @@ impl Census {
                 },
             ),
             _ => {
-                let mut results = Vec::new();
-                instruction_result_regs(instruction, &mut results);
-                for reg in instruction_regs_mut(instruction) {
-                    if let Some(at) = results.iter().position(|result| result == reg) {
-                        results.swap_remove(at);
-                    } else {
-                        let reg = *reg;
-                        self.add(reg, region, PointerUse::Other);
-                    }
+                let reads: Vec<Reg> = instruction_read_regs_mut(instruction)
+                    .into_iter()
+                    .map(|reg| *reg)
+                    .collect();
+                for reg in reads {
+                    self.add(reg, region, PointerUse::Other);
                 }
                 return;
             }

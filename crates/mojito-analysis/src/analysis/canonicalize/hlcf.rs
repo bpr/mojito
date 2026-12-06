@@ -18,8 +18,9 @@ use mojito_common::timing;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, LoopLabel, MirBlock, MirDeclarations, MirElif, MirFunction, MirInstr, MirTerm, Reg,
-    count_register_reads, fresh_register, instruction_regions, instruction_regions_mut,
-    loop_breaks_mut, loop_continues_mut, replace_register_reads, resolve_replacements,
+    count_register_reads, fresh_register, instruction_read_regs_mut, instruction_regions,
+    instruction_regions_mut, loop_breaks_mut, loop_continues_mut, replace_register_reads,
+    resolve_replacements, terminator_regs,
 };
 use mojito_types::types::{Ty, TyKind, kgen_simd_ty, storage_ty};
 use std::collections::{HashMap, HashSet};
@@ -1435,9 +1436,21 @@ fn bool_constants(block: &MirBlock, definitions: &[u32], out: &mut HashMap<u32, 
 /// Whether some instruction or terminator of `block`, at any depth, reads
 /// `reg`.
 fn reads_register(block: &mut MirBlock, reg: Reg) -> bool {
-    let mut reads = vec![0_u32; reg.0 as usize + 1];
-    count_register_reads(block, &mut reads);
-    reads[reg.0 as usize] > 0
+    for instruction in &mut block.instrs {
+        if instruction_read_regs_mut(instruction)
+            .iter()
+            .any(|read| **read == reg)
+        {
+            return true;
+        }
+        if instruction_regions_mut(instruction)
+            .into_iter()
+            .any(|region| reads_register(region, reg))
+        {
+            return true;
+        }
+    }
+    terminator_regs(&block.term).contains(&reg)
 }
 
 /// Remove the elements of `values` at the ascending positions `at` and

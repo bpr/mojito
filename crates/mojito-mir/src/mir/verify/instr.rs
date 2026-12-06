@@ -1840,7 +1840,8 @@ fn verify_array_gep(cx: &InstrCx<'_>, dest: Reg, array: Reg, index: Reg, errors:
 /// is a `!kgen.pointer` (a `pop.load` or `pop.store` also takes a
 /// `!lit.ref`, whose origin erases at the waist, as `ref.read` and
 /// `ref.write` merged into them), and a result or stored value is typed as
-/// the element it addresses. `pop.stack_allocation`'s result is a
+/// the element it addresses, or one `LowerLIT` makes the same type
+/// (`lit_lowered_type`). `pop.stack_allocation`'s result is a
 /// `!kgen.pointer`; `kgen.struct.gep` indexes a field of the struct its
 /// operand addresses, and `pop.variant.bitcast` an alternative of the
 /// `Variant`; `pop.variant.discr_gep` addresses the tag, at the variant
@@ -1884,7 +1885,7 @@ pub(super) fn verify_lowered_memory(
                 return;
             };
             if let Some(found) = cx.reg_ty(*dest)
-                && !types_compatible(found, element)
+                && !super::accessible_as(found, element)
             {
                 errors.push(format!(
                     "{prefix}: pop.load result has type {found}, not the element type {element}"
@@ -1897,7 +1898,7 @@ pub(super) fn verify_lowered_memory(
                 return;
             };
             if let Some(found) = cx.reg_ty(*value)
-                && !types_compatible(found, element)
+                && !super::accessible_as(found, element)
             {
                 errors.push(format!(
                     "{prefix}: pop.store value has type {found}, not the element type {element}"

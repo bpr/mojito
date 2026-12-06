@@ -4,8 +4,9 @@
 //! insertion.
 //!
 //! It runs at two seams: over a program's own bodies
-//! ([`pre_elaborate_program`]), where a [`ProgramPass`] runs once over the
-//! whole program, a [`BodyPass`] over each body, and a [`CallGraphPass`]
+//! ([`pre_elaborate_program`]), where a [`ProgramPass`] or a
+//! [`BodiesPass`] runs once over the whole program, a [`BodyPass`] over
+//! each body, and a [`CallGraphPass`]
 //! over each body callees first, and over each imported package body as it
 //! is finished ([`finish_package_drops`], then [`finish_package_body`]),
 //! where the body and call-graph passes run. Never per instance.
@@ -53,6 +54,23 @@ pub struct ProgramPass {
     /// roots.
     pub run: fn(&mut MirProgram, &[String]),
 }
+
+/// One pass over every body of a program at once, which removes none.
+///
+/// It reads every body before it rewrites any, as upstream's `LowerLIT`
+/// rewrites its module: `lower-memory` reads each callee's parameter
+/// bindings before it lowers a call.
+pub struct BodiesPass {
+    /// The pass's name, as the verifier's findings after it spell it.
+    pub name: &'static str,
+    /// Rewrite the bodies, and return the index of each body changed,
+    /// ascending.
+    pub run: BodiesRewrite,
+}
+
+/// A [`BodiesPass`]'s rewrite of a program's named bodies, given its
+/// declarations.
+pub type BodiesRewrite = fn(&mut [(String, MirFunction)], &MirDeclarations) -> Vec<usize>;
 
 /// One pre-elaboration pass over a body that reads the finished bodies of
 /// its callees, as MLIR's inliner walks the call graph.
@@ -194,6 +212,7 @@ impl Callees<'_> {
 /// A registered pass, by the unit it rewrites.
 pub enum Pass {
     Program(ProgramPass),
+    Bodies(BodiesPass),
     Body(BodyPass),
     CallGraph(CallGraphPass),
 }
@@ -202,6 +221,7 @@ impl Pass {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Program(pass) => pass.name,
+            Self::Bodies(pass) => pass.name,
             Self::Body(pass) => pass.name,
             Self::CallGraph(pass) => pass.name,
         }
@@ -296,7 +316,7 @@ pub fn run_pipeline(
 ) {
     for pass in PIPELINE {
         match pass {
-            Pass::Program(_) => {}
+            Pass::Program(_) | Pass::Bodies(_) => {}
             Pass::Body(pass) => run_body_pass(pass, name, function, declarations, findings),
             Pass::CallGraph(pass) => {
                 let callees = Callees {
@@ -333,6 +353,18 @@ pub fn pre_elaborate_program(
             Pass::Program(pass) => {
                 let _pass = timing::span(pass.name);
                 (pass.run)(program, exports);
+            }
+            Pass::Bodies(pass) => {
+                let _pass = timing::span(pass.name);
+                let MirProgram {
+                    functions,
+                    declarations,
+                    invariant_errors,
+                } = &mut *program;
+                for row in (pass.run)(functions, declarations) {
+                    let (name, function) = &functions[row];
+                    verify_after(pass.name, name, function, declarations, invariant_errors);
+                }
             }
             Pass::CallGraph(pass) => {
                 let _pass = timing::span(pass.name);
@@ -494,7 +526,7 @@ struct ProgramCallees<'a> {
 const REGISTERED: &[Pass] = &[
     Pass::Body(ELABORATE_DROPS),
     Pass::Body(LOWER_LIT),
-    Pass::Program(LOWER_MEMORY),
+    Pass::Bodies(LOWER_MEMORY),
     Pass::Body(LOWER_ARG_CONVENTIONS),
     Pass::Body(SIMPLIFY_CF),
     Pass::Body(HOIST_TRIVIAL_INVARIANTS),

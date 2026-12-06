@@ -388,6 +388,31 @@ pub fn resolve_replacements<S: std::hash::BuildHasher>(
         .collect()
 }
 
+/// The registers `instruction` reads, its regions' aside.
+///
+/// That is every register it names ([`instruction_regs_mut`]) but each of
+/// its own results once, so a register both read and defined is still
+/// read.
+///
+/// The results are skipped through a sorted list, so a region op carrying
+/// many values costs no more than its registers.
+pub fn instruction_read_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
+    let mut results = Vec::new();
+    verify::instruction_result_regs(instruction, &mut results);
+    results.sort_unstable_by_key(|reg| reg.0);
+    let mut skipped = vec![false; results.len()];
+    instruction_regs_mut(instruction)
+        .into_iter()
+        .filter(|reg| {
+            let first = results.partition_point(|result| result.0 < reg.0);
+            let unskipped = (first..results.len())
+                .take_while(|&at| results[at] == **reg)
+                .find(|&at| !skipped[at]);
+            unskipped.map(|at| skipped[at] = true).is_none()
+        })
+        .collect()
+}
+
 /// Rewrite every read in `blocks`, at any depth, of a key of `roots` to its
 /// root; definitions are left alone.
 pub fn replace_register_reads<S: std::hash::BuildHasher>(
@@ -398,12 +423,8 @@ pub fn replace_register_reads<S: std::hash::BuildHasher>(
         return;
     }
     for instruction in &mut block.instrs {
-        let mut results = Vec::new();
-        verify::instruction_result_regs(instruction, &mut results);
-        for reg in instruction_regs_mut(instruction) {
-            if let Some(at) = results.iter().position(|result| result == reg) {
-                results.swap_remove(at);
-            } else if let Some(root) = roots.get(&reg.0) {
+        for reg in instruction_read_regs_mut(instruction) {
+            if let Some(root) = roots.get(&reg.0) {
                 *reg = *root;
             }
         }
@@ -741,15 +762,8 @@ pub fn count_register_reads(block: &mut MirBlock, reads: &mut [u32]) {
         }
     };
     for instruction in &mut block.instrs {
-        let mut results = Vec::new();
-        verify::instruction_result_regs(instruction, &mut results);
-        for reg in instruction_regs_mut(instruction) {
-            match results.iter().position(|result| result == reg) {
-                Some(at) => {
-                    results.swap_remove(at);
-                }
-                None => count(reads, reg),
-            }
+        for reg in instruction_read_regs_mut(instruction) {
+            count(reads, reg);
         }
         for region in instruction_regions_mut(instruction) {
             count_register_reads(region, reads);
@@ -1225,7 +1239,9 @@ pub fn retire_slots(function: &mut MirFunction, retired: &BTreeSet<VarId>) {
 /// `function`, as [`retire_slots`] removes a local.
 ///
 /// The parameter tables lose their entries, a span naming one names no
-/// slot, and every slot above one moves down past it.
+/// slot, and every slot above one moves down past it. A lowered body
+/// ([`MirFunction::is_lowered_only`]) has no slots: it loses each retired
+/// parameter's entry register instead.
 ///
 /// # Panics
 ///
@@ -1237,6 +1253,7 @@ pub fn retire_parameters(function: &mut MirFunction, retired: &BTreeSet<VarId>) 
             .all(|&slot| (slot as usize) < function.n_params),
         "only a parameter slot is retired"
     );
+    let lowered = function.is_lowered_only();
     for &slot in retired.iter().rev() {
         let slot = slot as usize;
         for table in [
@@ -1253,7 +1270,14 @@ pub fn retire_parameters(function: &mut MirFunction, retired: &BTreeSet<VarId>) 
         }
     }
     function.n_params -= retired.len();
-    retire(function, retired);
+    if lowered {
+        for &slot in retired.iter().rev() {
+            let reg = function.entry_regs.remove(slot as usize);
+            function.reg_types.remove(&reg.0);
+        }
+    } else {
+        retire(function, retired);
+    }
 }
 
 /// The slots `block` addresses, the regions it holds included.

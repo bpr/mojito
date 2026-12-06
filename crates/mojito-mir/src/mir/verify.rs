@@ -115,6 +115,17 @@ pub fn types_agree(found: &Ty, expected: &Ty) -> bool {
     types_compatible(found, expected) || types_compatible(&lowered(found), &lowered(expected))
 }
 
+/// Whether a `pop.load` or `pop.store` moves a value of type `found`
+/// through an address of `element`.
+///
+/// It does when the types agree as the verifier compares them
+/// (`types_compatible`), or when `LowerLIT` makes them one type
+/// ([`mojito_types::types::lit_lowered_type`]).
+pub fn accessible_as(found: &Ty, element: &Ty) -> bool {
+    use mojito_types::types::lit_lowered_type;
+    types_compatible(found, element) || lit_lowered_type(found) == lit_lowered_type(element)
+}
+
 mod calls;
 mod concrete;
 mod drops;

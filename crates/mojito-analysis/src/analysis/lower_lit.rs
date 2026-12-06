@@ -51,15 +51,16 @@
 //! lowering emits for `lit.ref.pack.extract` too.
 //!
 //! The rest of upstream's `LowerLIT`, its memory lowering, is
-//! [`mojito_mir::mir::lower_memory`], which runs only on concrete MIR
-//! before the VM; [`LOWER_MEMORY`] names it for a pass test, which writes a
-//! case in lowered form by running it over an artifact.
+//! [`LOWER_MEMORY`], which runs only on concrete MIR: first in the
+//! post-elaboration and mandatory pipelines, and again before each backend
+//! ([`mojito_mir::mir::lower_memory`]), which admits what those lowered. A
+//! pass test names it to write a case in lowered form.
 
-use super::pre_elaboration::{BodyPass, ProgramPass};
+use super::pre_elaboration::{BodiesPass, BodyPass};
 use mojito_common::timing;
 use mojito_mir::mir::{
     ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut,
-    lower_pointer_consumes, lower_program_memory, lower_scalar_truth,
+    lower_functions_memory, lower_pointer_consumes, lower_scalar_truth,
 };
 use std::collections::HashSet;
 
@@ -69,12 +70,12 @@ pub const LOWER_LIT: BodyPass = BodyPass {
     run: lower_lit,
 };
 
-/// `lower-memory` as a named pass, run only on request: the program's
-/// slots, places, and references lowered to stack allocations, GEPs,
-/// loads, and stores ([`lower_program_memory`]).
-pub const LOWER_MEMORY: ProgramPass = ProgramPass {
+/// `lower-memory` as a named pass, the first of the concrete pipelines:
+/// the program's slots, places, and references lowered to stack
+/// allocations, GEPs, loads, and stores ([`lower_functions_memory`]).
+pub const LOWER_MEMORY: BodiesPass = BodiesPass {
     name: "lower-memory",
-    run: |program, _| lower_program_memory(program),
+    run: lower_functions_memory,
 };
 
 /// Erase the lifetime-only markers of `function` and lower its consuming

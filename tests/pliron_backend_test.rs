@@ -108,24 +108,24 @@ fn fib_lowers_verifies_and_prints_canonically() {
                 llvm.br ^block3v1()
 
               ^block3v1():
-                v3 = llvm.constant <builtin.integer <2: i64>> : builtin.integer i64;
-                v4 = llvm.constant <builtin.integer <1: i64>> : builtin.integer i64;
-                v6 = llvm.sub v0, v4 <{nsw=false,nuw=false}>: builtin.integer i64 !0;
-                v7 = llvm.sub v0, v3 <{nsw=false,nuw=false}>: builtin.integer i64 !1;
-                v8 = llvm.icmp v0 <SLT> v3 : builtin.integer i1 !2;
-                llvm.cond_br if v8 ^block5v1() else ^block6v1() !3
+                v1 = llvm.constant <builtin.integer <2: i64>> : builtin.integer i64;
+                v2 = llvm.constant <builtin.integer <1: i64>> : builtin.integer i64;
+                v3 = llvm.sub v0, v2 <{nsw=false,nuw=false}>: builtin.integer i64 !0;
+                v4 = llvm.sub v0, v1 <{nsw=false,nuw=false}>: builtin.integer i64 !1;
+                v5 = llvm.icmp v0 <SLT> v1 : builtin.integer i1 !2;
+                llvm.cond_br if v5 ^block5v1() else ^block6v1() !3
 
-              ^block4v1(v9: builtin.integer i64):
-                llvm.return v9 !4
+              ^block4v1(v6: builtin.integer i64):
+                llvm.return v6 !4
 
               ^block5v1():
                 llvm.br ^block4v1(v0)
 
               ^block6v1():
-                v10 = llvm.call @mj_fib (v6) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !5;
-                v11 = llvm.call @mj_fib (v7) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !6;
-                v12 = llvm.add v10, v11 <{nsw=false,nuw=false}>: builtin.integer i64 !7;
-                llvm.br ^block4v1(v12)
+                v7 = llvm.call @mj_fib (v3) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !5;
+                v8 = llvm.call @mj_fib (v4) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !6;
+                v9 = llvm.add v7, v8 <{nsw=false,nuw=false}>: builtin.integer i64 !7;
+                llvm.br ^block4v1(v9)
             } !8;
             llvm.func @mj_compute: llvm.func <builtin.integer i64() variadic = false>
               [] 
@@ -134,12 +134,12 @@ fn fib_lowers_verifies_and_prints_canonically() {
                 llvm.br ^block8v1()
 
               ^block8v1():
-                v13 = llvm.constant <builtin.integer <9: i64>> : builtin.integer i64;
-                v14 = llvm.constant <builtin.integer <8: i64>> : builtin.integer i64;
-                v15 = llvm.call @mj_fib (v13) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !9;
-                v16 = llvm.call @mj_fib (v14) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !10;
-                v17 = llvm.add v15, v16 <{nsw=false,nuw=false}>: builtin.integer i64 !11;
-                llvm.return v17 !12
+                v10 = llvm.constant <builtin.integer <9: i64>> : builtin.integer i64;
+                v11 = llvm.constant <builtin.integer <8: i64>> : builtin.integer i64;
+                v12 = llvm.call @mj_fib (v10) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !9;
+                v13 = llvm.call @mj_fib (v11) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !10;
+                v14 = llvm.add v12, v13 <{nsw=false,nuw=false}>: builtin.integer i64 !11;
+                llvm.return v14 !12
             } !13
         }
 

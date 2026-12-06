@@ -1483,6 +1483,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `lower-memory` now opens the post-elaboration and mandatory pipelines,
+  the sixth slice of `docs/memory-lowering-plan.md` (M6, R2871), so every
+  pass after the elaborator runs on stack allocations, GEPs, loads, and
+  stores, as upstream's passes after `LowerLIT` do. An inlined `ref self`
+  accessor reading a field of a memory-only local copied from another now
+  keeps one allocation (R2074's shape), and `dead-argument-elimination`
+  removes a lowered parameter whose entry register nothing reads. No
+  program's run output changes.
 - The native backend now runs `lower-memory` last and lowers the MIR it
   writes, as the VM does, completing the second slice of
   `docs/memory-lowering-plan.md` (M2, R2875): each parameter binds an entry

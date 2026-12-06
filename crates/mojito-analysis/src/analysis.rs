@@ -65,9 +65,9 @@ pub use post_elaboration::{
     eliminate_mandatory_symbols, lower_mandatory_program, post_elaborate_program,
 };
 pub use pre_elaboration::{
-    BodyPass, CallGraphPass, Callees, Cycles, ELABORATE_DROPS, PIPELINE, Pass, ProgramPass,
-    finish_package_body, finish_package_drops, pass_named, pass_names, pre_elaborate_program,
-    run_pipeline,
+    BodiesPass, BodyPass, CallGraphPass, Callees, Cycles, ELABORATE_DROPS, PIPELINE, Pass,
+    ProgramPass, finish_package_body, finish_package_drops, pass_named, pass_names,
+    pre_elaborate_program, run_pipeline,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use receiver_drops::*;

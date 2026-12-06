@@ -31,7 +31,7 @@ use mojito_mir::mir::{
     Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, fresh_register,
     instruction_regions_mut, replace_register_reads, resolve_replacements,
 };
-use mojito_types::types::{AddressSpaceSlot, ArraySize, Ty, TyKind, is_symbolic};
+use mojito_types::types::{AddressSpaceSlot, ArraySize, Ty, TyKind, is_symbolic, lit_lowered_type};
 use std::collections::{HashMap, HashSet};
 
 /// Split each allocation of the lowered `function` that upstream's `SROA`
@@ -373,7 +373,7 @@ impl Rewrite {
                 self.erased.insert(dest.0);
             }
         }
-        if function.reg_types.get(&pointer.0) == function.reg_types.get(&target.0) {
+        if lowered_alike(function, pointer, function.reg_types.get(&target.0)) {
             self.replaced.insert(pointer.0, target);
         }
     }
@@ -417,6 +417,7 @@ impl Rewrite {
                 MirInstr::StructGep { dest, .. }
                 | MirInstr::ArrayGep { dest, .. }
                 | MirInstr::PointerBitcast { dest, .. }
+                | MirInstr::PointerConvert { dest, .. }
                 | MirInstr::GetField { dest, .. }
                 | MirInstr::StructExtract { dest, .. }
                 | MirInstr::ArrayGet { dest, .. }
@@ -499,9 +500,10 @@ fn extraction(part: &Part, dest: Reg, value: Reg) -> MirInstr {
 
 /// Whether `pointer` reaches the allocation of pointer type `slot` only
 /// through offset-zero bitcasts and GEPs, and is used solely to load and
-/// store at `slot`'s own type (upstream's `isRoundTripAlias`).
+/// store at `slot`'s own type, as `LowerLIT` types it (upstream's
+/// `isRoundTripAlias`).
 fn round_trips(function: &MirFunction, census: &Census, pointer: Reg, slot: &Ty) -> bool {
-    let own = function.reg_types.get(&pointer.0) == Some(slot);
+    let own = lowered_alike(function, pointer, Some(slot));
     census.uses_of(pointer).iter().all(|(_, used)| match used {
         PointerUse::Load { .. } | PointerUse::Store { .. } => own,
         PointerUse::Bitcast { dest } | PointerUse::StructGep { dest, index: 0 } => {
@@ -512,4 +514,14 @@ fn round_trips(function: &MirFunction, census: &Census, pointer: Reg, slot: &Ty)
         }
         _ => false,
     })
+}
+
+/// Whether `pointer` has the type `ty` once `LowerLIT` types both
+/// ([`lit_lowered_type`]): a reference cast of an address is that address.
+fn lowered_alike(function: &MirFunction, pointer: Reg, ty: Option<&Ty>) -> bool {
+    function
+        .reg_types
+        .get(&pointer.0)
+        .zip(ty)
+        .is_some_and(|(found, ty)| lit_lowered_type(found) == lit_lowered_type(ty))
 }

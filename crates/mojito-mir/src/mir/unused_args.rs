@@ -10,13 +10,13 @@
 
 use crate::mir::call_defaults::erase_unpassed_defaults;
 use crate::mir::param_uses::{erase_forward_chains, register_reads};
-use crate::mir::verify::instruction_result_regs;
+use crate::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirSubscriptArg,
     MirSubscriptCall, Reg, SlotParameter, dunder_method_call, instruction_regions,
     instruction_regions_mut, instruction_slots, instruction_subscript_call,
     instruction_subscript_call_mut, operator_method, retire_parameters, store_operands,
-    subscript_store_call, table_member,
+    subscript_store_call, table_member, terminator_regs,
 };
 use mojito_ast::call::LayoutSlot;
 use mojito_checked::checked::CheckedCallArgumentSource;
@@ -55,7 +55,11 @@ pub fn unused_arguments(
     if !reducible(name, function, declaration) {
         return Vec::new();
     }
-    let used = used_slots(function, declarations);
+    let used = if function.is_lowered_only() {
+        read_entry_registers(function)
+    } else {
+        used_slots(function, declarations)
+    };
     (0..function.n_params)
         .filter(|&slot| {
             !function.deinit_params.get(slot).copied().unwrap_or(true)
@@ -90,6 +94,21 @@ pub fn used_slots(function: &MirFunction, declarations: &MirDeclarations) -> BTr
     let mut used = BTreeSet::new();
     collect_used(&function.body, &trivial, &mut used);
     used
+}
+
+/// The parameters of the lowered body `function` whose entry register an
+/// instruction or terminator reads, in its regions too: upstream's
+/// `DeadArgumentElimination` keeps an argument with a use.
+pub fn read_entry_registers(function: &MirFunction) -> BTreeSet<VarId> {
+    let mut read = HashSet::new();
+    collect_read_registers(&function.body, &mut read);
+    function
+        .entry_regs
+        .iter()
+        .enumerate()
+        .filter(|(_, reg)| read.contains(&reg.0))
+        .map(|(parameter, _)| parameter as VarId)
+        .collect()
 }
 
 /// `function` and its `declaration` with the parameter slots `removed` gone.
@@ -972,4 +991,17 @@ fn erase_results(block: &mut MirBlock, erased: &HashSet<u32>) {
         instruction_result_regs(instruction, &mut results);
         results.is_empty() || !results.iter().all(|reg| erased.contains(&reg.0))
     });
+}
+
+/// Collect into `read` every register `block` reads, its regions included.
+fn collect_read_registers(block: &MirBlock, read: &mut HashSet<u32>) {
+    let mut operands = Vec::new();
+    for instruction in &block.instrs {
+        instruction_operand_regs(instruction, &mut operands);
+        for region in instruction_regions(instruction) {
+            collect_read_registers(region, read);
+        }
+    }
+    operands.extend(terminator_regs(&block.term));
+    read.extend(operands.into_iter().map(|reg| reg.0));
 }

@@ -105,6 +105,22 @@ pub fn cse(_name: &str, function: &mut MirFunction, declarations: &MirDeclaratio
     true
 }
 
+/// The results `instruction` defines where it stands: its results but its
+/// regions' arguments, which only its regions see.
+pub(super) fn defined_results(instruction: &MirInstr) -> Vec<Reg> {
+    let mut results = Vec::new();
+    instruction_result_regs(instruction, &mut results);
+    let arguments = region_arguments(instruction);
+    if !arguments.is_empty() {
+        let arguments: HashSet<u32> = arguments
+            .iter()
+            .flat_map(|args| args.iter().map(|reg| reg.0))
+            .collect();
+        results.retain(|reg| !arguments.contains(&reg.0));
+    }
+    results
+}
+
 /// The arguments of each region of `instruction`, in
 /// [`instruction_regions`]' order.
 pub(super) fn region_arguments(instruction: &MirInstr) -> Vec<&[Reg]> {
@@ -196,10 +212,7 @@ impl Table<'_> {
                 Effect::Write => self.writes += 1,
                 Effect::Nested => {}
             }
-            let mut results = Vec::new();
-            instruction_result_regs(instruction, &mut results);
-            results.retain(|reg| !arguments.iter().any(|args| args.contains(reg)));
-            self.define(results);
+            self.define(defined_results(instruction));
         }
     }
 

@@ -37,8 +37,8 @@ use crate::mir::{
     CALL_RESULT_SLOT, Const, FuncRef, LoweredCall, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, Proj, Reg, UseMode,
     by_address_parameter, callable_targets, calls::literal_materializes_to, fresh_register,
-    instruction_regions, instruction_regions_mut, instruction_regs_mut, instruction_slots,
-    mir_place_handle_ty, nested_instructions, terminator_regs_mut,
+    instruction_regions, instruction_regions_mut, instruction_slots, mir_place_handle_ty,
+    nested_instructions, terminator_regs_mut,
 };
 use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
 use mojito_ast::call::{
@@ -2887,18 +2887,10 @@ fn bind_temporary(
 /// The registers `instruction` reads, as [`crate::mir::count_register_reads`]
 /// counts them: every register it names but its own results.
 fn register_operands(instruction: &mut MirInstr) -> Vec<u32> {
-    let mut results = Vec::new();
-    instruction_result_regs(instruction, &mut results);
-    let mut operands = Vec::new();
-    for reg in instruction_regs_mut(instruction) {
-        match results.iter().position(|result| result == reg) {
-            Some(at) => {
-                results.swap_remove(at);
-            }
-            None => operands.push(reg.0),
-        }
-    }
-    operands
+    crate::mir::instruction_read_regs_mut(instruction)
+        .into_iter()
+        .map(|reg| reg.0)
+        .collect()
 }
 
 /// What defines a register [`erase_unpassed_defaults`] may erase.
