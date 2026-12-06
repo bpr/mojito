@@ -136,10 +136,14 @@ stores in R2866–R2874, one entry per slice of
     `Int64.__init__`.
   - Probe: with the move alone, `assets/ok/pointer_mlir_values.mojo`'s
     `read` keeps its call of `Pointer.__init__`.
-  - Probe: the package-seam lowering alone fails 581 fixtures
-    (2026-12-06), mostly by R2887 and by a runtime pack's pointer that no
-    longer occurs. The rest are program bodies that no longer splice a
-    `std` callee.
+  - Probe: the package-seam lowering alone (`finish_package_drops`
+    lowering each body with a one-body form of
+    `lower_parametric_functions_memory`) fails 44 `assets/ok` fixtures
+    (2026-12-06), 42 of them by the immarg rule (`simd_shuffle.mojo`,
+    `math_exp.mojo`), since a program body no longer splices a `std`
+    callee. `debug_assert_default_mode.mojo` fails as
+    `reflection_source_location.mojo` does, and `pointer_mlir_values.mojo`
+    as below.
   - Probe: a lowered caller splices a generic callee whose instance reads
     a compile-time parameter the caller's `remove-unused-params` removed.
     `std`'s `bit_width_of[dtype]` removes its `$_mlir_value_target`, which
@@ -150,23 +154,7 @@ stores in R2866–R2874, one entry per slice of
   - Probe: `assets/ok/reflection_source_location.mojo` fails at HEAD
     ("deinit receiver destroys … of memory-only type T") and passes with
     the program move.
-  - Depends on R2886, R2887, and R2888.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2887 A lowered package body's storage destroy names no
-  destructor**
-
-  With package bodies lowered at the seam, a drop the lowering makes a
-  storage destroy keeps no destructor name, and the verifier rejects it
-  ("storage destroy of `String` names no __deinit__, not its __deinit__
-  `__module$std$string$String.__deinit__`").
-  - The program seam's bodies name theirs: their pipeline names
-    destructors and constructors again after each splice.
-  - Probe: 84 fixtures fail this way for `__deinit__`, 28 for a move's
-    `__moveinit__`, and 2 for a copy's `__copyinit__` (2026-12-06).
-  - Probe: `assets/extensions/ok/container_owning_family_apis.mojo`
-    (`StringDict.__setitem__`).
-  - Depends on nothing.
+  - Depends on R2886 and R2888.
   - Model: Opus, Not Planned.
 
 - [ ] **R2888 The lowered inline splice takes only a direct call**

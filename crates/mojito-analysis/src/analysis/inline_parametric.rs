@@ -359,7 +359,11 @@ pub fn inline_calls(
     admission: Admission,
 ) -> bool {
     if function.is_lowered_only() {
-        return lowered::inline_calls(name, function, declarations, callees, admission);
+        let changed = lowered::inline_calls(name, function, declarations, callees, admission);
+        if changed {
+            name_spliced_lifecycles(function, declarations);
+        }
+        return changed;
     }
     let mut reads = vec![0; function.n_regs as usize];
     count_register_reads(&mut function.body, &mut reads);
@@ -406,12 +410,25 @@ pub fn inline_calls(
         let fresh = function.fresh_splices.get_or_insert(unspliced);
         fresh.rebinds += rebinds;
         fresh.clean.extend(clean);
-        name_constructors(function, declarations);
-        super::name_destructors(function, declarations);
-        lower_copies_and_moves(function, &|name| declarations.function(name), true);
+        name_spliced_lifecycles(function, declarations);
         record_lowered_callees(function, callees);
     }
     changed
+}
+
+/// Name the constructor of every copy and move, and the destructor of
+/// every drop and storage destroy, of `function` after a splice, and lower
+/// each named one to its call.
+///
+/// A splice binds a generic callee's parameters, so a lifecycle site of a
+/// symbolic type, which named none in the callee, has a concrete type in
+/// the caller, as upstream's `inlineGeneratorCall` substitutes the
+/// callee's parameter application into the destructor and constructor
+/// calls insertion left; naming is a function of the site's type alone.
+fn name_spliced_lifecycles(function: &mut MirFunction, declarations: &MirDeclarations) {
+    name_constructors(function, declarations);
+    super::name_destructors(function, declarations);
+    lower_copies_and_moves(function, &|name| declarations.function(name), true);
 }
 
 /// What a loop costs at the pin beyond its test and body: the pin keeps a

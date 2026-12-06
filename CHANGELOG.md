@@ -1483,6 +1483,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The lowered inline splice now names the destructor and constructors a
+  spliced generic callee's lifecycle sites run once the call binds its
+  parameters, as the slot form's splice does (R2887): a `pointer.destroy`
+  of `T` names `S.__deinit__` in a caller splicing `take[S]`, and a
+  `value.move` or `value.copy` its constructor's call
+  (`tests/mir_passes/inline-parametric/lowered_generic_destroy.mir`).
+  With `std`'s bodies lowered at the package seam, `StringDict.__setitem__`
+  and the like no longer fail verification for a storage destroy of
+  `String` naming no `__deinit__`.
 - `lower-memory` now addresses a pack element at a parameter index (a
   `comptime for` variable's `self.storage[i]`, as an inlined
   `Tuple.__copyinit__` reads it) or of a pack still open (`other[0]` on
