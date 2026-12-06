@@ -1513,6 +1513,15 @@ to evolve under the `0.x` compatibility rules.
   `reflect[T].field_ref[i]` sum now reach the elaborator lowered instead
   of keeping their slots, and no program's run output changes. MIR text
   moves to schema 1.264 and the package format to `mojito-package 337`.
+- `lower-memory` now addresses a field of a struct applied to a spread of
+  a generic body's own pack (`Tuple[*Ts]`, a captured `__storage[*Ts]`)
+  before the elaborator, and one of a struct applied, inside its own
+  members, to an argument over its own binders (`V[Self.n // 2]`)
+  (R2883): `struct_field_types` binds the spread as the struct's pack and
+  keeps a binder the argument itself names, so such a field lowers to a
+  `kgen.struct.gep`. An element of a pack still open (`other[0]` on
+  `Tuple[*Ts]`) is now refused rather than addressed as the spread
+  itself, so its body keeps its slots (R2884).
 - `lower-memory` now addresses a field of a struct applied to a type pack
   before the elaborator (R2879): `MirDeclarations::field_types` binds the
   pack's arguments as the struct's construction does, so a body reaching

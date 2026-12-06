@@ -474,11 +474,12 @@ Every slice that adds or removes an op bumps the MIR text schema.
     `mir::lower_parametric_functions_memory`.
   - That lowering keeps a body's slots when it would write an
     `unsupported` op the slot form did not hold, so a body keeps every
-    slot or none. The causes that remain are each an entry:
-    - a field of a struct applied to a symbolic type pack (R2883);
-    - a pack element at a parameter index read as a register (R2884).
+    slot or none. The cause that remains is an entry: a pack element at
+    a parameter index read as a register, or of a pack still open
+    (R2884).
   - A field of a struct applied to a type pack kept its slots too, until
-    R2879 lowered it.
+    R2879 lowered it, and one applied to a spread of an open pack or to
+    an argument over the struct's own binders, until R2883 did.
   - So did a move the elaborator names, a symbolic type's or one naming
     its `__moveinit__`, until R2881 lowered it to the slot's `pop.load`
     and a `value.move` of the register, which the elaborator calls

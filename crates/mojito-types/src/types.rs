@@ -8039,9 +8039,11 @@ pub fn struct_argument_substitution(decls: &[ParamDecl], arguments: &[TyArg]) ->
 /// size]` inside `SIMD`'s methods, upstream's parametric `Self`) is the
 /// declared fields themselves.
 ///
-/// `None` when a field still names one of the struct's own binders: a
-/// missing, erased (`CtValue::RemovedArg`), or unbindable argument, or a
-/// pack the substitution does not expand.
+/// `None` when a field still names one of the struct's own binders no
+/// argument names: a missing, erased (`CtValue::RemovedArg`), or unbindable
+/// argument, or a pack the substitution does not expand. A binder an
+/// argument names (`V[n // 2]` inside `V`'s own members) is the member's
+/// own, which the field keeps.
 pub fn struct_field_types<'a>(
     decls: &[ParamDecl],
     arguments: &[TyArg],
@@ -8054,11 +8056,24 @@ pub fn struct_field_types<'a>(
     {
         return Some(std::borrow::Cow::Borrowed(fields));
     }
+    let unbound: Vec<&ParamRef> = binders
+        .iter()
+        .filter(|binder| {
+            !arguments.iter().any(|argument| match argument {
+                TyArg::Ty(ty) => names_binder(ty, binder),
+                TyArg::Val(_) => argument.names_binder(binder),
+                TyArg::Origin(..) => false,
+            })
+        })
+        .collect();
     let types: Vec<Ty> = fields.iter().map(|(_, field)| field.clone()).collect();
     struct_instance_types(decls, arguments, &types)?
         .into_iter()
         .zip(fields)
-        .map(|(field, (name, _))| (!names_own_binder(&field)).then(|| (name.clone(), field)))
+        .map(|(field, (name, _))| {
+            (!unbound.iter().any(|binder| names_binder(&field, binder)))
+                .then(|| (name.clone(), field))
+        })
         .collect::<Option<Vec<_>>>()
         .map(std::borrow::Cow::Owned)
 }
@@ -8066,11 +8081,12 @@ pub fn struct_field_types<'a>(
 /// Each of `types`, written over a struct's binders `decls`, at its
 /// application `arguments`.
 ///
-/// A type pack bound whole expands, and every other binder an argument
-/// binds is replaced by it. An argument may name the binders themselves
-/// (`Counter[length + 1]` inside `Counter`'s own members), as a call of a
-/// member at another instance of its owner does. `None` when a
-/// replacement fails.
+/// A type pack bound whole expands, a type pack bound to a spread of
+/// another pack still open (`Tuple[*Ts]` in a generic body) is that pack,
+/// and every other binder an argument binds is replaced by it. An argument
+/// may name the binders themselves (`Counter[length + 1]` inside
+/// `Counter`'s own members), as a call of a member at another instance of
+/// its owner does. `None` when a replacement fails.
 pub fn struct_instance_types(
     decls: &[ParamDecl],
     arguments: &[TyArg],
@@ -8079,13 +8095,14 @@ pub fn struct_instance_types(
     let context = ParamContext::detached();
     let bindings = struct_argument_bindings(&context, decls, arguments);
     let packs = struct_pack_arguments(decls, arguments);
+    let spreads = struct_pack_spreads(decls, arguments);
     types
         .iter()
         .map(|ty| {
-            let ty = if packs.is_empty() {
+            let ty = if packs.is_empty() && spreads.is_empty() {
                 std::borrow::Cow::Borrowed(ty)
             } else {
-                std::borrow::Cow::Owned(substitute_packs(ty, &TySubst::new(), &packs, &[]))
+                std::borrow::Cow::Owned(substitute_packs(ty, &spreads, &packs, &[]))
             };
             replace_parameters(&context, &ty, &bindings, 0).ok()
         })
@@ -10451,6 +10468,24 @@ fn write_callable(
     Ok(())
 }
 
+/// The spread of another pack still open a struct application's
+/// `arguments` bind each of its declared type packs `decls` to, as the
+/// substitution [`substitute_packs`] renames the pack by, so its list
+/// binder names the other pack's list as well (`Tuple[*Ts]` inside a
+/// generic body binds `Tuple`'s pack to the body's `Ts`).
+fn struct_pack_spreads(decls: &[ParamDecl], arguments: &[TyArg]) -> TySubst {
+    ParamDecl::aligned_pairs(decls, arguments)
+        .filter_map(|(decl, argument)| match (decl, argument) {
+            (ParamDecl::Type { variadic: true, .. }, TyArg::Ty(pack))
+                if pack_spread(std::slice::from_ref(pack)).is_some() =>
+            {
+                Some((decl.binder().id, pack.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The element types a struct application's `arguments` bind each of its
 /// declared type packs `decls` to, where the pack is bound whole, as its
 /// element tuple or runtime pack, to types none of which spreads another
@@ -11717,7 +11752,12 @@ mod struct_field_types_tests {
         assert_eq!(at(&[TyArg::value(CtValue::RemovedArg)]), None);
         assert_eq!(at(&[]), None);
         let own = ParamContext::detached().decl_ref(arr.id().clone(), "n", arr.binder_meta());
-        assert_eq!(at(&[TyArg::expr(own)]), Some(lanes_over(&arr)));
+        assert_eq!(at(&[TyArg::expr(own.clone())]), Some(lanes_over(&arr)));
+        // `Arr[-n]` inside `Arr`'s own members keeps the member's `n`.
+        let negated = ParamContext::detached().neg(&own).expect("an Int negates");
+        let field = at(&[TyArg::expr(negated)]).expect("the argument binds `n`");
+        assert_ne!(field, lanes_over(&arr));
+        assert!(names_binder(&field, &arr.binder()));
 
         let p = type_param("P");
         let fields = vec![(
@@ -11781,6 +11821,20 @@ mod struct_field_types_tests {
                 elements.iter().cloned().map(CtValue::Type).collect()
             ))]),
             Some(Ty::new(TyKind::Tuple(elements)))
+        );
+        // `Pack[*Ts]` inside a generic body over its own pack `Ts`.
+        let caller = Ty::new(TyKind::Param {
+            binder: ParamRef {
+                id: ParamId::new("Caller", 0),
+                name: Arc::from("*Ts"),
+            },
+            bounds: vec!["TrivialRegisterPassable".to_string()],
+            callable_bound: None,
+            trait_param: None,
+        });
+        assert_eq!(
+            at(&[TyArg::Ty(caller.clone())]),
+            Some(Ty::new(TyKind::Tuple(vec![caller])))
         );
         assert_eq!(at(&[]), None);
     }

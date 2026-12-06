@@ -113,29 +113,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2883 `lower-memory` cannot address a field of a struct applied to a
-  symbolic type pack**
-
-  `MirDeclarations::field_types` answers no struct whose pack argument is
-  still a spread (`Tuple[*Ts]`), since its field count waits on the pack,
-  so a generic body reaching such a field keeps its slots.
-  - Upstream's `Tuple` holds one field, the `!kgen.pack` of its element
-    types, so `LowerLIT` addresses it with one `kgen.struct.gep` before
-    elaboration and an element at a parameter index after it.
-  - Probe: `assets/ok/pack_struct_pair.mojo`'s `Pair.__init__` and
-    `Pair.__copyinit__` ("place.load of a field of `Tuple[*Ts]`, which
-    declares none", the reason `lower_parametric_functions_memory`
-    refuses the body for).
-  - Probe: the same body's inlined `Tuple.__copyinit__` storage
-    (`Tuple.__copyinit__$$lambda$…$__storage[*Ts]`) and
-    `VariadicPack[…, *Ts]`, in `assets/ok/pack_struct_inferred_args.mojo`.
-  - Probe: `assets/ok/forwarded_callable_binder_argument.mojo`'s `V.red`,
-    a struct applied to the residual `SIMDLength(n // 2)`.
-  - About 130 refusals in a third of the corpus (2026-12-06).
-  - Found while landing R2880 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2884 `lower-memory` cannot address a pack element whose index is a
   parameter it reads as a register**
 
@@ -153,6 +130,15 @@ stores in R2866–R2874, one entry per slice of
     `Holder.__init__`, and `assets/ok/pack_struct_inferred_args.mojo`'s
     `wrap`.
   - 36 refusals in a third of the corpus (2026-12-06).
+  - Probe: an element of a pack whose length is still open (`other[0]`
+    on `Tuple[*Ts]`, a `Tuple.__copyinit__` element inlined into
+    `assets/ok/pack_struct_pair.mojo`'s `Pair.__init__`), refused as "an
+    element of the open pack", since its position waits on the pack: 35
+    refusals in 20 fixtures, among them
+    `assets/ok/pack_inferred_through_tuple.mojo`'s `first_of` and
+    `assets/ok/pack_struct_getitem.mojo`'s `Pair.__getitem__`
+    (2026-12-06). Addressing it at index 0 of `[*Ts]` gives each
+    instance a `!kgen.pointer<$pack[…]>` the verifier rejects (R2886).
   - Fix: spell such an element as an index attribute, as R2880 spelled a
     `field_ref` at a parameter index (`FieldIndex`), and lower it to a GEP
     at that index.
@@ -214,8 +200,8 @@ stores in R2866–R2874, one entry per slice of
     retains ABI-only RuntimePack type `!kgen.pointer<$pack[Int, Int]>`").
   - Probe: dozens more fail as compile-time applications over such an
     instance (`Tuple.__init__`, `$comptime$M$module`).
-  - Related: R2883 and R2884 are the program seam's refusals of the same
-    pack storage.
+  - Related: R2884 is the program seam's refusal of the same pack
+    storage.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

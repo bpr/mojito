@@ -921,6 +921,9 @@ impl Lowering<'_> {
                 Proj::Index(reg) => {
                     if let TyKind::Tuple(elements) | TyKind::RuntimePack(elements) = ty.kind() {
                         let elements = elements.clone();
+                        if spreads_open_pack(&elements) {
+                            return Err(format!(" of an element of the open pack `{ty}`"));
+                        }
                         if let Some(element) = self.constant_index(*reg, elements.len()) {
                             (address, ty) = self.element_address(address, &ty, element, out)?;
                             continue;
@@ -1059,6 +1062,9 @@ impl Lowering<'_> {
                 Ok((dest, element))
             }
             TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => {
+                if spreads_open_pack(elements) {
+                    return Err(format!(" of an element of the open pack `{ty}`"));
+                }
                 let element = elements
                     .get(index)
                     .cloned()
@@ -1415,6 +1421,16 @@ fn count_unsupported(block: &MirBlock) -> usize {
                     .sum::<usize>()
         })
         .sum()
+}
+
+/// Whether a pack's `elements` spread a pack or list still open
+/// (`[*Ts]`), so an element's position waits on its length, which only
+/// elaboration closes.
+fn spreads_open_pack(elements: &[Ty]) -> bool {
+    elements.iter().any(|element| {
+        mojito_types::types::pack_spread(std::slice::from_ref(element)).is_some()
+            || mojito_types::types::list_spread(element).is_some()
+    })
 }
 
 /// The type `place` records after its step `step`.
