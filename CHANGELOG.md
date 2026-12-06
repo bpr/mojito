@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The byte-addressed VM ends ten run-time misbehaviors of the former value
+  model, each now printing the pin's output: a local read through an
+  untracked pointer after its last use (`5`, not `None`), `v[1][2]`
+  through a `Span` of `Span`s, `h.p[] += 1` through a struct's `Pointer`
+  field, a `Bool` field stored through a heap pointer, `ps[0][]` over a
+  variadic of `Pointer` values (`42`, not `0`), a thin function value in a
+  callable pack, a pointer view of a `Tuple`, a pointer read through a
+  temporary pointer view (`7`, not `0`), a temporary view as a method or
+  `/=` argument, and an assignment to a method's `ref` result over heap
+  storage (R1682, R89, R2140, R2624, R2457, R2378, R2619, R2620, R241,
+  R1214). The VM resolves each call's callee once at load, not by name at
+  run time (R583, R2863).
 - A pointer to one local now steps off it on the VM, as at the pin:
   `Pointer(to=x).unsafe_offset(1)` is the next slot's address instead of
   trapping with "a place pointer designates a single value", and a field's

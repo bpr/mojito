@@ -721,6 +721,14 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
   remainder by cause.
 - Those entries depend on this slice, so none is fixed on the current
   engine first.
+- Landed (2026-12-05). R1682, R89, R2140, R2624, R2457, R2378, R2619,
+  R2620, R241, and R1214 print the pin's output on the engine, and R583's
+  by-name lookup is gone: the loader resolves each call's callee index
+  once. Those entries are deleted.
+- Two remain, both compile-time freezes the engine kept: R2613 (a
+  `String` freezes as its text) and R2225 (a `!kgen.dtype` freezes as a
+  Mojito `Dtype`, so a code with no member fails elaboration). R2182's VM
+  probes wait on R2181.
 
 ### F10. Pliron materializes constants with the shared materializer (R2864)
 

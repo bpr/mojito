@@ -1389,28 +1389,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1682 A local read through an untracked pointer after its last use
-  reads `None` on the VM**
-
-  `var k = Pointer(to=x)._get_kgen_pointer()` then
-  `print(Pointer[_, ImmUntrackedOrigin](_mlir_value=k)[])`, with no later
-  use of `x`, prints `None` on the VM, where the pin and `--backend pliron`
-  print `5`.
-  - An untracked pointer and a `!kgen.pointer` lend nothing, so `x`'s
-    `drop.var` lands before the read, and the VM's `drop.var` clears the
-    frame slot the pointer's handle designates.
-  - The pin destroys a trivial `Int` at its last use too, but its storage
-    stays in the frame, as it does natively.
-  - Probe: `Pointer(to=x).unsafe_origin_cast[MutUntrackedOrigin]()` then
-    `print(p[])` prints `None` the same way.
-  - Probe: the element pointer `pop.array.gep` takes into a struct
-    field's array, read through `Pointer[_, ImmUntrackedOrigin](
-    _mlir_value=…)[]` with no later use of the struct, stops with "use of
-    a value after it was moved", the struct slot's tombstone.
-  - Found while landing R1316 (2026-10-30).
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Opus, Not Planned.
-
 - [ ] **R473 A discard `_ = e` binds its value into a slot, so a place is
   copied or moved into it**
 
@@ -2000,21 +1978,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R89 A subscript of an element read through a `Span` of `Span`s fails
-  on the VM**
-
-  Problem: `var v = Span(l)` over `l: List[Span[Int, origin_of(xs)]]`, then
-  `print(v[1][2])`, stops with "invalid reference projection Field("_data")
-  on None".
-  - Binding the element first (`var second = v[1]`, then `second[2]`) runs.
-  - The same failure shows through a method returning such a view
-    (`Bag.view()` in
-    `assets/ok/template_view_over_loan_carrying_argument.mojo`, which binds
-    the element first).
-  - Not yet checked against the pin, which is expected to print `3`.
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Opus, Not Planned.
-
 - [ ] **R93 A loan-carrying element read out of a list does not keep its
   loans**
 
@@ -2494,24 +2457,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1214 Assigning to a method's reference result over heap storage
-  loses the write**
-
-  Problem: `s.get() = 7` over `def get(mut self) -> ref[self] Int`, whose
-  body returns `p[0]` from `var p =
-  self.data.unsafe_origin_cast[origin_of(self)]()` (a heap pointer field),
-  leaves the heap cell at `42`, where the pin prints `7`.
-  - `ref r = s.get()` then `r = 7` writes through, as does `at(p) = 7` over
-    a free function returning `q[0]` from a local copy of a heap pointer.
-  - The same loss happens under `-> ref[MutUntrackedOrigin] Int` with `var
-    p = self.data`.
-  - Likely cause, on the retired `Value` VM: the returned handle pointed
-    into the callee's local pointer slot, and the call-as-assignment-target
-    path wrote through it after the frame was gone.
-  - Found while landing R679 (2026-10-20).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R678 A callee's returned reference register is typed mutable and
   untracked**
 
@@ -2539,25 +2484,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Found in the 2026-10-24 overnight-gate triage.
   - Depends on nothing.
   - Model: Fable, Planned.
-
-- [ ] **R2140 An augmented assignment through a struct's `Pointer` field
-  fails at run time on the VM**
-
-  `h.p[] += 1`, where `h` is a `struct H[o: MutOrigin]` holding `var p:
-  Pointer[Int, Self.o]`, checks but stops on the VM with "Type error:
-  cannot index ref", where the pin prints `2`.
-  - `h.p[] = 5` and `h.p[] = h.p[] + 1` run, and so does `q[] += 1` over
-    `var q = h.p`.
-  - The binder spelled `Origin[mut=True]` fails the same way.
-  - The diagnostic comes from the VM's place projection
-    (`vm/places.rs`, `Proj::Index`), so MIR lowers the in-place update as an
-    index projection of the field's dereference.
-  - Probe: `self.p[] += 1` in a read-`self` method `bump` of that struct,
-    called on a local `H(Pointer(to=x))`, stops with "cannot index
-    Pointer"; the native backend prints `2`, as the pin does.
-  - Found while planning R2113 (2026-11-12).
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Opus, Not Planned.
 
 - [ ] **R2389 An `Origin` construction from a raw origin read is not an
   origin argument**
@@ -2719,52 +2645,11 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2624 A `Bool` field assigned through a heap pointer's
-  dereference traps on the VM**
-
-  Problem: `p[].f = False`, for `p` a `Pointer` to a heap struct with a
-  `Bool` field `f`, fails on the VM with "field access on non-struct
-  Pointer", where the pin and native code store the field.
-  - Cause: drop elaboration puts a `drop.place` of the field before the
-    `place.store`, which an `Int8` field does not get.
-  - Cause: the VM's `DropPlace` (`crates/mojito-vm/src/backend/vm/exec.rs`)
-    navigates the `ref` binding's slot as a struct, but the slot holds the
-    heap pointer the binding forwards.
-  - Probe: `arr[].f = False; print(arr[].f)` over `arr = unsafe_alloc[F](1)`
-    with `struct F { var n: Int8; var f: Bool }` prints `False` at the pin
-    and natively.
-  - Probe: `arr[1].f = True` and `var e = arr.unsafe_offset(1); e[].f =
-    False` fail the same way.
-  - Found while landing R2608 (2026-11-26).
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Opus, Not Planned.
-
 ### Catch Up To Current Mojo: Calls, Overloads, Conversions, And Traits
 
 Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
-
-- [ ] **R2457 A homogeneous variadic of `Pointer` values reads the wrong
-  pointee in the VM**
-
-  `ps[0][]` in `def k(*ps: Pointer[Int, MutAnyOrigin]) -> Int`, called as
-  `k(Pointer(to=x))` over `var x = 42`, prints `0` on the VM, where the
-  pin and the native backend print `42`.
-  - Every origin spelling does it (`_`, a bound `[o: ImmOrigin]`, an
-    `address_space=` keyword or hole), and so does `for p in ps`.
-  - A variadic of `Int` reads right, and a program that ran another
-    pointer read first can print `42` by accident, so the read looks
-    dangling rather than miscomputed.
-  - Suspect: the concrete MIR types the collector's `Span._data` as a
-    pointer to a pointer to a `Pointer[Int, …]`, one level more than
-    `Span[Pointer[Int, …]]` declares, so the VM's element load reads
-    through the wrong level.
-  - Probe: the shape above, and `def k2(*ps: Pointer[Int, MutAnyOrigin])`
-    returning `p[]` from `for p in ps`.
-  - Found while landing R2410 (2026-11-21).
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Opus, Not Planned.
 
 - [ ] **R2518 Overload resolution ranks a `ref` candidate as concrete
   as a by-value one**
@@ -2785,24 +2670,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R2471 (2026-11-22).
   - Depends on R2516.
   - Model: Opus, Planned.
-
-- [ ] **R2378 A thin function value bound to a callable parameter is not
-  callable in the VM**
-
-  `fs[0]()` over `def run_all[*fs: def() thin -> None, n: Int]()`, called
-  as `run_all[hi, bye, n=3]()`, fails at run time with "'hi' is not
-  callable" (`RuntimeError::NotCallable`), where the pin prints `hi`.
-  - Every probe calls a function symbol through a callable parameter or
-    pack element, so the concrete MIR hands the VM a symbol it does not
-    resolve to a function.
-  - Probe: `assets/ok/value_pack_callable_before_parameter.mojo`.
-  - Probe: `assets/ok/callable_pack_cases.mojo` ("'a' is not callable").
-  - Probe: `assets/ok/template_method_callable_parameter.mojo`
-    ("'show_int' is not callable").
-  - Found while landing R2370 (2026-11-19); all three already fail at
-    `3a322a838`.
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Fable, Not Planned.
 
 - [ ] **R2458 An explicit `_` call parameter for a defaulted parameter
   is not its default**
@@ -7166,24 +7033,23 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   materialized value loses the pin's representation**
 
   Problem: `comptime lit = String("abc")`, `comptime g = make(3)` (`"ab"`
-  plus three appends), and `comptime t = make(30)` have capacities `3 23
-  48` at the pin, `23 23 32` on the VM, and `3 5 32` natively.
+  plus three appends), and `comptime t = make(30)` have
+  `capacity_bytes()` of `3 23 48` at the pin, and `3 5 32` on the VM and
+  natively.
   - Upstream materializes a compile-time `String` as the struct its
     compile-time run built: static, inline, or an owned buffer with its
     capacity.
-  - The VM's `freeze_value` (`crates/mojito-vm/src/backend/vm.rs`) freezes
-    any nominal String as `CtValue::Str` through `nominal_string_text`.
-  - The VM then rebuilds it by length (`materialize_string_struct`), and
-    the native constant path (`consts.rs`, the `CtValue::Str` at a String
-    struct arm) builds the static form over interned bytes.
-  - The fix freezes a String as its fields, an owned buffer as frozen
-    pointer memory, so both backends materialize the form it had.
-  - Re-probed with both phases on the byte engine (R2861, 2026-12-05):
-    `3 5 32`, as natively, since the engine's freezer reads a String's
-    bytes back as its text too (`Freezer::freeze`,
-    `crates/mojito-vm/src/machine/comptime.rs`).
+  - Cause: the VM's compile-time freezer (`Freezer::freeze`,
+    `crates/mojito-vm/src/machine/comptime.rs`) reads any stdlib String's
+    bytes back as `CtValue::Str`, its text.
+  - Cause: the shared materializer (`materialize.rs`, the `CtValue::Str`
+    at a String struct arm) and Pliron's constant path (`consts.rs`) then
+    build the static form over interned bytes.
+  - Fix: freeze a String as its fields, an owned buffer as frozen
+    compile-time memory, so both backends materialize the form it had.
   - Found while landing R2603 (2026-11-25).
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
+  - Depends on R2864 (Pliron materializes through the shared
+    materializer, so the String arm changes in one place).
   - Model: Fable, Not Planned.
 
 ### Behavioral Divergences From The Pinned Mojo *(recurring — reopens at every nightly re-pin)*
@@ -9357,16 +9223,21 @@ retained on purpose and re-probed rather than fixed; they are listed in
 - [ ] **R2225 A `!kgen.dtype` value holds a Mojito `Dtype` rather than
   upstream's code byte**
 
-  `DType._from_ui8(UInt8(200)._mlir_value)` round-trips to `200` and prints
-  `<<unknown>>` at the pin, while the VM fails with "DType code 200 is not
-  supported yet". Pliron already passes the byte through.
-  - Cause: `CtValue::Dtype` and the VM's `Value::Dtype` hold an
-    `ast::Dtype`, so `fold_dtype_from_ui8` (`param_expr/fold.rs`) must
-    decode the byte to a member.
+  `comptime d = DType._from_ui8(UInt8(200)._mlir_value)` then `print(d)`
+  prints `<<unknown>>` at the pin, while elaboration fails with "vm: no
+  dtype has the code 200".
+  - At run time the VM and Pliron pass the byte through, so the same
+    call bound by `var` prints `<<unknown>>`, as at the pin.
+  - Cause: `CtValue::Dtype` holds an `ast::Dtype`, so the compile-time
+    freezer (`Freezer::freeze`, `crates/mojito-vm/src/machine/comptime.rs`)
+    and `fold_dtype_from_ui8` (`param_expr/fold.rs`) must decode the byte
+    to a member.
   - Lever: hold the code (a newtype over `u8`), decoding to `Dtype` only
-    where a lane type is formed. About 30 sites build or read the two
-    variants.
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
+    where a lane type is formed. About 34 sites build or read the
+    variant.
+  - Probe: `print(d == DType.uint8)` and `print(e == d)`, for `e` the same
+    call bound by `var`, print `False` and `True` at the pin.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R2394 `reflect[MutOrigin]` is accepted**
@@ -9509,23 +9380,9 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-F's remaining slices, R2863–R2864, close what the cut-over to the
-byte-addressed VM (F1 to F8 landed) ends, one entry per slice of
+F's remaining slice, R2864, closes what the cut-over to the
+byte-addressed VM (F1 to F9 landed) ends, as the last slice of
 [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-
-
-- [ ] **R2863 F9: The VM-only entries F ends are still open**
-
-  Each entry below describes a misbehavior of the old value model, and
-  each depends on this one so none is fixed on the old engine first.
-  - Re-probe R1682, R89, R2140, R2624, R2457, R2378, R583, R2619, R2620,
-    R241, R2613, R2225, R1214, and R2182 on the VM.
-  - R1214's probe, respelled with `unsafe_alloc`, prints `7` as at the
-    pin, on the old VM and the new alike.
-  - Delete each that no longer reproduces, and refile any remainder by
-    cause.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2864 F10: Pliron materializes a constant by its own walk, not the
   shared materializer**
@@ -9595,6 +9452,9 @@ byte-addressed VM (F1 to F8 landed) ends, one entry per slice of
   - Fix: drop the `Pointer` test, then make the VM's projections through a
     split pointer slot and the verifier's permission over it agree with
     the field place they replace.
+  - The VM probes wait on R2181 to be re-run on the byte engine: with the
+    test dropped (2026-12-05), every fixture that builds a `String` fails
+    post-elaboration verification first, on `Pointer[None, …]` slots.
   - Depends on R2181.
   - Model: Fable, Not Planned.
 
@@ -11977,26 +11837,6 @@ byte-addressed VM (F1 to F8 landed) ends, one entry per slice of
     collector).
   - Model: Opus, Not Planned.
 
-- [ ] **R583 The VM resolves a callee by name at run time, scanning every
-  concrete function**
-
-  Problem: `Prog::{runtime_method_name, index_of}`
-  (`mojito-vm/src/backend/vm.rs`) walk the whole concrete program for each
-  dispatch they resolve, while upstream resolves every call at compile
-  time and the VM runs concrete MIR the elaborator already resolved.
-  - `index_of` scans `mir.functions` for the exact name on every call.
-  - The lever is to have the elaborator record each concrete call's
-    target, so the VM resolves no name; failing that, an index by name.
-  - `method_call` resolves a method by the receiver's runtime struct
-    name, so it reboxes a struct the VM holds as its one field from the
-    receiver's static type (`MethodInvocation::receiver_ty`), as it
-    reboxes a builtin method's operands. The bridge goes when the call
-    names its target.
-  - Found while landing R580 (2026-10-10), which moved the elaborator's
-    resolution onto by-name lookups.
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Opus, Not Planned.
-
 - [ ] **R751 Explicit-destruction obligations are checked by an AST walk
   where upstream checks them in its CFG lifetime pass**
 
@@ -12695,53 +12535,6 @@ residue found inside a task moves to the task that owns its fix.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2619 The VM's byte views have no arm for a `Tuple`, so a pointer
-  view of one is refused**
-
-  Problem: a typed read or write through a `Pointer.unsafe_bitcast` of a
-  tuple's address fails on the VM with "a byte view of `Tuple[Int, Int]`,
-  which the VM holds no bytes of", where the pin and native code read the
-  tuple's bytes.
-  - Cause: `VmBackend::aggregate` (`crates/mojito-vm/src/backend/vm/views.rs`)
-    lays out a struct and a `!pop.array`, but no `TyKind::Tuple`, which the
-    VM holds as a `Value::Tuple` of its elements, so neither the byte
-    codec (`encode_bytes`/`decode_bytes`) nor `leaves` can split it.
-  - Probe: `var t = (1, 2)`, then `print(Pointer(to=t).unsafe_bitcast[Int]()[] == 1)`,
-    prints `True` at the pin and natively, and the VM refuses it.
-  - Lever: an `Aggregate` arm for a tuple, its element offsets from
-    `LayoutCx::struct_layout` over the element types, and an
-    `Index` projection per element in `leaves`.
-  - Found while landing R2606 (2026-11-26).
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Opus, Not Planned.
-
-- [ ] **R2620 On the VM a pointer dereferenced straight through a
-  temporary pointer view reads `0`**
-
-  Problem: `view[][]`, a pointer read through a `Pointer[Pointer[T, o]]`
-  view of an `Int` slot and dereferenced in the same expression, reads `0`
-  on the VM, where the pin and native code read the pointee.
-  - Probe: `var x = 7; var q = Pointer(to=x); var slot = Int(q)`, then
-    `print(Pointer(to=slot).unsafe_bitcast[Pointer[Int, origin_of(x)]]()[][])`,
-    prints `7` at the pin and natively, and `0` on the VM. Reading the
-    pointer into a local first (`var back = …[]`, then `back[]`) prints
-    `7`, and so does the same chain when the function also names such a
-    view in a local.
-  - Probe: `Pointer(to=p).unsafe_bitcast[Int]()[] = Int(Pointer(to=y))`,
-    over `var p = Pointer(to=x)` and `var y = 9`, then `print(p[])`, prints
-    `9` at the pin and natively, and `0` on the VM. With the address taken
-    from a local `var qy = Pointer(to=y)` it prints `9`.
-  - Cause: not yet isolated. Both shapes decode an integer address into
-    a pointer (`VmBackend::address_value`,
-    `crates/mojito-vm/src/backend/vm/views.rs`) for a pointer that lives
-    only as a temporary of the statement; trace which frame and slot the
-    decoded `Value::PlacePointer` names against the pointer it encodes.
-  - Add the chained read to `pointer_in_int_slot` in
-    `assets/ok/pointer_unsafe_bitcast_layout.mojo` once fixed.
-  - Found while landing R2606 (2026-11-26).
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2202 `pop.string.address` gives a `Byte` pointer, where the pin's
   gives a `!kgen.pointer<scalar<si8>>`**
 
@@ -12980,16 +12773,6 @@ residue found inside a task moves to the task that owns its fix.
     self` and `deinit self` (R1820).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R241 A temporary view used as a method argument or
-  augmented-assignment operand fails in the VM**
-
-  Problem: `s.take(String("x").as_bytes())` is a VM "reference receiver must
-  be a place" rejection.
-  - As an augmented-assignment operand (`p /= StringSpan(s)`) it is a VM
-    use-after-free.
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Fable, Planned.
 
 - [ ] **R243 `range` is invisible in `std.string`**
 
