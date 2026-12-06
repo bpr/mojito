@@ -272,6 +272,50 @@ fn place_steps_the_elaborator_closes_lower_before_it() {
 }
 
 #[test]
+fn moves_the_elaborator_names_lower_before_it() {
+    // A move of a symbolic type is the slot's `pop.load` and a `value.move`
+    // of the register, so `Holder.__init__` and `relay` reach the elaborator
+    // lowered. Each instance calls the `__moveinit__` its type names
+    // (`Loud`'s), or reads the register when it names none (`Int`'s), so
+    // concrete MIR keeps no `value.move`.
+    let source = "struct Loud(Movable):\n    var n: Int\n    def __init__(out self, n: Int):\n        self.n = n\n    def __moveinit__(out self, deinit take: Self):\n        print(\"move\")\n        self.n = take.n\n\nstruct Holder[T: Movable & Deinitable]:\n    var v: Self.T\n    def __init__(out self, var v: Self.T):\n        self.v = v^\n\ndef relay[T: Movable & Deinitable](var x: T) -> T:\n    var y = x^\n    return y^\n\ndef main():\n    var h = Holder(Loud(1))\n    print(h.v.n, relay(2))\n";
+    let compiled = Compiler::default()
+        .compile_source(source, Path::new("mir_test.mojo"))
+        .expect("compile");
+    let mir = compiled.elaborated_mir();
+    for name in ["Holder.__init__", "relay"] {
+        let function = mir_function(mir, name);
+        assert_eq!(function.n_vars, 0, "{name} keeps its slots: {function:#?}");
+        assert!(
+            nested_instructions(&function.body)
+                .iter()
+                .any(|instr| matches!(instr, MirInstr::MoveValue { .. })),
+            "{function:#?}"
+        );
+    }
+    let concrete = compiled.concrete_mir().expect("elaborate");
+    let instructions: Vec<_> = concrete
+        .program
+        .functions
+        .iter()
+        .flat_map(|(_, function)| nested_instructions(&function.body))
+        .collect();
+    assert!(
+        !instructions
+            .iter()
+            .any(|instr| matches!(instr, MirInstr::MoveValue { .. })),
+        "concrete MIR keeps a value.move"
+    );
+    assert!(
+        instructions.iter().any(|instr| matches!(
+            instr,
+            MirInstr::Call { func, .. } if func.0.starts_with("Loud.__moveinit__")
+        )),
+        "no instance calls Loud.__moveinit__"
+    );
+}
+
+#[test]
 fn dying_copy_at_read_receiver_lends_its_source() {
     // `M(copy=a).show()` at `a`'s last use binds no receiver temporary and
     // runs no copy: `show` drops its unused receiver, so `main` reaches the

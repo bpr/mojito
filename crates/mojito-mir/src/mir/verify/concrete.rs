@@ -1512,6 +1512,23 @@ mod tests {
         );
     }
 
+    /// An instance holds no register move: the elaborator calls each one's
+    /// `__moveinit__` or reads it as its operand.
+    #[test]
+    fn concrete_rejects_a_register_move() {
+        let found = concrete_findings_of(MirInstr::MoveValue {
+            dest: Reg(1),
+            value: Reg(0),
+            constructor: None,
+        });
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("keeps `value.move`, which is no core op")),
+            "{found:?}"
+        );
+    }
+
     /// An instantiated value argument is closed in an instance.
     #[test]
     fn concrete_rejects_a_symbolic_instantiated_value() {

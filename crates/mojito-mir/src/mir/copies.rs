@@ -37,8 +37,8 @@ pub struct Relocated {
 /// A copy is a `var.use copy`, a `value.copy`, an owned closure capture, a
 /// variant payload, and a method or iterator result read through its
 /// reference: the points the VM and the native backend copy at. A read out
-/// of storage (a load, a field, an element) and a store copy nothing. A move is a `var.use move` and an
-/// owned closure capture. Through `structs`, every field of a struct those
+/// of storage (a load, a field, an element) and a store copy nothing. A move is a `var.use move`, a
+/// `value.move`, and an owned closure capture. Through `structs`, every field of a struct those
 /// reach *without* the member joins, since such a struct copies or moves
 /// its fields one by one; a struct recording its own `__copyinit__` or
 /// `__moveinit__` reaches its fields through that member's body. A copy
@@ -138,6 +138,11 @@ impl Walk<'_> {
                 dest,
                 constructor: Some(constructor),
                 ..
+            }
+            | MirInstr::MoveValue {
+                dest,
+                constructor: Some(constructor),
+                ..
             } => self.named(self.function.reg_types.get(&dest.0), constructor),
             MirInstr::MakeVariant {
                 alternatives,
@@ -185,6 +190,11 @@ impl Walk<'_> {
                 ..
             } => self.register(*dest),
             MirInstr::CopyValue { dest, .. } => self.register(*dest),
+            MirInstr::MoveValue { dest, .. } => {
+                if let Some(ty) = self.function.reg_types.get(&dest.0) {
+                    self.push(ty.clone(), true);
+                }
+            }
             // Every other instruction, a read out of storage included,
             // copies nothing.
             _ => {}

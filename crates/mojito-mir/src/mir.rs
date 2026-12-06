@@ -90,7 +90,7 @@ pub use constructor_calls::{name_constructors, use_constructor_member, variant_p
 mod copies;
 pub use copies::{Relocated, StructDeclarations, relocated_structs};
 mod copy_calls;
-pub use copy_calls::{FunctionDeclarations, lower_copies_and_moves};
+pub use copy_calls::{FunctionDeclarations, forward_unnamed_moves, lower_copies_and_moves};
 mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
 mod destroys;

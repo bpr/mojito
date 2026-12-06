@@ -451,6 +451,11 @@ impl Decoder {
                 value: self.req(value, fields, "value", Self::reg)?,
                 constructor: self.lifecycle_symbol(fields, "constructor"),
             }),
+            "value.move" => Some(MirInstr::MoveValue {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                value: self.req(value, fields, "value", Self::reg)?,
+                constructor: self.lifecycle_symbol(fields, "constructor"),
+            }),
             "value.rebind" => Some(MirInstr::Rebind {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 value: self.req(value, fields, "value", Self::reg)?,

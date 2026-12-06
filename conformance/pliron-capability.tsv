@@ -13,6 +13,7 @@ instruction	interiors.invalidate	unsupported	`lower-lit` erases every lifetime m
 instruction	ref.make	unsupported	`lower-memory`, which runs first, lowers it to its place's address; one that survives rejects
 instruction	ref.read	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load`; one that survives rejects
 instruction	value.copy	partial	compiled `__copyinit__` only; raising or uncompiled copy constructors reject
+instruction	value.move	unsupported	the elaborator calls or erases every register move; one that survives rejects
 instruction	value.rebind	unsupported	the elaborator judges and erases every rebind; one that survives rejects
 instruction	ref.write	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store`; one that survives rejects
 instruction	closure.make	partial	two-word `{invoke, env}` values over per-target thunks with frame-local records of the captured addresses
@@ -27,6 +28,7 @@ instruction	scalar.cast	unsupported	`lower-lit` and the elaborator write it as t
 instruction	pointer.convert	supported	a `Pointer`, its `!kgen.pointer`, and a `!lit.ref` are one `ptr`; the copy is the identity
 instruction	pop	partial	upstream's `pop` lane ops over SIMD or `index` registers (VM-exact per lane), `!kgen.string` reads, and `!kgen.dtype` code conversions; a `pop` over another register type, or an op bool lanes do not define, rejects
 instruction	llvm.intrinsic	partial	a call of the LLVM intrinsic itself for the `LlvmIntrinsic` subset, over SIMD or Bool registers or a register pack's literal struct; a name outside the subset rejects
+instruction	external_call	partial	a C call of an allowlisted libc callee (`mojito_types::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects
 instruction	atomic	partial	LLVM's atomic load, store, atomicrmw, cmpxchg, and fence over an integer, float, or pointer element; `unordered` lowers monotonic and a weak cmpxchg strong; an element of another type rejects
 instruction	is_run_in_comptime_interpreter	supported	the constant `false`: compiled code never runs in the comptime interpreter
 instruction	kgen.source_loc	unsupported	`source_locations` folds every site to its constants after inlining; one that survives rejects

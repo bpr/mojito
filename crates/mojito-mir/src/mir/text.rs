@@ -171,7 +171,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 264;
+pub const VERSION_MINOR: u16 = 265;
 
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "loans.establish",
@@ -179,6 +179,7 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "ref.make",
     "ref.read",
     "value.copy",
+    "value.move",
     "value.rebind",
     "ref.write",
     "closure.make",
@@ -349,6 +350,7 @@ pub const fn instruction_mnemonic(instruction: &MirInstr) -> &'static str {
         MirInstr::MakeRef { .. } => "ref.make",
         MirInstr::ReadRef { .. } => "ref.read",
         MirInstr::CopyValue { .. } => "value.copy",
+        MirInstr::MoveValue { .. } => "value.move",
         MirInstr::Rebind { .. } => "value.rebind",
         MirInstr::WriteRef { .. } => "ref.write",
         MirInstr::MakeClosure { .. } => "closure.make",

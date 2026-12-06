@@ -89,9 +89,9 @@ pub fn lower_functions_memory(
 ///
 /// A drop becomes the destroy of its storage the elaborator names per
 /// instance ([`MirInstr::Drop`] of a register-passable value loaded from
-/// it, a `pointer.destroy` of any other), and a copy of a symbolic type a
-/// `value.copy` of the loaded value. A body some op of which the lowering
-/// cannot address keeps its slots, which the concrete pipelines lower in
+/// it, a `pointer.destroy` of any other), and a copy or move of a symbolic
+/// type a `value.copy` or `value.move` of the loaded value. A body some op
+/// of which the lowering cannot address keeps its slots, which the concrete pipelines lower in
 /// each instance. A body's `remove-unused-params` removals stay: each
 /// removed argument names a parameter, which its entry register binds in
 /// the same position, and the elaborator erases a call's forwards to one
@@ -706,10 +706,10 @@ impl Lowering<'_> {
 
     /// `var.use` in a parametric body: a load, or the address for a borrow.
     /// A copy of a symbolic type, or one naming a constructor drop
-    /// elaboration left a use, is a `value.copy` of the loaded value, which
-    /// the elaborator names and calls per instance. A move of either kind
-    /// is not lowered, as MIR has no move of a register the elaborator
-    /// names a constructor for.
+    /// elaboration left a use, is a `value.copy` of the loaded value, and a
+    /// move of either kind a `value.move` of it, which the elaborator names
+    /// and calls per instance, as upstream leaves each a call of the type's
+    /// `__copyinit__` or `__moveinit__` through its witness.
     fn lower_parametric_use(
         &mut self,
         dest: Reg,
@@ -723,7 +723,21 @@ impl Lowering<'_> {
             .is_some_and(|ty| mojito_types::types::is_symbolic(&ty));
         match mode {
             UseMode::Move if symbolic || constructor.is_some() => {
-                Err(" moving a value by a constructor the elaborator names".to_string())
+                let ty = self
+                    .storage_ty(var)
+                    .ok_or_else(|| format!(" of the untyped slot ${var}"))?;
+                let address = self.address(var)?;
+                let value = self.fresh(ty);
+                out.push(MirInstr::PopLoad {
+                    dest: value,
+                    pointer: address,
+                });
+                out.push(MirInstr::MoveValue {
+                    dest,
+                    value,
+                    constructor,
+                });
+                Ok(())
             }
             UseMode::Copy if symbolic || constructor.is_some() => {
                 let ty = self

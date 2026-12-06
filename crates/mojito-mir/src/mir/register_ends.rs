@@ -91,7 +91,7 @@ impl<'f> RegisterEnds<'f> {
     /// storage's initial value, storage or a variant a payload is taken
     /// out of, a variant's new payload, which it takes by move, as
     /// upstream's `init_pointee_move` does, a loop's operands, a rebind's
-    /// operand, and a destroyed register.
+    /// or a register move's operand, and a destroyed register.
     pub fn consumed(&self, instruction: &MirInstr, out: &mut Vec<Reg>) {
         match instruction {
             MirInstr::DefVar { src, .. }
@@ -99,6 +99,7 @@ impl<'f> RegisterEnds<'f> {
             | MirInstr::StoreToMem { src, .. }
             | MirInstr::WriteRef { value: src, .. }
             | MirInstr::Rebind { value: src, .. }
+            | MirInstr::MoveValue { value: src, .. }
             | MirInstr::VariantTake { variant: src, .. }
             | MirInstr::MakeVariant { value: src, .. }
             | MirInstr::Drop { reg: src, .. } => out.push(*src),
@@ -703,6 +704,7 @@ pub fn owned_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         MirInstr::Call { dest, .. }
         | MirInstr::CallIndirect { dest, .. }
         | MirInstr::CopyValue { dest, .. }
+        | MirInstr::MoveValue { dest, .. }
         | MirInstr::VariantCopy { dest, .. }
         | MirInstr::MovePlace { dest, .. }
         | MirInstr::MakeTuple { dest, .. }

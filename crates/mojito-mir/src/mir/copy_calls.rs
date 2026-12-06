@@ -5,7 +5,9 @@
 //! initializing fresh storage, which the elaborator and every later pass
 //! see as any call. A `var.use copy`, a `var.use move`, and a `value.copy`
 //! name that constructor but stay a use, which each backend runs by a copy
-//! or move path of its own. Where a use names its constructor, and the
+//! or move path of its own; a `value.move`, which only a body lowered
+//! before the elaborator holds, is the call of the constructor it names
+//! with the moved register. Where a use names its constructor, and the
 //! constructor takes the value as its one parameter after `out self`, the
 //! use is the call: a copy of a slot passes a reference to it (`ref.make`),
 //! a copy of a value read through a reference passes the reference, and a
@@ -57,6 +59,31 @@ pub fn lower_copies_and_moves(
     let mut blocks = std::mem::take(&mut function.body);
     lower_blocks(&mut blocks, function, declarations, applied);
     function.body = blocks;
+}
+
+/// Erase every `value.move` of `function` naming no constructor, regions
+/// included, reading its result as its operand.
+///
+/// A value whose type names no `__moveinit__` moves by its bits, which
+/// the loaded register already holds, as upstream's elaborated trivial
+/// move is the value itself.
+pub fn forward_unnamed_moves(function: &mut MirFunction) {
+    let mut moved = HashMap::new();
+    erase_unnamed_moves(&mut function.body, &mut moved);
+    let operand = |mut reg: Reg| {
+        while let Some(value) = moved.get(&reg.0) {
+            reg = *value;
+        }
+        reg
+    };
+    let moved: HashMap<u32, Reg> = moved
+        .keys()
+        .map(|&dest| (dest, operand(Reg(dest))))
+        .collect();
+    super::replace_register_reads(&mut function.body, &moved);
+    for dest in moved.keys() {
+        function.reg_types.remove(dest);
+    }
 }
 
 fn lower_blocks(
@@ -220,6 +247,24 @@ fn call_of(
             Some(Lowered::Read(
                 Some(read),
                 constructor_call(*dest, constructor, source, argument),
+            ))
+        }
+        // A register move hands the register to the constructor's
+        // `deinit` argument, which owns it.
+        MirInstr::MoveValue {
+            dest,
+            value,
+            constructor: Some(constructor),
+        } => {
+            let argument = constructor_argument(
+                constructor,
+                declarations,
+                function.reg_types.get(&value.0)?,
+                sources.applied,
+            )?;
+            Some(Lowered::Read(
+                None,
+                constructor_call(*dest, constructor, *value, argument),
             ))
         }
         MirInstr::CopyValue {
@@ -478,4 +523,24 @@ struct Sources<'s> {
 enum Lowered {
     Read(Option<MirInstr>, MirInstr),
     Loaded(usize, VarId, MirInstr, MirInstr),
+}
+
+/// Take every `value.move` naming no constructor out of `block` and its
+/// regions, recording its result's operand in `moved`.
+fn erase_unnamed_moves(block: &mut MirBlock, moved: &mut HashMap<u32, Reg>) {
+    block.instrs.retain_mut(|instruction| {
+        if let MirInstr::MoveValue {
+            dest,
+            value,
+            constructor: None,
+        } = instruction
+        {
+            moved.insert(dest.0, *value);
+            return false;
+        }
+        for region in instruction_regions_mut(instruction) {
+            erase_unnamed_moves(region, moved);
+        }
+        true
+    });
 }

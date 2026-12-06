@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.264
+mojito-mir 1.265
 ```
 
-The writer emits 1.264. The reader accepts 1.0 through 1.264; *Schema 1.0*
+The writer emits 1.265. The reader accepts 1.0 through 1.265; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,15 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.265 adds `value.move { dest, value, constructor? }`, a move
+of the owned register `value` into `dest` through the `__moveinit__`
+`constructor` names, which `lower-memory` writes for a `var.use move`
+of a symbolic type, or one naming a constructor, in a body it lowers
+before the elaborator; the elaborator calls the constructor each
+instance names, or reads `dest` as `value` when it names none, so
+concrete MIR holds none (R2881). The package format moves to
+`mojito-package 338`.
 
 Schema 1.264 lets a template's `kgen.struct.gep` take its `index` as
 a `ct_expr(...)`, the parameter `reflect[T].field_ref[idx]` or a
@@ -3371,6 +3380,7 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `InvalidateInteriors` | `interiors.invalidate` (pre-drop and drop-elaborated only: `lower-lit` erases it before the pre-elaboration pipeline, and concrete verification refuses one) |
 | `MakeRef` / `ReadRef` / `WriteRef` | `ref.make` / `ref.read` / `ref.write` |
 | `CopyValue` / `Rebind` | `value.copy` / `value.rebind` — a `value.copy` carries `constructor: "<symbol>"` after its operands when it names the `__copyinit__` it runs, as `var.use` does (schema 1.68) |
+| `MoveValue` | `value.move` — carries `constructor: "<symbol>"` after its operands when it names the `__moveinit__` it runs; only a body lowered before the elaborator holds one (schema 1.265) |
 | `MakeClosure` / `KeepAlive` | `closure.make` / `lifetime.keep_alive` (`lifetime.keep_alive` as `interiors.invalidate`: `lower-lit` erases it; schema 1.71: a `closure_capture` of mode `move` carries `constructor: "<symbol>"` after its `mode` when it names the `__moveinit__` it runs, as `var.use` does; schema 1.73: an owned capture carries `destructor: "<symbol>"` after its `constructor` when it names the `__deinit__` its value runs at the closure's death, as `drop.var` does; schema 1.106 withdraws mode `copy`; schema 1.157 withdraws mode `move` and with it `constructor` and `destructor`: a capture is `closure_capture { place }`, a reference to its place, and a 1.156 or older artifact's capture may spell `mode: reference`; schema 1.189: `closure.make` carries `arguments: [<ty_arg>…]` after `captures`, a bracket's arguments to a generic nested `def`, empty in concrete MIR) |
 | `Const` / `MaterializeLiteral` | `const` / `literal.materialize`, whose `target` is a `kgen_simd` storage from schema 1.170, of any width from 1.171 (schema 1.148 removes `layout.size_of`, schema 1.155 `type.name`) |
 | `ScalarCast` | `scalar.cast { dest, value, target }` (schema 1.118): `target` is `Int`, `UInt`, `Float64`, or `Bool`; the built-in scalar conversion a `call` of the bare name was before |

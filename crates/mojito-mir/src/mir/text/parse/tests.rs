@@ -1263,6 +1263,16 @@ fn instruction_families_reprint_byte_identically() {
             value: Reg(3),
             constructor: Some(SymbolRef::new("D.__copyinit__")),
         },
+        MirInstr::MoveValue {
+            dest: Reg(4),
+            value: Reg(3),
+            constructor: Some(SymbolRef::new("D.__moveinit__")),
+        },
+        MirInstr::MoveValue {
+            dest: Reg(4),
+            value: Reg(3),
+            constructor: None,
+        },
         MirInstr::WriteRef {
             reference: Reg(2),
             value: Reg(4),

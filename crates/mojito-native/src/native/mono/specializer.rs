@@ -1254,6 +1254,9 @@ impl<'a> Specializer<'a> {
             &|instance| self.template_declaration(instance),
             false,
         );
+        // A register move whose type names no `__moveinit__` moves its
+        // bits.
+        mojito_mir::mir::forward_unnamed_moves(&mut function);
         // What the instance spilled to storage, in a body lowered before
         // elaboration, is lowered as the rest was.
         if lowered {
@@ -5601,8 +5604,8 @@ type LifecycleNamer<'n> =
 
 /// Call `name` on each `drop.var`, `drop.place`, `drop.reg`, cleanup-list drop,
 /// storage destroy, variant payload move, owned closure capture
-/// (its constructor and its destructor), copying or moving `var.use`, and
-/// `value.copy` of `blocks`, regions included, with the value's type, the
+/// (its constructor and its destructor), copying or moving `var.use`,
+/// `value.copy`, and `value.move` of `blocks`, regions included, with the value's type, the
 /// member the site runs, and its `destructor` or `constructor`.
 fn for_each_lifecycle_site_mut(
     block: &mut MirBlock,
@@ -5635,6 +5638,11 @@ fn for_each_lifecycle_site_mut(
             } => reg_types
                 .get(&dest.0)
                 .map(|ty| (ty, "__copyinit__", constructor)),
+            MirInstr::MoveValue {
+                dest, constructor, ..
+            } => reg_types
+                .get(&dest.0)
+                .map(|ty| (ty, "__moveinit__", constructor)),
             MirInstr::PointerStorageDestroy {
                 element,
                 destructor,

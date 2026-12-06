@@ -1300,7 +1300,7 @@ type LifecycleSite<'f> = (&'f Ty, &'static str, Option<&'f str>);
 
 /// The type a copy or move `instruction` relocates, the lifecycle member
 /// that runs on it, and the one it names: a copying or moving slot use, a
-/// register copy, or a place move.
+/// register copy or move, or a place move.
 fn lifecycle_site<'f>(
     function: &'f MirFunction,
     instruction: &'f MirInstr,
@@ -1322,6 +1322,12 @@ fn lifecycle_site<'f>(
             .reg_types
             .get(&dest.0)
             .map(|ty| (ty, "__copyinit__", constructor.as_deref())),
+        MirInstr::MoveValue {
+            dest, constructor, ..
+        } => function
+            .reg_types
+            .get(&dest.0)
+            .map(|ty| (ty, "__moveinit__", constructor.as_deref())),
         MirInstr::MovePlace { place, .. } => {
             place_ty(function, place).map(|ty| (ty, "__moveinit__", None))
         }
@@ -1697,7 +1703,10 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
                 self.visit(binder);
                 self.visit(source);
             }
-            MirInstr::UseVar { .. } | MirInstr::CopyValue { .. } | MirInstr::MovePlace { .. } => {
+            MirInstr::UseVar { .. }
+            | MirInstr::CopyValue { .. }
+            | MirInstr::MoveValue { .. }
+            | MirInstr::MovePlace { .. } => {
                 if let Some(reads) = lifecycle_site(function, instruction)
                     .and_then(|(ty, member, _)| self.member_reads(ty, member))
                 {

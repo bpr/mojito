@@ -7570,7 +7570,14 @@ copy` becomes a `ref.make` of the slot and a `Call` of the named
 shape `S(copy=x)` lowers to; a `var.use move` becomes a forwarding
 `var.use` of the slot, which ends it and hands its storage to the callee
 as Mojo's owned-argument convention does, and a `Call` of the named
-`__moveinit__` passing it as the `deinit` argument; a `value.copy` becomes
+`__moveinit__` passing it as the `deinit` argument; a `value.move`, which
+only a body `lower-memory` lowered before the elaborator holds (the
+slot's `pop.load` and the move of the loaded register, for a move of a
+symbolic type or one naming its constructor), becomes the call alone
+over its register, which the `deinit` argument owns, and the elaborator
+reads a `value.move` an instance names no `__moveinit__` for as its
+register, a move by bits (`mir::forward_unnamed_moves`), so concrete MIR
+holds none; a `value.copy` becomes
 the call alone over its register, or, where its block read the register
 through a reference with nothing written since, over that reference, or,
 where its block loaded the register from a place with nothing written

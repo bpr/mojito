@@ -106,6 +106,11 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "compiled `__copyinit__` only; raising or uncompiled copy constructors reject",
     ),
     (
+        "value.move",
+        CapabilityStatus::Unsupported,
+        "the elaborator calls or erases every register move; one that survives rejects",
+    ),
+    (
         "value.rebind",
         CapabilityStatus::Unsupported,
         "the elaborator judges and erases every rebind; one that survives rejects",
@@ -174,6 +179,11 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "llvm.intrinsic",
         CapabilityStatus::Partial,
         "a call of the LLVM intrinsic itself for the `LlvmIntrinsic` subset, over SIMD or Bool registers or a register pack's literal struct; a name outside the subset rejects",
+    ),
+    (
+        "external_call",
+        CapabilityStatus::Partial,
+        "a C call of an allowlisted libc callee (`mojito_types::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects",
     ),
     (
         "atomic",

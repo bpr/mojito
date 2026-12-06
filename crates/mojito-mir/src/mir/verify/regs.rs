@@ -11,6 +11,7 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         MirInstr::MakeRef { dest, .. }
         | MirInstr::ReadRef { dest, .. }
         | MirInstr::CopyValue { dest, .. }
+        | MirInstr::MoveValue { dest, .. }
         | MirInstr::Rebind { dest, .. }
         | MirInstr::Const { dest, .. }
         | MirInstr::ParamListAddress { dest, .. }
@@ -142,6 +143,7 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::MovePlace { place: p, .. }
         | MirInstr::LoadPlace { place: p, .. } => index_regs(p, out),
         MirInstr::CopyValue { value, .. }
+        | MirInstr::MoveValue { value, .. }
         | MirInstr::ReadRef {
             reference: value, ..
         }

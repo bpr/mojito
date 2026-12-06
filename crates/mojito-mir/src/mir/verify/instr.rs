@@ -164,6 +164,11 @@ pub(super) fn verify_instruction(
             );
         }
         MirInstr::MethodCall { .. } => verify_call_instruction(&cx, instruction, errors),
+        MirInstr::MoveValue {
+            dest,
+            value,
+            constructor,
+        } => verify_register_move(&cx, *dest, *value, constructor.as_deref(), errors),
         MirInstr::DropVar { var, destructor } => verify_lifecycle_symbol(
             &cx,
             "drop",
@@ -385,6 +390,33 @@ pub(super) fn verify_lifecycle_symbol(
             named.map_or_else(|| format!("no {member}"), |named| format!("`{named}`"))
         ));
     }
+}
+
+/// A `value.move`: its operand and result are one type, and it names the
+/// `__moveinit__` its type records, if any.
+fn verify_register_move(
+    cx: &InstrCx<'_>,
+    dest: Reg,
+    value: Reg,
+    constructor: Option<&str>,
+    errors: &mut Vec<String>,
+) {
+    let prefix = cx.prefix;
+    if let (Some(found), Some(expected)) = (cx.reg_ty(value), cx.reg_ty(dest))
+        && !types_compatible(found, expected)
+    {
+        errors.push(format!(
+            "{prefix}: moved value has type {found}, destination has type {expected}"
+        ));
+    }
+    verify_lifecycle_symbol(
+        cx,
+        "move",
+        cx.reg_ty(dest),
+        Some("__moveinit__"),
+        constructor,
+        errors,
+    );
 }
 
 fn verify_reference_instruction(

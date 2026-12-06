@@ -941,6 +941,11 @@ fn instruction_value(instruction: &MirInstr) -> String {
             dest,
             value,
             constructor,
+        }
+        | MirInstr::MoveValue {
+            dest,
+            value,
+            constructor,
         } => record(
             tag,
             &with_symbol(

@@ -113,26 +113,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2881 MIR has no lowered move of a value whose move constructor the
-  elaborator names**
-
-  A `var.use move` of a symbolic type, or one naming a `__moveinit__` drop
-  elaboration left a use, runs the move constructor each instance names;
-  lowered MIR has a `value.copy` for the copy but no op for the move, so
-  `lower-memory` refuses the use and the body keeps its slots.
-  - Upstream's destructor insertion leaves the move as a call of the
-    type's `__moveinit__`, through its witness for a parameter type.
-  - About 290 program bodies across the corpus, many a generic
-    initializer moving an owned argument into a field (`self.v = v^`).
-  - Probe: `assets/ok/associated_type_return.mojo`'s `Box.__init__`.
-  - Probe: `assets/extensions/ok/template_served_iterable_def.mojo`'s
-    `copies`, `count`, and `pick`.
-  - Fix: a move of the loaded value that the elaborator names and
-    `lower_copies_and_moves` calls per instance, beside `value.copy`.
-  - Found while landing R2872 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2883 `lower-memory` cannot address a field of a struct applied to a
   symbolic type pack**
 

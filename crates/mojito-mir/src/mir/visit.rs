@@ -484,6 +484,7 @@ macro_rules! type_visitor {
                 | I::ReadRef { .. }
                 | I::Rebind { .. }
                 | I::CopyValue { .. }
+                | I::MoveValue { .. }
                 | I::WriteRef { .. }
                 | I::KeepAlive { .. }
                 | I::StoreToMem { .. }

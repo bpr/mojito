@@ -1483,6 +1483,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `lower-memory` now lowers a move the elaborator names before the
+  elaborator (R2881): a `var.use move` of a symbolic type, or one naming
+  a `__moveinit__` drop elaboration left a use, is the slot's `pop.load`
+  and a new `value.move` of the loaded register, which each instance
+  calls through the `__moveinit__` it names, or reads as the register
+  when it names none, as upstream's destructor insertion leaves a move a
+  call of its type's `__moveinit__`. Generic bodies moving an owned
+  argument (`self.v = v^`, `var y = x^`) now reach the elaborator lowered
+  instead of keeping their slots, and no program's run output changes.
+  MIR text moves to schema 1.265 and the package format to
+  `mojito-package 338`.
 - `lower-memory` now lowers a place step only the elaborator closes before
   the elaborator, as upstream's `LowerLIT` does (R2880): a `rebind` step
   is a `kgen.rebind` of its address, which each instance judges by the

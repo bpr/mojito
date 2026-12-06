@@ -87,6 +87,7 @@ accessed; the compact notation omits this analysis-only field.
 | `const.*` | `Const` | Load a literal into a register |
 | `var.copy` | `UseVar(Copy)` | Copy a variable value into a register |
 | `value.copy` | `CopyValue` | Run checked `Copyable` value semantics for an SSA value produced by a consuming reference or projected-place read |
+| `value.move` | `MoveValue` | Move an owned register through the `__moveinit__` it names; only a body `lower-memory` lowered before the elaborator holds one, which the elaborator calls or erases per instance |
 | `value.rebind` | `Rebind` | Read a generator's `rebind[Dest](x)` operand at `Dest`; erased per instance by the elaborator, a verifier finding on concrete MIR |
 | `var.move` | `UseVar(Move)` | Move a variable value into a register |
 | `var.forward` | `UseVar(Forward)` | Hand a variable's value to an owned parameter or a conditional's consumer |
@@ -316,6 +317,22 @@ its copy lifecycle instead of becoming an accidental alias. An explicit
 copy. A checker-proven consuming field read also emits `place.load` followed by
 `value.copy`; borrowed receiver, formatting, and iteration loads stay
 handle-preserving and omit it.
+
+### `value.move` — Move Register Value
+
+```text
+value.move { dest: %r1, value: %r0 [constructor: @symbol] }
+```
+
+The lowered form of a `var.use move` of a symbolic type, or of one naming a
+`__moveinit__` drop elaboration could not call, in a body `lower-memory`
+lowers before the elaborator: the slot's `pop.load`, then this move of the
+loaded register, as upstream's destructor insertion leaves a move a call of
+the type's `__moveinit__` (through its witness for a parameter type). The
+elaborator names each instance's constructor and calls it with the register
+(`lower_copies_and_moves`); a move naming none moves the register's bits,
+so it reads `dest` as `value` (`forward_unnamed_moves`). Concrete MIR, the VM,
+and the native backend never see it: `verify_concrete` rejects one.
 
 ### `value.rebind` — Rebind a register to its target type
 

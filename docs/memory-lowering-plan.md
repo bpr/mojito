@@ -8,7 +8,7 @@ landed the same day, and so did M6 (R2871). M7 (R2872) landed
 remainder filed as R2879–R2881. M8 (R2873) landed the same day for
 `remove-unused-params`, whose bodies now lower before elaboration, its
 remainder, the inliner's lowered generic binding, filed as R2882. Of
-M7's remainder, R2879 and R2880 landed 2026-12-06; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+M7's remainder, R2879, R2880, and R2881 landed 2026-12-06; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -473,11 +473,15 @@ Every slice that adds or removes an op bumps the MIR text schema.
   - That lowering keeps a body's slots when it would write an
     `unsupported` op the slot form did not hold, so a body keeps every
     slot or none. The causes that remain are each an entry:
-    - a move whose constructor the elaborator names (R2881);
     - a field of a struct applied to a symbolic type pack (R2883);
     - a pack element at a parameter index read as a register (R2884).
   - A field of a struct applied to a type pack kept its slots too, until
     R2879 lowered it.
+  - So did a move the elaborator names, a symbolic type's or one naming
+    its `__moveinit__`, until R2881 lowered it to the slot's `pop.load`
+    and a `value.move` of the register, which the elaborator calls
+    through each instance's `__moveinit__` (`lower_copies_and_moves`) or,
+    naming none, reads as the register (`forward_unnamed_moves`).
   - A body with `remove-unused-params` removals, or a caller of one,
     kept its slots too, until M8 lowered them (R2873).
   - So did a place step only the elaborator closes, until R2880 lowered

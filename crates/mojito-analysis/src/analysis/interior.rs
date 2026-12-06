@@ -537,6 +537,7 @@ pub(super) fn interior_reference_uses(
         | MirInstr::Atomic { .. }
         | MirInstr::ReadRef { .. }
         | MirInstr::CopyValue { .. }
+        | MirInstr::MoveValue { .. }
         | MirInstr::Rebind { .. }
         | MirInstr::WriteRef { .. }
         | MirInstr::UnOp { .. }

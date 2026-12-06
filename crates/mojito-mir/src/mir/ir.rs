@@ -829,7 +829,9 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             dest,
             pack: reference,
         } => out.extend([dest, reference]),
-        MirInstr::CopyValue { dest, value, .. } | MirInstr::Rebind { dest, value } => {
+        MirInstr::CopyValue { dest, value, .. }
+        | MirInstr::MoveValue { dest, value, .. }
+        | MirInstr::Rebind { dest, value } => {
             out.extend([dest, value]);
         }
         MirInstr::WriteRef { reference, value } => out.extend([reference, value]),
@@ -2110,6 +2112,20 @@ pub enum MirInstr {
         value: Reg,
         constructor: Option<SymbolRef>,
     },
+    /// Move the owned register `value` into `dest`, running the
+    /// `__moveinit__` `constructor` names, as upstream's destructor
+    /// insertion leaves a move a call of its type's `__moveinit__` (through
+    /// its witness for a parameter type). Only a body `lower-memory`
+    /// lowered before the elaborator holds one, for a `var.use move` of a
+    /// symbolic type or one naming a constructor it could not call: the
+    /// elaborator names each instance's constructor and calls it
+    /// ([`crate::mir::lower_copies_and_moves`]), or, naming none, reads
+    /// `dest` as `value`, a move by bits. Concrete MIR holds none.
+    MoveValue {
+        dest: Reg,
+        value: Reg,
+        constructor: Option<SymbolRef>,
+    },
     WriteRef {
         reference: Reg,
         value: Reg,
@@ -3318,7 +3334,8 @@ impl MirInstr {
     /// - a copy (`var.use` in copy mode, `value.copy`): it may run
     ///   `__copyinit__`, which only an instance decides; a `value.copy` that
     ///   is the identity is folded instead ([`Self::forwarded_operand`]);
-    /// - a move, forward, or place move: each ends a slot;
+    /// - a move, forward, or place move: each ends a slot, and a
+    ///   `value.move` may run `__moveinit__`;
     /// - an operator: a generic operand's becomes a dunder call per instance,
     ///   and built-in division traps;
     /// - a tuple or variant construction: it takes or copies owned
@@ -3388,6 +3405,7 @@ impl MirInstr {
             | Self::InvalidateInteriors { .. }
             | Self::Rebind { .. }
             | Self::CopyValue { .. }
+            | Self::MoveValue { .. }
             | Self::WriteRef { .. }
             | Self::PopStore { .. }
             | Self::KeepAlive { .. }
