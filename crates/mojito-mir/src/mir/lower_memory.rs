@@ -22,7 +22,10 @@
 //! their error slot's allocation, and a closure the addresses of the
 //! places it captures.
 //!
-//! It runs first in the concrete pipelines, over the elaborator's output,
+//! It runs before the pre-elaboration pipeline, over a program's bodies and
+//! each imported package body as it is finished
+//! ([`lower_parametric_functions_memory`]); first in the concrete
+//! pipelines, over the elaborator's output,
 //! and again before each backend, which admits what those pipelines
 //! lowered and lowers each compile-time application's fragment. An access the lowering
 //! cannot address becomes an `unsupported` op, which traps only when
@@ -116,6 +119,21 @@ pub fn lower_parametric_functions_memory(
             })
         })
         .collect()
+}
+
+/// [`lower_parametric_functions_memory`] for the one body `function`, named
+/// `name`, of an imported package, as it is materialized: whether it
+/// lowered whole.
+pub fn lower_parametric_function_memory(
+    name: &str,
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+) -> bool {
+    let mut functions = [(name.to_owned(), std::mem::take(function))];
+    let lowered = !lower_parametric_functions_memory(&mut functions, declarations).is_empty();
+    let [(_, body)] = functions;
+    *function = body;
+    lowered
 }
 
 /// Lower the slots and slot ops the elaborator wrote into `function`, named

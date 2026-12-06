@@ -3,20 +3,29 @@
 //!
 //! - A struct allocation (`ReplaceStructs`) splits into one allocation per
 //!   field when every user is a `kgen.struct.gep`, a `pop.load`, or a
-//!   `pop.store` of a value of the struct's type through it. Each GEP
-//!   becomes its field's allocation. A store becomes one extraction and
-//!   one store per field. A load becomes one load per field its users
-//!   extract, and a `struct.create` of every field's load for any other
-//!   user. A struct whose fields its arguments leave open stays whole, and
-//!   so does a runtime pack (upstream's `getIsParamPack`) and a
-//!   register-passable struct of one field, which upstream's lowering has
-//!   already flattened to that field (`SingletonTypeHelper.h`).
+//!   `pop.store` of a value of the struct's type through it, and one
+//!   reads it. Each GEP becomes its field's allocation. A store becomes
+//!   one extraction and one store per field. A load becomes one load per
+//!   field its users extract, and a `struct.create` of every field's load
+//!   for any other user. A struct of a generic body splits as its
+//!   declaration lays its fields out at its arguments, and a
+//!   register-passable struct of one field into that field, the type
+//!   upstream's lowering has already flattened it to
+//!   (`SingletonTypeHelper.h`). A struct whose field list its arguments
+//!   leave open (`Tuple[*Ts]`) stays whole, and so does a runtime pack
+//!   (upstream's `getIsParamPack`) and a struct one of whose fields would
+//!   name a parameter `remove-unused-params` removed from the body. After
+//!   elaboration, an application that keeps its template's name shares
+//!   one declaration with others alike but in pointer element types, so
+//!   it splits only at its round trips, as any other allocation. An
+//!   allocation only stored to is dead, for `mem-2-reg` to erase whole.
 //! - A `!pop.array` allocation of a known size of at most 256 elements
 //!   (`ReplaceArray`) splits into one allocation per element when every
 //!   user is a load, a store, or a `pop.array.gep` at a constant in-bounds
 //!   index whose own users are only GEPs, loads, and stores through it.
-//! - Any other allocation a `pop.pointer.bitcast` takes (`ReplaceStack`'s
-//!   `foldRoundTrips`) keeps its storage, and each bitcast that only round
+//! - Any other allocation a `pop.pointer.bitcast` or a reference cast
+//!   takes (`ReplaceStack`'s `foldRoundTrips`), a struct that does not
+//!   split among them, keeps its storage, and each bitcast that only round
 //!   trips back to the allocation's own pointer type, through offset-zero
 //!   GEPs, to load or store it, folds into the allocation, so `mem-2-reg`
 //!   can promote it. Upstream's count-N `ReplaceStack` split has nothing to
@@ -31,7 +40,9 @@ use mojito_mir::mir::{
     Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, fresh_register,
     instruction_regions_mut, replace_register_reads, resolve_replacements,
 };
-use mojito_types::types::{AddressSpaceSlot, ArraySize, Ty, TyKind, is_symbolic, lit_lowered_type};
+use mojito_types::types::{
+    AddressSpaceSlot, ArraySize, Ty, TyKind, lit_lowered_type, names_any_binder,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Split each allocation of the lowered `function` that upstream's `SROA`
@@ -48,8 +59,12 @@ pub(super) fn sroa(function: &mut MirFunction, declarations: &MirDeclarations) -
             };
             match shape(&element, declarations) {
                 Shape::Aggregate(parts) => {
-                    if splittable(function, &census, allocation, &element, &parts) {
+                    if splittable(function, &census, allocation, &element, &parts)
+                        && !names_removed_parameter(function, &parts)
+                    {
                         rewrite.split(function, &census, allocation, parts);
+                    } else {
+                        rewrite.fold_round_trips(function, &census, allocation);
                     }
                 }
                 Shape::Whole => {}
@@ -83,7 +98,7 @@ enum Shape {
 
 /// The [`Shape`] of an allocation of `ty`.
 fn shape(ty: &Ty, declarations: &MirDeclarations) -> Shape {
-    if is_symbolic(ty) || matches!(ty.kind(), TyKind::RuntimePack(_)) {
+    if matches!(ty.kind(), TyKind::RuntimePack(_)) {
         return Shape::Whole;
     }
     if let TyKind::PopArray { size, element } = ty.kind() {
@@ -101,13 +116,28 @@ fn shape(ty: &Ty, declarations: &MirDeclarations) -> Shape {
             _ => Shape::Whole,
         };
     }
+    if shares_template_declaration(ty, declarations) {
+        return Shape::Scalar;
+    }
     let Some(fields) = declarations.struct_gep_fields(ty) else {
         return Shape::Scalar;
     };
-    if fields.len() == 1 && declarations.register_passable(ty) {
+    // A runtime pack stays whole, and so does a field list spreading a
+    // pack or list still open (`Tuple[*Ts]`), whose length only
+    // elaboration closes.
+    if fields.iter().any(|field| {
+        matches!(field.kind(), TyKind::RuntimePack(_))
+            || mojito_types::types::pack_spread(std::slice::from_ref(field)).is_some()
+            || mojito_types::types::list_spread(field).is_some()
+    }) {
+        return Shape::Whole;
+    }
+    // A struct whose declaration is not at hand has no field to name, and
+    // only a literal struct's elements extract by index.
+    let names = declarations.field_types(ty);
+    if names.is_none() && mojito_types::types::literal_struct_elements(ty).is_none() {
         return Shape::Scalar;
     }
-    let names = declarations.field_types(ty);
     Shape::Aggregate(
         fields
             .into_iter()
@@ -150,7 +180,11 @@ enum Extract {
 }
 
 /// Whether every user of `allocation`, holding an `element` that splits
-/// into `parts`, is one upstream's `canRun` accepts.
+/// into `parts`, is one upstream's `canRun` accepts, and one reads it.
+///
+/// An allocation only stored to is dead, which `mem-2-reg` erases whole:
+/// split, the spill of a parameter `remove-unused-params` removed would
+/// read the parameter's entry register into each part.
 fn splittable(
     function: &MirFunction,
     census: &Census,
@@ -159,10 +193,11 @@ fn splittable(
     parts: &[Part],
 ) -> bool {
     let array = parts.first().is_some_and(|part| part.array);
-    census
-        .uses_of(allocation)
+    let uses = census.uses_of(allocation);
+    !uses
         .iter()
-        .all(|(_, used)| match used {
+        .all(|(_, used)| matches!(used, PointerUse::Store { .. }))
+        && uses.iter().all(|(_, used)| match used {
             PointerUse::StructGep { index, .. } => !array && *index < parts.len(),
             PointerUse::ArrayGep { dest, index } => {
                 array
@@ -175,6 +210,30 @@ fn splittable(
             PointerUse::Store { value } => typed(function, *value, element),
             _ => false,
         })
+}
+
+/// Whether `ty`, a struct applied to arguments, is an elaborated instance
+/// that keeps its template's name: the elaborator declares one such
+/// instance for every application alike but in pointer element types, so
+/// its fields type no other application's parts exactly. A `SIMD` splits
+/// into its storage, which its own type spells.
+fn shares_template_declaration(ty: &Ty, declarations: &MirDeclarations) -> bool {
+    mojito_types::types::simd_storage(ty).is_none()
+        && declarations
+            .struct_instance(ty)
+            .is_some_and(|(declaration, arguments)| {
+                !arguments.is_empty() && declaration.argument_binders().next().is_none()
+            })
+}
+
+/// Whether a part of a split names a compile-time parameter
+/// `remove-unused-params` removed from `function`: its own registers would
+/// read the parameter, which only the whole aggregate's type, an argument
+/// the instance erases, names.
+fn names_removed_parameter(function: &MirFunction, parts: &[Part]) -> bool {
+    parts
+        .iter()
+        .any(|part| names_any_binder(&part.ty, &function.removed_params))
 }
 
 /// Whether every user of the element address `gep` is a GEP, a load, or a

@@ -54,6 +54,12 @@
 //! caller makes, the call of the function the closure names. The
 //! instruction is restored when the splice keeps the call.
 //!
+//! A callee `remove-unused-params` removed arguments from is spliced as
+//! the generator without them ([`reduced_generator`]), the call's
+//! operands for them dropped, as upstream's rewritten call passes none and
+//! the slot form splices it. A returned reference's defining call records
+//! the call's reference type, as the slot form retypes it.
+//!
 //! A callee that is both forms at once (no parameter, slot, or
 //! allocation: [`MirFunction::is_lowered`]) is spliced as a lowered one.
 //! A caller of both forms binds no compile-time parameter here: the slot
@@ -72,8 +78,9 @@
 use super::{
     Admission, Arguments, CallableArgument, Callees, Instantiated, LOOP_COST, Owner, RAISES_COST,
     ReturnExit, Returned, TRY_COST, carried_values, extend_source_locations, instantiated,
-    merge_callee_removals, owner_instance, peel_refs, record_lowered_callees,
-    references_and_returns, result_of, scoped_declaration, splice_region, structured_back_edges,
+    merge_callee_removals, owner_instance, peel_refs, record_lowered_callees, reduced_generator,
+    references_and_returns, result_of, retype_reference_results, scoped_declaration, splice_region,
+    structured_back_edges,
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_mir::mir::verify::accessible_as;
@@ -82,7 +89,8 @@ use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     MirParamArg, ParameterBinding, Reg, callable_targets, fresh_register, instruction_regions,
     instruction_regions_mut, instruction_regs_mut, parameter_bindings, passes_receiver,
-    subscript_read_call, subscript_store_call, terminator_regs, terminator_regs_mut,
+    removed_call_operands, subscript_read_call, subscript_store_call, terminator_regs,
+    terminator_regs_mut,
 };
 use mojito_types::param_expr::ParamId;
 use mojito_types::symbol_ref::SymbolRef;
@@ -220,18 +228,41 @@ fn inline_direct_call(
     }
     let name = func.0.as_str();
     let generator = callees.body(name).filter(|callee| callee.is_lowered())?;
-    let declaration = scoped_declaration(declarations, caller, loop_binders, name)?;
+    let full_declaration = scoped_declaration(declarations, caller, loop_binders, name)?;
+    // A direct call names the generator without its removed arguments, as
+    // upstream's `RemoveUnusedParams` rewrote it, and passes no operand
+    // for them; that generator is the body inlined, as the slot form
+    // inlines it. An initializer's `out self` is no argument.
+    let removed = if mojito_symbol::symbol::is_initializer_symbol(name) {
+        &[][..]
+    } else {
+        generator.removed_args.as_slice()
+    };
+    let reduced = (!removed.is_empty())
+        .then(|| reduced_generator(generator, full_declaration, removed, declarations));
+    let (generator, declaration) = reduced
+        .as_ref()
+        .map_or((generator, full_declaration), |(body, declaration)| {
+            (body, declaration)
+        });
     if !admission.admits(declaration, generator, declarations) {
         return None;
     }
     let callee = instance(
         (function, facts),
-        (name, generator, declaration),
+        (name, generator, declaration, full_declaration),
         (*dest, args, param_arg_regs, instantiated_args),
         (declarations, admission, caller),
     )?;
     let callee = callee.as_ref();
-    let (dest, raises, args) = (*dest, raises.clone(), args.clone());
+    let dropped = removed_call_operands(full_declaration, removed, args.len());
+    let (dest, raises) = (*dest, raises.clone());
+    let args: Vec<Reg> = args
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !dropped.contains(at))
+        .map(|(_, &arg)| arg)
+        .collect();
     // The callee's error slot, and the storage it binds: the call's raise
     // edge's, or the caller's own when the call has none.
     let error = match callee.error_slot {
@@ -449,7 +480,8 @@ fn entry_bindings(
     (bound.len() == callee.entry_regs.len() && operands.next().is_none()).then_some(bound)
 }
 
-/// `generator`, the lowered body of `name` so declared, with its
+/// `generator`, the lowered body of `name` so declared (`full` before
+/// its removed arguments went, whose receiver the call passes), with its
 /// compile-time parameters bound at the call defining `dest` and passing
 /// `args`, `param_arg_regs`, and `compile_time` in `function`, whose
 /// whole body says `facts`, made in
@@ -461,11 +493,16 @@ fn entry_bindings(
 /// parameter for a caller of both forms, which the slot form binds.
 fn instance<'c>(
     (function, facts): (&MirFunction, &CallerBody),
-    (name, generator, declaration): (&str, &'c MirFunction, &MirFunctionDeclaration),
+    (name, generator, declaration, full): (
+        &str,
+        &'c MirFunction,
+        &MirFunctionDeclaration,
+        &MirFunctionDeclaration,
+    ),
     (dest, args, param_arg_regs, compile_time): (Reg, &[Reg], &[MirParamArg], &[TyArg]),
     (declarations, admission, caller): (&MirDeclarations, Admission, &str),
 ) -> Option<Cow<'c, MirFunction>> {
-    let owner_ty = if passes_receiver(declaration) {
+    let owner_ty = if passes_receiver(full) {
         let receiver = function.reg_types.get(&args.first()?.0)?;
         Some(match receiver.kind() {
             TyKind::KgenPointer { element, .. } => element,
@@ -673,19 +710,24 @@ fn inline_in_block(
 /// type is `ty` with its origins erased, as an instance spells the types
 /// its bindings carry. Origins mean nothing past `lower-lit`, as
 /// upstream's `LowerLIT` lowers every `!lit.ref` to an untracked
-/// `!kgen.pointer`.
+/// `!kgen.pointer`. A returned reference's defining call or subscript
+/// records the call's reference as its result too
+/// ([`retype_reference_results`]).
 fn retype_returned(function: &mut MirFunction, block: &mut MirBlock, ty: &Ty, reference: bool) {
     let erased = erase_origins(ty);
     let mut returned = Vec::new();
     references_and_returns(block, &mut HashMap::new(), &mut returned);
     carried_values(block, &mut returned);
-    for reg in returned {
+    for &reg in &returned {
         if let Some(own) = function.reg_types.get_mut(&reg.0)
             && own != ty
             && (reference || erase_origins(own) == erased)
         {
             *own = ty.clone();
         }
+    }
+    if reference {
+        retype_reference_results(block, &returned, ty);
     }
 }
 

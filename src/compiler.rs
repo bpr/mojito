@@ -88,11 +88,12 @@ impl CompiledProgram {
 
     /// The program's own drop-elaborated MIR, re-verified: [`Self::mir`]
     /// with drops inserted, the lifetime-only markers erased (`lower-lit`),
-    /// and the pre-elaboration pipeline run. Its bodies keep their
-    /// structured control flow, as upstream's generators keep `hlcf`, through
-    /// elaboration and the post-elaboration pipeline; the VM runs it as it
-    /// stands, and Pliron lowers it at its entry. It is the
-    /// elaborator's input, beside an imported package's bodies, which are
+    /// its memory lowered (`lower-memory`), and the pre-elaboration
+    /// pipeline run, as upstream runs that pipeline after `LowerLIT`. Its
+    /// bodies keep their structured control flow, as upstream's generators
+    /// keep `hlcf`, through elaboration and the post-elaboration pipeline;
+    /// the VM runs it as it stands, and Pliron lowers it at its entry. It
+    /// is the elaborator's input, beside an imported package's bodies, which are
     /// finished the same way as each is materialized.
     /// Post-drop verification findings, a body's structured shape
     /// included, are folded into `invariant_errors`; consumers refuse a
@@ -107,6 +108,10 @@ impl CompiledProgram {
                 let _lower = timing::span("lower-lit");
                 crate::analysis::lower_lit_program(&mut mir);
             }
+            {
+                let _lower = timing::span("lower-memory");
+                crate::analysis::lower_program_memory(&mut mir);
+            }
             if self.pre_elaboration {
                 let _passes = timing::span("pre_elaboration");
                 crate::analysis::pre_elaborate_program(
@@ -114,10 +119,6 @@ impl CompiledProgram {
                     self.package.as_deref().map(|package| &package.bodies),
                     &self.exports,
                 );
-            }
-            {
-                let _lower = timing::span("lower-memory");
-                crate::analysis::lower_program_memory(&mut mir);
             }
             let _verify = timing::span("mir.verify.post_drop");
             let findings = crate::mir::verify::verify(&mir);

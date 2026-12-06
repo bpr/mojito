@@ -111,7 +111,8 @@ pub mod link;
 mod lower_expr;
 mod lower_memory;
 pub use lower_memory::{
-    lower_functions_memory, lower_memory, lower_parametric_functions_memory, lower_residual_memory,
+    lower_functions_memory, lower_memory, lower_parametric_function_memory,
+    lower_parametric_functions_memory, lower_residual_memory,
 };
 mod lower_stmt;
 mod node;

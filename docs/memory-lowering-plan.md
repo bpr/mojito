@@ -10,8 +10,8 @@ remainder filed as R2879–R2881. M8 (R2873) landed the same day for
 remainder, the inliner's lowered generic binding, filed as R2882. Of
 M7's remainder, R2879, R2880, and R2881 landed 2026-12-06, and so did
 R2882, its own remainder, the move of `lower-memory` before the pipeline
-at both seams, filed as R2885 behind R2887 and R2888, which landed
-2026-12-06 too; M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+at both seams, filed as R2885 behind R2887 and R2888; all three landed
+2026-12-06 too, closing M8, and M9 is open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -593,12 +593,33 @@ Every slice that adds or removes an op bumps the MIR text schema.
   - Lowering each package body as the importer finishes it fails 581
     fixtures on its own, since a slot-form program body then splices no
     `std` callee either. So the package seam's lowering and the program's
-    move land together (R2885), after a lowered package body's storage
+    move landed together (R2885, 2026-12-06), after a lowered package body's storage
     destroy names its destructor (R2887) and the lowered splice takes a
     resolved method call (R2888, landed: it splices every call shape the
     slot form splices). A lowered `Tuple.__getitem_param__`
     instance no longer keeps a runtime pack's pointer (R2886's finding,
     gone at the corpus by 2026-12-06).
+  - Landing R2885 took these, beside the move itself:
+    - The lowered splice inlines the reduced generator a call names
+      (`removed_args`) without the operands it dropped, as the slot form
+      does, and retypes a reference callee's returned results.
+    - `name_constructors` names a `value.move`'s `__moveinit__`.
+    - The lowered `sroa` follows upstream's shape rules. An allocation
+      only stored to is dead, for `mem-2-reg`, and a one-field struct
+      splits. A struct whose part would name a parameter
+      `remove-unused-params` removed, or an elaborated application that
+      keeps its template's name (whose one declaration is right only up to
+      pointer element types), folds only its round trips. A runtime pack,
+      or a field list spreading a still-open pack, stays whole.
+    - A `Tuple` of `!kgen.string`, `!kgen.deferred`, or `!kgen.target`
+      elements is `RegisterPassable`, as the pin answers.
+    - The elaborator spills a memory-only value a copy constructor reads
+      from a register (a promoted parameter's) to a slot, whose reference
+      the call passes.
+    - The VM judges a `bool` vector operand held by its packed bytes
+      alone, which is all a compile-time argument's image writes.
+    - The elaborator's erasure of an unread generic allocation erases the
+      `uninitmem` constant only that allocation's store read.
 
 ### M9. `lower-lit` lowers memory, as upstream's `LowerLIT` does (R2874)
 

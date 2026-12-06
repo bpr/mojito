@@ -420,11 +420,16 @@ pub fn finish_package_body(
     function
 }
 
-/// The package seam's drops hook: a lowered body's drops inserted and its
-/// lifetime-only markers erased.
+/// The package seam's drops hook: a lowered body's drops inserted, its
+/// lifetime-only markers erased, and its memory lowered.
 ///
-/// It runs [`elaborate_drops_function`], then [`lower_lit`]; the pipeline
-/// and [`PackageBodies::on_cycle`]'s walk both read the body it makes.
+/// It runs [`elaborate_drops_function`], then [`lower_lit`], then
+/// `lower-memory` ([`mojito_mir::mir::lower_parametric_function_memory`]),
+/// as the program seam lowers its bodies before the pipeline, so the
+/// pipeline runs on stack allocations, loads, and stores, as upstream's
+/// runs after `LowerLIT`; the pipeline and [`PackageBodies::on_cycle`]'s
+/// walk both read the body it makes. A body the lowering cannot lower whole
+/// keeps its slots.
 pub fn finish_package_drops(
     name: &str,
     function: MirFunction,
@@ -432,6 +437,7 @@ pub fn finish_package_drops(
 ) -> MirFunction {
     let mut function = elaborate_drops_function(name, function, declarations);
     lower_lit(name, &mut function, declarations);
+    mojito_mir::mir::lower_parametric_function_memory(name, &mut function, declarations);
     function
 }
 

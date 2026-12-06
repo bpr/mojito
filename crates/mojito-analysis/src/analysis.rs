@@ -268,13 +268,14 @@ pub fn lower_lit_program(program: &mut MirProgram) {
 }
 
 /// Lower the memory of each function of `program`, `__toplevel__`
-/// included, before the elaborator reads it.
+/// included, before the pre-elaboration pipeline reads it.
 ///
 /// Its slots, places, and references become stack allocations, GEPs,
 /// loads, and stores ([`mojito_mir::mir::lower_parametric_functions_memory`]),
-/// as upstream's `LowerLIT` runs before elaboration. A body the lowering cannot lower
-/// whole, and an imported package's bodies, keep their slots until the
-/// concrete pipelines lower each instance.
+/// as upstream's `LowerLIT` runs before its pre-elaboration passes. An
+/// imported package's bodies are lowered as each is finished
+/// ([`finish_package_drops`]). A body the lowering cannot lower whole keeps
+/// its slots until the concrete pipelines lower each instance.
 pub fn lower_program_memory(program: &mut MirProgram) {
     let MirProgram {
         functions,

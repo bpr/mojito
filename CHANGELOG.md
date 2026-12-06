@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `call_location()` and `debug_assert` now run where a
+  `Tuple[index, index, !kgen.string]` is destroyed, instead of failing
+  elaboration with "deinit receiver destroys … of memory-only type": a
+  `Tuple` of `!kgen.string`, `!kgen.deferred`, or `!kgen.target` elements
+  is `RegisterPassable`, as the pin answers
+  (`assets/ok/reflection_source_location.mojo`).
+- A compile-time `SIMD.select` over a `bool` vector argument now gives the
+  pin's lanes, so a compile-time `hash` of a floating vector matches the
+  run-time one: the VM judges a `bool` vector operand held by the packed
+  bytes its lanes occupy.
+- A generic body copying a memory-only parameter it then moves
+  (`items.append(value)` before `Entry(value^)`) elaborates again: the
+  copy constructor's source is spilled to a slot it reads by address.
 - The byte-addressed VM ends ten run-time misbehaviors of the former value
   model, each now printing the pin's output: a local read through an
   untracked pointer after its last use (`5`, not `None`), `v[1][2]`
@@ -1483,6 +1496,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `lower-memory` now runs before the pre-elaboration pipeline at both
+  seams, as upstream runs that pipeline after `LowerLIT` (R2885):
+  `Compiler::elaborated_mir` lowers each program body before it, and the
+  package seam lowers each body it finishes after `lower-lit`
+  (`mir::lower_parametric_function_memory`). A program body now splices
+  its `std` callees in lowered form. The lowered splice inlines the
+  reduced generator a call names without the operands it dropped, as the
+  slot form does, and `value.move` names its `__moveinit__`. The lowered
+  `sroa` follows upstream's shape rules: an allocation only stored to is
+  left to `mem-2-reg`, a one-field struct splits, and a struct whose part
+  would name a removed parameter, or an elaborated application sharing
+  its template's name, folds only its round trips. A `std` callee too
+  large to splice before elaboration is instantiated apart, as at the pin,
+  so `copysign` over `bool` lanes now names its own instance's failed
+  `comptime assert`.
 - The lowered inline splice now takes every call the slot form takes, each
   as the direct call it is, as upstream's resolved method call, `a[i]`,
   and `a[i] = v` are `kgen.call`s of the method with the receiver as

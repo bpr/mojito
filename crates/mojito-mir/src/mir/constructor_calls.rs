@@ -1,7 +1,7 @@
 //! Constructor naming: upstream's copy/move insertion naming the
 //! `__copyinit__` or `__moveinit__` at each copy or move site.
 //!
-//! Each `var.use copy`, `var.use move`, `value.copy`, owned closure capture,
+//! Each `var.use copy`, `var.use move`, `value.copy`, `value.move`, owned closure capture,
 //! variant payload store (`variant.make`, a move), and reference-read method or iterator result
 //! (`result_adapter`) names the constructor its value's struct records as
 //! its `constructor` operand, and each call naming a struct over one
@@ -100,6 +100,9 @@ fn name_in_blocks(
             MirInstr::CopyValue {
                 dest, constructor, ..
             } => *constructor = copied(reg_types.get(&dest.0)),
+            MirInstr::MoveValue {
+                dest, constructor, ..
+            } => *constructor = moved(reg_types.get(&dest.0)),
             MirInstr::DefVar { src, in_place, .. } if copied_values.contains(&src.0) => {
                 *in_place = false;
             }

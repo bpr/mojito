@@ -5549,7 +5549,7 @@ impl TyArg {
             return false;
         }
         let mut finder = BinderFinder {
-            binder,
+            binder: &|named| named == binder,
             found: false,
         };
         // The finder never fails; the rebuilt argument is discarded.
@@ -9353,13 +9353,13 @@ pub fn has_free_parameters(ty: &Ty) -> bool {
 /// position — a SIMD width, a value argument, a pack element's index, a
 /// query over the pack it is — or of a type embedded in one.
 pub fn names_binder(ty: &Ty, binder: &ParamRef) -> bool {
-    let mut finder = BinderFinder {
-        binder,
-        found: false,
-    };
-    // The finder never fails; the rebuilt type is discarded.
-    let _ = rewrite_ty(ty, &mut finder);
-    finder.found
+    names_binder_where(ty, &|named| named == binder)
+}
+
+/// Whether `ty` names any of the declared parameters `ids`, where
+/// [`names_binder`] counts one.
+pub fn names_any_binder(ty: &Ty, ids: &[ParamId]) -> bool {
+    !ids.is_empty() && names_binder_where(ty, &|named| ids.contains(&named.id))
 }
 
 /// The [`is_symbolic`] companion for compile-time values: a value parameter, or
@@ -11162,24 +11162,36 @@ fn origin_struct_ty(mutable: TyArg, origin: crate::origin::Origin) -> Ty {
 }
 
 /// The [`TyRewrite`] [`names_binder`] and [`TyArg::names_binder`] walk with.
+/// Whether `ty` names a declared parameter `binder` accepts, as
+/// [`names_binder`] counts one.
+fn names_binder_where(ty: &Ty, binder: &dyn Fn(&ParamRef) -> bool) -> bool {
+    let mut finder = BinderFinder {
+        binder,
+        found: false,
+    };
+    // The finder never fails; the rebuilt type is discarded.
+    let _ = rewrite_ty(ty, &mut finder);
+    finder.found
+}
+
 struct BinderFinder<'a> {
-    binder: &'a ParamRef,
+    binder: &'a dyn Fn(&ParamRef) -> bool,
     found: bool,
 }
 
 impl TyRewrite for BinderFinder<'_> {
     fn param(&mut self, binder: &ParamRef) -> Option<Ty> {
-        self.found |= binder == self.binder;
+        self.found |= (self.binder)(binder);
         None
     }
 
     fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
         expr.visit(&mut |node| {
-            self.found |= matches!(node.kind(), ParamKind::DeclRef(reference) if reference == self.binder)
+            self.found |= matches!(node.kind(), ParamKind::DeclRef(reference) if (self.binder)(reference))
                 || node
                     .embedded_types()
                     .into_iter()
-                    .any(|ty| names_binder(ty, self.binder));
+                    .any(|ty| names_binder_where(ty, self.binder));
         });
         Ok(expr.clone())
     }

@@ -115,7 +115,7 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    ```text
    source -> lex -> parse -> link -> prepare -> comptime elaboration
           -> one check (CheckedProgram) -> HIR region tree -> MIR -> ownership/liveness
-          -> drop elaboration -> pre-elaboration passes -> lower-memory
+          -> drop elaboration -> lower-memory -> pre-elaboration passes
           -> concrete MIR (native::mono) -> lower-memory
           -> post-elaboration passes -> VM
    ```

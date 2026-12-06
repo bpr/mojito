@@ -1154,33 +1154,6 @@ impl<'c> Inliner<'_, 'c> {
             .fold(false, |changed, region| self.block_list(region) | changed)
     }
 
-    /// The generator of `full`, so declared, without its `removed`
-    /// arguments: the body a direct call inlines. Its own forwards to its
-    /// callees' removed arguments went before its arguments were judged, so
-    /// it is read through the view the elaborator reads an instance
-    /// through, the forwards erased and the operands kept for the
-    /// elaborator to drop at each call.
-    fn reduced_generator(
-        &self,
-        full: &MirFunction,
-        full_declaration: &MirFunctionDeclaration,
-        removed: &[VarId],
-    ) -> (MirFunction, MirFunctionDeclaration) {
-        let forwards = with_removed_argument_forwards_erased(
-            &full_declaration.lowered_name,
-            full,
-            self.declarations,
-            &|callee| {
-                full.callee_removed_args
-                    .iter()
-                    .find(|(discounted, _)| discounted == callee)
-                    .map(|(_, slots)| slots.as_slice())
-            },
-        );
-        let source = forwards.as_ref().map_or(full, |(view, _)| view);
-        without_removed_arguments(source, full_declaration, removed)
-    }
-
     /// The callee of the call at `index` of `block`, its compile-time
     /// parameters and its owner's bound to the call's, and the binding of
     /// each of its parameters, when the pass inlines the call.
@@ -1375,7 +1348,8 @@ impl<'c> Inliner<'_, 'c> {
             (None, Cow::Borrowed(full_declaration), BTreeSet::new())
         } else {
             let positional = removed_argument_operands(full_declaration, removed, call.args.len());
-            let (body, declaration) = self.reduced_generator(full, full_declaration, removed);
+            let (body, declaration) =
+                reduced_generator(full, full_declaration, removed, self.declarations);
             (Some(body), Cow::Owned(declaration), positional)
         };
         let callee = reduced.as_ref().unwrap_or(full);
@@ -2331,6 +2305,33 @@ fn call_targets_in(block: &MirBlock, out: &mut Vec<String>) {
             call_targets_in(region, out);
         }
     }
+}
+
+/// The generator of `full`, so declared, without its `removed`
+/// arguments: the body a direct call inlines, in either form. Its own
+/// forwards to its callees' removed arguments went before its arguments
+/// were judged, so it is read through the view the elaborator reads an
+/// instance through, the forwards erased and the operands kept for the
+/// elaborator to drop at each call.
+fn reduced_generator(
+    full: &MirFunction,
+    full_declaration: &MirFunctionDeclaration,
+    removed: &[VarId],
+    declarations: &MirDeclarations,
+) -> (MirFunction, MirFunctionDeclaration) {
+    let forwards = with_removed_argument_forwards_erased(
+        &full_declaration.lowered_name,
+        full,
+        declarations,
+        &|callee| {
+            full.callee_removed_args
+                .iter()
+                .find(|(discounted, _)| discounted == callee)
+                .map(|(_, slots)| slots.as_slice())
+        },
+    );
+    let source = forwards.as_ref().map_or(full, |(view, _)| view);
+    without_removed_arguments(source, full_declaration, removed)
 }
 
 /// Add to a caller's `callee_removed_params` an inlined callee's: the

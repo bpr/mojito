@@ -405,6 +405,67 @@ impl<'a> Specializer<'a> {
         Some(vec![store, address])
     }
 
+    /// Pass the source of each copy constructor's call in `block`, of the
+    /// body `function`, that holds a memory-only value in a register (a
+    /// promoted parameter's) as the storage its `read copy: Self` takes:
+    /// the value's bits go to a fresh slot whose immutable reference the
+    /// call passes, as upstream materializes a temporary for a value passed
+    /// to a `read` parameter of a memory-only type. The register keeps the
+    /// value; the slot, which only the copy reads, destroys nothing.
+    fn address_copied_values(&self, function: &mut MirFunction, block: &mut MirBlock) {
+        let mut out = Vec::with_capacity(block.instrs.len());
+        for mut instruction in std::mem::take(&mut block.instrs) {
+            for region in mojito_mir::mir::instruction_regions_mut(&mut instruction) {
+                self.address_copied_values(function, region);
+            }
+            if let MirInstr::Call { func, args, .. } = &mut instruction
+                && let [operand] = args.as_mut_slice()
+                && self
+                    .template_declaration(&func.0)
+                    .is_some_and(|declaration| {
+                        mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
+                            .is_some_and(|(_, member)| member.starts_with("__copyinit__"))
+                            && declaration.receiver_convention
+                                == Some(mojito_ast::ast::ArgConvention::Out)
+                    })
+                && let Some(ty) = function.reg_types.get(&operand.0).cloned()
+                && !matches!(ty.kind(), TyKind::Ref(_))
+                && !self.source.declarations.register_passable(&ty)
+                && let Ok(slot) = VarId::try_from(function.n_vars)
+            {
+                function.n_vars += 1;
+                function.var_names.push(format!("$copied_r{}", operand.0));
+                function.var_tys.insert(slot, ty.clone());
+                let span = function
+                    .spans
+                    .0
+                    .get(&operand.0)
+                    .map(|(span, _)| span.clone());
+                let handle = TyKind::Ref(mojito_types::origin::RefTy {
+                    referent: ty.clone(),
+                    origin: mojito_types::origin::Origin::Untracked { mutable: false },
+                    mutability: mojito_types::origin::Mutability::Immutable,
+                    address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+                })
+                .into();
+                let reference = mojito_mir::mir::fresh_register(function, handle, span.as_ref());
+                out.push(MirInstr::DefVar {
+                    var: slot,
+                    src: *operand,
+                    binding_ty: Some(ty.clone()),
+                    in_place: false,
+                });
+                out.push(MirInstr::MakeRef {
+                    dest: reference,
+                    place: MirPlace::root(slot, Some(ty)),
+                });
+                *operand = reference;
+            }
+            out.push(instruction);
+        }
+        block.instrs = out;
+    }
+
     /// Rewrite the subscript read `instruction` of `accessor`, whose
     /// contract names its instance, into the `call` of that instance, as
     /// upstream's `a[i]` is the call `a.__getitem__(i)`: the receiver is
@@ -1254,6 +1315,9 @@ impl<'a> Specializer<'a> {
             &|instance| self.template_declaration(instance),
             false,
         );
+        let mut body = std::mem::take(&mut function.body);
+        self.address_copied_values(&mut function, &mut body);
+        function.body = body;
         // A register move whose type names no `__moveinit__` moves its
         // bits.
         mojito_mir::mir::forward_unnamed_moves(&mut function);
@@ -5304,7 +5368,9 @@ fn erase_unread_generic_slots(function: &mut MirFunction) -> bool {
 
 /// Retire each stack allocation of `function` holding a generic callable
 /// that nothing reads but the stores into it, those stores with it;
-/// whether one was.
+/// whether one was. An unread address of one that `mem-2-reg` left as an
+/// `uninitmem` constant, a region result's value on a path that never
+/// stored it, goes too.
 fn erase_unread_generic_allocations(function: &mut MirFunction) -> bool {
     let generic: HashSet<u32> = function
         .reg_types
@@ -5348,7 +5414,11 @@ fn erase_unread_generic_allocations(function: &mut MirFunction) -> bool {
 /// store into one, its regions included.
 fn erase_allocation_mentions(block: &mut MirBlock, allocations: &HashSet<u32>) {
     block.instrs.retain(|instruction| match instruction {
-        MirInstr::StackAllocation { dest, .. } => !allocations.contains(&dest.0),
+        MirInstr::StackAllocation { dest, .. }
+        | MirInstr::Const {
+            dest,
+            k: Const::UninitMem,
+        } => !allocations.contains(&dest.0),
         MirInstr::PopStore { pointer, .. } => !allocations.contains(&pointer.0),
         _ => true,
     });

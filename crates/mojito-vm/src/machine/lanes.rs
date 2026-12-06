@@ -180,6 +180,22 @@ mod tests {
     }
 
     #[test]
+    fn a_bool_vector_register_holds_its_lanes_in_its_packed_bytes() {
+        use super::super::load::{LaneSlot, Slot};
+        let slot = Slot { offset: 8, size: 4 };
+        let mask = LaneSlot {
+            slot,
+            shape: shape(Dtype::Bool, 4),
+        };
+        assert_eq!(mask.lanes(), Slot { offset: 8, size: 1 });
+        let int8 = LaneSlot {
+            slot,
+            shape: shape(Dtype::Int8, 4),
+        };
+        assert_eq!(int8.lanes(), slot);
+    }
+
+    #[test]
     fn a_lane_type_has_its_shape() {
         assert_eq!(Shape::of(&Ty::int()), Some(shape(Dtype::Int, 1)));
         assert_eq!(Shape::of(&Ty::bool()), Some(shape(Dtype::Bool, 1)));

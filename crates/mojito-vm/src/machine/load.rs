@@ -227,6 +227,17 @@ pub(super) struct LaneSlot {
     pub(super) shape: Shape,
 }
 
+impl LaneSlot {
+    /// The bytes of its register its lanes occupy: a `bool` vector's
+    /// packed bits lead its layout, whose other bytes hold nothing.
+    pub(super) fn lanes(self) -> Slot {
+        Slot {
+            offset: self.slot.offset,
+            size: self.shape.lanes_size().min(self.slot.size),
+        }
+    }
+}
+
 /// One decoded op.
 #[derive(Debug)]
 pub(super) enum Op {

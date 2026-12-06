@@ -1248,7 +1248,7 @@ fn copy(registers: &mut Block, src: Slot, dest: Slot) -> Result<(), RuntimeError
 /// assembly, a store, a call's operand) carries its init mask.
 fn poisoned(op: &Op, registers: &mut Block) -> Result<bool, RuntimeError> {
     let held = |slot: Slot| registers.holds(slot);
-    let lanes = |slots: &[LaneSlot]| slots.iter().all(|lane| held(lane.slot));
+    let lanes = |slots: &[LaneSlot]| slots.iter().all(|lane| held(lane.lanes()));
     let trap = || {
         Err(RuntimeError::TypeError(
             crate::runtime::UNINIT_READ.to_string(),
@@ -1268,7 +1268,7 @@ fn poisoned(op: &Op, registers: &mut Block) -> Result<bool, RuntimeError> {
             let integer = !a.shape.dtype.is_float();
             if integer
                 && matches!(binary, InfixOp::Div | InfixOp::FloorDiv | InfixOp::Mod)
-                && !held(b.slot)
+                && !held(b.lanes())
             {
                 return trap();
             }
@@ -1285,23 +1285,25 @@ fn poisoned(op: &Op, registers: &mut Block) -> Result<bool, RuntimeError> {
             if matches!(
                 pop,
                 mojito_types::mlir::PopOp::Div | mojito_types::mlir::PopOp::Rem
-            ) && operands.get(1).is_some_and(|divisor| !held(divisor.slot))
+            ) && operands
+                .get(1)
+                .is_some_and(|divisor| !held(divisor.lanes()))
             {
                 return trap();
             }
             vec![dest.slot]
         }
-        Op::Unary { a, dest, .. } | Op::Cast { a, dest } if !held(a.slot) => vec![dest.slot],
+        Op::Unary { a, dest, .. } | Op::Cast { a, dest } if !held(a.lanes()) => vec![dest.slot],
         Op::Select {
             condition, dest, ..
         } if !held(*condition) => vec![*dest],
-        Op::LaneSelect { mask, dest, .. } if !held(mask.slot) => vec![dest.slot],
+        Op::LaneSelect { mask, dest, .. } if !held(mask.lanes()) => vec![dest.slot],
         Op::LaneExtract { index, dest, .. } | Op::LaneInsert { index, dest, .. }
             if !held(*index) =>
         {
             vec![dest.slot]
         }
-        Op::Reduce { value, dest, .. } if !held(value.slot) => vec![dest.slot],
+        Op::Reduce { value, dest, .. } if !held(value.lanes()) => vec![dest.slot],
         Op::Intrinsic {
             operands, results, ..
         } if !lanes(operands) => results.iter().map(|result| result.slot).collect(),
