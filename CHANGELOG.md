@@ -1505,6 +1505,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `canonicalize` folds a `pointer.convert` to its operand's own type, and
+  a conversion of a conversion back to the first one's operand type, to
+  that operand, as MLIR folds a cast pair that round-trips. The `!lit.ref`
+  a call takes and the `!kgen.pointer` its inlined callee converts it back
+  to are one address again, so `sroa` and `mem-2-reg` promote the
+  allocation behind it: concrete instructions over the corpus fell by
+  24.8% (8795044 to 6617971 over the 2002 fixtures both binaries
+  elaborate, none growing), undoing the growth lowered memory brought.
+  `hoist-trivial-invariants` keeps a `pop.offset` in its arm, since the
+  native backend checks its pointer for a dangling address (R2877,
+  R2894).
+
 - The elaborator writes lowered ops into an instance of a lowered body: a
   value it spills to pass by address lies in a `pop.stack_allocation` of
   its own, and a reference it reads is a `pop.load`, as upstream's

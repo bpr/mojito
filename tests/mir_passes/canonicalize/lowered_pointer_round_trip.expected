@@ -1,0 +1,64 @@
+  functions: [
+      fn {
+        name: peek,
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r2],
+        param_types: [struct_type { name: Box, arguments: [] }],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Box, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
+              pop.load { dest: %r0, pointer: %r3 }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
+        name: round_trip,
+        registers: 10,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Box, arguments: [] } } }, reg_type { reg: %r2, type: struct_type { name: Box, arguments: [] } }, reg_type { reg: %r3, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }, reg_type { reg: %r9, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r1, name: b },
+              struct.create { dest: %r2, fields: [%r0] },
+              pop.store { value: %r2, pointer: %r1 },
+              pointer.convert { dest: %r3, value: %r1 },
+              call { dest: %r4, func: peek, raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r7, func: peek, raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              kgen.struct.gep { dest: %r8, container: %r1, index: 0 },
+              pop.load { dest: %r9, pointer: %r8 }
+            ],
+            terminator: return { value: present(%r9) }
+          }
+        ]
+      }
+  ]

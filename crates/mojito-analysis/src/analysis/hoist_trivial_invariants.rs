@@ -24,7 +24,8 @@
 //! reads MLIR's `MemoryEffectOpInterface`, and it cannot trap,
 //! as `isPure` also asks an op to be speculatable: a division or
 //! remainder, an LLVM intrinsic, an element or lane access the backend
-//! bounds-checks, or a conversion to an integer that a compile-time run
+//! bounds-checks, a `pop.offset` whose pointer the native backend checks
+//! for a dangling or freed address, or a conversion to an integer that a compile-time run
 //! checks is not moved, since moving it out of an arm not taken, or out of
 //! a loop that never runs, would trap where the program does not.
 //!

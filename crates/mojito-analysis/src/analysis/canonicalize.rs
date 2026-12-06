@@ -9,10 +9,13 @@
 //! per value at its region's entry (`fold::materialize_constants`), as the
 //! driver's `OperationFolder` leaves it; an instruction that folds to
 //! one of its operands ([`MirInstr::forwarded_operand`], an identity
-//! `value.copy`, or a copy of a closure, a struct of pointers) is replaced by that operand in every reader, as MLIR's greedy
-//! driver applies a `fold` that returns an operand, but for a `!lit.ref`
-//! a call passes by address, whose type its passing is keyed on, or a
-//! `ref` binding's slot holds, whose type it is; and an instruction
+//! `value.copy`, or a copy of a closure, a struct of pointers), or a
+//! pointer conversion of a conversion back to the first one's operand
+//! type to that operand, is replaced by it in every reader, as MLIR's
+//! greedy driver applies a `fold` that returns an operand, but for a
+//! `!lit.ref` a call passes by address, whose type its passing is keyed
+//! on, or a `ref` binding's slot holds, whose type it is, unless the
+//! operand forwarded is of that very type; and an instruction
 //! whose results nothing reads goes when it has no effect but reading
 //! ([`MirInstr::would_be_trivially_dead`]), repeated until nothing changes.
 //! A `call.indirect` whose callee is defined once by a function constant
@@ -288,9 +291,13 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
     let mut extracts = HashMap::new();
     let mut literal_creates = HashMap::new();
     let mut host_comparisons = HashSet::new();
+    let mut conversions = HashMap::new();
     visit_blocks(blocks, &mut |block| {
         for instruction in &block.instrs {
             match instruction {
+                MirInstr::PointerConvert { dest, value } => {
+                    conversions.insert(dest.0, *value);
+                }
                 MirInstr::BinOp {
                     op:
                         InfixOp::Eq
@@ -391,6 +398,18 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
         }
         _ => None,
     };
+    // A conversion of a conversion back to the first one's operand type
+    // is that operand, as MLIR folds a cast of a cast that
+    // round-trips: an address a call takes as a `!lit.ref` and its
+    // inlined callee converts back to the `!kgen.pointer` it loads
+    // through. Its type is the operand's, so a call passes it alike.
+    let converted_back = |instruction: &MirInstr| match instruction {
+        MirInstr::PointerConvert { dest, value } => conversions
+            .get(&value.0)
+            .copied()
+            .filter(|source| mojito_mir::mir::identity_conversion(*dest, *source, reg_types)),
+        _ => None,
+    };
     let mut folds = HashMap::new();
     let mut copies = HashMap::new();
     let mut retyped = Vec::new();
@@ -403,13 +422,19 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
                 retyped.push((comparison, Ty::bool()));
                 continue;
             }
+            if let (Some(source), [dest]) = (converted_back(instruction), results.as_slice()) {
+                folds.insert(dest.0, source);
+                continue;
+            }
             // A call's by-address operand keeps its `!lit.ref`, whose type
             // the backends key the operand's passing on
             // (`mir::addressed_registers`), and so does the handle a `ref`
             // binding's slot holds, which is of the slot's type, though a
-            // `Pointer` it converts is the same address.
-            if matches!(instruction, MirInstr::PointerConvert { dest, .. }
-                if addressed.contains(&dest.0) || handles.contains(&dest.0))
+            // `Pointer` it converts is the same address. A conversion to
+            // its operand's own type changes neither.
+            if matches!(instruction, MirInstr::PointerConvert { dest, value }
+                if (addressed.contains(&dest.0) || handles.contains(&dest.0))
+                    && !mojito_mir::mir::identity_conversion(*dest, *value, reg_types))
             {
                 continue;
             }

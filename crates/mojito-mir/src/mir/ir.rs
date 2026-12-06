@@ -774,6 +774,21 @@ pub fn count_register_reads(block: &mut MirBlock, reads: &mut [u32]) {
     }
 }
 
+/// Whether a `pointer.convert` from `value` to `dest` keeps its operand's
+/// type, origins included: a cast MLIR folds to its operand.
+///
+/// A `!lit.ref` of another origin stays, since a region result or
+/// `pop.select` types its operands by their origins.
+pub fn identity_conversion<S: std::hash::BuildHasher>(
+    dest: Reg,
+    value: Reg,
+    reg_types: &HashMap<u32, Ty, S>,
+) -> bool {
+    reg_types
+        .get(&dest.0)
+        .is_some_and(|ty| reg_types.get(&value.0) == Some(ty))
+}
+
 /// Each supplied compile-time argument with a run-time register paired
 /// with the declaration it names, and that register.
 pub fn matched_parameter_arguments<'a>(
@@ -3473,6 +3488,10 @@ impl MirInstr {
     ///
     /// A `pop.select` of two equal cases, or on a constant condition, is
     /// the case it picks, as `arith.select` folds.
+    ///
+    /// A `pointer.convert` to its operand's own type
+    /// ([`identity_conversion`]) is its operand, as MLIR folds a cast to
+    /// its operand's type.
     pub fn forwarded_operand(
         &self,
         constant: &dyn Fn(Reg) -> Option<Const>,
@@ -3487,6 +3506,11 @@ impl MirInstr {
                 let source = reg_types.get(&value.0)?;
                 (reg_types.get(&dest.0) == Some(source) && declarations.copy_is_identity(source))
                     .then_some(*value)
+            }
+            Self::PointerConvert { dest, value }
+                if identity_conversion(*dest, *value, reg_types) =>
+            {
+                Some(*value)
             }
             // A `!lit.ref` converted from a reference to its element type (a
             // `Pointer` or another `!lit.ref`) is that reference, as

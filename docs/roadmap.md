@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2893**.
+Next free ID: **R2895**.
 
 ## Ordered Work
 
@@ -652,33 +652,24 @@ which shrinks it changes no program's behavior. The passes it serves are in
 the `pmir` track, staged in
 [`docs/pre-elaboration-optimization-plan.md`](pre-elaboration-optimization-plan.md).
 
-- [ ] **R2877 Concrete instructions grew by 359918 instructions (+4.76%) in R2871**
+- [ ] **R2893 An address passed into an erased (`_REMOVED_ARG`) instance
+  changes its struct type, so its conversions never round-trip**
 
-  Running the post-elaboration pipeline on lowered MIR counts each slot
-  op as the stack allocations, GEPs, loads, and stores that replace it.
-  - Concrete instructions went from 7554951 to 7914869 over the 2002
-    fixtures both binaries elaborate. Concrete functions fell from 91240
-    to 88274, since the lowered splice inlines more.
-  - 1068 fixtures grew and 929 shrank. Largest per-fixture growth:
-    `assets/ok/path_operations.mojo` +10811,
-    `assets/ok/tempfile_mkdtemp.mojo` +9627,
-    `assets/ok/file_handle_roundtrip.mojo` +7732,
-    `assets/ok/with_multiple.mojo` +6787,
-    `assets/ok/with_statement.mojo` +6592,
-    `assets/ok/file_descriptor_stdout_order.mojo` +6461,
-    `benchmarks/compile/trait_defaults.mojo` +6148,
-    `assets/ok/simd_reductions_float.mojo` +6126,
-    `assets/ok/simd_pow_dunders.mojo` +5818, and
-    `assets/ok/simd_reductions_int.mojo` +5726.
-  - Measured with `scripts/instantiation-report --bin` on release
-    binaries built from da783de01 and from R2871's tree. The committed
-    `benchmarks/instantiation.tsv` predates both, so it was not refreshed.
-  - Lever: compare a top fixture's concrete MIR before and after, find
-    the loads and stores `mem-2-reg` and `sroa` leave, and teach the pass
-    to fold them, with a case under `tests/mir_passes/`.
-  - Found while landing R2871 (2026-12-05).
+  A caller holding a `Layout[UInt8]` passes its address to an instance
+  erased to `Layout[_REMOVED_ARG]`, and the inlined callee converts it to
+  the erased struct's pointer, so `canonicalize`'s round-trip fold (R2877)
+  finds no conversion back to the operand's type.
+  - The conversions stay, and `sroa` and `mem-2-reg` keep the allocation
+    behind them, since its address is read at two struct types.
+  - Probe: concrete `main` of `assets/ok/path_operations.mojo` keeps
+    about 680 such `pointer.convert`s, `!kgen.pointer<Layout[UInt8]>` to
+    `!lit.ref` to `!kgen.pointer<Layout[_REMOVED_ARG]>` and back.
+  - Lever: find how the pin's inlined erased callee addresses a caller's
+    concrete struct (`mojo build --emit llvm` of the probe), and type the
+    splice's entry binding the same way.
+  - Found while landing R2877 (2026-12-06).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2523 Concrete instructions grew by 306273 instructions (+5.48%) over batch 4**
 
@@ -877,6 +868,26 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Probe: `scripts/smoke --suites` reports the failure on master before
     R2321 landed.
   - Found while landing R2321 (2026-11-17).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2894 The native backend checks a raw pointer for a dangling or
+  freed address at `pop.offset`, where the VM checks it at the access**
+
+  `pointer_offset_address` (`mojito-pliron/src/lower/pointers.rs`) calls
+  `mjrt_pointer_status` before the offset, so a pure GEP traps natively
+  where the VM, which traps only at a load or store, computes the address.
+  - `core::effects` therefore marks `pop.offset` may-trap, and
+    `hoist-trivial-invariants` keeps it in its arm, where upstream hoists
+    the GEP (R2877).
+  - Probe: with `PopOp::Offset` dropped from the may-trap arm of
+    `core::effects`, `run --backend pliron`
+    on `assets/ok/with_statement.mojo` traps "vm: dereference of dangling
+    Pointer" in `std.os._makedirs`, where the String copy's refcount
+    address is hoisted out of its heap-allocated test.
+  - Lever: guard the `pop.load`, `pop.store`, and atomic whose address
+    derives from a `pop.offset`, then let `pop.offset` speculate again.
+  - Found while landing R2877 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
