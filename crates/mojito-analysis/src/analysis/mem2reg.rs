@@ -54,10 +54,11 @@ use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    Const, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirInstr, MirPlace, MirTerm,
-    Reg, RegionFrame, UseMode, count_register_reads, instruction_regions, instruction_regions_mut,
-    instruction_slots, load_register_passable_operands, loop_continues_mut, match_nexts_mut,
-    region_exit, renumber_block_slots, retire_slots, try_raises_mut,
+    Const, ErrorSlot, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirInstr, MirPlace,
+    MirTerm, Reg, RegionFrame, UseMode, count_register_reads, instruction_regions,
+    instruction_regions_mut, instruction_slots, load_register_passable_operands,
+    loop_continues_mut, match_nexts_mut, region_exit, renumber_block_slots, retire_slots,
+    try_raises_mut,
 };
 use mojito_symbol::symbol::is_initializer_symbol;
 use mojito_types::types::{Ty, TyKind, erase_origins};
@@ -456,7 +457,7 @@ fn variance(
         take_census(list, region.block, &facts.uses, &mut census);
     }
     // A raise out of the function hands its error slot out whole.
-    keep(&mut census, function.error_slot);
+    keep(&mut census, function.error_slot.and_then(ErrorSlot::var));
     let mut candidates: Vec<(VarId, &Census)> = census
         .iter()
         .filter(|&(&var, entry)| facts.candidate(function, declarations, entry_stored, var, entry))

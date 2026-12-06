@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::mir::Raises;
+use crate::mir::{ErrorSlot, Raises};
 use mojito_types::ct::ScalarConversion;
 
 impl Decoder {
@@ -493,10 +493,13 @@ impl Decoder {
         let error = if self.minor < 193 {
             self.req(value, fields, "error", Self::reg).map(|error| {
                 self.legacy_edge_errors.push(error);
-                super::instrs::legacy_edge_slot(self.legacy_edge_errors.len() - 1)
+                ErrorSlot::Var(super::instrs::legacy_edge_slot(
+                    self.legacy_edge_errors.len() - 1,
+                ))
             })
         } else {
             self.req(value, fields, "error", Self::var)
+                .map(ErrorSlot::Var)
         };
         self.unknown(fields, &["type", "flag", "error"]);
         Some(Raises {
@@ -536,6 +539,21 @@ impl Decoder {
 
     pub(super) fn var(&mut self, value: &Value) -> Option<u32> {
         self.identity(Some(value), "$v").map(|v| v as u32)
+    }
+
+    /// An error slot: a `$v` slot, or the `%r` register holding its
+    /// allocation's address in a function `lower-memory` lowered.
+    pub(super) fn error_slot(&mut self, value: &Value) -> Option<ErrorSlot> {
+        if self.atom(value).is_some_and(|atom| atom.starts_with("%r")) {
+            self.reg(value).map(ErrorSlot::Address)
+        } else {
+            self.var(value).map(ErrorSlot::Var)
+        }
+    }
+
+    pub(super) fn option_error_slot(&mut self, value: &Value) -> Option<ErrorSlot> {
+        self.option_value(Some(value))
+            .and_then(|v| self.error_slot(v))
     }
 
     pub(super) fn regs(&mut self, value: &Value) -> Vec<Reg> {

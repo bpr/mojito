@@ -852,9 +852,19 @@ impl Compiler {
             let _clone = timing::span("mir_clone");
             concrete.program.clone()
         };
+        let lowered = {
+            let _lower = timing::span("lower_memory");
+            crate::mir::lower_memory(concrete).map_err(|findings| {
+                failed(
+                    CompilerError::Verify(findings),
+                    String::new(),
+                    String::new(),
+                )
+            })?
+        };
         {
             let _run = timing::span("vm");
-            backend.run_concrete(concrete)
+            backend.run_lowered(lowered)
         }
         .map_err(|error| {
             failed(

@@ -53,10 +53,11 @@ use crate::mir::verify::{
     instruction_operand_regs, instruction_places_mut, instruction_result_regs,
 };
 use crate::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirParamArg,
-    MirPlace, MirSubscriptArg, Reg, TyArg, UseMode, count_register_reads, destroyed_structs,
-    instruction_regions, instruction_regions_mut, instruction_slots, instruction_subscript_call,
-    matched_parameter_arguments, receiver_value_ty, supplied_parameter_arguments,
+    ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
+    MirParamArg, MirPlace, MirSubscriptArg, Reg, TyArg, UseMode, count_register_reads,
+    destroyed_structs, instruction_regions, instruction_regions_mut, instruction_slots,
+    instruction_subscript_call, matched_parameter_arguments, receiver_value_ty,
+    supplied_parameter_arguments,
 };
 use mojito_ast::ast::InfixOp;
 use mojito_hir::hir::VarId;
@@ -561,7 +562,11 @@ fn erase_store_only_slots(function: &mut MirFunction, declarations: &MirDeclarat
             }
         }
     }
-    let mut read: HashSet<VarId> = function.error_slot.into_iter().collect();
+    let mut read: HashSet<VarId> = function
+        .error_slot
+        .and_then(ErrorSlot::var)
+        .into_iter()
+        .collect();
     census(&function.body, &mut read);
     let dead: HashSet<VarId> = (function.n_params..function.var_names.len())
         .filter_map(|slot| VarId::try_from(slot).ok())

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2875**.
+Next free ID: **R2876**.
 
 ## Ordered Work
 
@@ -63,25 +63,22 @@ R2625–R2640 stage that, in
 slice.
 
 MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
-stores in R2866–R2874, one entry per slice of
+stores in R2866–R2875, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2867 M2: The backends still resolve slots and places themselves**
+- [ ] **R2875 M2: The native backend still resolves slots and places
+  itself**
 
-  M2 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-  - Add `lower-memory`, run last on both concrete paths and on
-    compile-time fragments. It makes places into GEP chains, slot ops into
-    loads and stores, parameters into entry registers, and slots into
-    allocations.
-  - The slot ops leave the concrete core.
-  - `ref.read` and `ref.write` merge into M1's `pop.load` and `pop.store`,
-    which today duplicate them over `!kgen.pointer` operands.
-  - Delete the VM's `machine/place.rs` and its `Var*`, `Place*`, and `Ref*`
-    ops, and Pliron's `place_address`, `lower/vars.rs`, and `var_slots`
-    aliasing.
-  - Acceptance: an unchanged release run sweep, and a clean `scripts/smoke`
-    on both backends.
-  - Depends on R2866.
+  The native half of M2 of
+  [`docs/memory-lowering-plan.md`](memory-lowering-plan.md). The VM half
+  landed in R2867: the VM runs only `LoweredMir`.
+  - Pliron runs `lower-memory` last and lowers `LoweredMir`: entry
+    registers, allocations, GEPs, loads and stores, error slots by
+    address, and `closure.make`'s `captured` addresses.
+  - Delete Pliron's `place_address`, `lower/vars.rs`, and the `var_slots`
+    aliasing, and its slot-form error staging.
+  - Acceptance: a clean `scripts/smoke` on both backends.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2868 M3: `sroa` and `mem-2-reg` cannot run on lowered MIR**
@@ -90,7 +87,7 @@ stores in R2866–R2874, one entry per slice of
   - Port upstream's `SROA.cpp` and `Mem2Reg.cpp` as each pass's lowered
     form, beside its slot form.
   - Add `tests/mir_passes` cases in lowered form.
-  - Depends on R2867.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2869 M4: `stack-reuse` and the effect-based passes cannot run on
@@ -120,7 +117,7 @@ stores in R2866–R2874, one entry per slice of
     `MANDATORY_PIPELINE`.
   - Acceptance: an unchanged release run sweep. A `measure` change is
     filed.
-  - Depends on R2870.
+  - Depends on R2870 and R2875.
   - Model: Opus, Not Planned.
 
 - [ ] **R2872 M7: The elaborator still runs on slots**

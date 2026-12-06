@@ -836,12 +836,18 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             variant: pointer,
         } => out.extend([dest, pointer]),
         MirInstr::PopStore { value, pointer } => out.extend([value, pointer]),
-        MirInstr::MakeClosure { dest, captures, .. } => {
+        MirInstr::MakeClosure {
+            dest,
+            captures,
+            captured,
+            ..
+        } => {
             out.push(dest);
             places_regs_mut(
                 captures.iter_mut().map(|capture| &mut capture.place),
                 &mut out,
             );
+            out.extend(captured.iter_mut());
         }
         MirInstr::KeepAlive { .. }
         | MirInstr::DeclareVar { .. }
@@ -1101,10 +1107,14 @@ pub fn instruction_slots(instruction: &MirInstr) -> Vec<VarId> {
         | MirInstr::DeclareVar { var }
         | MirInstr::DropVar { var, .. }
         | MirInstr::ConsumeVar { var } => out.push(*var),
-        MirInstr::Try { error, .. } => out.extend(*error),
+        MirInstr::Try { error, .. } => out.extend(error.and_then(ErrorSlot::var)),
         _ => {}
     }
-    out.extend(instruction.raise_edge().map(|raises| raises.error));
+    out.extend(
+        instruction
+            .raise_edge()
+            .and_then(|raises| raises.error.var()),
+    );
     out
 }
 
@@ -1153,12 +1163,17 @@ pub fn for_each_instruction_slot_mut(
         | MirInstr::DropVar { var, .. }
         | MirInstr::ConsumeVar { var } => visit(var),
         MirInstr::Try {
-            error: Some(error), ..
+            error: Some(ErrorSlot::Var(error)),
+            ..
         } => visit(error),
         _ => {}
     }
-    if let Some(raises) = instruction.raise_edge_mut() {
-        visit(&mut raises.error);
+    if let Some(Raises {
+        error: ErrorSlot::Var(error),
+        ..
+    }) = instruction.raise_edge_mut()
+    {
+        visit(error);
     }
 }
 
@@ -1177,7 +1192,7 @@ pub fn renumber_block_slots(block: &mut MirBlock, renumber: &dyn Fn(VarId) -> Va
 /// error slot, and each span origin.
 pub fn renumber_slots(function: &mut MirFunction, renumber: &dyn Fn(VarId) -> VarId) {
     renumber_block_slots(&mut function.body, renumber);
-    if let Some(slot) = &mut function.error_slot {
+    if let Some(ErrorSlot::Var(slot)) = &mut function.error_slot {
         *slot = renumber(*slot);
     }
     for (_, origin) in function.spans.0.values_mut() {
@@ -1958,7 +1973,38 @@ pub struct Raises {
     /// The error slot the instruction writes its error of type `ty` into
     /// when it raises: the nearest `try`'s, the function's, or a temporary
     /// whose error region converts it into the nearest.
-    pub error: VarId,
+    pub error: ErrorSlot,
+}
+
+/// The storage a raise writes its error into.
+///
+/// It is a variable slot, or, once `lower-memory` has lowered the
+/// function's slots, the register holding
+/// the address of that slot's `pop.stack_allocation`, as upstream's
+/// throwing call takes the pointer to its error slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ErrorSlot {
+    Var(VarId),
+    Address(Reg),
+}
+
+impl ErrorSlot {
+    /// The slot, before `lower-memory`.
+    pub const fn var(self) -> Option<VarId> {
+        match self {
+            Self::Var(var) => Some(var),
+            Self::Address(_) => None,
+        }
+    }
+
+    /// The register holding the allocation's address, after
+    /// `lower-memory`.
+    pub const fn address(self) -> Option<Reg> {
+        match self {
+            Self::Address(reg) => Some(reg),
+            Self::Var(_) => None,
+        }
+    }
 }
 
 /// A single three-address instruction. Each value-producing instruction writes a
@@ -2025,11 +2071,15 @@ pub enum MirInstr {
         value: Reg,
     },
     /// Build a non-escaping closure value from a lifted function and its explicit
-    /// environment: a reference handle to each captured place.
+    /// environment: a reference handle to each captured place, or, once
+    /// `lower-memory` has lowered the places, the address each `captured`
+    /// register holds, `captures` then empty.
     MakeClosure {
         dest: Reg,
         function: SymbolRef,
         captures: Vec<MirClosureCapture>,
+        #[serde(default)]
+        captured: Vec<Reg>,
         /// The compile-time arguments a bracket bound to a generic nested
         /// `def`'s own parameters (`inner[1]`), naming that instance's
         /// closure as `Const::FunctionInstance` names a function's; the
@@ -2872,7 +2922,7 @@ pub enum MirInstr {
     /// the body's when there is no `orelse`.
     Try {
         label: TryLabel,
-        error: Option<VarId>,
+        error: Option<ErrorSlot>,
         results: Vec<Reg>,
         body: Box<MirBlock>,
         handler_args: Vec<Reg>,
@@ -3925,6 +3975,14 @@ pub struct MirFunction {
     /// Number of leading vars that are parameters (`vars[0..n_params]`), bound from
     /// the call's arguments in declaration order — the VM call ABI.
     pub n_params: usize,
+    /// Once `lower-memory` has lowered the slots, the register each
+    /// parameter binds on entry, in declaration order: a by-address
+    /// parameter's (`mut`, `ref`, a memory-only `read`, an initializer's
+    /// `out self`) is a `!kgen.pointer` to the storage the call binds; any
+    /// other's holds the operand's value. Empty before the lowering, when
+    /// the parameters are the leading slots.
+    #[serde(default)]
+    pub entry_regs: Vec<Reg>,
     /// The checker-resolved type of each parameter (same order/length as the
     /// params), used when binding arguments. Empty for `__toplevel__`.
     pub param_types: Vec<Ty>,
@@ -3965,7 +4023,7 @@ pub struct MirFunction {
     /// `findNearestErrorSlot` returns outside every `try`: uninitialized on
     /// entry, it holds the error at each `lit.error_return` and nothing at
     /// a `return`. Present exactly when the function raises.
-    pub error_slot: Option<VarId>,
+    pub error_slot: Option<ErrorSlot>,
     /// Not encoded: a package writes its bodies' locations against its own
     /// file table.
     #[serde(skip)]
@@ -5214,7 +5272,7 @@ mod tests {
             raises: Some(Raises {
                 ty: ty(Ty::int().kind().clone()),
                 flag: Reg(3),
-                error: 0,
+                error: ErrorSlot::Var(0),
             }),
             refined_bound: None,
             fastmath: None,

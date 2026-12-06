@@ -1,7 +1,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::text::write;
-use crate::mir::{MirResultAdapter, Raises, TryLabel};
+use crate::mir::{ErrorSlot, MirResultAdapter, Raises, TryLabel};
 use mojito_symbol::symbol::OV_SEP;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
@@ -81,6 +81,7 @@ fn function_with(reg_types: Vec<Ty>, instrs: Vec<MirInstr>) -> MirFunction {
         raises: false,
         error_ty: None,
         error_slot: None,
+        entry_regs: Vec::new(),
         spans: SpanTable(HashMap::new()),
         reg_types: reg_types
             .into_iter()
@@ -1136,7 +1137,7 @@ fn sample_subscript_call() -> MirSubscriptCall {
         raises: Some(Raises {
             ty: Ty::error(),
             flag: Reg(60),
-            error: 3,
+            error: ErrorSlot::Var(3),
         }),
         result_ty: Ty::int(),
         receiver_requires_place: true,
@@ -1267,6 +1268,7 @@ fn instruction_families_reprint_byte_identically() {
         MirInstr::MakeClosure {
             dest: Reg(5),
             function: SymbolRef::new("outer::lambda#1"),
+            captured: Vec::new(),
             captures: vec![
                 MirClosureCapture { place: place(0) },
                 MirClosureCapture { place: place(1) },
@@ -1298,7 +1300,7 @@ fn instruction_families_reprint_byte_identically() {
             raises: Some(Raises {
                 ty: Ty::error(),
                 flag: Reg(64),
-                error: 3,
+                error: ErrorSlot::Var(3),
             }),
         },
         MirInstr::UnOp {
@@ -1316,7 +1318,7 @@ fn instruction_families_reprint_byte_identically() {
             raises: Some(Raises {
                 ty: Ty::error(),
                 flag: Reg(66),
-                error: 3,
+                error: ErrorSlot::Var(3),
             }),
             refined_bound: None,
             fastmath: None,
@@ -1327,7 +1329,7 @@ fn instruction_families_reprint_byte_identically() {
             raises: Some(Raises {
                 ty: Ty::error(),
                 flag: Reg(68),
-                error: 3,
+                error: ErrorSlot::Var(3),
             }),
             args: vec![Reg(1), Reg(2), Reg(3)],
             capture_accesses: vec![MirCaptureAccess {
@@ -1739,7 +1741,7 @@ fn error_return_terminator_reprints() {
     function.var_names = vec!["$error".to_string()];
     function.var_tys.insert(0, Ty::error());
     function.raises = true;
-    function.error_slot = Some(0);
+    function.error_slot = Some(ErrorSlot::Var(0));
     function.body.term = MirTerm::ErrorReturn;
     let program = program_with(vec![("raising".into(), function)]);
     assert_reprints(&program);
@@ -1761,7 +1763,7 @@ fn an_error_return_older_than_1_108_stores_into_the_function_error_slot() {
         );
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("older text reads");
     let function = &parsed.program.functions[0].1;
-    assert_eq!(function.error_slot, Some(0));
+    assert_eq!(function.error_slot, Some(ErrorSlot::Var(0)));
     assert_eq!(function.var_names, ["$error"]);
     assert!(matches!(
         function.body.instrs[..],
@@ -1798,7 +1800,7 @@ fn nested_try_regions_reprint_without_region_source_marks() {
     };
     let outer_try = MirInstr::Try {
         label: TryLabel(0),
-        error: Some(3),
+        error: Some(ErrorSlot::Var(3)),
         results: Vec::new(),
         body: Box::new(MirBlock {
             instrs: vec![inner_try],
@@ -1901,7 +1903,7 @@ fn tries_older_than_1_92_take_the_labels_their_raises_meant() {
         panic!("the outer try reads");
     };
     assert_eq!(*label, TryLabel(0));
-    assert_eq!(declared, slot);
+    assert_eq!(Some(*declared), slot.var());
     let MirInstr::Try {
         label: inner,
         body: inner_body,
@@ -1920,7 +1922,7 @@ fn tries_older_than_1_92_take_the_labels_their_raises_meant() {
     ));
     assert!(matches!(
         inner_body.instrs[..],
-        [MirInstr::DefVar { var, src: Reg(0), .. }] if var == *slot
+        [MirInstr::DefVar { var, src: Reg(0), .. }] if ErrorSlot::Var(var) == *slot
     ));
     // The raise in the outer handler stores into the function's error
     // slot, which the upgrade adds past the `try`'s.
@@ -1929,7 +1931,7 @@ fn tries_older_than_1_92_take_the_labels_their_raises_meant() {
     assert!(matches!(handler.term, MirTerm::ErrorReturn));
     assert!(matches!(
         handler.instrs[..],
-        [MirInstr::DefVar { var, src: Reg(0), .. }] if Some(var) == error_slot
+        [MirInstr::DefVar { var, src: Reg(0), .. }] if Some(ErrorSlot::Var(var)) == error_slot
     ));
 }
 
@@ -5618,7 +5620,7 @@ fn older_raise_edge_writes_a_slot_of_its_own() {
                 raises: Some(Raises {
                     ty: Ty::error(),
                     flag: Reg(1),
-                    error: 0,
+                    error: ErrorSlot::Var(0),
                 }),
                 args: Vec::new(),
                 capture_accesses: Vec::new(),
@@ -5646,7 +5648,7 @@ fn older_raise_edge_writes_a_slot_of_its_own() {
     raising.body.term = MirTerm::Return(None);
     raising.raises = true;
     raising.error_ty = Some(Ty::error());
-    raising.error_slot = Some(0);
+    raising.error_slot = Some(ErrorSlot::Var(0));
     raising.n_vars = 1;
     raising.var_names = vec!["$error".into()];
     raising.var_tys.insert(0, Ty::error());
@@ -5664,7 +5666,13 @@ fn older_raise_edge_writes_a_slot_of_its_own() {
     assert_eq!(f.n_vars, 2);
     assert_eq!(f.var_names[1], "$edge_error2");
     assert!(
-        matches!(f.body.instrs[0].raise_edge(), Some(Raises { error: 1, .. })),
+        matches!(
+            f.body.instrs[0].raise_edge(),
+            Some(Raises {
+                error: ErrorSlot::Var(1),
+                ..
+            })
+        ),
         "{:?}",
         f.body.instrs[0]
     );

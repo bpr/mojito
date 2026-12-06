@@ -122,6 +122,7 @@ mod instr;
 mod intrinsics;
 pub(in crate::mir) use intrinsics::instantiate_generic_callable_contract;
 mod loans;
+mod lowered;
 mod places;
 mod regs;
 mod scope;
@@ -139,6 +140,7 @@ use instr::*;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use intrinsics::*;
 use loans::verify_loan_instruction;
+pub use lowered::verify_lowered;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use places::*;
 pub use places::{instruction_places, instruction_places_mut, place_base_ty};

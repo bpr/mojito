@@ -1948,7 +1948,7 @@ impl<'a> Specializer<'a> {
             }) {
             Rc::clone(fragment)
         } else {
-            let fragment = Rc::new(ConcreteProgram::new(&self.verified_fragment(
+            let fragment = Rc::new(ConcreteProgram::new(&self.lowered_fragment(
                 template,
                 &name,
                 &function_values,
@@ -2129,6 +2129,26 @@ impl<'a> Specializer<'a> {
             }
         }
         Ok(bound)
+    }
+
+    /// [`Self::verified_fragment`] after `lower-memory`, as the VM runs
+    /// it.
+    fn lowered_fragment(
+        &mut self,
+        template: &str,
+        name: &str,
+        function_values: &[String],
+    ) -> Result<LoweredMir, MonoError> {
+        let fragment = self.verified_fragment(template, name, function_values)?;
+        mojito_mir::mir::lower_memory(fragment).map_err(|findings| {
+            self.error(
+                Some(template),
+                format!(
+                    "compile-time application `{name}` over MIR that does not lower: {}",
+                    findings.join("; ")
+                ),
+            )
+        })
     }
 
     /// The verified fragment the application of instance `name` runs:

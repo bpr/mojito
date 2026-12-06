@@ -12,7 +12,7 @@
 //! `match` below rather than introducing dynamic dispatch.
 
 use crate::runtime::RuntimeError;
-use mojito_mir::mir::{ConcreteMir, MirProgram};
+use mojito_mir::mir::{LoweredMir, MirProgram};
 use mojito_types::ct::CtValue;
 
 pub use crate::machine::VmBackend;
@@ -47,11 +47,12 @@ impl Backend {
         }
     }
 
-    /// Run concrete MIR, the elaborator's verified output: the production
-    /// execution entry for source programs and artifacts alike.
-    pub fn run_concrete(&mut self, program: ConcreteMir) -> Result<(), RuntimeError> {
+    /// Run concrete MIR, the elaborator's verified output, after
+    /// `lower-memory`: the production execution entry for source programs
+    /// and artifacts alike.
+    pub fn run_lowered(&mut self, program: LoweredMir) -> Result<(), RuntimeError> {
         match self {
-            Self::Vm(vm) => vm.run_concrete(program),
+            Self::Vm(vm) => vm.run_lowered(program),
         }
     }
 
@@ -146,7 +147,7 @@ impl BackendKind {
 }
 
 /// A verified concrete fragment prepared for compile-time calls: its
-/// concrete MIR, the struct instances it declares, and its functions as
+/// lowered concrete MIR, the struct instances it declares, and its functions as
 /// the VM loaded them, the first time the VM runs one.
 pub struct ConcreteProgram {
     mir: MirProgram,
@@ -157,7 +158,7 @@ pub struct ConcreteProgram {
 impl ConcreteProgram {
     /// Prepare `mir`, whose structured control flow the VM runs as it
     /// stands.
-    pub fn new(mir: &ConcreteMir) -> Self {
+    pub fn new(mir: &LoweredMir) -> Self {
         let mir: MirProgram = (**mir).clone();
         Self {
             structs: mir
@@ -177,7 +178,7 @@ impl ConcreteProgram {
         self.structs.contains(name)
     }
 
-    /// The fragment's concrete MIR, as the elaborator verified it.
+    /// The fragment's lowered concrete MIR.
     pub(crate) const fn mir(&self) -> &MirProgram {
         &self.mir
     }

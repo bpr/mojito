@@ -125,7 +125,8 @@ import (every compilation that links the bundled library):
     -> drop elaboration + pre-elaboration pipeline (own functions)
     -> native::mono, which, when it first reaches a package body,
        lowers the body's unit (checked arena -> HIR region tree -> MIR),
-       inserts its drops, and runs the pipeline then -> VM
+       inserts its drops, and runs the pipeline then
+    -> lower-memory -> VM
 ```
 
 - **The package file** (`mir::text::package`) is a header followed by
@@ -445,15 +446,23 @@ Source execution, artifact execution, and a native executable all elaborate
 from them. A native caller that wants another root (a scalar entry under
 test) names it to `mono::specialize`, through `pliron::compile_mir`.
 
-`Compiler::execute` runs concrete MIR through `Backend::run_concrete`, the
-VM's one executable entry: the VM interprets concrete MIR and nothing else,
+`Compiler::execute` lowers concrete MIR with `lower-memory`
+(`mir::lower_memory`) and runs the `LoweredMir` it returns through
+`Backend::run_lowered`, the VM's one executable entry: the VM interprets
+lowered concrete MIR and nothing else, which holds no variable slot and no
+place (`verify::verify_lowered`), each parameter an entry register and
+every memory access a `pop.stack_allocation`, a GEP, a `pop.load`, or a
+`pop.store`, as upstream's IR after `LowerLIT`;
 and a parametric instruction, terminator, or constant reaching it is a
 compiler invariant error, since `verify_concrete` rejects each before a
 program runs. Compile-time evaluation runs concrete fragments the elaborator
 builds (`VmBackend::evaluate`), whose calls the caller half of
 `lower-arg-conventions` (`mir::load_register_passable_operands`) loads
 first (`Specializer::verified_fragment`), so a fragment's call passes a
-by-value parameter its value as the program's calls do. The corpus binary's `artifact` group
+by-value parameter its value as the program's calls do, and which
+`lower-memory` lowers before the VM loads it
+(`Specializer::lowered_fragment`). The native backend still lowers
+slot-form concrete MIR itself (R2875). The corpus binary's `artifact` group
 compares the production run with the serialized artifact's run per fixture.
 
 `CompiledProgram::emit_mir` serializes the artifact program
@@ -591,7 +600,7 @@ source -> Compiler -> ownership-verified, post-drop verified MIR
                             |
                mir::verify_concrete: concrete MIR
                             |                 |
-                            |                 +-> VM
+                            |                 +-> lower-memory -> VM
                             v
                     Pliron lowering
                             |
@@ -8667,8 +8676,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   argument to the caller's value; a pointer's pointee reaches the inliner
   as a `ref.make` of the place projected through the pointer, which a
   pointer-typed root read `through` itself designates, in
-  `verify::place_base_ty`, the VM's `Loader::place` (`machine/place.rs`),
-  and Pliron's place walker. A `mut` or `ref` parameter
+  `verify::place_base_ty`, `lower-memory`'s place walk
+  (`mir/lower_memory.rs`), and Pliron's place walker. A `mut` or `ref` parameter
   is the caller's place the call passes. A `read` argument with no
   such place, an owned temporary such as a call's result, binds as a value
   when its parameter type's drop runs no code
@@ -10093,10 +10102,10 @@ layout [`native-abi.md`](native-abi.md) fixes
 A function loads once (`machine/load.rs`, upstream's
 `FunctionIRBytecode`): each register's offset in the block, each call's
 callee index, and each field read's and place projection's byte offset are
-fixed then, from the `LayoutCx` Pliron lays the same types out with. A
-place resolves to a base slot and byte steps by Pliron's `place_address`
-rule (`machine/place.rs`), so the VM and the native backend address one
-place alike. Constants, interned literal text, function values, and
+fixed then, from the `LayoutCx` Pliron lays the same types out with. The
+VM sees no place: `lower-memory` made each one a GEP chain by Pliron's
+`place_address` rule, so the VM and the native backend address one place
+alike. Constants, interned literal text, function values, and
 compile-time arguments are written by the one materializer
 (`mojito_native_core::materialize`), whose byte images and relocations
 Pliron shares; a result leaves the VM frozen from its typed bytes

@@ -1,7 +1,8 @@
 # MIR's Memory Ops Lower To Stack Allocations, GEPs, Loads, And Stores: Staged Plan
 
 **Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. M1
-(R2866) landed 2026-12-05; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+(R2866) landed 2026-12-05, and M2 (R2867) landed for the VM the same day,
+its native half filed as R2875; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -227,6 +228,42 @@ Every slice that adds or removes an op bumps the MIR text schema.
     aliasing.
 - Acceptance: run output is unchanged across the corpus (release sweep)
   on the VM, and `scripts/smoke` is clean on both backends.
+- As landed (the VM half; the native half is R2875):
+  - The pass is `mojito_mir::mir::lower_memory`
+    (`crates/mojito-mir/src/mir/lower_memory.rs`), not in
+    `mojito-analysis`: the specializer in `mojito-native`, which lowers
+    each compile-time fragment, does not depend on `mojito-analysis`.
+  - Its output is `LoweredMir`, which `verify::verify_lowered` admits: no
+    slot table, one entry register per parameter, and no op that names a
+    slot or a place.
+  - It runs only before the VM: in `Compiler::execute`, in `run_artifact`,
+    and on each compile-time fragment (`lowered_fragment`). The VM takes
+    only `LoweredMir` (`Backend::run_lowered`, `ConcreteProgram::new`).
+  - An allocation sits at its slot's one `var.declare` when every use of
+    the slot follows it in that block, else at the entry.
+  - A parameter is an entry register (`MirFunction::entry_regs`, schema
+    1.263). A by-address one and `out self` hold the bound storage's
+    address. A by-value one holds the operand, which the entry stores
+    into an allocation of its own. `mir::parameter_bindings` says how a
+    call binds each parameter, for the lowering and the VM alike.
+  - An error slot is an `ErrorSlot`: a slot before the lowering, and the
+    register holding its allocation's address after. A closure's captured
+    places become `closure.make`'s `captured` addresses.
+  - A load or store whose value's type is not the slot's but has its
+    layout (a view at another origin parameter, a reference pack read as
+    its pointers) goes through a `pop.pointer.bitcast` of the address. A
+    reference made over storage in another address space is bitcast to
+    the reference's space first, since MIR's reference types do not yet
+    carry the space (R2434).
+  - A move is a plain load: the VM no longer marks a moved-from slot as
+    holding no value. The pack bounds check and the `Variant` tag check on
+    a place are gone, as upstream has neither at the op level.
+  - The VM's memory ops are `Op::Load`, `Op::Store`,
+    `Op::StackAllocation`, and `Op::Gep`. `machine/place.rs`, the `Var*`,
+    `Place*`, and `Ref*` ops, and slot binding are deleted.
+  - Not landed: Pliron still lowers slot-form concrete MIR itself. So the
+    slot ops stay in the concrete core, and `place_address`,
+    `lower/vars.rs`, and `var_slots` remain (R2875).
 
 ### M3. Upstream's SROA and Mem2Reg over the lowered ops (R2868)
 

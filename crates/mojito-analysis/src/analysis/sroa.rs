@@ -67,9 +67,10 @@ use mojito_mir::mir::verify::{
     instruction_operand_regs, instruction_places, instruction_places_mut, instruction_result_regs,
 };
 use mojito_mir::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirTerm, OperandAddresses, Proj,
-    Reg, UseMode, count_register_reads, fresh_register, instruction_regions,
-    instruction_regions_mut, instruction_slots, operand_addresses, retire_slots, terminator_regs,
+    ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirTerm,
+    OperandAddresses, Proj, Reg, UseMode, count_register_reads, fresh_register,
+    instruction_regions, instruction_regions_mut, instruction_slots, operand_addresses,
+    retire_slots, terminator_regs,
 };
 use mojito_types::types::{GenericConstraint, Ty, TyKind};
 use std::borrow::Cow;
@@ -304,7 +305,7 @@ impl Registers {
 /// never its error slot, which a raise out of it hands out whole.
 fn splittable_slots(function: &MirFunction, declarations: &MirDeclarations) -> Vec<Candidate> {
     let fields = judged_slots(function, declarations, |var| {
-        var as usize >= function.n_params && function.error_slot != Some(var)
+        var as usize >= function.n_params && function.error_slot != Some(ErrorSlot::Var(var))
     });
     // A `SIMD` slot a register of another type is stored to or read into
     // (an unmaterialized literal) keeps its whole accesses: its field has

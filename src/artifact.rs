@@ -49,8 +49,9 @@ pub fn run_artifact(
     })
     .and_then(|concrete| concrete.pruned(&[], crate::analysis::eliminate_final_symbols))
     .map_err(ArtifactRunError::Elaborate)?;
+    let lowered = crate::mir::lower_memory(concrete.program).map_err(ArtifactRunError::Lower)?;
     backend
-        .run_concrete(concrete.program)
+        .run_lowered(lowered)
         .map_err(ArtifactRunError::Runtime)?;
     Ok(Execution {
         output: backend.output(),
@@ -72,6 +73,8 @@ pub enum ArtifactRunError {
     /// The elaborator refused to instantiate a body the artifact's entry
     /// roots reach.
     Elaborate(MonoError),
+    /// `lower-memory`'s output failed the lowered-MIR verifier.
+    Lower(Vec<String>),
     /// The artifact loaded but execution failed.
     Runtime(RuntimeError),
 }
@@ -82,6 +85,7 @@ impl fmt::Display for ArtifactRunError {
             Self::Load(report) => write!(formatter, "{report}"),
             Self::Backend(message) => write!(formatter, "{message}"),
             Self::Elaborate(error) => write!(formatter, "Elaboration error: {error}"),
+            Self::Lower(findings) => write!(formatter, "MIR error: {}", findings.join("; ")),
             Self::Runtime(error) => write!(formatter, "{error}"),
         }
     }

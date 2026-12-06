@@ -3,7 +3,9 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::mir::{LoopLabel, MirCase, MirElif, MirRefinedBound, MirResultAdapter, TryLabel};
+use crate::mir::{
+    ErrorSlot, LoopLabel, MirCase, MirElif, MirRefinedBound, MirResultAdapter, TryLabel,
+};
 use mojito_hir::hir::VarId;
 use mojito_types::types::{ScalarKind, TyKind};
 
@@ -44,7 +46,7 @@ impl Decoder {
         let error_slot = self
             .field(fields, "error_slot")
             .ok()
-            .and_then(|slot| self.var(slot));
+            .and_then(|slot| self.error_slot(slot));
         let register_rows = self.field(fields, "register_types").ok()?;
         let bare_literals = self.bare_literal_registers(register_rows);
         self.bare_literal_rows = !bare_literals.is_empty();
@@ -119,6 +121,7 @@ impl Decoder {
                 "vars",
                 "var_names",
                 "params",
+                "entry_registers",
                 "param_types",
                 "owned_params",
                 "deinit_params",
@@ -145,6 +148,11 @@ impl Decoder {
             n_vars,
             var_names,
             n_params,
+            entry_regs: self
+                .field(fields, "entry_registers")
+                .ok()
+                .map(|regs| self.regs(regs))
+                .unwrap_or_default(),
             param_types,
             owned_params,
             deinit_params,
@@ -457,6 +465,11 @@ impl Decoder {
                 captures: self.req(value, fields, "captures", |d, v| {
                     Some(d.closure_captures(v))
                 })?,
+                captured: self
+                    .field(fields, "captured")
+                    .ok()
+                    .map(|captured| self.regs(captured))
+                    .unwrap_or_default(),
                 // Schema 1.189 records the arguments a bracket bound to a
                 // generic nested `def`; an older artifact carries none.
                 arguments: self
@@ -1054,7 +1067,7 @@ impl Decoder {
                 let mut error = self
                     .field(fields, "error")
                     .ok()
-                    .and_then(|error| self.option_var(error));
+                    .and_then(|error| self.option_error_slot(error));
                 let handler = {
                     let field = self.required(value, fields, "handler")?;
                     match self.option_value(Some(field)) {
@@ -1064,7 +1077,7 @@ impl Decoder {
                         Some(inner) if matches!(&inner.kind, ValueKind::Record(..)) => {
                             let handler_fields = self.record(inner, "handler").ok()?;
                             error = self.req(inner, handler_fields, "error_var", |d, v| {
-                                Some(d.option_var(v))
+                                Some(d.option_var(v).map(ErrorSlot::Var))
                             })?;
                             let block = self.req(inner, handler_fields, "blocks", Self::region)?;
                             self.unknown(handler_fields, &["error_var", "blocks"]);
@@ -1635,7 +1648,7 @@ pub(super) fn upgrade_function_error_slot(function: &mut MirFunction) {
     function.n_vars += 1;
     function.var_names.push("$error".to_string());
     function.var_tys.insert(slot, ty);
-    function.error_slot = Some(slot);
+    function.error_slot = Some(ErrorSlot::Var(slot));
 }
 
 /// The placeholder slot the raise edge older than MIR 1.193 read
@@ -1806,7 +1819,7 @@ fn upgrade_blocks(block: &mut MirBlock, function: &mut MirFunction) {
             label, error, body, ..
         } = &mut block.instrs[index]
         {
-            let mut slot = *error;
+            let mut slot = error.and_then(ErrorSlot::var);
             let mut fresh = false;
             legacy_stores(body, *label, &mut |var, binding_ty, src| {
                 let slot = *slot.get_or_insert_with(|| {
@@ -1823,7 +1836,7 @@ fn upgrade_blocks(block: &mut MirBlock, function: &mut MirFunction) {
                 *binding_ty = function.var_tys.get(&slot).cloned();
             });
             if fresh {
-                *error = slot;
+                *error = slot.map(ErrorSlot::Var);
                 declare = slot;
             }
         }
@@ -2053,7 +2066,7 @@ fn edge_error_slots(block: &mut MirBlock, function: &mut MirFunction, errors: &[
             edge_error_slots(region, function, errors);
         }
         let legacy = block.instrs[index].raise_edge().and_then(|raises| {
-            let placeholder = LEGACY_FUNCTION_ERROR_SLOT - 1 - raises.error;
+            let placeholder = LEGACY_FUNCTION_ERROR_SLOT - 1 - raises.error.var()?;
             errors
                 .get(usize::try_from(placeholder).ok()?)
                 .map(|error| (*error, raises.flag, raises.ty.clone()))
@@ -2066,7 +2079,7 @@ fn edge_error_slots(block: &mut MirBlock, function: &mut MirFunction, errors: &[
                 .push(format!("$edge_error{error}", error = error.0));
             function.var_tys.insert(slot, ty.clone());
             if let Some(raises) = block.instrs[index].raise_edge_mut() {
-                raises.error = slot;
+                raises.error = ErrorSlot::Var(slot);
             }
             if let Some(MirInstr::If { cond, then, .. }) = block.instrs.get_mut(index + 1)
                 && *cond == flag

@@ -48,7 +48,7 @@ impl FnLowering<'_> {
         if let Some(slot) = self.err_slot {
             return slot;
         }
-        let slot = match self.func.error_slot {
+        let slot = match self.func.error_slot.and_then(ErrorSlot::var) {
             Some(var) if self.holds_message(var) => self.var_slots[var as usize],
             _ => self.entry_alloca(ctx, 24, 8),
         };
@@ -250,8 +250,13 @@ impl FnLowering<'_> {
         raises: &Raises,
         storage: Value,
     ) -> Result<(), PlironError> {
-        let var = raises.error;
-        if self.func.error_slot == Some(var) {
+        let Some(var) = raises.error.var() else {
+            return Err(self.unsupported_reg(
+                "a raise edge into an error slot's address".to_string(),
+                raises.flag,
+            ));
+        };
+        if self.func.error_slot == Some(ErrorSlot::Var(var)) {
             let err_slot = self.ensure_err_slot(ctx);
             self.mem_copy(ctx, err_slot, storage, 24, raises.flag);
             return Ok(());

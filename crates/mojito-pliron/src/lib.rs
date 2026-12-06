@@ -1167,6 +1167,7 @@ mod tests {
                 raises: false,
                 error_ty: None,
                 error_slot: None,
+                entry_regs: Vec::new(),
                 spans: mojito_mir::mir::SpanTable::default(),
                 reg_types: HashMap::new(),
                 removed_params: Vec::new(),

@@ -300,10 +300,13 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
             index,
             ..
         } => out.extend([*value, *element, *index]),
-        MirInstr::MakeClosure { captures, .. } => {
+        MirInstr::MakeClosure {
+            captures, captured, ..
+        } => {
             for capture in captures {
                 index_regs(&capture.place, out);
             }
+            out.extend(captured);
         }
         MirInstr::VariantIs { variant, .. }
         | MirInstr::VariantTag { variant, .. }

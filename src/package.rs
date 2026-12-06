@@ -658,6 +658,7 @@ mod tests {
                     raises: false,
                     error_ty: None,
                     error_slot: None,
+                    entry_regs: Vec::new(),
                     spans: crate::mir::SpanTable::default(),
                     reg_types: std::collections::HashMap::new(),
                     removed_params: Vec::new(),

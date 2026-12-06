@@ -324,8 +324,10 @@ fn fixture_stdin(path: &Path) -> Option<&'static [u8]> {
 /// panic is an error outcome.
 fn vm_outcome(program: mojito::mir::ConcreteMir) -> Result<String, String> {
     catch_unwind(AssertUnwindSafe(|| {
+        let lowered = mojito::mir::lower_memory(program)
+            .map_err(|findings| format!("lower-memory: {findings:?}"))?;
         let mut vm = VmBackend::new();
-        vm.run_concrete(program)
+        vm.run_lowered(lowered)
             .map(|()| vm.output())
             .map_err(|error| error.to_string())
     }))
@@ -422,11 +424,12 @@ fn pipeline_outcome(path: &Path, run: bool) -> Result<(String, Option<String>), 
         .program
         .clone();
     Ok(catch_unwind(AssertUnwindSafe(|| {
+        let lowered = match mojito::mir::lower_memory(concrete) {
+            Ok(lowered) => lowered,
+            Err(findings) => return (String::new(), Some(format!("lower-memory: {findings:?}"))),
+        };
         let mut vm = VmBackend::new();
-        let error = vm
-            .run_concrete(concrete)
-            .err()
-            .map(|error| error.to_string());
+        let error = vm.run_lowered(lowered).err().map(|error| error.to_string());
         (vm.output(), error)
     }))
     .unwrap_or_else(|_| (String::new(), Some("the VM panicked".to_string()))))

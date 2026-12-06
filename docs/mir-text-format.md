@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.262
+mojito-mir 1.263
 ```
 
-The writer emits 1.262. The reader accepts 1.0 through 1.262; *Schema 1.0*
+The writer emits 1.263. The reader accepts 1.0 through 1.263; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,15 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.263 adds what `lower-memory` writes (R2867,
+[`docs/memory-lowering-plan.md`](memory-lowering-plan.md) M2): a
+function's `entry_registers`, the register each parameter binds, in
+order; a `closure.make`'s `captured`, the registers holding the
+addresses of the storage it captures; and an error slot (a raise
+edge's, a `try`'s, or a function's) spelled `%rN`, the register
+holding its allocation's address, beside the slot spelling `$vN`.
+The package format moves to `mojito-package 336`.
 
 Schema 1.262 adds upstream's lowered memory ops, which nothing emits
 yet (R2866, [`docs/memory-lowering-plan.md`](memory-lowering-plan.md)

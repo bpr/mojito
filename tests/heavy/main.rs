@@ -320,10 +320,13 @@ fn parity_exe_manifest_and_differential() {
                 let (vm_output, vm_stderr) = if let Some(bytes) = stdin {
                     let mut vm = mojito::backend::VmBackend::new();
                     vm.set_input_override(bytes.to_vec());
-                    vm.run_concrete(concrete.program.clone())
-                        .unwrap_or_else(|error| {
-                            panic!("{rel}: fixture must run on the VM: {error}")
+                    let lowered = mojito::mir::lower_memory(concrete.program.clone())
+                        .unwrap_or_else(|findings| {
+                            panic!("{rel}: fixture must lower: {findings:?}")
                         });
+                    vm.run_lowered(lowered).unwrap_or_else(|error| {
+                        panic!("{rel}: fixture must run on the VM: {error}")
+                    });
                     (vm.output(), vm.stderr())
                 } else {
                     let execution = compiler.execute(&compiled).unwrap_or_else(|error| {

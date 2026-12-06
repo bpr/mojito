@@ -1,4 +1,4 @@
-//! The memory ops at run time: variable slots, places, references,
+//! The memory ops at run time: stack allocations, GEPs, loads and stores,
 //! pointers, atomics, and the heap, each a load, a store, or an address
 //! computed over the address space, as upstream's interpreter runs
 //! `pop.load`, `pop.store`, and `kgen.struct.gep` after `LowerLIT`.
@@ -10,14 +10,13 @@
 use super::lanes::Shape;
 use super::load::{LaneSlot, Op, Slot};
 use super::memory::{AddressSpace, AllocationKind, Held};
-use super::place::{Base, Place, Step};
 use super::registers::Block;
 use crate::runtime::RuntimeError;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, Lane, PopOp};
 
 /// Run the memory op `op` over the register block `registers` of a frame
-/// whose variable slots' storage, then its `pop.stack_allocation`s', is at
-/// `variables`. `false` when `op` is
+/// whose `pop.stack_allocation`s' storage, then its parameters', is at
+/// `addresses`. `false` when `op` is
 /// no memory op. Under compile-time `evaluating`, a typed scalar load of a
 /// byte holding no value reads it as undefined instead of trapping, as the
 /// pin's interpreter reads its emulated memory and LLVM's load yields
@@ -25,67 +24,30 @@ use mojito_types::mlir::{AtomicBinOp, AtomicOp, Lane, PopOp};
 pub(super) fn access(
     op: &Op,
     registers: &mut Block,
-    variables: &[u64],
+    addresses: &[u64],
     memory: &mut AddressSpace,
     evaluating: bool,
 ) -> Result<bool, RuntimeError> {
     let typed = |checked: &bool| *checked && !evaluating;
     match op {
-        Op::VarDeclare { var, size } => {
-            if *size > 0 {
-                memory.uninit(variables[*var as usize], *size)?;
-            }
-        }
-        Op::VarStore { var, src } => store(memory, variables[*var as usize], registers, *src)?,
-        Op::VarLoad {
-            var,
-            dest,
-            checked,
-            ends,
-        } => load(
-            memory,
-            variables[*var as usize],
-            registers,
-            *dest,
-            typed(checked),
-            *ends,
-        )?,
-        Op::VarAddress { var, dest } => set_address(registers, *dest, variables[*var as usize]),
-        Op::PlaceLoad {
-            place,
-            dest,
-            checked,
-            ends,
-        } => {
-            let address = place_address(place, registers, variables, memory)?;
-            load(memory, address, registers, *dest, typed(checked), *ends)?;
-        }
-        Op::PlaceStore { place, src } => {
-            let address = place_address(place, registers, variables, memory)?;
-            store(memory, address, registers, *src)?;
-        }
-        Op::PlaceAddress { place, dest } => {
-            let address = place_address(place, registers, variables, memory)?;
-            set_address(registers, *dest, address);
-        }
-        Op::RefRead {
-            reference,
+        Op::Load {
+            pointer,
             offset,
             dest,
             checked,
         } => {
-            let address = advance(address_in(registers, *reference)?, *offset as i64);
-            load(memory, address, registers, *dest, typed(checked), false)?;
+            let address = advance(address_in(registers, *pointer)?, *offset as i64);
+            load(memory, address, registers, *dest, typed(checked))?;
         }
-        Op::RefWrite { reference, value } => {
-            let address = address_in(registers, *reference)?;
+        Op::Store { pointer, value, .. } => {
+            let address = address_in(registers, *pointer)?;
             store(memory, address, registers, *value)?;
         }
         Op::StackAllocation { site, size, dest } => {
             if *size > 0 {
-                memory.uninit(variables[*site], *size)?;
+                memory.uninit(addresses[*site], *size)?;
             }
-            set_address(registers, *dest, variables[*site]);
+            set_address(registers, *dest, addresses[*site]);
         }
         Op::Gep {
             pointer,
@@ -180,57 +142,14 @@ pub(super) fn address_in(registers: &Block, slot: Slot) -> Result<u64, RuntimeEr
         })
 }
 
-/// The address of `place` in a frame whose variable slots' storage is at
-/// `variables`.
-pub(super) fn place_address(
-    place: &Place,
-    registers: &Block,
-    variables: &[u64],
-    memory: &AddressSpace,
-) -> Result<u64, RuntimeError> {
-    let mut address = match place.base {
-        Base::Slot(var) => variables[var as usize],
-        Base::Handle(var) => stored_address(memory, variables[var as usize])?,
-    };
-    for step in &place.steps {
-        address = match *step {
-            Step::Offset(bytes) => advance(address, bytes as i64),
-            Step::Deref => stored_address(memory, address)?,
-            Step::Index { index, stride, len } => {
-                let index = signed(registers, index);
-                if let Some(len) = len {
-                    crate::runtime::bounds_check(index, len, "pack")?;
-                }
-                advance(address, index.wrapping_mul(stride as i64))
-            }
-            Step::Variant {
-                tag,
-                payload_offset,
-            } => {
-                let held = u32::from_le_bytes(
-                    memory.read_init(address, 4)?.try_into().unwrap_or_default(),
-                );
-                if held != tag {
-                    return Err(RuntimeError::TypeError(format!(
-                        "Variant holds alternative {held}, not {tag}"
-                    )));
-                }
-                advance(address, payload_offset as i64)
-            }
-        };
-    }
-    Ok(address)
-}
-
 /// A load of `dest`'s bytes from `address`, every byte holding a value
-/// when `checked`, ending the value when `ends`.
+/// when `checked`.
 fn load(
-    memory: &mut AddressSpace,
+    memory: &AddressSpace,
     address: u64,
     registers: &mut Block,
     dest: Slot,
     checked: bool,
-    ends: bool,
 ) -> Result<(), RuntimeError> {
     if dest.size == 0 {
         return Ok(());
@@ -241,9 +160,6 @@ fn load(
         memory.read_held(address, dest.size)?
     };
     registers.put_at(dest.offset, &held);
-    if ends {
-        memory.uninit(address, dest.size)?;
-    }
     Ok(())
 }
 
@@ -372,13 +288,6 @@ fn combine(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(shape.bytes(&lanes, old.len()))
-}
-
-/// The address stored at `address`.
-fn stored_address(memory: &AddressSpace, address: u64) -> Result<u64, RuntimeError> {
-    Ok(u64::from_le_bytes(
-        memory.read_init(address, 8)?.try_into().unwrap_or_default(),
-    ))
 }
 
 /// Write `address` into the register `dest`.

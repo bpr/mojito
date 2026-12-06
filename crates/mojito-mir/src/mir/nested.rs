@@ -1250,7 +1250,7 @@ fn lower_storage_call_witness(
     let raises = method.raises.then(|| Raises {
         ty: error_ty.clone(),
         flag: register(&Ty::bool()),
-        error: error_slot,
+        error: ErrorSlot::Var(error_slot),
     });
     instrs.push(MirInstr::MethodCall {
         dest,
@@ -1349,7 +1349,7 @@ fn lower_storage_call_witness(
             ret_ty: Some(method.ret_ty.clone()),
             raises: method.raises,
             error_ty: method.error_ty.clone(),
-            error_slot,
+            error_slot: error_slot.map(ErrorSlot::Var),
             ..MirFunction::default()
         },
     ));

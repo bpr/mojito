@@ -4,7 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_mir::mir::{
-    OperandAddresses, instruction_regions, instruction_regions_mut, operand_addresses,
+    ErrorSlot, OperandAddresses, instruction_regions, instruction_regions_mut, operand_addresses,
 };
 
 /// Insert a drop at each value's death, on the structured body, as
@@ -61,7 +61,7 @@ pub(super) fn elaborate_drops(
     parameters.extend(values.rewritten().filter(|v| !values.is_split(*v)));
     let demands = ExitDemands {
         receiver,
-        error: function.error_slot,
+        error: function.error_slot.and_then(ErrorSlot::var),
         parameters,
         deinit: split_parameters(&function.deinit_params),
     };

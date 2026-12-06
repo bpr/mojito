@@ -55,8 +55,9 @@ use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, Reg, UseMode, count_register_reads,
-    instruction_regions, instruction_regions_mut, instruction_slots, retire_slots,
+    ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, Reg, UseMode,
+    count_register_reads, instruction_regions, instruction_regions_mut, instruction_slots,
+    retire_slots,
 };
 use mojito_types::types::{Ty, TyKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -210,7 +211,7 @@ impl Analysis {
         } = census;
         let tracked = |var: &VarId| {
             (*var as usize) >= function.n_params
-                && function.error_slot != Some(*var)
+                && function.error_slot != Some(ErrorSlot::Var(*var))
                 && !escaped.contains(var)
                 && !function.binds_reference(*var)
                 && function

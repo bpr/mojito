@@ -526,7 +526,7 @@ fn enclosing_loop(context: &RegionContext, label: Option<LoopLabel>) -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{Const, MirProgram, SpanTable};
+    use crate::mir::{Const, ErrorSlot, MirProgram, SpanTable};
     use mojito_checked::checked::ComptimeSequence;
     use mojito_types::param_expr::{ParamContext, ParamId, ParamRef};
 
@@ -1401,7 +1401,7 @@ mod tests {
         let raises = crate::mir::Raises {
             ty: Ty::error(),
             flag: Reg(3),
-            error: 1,
+            error: ErrorSlot::Var(1),
         };
         let mut instrs = vec![MirInstr::BinOp {
             op: mojito_ast::ast::InfixOp::Add,
@@ -1422,7 +1422,7 @@ mod tests {
         function.n_vars = 2;
         function.var_names.push("$error".into());
         function.var_tys.insert(1, Ty::error());
-        function.error_slot = Some(1);
+        function.error_slot = Some(ErrorSlot::Var(1));
         function
     }
 

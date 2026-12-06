@@ -1077,7 +1077,9 @@ fn lifecycle_event_traces_match_the_vm() {
             .unwrap_or_else(|error| panic!("{fixture}: must elaborate: {error}"))
             .program
             .clone();
-        vm.run_concrete(concrete)
+        let lowered = mojito::mir::lower_memory(concrete)
+            .unwrap_or_else(|findings| panic!("{fixture}: must lower: {findings:?}"));
+        vm.run_lowered(lowered)
             .unwrap_or_else(|error| panic!("{fixture}: must run on the VM: {error}"));
         let vm_events: Vec<String> = vm.lifecycle_log().expect("log enabled").to_vec();
 

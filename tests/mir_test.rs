@@ -756,6 +756,7 @@ fn verify_rejects_an_untyped_used_slot() {
                     raises: false,
                     error_ty: None,
                     error_slot: None,
+                    entry_regs: Vec::new(),
                     spans: SpanTable::default(),
                     reg_types: HashMap::from([(0, Ty::int())]),
                     removed_params: Vec::new(),

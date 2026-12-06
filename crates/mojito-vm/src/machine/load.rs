@@ -1,42 +1,42 @@
-//! Loading: the VM's `FunctionIRBytecode`. Each function is
-//! loaded once, before it runs, fixing what upstream's interpreter fixes
-//! when it compiles a function: each register's offset in the frame's
-//! register block (at the native layout), each variable slot's storage
-//! layout, each call's callee index and how it binds each operand, each
-//! place's byte offsets, and each op decoded into the [`Op`] the engine
-//! runs. An op the engine does not run loads as [`Op::Unsupported`], which
-//! traps only when control reaches it.
+//! Loading: the VM's `FunctionIRBytecode`. Each function of lowered MIR
+//! is loaded once, before it runs, fixing what upstream's interpreter
+//! fixes when it compiles a function: each register's offset in the
+//! frame's register block (at the native layout), each
+//! `pop.stack_allocation`'s storage in the frame, each call's callee index
+//! and how it binds each operand, each GEP's byte offset, and each op
+//! decoded into the [`Op`] the engine runs. An op the engine does not run
+//! loads as [`Op::Unsupported`], which traps only when control reaches it.
 
 use super::host::Callee;
 use super::lanes::Shape;
-use super::place::{Place, RefPlaces};
 use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_hir::hir::VarId;
 use mojito_mir::mir::text::instruction_mnemonic;
-use mojito_mir::mir::{
-    Const, MirBlock, MirFunction, MirInstr, MirPlace, MirProgram, Raises, Reg, UseMode,
-};
+use mojito_mir::mir::{Const, ErrorSlot, MirBlock, MirFunction, MirInstr, MirProgram, Raises, Reg};
 use mojito_native_core::layout::{Layout, LayoutCx};
 use mojito_native_core::materialize::Image;
 use mojito_types::ct::{CtLane, CtValue};
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 use mojito_types::mlir::{AtomicOp, Lane, PopOp, SimdReduction};
 use mojito_types::types::{Ty, TyKind};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
+
+/// How a call binds a parameter: [`mojito_mir::mir::ParameterBinding`].
+pub(super) use mojito_mir::mir::ParameterBinding as Binding;
 
 /// A concrete program as the engine runs it: each function loaded, by the
 /// index its calls name it by.
 pub(super) struct LoadedProgram {
     pub(super) functions: Vec<LoadedFunction>,
-    /// How each function binds each of its parameter slots, by index.
+    /// How each function binds each of its parameters, by index.
     bindings: Vec<Vec<Binding>>,
     index: HashMap<String, usize>,
 }
 
 impl LoadedProgram {
-    /// Load every function of `mir`, laying registers out by `layout`.
+    /// Load every function of `mir`, lowered MIR, laying registers out by
+    /// `layout`.
     pub(super) fn load(mir: &MirProgram, layout: LayoutCx<'_>) -> Self {
         let index = mir
             .functions
@@ -47,7 +47,9 @@ impl LoadedProgram {
         let bindings = mir
             .functions
             .iter()
-            .map(|(name, function)| parameter_bindings(name, function, mir))
+            .map(|(name, function)| {
+                mojito_mir::mir::parameter_bindings(name, function, &mir.declarations)
+            })
             .collect();
         let mut loaded = Self {
             functions: Vec::with_capacity(mir.functions.len()),
@@ -57,16 +59,12 @@ impl LoadedProgram {
         let functions = mir
             .functions
             .iter()
-            .enumerate()
-            .map(|(at, (_, function))| {
+            .map(|(_, function)| {
                 Loader {
                     program: &loaded,
                     mir,
                     function,
                     layout,
-                    bindings: &loaded.bindings[at],
-                    int_consts: int_constants(function),
-                    references: RefCell::default(),
                 }
                 .load()
             })
@@ -80,22 +78,10 @@ impl LoadedProgram {
         self.index.get(name).copied()
     }
 
-    /// How the function `index` binds each of its parameter slots.
+    /// How the function `index` binds each of its parameters.
     pub(super) fn bindings(&self, index: usize) -> &[Binding] {
         &self.bindings[index]
     }
-}
-
-/// How a function's parameter slot is bound when it is called, as
-/// upstream's argument conventions bind it: the bytes of the operand
-/// copied into fresh storage, the caller's storage its operand addresses,
-/// or an initializer's `out self` storage, fresh and uninitialized, whose
-/// bytes the call returns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Binding {
-    Value,
-    Address,
-    Out,
 }
 
 /// One loaded function.
@@ -110,44 +96,69 @@ pub(super) struct LoadedFunction {
     pub(super) attributes: Vec<bool>,
     /// The register block's size in bytes.
     pub(super) block_size: usize,
-    /// Each variable slot's storage layout, or why it has none.
-    pub(super) variables: Vec<Result<Layout, String>>,
-    /// The frame's stack allocation: every slot with a layout at its
-    /// offset, as the slots' `pop.stack_allocation`s are laid out in one
-    /// native frame, then the storage of each `pop.stack_allocation` op.
-    /// A call binding a slot to its caller's storage ([`Binding::Address`])
-    /// leaves the slot's own bytes unused.
+    /// The frame's stack allocation: the storage of each
+    /// `pop.stack_allocation` op at its offset, as one native frame lays
+    /// them out, then each parameter's storage, which an initializer's
+    /// `out self` binds and a value a by-address parameter binds is
+    /// copied into.
     pub(super) frame: FrameLayout,
     /// Each `pop.stack_allocation` op's storage, by its result register:
-    /// its index among the frame's addresses (after every slot's), and its
-    /// size, or why it has no layout.
+    /// its index among the frame's addresses, and its size, or why it has
+    /// no layout.
     allocations: HashMap<u32, Result<(usize, usize), String>>,
+    /// Each parameter's entry register, and the index among the frame's
+    /// addresses and the size of its storage, when it binds an address.
+    pub(super) params: Vec<Param>,
+    /// Each named allocation's frame address index, name, and type: what
+    /// the top-level bindings freeze.
+    pub(super) named: Vec<(usize, String, Ty)>,
     /// Every op of the body, region by region in preorder.
     pub(super) ops: Vec<Op>,
     /// A raising function's error slot: what a `lit.error_return` hands
     /// its caller.
-    pub(super) error: Option<ErrorSlot>,
+    pub(super) error: Option<ErrorStorage>,
     /// The error slots a raise writes an `Error` (or a `String`, which a
     /// raise converts to one) into, which the lifecycle log traces: the
-    /// function's own, and each `try`'s.
-    pub(super) traces: HashMap<VarId, Trace>,
+    /// function's own, and each `try`'s, by their allocations' registers.
+    pub(super) traces: HashMap<u32, Trace>,
     /// The index in `ops` of each block's first op, by the block's address
     /// in the program the function was loaded from.
     blocks: HashMap<*const MirBlock, usize>,
 }
 
 impl LoadedFunction {
+    /// The size of the frame storage at address index `site`, when it has
+    /// a layout.
+    pub(super) fn frame_size(&self, site: usize) -> Option<usize> {
+        self.allocations
+            .values()
+            .filter_map(|allocation| allocation.as_ref().ok())
+            .find(|(at, _)| *at == site)
+            .map(|(_, size)| *size)
+    }
+
     /// The index in `ops` of `block`'s first op.
     pub(super) fn block_base(&self, block: &MirBlock) -> Option<usize> {
         self.blocks.get(&std::ptr::from_ref(block)).copied()
     }
 }
 
-/// A raising function's error slot, and how an error it raises out of
-/// the program reads.
+/// A parameter as its function binds it: its entry register, and its
+/// storage's index among the frame's addresses and size, when it binds an
+/// address.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Param {
+    pub(super) register: Option<Slot>,
+    pub(super) storage: Option<(usize, usize)>,
+}
+
+/// A raising function's error slot: the register holding its
+/// allocation's address, its size, and how an error it raises out of the
+/// program reads.
 #[derive(Debug)]
-pub(super) struct ErrorSlot {
-    pub(super) var: VarId,
+pub(super) struct ErrorStorage {
+    pub(super) address: Slot,
+    pub(super) size: usize,
     pub(super) report: Report,
 }
 
@@ -174,19 +185,20 @@ pub(super) enum Report {
 }
 
 /// A raising call's raise edge: the `Bool` register a raise sets, and the
-/// variable slot it writes its error into, and that slot's size.
+/// register holding the address of the error slot it writes its error
+/// into, and that slot's size.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Edge {
     pub(super) flag: Slot,
-    pub(super) error: VarId,
+    pub(super) error: Slot,
     pub(super) size: usize,
     /// The trace of the `try` slot the edge catches into, when traced.
     pub(super) catch: Option<Trace>,
 }
 
 /// A frame's stack allocation: its size and alignment, and the offset in
-/// it of each variable slot, then of each `pop.stack_allocation` op's
-/// storage.
+/// it of each `pop.stack_allocation` op's storage, then of each
+/// parameter's.
 #[derive(Debug, Default)]
 pub(super) struct FrameLayout {
     pub(super) size: u64,
@@ -251,7 +263,7 @@ pub(super) enum Op {
     MakeClosure {
         dest: Slot,
         function: usize,
-        captures: Vec<Place>,
+        captures: Vec<Slot>,
     },
     /// `call.indirect` through the callable in `callee`: the function its
     /// `invoke` names, bound its `out self` when it is an initializer, then
@@ -336,9 +348,7 @@ pub(super) enum Op {
         dest: Slot,
     },
     /// `call` of the function `callee`, each operand bound to its
-    /// parameter slot as the callee binds it. `ends` names the variable
-    /// whose value the call consumes (a move through its `__moveinit__`),
-    /// which holds none once the call returns. `variant` is the `Variant`
+    /// parameter as the callee binds it. `variant` is the `Variant`
     /// register whose payload `dest` is, when the call is the constructor
     /// a `variant.make` or `variant.copy` names, and the alternative it
     /// holds: its tag is written before the call.
@@ -347,49 +357,27 @@ pub(super) enum Op {
         operands: Vec<Operand>,
         dest: Option<Slot>,
         raises: Option<Edge>,
-        ends: Option<(VarId, usize)>,
         variant: Option<(Slot, u32)>,
         /// The result register when it holds an attribute
         /// ([`LoadedFunction::attributes`]).
         attribute: Option<Reg>,
     },
-    /// `var.declare`: the slot's storage holds no value from here on.
-    VarDeclare { var: VarId, size: usize },
-    /// `var.store`: the register's bytes stored into the slot.
-    VarStore { var: VarId, src: Slot },
-    /// `var.use` of the value: a load of the slot, checked when the value
-    /// is a scalar, which a move or forward ends.
-    VarLoad {
-        var: VarId,
-        dest: Slot,
-        checked: bool,
-        ends: bool,
-    },
-    /// `var.use` borrowing the slot: its address.
-    VarAddress { var: VarId, dest: Slot },
-    /// `place.load` and `place.move`: a load at the place's address, which
-    /// a move ends.
-    PlaceLoad {
-        place: Place,
-        dest: Slot,
-        checked: bool,
-        ends: bool,
-    },
-    /// `place.store` and `place.store_ref`: a store at the place's address.
-    PlaceStore { place: Place, src: Slot },
-    /// `ref.make`: the place's address.
-    PlaceAddress { place: Place, dest: Slot },
-    /// `ref.read`, `pop.load`, and `field.get` through a reference: a
-    /// load `offset` bytes past the address the reference holds.
-    RefRead {
-        reference: Slot,
+    /// `pop.load`, and `field.get` through a reference: a load `offset`
+    /// bytes past the address `pointer` holds.
+    Load {
+        pointer: Slot,
         offset: u64,
         dest: Slot,
         checked: bool,
     },
-    /// `ref.write` and `pop.store`: a store through the address the
-    /// reference holds.
-    RefWrite { reference: Slot, value: Slot },
+    /// `pop.store`: a store through the address `pointer` holds. `trace`
+    /// is the lifecycle trace of the error slot it stores into, when it
+    /// stores a raised error.
+    Store {
+        pointer: Slot,
+        value: Slot,
+        trace: Option<Trace>,
+    },
     /// `pop.stack_allocation`: the address of the op's own `size`-byte
     /// storage in the frame, the frame address `site` names, which holds
     /// no value from here on. One op reuses its storage each time it runs,
@@ -543,10 +531,6 @@ pub(super) enum Operand {
     Referent(Slot, usize),
     /// The address a reference register holds.
     Address(Slot),
-    /// The bytes a variable slot holds, `size` of them.
-    VarValue(VarId, usize),
-    /// A variable slot's address.
-    VarAddress(VarId),
     /// Fresh `out self` storage.
     Out,
 }
@@ -557,13 +541,6 @@ pub(super) struct Loader<'l> {
     pub(super) mir: &'l MirProgram,
     pub(super) function: &'l MirFunction,
     pub(super) layout: LayoutCx<'l>,
-    /// How this function binds its own parameter slots.
-    pub(super) bindings: &'l [Binding],
-    /// The `Int` constants of the function's registers, by register.
-    pub(super) int_consts: HashMap<u32, i64>,
-    /// The places the function's references address, as loading meets
-    /// them in program order.
-    pub(super) references: RefCell<RefPlaces>,
 }
 
 impl Loader<'_> {
@@ -586,48 +563,58 @@ impl Loader<'_> {
             });
             block_size = offset + layout.size as usize;
         }
-        let variables: Vec<_> = (0..self.function.n_vars)
-            .map(|var| {
-                let ty = self.var_type(var as VarId).ok_or_else(|| {
-                    format!("the untyped variable slot ${var} of `{}`", self.name())
-                })?;
-                self.layout
-                    .layout_of(ty)
-                    .map_err(|error| format!("a variable of type `{ty}` ({error:?})"))
+        let sites = self.allocation_sites();
+        let params = self.parameter_storage(&registers);
+        let frame = Self::frame_layout(
+            sites
+                .iter()
+                .map(|(_, _, layout)| layout)
+                .chain(params.iter().map(|(_, layout)| layout)),
+        );
+        let named = sites
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (reg, name, _))| {
+                let name = name.clone()?;
+                let ty = self.pointee(Reg(*reg))?;
+                Some((at, name, ty))
             })
             .collect();
-        let sites = self.allocation_sites();
-        let frame = Self::frame_layout(
-            variables
-                .iter()
-                .chain(sites.iter().map(|(_, layout)| layout)),
-        );
         let allocations = sites
-            .into_iter()
+            .iter()
             .enumerate()
-            .map(|(at, (reg, layout))| {
+            .map(|(at, (reg, _, layout))| {
                 (
-                    reg,
-                    layout.map(|layout| (variables.len() + at, layout.size as usize)),
+                    *reg,
+                    layout.clone().map(|layout| (at, layout.size as usize)),
                 )
             })
             .collect();
+        let params = params
+            .into_iter()
+            .enumerate()
+            .map(|(at, (register, layout))| Param {
+                register,
+                storage: layout
+                    .ok()
+                    .map(|layout| (sites.len() + at, layout.size as usize)),
+            })
+            .collect();
+        let error = match self.function.error_slot {
+            Some(ErrorSlot::Address(reg)) => self.error_storage(reg, &registers),
+            _ => None,
+        };
         let mut loaded = LoadedFunction {
             registers,
             attributes,
             block_size,
-            variables,
             frame,
             allocations,
+            params,
+            named,
             ops: Vec::new(),
             blocks: HashMap::new(),
-            error: self.function.error_slot.map(|var| ErrorSlot {
-                var,
-                report: self.var_type(var).map_or_else(
-                    || Report::Unreported(format!("the untyped error slot ${var}")),
-                    |ty| self.report(ty),
-                ),
-            }),
+            error,
             traces: self.traces(),
         };
         self.load_block(&self.function.body, &mut loaded);
@@ -635,7 +622,8 @@ impl Loader<'_> {
     }
 
     /// The raise edge `raises` of a call: its flag register, and the
-    /// variable slot, with storage, its error goes into.
+    /// register holding the address of the error slot its error goes
+    /// into, with that slot's size.
     fn edge(
         &self,
         raises: Option<&Raises>,
@@ -643,14 +631,18 @@ impl Loader<'_> {
     ) -> Result<Option<Edge>, String> {
         raises
             .map(|raises| {
+                let Some(error) = raises.error.address() else {
+                    return Err(" raising into a variable slot".to_string());
+                };
                 Ok(Edge {
                     flag: register(raises.flag, loaded)
                         .ok_or_else(|| format!(" of {}", self.described(raises.flag)))?,
-                    error: raises.error,
-                    size: variable_size(raises.error, loaded)?,
+                    error: register(error, loaded)
+                        .ok_or_else(|| format!(" raising into {}", self.described(error)))?,
+                    size: self.pointee_size(error)? as usize,
                     catch: loaded
                         .traces
-                        .get(&raises.error)
+                        .get(&error.0)
                         .copied()
                         .filter(|trace| trace.catch),
                 })
@@ -658,30 +650,78 @@ impl Loader<'_> {
             .transpose()
     }
 
-    /// The traced error slots: the function's own, and each `try`'s,
-    /// when it holds an `Error` or a `String`.
-    fn traces(&self) -> HashMap<VarId, Trace> {
+    /// The traced error slots, by the registers holding their addresses:
+    /// the function's own, and each `try`'s, when it holds an `Error` or a
+    /// `String`.
+    fn traces(&self) -> HashMap<u32, Trace> {
         let tries = mojito_mir::mir::nested_instructions(&self.function.body)
             .into_iter()
             .filter_map(|instruction| match instruction {
-                MirInstr::Try { error, .. } => *error,
+                MirInstr::Try { error, .. } => error.and_then(ErrorSlot::address),
                 _ => None,
             });
         self.function
             .error_slot
+            .and_then(ErrorSlot::address)
             .into_iter()
-            .map(|var| (var, false))
-            .chain(tries.map(|var| (var, true)))
-            .filter_map(|(var, catch)| {
-                let ty = self.var_type(var)?;
+            .map(|reg| (reg, false))
+            .chain(tries.map(|reg| (reg, true)))
+            .filter_map(|(reg, catch)| {
+                let ty = self.pointee(reg)?;
                 let message = match ty.kind().as_non_simd_struct() {
                     Some(_) if ty.kind().is_error() => {
-                        self.field_offset(ty, ERROR_MESSAGE_FIELD).ok()?.0
+                        self.field_offset(&ty, ERROR_MESSAGE_FIELD).ok()?.0
                     }
                     Some((name, _)) if mojito_symbol::symbol::is_stdlib_string_struct(name) => 0,
                     _ => return None,
                 };
-                Some((var, Trace { message, catch }))
+                Some((reg.0, Trace { message, catch }))
+            })
+            .collect()
+    }
+
+    /// The function's error slot: the register holding its allocation's
+    /// address, its size, and how an error it raises out of the program
+    /// reads.
+    fn error_storage(&self, reg: Reg, registers: &[Option<Slot>]) -> Option<ErrorStorage> {
+        let address = registers.get(reg.0 as usize).copied().flatten()?;
+        let ty = self.pointee(reg)?;
+        Some(ErrorStorage {
+            address,
+            size: self.layout.layout_of(&ty).ok()?.size as usize,
+            report: self.report(&ty),
+        })
+    }
+
+    /// Each parameter's entry register, beside the layout of the storage
+    /// it binds when the callee binds the caller's storage or its own
+    /// (`out self`, a value copied into a by-address parameter).
+    fn parameter_storage(
+        &self,
+        registers: &[Option<Slot>],
+    ) -> Vec<(Option<Slot>, Result<Layout, String>)> {
+        let bindings = self
+            .program
+            .index_of(self.name())
+            .map_or(&[][..], |index| self.program.bindings(index));
+        self.function
+            .entry_regs
+            .iter()
+            .enumerate()
+            .map(|(at, reg)| {
+                let register = registers.get(reg.0 as usize).copied().flatten();
+                let storage = match bindings.get(at) {
+                    Some(Binding::Address | Binding::Out) => self.pointee(*reg).map_or_else(
+                        || Err(format!("the parameter {}", self.described(*reg))),
+                        |ty| {
+                            self.layout
+                                .layout_of(&ty)
+                                .map_err(|error| format!("a parameter of `{ty}` ({error:?})"))
+                        },
+                    ),
+                    _ => Err(String::new()),
+                };
+                (register, storage)
             })
             .collect()
     }
@@ -706,15 +746,16 @@ impl Loader<'_> {
     }
 
     /// Each `pop.stack_allocation` op of the body, by its result register,
-    /// with the layout of the value its storage holds.
-    fn allocation_sites(&self) -> Vec<(u32, Result<Layout, String>)> {
+    /// with the name of the variable it holds, when the source names one,
+    /// and the layout of the value its storage holds.
+    fn allocation_sites(&self) -> Vec<(u32, Option<String>, Result<Layout, String>)> {
         mojito_mir::mir::nested_instructions(&self.function.body)
             .into_iter()
             .filter_map(|instruction| match instruction {
-                MirInstr::StackAllocation { dest, .. } => Some(*dest),
+                MirInstr::StackAllocation { dest, name } => Some((*dest, name.clone())),
                 _ => None,
             })
-            .map(|dest| {
+            .map(|(dest, name)| {
                 let layout = match self.reg_type(dest).map(Ty::kind) {
                     Some(TyKind::KgenPointer { element, .. }) => self
                         .layout
@@ -722,7 +763,7 @@ impl Loader<'_> {
                         .map_err(|error| format!("a stack allocation of `{element}` ({error:?})")),
                     _ => Err(format!("the stack allocation {}", self.described(dest))),
                 };
-                (dest.0, layout)
+                (dest.0, name, layout)
             })
             .collect()
     }
@@ -876,9 +917,9 @@ impl Loader<'_> {
             MirInstr::MakeClosure {
                 dest,
                 function,
-                captures,
+                captured,
                 ..
-            } => self.decode_make_closure(*dest, function, captures, loaded)?,
+            } => self.decode_make_closure(*dest, function, captured, loaded)?,
             MirInstr::CallIndirect {
                 dest,
                 callee,
@@ -1069,8 +1110,8 @@ impl Loader<'_> {
         })
     }
 
-    /// The variable, place, reference, or pointer op `instruction` is,
-    /// `None` when it is none of them.
+    /// The memory or pointer op `instruction` is, `None` when it is none
+    /// of them.
     fn decode_memory(
         &self,
         instruction: &MirInstr,
@@ -1079,103 +1120,16 @@ impl Loader<'_> {
         let slot =
             |reg: Reg| register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)));
         Ok(Some(match instruction {
-            MirInstr::DeclareVar { var } => Op::VarDeclare {
-                var: *var,
-                size: variable_size(*var, loaded)?,
-            },
-            MirInstr::DefVar { var, src, .. } => {
-                self.record_binding(*var, *src);
-                let src = slot(*src)?;
-                if src.size != variable_size(*var, loaded)? {
-                    return Err(format!(
-                        " of {} bytes into {}",
-                        src.size,
-                        self.described_var(*var)
-                    ));
-                }
-                Op::VarStore {
-                    var: *var,
-                    src: moved(src, self.var_type(*var)),
-                }
-            }
-            MirInstr::UseVar {
-                dest,
-                var,
-                mode,
-                constructor,
-            } => self.decode_use_var(*dest, *var, *mode, constructor.as_deref(), loaded)?,
-            MirInstr::LoadPlace { dest, place } => {
-                let original = place;
-                let (mut place, mut ty) = self.place(place, &loaded.registers)?;
-                // A load of a whole slot holding an address, into a
-                // register typed as its referent, reads through it.
-                if let TyKind::Ref(reference) = ty.kind()
-                    && self.holds_reference(original)
-                    && self
-                        .reg_type(*dest)
-                        .is_some_and(|loaded| !matches!(loaded.kind(), TyKind::Ref(_)))
-                {
-                    let referent = reference.referent.clone();
-                    place.steps.push(super::place::Step::Deref);
-                    ty = referent;
-                }
-                self.place_load(place, &ty, *dest, false, loaded)?
-            }
-            MirInstr::MovePlace { dest, place } => {
-                let (place, ty) = self.place(place, &loaded.registers)?;
-                self.place_load(place, &ty, *dest, true, loaded)?
-            }
-            MirInstr::Store { place, src } => {
-                let (place, ty) = self.place(place, &loaded.registers)?;
-                let src = slot(*src)?;
-                self.same_size(src, &ty)?;
-                Op::PlaceStore {
-                    place,
-                    src: moved(src, Some(&ty)),
-                }
-            }
-            MirInstr::StoreRef { place, reference } => {
-                let (place, _) = self.place(place, &loaded.registers)?;
-                Op::PlaceStore {
-                    place,
-                    src: slot(*reference)?,
-                }
-            }
-            MirInstr::MakeRef { dest, place } => {
-                let original = place;
-                let (mut place, ty) = self.place(place, &loaded.registers)?;
-                // A whole slot holding an address re-borrows: the made
-                // reference is the address the slot stores.
-                let ty = match ty.kind() {
-                    TyKind::Ref(reference) if self.holds_reference(original) => {
-                        place.steps.push(super::place::Step::Deref);
-                        reference.referent.clone()
-                    }
-                    _ => ty,
-                };
-                self.record_made_reference(*dest, original, ty);
-                Op::PlaceAddress {
-                    place,
-                    dest: slot(*dest)?,
-                }
-            }
-            MirInstr::ReadRef { dest, reference }
-            | MirInstr::PopLoad {
-                dest,
-                pointer: reference,
-            } => Op::RefRead {
-                reference: slot(*reference)?,
+            MirInstr::PopLoad { dest, pointer } => Op::Load {
+                pointer: slot(*pointer)?,
                 offset: 0,
                 dest: moved(slot(*dest)?, self.reg_type(*dest)),
                 checked: self.reg_type(*dest).is_some_and(scalar),
             },
-            MirInstr::WriteRef { reference, value }
-            | MirInstr::PopStore {
-                value,
-                pointer: reference,
-            } => Op::RefWrite {
-                reference: slot(*reference)?,
+            MirInstr::PopStore { value, pointer } => Op::Store {
+                pointer: slot(*pointer)?,
                 value: moved(slot(*value)?, self.reg_type(*value)),
+                trace: loaded.traces.get(&pointer.0).copied(),
             },
             MirInstr::StackAllocation { dest, .. } => {
                 let (site, size) = loaded
@@ -1445,8 +1399,8 @@ impl Loader<'_> {
         let dest_slot =
             register(dest, loaded).ok_or_else(|| format!(" into {}", self.described(dest)))?;
         self.same_size(dest_slot, &field_ty)?;
-        Ok(Op::RefRead {
-            reference: register(base, loaded)
+        Ok(Op::Load {
+            pointer: register(base, loaded)
                 .ok_or_else(|| format!(" of {}", self.described(base)))?,
             offset,
             dest: moved(dest_slot, Some(&field_ty)),
@@ -1556,7 +1510,6 @@ impl Loader<'_> {
                 operands: vec![Operand::Out, Operand::Value(source)],
                 dest: Some(dest),
                 raises: None,
-                ends: None,
                 variant,
                 attribute: None,
             }),
@@ -1775,7 +1728,10 @@ impl Loader<'_> {
         // before Pliron lowers the call: the parameter's size, when the
         // operand is such a reference.
         let referent_size = |at: usize, arg: Reg, operand: Slot| {
-            let ty = parameters.var_tys.get(&(at as VarId))?;
+            let ty = parameters
+                .entry_regs
+                .get(at)
+                .and_then(|reg| parameters.reg_types.get(&reg.0))?;
             let size = self.layout.layout_of(ty).ok()?.size as usize;
             let reference = self.reg_type(arg).is_some_and(address);
             let by_type = self
@@ -1826,94 +1782,8 @@ impl Loader<'_> {
             operands,
             dest,
             raises: self.edge(raises, loaded)?,
-            ends: None,
             variant: None,
             attribute,
-        })
-    }
-
-    /// `var.use`: a load of the slot, its address for a borrow the
-    /// register holds as a reference, or a call of the `__copyinit__` or
-    /// `__moveinit__` the use names, binding `out self` and the slot.
-    fn decode_use_var(
-        &self,
-        dest: Reg,
-        var: VarId,
-        mode: UseMode,
-        constructor: Option<&str>,
-        loaded: &LoadedFunction,
-    ) -> Result<Op, String> {
-        let dest_slot = loaded
-            .registers
-            .get(dest.0 as usize)
-            .copied()
-            .flatten()
-            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let size = variable_size(var, loaded)?;
-        if let Some(constructor) = constructor {
-            let callee = self.program.index_of(constructor).ok_or_else(|| {
-                format!(" through `{constructor}`, which the program does not define")
-            })?;
-            let source = match self.program.bindings(callee) {
-                [Binding::Out, Binding::Address] => Operand::VarAddress(var),
-                [Binding::Out, Binding::Value] => Operand::VarValue(var, size),
-                _ => return Err(format!(" through `{constructor}`, which is no constructor")),
-            };
-            return Ok(Op::Call {
-                callee,
-                operands: vec![Operand::Out, source],
-                dest: Some(dest_slot),
-                raises: None,
-                ends: mode.moves().then_some((var, size)),
-                variant: None,
-                attribute: None,
-            });
-        }
-        let dest_ty = self.reg_type(dest);
-        if matches!(mode, UseMode::BorrowShared | UseMode::BorrowMut)
-            && dest_ty.is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-        {
-            return Ok(Op::VarAddress {
-                var,
-                dest: dest_slot,
-            });
-        }
-        if dest_slot.size != size {
-            return Err(format!(
-                " of {} into a {}-byte register",
-                self.described_var(var),
-                dest_slot.size
-            ));
-        }
-        Ok(Op::VarLoad {
-            var,
-            dest: moved(dest_slot, dest_ty),
-            checked: dest_ty.is_some_and(scalar),
-            ends: mode.moves(),
-        })
-    }
-
-    /// A load at `place`, which designates storage of `ty`, into `dest`.
-    fn place_load(
-        &self,
-        place: Place,
-        ty: &Ty,
-        dest: Reg,
-        ends: bool,
-        loaded: &LoadedFunction,
-    ) -> Result<Op, String> {
-        let dest_slot = loaded
-            .registers
-            .get(dest.0 as usize)
-            .copied()
-            .flatten()
-            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        self.same_size(dest_slot, ty)?;
-        Ok(Op::PlaceLoad {
-            place,
-            dest: moved(dest_slot, Some(ty)),
-            checked: scalar(ty),
-            ends,
         })
     }
 
@@ -2059,15 +1929,6 @@ impl Loader<'_> {
         }
     }
 
-    /// Whether `place` is a whole slot holding an address by declaration.
-    pub(super) fn holds_reference(&self, place: &MirPlace) -> bool {
-        mojito_mir::mir::place_holds_reference(place, self.function.binds_address(place.root))
-    }
-
-    fn var_type(&self, var: VarId) -> Option<&Ty> {
-        self.function.var_tys.get(&var)
-    }
-
     fn name(&self) -> &str {
         self.mir
             .functions
@@ -2076,12 +1937,36 @@ impl Loader<'_> {
             .map_or("", |(name, _)| name)
     }
 
-    /// The variable slot `var` described by its type.
-    fn described_var(&self, var: VarId) -> String {
-        self.var_type(var).map_or_else(
-            || format!("the untyped variable slot ${var}"),
-            |ty| format!("a `{ty}` variable"),
-        )
+    /// The element type of the address register `reg`.
+    fn pointee(&self, reg: Reg) -> Option<Ty> {
+        self.reg_type(reg)
+            .and_then(|ty| ty.kind().address_parts())
+            .map(|(element, _)| element.clone())
+    }
+
+    /// The byte offset and type of the field `field` of a value of `ty`.
+    pub(super) fn field_offset(&self, ty: &Ty, field: &str) -> Result<(u64, Ty), String> {
+        // A `SIMD` value is its `!kgen.simd` storage, its one field.
+        if let Some(storage) = mojito_types::types::simd_storage(ty) {
+            return (field == "_mlir_value")
+                .then_some((0, storage))
+                .ok_or_else(|| format!(" of the field `{field}` of `{ty}`"));
+        }
+        let fields = self
+            .mir
+            .declarations
+            .field_types(ty)
+            .ok_or_else(|| format!(" of a field of `{ty}`, which declares none"))?;
+        let position = fields
+            .iter()
+            .position(|(name, _)| name == field)
+            .ok_or_else(|| format!(" of `{ty}`'s absent field `{field}`"))?;
+        let types: Vec<Ty> = fields.iter().map(|(_, ty)| ty.clone()).collect();
+        let layout = self
+            .layout
+            .struct_layout(&types)
+            .map_err(|error| format!(" of a field of `{ty}` ({error:?})"))?;
+        Ok((layout.offsets[position], types[position].clone()))
     }
 
     /// The bytes of the constant `k` held in `dest`, at its layout, when
@@ -2118,44 +2003,10 @@ impl Loader<'_> {
     }
 }
 
-/// How the function `name` binds each of its parameter slots: an
-/// initializer's receiver is its `out self` storage, a `mut` or `ref`
-/// parameter and a `read` one of a memory-only type are the caller's
-/// storage ([`mojito_mir::mir::address_parameters`]), and any other is the
-/// operand's value.
-fn parameter_bindings(name: &str, function: &MirFunction, mir: &MirProgram) -> Vec<Binding> {
-    let by_address = mojito_mir::mir::address_parameters(function, &mir.declarations);
-    let out_self = mojito_symbol::symbol::is_initializer_symbol(name);
-    (0..function.n_params)
-        .map(|slot| {
-            if slot == 0 && out_self {
-                Binding::Out
-            } else if function.ref_params.get(slot).copied().unwrap_or(false)
-                || by_address.get(slot).copied().unwrap_or(false)
-            {
-                Binding::Address
-            } else {
-                Binding::Value
-            }
-        })
-        .collect()
-}
-
 /// The register `reg`'s place in `loaded`'s register block, when its type
 /// has a layout.
 pub(super) fn register(reg: Reg, loaded: &LoadedFunction) -> Option<Slot> {
     loaded.registers.get(reg.0 as usize).copied().flatten()
-}
-
-/// The size of the variable slot `var`'s storage.
-fn variable_size(var: VarId, loaded: &LoadedFunction) -> Result<usize, String> {
-    loaded
-        .variables
-        .get(var as usize)
-        .ok_or_else(|| format!(" of the absent variable slot ${var}"))?
-        .as_ref()
-        .map(|layout| layout.size as usize)
-        .map_err(|what| format!(" of {what}"))
 }
 
 /// The bytes of `slot`, a register of `ty`, that a load or store moves: a
@@ -2186,27 +2037,6 @@ fn scalar(ty: &Ty) -> bool {
 /// Whether a value of `ty` is an address: a reference or a pointer.
 fn address(ty: &Ty) -> bool {
     ty.kind().address_parts().is_some()
-}
-
-/// The `Int` constants `function`'s registers hold, by register.
-fn int_constants(function: &MirFunction) -> HashMap<u32, i64> {
-    fn visit(block: &MirBlock, constants: &mut HashMap<u32, i64>) {
-        for instruction in &block.instrs {
-            if let MirInstr::Const {
-                dest,
-                k: Const::Int(value) | Const::Value(CtValue::Int(value)),
-            } = instruction
-            {
-                constants.insert(dest.0, *value);
-            }
-            for region in regions(instruction) {
-                visit(region, constants);
-            }
-        }
-    }
-    let mut constants = HashMap::new();
-    visit(&function.body, &mut constants);
-    constants
 }
 
 /// The regions of the region op `instruction`, in the order the cursor

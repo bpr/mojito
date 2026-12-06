@@ -146,18 +146,16 @@ impl VmBackend {
 }
 
 impl VmBackend {
-    /// Freeze the variables of the function `index` the run captured as
-    /// it returned, by name: every slot holding a value of a type the
+    /// Freeze the named allocations of `__toplevel__` the run captured as
+    /// it returned, by name: every one holding a value of a type the
     /// freezer reads, but synthetic `$…` temporaries.
     pub(super) fn freeze_bindings(
         &mut self,
         cx: LayoutCx<'_>,
         mir: &MirProgram,
         loaded: &LoadedProgram,
-        index: usize,
     ) -> Vec<(String, CtValue)> {
         let captured = std::mem::take(&mut self.captured);
-        let function = &mir.functions[index].1;
         let mut freezer = Freezer {
             engine: self,
             cx,
@@ -167,16 +165,14 @@ impl VmBackend {
         };
         captured
             .into_iter()
-            .filter_map(|(var, held)| {
-                let name = function.var_names.get(var)?;
-                let ty = function.var_tys.get(&(var as mojito_hir::hir::VarId))?;
+            .filter_map(|(name, ty, held)| {
                 if name.starts_with('$')
                     || (!held.init.is_empty() && !held.init.iter().any(|init| *init))
                 {
                     return None;
                 }
-                let value = freezer.freeze(&held.bytes, &held.init, ty).ok()?;
-                Some((name.clone(), value))
+                let value = freezer.freeze(&held.bytes, &held.init, &ty).ok()?;
+                Some((name, value))
             })
             .collect()
     }

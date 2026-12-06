@@ -701,6 +701,14 @@ fn write_function(
     )
     .unwrap();
     writeln!(output, "{pad}    params: {},", function.n_params).unwrap();
+    if !function.entry_regs.is_empty() {
+        writeln!(
+            output,
+            "{pad}    entry_registers: {},",
+            list(function.entry_regs.iter().copied().map(reg_value))
+        )
+        .unwrap();
+    }
     writeln!(
         output,
         "{pad}    param_types: {},",
@@ -768,7 +776,7 @@ fn write_function(
     .unwrap();
     // A raising function's error slot; a nonraising one has none.
     if let Some(slot) = function.error_slot {
-        writeln!(output, "{pad}    error_slot: {},", var_value(slot)).unwrap();
+        writeln!(output, "{pad}    error_slot: {},", error_slot_value(slot)).unwrap();
     }
     let reg_types = function
         .reg_types
@@ -956,10 +964,10 @@ fn instruction_value(instruction: &MirInstr) -> String {
             dest,
             function,
             captures,
+            captured,
             arguments,
-        } => record(
-            tag,
-            &[
+        } => {
+            let mut fields = vec![
                 ("dest", reg_value(*dest)),
                 ("function", symbol(function)),
                 (
@@ -968,9 +976,13 @@ fn instruction_value(instruction: &MirInstr) -> String {
                         record("closure_capture", &[("place", place_value(&capture.place))])
                     })),
                 ),
-                ("arguments", list(arguments.iter().map(ty_arg))),
-            ],
-        ),
+            ];
+            if !captured.is_empty() {
+                fields.push(("captured", list(captured.iter().copied().map(reg_value))));
+            }
+            fields.push(("arguments", list(arguments.iter().map(ty_arg))));
+            record(tag, &fields)
+        }
         MirInstr::KeepAlive { var } => record(tag, &[("var", var_value(*var))]),
         MirInstr::Const { dest, k } => record(
             tag,
@@ -1747,7 +1759,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
             tag,
             &[
                 ("label", try_label(*label)),
-                ("error", option(error.map(var_value))),
+                ("error", option(error.map(error_slot_value))),
                 ("results", regs(results)),
                 ("body", region_value(body)),
                 ("handler_arguments", regs(handler_args)),
@@ -2178,7 +2190,7 @@ fn raises_value(value: &Raises) -> String {
         &[
             ("type", ty_value(&value.ty)),
             ("flag", reg_value(value.flag)),
-            ("error", var_value(value.error)),
+            ("error", error_slot_value(value.error)),
         ],
     )
 }
@@ -3372,6 +3384,15 @@ fn symbol(value: &str) -> String {
 fn reg_value(value: Reg) -> String {
     format!("%r{}", value.0)
 }
+/// An error slot: its `$v` slot, or the `%r` register holding its
+/// allocation's address.
+fn error_slot_value(slot: ErrorSlot) -> String {
+    match slot {
+        ErrorSlot::Var(var) => var_value(var),
+        ErrorSlot::Address(reg) => reg_value(reg),
+    }
+}
+
 fn var_value(value: mojito_hir::hir::VarId) -> String {
     format!("$v{value}")
 }

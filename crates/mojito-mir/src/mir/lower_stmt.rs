@@ -2089,7 +2089,7 @@ impl<'a> Flatten<'a> {
         }
         self.emit(MirInstr::Try {
             label,
-            error: Some(error),
+            error: Some(ErrorSlot::Var(error)),
             results: Vec::new(),
             body,
             handler_args: Vec::new(),

@@ -65,13 +65,14 @@ pub use bound_calls::{
 };
 mod call_addresses;
 pub use call_addresses::{
-    BoundOperand, ByAddressOperand, CallByAddress, address_parameters, addressed_operand,
-    addressed_receiver, addressed_registers, by_address_parameter, by_address_receiver,
-    call_by_address_operands, call_operand_parameters, load_register_passable_operands,
-    method_operand_parameters, passes_receiver, read_addressed_operands, receiver_value_ty,
-    requirement_by_address_parameter, requirement_by_address_receiver,
-    requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
-    subscript_operand_parameters, subscript_requirement_operand_parameters,
+    BoundOperand, ByAddressOperand, CallByAddress, ParameterBinding, address_parameters,
+    addressed_operand, addressed_receiver, addressed_registers, by_address_parameter,
+    by_address_receiver, call_by_address_operands, call_operand_parameters,
+    load_register_passable_operands, method_operand_parameters, parameter_bindings,
+    passes_receiver, read_addressed_operands, receiver_value_ty, requirement_by_address_parameter,
+    requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
+    signature_operand_parameters, subscript_operand_parameters,
+    subscript_requirement_operand_parameters,
 };
 mod call_operands;
 pub use call_operands::{
@@ -108,6 +109,8 @@ mod facts;
 mod legacy_places;
 pub mod link;
 mod lower_expr;
+mod lower_memory;
+pub use lower_memory::lower_memory;
 mod lower_stmt;
 mod node;
 mod pack_drops;
@@ -283,6 +286,40 @@ impl ConcreteMir {
 
     pub fn into_program(self) -> MirProgram {
         self.0
+    }
+}
+
+/// Concrete MIR whose memory `lower-memory` lowered.
+///
+/// It holds no variable slot and no place, each parameter is an entry
+/// register, and every
+/// access to memory is a `pop.stack_allocation`, a GEP, a `pop.load`, or
+/// a `pop.store`, as upstream's IR after `LowerLIT`. It passed
+/// [`verify::verify_lowered`]; the VM runs nothing else.
+#[derive(Debug, Clone)]
+pub struct LoweredMir(MirProgram);
+
+impl LoweredMir {
+    /// Admit `program` as lowered, or return the verifier's findings.
+    pub fn verified(program: MirProgram) -> Result<Self, Vec<String>> {
+        let findings = verify::verify_lowered(&program);
+        if findings.is_empty() {
+            Ok(Self(program))
+        } else {
+            Err(findings)
+        }
+    }
+
+    pub fn into_program(self) -> MirProgram {
+        self.0
+    }
+}
+
+impl std::ops::Deref for LoweredMir {
+    type Target = MirProgram;
+
+    fn deref(&self) -> &MirProgram {
+        &self.0
     }
 }
 
@@ -4241,11 +4278,15 @@ impl<'a> Flatten<'a> {
         let flag = self.fresh_typed(span, None, Ty::bool());
         let error = match self.raise_target {
             Some((_, slot)) => Some(slot),
-            None => self.f.error_slot,
+            None => self.f.error_slot.and_then(ErrorSlot::var),
         }
         .unwrap_or_else(|| self.edge_error_slot(flag, &ty));
         self.var_types.entry(error).or_insert_with(|| ty.clone());
-        Some(Raises { ty, flag, error })
+        Some(Raises {
+            ty,
+            flag,
+            error: ErrorSlot::Var(error),
+        })
     }
 
     /// A fresh slot of type `ty` for the error of the raise edge on
@@ -4276,9 +4317,9 @@ impl<'a> Flatten<'a> {
         site: SourceSpan,
     ) {
         if let (Some(raises), Some(conversion)) = (raises, conversion) {
-            raises.error = self.edge_error_slot(raises.flag, &raises.ty.clone());
-            self.raise_conversions
-                .insert(raises.error, (conversion, site));
+            let slot = self.edge_error_slot(raises.flag, &raises.ty.clone());
+            raises.error = ErrorSlot::Var(slot);
+            self.raise_conversions.insert(slot, (conversion, site));
         }
     }
 
@@ -4296,16 +4337,19 @@ impl<'a> Flatten<'a> {
         let Some(raises) = raises else {
             return;
         };
+        let Some(error_slot) = raises.error.var() else {
+            return;
+        };
         let outer = std::mem::take(&mut self.f.body.instrs);
         self.f.body.instrs.push(MirInstr::MarkInitialized {
-            place: MirPlace::root(raises.error, Some(raises.ty.clone())),
+            place: MirPlace::root(error_slot, Some(raises.ty.clone())),
         });
-        let term = match self.raise_conversions.remove(&raises.error) {
+        let term = match self.raise_conversions.remove(&error_slot) {
             Some((conversion, site)) => {
                 let raised = self.fresh_typed(site.clone(), None, raises.ty.clone());
                 self.emit(MirInstr::UseVar {
                     dest: raised,
-                    var: raises.error,
+                    var: error_slot,
                     mode: UseMode::Move,
                     constructor: None,
                 });
@@ -4369,7 +4413,7 @@ impl<'a> Flatten<'a> {
         let term = self.raise_term();
         let slot = match self.raise_target {
             Some((_, slot)) => Some(slot),
-            None => self.f.error_slot,
+            None => self.f.error_slot.and_then(ErrorSlot::var),
         };
         let Some(slot) = slot else {
             return (Vec::new(), term);
@@ -5224,6 +5268,7 @@ fn lower_cfg_nested(
                 .storage
                 .as_ref()
                 .map_or(0, |storage| storage.fields.len()),
+        entry_regs: Vec::new(),
         param_types: Vec::new(),
         owned_params: Vec::new(),
         deinit_params: Vec::new(),
@@ -5320,7 +5365,7 @@ fn lower_cfg_nested(
         if let Some(ty) = error {
             let slot = fl.var("$error");
             fl.var_types.insert(slot, ty);
-            fl.f.error_slot = Some(slot);
+            fl.f.error_slot = Some(ErrorSlot::Var(slot));
         }
         let prologue = captures
             .storage

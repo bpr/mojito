@@ -37,6 +37,7 @@ fn identity_program() -> MirProgram {
         raises: false,
         error_ty: None,
         error_slot: None,
+        entry_regs: Vec::new(),
         spans: SpanTable(HashMap::from([(
             0,
             (
@@ -125,6 +126,7 @@ fn control_flow_program() -> MirProgram {
         raises: false,
         error_ty: None,
         error_slot: None,
+        entry_regs: Vec::new(),
         spans: SpanTable::default(),
         reg_types: HashMap::from([
             (0, Ty::bool()),

@@ -82,6 +82,7 @@ impl<'t> SymbolTable<'t> {
             n_vars: _,
             var_names: _,
             n_params: _,
+            entry_regs: _,
             owned_params: _,
             deinit_params: _,
             ref_params: _,
@@ -668,6 +669,7 @@ mod tests {
             MirInstr::MakeClosure {
                 dest: Reg(1),
                 function: SymbolRef::new("g".to_string()),
+                captured: Vec::new(),
                 captures: Vec::new(),
                 arguments: Vec::new(),
             },

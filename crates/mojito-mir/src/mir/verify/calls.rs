@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::mir::ErrorSlot;
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 
@@ -1087,7 +1088,9 @@ pub(super) fn verify_function(
                 "MIR function '{name}' has an error slot but does not raise"
             ));
         }
-        Some(slot) if slot as usize >= function.n_vars || (slot as usize) < function.n_params => {
+        Some(ErrorSlot::Var(slot))
+            if slot as usize >= function.n_vars || (slot as usize) < function.n_params =>
+        {
             errors.push(format!(
                 "MIR function '{name}' error slot $v{slot} is no local slot"
             ));

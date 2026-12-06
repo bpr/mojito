@@ -7,11 +7,10 @@
 //! allocation with a trailing NUL, and a `!kgen.string` is the `MjStrDesc`
 //! over it, so `pop.string.size` and `pop.string.address` read its two
 //! words. A function value is `{invoke, env}`: `invoke` the address of the
-//! function's code, and `env` a record of one address per captured place.
+//! function's code, and `env` a record of one address per captured storage.
 
 use super::load::{LoadedFunction, Loader, Op, Slot, register};
-use super::place::{Place, Step};
-use mojito_mir::mir::{Const, MirClosureCapture, Reg};
+use mojito_mir::mir::{Const, Reg};
 use mojito_native_core::materialize::{Image, Relocation, Target, materialize, materialize_array};
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::mlir::PopOp;
@@ -131,13 +130,13 @@ impl Loader<'_> {
         })
     }
 
-    /// `closure.make`: the callable of `function` over the address of
-    /// each captured place, taken as `ref.make` takes it.
+    /// `closure.make`: the callable of `function` over the address each
+    /// `captured` register holds.
     pub(super) fn decode_make_closure(
         &self,
         dest: Reg,
         function: &SymbolRef,
-        captures: &[MirClosureCapture],
+        captured: &[Reg],
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let function = self
@@ -147,14 +146,12 @@ impl Loader<'_> {
         let slot = register(dest, loaded)
             .filter(|slot| slot.size == 16)
             .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let captures = captures
+        let captures = captured
             .iter()
-            .map(|capture| {
-                let (mut place, ty): (Place, Ty) = self.place(&capture.place, &loaded.registers)?;
-                if matches!(ty.kind(), TyKind::Ref(_)) && self.holds_reference(&capture.place) {
-                    place.steps.push(Step::Deref);
-                }
-                Ok(place)
+            .map(|reg| {
+                register(*reg, loaded)
+                    .filter(|slot| slot.size == 8)
+                    .ok_or_else(|| format!(" capturing {}", self.described(*reg)))
             })
             .collect::<Result<_, String>>()?;
         Ok(Op::MakeClosure {

@@ -194,8 +194,8 @@ use mojito_mir::mir::visit::{
     MutTypeVisitor, ParamArgSite, ParamDeclSite, TySite, walk_blocks_mut, walk_function_mut,
 };
 use mojito_mir::mir::{
-    AddressedOperands, CleanSplice, Const, ConstructionTypes, FreshSplices, FuncRef, LoopLabel,
-    MirBlock, MirCaptureAccess, MirClosureCapture, MirDeclarations, MirFunction,
+    AddressedOperands, CleanSplice, Const, ConstructionTypes, ErrorSlot, FreshSplices, FuncRef,
+    LoopLabel, MirBlock, MirCaptureAccess, MirClosureCapture, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, MirTerm,
     OperandAddresses, Proj, Raises, Reg, RegionFrame, RegisterEnds, RegisterTable,
     TypeConstructionError, UseMode, addressed_operand, addressed_receiver, callable_targets,
@@ -699,6 +699,7 @@ impl Closures {
                     function,
                     captures,
                     arguments,
+                    ..
                 } if arguments.is_empty() => {
                     self.made.insert(
                         dest.0,
@@ -975,7 +976,8 @@ impl<'c> Inliner<'_, 'c> {
             let error = raises
                 .as_ref()
                 .map(|raises| raises.error)
-                .or(self.function.error_slot);
+                .or(self.function.error_slot)
+                .and_then(ErrorSlot::var);
             if let Some(Inlinable {
                 dest,
                 mut callee,
@@ -1808,7 +1810,7 @@ impl<'c> Inliner<'_, 'c> {
     ) -> Option<MirBlock> {
         let base = self.function.n_vars as VarId;
         let mut blocks = callee.body.clone();
-        let callee_error = callee.error_slot.zip(error);
+        let callee_error = callee.error_slot.and_then(ErrorSlot::var).zip(error);
         renumber_block_slots(&mut blocks, &|var| match bindings.get(var as usize) {
             Some(Binding::Slot(slot)) => *slot,
             _ => match callee_error {
@@ -2306,6 +2308,7 @@ impl ReturnExit {
 fn raises_into(callee: &MirFunction, raises: &Raises) -> bool {
     callee
         .error_slot
+        .and_then(ErrorSlot::var)
         .and_then(|slot| callee.var_tys.get(&slot))
         .is_none_or(|ty| *ty == raises.ty)
 }

@@ -181,6 +181,46 @@ pub fn by_address_parameter(
     )
 }
 
+/// How a call binds a function's parameter.
+///
+/// As upstream's argument conventions bind it: to a copy of the operand's value, to the
+/// caller's storage its operand addresses, or, for an initializer's
+/// `out self`, to fresh storage, which the call returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterBinding {
+    Value,
+    Address,
+    Out,
+}
+
+/// How a call binds each parameter of `function`, named `name`.
+///
+/// See [`ParameterBinding`]: an initializer's receiver is its `out self`, a
+/// parameter [`address_parameters`] or its reference mask names is the
+/// caller's storage, and any other is the operand's value.
+#[must_use]
+pub fn parameter_bindings(
+    name: &str,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) -> Vec<ParameterBinding> {
+    let by_address = address_parameters(function, declarations);
+    let out_self = mojito_symbol::symbol::is_initializer_symbol(name);
+    (0..function.n_params)
+        .map(|slot| {
+            if slot == 0 && out_self {
+                ParameterBinding::Out
+            } else if function.ref_params.get(slot).copied().unwrap_or(false)
+                || by_address.get(slot).copied().unwrap_or(false)
+            {
+                ParameterBinding::Address
+            } else {
+                ParameterBinding::Value
+            }
+        })
+        .collect()
+}
+
 /// Whether each parameter slot of `function` holds its caller's address.
 ///
 /// The receiver counts as a parameter. This is the callee half of the rule

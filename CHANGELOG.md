@@ -1483,6 +1483,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The VM runs MIR with no variable slots and no places: a new
+  `lower-memory` pass, the second slice of `docs/memory-lowering-plan.md`
+  (M2, R2867), lowers each concrete program and each compile-time
+  fragment to upstream's stack allocations, GEPs, loads, and stores just
+  before the VM, binding each parameter to an entry register (MIR text
+  schema 1.263, package format 336). A move is now a plain load, as at the
+  pin. The native backend still lowers slot-form MIR itself (R2875).
 - The native backend now materializes a compile-time constant (a struct,
   tuple, string, `#pop.array`, pointer, or parameter list) through the
   materializer the VM uses: it stores the shared image from a private

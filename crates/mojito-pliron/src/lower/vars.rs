@@ -89,7 +89,7 @@ impl FnLowering<'_> {
         if self.error_slots.contains(&var) {
             return self.stage_error(ctx, var, src);
         }
-        if self.func.error_slot == Some(var) {
+        if self.func.error_slot == Some(ErrorSlot::Var(var)) {
             return self.stage_function_error(ctx, src);
         }
         if self.func.binds_reference(var)

@@ -16,7 +16,6 @@ mod host;
 mod lanes;
 mod load;
 mod memory;
-mod place;
 mod registers;
 mod vector;
 
@@ -28,7 +27,7 @@ use load::{
 };
 use memory::{AddressSpace, AllocationKind, Held};
 use mojito_ast::ast::InfixOp;
-use mojito_mir::mir::{ConcreteMir, MirProgram, Reg};
+use mojito_mir::mir::{LoweredMir, MirProgram, Reg};
 use mojito_native_core::layout::LayoutCx;
 use mojito_native_core::materialize::{Image, Target};
 use mojito_native_core::rt_abi;
@@ -75,7 +74,7 @@ pub struct VmBackend {
     /// The function whose variables a run keeps as its top-level bindings
     /// (`__toplevel__`), and the bytes each slot held when it returned.
     toplevel: Option<usize>,
-    captured: Vec<(usize, Held)>,
+    captured: Vec<(String, mojito_types::types::Ty, Held)>,
     /// The final top-level variables, frozen, by name: the global bindings
     /// the CLI `run` dump and the evaluator tests read.
     bindings: Vec<(String, CtValue)>,
@@ -120,8 +119,9 @@ impl VmBackend {
         self.host.set_input(bytes);
     }
 
-    /// Run concrete MIR: module initialization, then `main()` when present.
-    pub fn run_concrete(&mut self, mir: ConcreteMir) -> Result<(), RuntimeError> {
+    /// Run lowered concrete MIR: module initialization, then `main()` when
+    /// present.
+    pub fn run_lowered(&mut self, mir: LoweredMir) -> Result<(), RuntimeError> {
         let mir: MirProgram = mir.into_program();
         let target = self.native_target()?;
         let structs = mojito_mir::mir::struct_field_index(&mir.declarations);
@@ -143,7 +143,7 @@ impl VmBackend {
                 target: &target,
                 structs: &structs,
             };
-            self.bindings = self.freeze_bindings(cx, &mir, &loaded, index);
+            self.bindings = self.freeze_bindings(cx, &mir, &loaded);
         }
         if let Some(index) = loaded.index_of("main") {
             self.call(&mir, &loaded, index, &[])?;
@@ -194,9 +194,11 @@ impl VmBackend {
     }
 
     /// A frame of the function `index`: its stack allocation holding each
-    /// variable slot with storage of its own, a by-value parameter's
-    /// holding its operand's bytes, and each by-address parameter bound to
-    /// the storage its operand addresses.
+    /// `pop.stack_allocation`'s storage and each by-address parameter's,
+    /// and each parameter's entry register bound: a by-value one to its
+    /// operand's bytes, a by-address one to the address of the storage its
+    /// operand addresses, or of its own storage holding the operand's
+    /// bytes, and `out self` to its own storage.
     fn enter(
         &mut self,
         mir: &MirProgram,
@@ -219,40 +221,63 @@ impl VmBackend {
         let storage = self
             .memory
             .allocate(AllocationKind::Stack, layout.size, layout.align)?;
-        let mut variables: Vec<u64> = layout
+        let addresses: Vec<u64> = layout
             .offsets
             .iter()
             .map(|offset| offset.map_or(0, |offset| storage + offset))
             .collect();
+        let mut registers = Block::new(loaded_function.block_size);
         let mut out = None;
-        for (slot, arg) in args.iter().enumerate() {
-            let size = || {
-                loaded_function.variables[slot]
-                    .as_ref()
-                    .map(|layout| layout.size as usize)
-                    .map_err(|what| RuntimeError::Unsupported(format!("vm: {what}")))
-            };
-            match arg {
-                Bound::Address(address) => variables[slot] = *address,
-                Bound::Out => out = Some((variables[slot], size()?)),
-                Bound::Bytes(held) => {
-                    if held.bytes.len() != size()? {
-                        return Err(RuntimeError::Unsupported(format!(
-                            "vm: a {}-byte operand bound to a {}-byte parameter of `{name}`",
-                            held.bytes.len(),
-                            size()?
-                        )));
+        let mismatch = |bytes: usize, size: usize| {
+            RuntimeError::Unsupported(format!(
+                "vm: a {bytes}-byte operand bound to a {size}-byte parameter of `{name}`"
+            ))
+        };
+        for (arg, param) in args.iter().zip(&loaded_function.params) {
+            let storage = param
+                .storage
+                .map(|(site, size)| (addresses[site], size))
+                .ok_or_else(|| {
+                    RuntimeError::Unsupported(format!(
+                        "vm: an address bound to a parameter of `{name}` with no storage"
+                    ))
+                });
+            let address = match arg {
+                Bound::Address(address) => *address,
+                Bound::Out => {
+                    let storage = storage?;
+                    out = Some(storage);
+                    storage.0
+                }
+                Bound::Bytes(held) if param.storage.is_some() => {
+                    let (address, size) = storage?;
+                    if held.bytes.len() != size {
+                        return Err(mismatch(held.bytes.len(), size));
                     }
                     if !held.bytes.is_empty() {
-                        self.memory.write_held(variables[slot], held)?;
+                        self.memory.write_held(address, held)?;
                     }
+                    address
                 }
+                Bound::Bytes(held) => {
+                    let size = param.register.map_or(0, |slot| slot.size);
+                    if held.bytes.len() != size {
+                        return Err(mismatch(held.bytes.len(), size));
+                    }
+                    if let Some(slot) = param.register {
+                        registers.put_at(slot.offset, held);
+                    }
+                    continue;
+                }
+            };
+            if let Some(slot) = param.register.filter(|slot| slot.size == 8) {
+                registers.write_at(slot.offset, &address.to_le_bytes());
             }
         }
         Ok(Frame {
             function: index,
-            registers: Block::new(loaded_function.block_size),
-            variables,
+            registers,
+            addresses,
             storage,
             out,
             records: Vec::new(),
@@ -298,7 +323,6 @@ impl VmBackend {
                     operands,
                     dest,
                     raises,
-                    ends,
                     variant,
                     attribute,
                 } = op
@@ -318,8 +342,7 @@ impl VmBackend {
                         &args,
                         Some(Continuation {
                             dest: *dest,
-                            raises: raises.map(|edge| frame.raise_edge(edge)),
-                            ends: ends.map(|(var, size)| (frame.variables[var as usize], size)),
+                            raises: raises.map(|edge| frame.raise_edge(edge)).transpose()?,
                             attribute: *attribute,
                         }),
                     )?;
@@ -342,8 +365,7 @@ impl VmBackend {
                         &args,
                         Some(Continuation {
                             dest: *dest,
-                            raises: raises.map(|edge| frame.raise_edge(edge)),
-                            ends: None,
+                            raises: raises.map(|edge| frame.raise_edge(edge)).transpose()?,
                             attribute: None,
                         }),
                     )?;
@@ -358,7 +380,7 @@ impl VmBackend {
                     && !access::access(
                         op,
                         &mut frame.registers,
-                        &frame.variables,
+                        &frame.addresses,
                         &mut self.memory,
                         self.fuel.is_some(),
                     )?
@@ -367,10 +389,13 @@ impl VmBackend {
                 }
                 self.record_held(op, &frame.registers)?;
                 if self.lifecycle.is_some()
-                    && let Op::VarStore { var, src } = op
-                    && let Some(trace) = function.traces.get(var)
+                    && let Op::Store {
+                        value,
+                        trace: Some(trace),
+                        ..
+                    } = op
                 {
-                    let error = frame.registers.held(*src);
+                    let error = frame.registers.held(*value);
                     self.trace("raise", &error, *trace);
                     if trace.catch {
                         self.trace("catch", &error, *trace);
@@ -460,11 +485,6 @@ impl VmBackend {
                     None => return Err(self.unhandled(function, &error)),
                 },
             }
-            if let Some((address, size)) = continuation.ends
-                && size > 0
-            {
-                self.memory.uninit(address, size)?;
-            }
         }
     }
 
@@ -533,20 +553,13 @@ impl VmBackend {
     /// The error a `lit.error_return` out of `frame`, a frame of
     /// `function`, raises: the bytes its error slot holds.
     fn error_of(&self, frame: &Frame, function: &LoadedFunction) -> Result<Held, RuntimeError> {
-        let var = function
-            .error
-            .as_ref()
-            .map(|slot| slot.var as usize)
-            .ok_or_else(|| {
-                RuntimeError::Unsupported(
-                    "vm: a raise out of a function with no error slot".to_string(),
-                )
-            })?;
-        let size = function.variables[var]
-            .as_ref()
-            .map_err(|what| RuntimeError::Unsupported(format!("vm: {what}")))?
-            .size as usize;
-        self.memory.read_held(frame.variables[var], size)
+        let slot = function.error.as_ref().ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "vm: a raise out of a function with no error slot".to_string(),
+            )
+        })?;
+        let address = access::address_in(&frame.registers, slot.address)?;
+        self.memory.read_held(address, slot.size)
     }
 
     /// The report of `error`, raised out of a function of `function` and
@@ -580,19 +593,23 @@ impl VmBackend {
         }
     }
 
-    /// The bytes each variable slot of `frame`, a frame of `function`,
-    /// holds: the top-level bindings before they are frozen.
-    fn capture(&self, frame: &Frame, function: &LoadedFunction) -> Vec<(usize, Held)> {
+    /// The bytes each named allocation of `frame`, a frame of `function`,
+    /// holds, by name and type: the top-level bindings before they are
+    /// frozen.
+    fn capture(
+        &self,
+        frame: &Frame,
+        function: &LoadedFunction,
+    ) -> Vec<(String, mojito_types::types::Ty, Held)> {
         function
-            .variables
+            .named
             .iter()
-            .enumerate()
-            .filter_map(|(var, layout)| {
-                let size = layout.as_ref().ok()?.size as usize;
+            .filter_map(|(site, name, ty)| {
+                let size = function.frame_size(*site)?;
                 self.memory
-                    .read_held(frame.variables[var], size)
+                    .read_held(frame.addresses[*site], size)
                     .ok()
-                    .map(|held| (var, held))
+                    .map(|held| (name.clone(), ty.clone(), held))
             })
             .collect()
     }
@@ -631,10 +648,6 @@ impl VmBackend {
                     .read_held(access::address_in(&frame.registers, slot)?, size)?,
             ),
             Operand::Address(slot) => Bound::Address(access::address_in(&frame.registers, slot)?),
-            Operand::VarValue(var, size) => {
-                Bound::Bytes(self.memory.read_held(frame.variables[var as usize], size)?)
-            }
-            Operand::VarAddress(var) => Bound::Address(frame.variables[var as usize]),
             Operand::Out => Bound::Out,
         })
     }
@@ -700,13 +713,8 @@ impl VmBackend {
                         8,
                     )?;
                     frame.records.push(record);
-                    for (at, place) in captures.iter().enumerate() {
-                        let address = access::place_address(
-                            place,
-                            &frame.registers,
-                            &frame.variables,
-                            &self.memory,
-                        )?;
+                    for (at, capture) in captures.iter().enumerate() {
+                        let address = access::address_in(&frame.registers, *capture)?;
                         self.memory
                             .write(record + 8 * at as u64, &address.to_le_bytes())?;
                     }
@@ -883,14 +891,15 @@ enum Bound {
     Out,
 }
 
-/// One activation: its register block, the address of each variable slot's
-/// storage (0 where it has none), its stack allocation, an initializer's
+/// One activation: its register block, the address of each
+/// `pop.stack_allocation`'s storage and then each parameter's (0 where it
+/// has none), its stack allocation, an initializer's
 /// `out self` storage and size, its closures' environment records, where
 /// it executes next, and where its result goes in its caller.
 struct Frame {
     function: usize,
     registers: Block,
-    variables: Vec<u64>,
+    addresses: Vec<u64>,
     storage: u64,
     out: Option<(u64, usize)>,
     /// The environment records of the closures the frame made.
@@ -903,25 +912,22 @@ struct Frame {
 
 impl Frame {
     /// The raise edge `edge` of a call this frame makes, its error slot
-    /// at the storage it has.
-    fn raise_edge(&self, edge: Edge) -> Raise {
-        Raise {
+    /// at the address its register holds.
+    fn raise_edge(&self, edge: Edge) -> Result<Raise, RuntimeError> {
+        Ok(Raise {
             flag: edge.flag,
-            error: self.variables[edge.error as usize],
+            error: access::address_in(&self.registers, edge.error)?,
             size: edge.size,
             catch: edge.catch,
-        }
+        })
     }
 }
 
 /// Where a callee's result goes in its caller: its call's destination,
-/// the raise edge a raising call takes, and the storage whose value the
-/// call consumed, which holds none once it returns, whether the call
-/// returns or raises.
+/// and the raise edge a raising call takes.
 struct Continuation {
     dest: Option<Slot>,
     raises: Option<Raise>,
-    ends: Option<(u64, usize)>,
     /// The call's result register when it holds an attribute.
     attribute: Option<Reg>,
 }
@@ -1305,7 +1311,7 @@ fn poisoned(op: &Op, registers: &mut Block) -> Result<bool, RuntimeError> {
             dest,
             ..
         } if !held(*pointer) || !held(*delta) => vec![*dest],
-        Op::RefRead { reference, .. } | Op::RefWrite { reference, .. } if !held(*reference) => {
+        Op::Load { pointer, .. } | Op::Store { pointer, .. } if !held(*pointer) => {
             return trap();
         }
         Op::Alloc { size, align, .. } if !lanes(&[*size, *align]) => return trap(),

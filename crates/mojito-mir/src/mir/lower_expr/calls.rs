@@ -600,6 +600,7 @@ impl<'a> Flatten<'a> {
             dest,
             function: SymbolRef::new(info.mangled.clone()),
             captures,
+            captured: Vec::new(),
             arguments,
         });
         dest

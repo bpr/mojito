@@ -792,8 +792,10 @@ fn verify_value_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &m
             dest,
             function: target,
             captures,
+            captured,
             arguments,
         } => {
+            let captures = captures.len() + captured.len();
             match declared(cx.declarations, target) {
                 None => errors.push(format!(
                     "{prefix}: closure refers to undeclared lifted function '{target}'"
@@ -806,15 +808,13 @@ fn verify_value_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &m
                     }
                     let parameters =
                         declaration.param_types.len() + usize::from(declaration.has_receiver);
-                    if captures.len() > parameters {
+                    if captures > parameters {
                         errors.push(format!(
-                            "{prefix}: closure has {} captures for '{}' with only {} parameters",
-                            captures.len(),
-                            target,
-                            parameters
+                            "{prefix}: closure has {captures} captures for '{target}' with only \
+                             {parameters} parameters"
                         ));
                     }
-                    if !(0..captures.len()).all(|index| capture_binds(declaration, index)) {
+                    if !(0..captures).all(|index| capture_binds(declaration, index)) {
                         errors.push(format!(
                             "{prefix}: closure environment for '{target}' binds neither a leading reference parameter nor a leading `read` one"
                         ));
@@ -1837,17 +1837,28 @@ fn verify_array_gep(cx: &InstrCx<'_>, dest: Reg, array: Reg, index: Reg, errors:
 }
 
 /// Upstream's verifiers of the lowered memory ops: each address operand
-/// is a `!kgen.pointer`, and a result or stored value is typed as the
-/// element it addresses. `pop.stack_allocation`'s result is a
+/// is a `!kgen.pointer` (a `pop.load` or `pop.store` also takes a
+/// `!lit.ref`, whose origin erases at the waist, as `ref.read` and
+/// `ref.write` merged into them), and a result or stored value is typed as
+/// the element it addresses. `pop.stack_allocation`'s result is a
 /// `!kgen.pointer`; `kgen.struct.gep` indexes a field of the struct its
 /// operand addresses, and `pop.variant.bitcast` an alternative of the
 /// `Variant`; `pop.variant.discr_gep` addresses the tag, at the variant
 /// layout's `u32` width.
-fn verify_lowered_memory(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
+pub(super) fn verify_lowered_memory(
+    cx: &InstrCx<'_>,
+    instruction: &MirInstr,
+    errors: &mut Vec<String>,
+) {
     let prefix = cx.prefix;
     let op = crate::mir::text::instruction_mnemonic(instruction);
+    let accessed = matches!(
+        instruction,
+        MirInstr::PopLoad { .. } | MirInstr::PopStore { .. }
+    );
     let pointee = |reg: Reg| match cx.reg_ty(reg).map(Ty::kind) {
         Some(TyKind::KgenPointer { element, .. }) => Some(element),
+        Some(TyKind::Ref(reference)) if accessed => Some(&reference.referent),
         _ => None,
     };
     let mut check_address = |reg: Reg, what: &str| {
@@ -1976,7 +1987,12 @@ fn variant_discriminant_ty() -> Ty {
 /// A `pointer.convert` retypes an address among a `Pointer`, a
 /// `!kgen.pointer`, and a `!lit.ref` of one element; origins erase at the
 /// waist, as they do for a `Pointer`.
-fn verify_pointer_convert(cx: &InstrCx<'_>, dest: Reg, value: Reg, errors: &mut Vec<String>) {
+pub(super) fn verify_pointer_convert(
+    cx: &InstrCx<'_>,
+    dest: Reg,
+    value: Reg,
+    errors: &mut Vec<String>,
+) {
     let (Some(to), Some(from)) = (cx.reg_ty(dest), cx.reg_ty(value)) else {
         return;
     };
@@ -2021,7 +2037,12 @@ fn verify_pointer_convert(cx: &InstrCx<'_>, dest: Reg, value: Reg, errors: &mut 
 /// and keeps its origin, as `unsafe_bitcast` declares its result
 /// `Pointer[U, Self.origin]`, or retypes one `!kgen.pointer` to another,
 /// as upstream's op does.
-fn verify_pointer_bitcast(cx: &InstrCx<'_>, dest: Reg, value: Reg, errors: &mut Vec<String>) {
+pub(super) fn verify_pointer_bitcast(
+    cx: &InstrCx<'_>,
+    dest: Reg,
+    value: Reg,
+    errors: &mut Vec<String>,
+) {
     let (Some(to), Some(from)) = (cx.reg_ty(dest), cx.reg_ty(value)) else {
         return;
     };

@@ -24,8 +24,8 @@ fn parse(source: &str) -> Result<Vec<mojito::ast::Stmt>, String> {
 // --- Negative coverage: hand-built malformed MIR per verifier check class ---
 
 use mojito::mir::{
-    Const, FuncRef, LoopLabel, MirBlock, MirCase, MirDeclarations, MirFunction, MirInstr,
-    MirInteriorOrigin, MirIntrinsicSubscript, MirLoan, MirParamArg, MirPlace, MirProgram,
+    Const, ErrorSlot, FuncRef, LoopLabel, MirBlock, MirCase, MirDeclarations, MirFunction,
+    MirInstr, MirInteriorOrigin, MirIntrinsicSubscript, MirLoan, MirParamArg, MirPlace, MirProgram,
     MirSubscriptArg, MirTerm, Proj, Raises, Reg, SpanTable, TraitDeclaration, TraitRequirement,
     TryLabel, UseMode,
 };
@@ -54,6 +54,7 @@ fn function(blocks: MirBlock, n_regs: u32, reg_types: &[(u32, Ty)]) -> MirFuncti
         raises: false,
         error_ty: None,
         error_slot: None,
+        entry_regs: Vec::new(),
         spans: SpanTable::default(),
         reg_types: reg_types.iter().cloned().collect(),
         removed_params: Vec::new(),
@@ -2050,6 +2051,7 @@ fn verifier_rejects_an_undeclared_lifted_closure_target() {
             vec![MirInstr::MakeClosure {
                 dest: Reg(0),
                 function: SymbolRef::new("missing$nested".to_string()),
+                captured: Vec::new(),
                 captures: Vec::new(),
                 arguments: Vec::new(),
             }],
@@ -2975,7 +2977,7 @@ fn raising_call() -> Vec<MirInstr> {
             raises: Some(Raises {
                 ty: Ty::int(),
                 flag: Reg(3),
-                error: 1,
+                error: ErrorSlot::Var(1),
             }),
             args: Vec::new(),
             param_arg_regs: Vec::new(),
@@ -3008,7 +3010,7 @@ const TRY: TryLabel = TryLabel(0);
 fn try_region(body: MirBlock, handler: Option<MirBlock>) -> MirInstr {
     MirInstr::Try {
         label: TRY,
-        error: Some(1),
+        error: Some(ErrorSlot::Var(1)),
         results: Vec::new(),
         body: Box::new(body),
         handler_args: Vec::new(),

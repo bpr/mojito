@@ -53,8 +53,9 @@ use super::{
 };
 use crate::mir::text::instruction_mnemonic;
 use crate::mir::{
-    MirDeclarations, MirPlace, OperandAddresses, OwnedStep, Proj, Reg, RegionFrame, RegisterEnds,
-    TryLabel, VarId, instruction_regions, instruction_slots, region_exit, terminator_regs,
+    ErrorSlot, MirDeclarations, MirPlace, OperandAddresses, OwnedStep, Proj, Reg, RegionFrame,
+    RegisterEnds, TryLabel, VarId, instruction_regions, instruction_slots, region_exit,
+    terminator_regs,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -304,7 +305,7 @@ impl<'a> Walk<'a> {
                 .rev()
                 .find(|(at, _)| *at == label)
                 .and_then(|(_, slot)| *slot),
-            MirTerm::ErrorReturn => self.function.error_slot,
+            MirTerm::ErrorReturn => self.function.error_slot.and_then(ErrorSlot::var),
             _ => None,
         }?;
         let stores = block
@@ -576,7 +577,8 @@ impl<'a> Walk<'a> {
         };
         let depth = self.frames.len();
         self.frames.push(RegionFrame::Try(*label));
-        self.try_slots.push((*label, *error));
+        self.try_slots
+            .push((*label, error.and_then(ErrorSlot::var)));
         let mut body_flow = self.region(&entry, body, report);
         self.try_slots.pop();
         self.frames.pop();

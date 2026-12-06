@@ -58,7 +58,7 @@ use mojito_checked::checked::CheckedConst;
 use mojito_common::literal::FloatLiteral;
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::{
-    Const as MirConst, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
+    Const as MirConst, ErrorSlot, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirPlace, MirStructDeclaration, MirTerm, Proj, Raises, Reg,
     RegionFrame, TryLabel, UseMode,
 };
@@ -476,7 +476,7 @@ fn error_slots(block: &MirBlock) -> HashSet<u32> {
     mojito_mir::mir::nested_instructions(block)
         .into_iter()
         .filter_map(|instruction| match instruction {
-            MirInstr::Try { error, .. } => *error,
+            MirInstr::Try { error, .. } => error.and_then(ErrorSlot::var),
             _ => None,
         })
         .collect()

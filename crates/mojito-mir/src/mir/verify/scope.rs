@@ -1116,6 +1116,7 @@ pub(super) mod tests {
             raises: false,
             error_ty: None,
             error_slot: None,
+            entry_regs: Vec::new(),
             spans: crate::mir::SpanTable(HashMap::new()),
             reg_types: reg_types
                 .into_iter()
