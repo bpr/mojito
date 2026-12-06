@@ -1,0 +1,50 @@
+  functions: [
+      fn {
+        name: fields,
+        registers: 25,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r14],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(2))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: struct_type { name: Pt, arguments: [] } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r9, type: Int }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: Int }, reg_type { reg: %r12, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r13, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r14, type: Int }, reg_type { reg: %r15, type: kgen_pointer { element: Int } }, reg_type { reg: %r21, type: kgen_pointer { element: Int } }, reg_type { reg: %r22, type: kgen_pointer { element: Int } }, reg_type { reg: %r23, type: Int }, reg_type { reg: %r24, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }, reg_loc { reg: %r20, location: absent }, reg_loc { reg: %r21, location: absent }, reg_loc { reg: %r22, location: absent }, reg_loc { reg: %r23, location: absent }, reg_loc { reg: %r24, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r15, name: a },
+              pop.store { value: %r14, pointer: %r15 },
+              pop.stack_allocation { dest: %r21, name: "p.x" },
+              pop.stack_allocation { dest: %r22, name: "p.y" },
+              const { dest: %r1, value: int_literal(2) },
+              literal.materialize { dest: %r12, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
+              struct.create { dest: %r2, fields: [%r12] },
+              pop.load { dest: %r0, pointer: %r15 },
+              call { dest: %r3, func: Pt, raises: absent, args: [%r0, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              field.get { dest: %r23, base: %r3, field: x },
+              pop.store { value: %r23, pointer: %r21 },
+              field.get { dest: %r24, base: %r3, field: y },
+              pop.store { value: %r24, pointer: %r22 },
+              pop.load { dest: %r4, pointer: %r21 },
+              const { dest: %r5, value: int_literal(1) },
+              literal.materialize { dest: %r13, value: %r5, target: kgen_simd { dtype: int, width: 1 } },
+              struct.create { dest: %r6, fields: [%r13] },
+              binary { op: add, dest: %r7, a: %r4, b: %r6, resolved: absent, raises: absent },
+              pop.store { value: %r7, pointer: %r21 },
+              pop.load { dest: %r9, pointer: %r21 },
+              pop.load { dest: %r10, pointer: %r22 },
+              binary { op: add, dest: %r11, a: %r9, b: %r10, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: present(%r11) }
+          }
+        ]
+      }
+  ]

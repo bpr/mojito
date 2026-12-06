@@ -41,7 +41,8 @@ impl fmt::Display for OptError {
 impl std::error::Error for OptError {}
 
 /// Load the artifact `input` and run `passes` in order, verifying the
-/// whole program after each pass.
+/// whole program after each pass, as lowered MIR once every body is
+/// ([`mojito_mir::mir::MirFunction::is_lowered`]).
 ///
 /// As in the pre-elaboration pipeline, a program pass runs over the
 /// program, exporting nothing beyond its entry roots; a body pass over
@@ -74,7 +75,9 @@ pub fn opt(
                 }
             }
         }
-        let findings: Vec<_> = mojito_mir::mir::verify::verify(&program)
+        let mut findings = std::mem::take(&mut program.invariant_errors);
+        findings.extend(verify_form(&program));
+        let findings: Vec<_> = findings
             .iter()
             .map(|finding| pass_finding(pass.name(), finding))
             .collect();
@@ -86,6 +89,20 @@ pub fn opt(
         }
     }
     Ok(program)
+}
+
+/// The findings of `program`: the lowered verifier's too when every body
+/// is lowered.
+fn verify_form(program: &MirProgram) -> Vec<String> {
+    let mut findings = mojito_mir::mir::verify::verify(program);
+    if program
+        .functions
+        .iter()
+        .all(|(_, function)| function.is_lowered())
+    {
+        findings.extend(mojito_mir::mir::verify::verify_lowered(program));
+    }
+    findings
 }
 
 #[cfg(test)]

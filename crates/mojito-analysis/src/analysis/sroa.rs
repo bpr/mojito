@@ -59,6 +59,10 @@
 //! The pass never reads control flow, so it splits structured and lowered
 //! bodies alike. It repeats until nothing splits, at most ten times
 //! (upstream's `loopLimit`), so a nested struct splits one level a round.
+//!
+//! A body `lower-memory` lowered ([`MirFunction::is_lowered`]) has no slot;
+//! its allocations are `pop.stack_allocation`s, and the pass runs its
+//! lowered form over them, upstream's `SROA.cpp` itself.
 
 use super::pre_elaboration::BodyPass;
 use mojito_common::timing;
@@ -77,6 +81,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+mod lowered;
+
 /// The pass, under upstream's flag spelling.
 pub const SROA: BodyPass = BodyPass {
     name: "sroa",
@@ -87,6 +93,9 @@ pub const SROA: BodyPass = BodyPass {
 /// split into one slot per field, and remove it from the function; returns
 /// whether any was.
 pub fn sroa(_name: &str, function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
+    if function.is_lowered() {
+        return lowered::sroa(function, declarations);
+    }
     let mut retired = BTreeSet::new();
     let mut field_slots = 0;
     for _ in 0..LOOP_LIMIT {

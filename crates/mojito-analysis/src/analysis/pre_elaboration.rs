@@ -18,7 +18,7 @@ use super::duplicate_functions::ELIMINATE_DUPLICATE_FUNCTIONS;
 use super::elaborate_drops_function;
 use super::hoist_trivial_invariants::HOIST_TRIVIAL_INVARIANTS;
 use super::inline_parametric::INLINE_PARAMETRIC;
-use super::lower_lit::{LOWER_LIT, lower_lit};
+use super::lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit};
 use super::mem2reg::{IMM_ARGUMENTS, LOWER_ARG_CONVENTIONS, MEM_2_REG};
 use super::sccp::SCCP;
 use super::simplify_cf::SIMPLIFY_CF;
@@ -259,8 +259,8 @@ pub const ELABORATE_DROPS: BodyPass = BodyPass {
 };
 
 /// The pass registered under `name`: a [`PIPELINE`] pass, or one run only
-/// on request (drop elaboration, `lower-lit`, and the post-elaboration
-/// passes).
+/// on request (drop elaboration, `lower-lit`, `lower-memory`, and the
+/// post-elaboration passes).
 pub fn pass_named(name: &str) -> Option<&'static Pass> {
     PIPELINE
         .iter()
@@ -494,6 +494,7 @@ struct ProgramCallees<'a> {
 const REGISTERED: &[Pass] = &[
     Pass::Body(ELABORATE_DROPS),
     Pass::Body(LOWER_LIT),
+    Pass::Program(LOWER_MEMORY),
     Pass::Body(LOWER_ARG_CONVENTIONS),
     Pass::Body(SIMPLIFY_CF),
     Pass::Body(HOIST_TRIVIAL_INVARIANTS),
@@ -746,6 +747,7 @@ mod tests {
         assert!(pass_named("sroa").is_some());
         assert!(pass_named("mem-2-reg").is_some());
         assert!(pass_named("lower-arg-conventions").is_some());
+        assert!(pass_named("lower-memory").is_some());
         assert!(pass_named("cse").is_some());
         assert!(pass_named("eliminate-duplicate-functions").is_some());
         assert!(pass_named("automatic-inline").is_some());

@@ -42,7 +42,7 @@ pub use inline_parametric::{INLINE_PARAMETRIC, inline_parametric, is_inlined_bef
 use interior::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use loans::*;
-pub use lower_lit::{LOWER_LIT, lower_lit};
+pub use lower_lit::{LOWER_LIT, LOWER_MEMORY, lower_lit};
 pub use mem2reg::{
     IMM_ARGUMENTS, LOWER_ARG_CONVENTIONS, MEM_2_REG, imm_arguments, lower_arg_conventions,
     mem_2_reg,
@@ -329,6 +329,7 @@ mod lower_lit;
 mod mem2reg;
 mod moves;
 mod opt;
+mod pointer_uses;
 mod post_elaboration;
 mod pre_elaboration;
 mod receiver_drops;

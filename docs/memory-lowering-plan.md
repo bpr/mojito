@@ -2,7 +2,8 @@
 
 **Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. M1
 (R2866) landed 2026-12-05, and M2 (R2867) landed for the VM the same day,
-its native half filed as R2875; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+its native half filed as R2875. M3 (R2868) landed the same day; the rest
+are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -265,7 +266,7 @@ Every slice that adds or removes an op bumps the MIR text schema.
     slot ops stay in the concrete core, and `place_address`,
     `lower/vars.rs`, and `var_slots` remain (R2875).
 
-### M3. Upstream's SROA and Mem2Reg over the lowered ops (R2868)
+### M3. Upstream's SROA and Mem2Reg over the lowered ops (R2868, landed)
 
 - Port `SROA.cpp` and `Mem2Reg.cpp` as the lowered forms of `sroa` and
   `mem-2-reg`:
@@ -274,6 +275,32 @@ Every slice that adds or removes an op bumps the MIR text schema.
 - Each pass dispatches on the form of the body it is given.
 - New `tests/mir_passes` cases in lowered form. No pipeline runs these
   forms yet.
+- As landed:
+  - A body is lowered when it keeps no slot and binds one entry register
+    per parameter (`MirFunction::is_lowered`). `sroa` and `mem-2-reg` run
+    their lowered forms (`analysis/sroa/lowered.rs`,
+    `analysis/mem2reg/lowered.rs`) on such a body, over one use census
+    (`analysis/pointer_uses.rs`), upstream's use lists.
+  - `sroa` splits a struct allocation whose users are struct GEPs, loads,
+    and stores of the struct, and a `!pop.array` allocation of at most 256
+    elements whose users are loads, stores, and constant in-bounds
+    `pop.array.gep`s with safe users. A whole store becomes per-part
+    extractions (`field.get`, `struct.extract`, or `pop.array.get`). A
+    whole load becomes per-part loads, an extraction of it the part's
+    load, and `struct.create` or `pop.array.create` for any other user. A
+    register-passable struct of one field stays whole, as upstream has
+    flattened it to the field. A bitcast round trip on any other
+    allocation folds into it. Every allocation holds one value, so
+    upstream's count-N split has nothing to split.
+  - `mem-2-reg` promotes an allocation whose users are loads and stores
+    of its type, origins aside, through the slot form's `Promoter` walk,
+    keyed by the allocation's register. A load's uses read the current
+    value (`replaceAllUsesWith`), not a `value.copy`. Upstream has no type
+    test, and neither does the lowered form.
+  - The registered `lower-memory` pass (`mir::lower_program_memory`) lets
+    `mojito opt` write a case in lowered form. `opt` verifies a program
+    all of whose bodies are lowered with `verify_lowered` too.
+  - A raise edge's error slot now reads back from text as an address.
 
 ### M4. Stack reuse and the effect-based passes over the lowered ops (R2869)
 

@@ -1,0 +1,48 @@
+  functions: [
+      fn {
+        name: lanes,
+        registers: 21,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        param_types: [],
+        owned_params: [],
+        deinit_params: [],
+        ref_params: [],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(simd { dtype: int32, width: 4 }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: simd { dtype: int64, width: 1 } }, reg_type { reg: %r1, type: simd { dtype: int32, width: 8 } }, reg_type { reg: %r2, type: tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }]) }, reg_type { reg: %r3, type: tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }]) }, reg_type { reg: %r4, type: simd { dtype: int32, width: 8 } }, reg_type { reg: %r5, type: simd { dtype: int64, width: 1 } }, reg_type { reg: %r6, type: simd { dtype: int32, width: 4 } }, reg_type { reg: %r11, type: kgen_pointer { element: simd { dtype: int32, width: 8 } } }, reg_type { reg: %r12, type: kgen_pointer { element: simd { dtype: int64, width: 1 } } }, reg_type { reg: %r13, type: simd { dtype: int32, width: 8 } }, reg_type { reg: %r14, type: simd { dtype: int64, width: 1 } }, reg_type { reg: %r15, type: kgen_pointer { element: simd { dtype: int32, width: 8 } } }, reg_type { reg: %r16, type: kgen_pointer { element: simd { dtype: int64, width: 1 } } }, reg_type { reg: %r17, type: simd { dtype: int32, width: 8 } }, reg_type { reg: %r18, type: simd { dtype: int64, width: 1 } }, reg_type { reg: %r19, type: simd { dtype: int32, width: 8 } }, reg_type { reg: %r20, type: simd { dtype: int64, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }, reg_loc { reg: %r20, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r11, name: "args.0" },
+              pop.stack_allocation { dest: %r12, name: "args.1" },
+              pop.stack_allocation { dest: %r15, name: "loaded_pack.0" },
+              pop.stack_allocation { dest: %r16, name: "loaded_pack.1" },
+              const { dest: %r0, value: value(ct_simd { dtype: int64, lanes: [lane_int(4)] }) },
+              const { dest: %r1, value: value(ct_simd { dtype: int32, lanes: [lane_int(0), lane_int(1), lane_int(2), lane_int(3), lane_int(4), lane_int(5), lane_int(6), lane_int(7)] }) },
+              struct.create { dest: %r2, fields: [%r1, %r0] },
+              struct.extract { dest: %r17, base: %r2, index: int(0) },
+              pop.store { value: %r17, pointer: %r11 },
+              struct.extract { dest: %r18, base: %r2, index: int(1) },
+              pop.store { value: %r18, pointer: %r12 },
+              pop.load { dest: %r13, pointer: %r11 },
+              pop.load { dest: %r14, pointer: %r12 },
+              struct.create { dest: %r3, fields: [%r13, %r14] },
+              struct.extract { dest: %r19, base: %r3, index: int(0) },
+              pop.store { value: %r19, pointer: %r15 },
+              struct.extract { dest: %r20, base: %r3, index: int(1) },
+              pop.store { value: %r20, pointer: %r16 },
+              pop.load { dest: %r4, pointer: %r15 },
+              pop.load { dest: %r5, pointer: %r16 },
+              llvm.intrinsic { dest: %r6, intrinsic: value(ct_kgen_string("llvm.vector.extract")), has_side_effect: value(ct_bool(false)), args: [%r4, %r5], spread: absent }
+            ],
+            terminator: return { value: present(%r6) }
+          }
+        ]
+      }
+  ]

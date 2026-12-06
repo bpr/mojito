@@ -2737,8 +2737,10 @@ pub enum MirInstr {
     /// Build a struct value of `dest`'s type from one register per field,
     /// in declaration order, running no constructor: upstream's
     /// `kgen.struct.create`, which `sroa` emits for a whole read of a split
-    /// slot. It is pure, as upstream's is: `sroa` builds one only of a type
-    /// whose drop runs no code.
+    /// slot or allocation. It is pure, as upstream's is: the slot form
+    /// builds one only of a type whose drop runs no code, and the lowered
+    /// form's whole load moves the value, which no later drop elaboration
+    /// reads.
     MakeStruct {
         dest: Reg,
         fields: Vec<Reg>,
@@ -4182,6 +4184,13 @@ impl LoweredCall {
 }
 
 impl MirFunction {
+    /// Whether this body is lowered MIR, which `lower-memory` made: it
+    /// keeps no variable slot and binds one entry register per parameter.
+    /// A body with neither parameters nor slots is both forms at once.
+    pub const fn is_lowered(&self) -> bool {
+        self.n_vars == 0 && self.entry_regs.len() == self.n_params
+    }
+
     /// Whether slot `var` binds a reference ([`Self::ref_bindings`]).
     pub fn binds_reference(&self, var: VarId) -> bool {
         self.ref_bindings.contains(&var)

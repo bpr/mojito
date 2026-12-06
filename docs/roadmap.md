@@ -81,15 +81,6 @@ stores in R2866–R2875, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2868 M3: `sroa` and `mem-2-reg` cannot run on lowered MIR**
-
-  M3 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-  - Port upstream's `SROA.cpp` and `Mem2Reg.cpp` as each pass's lowered
-    form, beside its slot form.
-  - Add `tests/mir_passes` cases in lowered form.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2869 M4: `stack-reuse` and the effect-based passes cannot run on
   lowered MIR**
 
@@ -136,6 +127,10 @@ stores in R2866–R2875, one entry per slice of
   - `imm-arguments`, `remove-unused-params`, `inline-parametric`'s generic
     binding, and `eliminate-dead-symbols` take lowered MIR, beside their
     slot forms.
+  - Probe: `tests/mir_passes/sroa/generic_field.mir`, its `drop.var`s
+    removed, through `mojito opt --pass lower-memory` fails to verify. A
+    nested body's `remove-unused-params` removals still name its
+    enclosing function's parameter slots.
   - Depends on R2872.
   - Model: Opus, Not Planned.
 

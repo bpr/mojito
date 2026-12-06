@@ -1483,6 +1483,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `sroa` and `mem-2-reg` now also run on MIR that `lower-memory` lowered,
+  as ports of upstream's `SROA.cpp` and `Mem2Reg.cpp` over
+  `pop.stack_allocation`s, the third slice of
+  `docs/memory-lowering-plan.md` (M3, R2868). No pipeline runs them on
+  lowered MIR yet. `mojito opt --pass lower-memory` writes a pass test's
+  case in lowered form, and a raise edge's error address now reads back
+  from MIR text.
 - The VM runs MIR with no variable slots and no places: a new
   `lower-memory` pass, the second slice of `docs/memory-lowering-plan.md`
   (M2, R2867), lowers each concrete program and each compile-time

@@ -46,6 +46,11 @@
 //! `uninitmem` constant, upstream's `currValueOrUndef`. A slot nothing
 //! stores or declares is a compile-time parameter's binding, which the
 //! elaborator substitutes, and keeps its slot.
+//!
+//! A body `lower-memory` lowered ([`MirFunction::is_lowered`]) has no slot;
+//! its allocations are `pop.stack_allocation`s, and the pass runs its
+//! lowered form over them, upstream's `Mem2Reg.cpp` itself, through the
+//! same scoped walk.
 
 use super::canonicalize::definition_counts;
 use super::pre_elaboration::BodyPass;
@@ -64,6 +69,8 @@ use mojito_symbol::symbol::is_initializer_symbol;
 use mojito_types::types::{Ty, TyKind, erase_origins};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+
+mod lowered;
 
 /// The pass, under upstream's flag spelling.
 pub const MEM_2_REG: BodyPass = BodyPass {
@@ -96,6 +103,9 @@ pub const IMM_ARGUMENTS: BodyPass = BodyPass {
 /// them ([`MirFunction::fresh_splices`]).
 pub fn mem_2_reg(_name: &str, function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
     function.fresh_splices = None;
+    if function.is_lowered() {
+        return lowered::mem_2_reg(function);
+    }
     let (slots, erased_results, erased) = promote_in_regions(function, declarations);
     if slots.is_empty() {
         return false;
@@ -407,10 +417,12 @@ fn promote_in_regions(
         return (slots, HashSet::new(), 0);
     }
     let mut blocks = std::mem::take(&mut function.body);
+    let mention = |instruction: &MirInstr| slot_use(instruction, &uses);
     let mut promoter = Promoter {
         var_tys: &function.var_tys,
         slots: &slots,
-        uses: &uses,
+        mention: &mention,
+        replaced: None,
         variants,
         scopes: Vec::new(),
         frames: Vec::new(),
@@ -561,13 +573,23 @@ struct Frame {
 }
 
 /// Upstream's `processRegion` over a structured body: one scoped walk that
-/// replaces each promoted slot's stores, reads, and lifetime markers by the
-/// slot's current value, carrying each value variant across a region op
-/// through the op's region arguments, init operands, and results.
+/// replaces each promoted location's stores, reads, and lifetime markers by
+/// the location's current value, carrying each value variant across a
+/// region op through the op's region arguments, init operands, and
+/// results.
+///
+/// A location is a slot, by its `VarId`, or in a lowered body an
+/// allocation, by its register's number.
 struct Promoter<'a> {
+    /// Each location's type.
     var_tys: &'a HashMap<VarId, Ty>,
     slots: &'a BTreeSet<VarId>,
-    uses: &'a Uses,
+    /// The location an instruction mentions as a promotable use, and how.
+    mention: &'a dyn Fn(&MirInstr) -> Option<(VarId, Mention)>,
+    /// In a lowered body, each read's dest by the value that replaces its
+    /// every use, as upstream's `replaceAllUsesWith` replaces a load's;
+    /// `None` makes each read a `value.copy` of the value instead.
+    replaced: Option<HashMap<u32, Reg>>,
     /// The variant slots of each region op not yet walked, by preorder
     /// number.
     variants: HashMap<usize, Vec<VarId>>,
@@ -611,7 +633,7 @@ impl Promoter<'_> {
     fn walk_block(&mut self, block: &mut MirBlock) {
         let mut out = Vec::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
-            if let Some((var, mention)) = slot_use(&instruction, self.uses)
+            if let Some((var, mention)) = (self.mention)(&instruction)
                 && self.slots.contains(&var)
             {
                 match mention {
@@ -619,12 +641,15 @@ impl Promoter<'_> {
                     Mention::Declare => self.bind(var, None),
                     Mention::Read { dest } | Mention::CalleeRead { dest } => {
                         let value = self.current_or_undef(var, &mut out);
-                        out.push(MirInstr::CopyValue {
-                            dest,
-                            value,
-                            constructor: None,
-                        });
-                        continue;
+                        let Some(replaced) = &mut self.replaced else {
+                            out.push(MirInstr::CopyValue {
+                                dest,
+                                value,
+                                constructor: None,
+                            });
+                            continue;
+                        };
+                        replaced.insert(dest.0, value);
                     }
                     // A lifetime marker leaves the value, as upstream's
                     // `StackAllocLifetimeEndOp` does, and so does naming

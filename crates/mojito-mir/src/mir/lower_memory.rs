@@ -25,7 +25,7 @@
 
 use crate::mir::{
     ConcreteMir, Const, ErrorSlot, FuncRef, LoweredMir, MirBlock, MirDeclarations, MirFunction,
-    MirInstr, MirPlace, ParameterBinding, Proj, Reg, UseMode, instruction_regions,
+    MirInstr, MirPlace, MirProgram, ParameterBinding, Proj, Reg, UseMode, instruction_regions,
     instruction_regions_mut, instruction_slots, parameter_bindings, place_holds_reference,
 };
 use mojito_hir::hir::VarId;
@@ -41,6 +41,16 @@ use std::collections::HashMap;
 /// The findings of [`crate::mir::verify::verify_lowered`].
 pub fn lower_memory(program: ConcreteMir) -> Result<LoweredMir, Vec<String>> {
     let mut program = program.into_program();
+    lower_program_memory(&mut program);
+    LoweredMir::verified(program)
+}
+
+/// Lower every function of `program` in place, as [`lower_memory`] does.
+///
+/// Neither the program's concreteness nor its lowering is verified: this
+/// is the `lower-memory` pass a pass test names, which writes a case in
+/// lowered form.
+pub fn lower_program_memory(program: &mut MirProgram) {
     let bindings: HashMap<String, Vec<ParameterBinding>> = program
         .functions
         .iter()
@@ -54,7 +64,6 @@ pub fn lower_memory(program: ConcreteMir) -> Result<LoweredMir, Vec<String>> {
     for (name, function) in &mut program.functions {
         lower_function(name, function, &program.declarations, &bindings);
     }
-    LoweredMir::verified(program)
 }
 
 /// Lower `function`, named `name`, whose callees bind their parameters as
@@ -103,6 +112,10 @@ fn lower_function(
     function.var_names.clear();
     function.var_tys.clear();
     function.ref_bindings.clear();
+    // A concrete instance removes no argument; a generator's removals name
+    // the slots the lowering retires.
+    function.removed_args.clear();
+    function.callee_removed_args.clear();
     for (_, origin) in function.spans.0.values_mut() {
         *origin = None;
     }

@@ -462,7 +462,11 @@ first (`Specializer::verified_fragment`), so a fragment's call passes a
 by-value parameter its value as the program's calls do, and which
 `lower-memory` lowers before the VM loads it
 (`Specializer::lowered_fragment`). The native backend still lowers
-slot-form concrete MIR itself (R2875). The corpus binary's `artifact` group
+slot-form concrete MIR itself (R2875). `sroa` and `mem-2-reg` dispatch on
+a body's form (`MirFunction::is_lowered`): on a lowered body they run
+their ports of upstream's `SROA.cpp` and `Mem2Reg.cpp` over the
+allocations, which no pipeline reaches until `lower-memory` moves earlier
+(`docs/memory-lowering-plan.md`, M6). The corpus binary's `artifact` group
 compares the production run with the serialized artifact's run per fixture.
 
 `CompiledProgram::emit_mir` serializes the artifact program

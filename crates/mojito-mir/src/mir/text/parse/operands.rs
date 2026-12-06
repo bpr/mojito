@@ -498,8 +498,7 @@ impl Decoder {
                 ))
             })
         } else {
-            self.req(value, fields, "error", Self::var)
-                .map(ErrorSlot::Var)
+            self.req(value, fields, "error", Self::error_slot)
         };
         self.unknown(fields, &["type", "flag", "error"]);
         Some(Raises {

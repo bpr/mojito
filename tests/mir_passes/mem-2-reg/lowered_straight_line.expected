@@ -1,0 +1,36 @@
+  functions: [
+      fn {
+        name: straight_line,
+        registers: 13,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r10],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(2))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r5, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r9, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r10, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 50, end: 51, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 50, end: 51, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 46, end: 51, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 67, end: 68, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 67, end: 68, origin: absent }) }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 63, end: 68, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 50, end: 51, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 67, end: 68, origin: absent }) }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r1, value: int_literal(2) },
+              literal.materialize { dest: %r8, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
+              struct.create { dest: %r2, fields: [%r8] },
+              binary { op: mul, dest: %r3, a: %r10, b: %r2, resolved: absent, raises: absent },
+              const { dest: %r5, value: int_literal(1) },
+              literal.materialize { dest: %r9, value: %r5, target: kgen_simd { dtype: int, width: 1 } },
+              struct.create { dest: %r6, fields: [%r9] },
+              binary { op: add, dest: %r7, a: %r3, b: %r6, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: present(%r7) }
+          }
+        ]
+      }
+  ]

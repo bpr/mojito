@@ -1,0 +1,51 @@
+mojito-mir 1.263
+artifact {
+  features: [],
+  files: [
+  ],
+  traits: [],
+  structs: [
+  ],
+  decls: [
+  ],
+  functions: [
+      fn {
+        name: lanes,
+        registers: 11,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        param_types: [],
+        owned_params: [],
+        deinit_params: [],
+        ref_params: [],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(simd { dtype: int32, width: 4 }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: simd { dtype: int64, width: 1 } }, reg_type { reg: %r1, type: simd { dtype: int32, width: 8 } }, reg_type { reg: %r2, type: tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }]) }, reg_type { reg: %r3, type: tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }]) }, reg_type { reg: %r4, type: simd { dtype: int32, width: 8 } }, reg_type { reg: %r5, type: simd { dtype: int64, width: 1 } }, reg_type { reg: %r6, type: simd { dtype: int32, width: 4 } }, reg_type { reg: %r7, type: kgen_pointer { element: tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }]) } }, reg_type { reg: %r8, type: kgen_pointer { element: tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }]) } }, reg_type { reg: %r9, type: kgen_pointer { element: simd { dtype: int32, width: 8 } } }, reg_type { reg: %r10, type: kgen_pointer { element: simd { dtype: int64, width: 1 } } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r7, name: args },
+              pop.stack_allocation { dest: %r8, name: loaded_pack },
+              const { dest: %r0, value: value(ct_simd { dtype: int64, lanes: [lane_int(4)] }) },
+              const { dest: %r1, value: value(ct_simd { dtype: int32, lanes: [lane_int(0), lane_int(1), lane_int(2), lane_int(3), lane_int(4), lane_int(5), lane_int(6), lane_int(7)] }) },
+              struct.create { dest: %r2, fields: [%r1, %r0] },
+              pop.store { value: %r2, pointer: %r7 },
+              pop.load { dest: %r3, pointer: %r7 },
+              pop.store { value: %r3, pointer: %r8 },
+              kgen.struct.gep { dest: %r9, container: %r8, index: 0 },
+              pop.load { dest: %r4, pointer: %r9 },
+              kgen.struct.gep { dest: %r10, container: %r8, index: 1 },
+              pop.load { dest: %r5, pointer: %r10 },
+              llvm.intrinsic { dest: %r6, intrinsic: value(ct_kgen_string("llvm.vector.extract")), has_side_effect: value(ct_bool(false)), args: [%r4, %r5], spread: absent }
+            ],
+            terminator: return { value: present(%r6) }
+          }
+        ]
+      }
+  ]
+}

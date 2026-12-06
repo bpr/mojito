@@ -49,12 +49,17 @@
 //! the literal struct of those references. A pack's element read is
 //! already `struct.extract`, upstream's `kgen.struct.extract`, which MIR
 //! lowering emits for `lit.ref.pack.extract` too.
+//!
+//! The rest of upstream's `LowerLIT`, its memory lowering, is
+//! [`mojito_mir::mir::lower_memory`], which runs only on concrete MIR
+//! before the VM; [`LOWER_MEMORY`] names it for a pass test, which writes a
+//! case in lowered form by running it over an artifact.
 
-use super::pre_elaboration::BodyPass;
+use super::pre_elaboration::{BodyPass, ProgramPass};
 use mojito_common::timing;
 use mojito_mir::mir::{
     ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut,
-    lower_pointer_consumes, lower_scalar_truth,
+    lower_pointer_consumes, lower_program_memory, lower_scalar_truth,
 };
 use std::collections::HashSet;
 
@@ -62,6 +67,14 @@ use std::collections::HashSet;
 pub const LOWER_LIT: BodyPass = BodyPass {
     name: "lower-lit",
     run: lower_lit,
+};
+
+/// `lower-memory` as a named pass, run only on request: the program's
+/// slots, places, and references lowered to stack allocations, GEPs,
+/// loads, and stores ([`lower_program_memory`]).
+pub const LOWER_MEMORY: ProgramPass = ProgramPass {
+    name: "lower-memory",
+    run: |program, _| lower_program_memory(program),
 };
 
 /// Erase the lifetime-only markers of `function` and lower its consuming

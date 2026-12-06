@@ -53,5 +53,19 @@ below. Labels are `<pass>/<case>.mir`, so the reports hold no machine path.
    `UPDATE_EXPECT=1 cargo nextest run --test mir_pass_test`, then read the
    new `<case>.expected` and check it shows what the case is about.
 
+## Lowered cases
+
+A `sroa` or `mem-2-reg` case named `lowered_*` is in lowered form: no slot,
+one entry register per parameter, and memory as `pop.stack_allocation`s,
+GEPs, loads, and stores, which each pass reads through its lowered form.
+Write one from a slot-form case of a concrete body: remove its `drop.var`
+and `consume.var` lines, which concrete MIR holds none of, then
+`mojito opt --pass lower-lit --pass lower-memory case.pre.mir >
+<pass>/lowered_<case>.mir`. `lower-lit` erases any lifetime marker the case
+still holds; a `ref` binding a `loans.establish` defined in older text has
+no store left, so rewrite its reads as loads of the bound storage. `opt`
+verifies a program all of whose bodies are lowered with the lowered
+verifier too.
+
 `mojito opt --pass NAME [--pass NAME]… FILE` prints the whole artifact after
 the passes, for inspecting a case by hand.

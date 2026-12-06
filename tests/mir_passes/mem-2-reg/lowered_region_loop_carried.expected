@@ -1,0 +1,32 @@
+  functions: [
+      fn {
+        name: loop_carried,
+        registers: 18,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r13],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(0))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r4, type: Bool }, reg_type { reg: %r6, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r11, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r12, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r13, type: Int }, reg_type { reg: %r16, type: Int }, reg_type { reg: %r17, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int_literal(0) },
+              literal.materialize { dest: %r11, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
+              struct.create { dest: %r1, fields: [%r11] },
+              loop { results: [%r17], label: present(loop0), operands: [%r1], arguments: [%r16], body: [bb0 { instructions: [binary { op: lt, dest: %r4, a: %r16, b: %r13, resolved: absent, raises: absent }, if { results: [], condition: %r4, then: [bb0 { instructions: [], terminator: yield { values: [] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: break { label: present(loop0), values: [%r16] } }] }, const { dest: %r6, value: int_literal(1) }, literal.materialize { dest: %r12, value: %r6, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r7, fields: [%r12] }, binary { op: add, dest: %r8, a: %r16, b: %r7, resolved: absent, raises: absent }], terminator: continue { label: present(loop0), values: [%r8] } }] }
+            ],
+            terminator: return { value: present(%r17) }
+          }
+        ]
+      }
+  ]

@@ -1,0 +1,47 @@
+  functions: [
+      fn {
+        name: fields,
+        registers: 20,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: pop_array { size: 2, element: Int } }, reg_type { reg: %r3, type: index }, reg_type { reg: %r5, type: pop_array { size: 2, element: Int } }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r10, type: kgen_pointer { element: Int } }, reg_type { reg: %r11, type: kgen_pointer { element: Int } }, reg_type { reg: %r12, type: Int }, reg_type { reg: %r13, type: Int }, reg_type { reg: %r14, type: kgen_pointer { element: Int } }, reg_type { reg: %r15, type: kgen_pointer { element: Int } }, reg_type { reg: %r16, type: Int }, reg_type { reg: %r17, type: Int }, reg_type { reg: %r18, type: Int }, reg_type { reg: %r19, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: absent }, reg_loc { reg: %r19, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r10, name: "xs.0" },
+              pop.stack_allocation { dest: %r11, name: "xs.1" },
+              array.repeat { dest: %r2, value: %r0 },
+              array.get { dest: %r16, array: %r2, index: int(0) },
+              pop.store { value: %r16, pointer: %r10 },
+              array.get { dest: %r17, array: %r2, index: int(1) },
+              pop.store { value: %r17, pointer: %r11 },
+              const { dest: %r3, value: value(ct_index(1)) },
+              pop.store { value: %r0, pointer: %r11 },
+              pop.load { dest: %r12, pointer: %r10 },
+              pop.load { dest: %r13, pointer: %r11 },
+              array.create { dest: %r5, elems: [%r12, %r13] },
+              pop.stack_allocation { dest: %r14, name: "ys.0" },
+              pop.stack_allocation { dest: %r15, name: "ys.1" },
+              array.get { dest: %r18, array: %r5, index: int(0) },
+              pop.store { value: %r18, pointer: %r14 },
+              array.get { dest: %r19, array: %r5, index: int(1) },
+              pop.store { value: %r19, pointer: %r15 },
+              binary { op: add, dest: %r8, a: %r12, b: %r13, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: present(%r8) }
+          }
+        ]
+      }
+  ]
