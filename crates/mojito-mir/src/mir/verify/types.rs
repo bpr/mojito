@@ -247,6 +247,51 @@ const fn mutability_weakens(found: &Mutability, expected: &Mutability) -> bool {
     )
 }
 
+/// Whether two instances of one struct template agree once either side's
+/// erased arguments are set aside, at any depth: an instance whose
+/// generator removed a parameter takes the struct with each argument naming
+/// it erased ([`CtValue::RemovedArg`], upstream's `_REMOVED_ARG`), which the
+/// elaborator declares only where no field reads an erased argument, so it
+/// lays out as every instance agreeing on the kept ones. Origin arguments
+/// erase from the layout, and an instance that removed every parameter
+/// keeps none. A kept type argument agrees either way round: the reduced generator is keyed by the
+/// elaborator's instance identity, which spells a callable without its
+/// environment, so its `self` holds the struct a `thin` instance names.
+pub(super) fn erased_struct_agrees(found: &Ty, expected: &Ty) -> bool {
+    // A symbolic `SIMD` pattern is judged slot-wise
+    // (`symbolic_simd_compatible`).
+    let (Some((found_name, found_args)), Some((expected_name, expected_args))) = (
+        found.kind().as_non_simd_struct(),
+        expected.kind().as_non_simd_struct(),
+    ) else {
+        return false;
+    };
+    let erased = TyArg::is_removed;
+    let kept = |args: &'_ [TyArg]| -> Vec<TyArg> {
+        args.iter()
+            .filter(|arg| !matches!(arg, TyArg::Origin(..)))
+            .cloned()
+            .collect()
+    };
+    let (found_args, expected_args) = (kept(found_args), kept(expected_args));
+    mojito_types::types::struct_template(found_name)
+        == mojito_types::types::struct_template(expected_name)
+        && found_args.len() == expected_args.len()
+        && (mojito_types::types::erases_an_argument(found)
+            || mojito_types::types::erases_an_argument(expected))
+        && found_args
+            .iter()
+            .zip(&expected_args)
+            .all(|(found, expected)| match (found, expected) {
+                _ if erased(found) || erased(expected) => true,
+                (TyArg::Ty(found), TyArg::Ty(expected)) => {
+                    types_compatible(found, expected) || types_compatible(expected, found)
+                }
+                (TyArg::Val(_), TyArg::Val(_)) => found == expected,
+                _ => false,
+            })
+}
+
 /// Whether two compile-time arguments are one value at run time: equal, or
 /// a type or a list of them (a `VariadicPack`'s element types) that agrees
 /// by [`types_compatible`], so the origins it erases inside a struct's
@@ -280,51 +325,6 @@ fn values_compatible(found: &CtValue, expected: &CtValue) -> bool {
         }
         (found, expected) => found == expected,
     }
-}
-
-/// Whether two instances of one struct template agree once either side's
-/// erased arguments are set aside, at any depth: an instance whose
-/// generator removed a parameter takes the struct with each argument naming
-/// it erased ([`CtValue::RemovedArg`], upstream's `_REMOVED_ARG`), which the
-/// elaborator declares only where no field reads an erased argument, so it
-/// lays out as every instance agreeing on the kept ones. Origin arguments
-/// erase from the layout, and an instance that removed every parameter
-/// keeps none. A kept type argument agrees either way round: the reduced generator is keyed by the
-/// elaborator's instance identity, which spells a callable without its
-/// environment, so its `self` holds the struct a `thin` instance names.
-fn erased_struct_agrees(found: &Ty, expected: &Ty) -> bool {
-    // A symbolic `SIMD` pattern is judged slot-wise
-    // (`symbolic_simd_compatible`).
-    let (Some((found_name, found_args)), Some((expected_name, expected_args))) = (
-        found.kind().as_non_simd_struct(),
-        expected.kind().as_non_simd_struct(),
-    ) else {
-        return false;
-    };
-    let erased = TyArg::is_removed;
-    let kept = |args: &'_ [TyArg]| -> Vec<TyArg> {
-        args.iter()
-            .filter(|arg| !matches!(arg, TyArg::Origin(..)))
-            .cloned()
-            .collect()
-    };
-    let (found_args, expected_args) = (kept(found_args), kept(expected_args));
-    mojito_types::types::struct_template(found_name)
-        == mojito_types::types::struct_template(expected_name)
-        && found_args.len() == expected_args.len()
-        && (mojito_types::types::erases_an_argument(found)
-            || mojito_types::types::erases_an_argument(expected))
-        && found_args
-            .iter()
-            .zip(&expected_args)
-            .all(|(found, expected)| match (found, expected) {
-                _ if erased(found) || erased(expected) => true,
-                (TyArg::Ty(found), TyArg::Ty(expected)) => {
-                    types_compatible(found, expected) || types_compatible(expected, found)
-                }
-                (TyArg::Val(_), TyArg::Val(_)) => found == expected,
-                _ => false,
-            })
 }
 
 /// Whether `actual` fits the vector or `!kgen.simd` storage `pattern` when

@@ -157,6 +157,22 @@ pub fn accessible_as(found: &Ty, element: &Ty) -> bool {
         || erased_pointee(found, element)
 }
 
+/// Whether the erased struct instance `erased` (`_REMOVED_ARG`) and
+/// `concrete` are one type after `LowerLIT`.
+///
+/// `concrete` instantiates the same template, erasing no argument
+/// `erased` keeps and keeping one it erases. The elaborator declares an
+/// erased instance only where no field reads an erased argument, so it
+/// lays out as every instance agreeing on its kept arguments, as the pin's
+/// lowered struct is its fields' `!kgen.struct`.
+pub fn erased_instance_of(erased: &Ty, concrete: &Ty) -> bool {
+    use mojito_types::types::erase_origins;
+    erase_origins(erased) != erase_origins(concrete)
+        && mojito_types::types::erases_an_argument(erased)
+        && keeps_every_argument_of(erased, concrete)
+        && erased_struct_agrees(erased, concrete)
+}
+
 mod calls;
 mod concrete;
 mod drops;
@@ -378,4 +394,24 @@ struct ReferenceCapability<'a> {
 struct GenericArgumentMaps {
     types: mojito_types::types::TySubst,
     values: HashMap<String, mojito_types::param_expr::ParamExpr>,
+}
+
+/// Whether `concrete` erases (`_REMOVED_ARG`) no struct argument
+/// `erased` keeps, at any depth.
+fn keeps_every_argument_of(erased: &Ty, concrete: &Ty) -> bool {
+    use mojito_types::types::TyArg;
+    let (Some((_, erased_args)), Some((_, concrete_args))) = (
+        erased.kind().as_non_simd_struct(),
+        concrete.kind().as_non_simd_struct(),
+    ) else {
+        return true;
+    };
+    erased_args
+        .iter()
+        .zip(concrete_args)
+        .all(|(erased, concrete)| match (erased, concrete) {
+            _ if concrete.is_removed() => erased.is_removed(),
+            (TyArg::Ty(erased), TyArg::Ty(concrete)) => keeps_every_argument_of(erased, concrete),
+            _ => true,
+        })
 }

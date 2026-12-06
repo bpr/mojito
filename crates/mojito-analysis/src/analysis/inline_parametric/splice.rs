@@ -32,6 +32,12 @@
 //! An operand whose type is not the parameter's as a load or store sees
 //! it ([`accessible_as`]) keeps the call.
 //!
+//! An erased instance (`Layout[_REMOVED_ARG]`) the call binds a parameter
+//! or the result to an instance of the caller's (`Layout[UInt8]`) is that
+//! instance throughout the body ([`caller_instances`]), as the pin's
+//! `LowerLIT` makes both its fields' one `!kgen.struct`, so no binding
+//! converts between them.
+//!
 //! The callee's compile-time parameters, its own and its struct's, are
 //! bound first, as upstream's `inlineGeneratorCall` substitutes the call's
 //! parameter application: [`super::instantiated`] binds its own to the
@@ -78,8 +84,8 @@ use super::{
     structured_back_edges,
 };
 use mojito_ast::ast::ArgConvention;
-use mojito_mir::mir::verify::accessible_as;
 use mojito_mir::mir::verify::instruction_operand_regs;
+use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     MirParamArg, ParameterBinding, Reg, callable_targets, count_register_reads,
@@ -87,9 +93,11 @@ use mojito_mir::mir::{
     instruction_regs_mut, parameter_bindings, passes_receiver, removed_call_operands,
     subscript_read_call, subscript_store_call, terminator_regs, terminator_regs_mut,
 };
-use mojito_types::param_expr::ParamId;
+use mojito_types::param_expr::{ParamError, ParamExpr, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyArg, TyKind, erase_origins};
+use mojito_types::types::{
+    Ty, TyArg, TyKind, TyRewrite, erase_origins, mentions, rewrite_ty, struct_template,
+};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -249,7 +257,6 @@ fn inline_direct_call(
         (*dest, args, param_arg_regs, instantiated_args),
         (declarations, admission, caller),
     )?;
-    let callee = callee.as_ref();
     let dropped = removed_call_operands(full_declaration, removed, args.len());
     let (dest, raises) = (*dest, raises.clone());
     let args: Vec<Reg> = args
@@ -282,8 +289,10 @@ fn inline_direct_call(
     // The call passes its operands as the generator takes them, which an
     // instance may take otherwise (an `Int` for a `T` read by address).
     let bindings = parameter_bindings(name, generator, declarations);
-    let bound = entry_bindings(function, callee, &bindings, &args)?;
     let result_ty = function.reg_types.get(&dest.0).cloned();
+    let callee = caller_instances(function, callee, &bindings, &args, result_ty.as_ref());
+    let callee = callee.as_ref();
+    let bound = entry_bindings(function, callee, &bindings, &args)?;
     if bindings.first() == Some(&ParameterBinding::Out) && result_ty.is_none() {
         return None;
     }
@@ -473,6 +482,82 @@ fn entry_bindings(
         })
         .collect::<Option<Vec<_>>>()?;
     (bound.len() == callee.entry_regs.len() && operands.next().is_none()).then_some(bound)
+}
+
+/// `callee` with each erased struct instance (`S[_REMOVED_ARG]`) its
+/// call binds to one instance of the caller's typed as that instance, in
+/// every register, parameter, and result type: a parameter's or the
+/// result's stored type, which the call passes as `bindings` says, in
+/// `args` and `result_ty`, an instance of the template erasing no argument
+/// the erased one keeps ([`erased_instance_of`]).
+///
+/// The pin's `LowerLIT` makes a struct its fields' `!kgen.struct`, so the
+/// erased instance and the caller's are one type and the inlined body
+/// addresses the caller's storage as its own. An erased instance bound to
+/// two of the caller's keeps its type, and so does one whose body holds
+/// another instance of its template that the caller's does not lay out
+/// alike, such as the concrete span an erased body converts to its own
+/// erased one: there the erased type stands for both.
+fn caller_instances<'c>(
+    function: &MirFunction,
+    callee: Cow<'c, MirFunction>,
+    bindings: &[ParameterBinding],
+    args: &[Reg],
+    result_ty: Option<&Ty>,
+) -> Cow<'c, MirFunction> {
+    let stored = |ty: &Ty| -> Ty {
+        ty.kind()
+            .address_parts()
+            .map_or_else(|| ty.clone(), |(element, _)| element.clone())
+    };
+    let mut operands = args.iter();
+    let mut bound: Vec<(Ty, Ty)> = bindings
+        .iter()
+        .zip(&callee.entry_regs)
+        .filter_map(|(binding, entry)| {
+            let concrete = if *binding == ParameterBinding::Out {
+                result_ty
+            } else {
+                function.reg_types.get(&operands.next()?.0)
+            };
+            Some((callee.reg_types.get(&entry.0)?, concrete?))
+        })
+        .map(|(erased, concrete)| (stored(erased), stored(concrete)))
+        .collect();
+    if result_of(&callee) == Returned::Value
+        && let Some(pair) = callee.ret_ty.as_ref().zip(result_ty)
+    {
+        bound.push((stored(pair.0), stored(pair.1)));
+    }
+    let instances: Vec<(Ty, Ty)> = bound
+        .iter()
+        .filter(|(erased, concrete)| {
+            erased_instance_of(erased, concrete)
+                && bound.iter().all(|(other, instance)| {
+                    erase_origins(other) != erase_origins(erased)
+                        || erase_origins(instance) == erase_origins(concrete)
+                })
+                && !callee
+                    .reg_types
+                    .values()
+                    .any(|ty| mentions(ty, &|held| other_instance(held, erased, concrete)))
+        })
+        .cloned()
+        .collect();
+    if instances.is_empty() {
+        return callee;
+    }
+    let mut rewrite = CallerInstances(instances);
+    let mut retyped = callee.into_owned();
+    let mut retype = |ty: &mut Ty| {
+        if let Ok(rewritten) = rewrite_ty(ty, &mut rewrite) {
+            *ty = rewritten;
+        }
+    };
+    retyped.reg_types.values_mut().for_each(&mut retype);
+    retyped.param_types.iter_mut().for_each(&mut retype);
+    retyped.ret_ty.iter_mut().for_each(&mut retype);
+    Cow::Owned(retyped)
 }
 
 /// `generator`, the lowered body of `name` so declared (`full` before
@@ -716,6 +801,63 @@ fn retype_returned(function: &mut MirFunction, block: &mut MirBlock, ty: &Ty, re
     }
     if reference {
         retype_reference_results(block, &returned, ty);
+    }
+}
+
+/// Whether `held` is an instance of the template of `erased` other than
+/// `erased` and `concrete`, origins aside, that `concrete` does not
+/// specialize ([`erased_instance_of`]).
+fn other_instance(held: &Ty, erased: &Ty, concrete: &Ty) -> bool {
+    let template = |ty: &Ty| {
+        ty.kind()
+            .as_non_simd_struct()
+            .map(|(name, _)| struct_template(name.as_str()).to_string())
+    };
+    let held_origins = erase_origins(held);
+    template(held).is_some_and(|name| Some(name) == template(erased))
+        && held_origins != erase_origins(erased)
+        && held_origins != erase_origins(concrete)
+        && !erased_instance_of(held, concrete)
+}
+
+/// The rewrite of each erased struct instance a call binds to its
+/// caller's instance ([`caller_instances`]), wherever a type holds it: the
+/// caller's instance itself, or at the occurrence's own origins where
+/// those are not the bound one's.
+struct CallerInstances(Vec<(Ty, Ty)>);
+
+impl TyRewrite for CallerInstances {
+    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
+        let (_, origins) = ty.kind().as_non_simd_struct()?;
+        if let Some((_, concrete)) = self.0.iter().find(|(erased, _)| erased == ty) {
+            return Some(concrete.clone());
+        }
+        let erased = erase_origins(ty);
+        let (_, concrete) = self
+            .0
+            .iter()
+            .find(|(bound, _)| erase_origins(bound) == erased)?;
+        let (name, arguments) = concrete
+            .kind()
+            .as_non_simd_struct()
+            .filter(|(_, arguments)| arguments.len() == origins.len())?;
+        let arguments = arguments
+            .iter()
+            .zip(origins)
+            .map(|(argument, own)| match own {
+                TyArg::Origin(..) => own.clone(),
+                _ => argument.clone(),
+            })
+            .collect();
+        Some(concrete.reusing(TyKind::Struct(name.clone(), arguments)))
+    }
+
+    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
+        Ok(expr.clone())
+    }
+
+    fn visits_closed(&self) -> bool {
+        true
     }
 }
 

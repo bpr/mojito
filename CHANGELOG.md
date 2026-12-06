@@ -1510,6 +1510,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The inliner's splice types an erased callee instance's struct
+  (`Layout[_REMOVED_ARG]`) as the caller's instance the call binds a
+  parameter or the result to (`Layout[UInt8]`), as the pin's `LowerLIT`
+  makes both one `!kgen.struct`. The inlined body addresses the caller's
+  storage with no `pointer.convert` or `pointer.bitcast` between the two
+  struct types, so `sroa` and `mem-2-reg` promote the allocation behind
+  it: `assets/ok/path_operations.mojo` keeps 1 such conversion of 518,
+  and concrete instructions over the corpus fall by 2.25% (7048748 to
+  6890075 over the 2104 fixtures both binaries elaborate, none growing).
+  An erased type a body already relates to another instance keeps its
+  type (R2893, R2895).
+
 - `canonicalize` folds a `pointer.convert` to its operand's own type, and
   a conversion of a conversion back to the first one's operand type, to
   that operand, as MLIR folds a cast pair that round-trips. The `!lit.ref`

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2895**.
+Next free ID: **R2896**.
 
 ## Ordered Work
 
@@ -652,22 +652,29 @@ which shrinks it changes no program's behavior. The passes it serves are in
 the `pmir` track, staged in
 [`docs/pre-elaboration-optimization-plan.md`](pre-elaboration-optimization-plan.md).
 
-- [ ] **R2893 An address passed into an erased (`_REMOVED_ARG`) instance
-  changes its struct type, so its conversions never round-trip**
+- [ ] **R2895 An erased (`_REMOVED_ARG`) instance bound to two of its
+  caller's instances keeps its erased struct type, so one operand still
+  converts**
 
-  A caller holding a `Layout[UInt8]` passes its address to an instance
-  erased to `Layout[_REMOVED_ARG]`, and the inlined callee converts it to
-  the erased struct's pointer, so `canonicalize`'s round-trip fold (R2877)
-  finds no conversion back to the operand's type.
-  - The conversions stay, and `sroa` and `mem-2-reg` keep the allocation
-    behind them, since its address is read at two struct types.
-  - Probe: concrete `main` of `assets/ok/path_operations.mojo` keeps
-    about 680 such `pointer.convert`s, `!kgen.pointer<Layout[UInt8]>` to
-    `!lit.ref` to `!kgen.pointer<Layout[_REMOVED_ARG]>` and back.
-  - Lever: find how the pin's inlined erased callee addresses a caller's
-    concrete struct (`mojo build --emit llvm` of the probe), and type the
-    splice's entry binding the same way.
-  - Found while landing R2877 (2026-12-06).
+  The inliner's splice types an erased callee's struct as the caller's
+  instance only when every binding of that struct names one instance.
+  - Cause: Mojito's lowered struct types are nominal, where the pin's
+    `LowerLIT` makes each struct its fields' `!kgen.struct`, one type for
+    every instance agreeing on its fields.
+  - Probe: concrete `String.rstrip$ov$StringSpan…` of
+    `assets/ok/path_operations.mojo` keeps one `pointer.convert` from
+    `!lit.ref<StringSpan[False]>` to
+    `!kgen.pointer<StringSpan[_REMOVED_ARG]>`, since its callee takes both
+    its own erased span and a concrete one.
+  - Probe: `StringLiteral.__lt__` and its siblings, erased, stay
+    `StringSpan[_REMOVED_ARG]` when `main` of
+    `assets/ok/string_literal_dunders.mojo` inlines them with a
+    `StringSpan[True]`, since each body already converts the literal's own
+    `StringSpan[False]` to that erased type.
+  - Lever: let `sroa`, `mem-2-reg` (`pointer_uses::typed`), and
+    `canonicalize`'s round-trip fold take an erased instance and one it
+    agrees with (`mir::verify::erased_instance_of`) as one type.
+  - Found while landing R2893 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
