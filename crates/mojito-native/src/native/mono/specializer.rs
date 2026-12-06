@@ -2687,7 +2687,7 @@ impl<'a> Specializer<'a> {
                         &owned,
                         ty,
                         frame,
-                        self.construction_decls(),
+                        (self.construction_decls(), bindings),
                     )?);
                 }
                 Some(k) => instrs.push(MirInstr::Const { dest, k }),

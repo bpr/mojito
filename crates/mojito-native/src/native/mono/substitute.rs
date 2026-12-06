@@ -1024,50 +1024,31 @@ pub(super) fn constructed_parameter_constant(k: &Const, ty: &Ty) -> Option<CtVal
 /// type `ty`, into `dest`: a reflected field-name list at an `Array` is the
 /// list-literal initializer over its names (the call a display `[a, b]`
 /// lowers to), and any other value its typed constant
-/// ([`Const::of_parameter_value`]).
+/// ([`Const::of_parameter_value`]). Each register and slot it mints is
+/// typed as the instance's `bindings` spell it, so the `VariadicList` the
+/// initializer takes is the instance the initializer's parameter names.
 pub(super) fn array_display_construction(
     dest: Reg,
     value: &CtValue,
     ty: &Ty,
     frame: &mut FrameSlots<'_>,
-    decls: ConstructionDecls,
+    (decls, bindings): (ConstructionDecls, &Bindings),
 ) -> Result<Vec<MirInstr>, MonoError> {
-    let unsupported = || MonoError {
-        kind: MonoErrorKind::Unsupported,
-        function: None,
-        construct: format!("constructing the parameter value `{value}` at `{ty}`"),
-    };
-    match value {
-        CtValue::Tuple(elements) if let Some((element, length)) = array_instance_parts(ty) => {
-            if usize::try_from(length).ok() != Some(elements.len()) {
-                return Err(unsupported());
-            }
-            let constructor = decls
-                .list_literal_constructor(LangItem::Array.linked())
-                .ok_or_else(unsupported)?;
-            let owned = decls.functions.get(constructor).is_some_and(|declaration| {
-                declaration.variadic_convention == Some(mojito_ast::ast::ArgConvention::Var)
-            });
-            let parts = elements.iter().map(|value| (value, element.clone()));
-            let (mut instrs, args) = constructed_parts(parts, frame, decls)?;
-            instrs.extend(array_literal_construction(
-                dest,
-                (constructor, owned),
-                decls.list_decls(),
-                element,
-                args,
-                length,
-                frame,
-            ));
-            Ok(instrs)
-        }
-        _ => {
-            let k = Const::of_parameter_value(value, Some(ty)).ok_or_else(unsupported)?;
-            Ok(vec![MirInstr::Const { dest, k }])
+    let (first_register, first_slot) = (*frame.n_regs, *frame.n_vars);
+    let instrs = parameter_value_construction(dest, value, ty, frame, decls)?;
+    for register in first_register..*frame.n_regs {
+        if let Some(minted) = frame.reg_types.get_mut(&register) {
+            *minted = substitute_ty(minted, bindings)?;
         }
     }
+    for slot in first_slot..*frame.n_vars {
+        let slot = VarId::try_from(slot).expect("variable count fits a VarId");
+        if let Some(minted) = frame.var_tys.get_mut(&slot) {
+            *minted = substitute_ty(minted, bindings)?;
+        }
+    }
+    Ok(instrs)
 }
-
 /// `bindings` substituted through every type and parameter site of a body,
 /// as upstream's elaborator substitutes through MLIR's `AttrTypeReplacer`.
 struct Substitution<'b> {
@@ -1459,6 +1440,51 @@ fn declared_associated_type(
     substitute_ty(&template, &member_bindings).map(Some)
 }
 
+/// The construction [`array_display_construction`] makes, its minted
+/// types as the template declarations spell them.
+fn parameter_value_construction(
+    dest: Reg,
+    value: &CtValue,
+    ty: &Ty,
+    frame: &mut FrameSlots<'_>,
+    decls: ConstructionDecls,
+) -> Result<Vec<MirInstr>, MonoError> {
+    let unsupported = || MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: format!("constructing the parameter value `{value}` at `{ty}`"),
+    };
+    match value {
+        CtValue::Tuple(elements) if let Some((element, length)) = array_instance_parts(ty) => {
+            if usize::try_from(length).ok() != Some(elements.len()) {
+                return Err(unsupported());
+            }
+            let constructor = decls
+                .list_literal_constructor(LangItem::Array.linked())
+                .ok_or_else(unsupported)?;
+            let owned = decls.functions.get(constructor).is_some_and(|declaration| {
+                declaration.variadic_convention == Some(mojito_ast::ast::ArgConvention::Var)
+            });
+            let parts = elements.iter().map(|value| (value, element.clone()));
+            let (mut instrs, args) = constructed_parts(parts, frame, decls)?;
+            instrs.extend(array_literal_construction(
+                dest,
+                (constructor, owned),
+                decls.list_decls(),
+                element,
+                args,
+                length,
+                frame,
+            ));
+            Ok(instrs)
+        }
+        _ => {
+            let k = Const::of_parameter_value(value, Some(ty)).ok_or_else(unsupported)?;
+            Ok(vec![MirInstr::Const { dest, k }])
+        }
+    }
+}
+
 /// Construct each part of a parameter value at its type into a fresh
 /// register: the instructions, and the registers in order.
 fn constructed_parts<'v>(
@@ -1470,7 +1496,7 @@ fn constructed_parts<'v>(
     let mut args = Vec::new();
     for (part, part_ty) in parts {
         let arg = frame.fresh_register(part_ty.clone());
-        instrs.extend(array_display_construction(
+        instrs.extend(parameter_value_construction(
             arg, part, &part_ty, frame, decls,
         )?);
         args.push(arg);
