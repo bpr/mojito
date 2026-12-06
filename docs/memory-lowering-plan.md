@@ -1,0 +1,294 @@
+# MIR's Memory Ops Lower To Stack Allocations, GEPs, Loads, And Stores: Staged Plan
+
+**Status:** plan recorded 2026-12-05 at `cda2677c8`, from R2865. No slice
+has landed. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+track, one entry per slice below (R2866–R2874), chained by their Depends
+bullets. This document is their design record. Update it as slices land.
+
+**Scope rule (as in [`docs/core-mir-plan.md`](core-mir-plan.md)).** A
+slice covers the shapes the corpus and the bundled library spell. If a
+slice meets a shape that no fixture or library body needs, the lowering
+refuses it explicitly, and the slice does not file it as a prerequisite.
+Each slice enforces its rule sites-first: it puts the check in place, runs
+`scripts/smoke --suites` once to list every site, and fixes or rejects
+them in the same task.
+
+**Goal.** After `lower-lit`, MIR holds no variable slot and no place. Each
+variable is a `pop.stack_allocation` whose result register is a
+`!kgen.pointer`, and each place is a chain of address ops over it. Every
+read and write is a `pop.load` or `pop.store`. The passes after
+`lower-lit` (SROA, mem-to-reg, stack reuse, CSE, the inliner), the
+elaborator, and both backends see those ops, as upstream's passes, its
+elaborator, and its LLVM lowering see them after `LowerLIT`.
+
+## What Mojo does
+
+Upstream paths below are relative to the pinned sources
+(`modular-e6e596ce/`).
+
+- **`LowerLIT` rewrites memory in its type phase.** `lowerLITTypes`
+  (`Mojo/lib/LowerLIT/LowerLIT.cpp:2389`) is a walk that rebuilds each op
+  over lowered types:
+
+  | LIT op | Upstream result | Line |
+  |---|---|---|
+  | `lit.var.decl` | an in-place `pop.stack_allocation`, `count = 1`, `markedLifetimes` | `:2094` |
+  | `lit.var.lifetime.start` / `.end` | `pop.stack_alloc.lifetime.*` | `:2112` |
+  | `lit.ref.load` / `lit.ref.store` | `pop.load` / `pop.store` | `:2161`, `:2174` |
+  | `lit.ref.struct.ger` | `kgen.struct.gep` by field index | `:2196` |
+  | `lit.memcpy` | `pop.memcpy` of the element's size | `:2180` |
+  | the ref casts | the operand itself | `:2126–2159` |
+  | `lit.ref.pack.*` | `kgen.struct.*` | `:2266` |
+
+  - A field GEP of a single-field struct returns its container (`:2196`).
+    A register-passable struct with one field flattens to that field
+    (`SingletonTypeHelper.h:41`).
+- **Phase A erases the lifetime-only ops.** `lowerLITOps` (`:202`) erases
+  `lit.ownership.*` and the `mark_*` ops, and turns `lit.load.consume` into
+  a plain `lit.ref.load` (`:216`). A move is a load.
+- **Types lose origins.** `!lit.ref<T, origin>` becomes `!kgen.pointer<T>`,
+  and every origin becomes an empty struct (`:1729–1754`).
+- **Variant and array addressing are library ops.** `pop.variant.bitcast`,
+  `pop.variant.discr_gep`, `pop.array.gep`, and `pop.offset` are written by
+  the library itself, not made by `LowerLIT`.
+- **Op effects** (`POPOps.td`, `KGENOps.td:1339`): `pop.stack_allocation`
+  allocates (`:1492`). `pop.load` reads (`:948`), and `pop.store` writes
+  (`:1042`). The GEPs and `pop.offset` are pure.
+- **The passes are custom and match these ops.**
+  - SROA (`Mojo/lib/Transforms/SROA.cpp`) splits a count-1 struct
+    allocation whose users are constant-index struct GEPs, loads, and
+    stores (`:200`). It also splits a `!pop.array` (`:347`), splits a
+    count-N allocation (`:540`), and folds a bitcast round trip so
+    mem-to-reg can promote (`:595`).
+  - Mem2Reg (`Mem2Reg.cpp`) promotes an allocation whose users are only
+    non-volatile loads, stores *to* it, and lifetime ops (`:66`). It works
+    on structured single-block regions. An allocation stored inside a
+    region op becomes that op's extra results (`:551`).
+  - StackReuse (`StackReuse.cpp`) treats a view (a GEP, an offset, a
+    bitcast) as an alias of its allocation. It elides an allocation whose
+    value always equals another live allocation's.
+  - CSE is MLIR's own and reads op effects.
+  - None of these use MLIR's generic mem-to-reg interfaces.
+- **The order.** The passes run CheckLifetimes, then `LowerLIT`, then SROA,
+  Mem2Reg, and Canonicalize before elaboration. Elaboration follows, then
+  FirstOpt (SROA, Mem2Reg, StackReuse, CSE), then LateOpt, then LLVM
+  (`Mojo/lib/Compiler/Pipeline/Pipeline.cpp:27–278`).
+- **The interpreter.** `StackAllocationOp::interpret`
+  (`POPDialect/POPOpsFolders.cpp:1832`) zero-fills. Lifetime ops are
+  no-ops, and a frame's allocations are freed at return
+  (`BytecodeInterpreter.cpp:404`).
+
+## What Mojito does
+
+Measured at `cda2677c8`.
+
+- **`lower-lit` runs where upstream's does.**
+  `crates/mojito-analysis/src/analysis/lower_lit.rs` runs after drop
+  elaboration, both at the program seam and at the package seam
+  (`finish_package_drops`). It erases the lifetime-only markers, but it
+  keeps `var.declare` and every slot op.
+- **Before `lower-lit`.** The ownership and drop analyses are upstream's
+  CheckLifetimes, and they stay on slots: `moves`, `loans`, `interior`,
+  `register_loans`, `scan`, `store_drops`, `drop_values`, `copy_elision`.
+- **After `lower-lit`, these consumers read slots:**
+  - pre-elaboration `PIPELINE`:
+    - `inline_parametric.rs` (75 sites), which binds arguments into callee
+      slots;
+    - `sroa.rs` (22) and `mem2reg.rs` (15), which carries `imm-arguments`
+      and `lower-arg-conventions`;
+    - `canonicalize.rs` (8), `unused_params.rs` (5), `cse.rs` (2);
+  - the elaborator: `specializer.rs` (12), `spread.rs` (11),
+    `substitute.rs` (3), `unroll.rs` (1);
+  - post-elaboration: the same passes, plus `stack_reuse.rs` (16);
+  - the VM: `machine/place.rs`, which already resolves a place "as
+    upstream's `LowerLIT`", and `machine/load.rs`'s `Var*`, `Place*`, and
+    `Ref*` ops;
+  - Pliron: `lower/places.rs` `place_address`, `lower/vars.rs`, and the
+    `var_slots` setup in `lower/instr.rs`.
+- **Already lowered:**
+  - `ref.read` and `ref.write` are `pop.load` and `pop.store` through an
+    address register.
+  - `array.gep` takes and returns a `!kgen.pointer`.
+  - `TyKind::KgenPointer` exists (`crates/mojito-types/src/types.rs:1244`).
+  - Both backends already give each slot one allocation and each place a
+    constant byte offset.
+- **Slot facts that must survive the lowering:**
+  - Parameters are slots `0..n_params`, which is the call ABI.
+  - `error_slot` and the raise edges are keyed by `VarId`.
+  - The VM's compile-time `freeze_bindings` reads slots by `var_names`.
+  - There are no DWARF locals, so debug correlation, which counts calls,
+    is unaffected.
+- **Test text.** About 3,666 slot-op occurrences across the
+  `tests/mir_passes` cases (re-blessed with `UPDATE_EXPECT=1`), and 38
+  in `tests/snapshots/mir`. The `elaborate-drops` cases come before
+  `lower-lit` and keep slots.
+
+## The target invariant
+
+- **The lowered ops take upstream's names:**
+
+  | Op | Typing and effect |
+  |---|---|
+  | `pop.stack_allocation` | `!kgen.pointer<T>`, an optional source name; allocates |
+  | `kgen.struct.gep` | a field index; pure. A flattened single-field struct returns its container. |
+  | `pop.load` | reads |
+  | `pop.store` | writes |
+  | `pop.variant.bitcast` | the payload's address; pure |
+  | `pop.variant.discr_gep` | the tag's address; pure |
+
+  `array.gep` and `pop.offset` stay as they are. `ref.read` and `ref.write`
+  merge into `pop.load` and `pop.store`.
+- **Parameters are entry registers.**
+  - A by-address parameter (`ref`, `mut`, or a borrowed aggregate) is a
+    `!kgen.pointer` register.
+  - A by-value parameter the body keeps in memory gets a
+    `pop.stack_allocation` and a `pop.store` of its register. Mem-to-reg
+    removes the allocation when it can.
+- **A lowered function has no slots.**
+  - It has no `n_vars`, `var_tys`, `ref_bindings`, or `var_names`.
+  - A source name moves onto its allocation.
+  - `error_slot` and the raise edges name the error allocation's register.
+- **A move is a plain `pop.load`, as at the pin.** The VM no longer
+  poisons moved-from bytes. Its init mask still diagnoses a read of bytes
+  that were never written.
+  - Any `runtime_error` fixture or parity `undefined` row this changes is
+    probed against the pin.
+  - The pin's native code cannot detect a use after move.
+- **Placement.**
+  - An allocation sits where its `var.declare` sits. Carriers and
+    parameters, which have no declare, get theirs at entry.
+  - A backend may hoist a constant-size allocation to entry, as Pliron's
+    `entry_alloca` does today.
+  - A declaration inside a loop starts a fresh lifetime each iteration.
+    The VM reuses one allocation per op site per frame.
+- **Place guards.**
+  - `Proj::Index`'s pack bounds check and `Proj::Variant`'s tag check
+    become explicit checks before the GEP only where a corpus fixture
+    needs them.
+  - Upstream has neither guard at the op level, so otherwise they go.
+
+## Slices
+
+The lowering is a pass, `lower-memory`
+(`crates/mojito-analysis/src/analysis/lower_memory.rs`). It starts just
+before the backends, and each later slice moves it one pipeline segment
+earlier, until it is part of `lower-lit`.
+
+The same implementations of `sroa`, `mem-2-reg`, `canonicalize`, `cse`,
+and the inliner run both before and after elaboration. So each pass's
+lowered form is written beside its slot form. The slot form serves only
+the segments before the lowering point, and M9 deletes it. Nothing ever
+raises lowered MIR back to slots.
+
+Every slice that adds or removes an op bumps the MIR text schema.
+
+### M1. The lowered memory ops exist (R2866)
+
+- Add the six ops: `MirInstr` variants, core rows with effects and
+  typing, text, the parser, verifier typing, and unit tests.
+- The VM implements them from its `machine/access.rs` pieces, and Pliron
+  from `abi.rs`'s `entry_alloca`, `load_from`, `store_to`, and `gep_byte`.
+- Nothing emits them yet.
+
+### M2. Concrete MIR is lowered before the backends (R2867)
+
+- `lower-memory` runs last on both concrete paths (pipelines on and off)
+  and on compile-time fragments (`verified_fragment`):
+  - places become `kgen.struct.gep`, `pop.variant.bitcast`, and
+    `array.gep` chains;
+  - `var.*`, `place.*`, and `ref.*` become loads and stores;
+  - parameters become entry registers, and slots become allocations.
+- It moves the VM's `machine/place.rs` resolution into MIR.
+- The slot ops leave the concrete core, so concrete verification refuses
+  them.
+- Deleted:
+  - from the VM: `machine/place.rs`, the `Var*`, `Place*`, and `Ref*` ops,
+    and slot binding;
+  - from Pliron: `place_address`, `lower/vars.rs`, and the `var_slots`
+    aliasing.
+- Acceptance: run output is unchanged across the corpus (release sweep)
+  on the VM, and `scripts/smoke` is clean on both backends.
+
+### M3. Upstream's SROA and Mem2Reg over the lowered ops (R2868)
+
+- Port `SROA.cpp` and `Mem2Reg.cpp` as the lowered forms of `sroa` and
+  `mem-2-reg`:
+  - struct-GEP splitting, `!pop.array` splitting, and bitcast round trips;
+  - structured-region promotion, with region results.
+- Each pass dispatches on the form of the body it is given.
+- New `tests/mir_passes` cases in lowered form. No pipeline runs these
+  forms yet.
+
+### M4. Stack reuse and the effect-based passes over the lowered ops (R2869)
+
+- Port `StackReuse.cpp`'s potential-value analysis, with views as aliases,
+  as the lowered form of `stack-reuse`. It subsumes R2073 and R2074.
+- `cse`, `canonicalize`, `sccp`, `simplify-cf`, and
+  `hoist-trivial-invariants` take the lowered ops through their core
+  effects.
+
+### M5. The inliner and argument lowering over the lowered ops (R2870)
+
+- The inliner binds a lowered callee by substituting an argument for its
+  entry register. An `out` result is the caller's allocation.
+- `lower-arg-conventions` loads a register-passable by-address argument
+  through its entry register.
+
+### M6. The post-elaboration pipeline runs on lowered MIR (R2871)
+
+- `lower-memory` moves to the start of `POST_ELABORATION_PIPELINE` and
+  `MANDATORY_PIPELINE`, which now run M3–M5's forms.
+- Acceptance: run output is unchanged across the corpus. A `measure`
+  ratchet change is filed as the batch runner files one.
+
+### M7. The elaborator runs on lowered MIR (R2872)
+
+- `lower-memory` moves after the pre-elaboration `PIPELINE`, before
+  elaboration.
+- These emit lowered ops: `specializer.rs`'s spills, captures, and
+  lifecycle calls; `spread.rs`'s collector reads; `substitute.rs` and
+  `unroll.rs`; and the per-instance `lower_drops` and
+  `lower_copies_and_moves`.
+
+### M8. The pre-elaboration pipeline's passes on lowered MIR (R2873)
+
+- `imm-arguments`, `remove-unused-params`, `inline-parametric`'s generic
+  binding, and `eliminate-dead-symbols` take lowered MIR, beside the slot
+  forms they replace.
+
+### M9. `lower-lit` lowers memory, as upstream's `LowerLIT` does (R2874)
+
+- `lower-memory` becomes part of `lower-lit`, so the package seam lowers
+  too.
+- The slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, and the inliner's
+  binding are deleted.
+- `tests/mir_passes`:
+  - the harness runs `lower-lit` on a case written in slot form;
+  - expectations are re-blessed with `UPDATE_EXPECT=1` and reviewed.
+- Updates `docs/architecture.md`, `docs/symbol-map.md`, and this plan's
+  status.
+
+A slice that turns out larger than one session (M2 and M9 are the
+likeliest) ends by filing its remainder as chained entries, as the
+roadmap's Entry Style requires.
+
+## Out of scope
+
+- **The ownership analyses.** They run before `lower-lit` and stay on
+  slots, as upstream's CheckLifetimes stays on LIT.
+- **Lifetime ops.** `pop.stack_alloc.lifetime.*` is added only if a slice
+  needs it, for stack reuse or for a loop's re-declaration.
+- **`pop.memcpy`.** It is added only if the lowering of `value.copy` needs
+  it.
+- **`optimizeReadOnlyMemory`.** That is R2073, which M4's port may close.
+
+## What would stop a slice
+
+- **A shape the corpus and the library do not spell.** The lowering
+  refuses it, and nothing is filed (the scope rule).
+- **Instance growth.** A ported pass may shrink or grow bodies
+  differently. The slice files the `measure` change as the batch runner
+  does. It does not keep the old pass.
+- **A port that differs from upstream on a shape.** The difference is
+  filed on `divergences` with its probe, and the slice does not copy the
+  slot pass's behavior.

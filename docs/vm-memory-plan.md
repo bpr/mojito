@@ -5,7 +5,8 @@ landed: F1 (R2855) through F7 (R2861), the cut-over F8 (R2862), F9
 (R2863), and F10 (R2864).
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
-R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
+[`docs/memory-lowering-plan.md`](memory-lowering-plan.md) (R2866–R2874,
+`pmir`) stages the MIR memory-op lowering this plan leaves out. This
 document is their design record. Update it as slices land.
 
 **Scope rule (as in [`docs/core-mir-plan.md`](core-mir-plan.md)).** A
@@ -757,8 +758,8 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
   Mojito's `var.*`, `place.*`, and `ref.*` rewrites SROA, `mem-2-reg`,
   `stack-reuse`, CSE, and the verifier, all of which `lower-lit` runs
   before. F's engine already gives those ops the byte semantics their
-  lowering has, so the lowering is mechanical for the VM. R2865 plans it
-  after F8.
+  lowering has, so the lowering is mechanical for the VM.
+  [`docs/memory-lowering-plan.md`](memory-lowering-plan.md) stages it.
 - **Pliron changes beyond F10.** Pliron already lowers at this layout.
 - **A runtime ABI change.** If a slice needs a new `mjrt_*` symbol or
   signature, the change joins the roadmap's shared `MJRT_ABI_VERSION`

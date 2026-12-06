@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2866**.
+Next free ID: **R2875**.
 
 ## Ordered Work
 
@@ -62,20 +62,112 @@ R2625–R2640 stage that, in
 [`docs/call-application-plan.md`](call-application-plan.md), one entry per
 slice.
 
-- [ ] **R2865 Concrete MIR keeps `var.*`, `place.*`, and `ref.*` where
-  upstream's `LowerLIT` makes stack allocations, GEPs, loads, and stores**
+MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
+stores in R2866–R2874, one entry per slice of
+[`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-  Upstream lowers `lit.var.decl` to `pop.stack_allocation` and its ref and
-  place ops to `kgen.struct.gep`, `pop.load`, and `pop.store` before
-  elaboration, so its SROA and mem-to-reg work on those ops.
-  - Mojito's `lower-lit` runs before `sroa`, `mem-2-reg`, `stack-reuse`,
-    and `cse`, which all read `var.*`, so the lowering rewrites them.
-  - The VM already runs those ops with the lowered semantics
-    ([`docs/vm-memory-plan.md`](vm-memory-plan.md), §Out of scope).
-  - This entry writes the staged plan and files its slices.
+- [ ] **R2866 M1: MIR has no stack-allocation, GEP, load, or store op of
+  upstream's**
+
+  Upstream's `LowerLIT` makes `pop.stack_allocation`, `kgen.struct.gep`,
+  `pop.load`, and `pop.store`, and MIR has none of them
+  ([`docs/memory-lowering-plan.md`](memory-lowering-plan.md), M1).
+  - Add those four plus `pop.variant.bitcast` and `pop.variant.discr_gep`:
+    the variants, core rows with effects, text, the parser, verifier
+    typing, and unit tests.
+  - The VM implements them from `machine/access.rs`, and Pliron from
+    `abi.rs`'s `entry_alloca`, `load_from`, `store_to`, and `gep_byte`.
+  - Nothing emits them yet.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2867 M2: The backends still resolve slots and places themselves**
+
+  M2 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+  - Add `lower-memory`, run last on both concrete paths and on
+    compile-time fragments. It makes places into GEP chains, slot ops into
+    loads and stores, parameters into entry registers, and slots into
+    allocations.
+  - The slot ops leave the concrete core.
+  - Delete the VM's `machine/place.rs` and its `Var*`, `Place*`, and `Ref*`
+    ops, and Pliron's `place_address`, `lower/vars.rs`, and `var_slots`
+    aliasing.
+  - Acceptance: an unchanged release run sweep, and a clean `scripts/smoke`
+    on both backends.
+  - Depends on R2866.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2868 M3: `sroa` and `mem-2-reg` cannot run on lowered MIR**
+
+  M3 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+  - Port upstream's `SROA.cpp` and `Mem2Reg.cpp` as each pass's lowered
+    form, beside its slot form.
+  - Add `tests/mir_passes` cases in lowered form.
+  - Depends on R2867.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2869 M4: `stack-reuse` and the effect-based passes cannot run on
+  lowered MIR**
+
+  M4 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+  - Port upstream's `StackReuse.cpp` as the lowered form of `stack-reuse`.
+  - `cse`, `canonicalize`, `sccp`, `simplify-cf`, and
+    `hoist-trivial-invariants` take the lowered ops through their effects.
+  - Depends on R2868.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2870 M5: The inliner and `lower-arg-conventions` cannot run on
+  lowered MIR**
+
+  M5 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+  - The inliner binds a lowered callee by substituting an argument for its
+    entry register. An `out` result is the caller's allocation.
+  - `lower-arg-conventions` loads through entry registers.
+  - Depends on R2869.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2871 M6: The post-elaboration pipeline still runs on slots**
+
+  M6 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+  - `lower-memory` moves to the start of `POST_ELABORATION_PIPELINE` and
+    `MANDATORY_PIPELINE`.
+  - Acceptance: an unchanged release run sweep. A `measure` change is
+    filed.
+  - Depends on R2870.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2872 M7: The elaborator still runs on slots**
+
+  M7 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+  - `lower-memory` moves before elaboration.
+  - `specializer.rs`, `spread.rs`, `substitute.rs`, `unroll.rs`, and the
+    per-instance drop and copy lowering emit lowered ops.
+  - Depends on R2871.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2873 M8: The pre-elaboration pipeline's passes cannot run on
+  lowered MIR**
+
+  M8 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+  - `imm-arguments`, `remove-unused-params`, `inline-parametric`'s generic
+    binding, and `eliminate-dead-symbols` take lowered MIR, beside their
+    slot forms.
+  - Depends on R2872.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2874 M9: `lower-lit` keeps slots, where upstream's `LowerLIT`
+  lowers memory**
+
+  M9 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+  - `lower-memory` becomes part of `lower-lit`, so the package seam lowers
+    too.
+  - Delete the slot forms of `sroa`, `mem-2-reg`, `stack-reuse`, and the
+    inliner's binding.
+  - The `tests/mir_passes` harness runs `lower-lit` on a slot-form case,
+    and expectations are re-blessed and reviewed.
+  - Update `docs/architecture.md` and `docs/symbol-map.md`.
+  - Depends on R2873.
+  - Model: Opus, Not Planned.
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**
 
@@ -143,7 +235,7 @@ slice.
   - Probe: an inlined `ref self` accessor reading a field of a
     memory-only local copied from another keeps both slots in concrete
     MIR.
-  - Depends on nothing.
+  - Depends on R2869 (M4 ports upstream's `StackReuse`, which may close it).
   - Model: Opus, Not Planned.
 
 - [ ] **R2073 `stack-reuse` has no `optimizeReadOnlyMemory`**
@@ -158,7 +250,7 @@ slice.
   - Probe: a function storing a large compile-time `InlineArray` of
     `Int` into a local and only reading it keeps the slot and its store
     in concrete MIR.
-  - Depends on nothing.
+  - Depends on R2869 (M4 ports upstream's `StackReuse`, which may close it).
   - Model: Opus, Not Planned.
 
 - [ ] **R1429 An erased (`_REMOVED_ARG`) instance spells a capturing

@@ -541,7 +541,9 @@ not start it, and leaves it this ground:
   `pop.stack_allocation`, `kgen.struct.gep`, and `pop.load`/`pop.store`.
   F's engine runs them with those byte semantics
   ([`docs/vm-memory-plan.md`](vm-memory-plan.md)). The MIR lowering
-  itself rewrites the pre-elaboration passes, so R2865 plans it after F.
+  itself rewrites the pre-elaboration passes, so
+  [`docs/memory-lowering-plan.md`](memory-lowering-plan.md) stages it
+  after F.
 - **The VM's `Value` stays dynamically typed.** G only removes the
   meanings that depended on the dynamic type: pointer arithmetic, string
   `+`, membership, and drop and copy by type. F can then give each core
