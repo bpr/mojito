@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2882**.
+Next free ID: **R2883**.
 
 ## Ordered Work
 
@@ -180,26 +180,35 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2873 M8: The pre-elaboration pipeline's passes cannot run on
-  lowered MIR**
+- [ ] **R2882 The lowered inline splice binds no compile-time parameter**
 
-  M8 of [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-  - `imm-arguments`, `remove-unused-params`, `inline-parametric`'s generic
-    binding, and `eliminate-dead-symbols` take lowered MIR, beside their
-    slot forms.
-  - Probe: `tests/mir_passes/sroa/generic_field.mir`, its `drop.var`s
-    removed, through `mojito opt --pass lower-memory` fails to verify. A
-    nested body's `remove-unused-params` removals still name its
-    enclosing function's parameter slots.
-  - Probe: a program body whose parameters `remove-unused-params`
-    removed, or which calls one, keeps its slots before elaboration
-    (`removes_parameters` and `calls_any` in
-    `mir/lower_memory.rs`), about 4,000 bodies across the corpus. The
-    elaborator's removed-argument erasure
-    (`with_removed_argument_forwards_erased`) and the verifier's
-    removed-parameter check read slot-form chains: lowered, `g` in
-    `assets/ok/default_evaluated_at_compile_time.mojo` evaluates its
-    unused default `Q(11)`.
+  `inline-parametric`'s lowered form keeps the call of a callee with
+  compile-time parameters, its own or its struct's, which only the slot
+  form binds. Upstream's `inlineGeneratorCall` substitutes the call's
+  parameter application. So `lower-memory` cannot yet run before the
+  pre-elaboration pipeline, the last step of M8 of
+  [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+  - Fix: bind the callee's own and struct parameters in
+    `analysis/inline_parametric/lowered.rs`, as the slot form binds them.
+  - Then run `analysis::lower_program_memory` before
+    `pre_elaborate_program` in `Compiler::elaborated_mir`.
+  - Probe: with that move alone, 53 fixtures' run output changes
+    (2026-12-06).
+  - Probe: about 49 `assets/type_error` fixtures report their constraint
+    failure in the callee left uninlined, not in `main`:
+    `numerics_nan_integral_dtype.mojo` names `nan`, and
+    `simd_bool_mask_mod.mojo` names `SIMD.__mod__`.
+  - Probe: `assets/ok/llvm_intrinsic_shuffles.mojo` fails the pin's
+    immarg rule ("immarg operand has non-immediate parameter"), since its
+    generic `slice` is no longer inlined into `main`.
+  - Probe: `assets/ok/pointer_mlir_values.mojo`'s `read` keeps its call of
+    `Pointer.__init__`, whose operand `ref[ImmOrigin(origin#1)] Int` does
+    not verify against the instance's `ref[origin#2] Int`.
+  - The pipeline's other passes take lowered MIR already:
+    `remove-unused-params` since R2873, while `imm-arguments` (whose spill
+    `lower-memory` writes) and `eliminate-dead-symbols` need no lowered
+    form.
+  - Found while landing R2873 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -219,7 +228,7 @@ stores in R2866–R2874, one entry per slice of
     body, which `mir::lower_residual_memory` lowers at the instance's
     end. Each writes lowered ops once no body reaches it in slot form.
   - Update `docs/architecture.md` and `docs/symbol-map.md`.
-  - Depends on R2873, R2879, R2880, R2881.
+  - Depends on R2873, R2879, R2880, R2881, R2882.
   - Model: Opus, Not Planned.
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**

@@ -1241,7 +1241,8 @@ pub fn retire_slots(function: &mut MirFunction, retired: &BTreeSet<VarId>) {
 /// The parameter tables lose their entries, a span naming one names no
 /// slot, and every slot above one moves down past it. A lowered body
 /// ([`MirFunction::is_lowered_only`]) has no slots: it loses each retired
-/// parameter's entry register instead.
+/// parameter's entry register instead, and the dead spill of each
+/// ([`crate::mir::erase_retired_spills`]).
 ///
 /// # Panics
 ///
@@ -1271,6 +1272,11 @@ pub fn retire_parameters(function: &mut MirFunction, retired: &BTreeSet<VarId>) 
     }
     function.n_params -= retired.len();
     if lowered {
+        let entries: Vec<Reg> = retired
+            .iter()
+            .filter_map(|&slot| function.entry_regs.get(slot as usize).copied())
+            .collect();
+        crate::mir::erase_retired_spills(function, &entries);
         for &slot in retired.iter().rev() {
             let reg = function.entry_regs.remove(slot as usize);
             function.reg_types.remove(&reg.0);

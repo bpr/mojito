@@ -382,7 +382,9 @@ pub fn with_removed_forwards_erased<'a>(
 /// was a dropped argument's: the argument it handed a call is no longer
 /// passed, and nothing is left to destroy. A copy of any other slot stays,
 /// since the copy is a call of its own. A slot only stored to goes too,
-/// but in a `module_scope` body, whose slots are the module's bindings.
+/// and so does an allocation only stored to, with its stores
+/// ([`erase_store_only_allocations`]), but in a `module_scope` body, whose
+/// slots are the module's bindings.
 pub fn erase_forward_chains(
     function: &mut MirFunction,
     declarations: &MirDeclarations,
@@ -480,7 +482,9 @@ pub fn erase_forward_chains(
         // A module initializer's slots are the module's bindings, which
         // stay observable after it returns.
         if erased.len() == before
-            && (module_scope || !erase_store_only_slots(function, declarations))
+            && (module_scope
+                || !(erase_store_only_slots(function, declarations)
+                    | erase_store_only_allocations(function, &mut erased)))
         {
             break;
         }
@@ -585,6 +589,68 @@ fn erase_store_only_slots(function: &mut MirFunction, declarations: &MirDeclarat
         return false;
     }
     erase(&mut function.body, &dead);
+    true
+}
+
+/// Erase from the lowered body `function` each allocation that only
+/// `pop.store`s write through, with those stores, as `mem-2-reg` erases an
+/// allocation only stored to, adding its register to `erased`. A destroy
+/// of its value reads its address, so only one whose value nothing
+/// destroys goes; the function's error allocation stays, which its
+/// `error_return` exits read. Returns whether any went.
+fn erase_store_only_allocations(function: &mut MirFunction, erased: &mut HashSet<u32>) -> bool {
+    fn census(
+        block: &MirBlock,
+        allocations: &mut BTreeSet<u32>,
+        read: &mut HashSet<u32>,
+        operands: &mut Vec<crate::mir::Reg>,
+    ) {
+        for instruction in &block.instrs {
+            operands.clear();
+            match instruction {
+                MirInstr::StackAllocation { dest, .. } => {
+                    allocations.insert(dest.0);
+                }
+                MirInstr::PopStore { value, .. } => operands.push(*value),
+                _ => instruction_operand_regs(instruction, operands),
+            }
+            read.extend(operands.iter().map(|reg| reg.0));
+            for region in instruction_regions(instruction) {
+                census(region, allocations, read, operands);
+            }
+        }
+        read.extend(
+            crate::mir::terminator_regs(&block.term)
+                .into_iter()
+                .map(|reg| reg.0),
+        );
+    }
+    fn erase(block: &mut MirBlock, dead: &BTreeSet<u32>) {
+        block.instrs.retain(|instruction| match instruction {
+            MirInstr::StackAllocation { dest, .. } => !dead.contains(&dest.0),
+            MirInstr::PopStore { pointer, .. } => !dead.contains(&pointer.0),
+            _ => true,
+        });
+        for instruction in &mut block.instrs {
+            for region in instruction_regions_mut(instruction) {
+                erase(region, dead);
+            }
+        }
+    }
+    let mut allocations = BTreeSet::new();
+    let mut read: HashSet<u32> = function
+        .error_slot
+        .and_then(ErrorSlot::address)
+        .map(|reg| reg.0)
+        .into_iter()
+        .collect();
+    census(&function.body, &mut allocations, &mut read, &mut Vec::new());
+    allocations.retain(|allocation| !read.contains(allocation));
+    if allocations.is_empty() {
+        return false;
+    }
+    erase(&mut function.body, &allocations);
+    erased.extend(allocations);
     true
 }
 
@@ -1140,7 +1206,8 @@ fn erase_unread(
 /// The names of the value parameters among `candidates` whose slot the body
 /// reads: any instruction naming the slot, but a drop or a declaration of a
 /// slot whose type has no destructor to run or that a callable parameter
-/// binds.
+/// binds. A lowered body's slot is the allocation carrying its name, which
+/// an instruction taking its address reads ([`allocation_reads`]).
 ///
 /// Only a binder whose read takes a slot
 /// ([`mojito_types::types::binder_read_takes_slot`]) has one; every other
@@ -1163,6 +1230,9 @@ fn slot_reads(function: &MirFunction, candidates: &[&ParamDecl]) -> HashSet<Stri
         .filter_map(|(slot, name)| names.get(name.as_str()).map(|name| (slot as VarId, *name)))
         .collect();
     let mut reads = HashSet::new();
+    if !names.is_empty() {
+        allocation_reads(&function.body, &names, &mut HashMap::new(), &mut reads);
+    }
     if !slots.is_empty() {
         let mut cx = SlotReads {
             function,
@@ -1173,6 +1243,55 @@ fn slot_reads(function: &MirFunction, candidates: &[&ParamDecl]) -> HashSet<Stri
         cx.block(&function.body);
     }
     reads
+}
+
+/// Add to `reads` the name of each allocation in `block` and its regions
+/// named one of `names` that an instruction takes as an operand: a
+/// lowered body's slot read, as [`slot_reads`] counts one.
+fn allocation_reads(
+    block: &MirBlock,
+    names: &HashSet<&str>,
+    allocations: &mut HashMap<u32, String>,
+    reads: &mut HashSet<String>,
+) {
+    let mut operands = Vec::new();
+    for instruction in &block.instrs {
+        if let MirInstr::StackAllocation {
+            dest,
+            name: Some(name),
+        } = instruction
+            && names.contains(name.as_str())
+        {
+            allocations.insert(dest.0, name.clone());
+        }
+        operands.clear();
+        instruction_operand_regs(instruction, &mut operands);
+        reads.extend(
+            operands
+                .iter()
+                .filter_map(|reg| allocations.get(&reg.0).cloned()),
+        );
+        for region in instruction_regions(instruction) {
+            allocation_reads(region, names, allocations, reads);
+        }
+    }
+}
+
+/// Whether a `pointer.bitcast` from `from` to `to` is a view: a cast
+/// between types `LowerLIT` makes one, or between addresses of one struct
+/// at other arguments, as `lower-memory` casts the address a load or store
+/// reads through. Its operand is the view after `LowerLIT`, so it reads
+/// its types' layout alone.
+fn is_view_cast(to: &Ty, from: &Ty) -> bool {
+    let struct_name = |ty: &Ty| match ty.kind() {
+        TyKind::KgenPointer { element, .. } => element
+            .kind()
+            .as_non_simd_struct()
+            .map(|(name, _)| name.to_string()),
+        _ => None,
+    };
+    mojito_types::types::lit_lowered_type(to) == mojito_types::types::lit_lowered_type(from)
+        || struct_name(to).is_some_and(|name| struct_name(from).as_ref() == Some(&name))
 }
 
 /// A copy or move site: its value's type, the constructor it runs, and the
@@ -1540,7 +1659,9 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
     /// the values it passes, so of each place only the type it designates
     /// (the projected receiver's, whose member runs) is read whole; its
     /// root and projections read their layout with the body. Drops are
-    /// [`Self::nominal_reads`]'s.
+    /// [`Self::nominal_reads`]'s. A memory op, a slot's or the stack
+    /// allocation, GEP, load, store, or reference cast `lower-memory`
+    /// writes, runs no member and reads its registers' layout alone.
     fn nominal_instruction(
         &mut self,
         function: &MirFunction,
@@ -1565,6 +1686,12 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
                 self.visit(instantiated_args);
             }
             MirInstr::Const { k, .. } => self.visit(k),
+            MirInstr::PointerBitcast { dest, value }
+                if function
+                    .reg_types
+                    .get(&dest.0)
+                    .zip(function.reg_types.get(&value.0))
+                    .is_some_and(|(to, from)| is_view_cast(to, from)) => {}
             MirInstr::ComptimeIf { values, .. } => self.visit(values),
             MirInstr::ComptimeFor { binder, source, .. } => {
                 self.visit(binder);
@@ -1602,7 +1729,16 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
             | MirInstr::MarkDestroyed { .. }
             | MirInstr::DropVar { .. }
             | MirInstr::DropPlace { .. }
+            | MirInstr::Drop { .. }
+            | MirInstr::PointerStorageDestroy { .. }
             | MirInstr::ConsumeVar { .. }
+            | MirInstr::StackAllocation { .. }
+            | MirInstr::StructGep { .. }
+            | MirInstr::PointerConvert { .. }
+            | MirInstr::VariantBitcast { .. }
+            | MirInstr::VariantDiscrGep { .. }
+            | MirInstr::PopLoad { .. }
+            | MirInstr::PopStore { .. }
             | MirInstr::If { .. }
             | MirInstr::Loop { .. }
             | MirInstr::Try { .. } => {}
@@ -2411,5 +2547,80 @@ impl ser::SerializeStructVariant for &mut Walker<'_, '_, '_> {
         }
         self.leaf = Leaf::Other;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::{Const, MirTerm};
+
+    /// A lowered body storing a constant into an allocation, whose address
+    /// a `pointer.convert` takes, and returning `ret`.
+    fn stored_constant(ret: Option<MirInstr>) -> MirFunction {
+        let pointer = Ty::kgen_pointer(Ty::int(), mojito_types::types::AddressSpaceSlot::GENERIC);
+        let mut instrs = vec![
+            MirInstr::Const {
+                dest: Reg(0),
+                k: Const::Int(11),
+            },
+            MirInstr::StackAllocation {
+                dest: Reg(1),
+                name: None,
+            },
+            MirInstr::PopStore {
+                value: Reg(0),
+                pointer: Reg(1),
+            },
+            MirInstr::PointerConvert {
+                dest: Reg(2),
+                value: Reg(1),
+            },
+        ];
+        let term = MirTerm::Return(ret.as_ref().map(|_| Reg(3)));
+        instrs.extend(ret);
+        MirFunction {
+            n_regs: 4,
+            reg_types: HashMap::from([
+                (0, Ty::int()),
+                (1, pointer.clone()),
+                (2, pointer),
+                (3, Ty::int()),
+            ]),
+            body: MirBlock { instrs, term },
+            ..MirFunction::default()
+        }
+    }
+
+    fn erase(function: &mut MirFunction, module_scope: bool) -> HashSet<u32> {
+        let original = register_reads(function);
+        erase_forward_chains(
+            function,
+            &MirDeclarations::default(),
+            &HashSet::new(),
+            &original,
+            module_scope,
+        )
+    }
+
+    #[test]
+    fn an_allocation_only_stored_to_goes_with_its_stored_value() {
+        let mut function = stored_constant(None);
+        let erased = erase(&mut function, false);
+        assert!(function.body.instrs.is_empty());
+        assert_eq!(erased, HashSet::from([0, 1, 2]));
+    }
+
+    #[test]
+    fn a_loaded_allocation_and_a_module_binding_stay() {
+        let mut loaded = stored_constant(Some(MirInstr::PopLoad {
+            dest: Reg(3),
+            pointer: Reg(1),
+        }));
+        erase(&mut loaded, false);
+        assert_eq!(loaded.body.instrs.len(), 4);
+        let mut module = stored_constant(None);
+        erase(&mut module, true);
+        assert_eq!(module.body.instrs.len(), 3);
     }
 }

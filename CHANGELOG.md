@@ -1483,6 +1483,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A program body whose arguments `remove-unused-params` removed, and each
+  caller of one, now lowers to stack allocations, GEPs, loads, and stores
+  before the elaborator too, part of the eighth slice of
+  `docs/memory-lowering-plan.md` (M8, R2873). `remove-unused-params` and
+  the elaborator's erasure of a removed argument's operands read lowered
+  bodies, so an unused default whose destruction runs no code stays
+  unevaluated, and the lowered inliner no longer splices a method of a
+  parametric struct whose parameters it cannot bind. No program's run
+  output changes. The inliner's lowered generic binding, which running
+  the pre-elaboration pipeline on lowered bodies needs, is R2882.
 - `lower-memory` now runs before the elaborator on each program body it
   can lower whole, the seventh slice of `docs/memory-lowering-plan.md`
   (M7, R2872), so the elaborator instantiates those bodies from stack

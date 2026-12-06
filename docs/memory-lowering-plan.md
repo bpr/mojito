@@ -5,7 +5,10 @@
 its native half (R2875) too. M3 (R2868), M4 (R2869), and M5 (R2870)
 landed the same day, and so did M6 (R2871). M7 (R2872) landed
 2026-12-06 for the program bodies `lower-memory` lowers whole, its
-remainder filed as R2879–R2881; the rest are open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
+remainder filed as R2879–R2881. M8 (R2873) landed the same day for
+`remove-unused-params`, whose bodies now lower before elaboration, its
+remainder, the inliner's lowered generic binding, filed as R2882; M9 is
+open. The tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir`
 track, one entry per slice below (R2866–R2874), chained by their Depends
 bullets. This document is their design record. Update it as slices land.
 
@@ -472,10 +475,9 @@ Every slice that adds or removes an op bumps the MIR text schema.
     slot or none. The causes that remain are each an entry:
     - a field of a struct applied to a type pack (R2879);
     - a `Rebind` or `FieldAt` place step (R2880);
-    - a move whose constructor the elaborator names (R2881);
-    - a body with `remove-unused-params` removals, or a caller of one,
-      whose removed operands the elaborator erases through slot chains
-      (R2873).
+    - a move whose constructor the elaborator names (R2881).
+  - A body with `remove-unused-params` removals, or a caller of one,
+    kept its slots too, until M8 lowered them (R2873).
   - A package's bodies keep their slots until M9 (R2874), and each
     instance of one is lowered by the concrete pipelines, as before.
   - A parametric body's drop elaboration survives the lowering: a
@@ -513,6 +515,52 @@ Every slice that adds or removes an op bumps the MIR text schema.
 - `imm-arguments`, `remove-unused-params`, `inline-parametric`'s generic
   binding, and `eliminate-dead-symbols` take lowered MIR, beside the slot
   forms they replace.
+- As landed:
+  - A body's removals survive `lower-memory`, the pipeline's and the
+    registered pass's alike: `removed_args` names parameters, which the
+    entry registers bind in order. So the program bodies M7 kept in slot
+    form for removals, about 4,000 across the corpus, now lower before
+    elaboration, with no run output changed.
+  - `remove-unused-params` reads a lowered body: a parameter is used when
+    something reads its entry register (`mir::used_parameters`,
+    `mir::read_entry_registers`), but for the entry's store into an
+    allocation nothing else names, the spill `lower-memory` writes for a
+    by-value parameter, which is dead. Retiring a lowered parameter
+    (`mir::retire_parameters`) erases that spill
+    (`mir::erase_retired_spills`), so the generator a direct call names
+    (`without_removed_arguments`) holds no read of a removed parameter.
+    `tests/mir_passes/remove-unused-params/lowered_unused_argument.mir`
+    finds the slot form's removals.
+  - The views without a callee's removed operands
+    (`without_removed_argument_forwards` and the elaborator's
+    `with_removed_argument_forwards_erased`) erase an allocation only
+    `pop.store`s write through, with those stores, as `mem-2-reg` erases
+    an allocation only stored to (`erase_store_only_allocations`), so
+    `g`'s unused default `Q(11)` in
+    `assets/ok/default_evaluated_at_compile_time.mojo` is evaluated no
+    more. A destroy of the value reads the allocation, so a default whose
+    destruction runs code still runs, as the slot form keeps it.
+  - The parameter-use walk (`unread_parameters`) reads a memory op
+    `lower-memory` writes by its layout alone, as it reads the slot op it
+    replaces: an allocation, a struct or variant GEP, a load, a store, a
+    `pointer.convert`, a destroy, and a `pointer.bitcast` that is a view
+    (between types `LowerLIT` makes one, or between addresses of one
+    struct at other arguments). Any other `pointer.bitcast` is read
+    whole, as the library's `unsafe_bitcast` keeps `VariadicList`'s
+    `elt_is_mutable`. A binder whose read takes a slot is read through the
+    allocation carrying its name.
+  - An erased struct instance lays out a pointer field whose pointee it
+    removed as a pointer to `None`, while a register keeps the template's
+    pointee: `verify::accessible_as` takes either as the other in one
+    address space, for a load, a store, and a `kgen.struct.gep` result.
+  - The lowered splice now keeps the call of a method of a parametric
+    struct, which it bound none of the struct's parameters for.
+  - `imm-arguments` needs no lowered form: `lower-memory` already spills
+    each by-value parameter, which is the local it writes.
+    `eliminate-dead-symbols` reads no slot.
+  - Run before the pipeline, `lower-memory` changes 53 fixtures, each
+    because the lowered splice binds no compile-time parameter, so a
+    generic callee stays a call. That is R2882, which moves the lowering.
 
 ### M9. `lower-lit` lowers memory, as upstream's `LowerLIT` does (R2874)
 

@@ -116,14 +116,29 @@ pub fn types_agree(found: &Ty, expected: &Ty) -> bool {
 }
 
 /// Whether a `pop.load` or `pop.store` moves a value of type `found`
-/// through an address of `element`.
+/// through an address of `element`, or a `kgen.struct.gep` addresses a
+/// field of type `element` as `found`.
 ///
 /// It does when the types agree as the verifier compares them
 /// (`types_compatible`), or when `LowerLIT` makes them one type
-/// ([`mojito_types::types::lit_lowered_type`]).
+/// ([`mojito_types::types::lit_lowered_type`]). A pointer whose pointee an
+/// erased struct instance removed is any pointer in its address space:
+/// the elaborator lays out such a field as a pointer to `None`, since the
+/// layout holds the address alone, while a register keeps the pointee,
+/// origin, and mutability its template spells.
 pub fn accessible_as(found: &Ty, element: &Ty) -> bool {
     use mojito_types::types::lit_lowered_type;
-    types_compatible(found, element) || lit_lowered_type(found) == lit_lowered_type(element)
+    let erased_pointee = |field: &Ty, other: &Ty| {
+        field
+            .pointer_lit_ref()
+            .filter(|field| matches!(field.referent.kind(), mojito_types::types::TyKind::None))
+            .zip(other.pointer_lit_ref())
+            .is_some_and(|(field, other)| field.address_space == other.address_space)
+    };
+    types_compatible(found, element)
+        || lit_lowered_type(found) == lit_lowered_type(element)
+        || erased_pointee(element, found)
+        || erased_pointee(found, element)
 }
 
 mod calls;

@@ -56,7 +56,7 @@ pub(super) fn verify_scope(
     let declaration = declarations.function(name);
     let reduced = match declaration {
         Some(declaration) if !function.removed_args.is_empty() => {
-            let used = crate::mir::used_slots(function, declarations);
+            let used = crate::mir::used_parameters(function, declarations);
             let reported = errors.len();
             for &slot in &function.removed_args {
                 if slot as usize >= function.n_params {

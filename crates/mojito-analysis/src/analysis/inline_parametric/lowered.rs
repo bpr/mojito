@@ -37,7 +37,8 @@
 //! A callee that is both forms at once (no parameter, slot, or
 //! allocation: [`MirFunction::is_lowered`]) is spliced as a lowered one.
 //! A call of any other shape stays a call: one naming a slot-form callee
-//! or one with compile-time parameters, which only the slot form binds; one
+//! or one with compile-time parameters, its own or its struct's, which only
+//! the slot form binds; one
 //! passing a reference where the callee takes the parameter by value, which
 //! `lower-arg-conventions` loads first; and one whose callee raises where
 //! the caller has no error storage to bind it to.
@@ -104,7 +105,10 @@ pub(super) fn inline_call(
     let name = func.0.as_str();
     let callee = callees.body(name).filter(|callee| callee.is_lowered())?;
     let declaration = declarations.function(name)?;
-    if !declaration.param_decls.is_empty() || !admission.admits(declaration, callee, declarations) {
+    if !declaration.param_decls.is_empty()
+        || !mojito_mir::mir::method_owner_params(name, declarations).is_empty()
+        || !admission.admits(declaration, callee, declarations)
+    {
         return None;
     }
     let (dest, raises, args) = (*dest, raises.clone(), args.clone());

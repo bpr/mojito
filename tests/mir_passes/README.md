@@ -58,9 +58,10 @@ below. Labels are `<pass>/<case>.mir`, so the reports hold no machine path.
 A case named `lowered_*` is in lowered form: no slot, one entry register
 per parameter, and memory as `pop.stack_allocation`s, GEPs, loads, and
 stores. `sroa`, `mem-2-reg`, `stack-reuse`, `inline-parametric`,
-`automatic-inline`, and `lower-arg-conventions` read it through their
-lowered forms; `cse`, `canonicalize`, `sccp`, `simplify-cf`, and
-`hoist-trivial-invariants` through the ops' effects.
+`automatic-inline`, `lower-arg-conventions`, and `remove-unused-params`
+read it through their lowered forms; `cse`, `canonicalize`, `sccp`,
+`simplify-cf`, and `hoist-trivial-invariants` through the ops' effects.
+A body's `remove-unused-params` removals survive `lower-memory`.
 Write one from a slot-form case of a concrete body: remove its `drop.var`
 and `consume.var` lines, which concrete MIR holds none of, then
 `mojito opt --pass lower-lit --pass lower-memory case.pre.mir >

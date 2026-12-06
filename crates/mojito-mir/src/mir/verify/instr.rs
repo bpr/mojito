@@ -1974,7 +1974,7 @@ pub(super) fn verify_lowered_memory(
     };
     if let Some(result) = cx.reg_ty(dest)
         && !matches!(result.kind(), TyKind::KgenPointer { element: found, .. }
-            if types_compatible(found, &expected))
+            if super::accessible_as(found, &expected))
     {
         errors.push(format!(
             "{prefix}: {op} result {result} is not a `!kgen.pointer` to {expected}"
@@ -2284,5 +2284,25 @@ mod tests {
             findings(discr(), vec![pointer(variant()), pointer(Ty::int())]).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_pointer_to_an_erased_pointee_is_accessed_as_any_pointer_in_its_space() {
+        use mojito_types::origin::{Mutability, Origin};
+        let pointer_to = |element: Ty, space: AddressSpaceSlot| {
+            Ty::pointer(
+                element,
+                Origin::Untracked { mutable: false },
+                &Mutability::Immutable,
+                space,
+            )
+        };
+        let erased = pointer_to(Ty::none(), AddressSpaceSlot::GENERIC);
+        let kept = pointer_to(Ty::int(), AddressSpaceSlot::GENERIC);
+        assert!(super::super::accessible_as(&kept, &erased));
+        assert!(super::super::accessible_as(&erased, &kept));
+        assert!(!super::super::accessible_as(&Ty::int(), &erased));
+        let elsewhere = pointer_to(Ty::int(), AddressSpaceSlot::Known(1));
+        assert!(!super::super::accessible_as(&elsewhere, &erased));
     }
 }

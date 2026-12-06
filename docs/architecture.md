@@ -452,8 +452,9 @@ opens both concrete pipelines, `POST_ELABORATION_PIPELINE` and
 `MANDATORY_PIPELINE`, so every pass after the elaborator reads lowered
 bodies, as upstream's passes after `LowerLIT` do, and so do the symbol
 passes after them: `dead-argument-elimination` keeps a lowered parameter
-whose entry register something reads (`mir::read_entry_registers`) and
-removes the others' entry registers. The lowered passes compare types
+whose entry register something reads (`mir::read_entry_registers`; the
+entry store into an allocation nothing else names is no read) and
+removes the others' entry registers with those dead spills. The lowered passes compare types
 as `LowerLIT` makes them (`types::lit_lowered_type`), so `lower-memory`
 bitcasts no address between two types that differ only in origins or in
 reading a `!lit.ref.pack` as its pointers, and the use census reads a
@@ -490,9 +491,18 @@ after the pre-elaboration pipeline (`analysis::lower_program_memory`,
 cannot lower whole, and the elaborator rebinds an instance's entry
 registers its concrete types pass differently (`lower_functions_memory`)
 and lowers the slots it spills into an instance at the instance's end
-(`mir::lower_residual_memory`). The pre-elaboration pipeline and an
-imported package's bodies still run on slots until `lower-memory` moves
-before them (`docs/memory-lowering-plan.md`, M8 and M9). The corpus binary's `artifact` group
+(`mir::lower_residual_memory`). A body's `remove-unused-params`
+removals survive the lowering, since they name parameters, which its
+entry registers bind in order. So a lowered generator's reduced view
+(`mir::without_removed_arguments`) erases each removed parameter's dead
+spill, and a lowered caller's view without its callees' removed
+arguments erases the allocations only their dropped operands read,
+as `mem-2-reg` erases an allocation only stored to. The parameter-use
+walk reads a memory op `lower-memory` writes (an allocation, a GEP, a
+load, a store, a reference cast, a view `pointer.bitcast`) by its layout
+alone, as it reads the slot op it replaces. The pre-elaboration pipeline
+and an imported package's bodies still run on slots until `lower-memory`
+moves before them (`docs/memory-lowering-plan.md`, R2882 and M9). The corpus binary's `artifact` group
 compares the production run with the serialized artifact's run per fixture.
 
 `CompiledProgram::emit_mir` serializes the artifact program
@@ -9375,8 +9385,10 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   never uses (R997), upstream's `identifyUnusedArguments`: it records as
   `MirFunction::removed_args` each parameter slot that no instruction or
   handler binding names but to drop a value whose drop
-  runs no code (`mir::used_slots`, `MirDeclarations::drop_runs_no_code`,
-  upstream's `IsTriviallyDeinitable`), and reads the body and declaration
+  runs no code (`mir::used_parameters`, `MirDeclarations::drop_runs_no_code`,
+  upstream's `IsTriviallyDeinitable`), or, in a lowered body, whose entry
+  register nothing reads but its dead spill (`mir::read_entry_registers`),
+  and reads the body and declaration
   with them gone (`mir::without_removed_arguments`,
   `mir::retire_parameters`, `mir::unread_parameters_of`), so a parameter
   only an unused argument's type named is unread too: `fa[n](a: Arr[n])`

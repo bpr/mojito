@@ -55,11 +55,7 @@ pub fn unused_arguments(
     if !reducible(name, function, declaration) {
         return Vec::new();
     }
-    let used = if function.is_lowered_only() {
-        read_entry_registers(function)
-    } else {
-        used_slots(function, declarations)
-    };
+    let used = used_parameters(function, declarations);
     (0..function.n_params)
         .filter(|&slot| {
             !function.deinit_params.get(slot).copied().unwrap_or(true)
@@ -80,35 +76,62 @@ pub fn unused_arguments(
         .collect()
 }
 
-/// The slots `function` uses: those its instructions and handler bindings
-/// name, in its regions too, but a `drop.var` of a slot whose drop runs no
-/// code.
-pub fn used_slots(function: &MirFunction, declarations: &MirDeclarations) -> BTreeSet<VarId> {
-    let trivial = |slot: VarId| {
-        function
-            .var_tys
-            .get(&slot)
-            .or_else(|| function.param_types.get(slot as usize))
-            .is_some_and(|ty| declarations.drop_runs_no_code(ty))
-    };
-    let mut used = BTreeSet::new();
-    collect_used(&function.body, &trivial, &mut used);
-    used
+/// The parameters `function` uses: the slots it names ([`used_slots`]) or,
+/// lowered ([`MirFunction::is_lowered_only`]), the parameters whose entry
+/// register it reads ([`read_entry_registers`]).
+pub fn used_parameters(function: &MirFunction, declarations: &MirDeclarations) -> BTreeSet<VarId> {
+    if function.is_lowered_only() {
+        read_entry_registers(function)
+    } else {
+        used_slots(function, declarations)
+    }
 }
 
 /// The parameters of the lowered body `function` whose entry register an
-/// instruction or terminator reads, in its regions too: upstream's
-/// `DeadArgumentElimination` keeps an argument with a use.
+/// instruction or terminator reads, in its regions too.
+///
+/// Upstream's `DeadArgumentElimination` and `RemoveUnusedParams` keep an
+/// argument with a use. A store of the entry register into an allocation nothing else names
+/// ([`dead_parameter_spills`]) is no use: `lower-memory` spills each
+/// by-value parameter so, and the spill of one the body never reads is
+/// dead, as `mem-2-reg` erases an allocation only stored to.
 pub fn read_entry_registers(function: &MirFunction) -> BTreeSet<VarId> {
-    let mut read = HashSet::new();
-    collect_read_registers(&function.body, &mut read);
+    let mut reads = HashMap::new();
+    count_operand_reads(&function.body, &mut reads);
+    for (value, _) in dead_parameter_spills(function, &reads) {
+        if let Some(count) = reads.get_mut(&value.0) {
+            *count -= 1;
+        }
+    }
     function
         .entry_regs
         .iter()
         .enumerate()
-        .filter(|(_, reg)| read.contains(&reg.0))
+        .filter(|(_, reg)| reads.get(&reg.0).is_some_and(|count| *count > 0))
         .map(|(parameter, _)| parameter as VarId)
         .collect()
+}
+
+/// Erase from the lowered body `function` the spill of each entry
+/// register among `retired`, of a parameter it no longer takes.
+///
+/// A spill is the entry's store into an allocation nothing else names
+/// ([`dead_parameter_spills`]): the store, the allocation, and its type go.
+pub fn erase_retired_spills(function: &mut MirFunction, retired: &[Reg]) {
+    let mut reads = HashMap::new();
+    count_operand_reads(&function.body, &mut reads);
+    let spills: HashMap<u32, u32> = dead_parameter_spills(function, &reads)
+        .into_iter()
+        .filter(|(value, _)| retired.contains(value))
+        .map(|(value, allocation)| (allocation.0, value.0))
+        .collect();
+    if spills.is_empty() {
+        return;
+    }
+    erase_spills(&mut function.body, &spills);
+    function
+        .reg_types
+        .retain(|reg, _| !spills.contains_key(reg));
 }
 
 /// `function` and its `declaration` with the parameter slots `removed` gone.
@@ -506,6 +529,22 @@ fn names_a_place(ty: &Ty) -> bool {
             .any(|argument| matches!(argument, TyArg::Origin(origin, ..) if place(origin))),
         _ => false,
     })
+}
+
+/// The slots `function` uses: those its instructions and handler bindings
+/// name, in its regions too, but a `drop.var` of a slot whose drop runs no
+/// code.
+fn used_slots(function: &MirFunction, declarations: &MirDeclarations) -> BTreeSet<VarId> {
+    let trivial = |slot: VarId| {
+        function
+            .var_tys
+            .get(&slot)
+            .or_else(|| function.param_types.get(slot as usize))
+            .is_some_and(|ty| declarations.drop_runs_no_code(ty))
+    };
+    let mut used = BTreeSet::new();
+    collect_used(&function.body, &trivial, &mut used);
+    used
 }
 
 /// Add to `used` each slot `blocks` and their regions use ([`used_slots`]),
@@ -981,11 +1020,14 @@ fn erase_stored_slots(blocks: &mut MirBlock, erased: &HashSet<u32>) {
 }
 
 /// Remove from `blocks` and their regions each instruction that defines
-/// only `erased` registers.
+/// only `erased` registers, and each store through an erased allocation.
 fn erase_results(block: &mut MirBlock, erased: &HashSet<u32>) {
     block.instrs.retain_mut(|instruction| {
         for region in instruction_regions_mut(instruction) {
             erase_results(region, erased);
+        }
+        if let MirInstr::PopStore { pointer, .. } = instruction {
+            return !erased.contains(&pointer.0);
         }
         let mut results = Vec::new();
         instruction_result_regs(instruction, &mut results);
@@ -993,15 +1035,147 @@ fn erase_results(block: &mut MirBlock, erased: &HashSet<u32>) {
     });
 }
 
-/// Collect into `read` every register `block` reads, its regions included.
-fn collect_read_registers(block: &MirBlock, read: &mut HashSet<u32>) {
+/// Count into `reads` how many times `block` and its regions read each
+/// register, its terminators included.
+fn count_operand_reads(block: &MirBlock, reads: &mut HashMap<u32, u32>) {
     let mut operands = Vec::new();
     for instruction in &block.instrs {
         instruction_operand_regs(instruction, &mut operands);
         for region in instruction_regions(instruction) {
-            collect_read_registers(region, read);
+            count_operand_reads(region, reads);
         }
     }
     operands.extend(terminator_regs(&block.term));
-    read.extend(operands.into_iter().map(|reg| reg.0));
+    for reg in operands {
+        *reads.entry(reg.0).or_default() += 1;
+    }
+}
+
+/// Each store, as its value and allocation, of an entry register of the
+/// lowered body `function` into an allocation that store alone names, by
+/// the read counts `reads`: the spill of a parameter nothing reads.
+fn dead_parameter_spills(function: &MirFunction, reads: &HashMap<u32, u32>) -> Vec<(Reg, Reg)> {
+    fn walk(block: &MirBlock, allocations: &mut HashSet<u32>, stores: &mut Vec<(Reg, Reg)>) {
+        for instruction in &block.instrs {
+            match instruction {
+                MirInstr::StackAllocation { dest, .. } => {
+                    allocations.insert(dest.0);
+                }
+                MirInstr::PopStore { value, pointer } => stores.push((*value, *pointer)),
+                _ => {}
+            }
+            for region in instruction_regions(instruction) {
+                walk(region, allocations, stores);
+            }
+        }
+    }
+    if function.entry_regs.is_empty() {
+        return Vec::new();
+    }
+    let entries: HashSet<u32> = function.entry_regs.iter().map(|reg| reg.0).collect();
+    let mut allocations = HashSet::new();
+    let mut stores = Vec::new();
+    walk(&function.body, &mut allocations, &mut stores);
+    stores.retain(|(value, pointer)| {
+        entries.contains(&value.0)
+            && allocations.contains(&pointer.0)
+            && reads.get(&pointer.0) == Some(&1)
+    });
+    stores
+}
+
+/// Remove from `block` and its regions each allocation `spills` names and
+/// the store into it of the entry register it maps to.
+fn erase_spills(block: &mut MirBlock, spills: &HashMap<u32, u32>) {
+    block.instrs.retain(|instruction| match instruction {
+        MirInstr::StackAllocation { dest, .. } => !spills.contains_key(&dest.0),
+        MirInstr::PopStore { value, pointer } => spills.get(&pointer.0) != Some(&value.0),
+        _ => true,
+    });
+    for instruction in &mut block.instrs {
+        for region in instruction_regions_mut(instruction) {
+            erase_spills(region, spills);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::MirTerm;
+
+    /// A lowered body of two `Int` parameters, each spilled by its entry
+    /// store, of which it reads only the second's allocation.
+    fn spilled_parameters() -> MirFunction {
+        let ty = |reg: u32| {
+            let int = Ty::int();
+            (
+                reg,
+                if reg % 2 == 1 {
+                    Ty::kgen_pointer(int, mojito_types::types::AddressSpaceSlot::GENERIC)
+                } else {
+                    int
+                },
+            )
+        };
+        MirFunction {
+            n_params: 2,
+            entry_regs: vec![Reg(0), Reg(2)],
+            param_types: vec![Ty::int(), Ty::int()],
+            owned_params: vec![false, false],
+            deinit_params: vec![false, false],
+            ref_params: vec![false, false],
+            n_regs: 5,
+            reg_types: (0..5).map(ty).collect(),
+            body: MirBlock {
+                instrs: vec![
+                    MirInstr::StackAllocation {
+                        dest: Reg(1),
+                        name: Some("a".to_string()),
+                    },
+                    MirInstr::PopStore {
+                        value: Reg(0),
+                        pointer: Reg(1),
+                    },
+                    MirInstr::StackAllocation {
+                        dest: Reg(3),
+                        name: Some("b".to_string()),
+                    },
+                    MirInstr::PopStore {
+                        value: Reg(2),
+                        pointer: Reg(3),
+                    },
+                    MirInstr::PopLoad {
+                        dest: Reg(4),
+                        pointer: Reg(3),
+                    },
+                ],
+                term: MirTerm::Return(Some(Reg(4))),
+            },
+            ..MirFunction::default()
+        }
+    }
+
+    #[test]
+    fn a_parameter_only_spilled_is_unread() {
+        assert_eq!(
+            read_entry_registers(&spilled_parameters()),
+            BTreeSet::from([1])
+        );
+    }
+
+    #[test]
+    fn retiring_a_lowered_parameter_erases_its_spill() {
+        let mut function = spilled_parameters();
+        crate::mir::retire_parameters(&mut function, &BTreeSet::from([0]));
+        assert_eq!(function.entry_regs, vec![Reg(2)]);
+        assert!(!function.reg_types.contains_key(&1));
+        assert!(function.body.instrs.iter().all(|instruction| !matches!(
+            instruction,
+            MirInstr::StackAllocation { dest: Reg(1), .. }
+                | MirInstr::PopStore { value: Reg(0), .. }
+        )));
+        // The read parameter's spill stays.
+        assert_eq!(function.body.instrs.len(), 3);
+    }
 }

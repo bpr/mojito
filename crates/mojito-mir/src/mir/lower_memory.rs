@@ -89,25 +89,19 @@ pub fn lower_functions_memory(
 /// it, a `pointer.destroy` of any other), and a copy of a symbolic type a
 /// `value.copy` of the loaded value. A body some op of which the lowering
 /// cannot address keeps its slots, which the concrete pipelines lower in
-/// each instance.
+/// each instance. A body's `remove-unused-params` removals stay: each
+/// removed argument names a parameter, which its entry register binds in
+/// the same position, and the elaborator erases a call's forwards to one
+/// through the loads and allocations that carry them.
 pub fn lower_parametric_functions_memory(
     functions: &mut [(String, MirFunction)],
     declarations: &MirDeclarations,
 ) -> Vec<usize> {
     let bindings = function_bindings(functions, declarations);
-    let removing: HashSet<String> = functions
-        .iter()
-        .filter(|(_, function)| !function.removed_args.is_empty())
-        .map(|(name, _)| name.clone())
-        .collect();
     functions
         .iter_mut()
         .enumerate()
-        .filter(|(_, (_, function))| {
-            !function.is_lowered_only()
-                && !removes_parameters(function)
-                && !calls_any(&function.body, &removing)
-        })
+        .filter(|(_, (_, function))| !function.is_lowered_only())
         .filter_map(|(at, (name, function))| {
             let unsupported = count_unsupported(&function.body);
             let mut lowered = function.clone();
@@ -280,12 +274,6 @@ fn lower_function(
     function.var_names.clear();
     function.var_tys.clear();
     function.ref_bindings.clear();
-    // A concrete instance removes no argument; a generator's removals name
-    // its parameters, which the elaborator reads.
-    if !parametric {
-        function.removed_args.clear();
-        function.callee_removed_args.clear();
-    }
     for (_, origin) in function.spans.0.values_mut() {
         *origin = None;
     }
@@ -1350,31 +1338,6 @@ fn function_bindings(
             )
         })
         .collect()
-}
-
-/// Whether `block` or its regions call one of `callees`.
-fn calls_any(block: &MirBlock, callees: &HashSet<String>) -> bool {
-    block.instrs.iter().any(|instruction| {
-        let callee = match instruction {
-            MirInstr::Call { func, .. } => Some(func.0.as_str()),
-            MirInstr::MethodCall { resolved, .. } => resolved.as_deref(),
-            _ => None,
-        };
-        callee.is_some_and(|callee| callees.contains(callee))
-            || instruction_regions(instruction)
-                .into_iter()
-                .any(|region| calls_any(region, callees))
-    })
-}
-
-/// Whether `remove-unused-params` removed one of `function`'s parameters,
-/// or recorded a callee's removals it relied on: its removals name slots,
-/// which the elaborator erases from each instance's slot form.
-const fn removes_parameters(function: &MirFunction) -> bool {
-    !function.removed_params.is_empty()
-        || !function.removed_args.is_empty()
-        || !function.callee_removed_params.is_empty()
-        || !function.callee_removed_args.is_empty()
 }
 
 /// How many `unsupported` ops `block` and its regions hold.
