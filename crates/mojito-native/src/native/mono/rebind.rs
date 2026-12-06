@@ -7,7 +7,10 @@
 //! elaborator asserts each surviving rebind's two types equal as LLVM
 //! translation sees them (`NoneType` is its `!kgen.none` field) and erases
 //! it, as upstream's `processRebindOp` does: an untaken arm's rebind is never
-//! judged, and a mismatch fails the instance. A rebind of a constant that
+//! judged, and a mismatch fails the instance. The rebind of an address whose
+//! pointees `LowerLIT` still types apart becomes a `pop.pointer.bitcast`,
+//! since the loads and stores through it read the storage at the rebind's
+//! type. A rebind of a constant that
 //! other instructions read too becomes that constant at the rebind's type,
 //! as `kgen.rebind` folds over a constant attribute: the folder keeps one
 //! constant per value, so the constant is not the rebind's alone to retype.
@@ -29,7 +32,9 @@ impl Specializer<'_> {
     /// a `SIMD` built from its storage (`Self(mlir_value=...)`), built from
     /// a `SIMD`, is the `SIMD`; a root a `copy` defines passes that type on
     /// to the copied register when only the copy reads it
-    /// ([`collect_copies`]). A rebind of a constant others read too
+    /// ([`collect_copies`]), and a root a load defines reads through its
+    /// address bitcast to that type ([`retype_loaded_roots`]). A rebind of
+    /// a constant others read too
     /// ([`shared_constants`]) becomes the constant at its own type instead.
     pub(super) fn discharge_rebinds(
         &self,
@@ -91,7 +96,11 @@ impl Specializer<'_> {
                 })
                 .flatten()
                 .collect();
+            let roots: HashSet<u32> = retyped.iter().map(|(reg, _)| *reg).collect();
             function.reg_types.extend(retyped);
+            let mut body = std::mem::take(&mut function.body);
+            retype_loaded_roots(&mut body, function, &roots);
+            function.body = body;
             rename_blocks(&mut function.body, &aliases);
         }
         Ok(())
@@ -140,6 +149,9 @@ fn judge_blocks(
                 Some(k) if reg_types.get(&value.0) != reg_types.get(&dest.0) => {
                     judged.push(MirInstr::Const { dest, k: k.clone() });
                 }
+                _ if retypes_address(reg_types, value, dest) => {
+                    judged.push(MirInstr::PointerBitcast { dest, value });
+                }
                 _ => {
                     aliases.insert(dest.0, value);
                 }
@@ -150,6 +162,75 @@ fn judge_blocks(
     }
     block.instrs = judged;
     Ok(())
+}
+
+/// Bitcast the address of each `pop.load` of `block` and its regions
+/// that defines one of the `roots` a chain of rebinds retyped, when the
+/// root's type is no longer its address's pointee as `LowerLIT` types it:
+/// the load reads the storage at the type the program reads it at.
+fn retype_loaded_roots(block: &mut MirBlock, function: &mut MirFunction, roots: &HashSet<u32>) {
+    let mut out = Vec::with_capacity(block.instrs.len());
+    for mut instruction in std::mem::take(&mut block.instrs) {
+        for region in instruction_regions_mut(&mut instruction) {
+            retype_loaded_roots(region, function, roots);
+        }
+        if let MirInstr::PopLoad { dest, pointer } = &mut instruction
+            && roots.contains(&dest.0)
+            && let (Some(value_ty), Some(pointer_ty)) = (
+                function.reg_types.get(&dest.0).cloned(),
+                function.reg_types.get(&pointer.0).cloned(),
+            )
+            && let Some((element, space)) = pointer_ty
+                .kind()
+                .address_parts()
+                .map(|(element, space)| (element.clone(), space))
+            && !mojito_mir::mir::verify::accessible_as(&value_ty, &element)
+        {
+            let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
+            let mut address = *pointer;
+            if !matches!(
+                pointer_ty.kind(),
+                mojito_types::types::TyKind::KgenPointer { .. }
+            ) {
+                let converted = mojito_mir::mir::fresh_register(
+                    function,
+                    Ty::kgen_pointer(element, space.clone()),
+                    span.as_ref(),
+                );
+                out.push(MirInstr::PointerConvert {
+                    dest: converted,
+                    value: address,
+                });
+                address = converted;
+            }
+            let viewed = mojito_mir::mir::fresh_register(
+                function,
+                Ty::kgen_pointer(value_ty, space),
+                span.as_ref(),
+            );
+            out.push(MirInstr::PointerBitcast {
+                dest: viewed,
+                value: address,
+            });
+            *pointer = viewed;
+        }
+        out.push(instruction);
+    }
+    block.instrs = out;
+}
+
+/// Whether the rebind of the address `value` to `dest` retypes the storage
+/// a load or store reads through it: both are `!kgen.pointer`s whose
+/// pointees agree only as LLVM translation sees them, not as `LowerLIT`
+/// types them (`View[True, o]` and `View[False, o]`).
+fn retypes_address(reg_types: &HashMap<u32, Ty>, value: Reg, dest: Reg) -> bool {
+    let pointee = |reg: Reg| match reg_types.get(&reg.0).map(Ty::kind) {
+        Some(mojito_types::types::TyKind::KgenPointer { element, .. }) => Some(element),
+        _ => None,
+    };
+    pointee(value)
+        .zip(pointee(dest))
+        .is_some_and(|(input, result)| !mojito_mir::mir::verify::accessible_as(result, input))
 }
 
 /// The constant each register of `function` defined once by a `const`

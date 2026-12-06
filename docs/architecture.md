@@ -498,9 +498,13 @@ and `imm-arguments` are gone: no body reaches a pass after `lower-lit` in
 slot form, and a body the lowering could not lower whole would keep its
 slots, untouched by those passes, until the concrete pipelines lower each
 instance. The elaborator rebinds an instance's entry
-registers its concrete types pass differently (`lower_functions_memory`)
-and lowers the slots it spills into an instance at the instance's end
-(`mir::lower_residual_memory`). A body's `remove-unused-params`
+registers its concrete types pass differently (`lower_functions_memory`),
+and what it adds to an instance of a lowered body is lowered ops, as
+upstream's elaborator only ever sees lowered memory: a value it spills to
+pass by address lies in a `pop.stack_allocation` of its own, stored and
+converted to the reference the call passes (`mir::spill_to_allocation`),
+and a reference it reads is a `pop.load`. So that instance is lowered MIR,
+and the elaborator fails one that keeps a slot. A body's `remove-unused-params`
 removals survive the lowering, since they name parameters, which its
 entry registers bind in order. So a lowered generator's reduced view
 (`mir::without_removed_arguments`) erases each removed parameter's dead
@@ -2222,9 +2226,13 @@ elaborator closes to the field's `Proj::Field` per instance. A body
 `lower-memory` lowers before the elaborator carries each step as `LowerLIT`
 lowers it (R2880): a `Proj::Rebind` step is a `MirInstr::Rebind` of the
 step's `!kgen.pointer`, which `discharge_rebinds` judges by its pointees
-(`verify::rebound_types`), and a `Proj::FieldAt` step a `kgen.struct.gep`
-whose `types::FieldIndex` is the step's parameter, which substitution closes
-to a known index; a `Variant` step at a parameter alternative is likewise a
+(`verify::rebound_types`) and erases, or makes a `pop.pointer.bitcast` when
+`LowerLIT` still types the pointees apart (`View[True, o]` and
+`View[False, o]`), since the accesses through it read the storage at the
+rebind's type; a value rebind's retyped root a `pop.load` defines likewise
+loads through its address bitcast to the new type. A `Proj::FieldAt` step is
+a `kgen.struct.gep` whose `types::FieldIndex` is the step's parameter, which
+substitution closes to a known index; a `Variant` step at a parameter alternative is likewise a
 `pop.variant.bitcast` at its `types::VariantIndex`.
 Every generic `def` is a template, whatever its binders — type parameters,
 scalar or aggregate value parameters, type packs, and value packs alike: a

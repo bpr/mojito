@@ -68,6 +68,8 @@ pub(super) struct FrameSlots<'a> {
     pub(super) n_vars: &'a mut usize,
     pub(super) var_names: &'a mut Vec<String>,
     pub(super) var_tys: &'a mut HashMap<VarId, Ty>,
+    /// Whether the function is lowered MIR ([`FrameTables::lowered`]).
+    pub(super) lowered: bool,
 }
 
 impl FrameTables for FrameSlots<'_> {
@@ -81,6 +83,10 @@ impl FrameTables for FrameSlots<'_> {
         self.var_names.push(name);
         self.var_tys.insert(slot, ty);
         slot
+    }
+
+    fn lowered(&self) -> bool {
+        self.lowered
     }
 }
 

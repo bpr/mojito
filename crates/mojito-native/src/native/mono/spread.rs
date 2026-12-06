@@ -276,9 +276,8 @@ const fn spread_operands(instruction: &mut MirInstr) -> Option<SpreadOperands<'_
 
 /// Expand each `kgen.struct.load_indirect` of `blocks` over a bound
 /// literal struct of `!kgen.pointer`s into a load through each pointer
-/// (its `struct.extract`, converted to a `!lit.ref`, then `ref.read`)
-/// and the `struct.create` of the values' literal struct, as upstream's
-/// LLVM lowering loads each pointer.
+/// (its `struct.extract`, then `pop.load`) and the `struct.create` of the
+/// values' literal struct, as upstream's LLVM lowering loads each pointer.
 fn expand_load_indirect(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
     let mut index = 0;
     while index < block.instrs.len() {
@@ -307,7 +306,7 @@ fn expand_load_indirect(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
             }
             register
         };
-        let mut reads = Vec::with_capacity(elements.len() * 4 + 1);
+        let mut reads = Vec::with_capacity(elements.len() * 2 + 1);
         let mut values = Vec::with_capacity(elements.len());
         for (element_index, element) in elements.iter().enumerate() {
             let pointer = fresh(Ty::kgen_pointer(
@@ -319,20 +318,10 @@ fn expand_load_indirect(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
                 base: pack,
                 index: element_constant(element_index),
             });
-            let reference = fresh(Ty::lit_ref(mojito_types::origin::RefTy {
-                referent: element.clone(),
-                origin: mojito_types::origin::Origin::Untracked { mutable: false },
-                mutability: mojito_types::origin::Mutability::Immutable,
-                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-            }));
-            reads.push(MirInstr::PointerConvert {
-                dest: reference,
-                value: pointer,
-            });
             let value = fresh(element.clone());
-            reads.push(MirInstr::ReadRef {
+            reads.push(MirInstr::PopLoad {
                 dest: value,
-                reference,
+                pointer,
             });
             values.push(value);
         }

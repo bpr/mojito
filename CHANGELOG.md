@@ -1505,6 +1505,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The elaborator writes lowered ops into an instance of a lowered body: a
+  value it spills to pass by address lies in a `pop.stack_allocation` of
+  its own, and a reference it reads is a `pop.load`, as upstream's
+  elaborator only ever sees lowered memory. The instance's leftover slots
+  are no longer lowered after the fact (R2890).
+
 - The elaborator finds the constant each register of a body holds through an index of the instructions defining it, rather than scanning the whole body once per register, so `assets/extensions/ok/union_many_cases.mojo` compiles in 25 s in release instead of 83 s. The `canonicalize` cost R2878 filed for that fixture no longer reproduces: post-elaboration takes 3 s and grows linearly with its case count.
 
 - `lower-lit` now lowers memory itself, as upstream's `LowerLIT` does

@@ -136,20 +136,34 @@ pub fn lower_parametric_function_memory(
     lowered
 }
 
-/// Lower the slots and slot ops the elaborator wrote into `function`, named
-/// `name`, an instance of a body lowered before elaboration.
+/// The lowered ops that spill `value`, of type `ty`, to fresh storage of
+/// a lowered body, addressed as `reference`, a `!lit.ref` to `ty`.
 ///
-/// Such a slot holds a value it spilled to pass by address, a variadic
-/// call's packed elements, or a read through a reference. Each slot is a
-/// local allocation, and the entry registers stay. A load or store the instance's types make a view, of
-/// another origin or mutability than its storage's, goes through a
-/// `pop.pointer.bitcast`, as the lowering of a concrete body writes it.
-pub fn lower_residual_memory(
-    name: &str,
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-) {
-    lower_function(name, function, declarations, &HashMap::new(), false);
+/// They are the storage's `pop.stack_allocation`, the `pop.store` of
+/// `value`, and the `pointer.convert` of its address, as `lower-memory`
+/// lowers a temporary slot's `var.store` and `ref.make`. `fresh` mints a
+/// register of a type.
+pub fn spill_to_allocation(
+    value: Reg,
+    ty: &Ty,
+    reference: Reg,
+    fresh: &mut impl FnMut(Ty) -> Reg,
+) -> [MirInstr; 3] {
+    let allocation = fresh(kgen_pointer(ty.clone()));
+    [
+        MirInstr::StackAllocation {
+            dest: allocation,
+            name: None,
+        },
+        MirInstr::PopStore {
+            value,
+            pointer: allocation,
+        },
+        MirInstr::PointerConvert {
+            dest: reference,
+            value: allocation,
+        },
+    ]
 }
 
 /// Rebind each entry register of `function`, a body lowered before the
@@ -225,39 +239,18 @@ fn lower_function(
     bindings: &HashMap<String, Vec<ParameterBinding>>,
     parametric: bool,
 ) {
-    // A body lowered before, whose entry registers bind its parameters,
-    // holds slots only where the elaborator spilled a value of an
-    // instance: each is a local, allocated as any other.
-    let residual = !function.entry_regs.is_empty()
-        || function
-            .error_slot
-            .is_some_and(|slot| slot.address().is_some())
-        || crate::mir::ir::holds_allocation(&function.body);
     let Placement {
         declared,
         named,
         looped,
-    } = declared_here(
-        &function.body,
-        if residual { 0 } else { function.n_params },
-        function.error_slot,
-    );
+    } = declared_here(&function.body, function.n_params, function.error_slot);
     let in_loop = looped.values().flatten().copied().collect();
     let index_consts = index_constants(&function.body);
     let mut body = std::mem::take(&mut function.body);
     let reg_types = std::mem::take(&mut function.reg_types);
-    let locals = residual.then(|| MirFunction {
-        n_params: 0,
-        entry_regs: Vec::new(),
-        param_types: Vec::new(),
-        owned_params: Vec::new(),
-        deinit_params: Vec::new(),
-        ref_params: Vec::new(),
-        ..function.clone()
-    });
     let (entry_regs, error_slot, n_regs, reg_types) = {
         let mut lowering = Lowering {
-            function: locals.as_ref().unwrap_or(function),
+            function,
             declarations,
             bindings,
             parametric,
@@ -288,9 +281,7 @@ fn lower_function(
     function.body = body;
     function.n_regs = n_regs;
     function.reg_types = reg_types;
-    if !residual {
-        function.entry_regs = entry_regs;
-    }
+    function.entry_regs = entry_regs;
     function.error_slot = error_slot;
     function.n_vars = 0;
     function.var_names.clear();

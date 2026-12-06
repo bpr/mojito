@@ -413,6 +413,7 @@ impl Specializer<'_> {
                 n_vars: tables.n_vars,
                 var_names: tables.var_names,
                 var_tys: tables.var_tys,
+                lowered: self.lowered_body,
             },
             false,
         )?;

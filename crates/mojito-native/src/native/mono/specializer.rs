@@ -74,6 +74,7 @@ impl<'a> Specializer<'a> {
             closure_captures: HashMap::new(),
             enclosing: Bindings::default(),
             unreached_failures: HashMap::new(),
+            lowered_body: false,
             nested_generators: HashMap::new(),
         }
     }
@@ -333,7 +334,9 @@ impl<'a> Specializer<'a> {
             .collect();
         let (result, postlude) = result_adapter
             .take()
-            .and_then(|adapter| read_reference_result(function, *dest, adapter.constructor))
+            .and_then(|adapter| {
+                read_reference_result(function, *dest, adapter.constructor, self.lowered_body)
+            })
             .unwrap_or((*dest, Vec::new()));
         *instruction = MirInstr::Call {
             dest: result,
@@ -352,11 +355,11 @@ impl<'a> Specializer<'a> {
     /// Pass the `deinit` receiver of a direct call of `target` (a template
     /// or one of its instances), the owned value an indirect call of the
     /// method's value passed, as the storage upstream's call consumes, its
-    /// `DeinitMem` operand: a memory-only value moves into a fresh slot
+    /// `DeinitMem` operand: a memory-only value moves into fresh storage
     /// whose mutable reference replaces `operand`, and the call ends that
-    /// slot. A register-passable value, or a reference already, is the
-    /// operand itself. It gives the instructions that address the value,
-    /// to precede the call.
+    /// storage ([`Self::spill_operand`]). A register-passable value, or a
+    /// reference already, is the operand itself. It gives the instructions
+    /// that address the value, to precede the call.
     fn address_deinit_receiver(
         &self,
         target: &str,
@@ -372,17 +375,6 @@ impl<'a> Specializer<'a> {
         if matches!(ty.kind(), TyKind::Ref(_)) || self.source.declarations.register_passable(&ty) {
             return None;
         }
-        let slot = VarId::try_from(function.n_vars).ok()?;
-        function.n_vars += 1;
-        function
-            .var_names
-            .push(format!("$deinit_receiver_r{}", operand.0));
-        function.var_tys.insert(slot, ty.clone());
-        let span = function
-            .spans
-            .0
-            .get(&operand.0)
-            .map(|(span, _)| span.clone());
         let handle = TyKind::Ref(mojito_types::origin::RefTy {
             referent: ty.clone(),
             origin: mojito_types::origin::Origin::Untracked { mutable: true },
@@ -390,28 +382,22 @@ impl<'a> Specializer<'a> {
             address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
         })
         .into();
-        let reference = mojito_mir::mir::fresh_register(function, handle, span.as_ref());
-        let store = MirInstr::DefVar {
-            var: slot,
-            src: *operand,
-            binding_ty: Some(ty.clone()),
-            in_place: false,
-        };
-        let address = MirInstr::MakeRef {
-            dest: reference,
-            place: MirPlace::root(slot, Some(ty)),
-        };
-        *operand = reference;
-        Some(vec![store, address])
+        self.spill_operand(
+            function,
+            operand,
+            (ty, handle),
+            format!("$deinit_receiver_r{}", operand.0),
+        )
     }
 
     /// Pass the source of each copy constructor's call in `block`, of the
     /// body `function`, that holds a memory-only value in a register (a
     /// promoted parameter's) as the storage its `read copy: Self` takes:
-    /// the value's bits go to a fresh slot whose immutable reference the
-    /// call passes, as upstream materializes a temporary for a value passed
-    /// to a `read` parameter of a memory-only type. The register keeps the
-    /// value; the slot, which only the copy reads, destroys nothing.
+    /// the value's bits go to fresh storage whose immutable reference the
+    /// call passes ([`Self::spill_operand`]), as upstream materializes a
+    /// temporary for a value passed to a `read` parameter of a memory-only
+    /// type. The register keeps the value; the storage, which only the copy
+    /// reads, destroys nothing.
     fn address_copied_values(&self, function: &mut MirFunction, block: &mut MirBlock) {
         let mut out = Vec::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
@@ -431,16 +417,7 @@ impl<'a> Specializer<'a> {
                 && let Some(ty) = function.reg_types.get(&operand.0).cloned()
                 && !matches!(ty.kind(), TyKind::Ref(_))
                 && !self.source.declarations.register_passable(&ty)
-                && let Ok(slot) = VarId::try_from(function.n_vars)
             {
-                function.n_vars += 1;
-                function.var_names.push(format!("$copied_r{}", operand.0));
-                function.var_tys.insert(slot, ty.clone());
-                let span = function
-                    .spans
-                    .0
-                    .get(&operand.0)
-                    .map(|(span, _)| span.clone());
                 let handle = TyKind::Ref(mojito_types::origin::RefTy {
                     referent: ty.clone(),
                     origin: mojito_types::origin::Origin::Untracked { mutable: false },
@@ -448,22 +425,62 @@ impl<'a> Specializer<'a> {
                     address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
                 })
                 .into();
-                let reference = mojito_mir::mir::fresh_register(function, handle, span.as_ref());
-                out.push(MirInstr::DefVar {
-                    var: slot,
-                    src: *operand,
-                    binding_ty: Some(ty.clone()),
-                    in_place: false,
-                });
-                out.push(MirInstr::MakeRef {
-                    dest: reference,
-                    place: MirPlace::root(slot, Some(ty)),
-                });
-                *operand = reference;
+                let name = format!("$copied_r{}", operand.0);
+                out.extend(
+                    self.spill_operand(function, operand, (ty, handle), name)
+                        .unwrap_or_default(),
+                );
             }
             out.push(instruction);
         }
         block.instrs = out;
+    }
+
+    /// Spill the value `operand` holds, of type `ty`, to fresh storage of
+    /// `function`'s and replace `operand` by a reference of type `handle`
+    /// to it: the instructions that address the value. A lowered body's
+    /// storage is a `pop.stack_allocation`
+    /// ([`mojito_mir::mir::spill_to_allocation`]); any other body's is a
+    /// slot named `name`, which `lower-memory` lowers so.
+    fn spill_operand(
+        &self,
+        function: &mut MirFunction,
+        operand: &mut Reg,
+        (ty, handle): (Ty, Ty),
+        name: String,
+    ) -> Option<Vec<MirInstr>> {
+        let span = function
+            .spans
+            .0
+            .get(&operand.0)
+            .map(|(span, _)| span.clone());
+        let reference = mojito_mir::mir::fresh_register(function, handle, span.as_ref());
+        if self.lowered_body {
+            let value = std::mem::replace(operand, reference);
+            return Some(
+                mojito_mir::mir::spill_to_allocation(value, &ty, reference, &mut |ty| {
+                    mojito_mir::mir::fresh_register(function, ty, span.as_ref())
+                })
+                .into(),
+            );
+        }
+        let slot = VarId::try_from(function.n_vars).ok()?;
+        let value = std::mem::replace(operand, reference);
+        function.n_vars += 1;
+        function.var_names.push(name);
+        function.var_tys.insert(slot, ty.clone());
+        Some(vec![
+            MirInstr::DefVar {
+                var: slot,
+                src: value,
+                binding_ty: Some(ty.clone()),
+                in_place: false,
+            },
+            MirInstr::MakeRef {
+                dest: reference,
+                place: MirPlace::root(slot, Some(ty)),
+            },
+        ])
     }
 
     /// Rewrite the subscript read `instruction` of `accessor`, whose
@@ -508,7 +525,9 @@ impl<'a> Specializer<'a> {
         else {
             return postlude;
         };
-        let Some((reference, postlude)) = read_reference_result(function, dest, None) else {
+        let Some((reference, postlude)) =
+            read_reference_result(function, dest, None, self.lowered_body)
+        else {
             return postlude;
         };
         *result = reference;
@@ -1091,7 +1110,9 @@ impl<'a> Specializer<'a> {
         let index = self.instance_index[key];
         self.states[index] = InstanceState::Active;
         self.reference_frames.push(Vec::new());
+        let enclosing_lowered = self.lowered_body;
         let result = self.materialize_body(key, bindings);
+        self.lowered_body = enclosing_lowered;
         self.references[index] = self.reference_frames.pop().unwrap_or_default();
         self.states[index] = if result.is_ok() {
             InstanceState::Completed
@@ -1137,6 +1158,7 @@ impl<'a> Specializer<'a> {
                 construct: findings.join("; "),
             });
         }
+        self.lowered_body = template.is_lowered_only();
         // Each direct call of a generator that removed an argument passes
         // it no operand, as upstream's `RemoveUnusedParams` rewrote the call
         // to name the clone without it, so the instance computes none, nor
@@ -1214,7 +1236,6 @@ impl<'a> Specializer<'a> {
             }
         };
         let unreached_failures = std::mem::take(&mut self.unreached_failures);
-        let lowered = function.is_lowered_only();
         function.removed_params.clear();
         function.callee_removed_params.clear();
         function.callee_removed_args.clear();
@@ -1236,6 +1257,7 @@ impl<'a> Specializer<'a> {
                 n_vars: &mut function.n_vars,
                 var_names: &mut function.var_names,
                 var_tys: &mut function.var_tys,
+                lowered: self.lowered_body,
             },
             true,
         );
@@ -1321,10 +1343,15 @@ impl<'a> Specializer<'a> {
         // A register move whose type names no `__moveinit__` moves its
         // bits.
         mojito_mir::mir::forward_unnamed_moves(&mut function);
-        // What the instance spilled to storage, in a body lowered before
-        // elaboration, is lowered as the rest was.
-        if lowered {
-            mojito_mir::mir::lower_residual_memory(&name, &mut function, &self.source.declarations);
+        // A lowered body's instance is lowered MIR, which holds no slot.
+        if self.lowered_body && !function.is_lowered() {
+            return Err(self.error(
+                Some(&key.template),
+                format!(
+                    "the instance of a lowered body keeps {} variable slots",
+                    function.n_vars
+                ),
+            ));
         }
         ensure_concrete_function(&key.template, &name, &function)?;
         self.output_positions
@@ -4868,6 +4895,7 @@ impl<'a> Specializer<'a> {
                         || self.source.declarations.drop_runs_no_code(ty)
                 },
                 instance: true,
+                lowered: self.lowered_body,
             },
         );
     }
@@ -5882,13 +5910,15 @@ fn reads_register(block: &MirBlock, register: Reg) -> bool {
 /// The read of the reference a call's fresh destination receives, and its
 /// copy into `dest`, which held the value: a method's reference result read
 /// in a value context, as lowering reads one (`MirInstr::CopyValue`), its
-/// copy naming `constructor` once lifecycle naming runs. Returns the fresh
+/// copy naming `constructor` once lifecycle naming runs. The read is a
+/// `ref.read`, a `pop.load` in a `lowered` body. Returns the fresh
 /// destination and the instructions that follow the call, or `None` where
 /// `dest` has no type.
 fn read_reference_result(
     function: &mut MirFunction,
     dest: Reg,
     constructor: Option<SymbolRef>,
+    lowered: bool,
 ) -> Option<(Reg, Vec<MirInstr>)> {
     let value_ty = function.reg_types.get(&dest.0).cloned()?;
     let span = function.spans.0.get(&dest.0).cloned();
@@ -5911,9 +5941,16 @@ fn read_reference_result(
     Some((
         reference,
         vec![
-            MirInstr::ReadRef {
-                dest: read,
-                reference,
+            if lowered {
+                MirInstr::PopLoad {
+                    dest: read,
+                    pointer: reference,
+                }
+            } else {
+                MirInstr::ReadRef {
+                    dest: read,
+                    reference,
+                }
             },
             MirInstr::CopyValue {
                 dest,

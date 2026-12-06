@@ -524,13 +524,17 @@ Every slice that adds or removes an op bumps the MIR text schema.
     value entry stored to a fresh allocation, or an address entry
     loaded), as upstream's `LowerCallingConventions` rebinds an
     instance's arguments.
-  - The slots the elaborator still writes into an instance (spills,
-    captures, lifecycle calls, `spread.rs`'s collector reads) are lowered
-    at the instance's end by `mir::lower_residual_memory`, beside the
-    lowered ops the generator held, and that lowering bitcasts a load or
-    store the instance's types make a view. So `specializer.rs`,
-    `spread.rs`, and `substitute.rs` write slot forms still; each moves to
-    lowered ops with M9, when no body reaches them in slot form.
+  - What the elaborator writes into an instance of a lowered body is
+    lowered ops (R2890): a value it spills to pass by address (a `deinit`
+    receiver, a copy's source, a collector's element or array) lies in a
+    `pop.stack_allocation` of its own (`mir::spill_to_allocation`), and a
+    reference it reads (`spread.rs`'s collector reads, a reference
+    result) is a `pop.load`. A body still in slot form gets slots there,
+    which the concrete pipelines lower. A rebind the elaborator
+    discharges between types `LowerLIT` still types apart leaves a
+    `pop.pointer.bitcast` of the address the access reads through
+    (`discharge_rebinds`), and a load through a `Pointer` stays as the
+    generator wrote it, which `verify_lowered_memory` admits.
   - A generic callable held in a stack allocation resolves as one held in
     a slot does (`mir::callable_targets`), and the elaborator erases the
     allocation once its calls fold.

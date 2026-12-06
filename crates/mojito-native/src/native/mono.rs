@@ -864,6 +864,11 @@ struct Specializer<'a> {
     /// specialized could not compute, by destination register: each fails
     /// the instantiation once the instance is found to reach it.
     unreached_failures: HashMap<u32, MonoError>,
+    /// Whether the body being specialized is lowered MIR
+    /// ([`MirFunction::is_lowered_only`]): what the elaborator adds to it
+    /// is lowered ops, a value it spills lying in a `pop.stack_allocation`
+    /// of its own and a reference read a `pop.load`.
+    lowered_body: bool,
     /// Each generic nested body referenced as a value under an enclosing
     /// instance or an unrolled region copy, under its generator's name: the
     /// template and the enclosing bindings, which a call binding the body's

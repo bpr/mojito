@@ -10,7 +10,8 @@
 //! here does the same: a `!lit.ref` per element, their `!pop.array`
 //! (`array.create`) stored in a slot of the caller's
 //! (`__passed_varargs__`), and a `call` of the constructor on the slot's
-//! `!lit.ref`.
+//! `!lit.ref`. In a lowered body, which the elaborator extends, each such
+//! slot is the `pop.stack_allocation` `lower-memory` makes of it.
 //!
 //! For a `read` or `mut` heterogeneous `*args: *Ts`, upstream's call
 //! addresses each element and gathers the references in a
@@ -95,6 +96,12 @@ pub trait FrameTables {
     fn fresh_register(&mut self, ty: Ty) -> Reg;
     /// A fresh slot named `name`, of type `ty`.
     fn fresh_slot(&mut self, name: String, ty: Ty) -> VarId;
+    /// Whether the body is lowered MIR, which holds no slot: a value the
+    /// construction binds lies in a `pop.stack_allocation` of its own
+    /// ([`crate::mir::spill_to_allocation`]).
+    fn lowered(&self) -> bool {
+        false
+    }
 }
 
 /// A built list, and what runs around the call passing it.
@@ -168,21 +175,15 @@ pub fn build_variadic_list(
                 after.extend(roots.into_iter().map(|var| MirInstr::KeepAlive { var }));
             }
             ListElement::Value(value) => {
-                let slot =
-                    tables.fresh_slot(format!("$list_element_r{}", value.0), element.clone());
-                before.push(MirInstr::DefVar {
-                    var: slot,
-                    src: value,
-                    binding_ty: Some(element.clone()),
-                    in_place: false,
-                });
-                let reference = tables.fresh_register(reference_ty.clone());
-                before.push(MirInstr::MakeRef {
-                    dest: reference,
-                    place: MirPlace::root(slot, Some(element.clone())),
-                });
+                let (reference, slot) = bind_value(
+                    tables,
+                    format!("$list_element_r{}", value.0),
+                    (value, element),
+                    reference_ty.clone(),
+                    &mut before,
+                );
                 references.push(reference);
-                ended.push(slot);
+                ended.extend(slot);
             }
         }
     }
@@ -199,23 +200,18 @@ pub fn build_variadic_list(
         dest: array,
         elems: references,
     });
-    let array_slot = tables.fresh_slot("__passed_varargs__".to_string(), array_ty.clone());
-    before.push(MirInstr::DefVar {
-        var: array_slot,
-        src: array,
-        binding_ty: Some(array_ty.clone()),
-        in_place: false,
-    });
-    let array_reference = tables.fresh_register(Ty::lit_ref(RefTy {
-        referent: array_ty.clone(),
-        origin: Origin::Untracked { mutable: false },
-        mutability: Mutability::Immutable,
-        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-    }));
-    before.push(MirInstr::MakeRef {
-        dest: array_reference,
-        place: MirPlace::root(array_slot, Some(array_ty)),
-    });
+    let (array_reference, array_slot) = bind_value(
+        tables,
+        "__passed_varargs__".to_string(),
+        (array, &array_ty),
+        Ty::lit_ref(RefTy {
+            referent: array_ty.clone(),
+            origin: Origin::Untracked { mutable: false },
+            mutability: Mutability::Immutable,
+            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+        }),
+        &mut before,
+    );
     let list = tables.fresh_register(variadic_list_type(
         decls.list,
         element.clone(),
@@ -264,7 +260,7 @@ pub fn build_variadic_list(
     // The borrowed elements die last to first, as the pin destroys a call's
     // argument temporaries.
     after.reverse();
-    after.push(MirInstr::KeepAlive { var: array_slot });
+    after.extend(array_slot.map(|var| MirInstr::KeepAlive { var }));
     VariadicListConstruction {
         before,
         list,
@@ -304,26 +300,22 @@ pub fn build_variadic_pack(
         match value {
             ListElement::Borrowed { pointer, .. } => references.push(pointer),
             ListElement::Value(value) => {
-                let slot =
-                    tables.fresh_slot(format!("$pack_element_r{}", value.0), element.clone());
-                before.push(MirInstr::DefVar {
-                    var: slot,
-                    src: value,
-                    binding_ty: Some(element.clone()),
-                    in_place: false,
-                });
-                let pointer = tables.fresh_register(element_lit_ref_type(element, mutable));
-                before.push(MirInstr::MakeRef {
-                    dest: pointer,
-                    place: MirPlace::root(slot, Some(element.clone())),
-                });
+                let (pointer, slot) = bind_value(
+                    tables,
+                    format!("$pack_element_r{}", value.0),
+                    (value, element),
+                    element_lit_ref_type(element, mutable),
+                    &mut before,
+                );
                 references.push(pointer);
-                if shallow.contains(&value) {
-                    ended.push(MirInstr::MarkDestroyed {
-                        place: MirPlace::root(slot, Some(element.clone())),
-                    });
-                } else {
-                    slots.push(slot);
+                match slot {
+                    Some(slot) if shallow.contains(&value) => {
+                        ended.push(MirInstr::MarkDestroyed {
+                            place: MirPlace::root(slot, Some(element.clone())),
+                        });
+                    }
+                    Some(slot) => slots.push(slot),
+                    None => {}
                 }
             }
         }
@@ -376,4 +368,41 @@ pub fn build_variadic_pack(
         ended,
         after,
     }
+}
+
+/// Bind `value`, of type `ty`, to fresh storage of the frame, named `name`,
+/// and address it by a fresh register of type `reference`, a `!lit.ref` to
+/// `ty`, the instructions appended to `before`: a slot's `var.store` and
+/// `ref.make`, or in a lowered body ([`FrameTables::lowered`]) the
+/// allocation, store, and conversion `lower-memory` makes of them. The
+/// reference, and the slot, which a lowered body has none of.
+fn bind_value(
+    tables: &mut impl FrameTables,
+    name: String,
+    (value, ty): (Reg, &Ty),
+    reference: Ty,
+    before: &mut Vec<MirInstr>,
+) -> (Reg, Option<VarId>) {
+    let pointer = tables.fresh_register(reference);
+    if tables.lowered() {
+        before.extend(crate::mir::spill_to_allocation(
+            value,
+            ty,
+            pointer,
+            &mut |ty| tables.fresh_register(ty),
+        ));
+        return (pointer, None);
+    }
+    let slot = tables.fresh_slot(name, ty.clone());
+    before.push(MirInstr::DefVar {
+        var: slot,
+        src: value,
+        binding_ty: Some(ty.clone()),
+        in_place: false,
+    });
+    before.push(MirInstr::MakeRef {
+        dest: pointer,
+        place: MirPlace::root(slot, Some(ty.clone())),
+    });
+    (pointer, Some(slot))
 }

@@ -5,11 +5,12 @@
 //! loads, so that destructor insertion leaves a `__del__` call on it.
 //! `LowerLIT` makes the consuming load a plain load. This pass writes each
 //! op as a `pointer.convert` of its address to an untracked `!lit.ref` and
-//! a `ref.read` through it, a destroy then calling the destructor it names
-//! as `drop_calls.rs` writes a drop's: a register-passable element is read
-//! and passed as the owned value, and a memory-only one is consumed through
-//! the reference, as upstream's destructor call consumes its address. A
-//! destroy whose element runs no code to destroy reads nothing.
+//! a `ref.read` through it (a `pop.load` in a lowered body), a destroy
+//! then calling the destructor it names as `drop_calls.rs` writes a
+//! drop's: a register-passable element is read and passed as the owned
+//! value, and a memory-only one is consumed through the reference, as
+//! upstream's destructor call consumes its address. A destroy whose
+//! element runs no code to destroy reads nothing.
 //!
 //! `lower-lit` runs this on each body after drop elaboration, which reads
 //! both ops, as upstream's lifetime check reads the consume. A destroy it
@@ -38,6 +39,10 @@ pub struct ConsumeJudge<'p> {
     /// destroys a concrete element by its type rather than waiting to be
     /// named.
     pub instance: bool,
+    /// Whether the body is lowered MIR, an instance of a lowered body,
+    /// whose read through the reference is the `pop.load` `lower-memory`
+    /// makes of a `ref.read`.
+    pub lowered: bool,
 }
 
 /// Lower every `pointer.take` and decidable `pointer.destroy` of
@@ -126,7 +131,7 @@ fn lowered_consume(
         return Some(
             convert
                 .into_iter()
-                .chain([MirInstr::ReadRef { dest, reference }])
+                .chain([read(judge, dest, reference)])
                 .collect(),
         );
     };
@@ -138,10 +143,7 @@ fn lowered_consume(
             let recv = if register_passable {
                 let value =
                     fresh_register(function, element.clone(), span(function, dest).as_ref());
-                lowered.push(MirInstr::ReadRef {
-                    dest: value,
-                    reference,
-                });
+                lowered.push(read(judge, value, reference));
                 value
             } else {
                 reference
@@ -168,10 +170,7 @@ fn lowered_consume(
                 convert
                     .into_iter()
                     .chain([
-                        MirInstr::ReadRef {
-                            dest: value,
-                            reference,
-                        },
+                        read(judge, value, reference),
                         MirInstr::Drop {
                             reg: value,
                             destructor: None,
@@ -182,6 +181,19 @@ fn lowered_consume(
             )
         }
         None => None,
+    }
+}
+
+/// The read of `reference` into `dest`: a `ref.read`, or in a lowered
+/// body ([`ConsumeJudge::lowered`]) a `pop.load`.
+const fn read(judge: &ConsumeJudge<'_>, dest: Reg, reference: Reg) -> MirInstr {
+    if judge.lowered {
+        MirInstr::PopLoad {
+            dest,
+            pointer: reference,
+        }
+    } else {
+        MirInstr::ReadRef { dest, reference }
     }
 }
 

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2892**.
+Next free ID: **R2893**.
 
 ## Ordered Work
 
@@ -65,25 +65,6 @@ slice.
 MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-
-- [ ] **R2890 The elaborator writes slots into an instance of a lowered
-  body, which `lower_residual_memory` lowers afterwards**
-
-  Upstream's elaborator only ever sees lowered memory, and what it adds is
-  lowered ops. Mojito's still spills to variable slots and lowers them at
-  the instance's end (`mir::lower_residual_memory`, `specializer.rs`).
-  - Sites: `Specializer::address_deinit_receiver`
-    (`$deinit_receiver_r…`) and `address_copied_values` (`$copied_r…`) in
-    `specializer.rs`, and the collectors `mir::variadics` builds through
-    `substitute.rs`'s `FrameSlots::fresh_slot` (`$list_element_r…`,
-    `__passed_varargs__`, `$pack_element_r…`).
-  - `unroll.rs`'s `fresh_slots` clones only slots, so a lowered body
-    gives it none.
-  - Fix: emit `pop.stack_allocation`, `pop.store`, and a
-    `pointer.convert` at each site, then delete `lower_residual_memory`.
-  - Found while landing R2874 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**

@@ -331,6 +331,16 @@ fn rebind_retypes_its_operand_and_checks_the_instantiation() {
 }
 
 #[test]
+fn rebind_across_a_bool_parameter_reads_the_storage_at_its_target() {
+    // `View[True, o]` and `View[False, o]` differ in a parameter `LowerLIT`
+    // keeps, so a discharged rebind of the address leaves a bitcast, and a
+    // value rebind's retyped load reads through one: each instance is
+    // lowered MIR that verifies.
+    let src = "struct View[mut: Bool, //, o: Origin[mut=mut]](TrivialRegisterPassable):\n    comptime Immutable = View[ImmOrigin(Self.o)]\n    var p: Pointer[Int, Self.o]\n\n    def __init__(out self, ref [Self.o] x: Int):\n        self.p = Pointer(to=x)\n\n    def as_imm(self) -> Self.Immutable:\n        return rebind[Self.Immutable](self)\n\n    def get(self) -> Int:\n        return self.p[]\n\n\ndef main():\n    var x = 7\n    var v = View(x)\n    var w = v.as_imm()\n    print(w.get(), rebind[View[origin_of(x)]](w).get())\n";
+    assert_eq!(run(src).unwrap(), "7 7\n");
+}
+
+#[test]
 fn rebind_ref_binding_views_its_operand_at_the_target() {
     // `ref y = rebind[Int](...)` binds the operand's storage at `Int`,
     // writes through to it, and rebinds a reference result's pointer, as

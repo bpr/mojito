@@ -153,6 +153,7 @@ fn lower_lit_ops(function: &mut MirFunction, declarations: &MirDeclarations) -> 
             register_passable: &|ty| declarations.register_passable(ty),
             runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
             instance: false,
+            lowered: false,
         },
     );
     let tested = lower_scalar_truth(function);
