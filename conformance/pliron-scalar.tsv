@@ -1060,6 +1060,7 @@ assets/ok/parameter_default_none_application_struct.mojo	-	ineligible	no-scalar-
 assets/ok/parameter_list_of_alias.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_list_raw_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_list_raw_values.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/parameter_member_call_receiver.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_only_overloads.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_shadows_function.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_value_consuming_receiver.mojo	-	ineligible	no-scalar-entry-shape

@@ -1321,12 +1321,15 @@ pub enum MlirOpKind {
     /// generator. Its operand is the member's object, a value receiver of
     /// which still lowers for its effects.
     DtypeConstant { dtype: SimdDtype },
-    /// `v.length` on a SIMD value or type: upstream's `kgen.param.constant`
-    /// of its `length` parameter, the `SIMDLength`, lowered as that
-    /// parameter value. Its operand is the member's object, a value
-    /// receiver of which still lowers for its effects.
-    SimdLength {
-        length: mojito_types::param_expr::ParamExpr,
+    /// A parameter of a value's type, or a compile-time member of it, read
+    /// through the value: `v.length` on a SIMD value or type (its
+    /// `SIMDLength`), or `make().n` on a call result. Upstream emits the
+    /// receiver and then the `kgen.param.constant` of the member, so it is
+    /// lowered as that parameter value after the receiver. Its operand is
+    /// the member's object, a value receiver of which still lowers for its
+    /// effects.
+    ParamMember {
+        value: mojito_types::param_expr::ParamExpr,
     },
     /// ``__mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(place))``:
     /// the place is initialized from here, with nothing written, so a
@@ -1368,7 +1371,7 @@ impl MlirOpKind {
             | Self::ArrayReplace { index } => vec![index],
             Self::SourceLoc { inline_count } => vec![inline_count],
             Self::ParamListAddress { values } => vec![values],
-            Self::SimdLength { length } => vec![length],
+            Self::ParamMember { value } => vec![value],
             Self::SimdShuffle {
                 mask: mojito_types::types::LaneMask::Attribute(mask),
             } => vec![mask],

@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1417
+# swept-count	1418
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -1118,6 +1118,7 @@ assets/type_error/ref_address_space_duplicate.mojo	compile-reject	agree	error: a
 assets/type_error/ref_address_space_mismatch.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'Int' to ref 'Int'
 assets/type_error/ref_argument_aliases_pack_element.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: distinct pack elements passed as `mut` arguments (R2903)
 assets/type_error/ref_bare_rejects_other_address_space.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'Int' to ref 'Int'
+assets/type_error/ref_binding_parameter_member_call_result.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in 'ref' binding
 assets/type_error/ref_clause_binder_field_pointer_return.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/ref_receiver_address_space_mismatch.mojo	compile-reject	agree	error: invalid call to 'get': value passed to 'self' cannot be converted from 'S' to ref 'S'
 assets/type_error/ref_receiver_bare_rejects_other_address_space.mojo	compile-reject	agree	error: invalid call to 'get': value passed to 'self' cannot be converted from 'S' to ref 'S'

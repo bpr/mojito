@@ -214,7 +214,7 @@ impl Checker {
             },
             _ => return,
         };
-        if !self.spells_asserting_builtin(spelling) || self.reads_run_time_binding(expr) {
+        if !self.spells_asserting_builtin(spelling) || self.reads_run_time_value(expr) {
             return;
         }
         let span = expr.source_span();
@@ -248,28 +248,69 @@ impl Checker {
         }
     }
 
-    /// Whether `expr` reads a name that denotes no parameter expression (a
-    /// local `var`, an argument, `self`), or a local `comptime` binding of
-    /// an application, which each read materializes rather than folds
-    /// ([`Self::local_comptime_application`]), so no call in it is one: the
-    /// cheap test a run-time fold makes before selecting its callee.
-    pub(super) fn reads_run_time_binding(&self, expr: &Expr) -> bool {
+    /// Whether `expr` reads a run-time value, so no call in it is a fold:
+    /// a name that denotes no parameter expression (a local `var`, an
+    /// argument, `self`), a local `comptime` binding of an application,
+    /// which each read materializes rather than folds
+    /// ([`Self::local_comptime_application`]), or a call below `expr` the
+    /// check did not fold (`make()` of `Int(make().length)`), whose result
+    /// upstream's fold never sees as a constant and whose run it keeps. The
+    /// cheap test a run-time fold makes before selecting its callee. A call
+    /// spelled in a bracket is a compile-time one.
+    pub(super) fn reads_run_time_value(&self, expr: &Expr) -> bool {
         struct RunTimeRead<'a> {
             checker: &'a Checker,
+            root: *const Expr,
+            constant: HashSet<*const Expr>,
             found: bool,
+        }
+        /// The nodes a walk visits, each compile-time.
+        struct Constant<'s>(&'s mut HashSet<*const Expr>);
+        impl mojito_ast::visit::Visitor for Constant<'_> {
+            fn visit_expr(&mut self, expr: &Expr) {
+                self.0.insert(std::ptr::from_ref(expr));
+            }
         }
         impl mojito_ast::visit::Visitor for RunTimeRead<'_> {
             fn visit_expr(&mut self, expr: &Expr) {
-                self.found = self.found
-                    || matches!(&expr.kind, ExprKind::Identifier(name)
-                        if self.checker.lookup(name).is_some()
-                            && self.checker.compile_dependent_ct_expr(expr).is_err()
-                            || self.checker.local_comptime_application(name).is_some());
+                if self.found {
+                    return;
+                }
+                let at = std::ptr::from_ref(expr);
+                let param_args = match &expr.kind {
+                    ExprKind::Call { param_args, .. } | ExprKind::Invoke { param_args, .. } => {
+                        Some(param_args.as_slice())
+                    }
+                    ExprKind::MethodCall { .. } => Some([].as_slice()),
+                    _ => None,
+                };
+                if let Some(param_args) = param_args
+                    && !self.constant.contains(&at)
+                {
+                    if at != self.root && !self.checker.is_parameter_value_read(expr) {
+                        self.found = true;
+                        return;
+                    }
+                    let mut constant = Constant(&mut self.constant);
+                    if at == self.root {
+                        for argument in param_args {
+                            mojito_ast::visit::walk_param_arg(&mut constant, argument);
+                        }
+                    } else {
+                        mojito_ast::visit::walk_expr(&mut constant, expr);
+                    }
+                }
+                self.found = matches!(&expr.kind, ExprKind::Identifier(name)
+                    if self.checker.lookup(name).is_some()
+                        && self.checker.compile_dependent_ct_expr(expr).is_err()
+                        || self.checker.local_comptime_application(name).is_some());
             }
         }
         let _position = self.comptime_position();
         let mut read = RunTimeRead {
             checker: self,
+            root: std::ptr::from_ref(expr),
+            constant: HashSet::new(),
             found: false,
         };
         mojito_ast::visit::walk_expr(&mut read, expr);

@@ -16,7 +16,8 @@
 //! `!kgen.pointer` or a `!lit.ref`, lowered onto the address instructions,
 //! the atomic ops, lowered to `atomic` through the address, a parameter
 //! list's address, kept as `param_list.address`, and a SIMD type's `dtype`
-//! and `length` parameter reads, lowered to their parameter values.
+//! and a parameter member read through a value (`v.length`, `make().n`),
+//! lowered to their parameter values after the receiver.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -74,9 +75,9 @@ impl<'a> Flatten<'a> {
                 self.param_list_address(node.location(), values.clone())
             }
             MlirOpKind::DtypeConstant { dtype } => self.lower_dtype_constant(node, dtype, args),
-            MlirOpKind::SimdLength { length } => {
+            MlirOpKind::ParamMember { value } => {
                 self.lower_parameter_receiver(args);
-                self.param_value_register(node, length.clone())
+                self.param_value_register(node, value.clone())
             }
             MlirOpKind::MarkInitialized | MlirOpKind::MarkDestroyed => {
                 self.lower_ownership_mark(node, matches!(op, MlirOpKind::MarkInitialized), args)
@@ -147,10 +148,10 @@ impl<'a> Flatten<'a> {
         dest
     }
 
-    /// Lower the receiver of a SIMD type's parameter read, `args`'s one
-    /// operand, for its effects: a value receiver (`f().dtype`) still
-    /// runs, while a name, a type operand, or `DType` itself, never typed
-    /// as a value, has none.
+    /// Lower the receiver of a parameter read through a value or a type,
+    /// `args`'s one operand, for its effects: a value receiver
+    /// (`f().dtype`, `make().n`) still runs, while a name, a type operand,
+    /// or `DType` itself, never typed as a value, has none.
     fn lower_parameter_receiver(&mut self, args: &[Node<'a>]) {
         for object in args {
             if !object.is_name() && object.ty().is_some() {

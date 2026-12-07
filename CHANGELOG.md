@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct parameter or `comptime` member read through a call result
+  runs the call again, as at the pin: `make().n` and
+  `Int(make_vector().length)` print what `make` and `make_vector` print,
+  where the read had been folded to its constant without its receiver.
+  A builtin conversion over a run-time call (`Int(make_length())`) stays
+  a run-time call instead of running `make_length` at compile time, and
+  `ref r = make().n` rejects for its missing memory origin, as at the pin,
+  instead of failing MIR verification (R2937).
 - `IsTriviallyCopyable[MaybeUninit[Int]]` and
   `IsTriviallyMovable[MaybeUninit[Int]]` are `True` again, as at the pin:
   a struct member read at closed arguments now answers each

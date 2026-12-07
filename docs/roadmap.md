@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2939**.
+Next free ID: **R2940**.
 
 ## Ordered Work
 
@@ -65,6 +65,23 @@ slice.
 MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
+
+- [ ] **R2939 `mem-2-reg` removes an argument's slot whose address a
+  call still takes**
+
+  `assets/ok/origin_mutability_binder_body_read.mojo` and
+  `assets/ok/pointer_ref_place_address_space.mojo` fail MIR verification
+  at HEAD: "after pre-elaboration pass `mem-2-reg`: MIR function
+  'read_only' removes argument slot 0, which it uses".
+  - Probe: `def read_only(x: Int) -> Bool: return g(Pointer(to=x))` over
+    `def g[mut: Bool, //, o: Origin[mut=mut]](x: Pointer[Int, o]) ->
+    Bool: return mut` fails the same way; `Pointer(to=x)[]` alone runs.
+  - Probe: `pointer_space[a](ref[_, a] x: Int)` returning
+    `in_space[a](Pointer(to=x))` fails alike.
+  - Found by a run of every `assets/ok` fixture during R2937; the
+    failure predates it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**
@@ -2814,18 +2831,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
-
-- [ ] **R2937 A call whose result only feeds a `SIMD`'s `length` is no
-  longer run**
-
-  `Int(make_vector().length)` in `assets/ok/simd_dtype_alias.mojo` prints
-  `make_vector` at both pins, as the fixture's comment says it must.
-  Mojito now drops the call.
-  - A regression since the 2026-11-15 re-pin, when the `run` case
-    `simd-dtype-alias` passed. The fold of `length` to a constant likely
-    discards the receiver's call.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2898 A `try` block whose calls raise different error types does
   not unify them**
@@ -8361,6 +8366,14 @@ Track: `divergences`.
     the plain form beside that fixture.
   - The lever is named, but the rejection reaches wide fixture fallout, so
     it wants its own pass with the fallout enumerated first.
+  - Probe: `ref a = d.n` over a `var d: D[3]` with `struct D[n: Int]`,
+    and `ref r = v.dtype` and `ref q = v.length` over a `var v` of
+    `SIMD[DType.int8, 4]`, run in Mojito, where the pin rejects all three
+    ("value of type 'Int' doesn't have a memory origin in 'ref'
+    binding", with `DType` and `SIMDLength`). The same read through a
+    call result (`ref r = make().n`, `ref q = make_vector().length`)
+    already rejects, in the `RefDecl` arm, as a register-passable
+    `MlirOpKind::ParamMember`.
   - Ledger name: `ref-binding-register-value`.
   - Depends on R54, which wants the same fallback to materialize a literal
     for a `ref` parameter: the two must agree on what it may materialize.

@@ -1061,6 +1061,7 @@ assets/ok/parameter_default_none_application_struct.mojo	main	exe-differential	s
 assets/ok/parameter_list_of_alias.mojo	main	exe-differential	sanitized
 assets/ok/parameter_list_raw_parameter.mojo	main	exe-differential	sanitized
 assets/ok/parameter_list_raw_values.mojo	main	exe-differential	sanitized
+assets/ok/parameter_member_call_receiver.mojo	main	exe-differential	sanitized
 assets/ok/parameter_only_overloads.mojo	main	exe-differential	sanitized
 assets/ok/parameter_shadows_function.mojo	main	exe-differential	sanitized
 assets/ok/parameter_value_consuming_receiver.mojo	main	exe-differential	sanitized

@@ -1287,7 +1287,16 @@ impl Checker {
         self.emitter.get_mut().enter_statement(stmt);
         match &stmt.kind {
             StmtKind::RefDecl { name, value } => {
-                self.infer(value)?;
+                let found = self.infer(value)?;
+                // A parameter read through a value or a type (`make().n`,
+                // `v.length`, `v.dtype`) is upstream's `kgen.param.constant`,
+                // a register value no memory holds.
+                if self.reads_parameter_member(value) && self.is_trivial_register_passable(&found) {
+                    return Err(TypeError::NoMemoryOrigin {
+                        ty: found.to_string(),
+                        context: "'ref' binding".into(),
+                    });
+                }
                 // A sugar the check spelled binds the construction it spells
                 // (`f(x)` over a callable struct, its `f.__call__(x)`).
                 let spelled = self.spelled_construction(value);

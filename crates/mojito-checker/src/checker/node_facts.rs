@@ -74,6 +74,20 @@ impl Checker {
         self.record_decided_op(span, DecidedOp::Mlir(op));
     }
 
+    /// Whether the check decided `expr` is a parameter read through a value
+    /// or a type, its object kept as the op's operand
+    /// ([`MlirOpKind::ParamMember`], [`MlirOpKind::DtypeConstant`]).
+    pub(super) fn reads_parameter_member(&self, expr: &mojito_ast::ast::Expr) -> bool {
+        self.has_fact(&expr.source_span(), |facts| {
+            matches!(
+                facts.operation.as_deref(),
+                Some(DecidedOp::Mlir(
+                    MlirOpKind::ParamMember { .. } | MlirOpKind::DtypeConstant { .. }
+                ))
+            )
+        })
+    }
+
     /// Record that the occurrence at `span` is the address or storage
     /// builtin `op`, which the seal installs in place of its syntax op
     /// ([`DecidedOp::Address`]). It is the occurrence's one operation

@@ -1614,13 +1614,22 @@ impl Checker {
             }
             // A compile-time value member or a value parameter read through
             // an instance (`args.size`, `h.w.n`) is the member of the
-            // instance's type: the receiver only types the read.
+            // instance's type. A receiver that names a place only types the
+            // read; any other (`make().n`) still runs first, as upstream
+            // emits it before the member's `kgen.param.constant`.
             if let Some(value) = self.struct_value_member(info, targs, field) {
                 let value = value?;
                 let ty = value.meta().as_value().cloned().ok_or_else(|| {
                     TypeError::InvariantViolation(format!("member '{field}' is not a value"))
                 })?;
-                self.record_member_value(span, value);
+                if names_place(object) {
+                    self.record_member_value(span, value);
+                } else {
+                    self.record_mlir_op(
+                        span,
+                        mojito_checked::checked::MlirOpKind::ParamMember { value },
+                    );
+                }
                 return Ok(ty);
             }
         }
@@ -1821,7 +1830,7 @@ impl Checker {
         let read = length.meta().as_value().cloned()?;
         self.record_mlir_op(
             span,
-            mojito_checked::checked::MlirOpKind::SimdLength { length },
+            mojito_checked::checked::MlirOpKind::ParamMember { value: length },
         );
         Some(read)
     }
@@ -2260,5 +2269,15 @@ fn setter_value_name(setter: &MethodSig) -> Option<String> {
     match (setter.variadic_index, &setter.variadic_name) {
         (Some(index), Some(name)) if index == setter.names.len() => Some(name.clone()),
         _ => setter.names.last().cloned(),
+    }
+}
+
+/// Whether `object` names a place, a name or a field chain over one,
+/// whose evaluation as a member's receiver has no effect.
+fn names_place(object: &Expr) -> bool {
+    match &object.kind {
+        ExprKind::Identifier(_) => true,
+        ExprKind::Member { object, .. } => names_place(object),
+        _ => false,
     }
 }

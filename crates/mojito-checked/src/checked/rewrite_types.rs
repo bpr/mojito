@@ -754,7 +754,7 @@ impl RewriteTypes for MlirOpKind {
             | Self::ArrayReplace { index } => index.rewrite_types(rewrite),
             Self::SourceLoc { inline_count } => inline_count.rewrite_types(rewrite),
             Self::ParamListAddress { values } => values.rewrite_types(rewrite),
-            Self::SimdLength { length } => length.rewrite_types(rewrite),
+            Self::ParamMember { value } => value.rewrite_types(rewrite),
             Self::Pointer(_)
             | Self::StructLoadIndirect
             | Self::SimdShuffle { mask: _ }

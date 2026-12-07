@@ -1118,7 +1118,7 @@ impl Checker {
         folds_to_operand: bool,
     ) {
         let runtime = self.crosses_to_runtime();
-        if runtime && self.reads_run_time_binding(expr) {
+        if runtime && self.reads_run_time_value(expr) {
             return;
         }
         // At run time whether the operation folds is a query: a build it
