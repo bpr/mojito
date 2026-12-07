@@ -1535,7 +1535,10 @@ impl<'a> Flatten<'a> {
     /// The index operand `index` an accessor bound by `contract` passes at
     /// `source`: the address of its place, or of the hidden slot a
     /// temporary is bound to, when the call takes it by address, as
-    /// upstream's accessor `lit.call` takes the index's `!lit.ref`.
+    /// upstream's accessor `lit.call` takes the index's `!lit.ref`. A `mut`
+    /// or `ref` index is its place's mutable address, as
+    /// [`Self::lower_call_operand`] passes a retained argument; a `read` one
+    /// the check judged by address is the immutable address.
     /// `place` is the storage `index` was read from, if any.
     pub(super) fn address_index_operand(
         &mut self,
@@ -1544,11 +1547,16 @@ impl<'a> Flatten<'a> {
         source: mojito_checked::checked::CheckedCallArgumentSource,
         (index, place): (Reg, Option<&MirPlace>),
     ) -> Reg {
-        if OperandBinding::of_argument(contract, source)
-            != Some(OperandBinding::Read { by_address: true })
+        use mojito_types::origin::Mutability;
+        let wanted = if Self::checked_call_source_requires_place(contract, source) {
+            Mutability::Mutable
+        } else if OperandBinding::of_argument(contract, source)
+            == Some(OperandBinding::Read { by_address: true })
         {
+            Mutability::Immutable
+        } else {
             return index;
-        }
+        };
         let Some(ty) = self.f.reg_types.get(&index.0).cloned() else {
             return index;
         };
@@ -1560,16 +1568,14 @@ impl<'a> Flatten<'a> {
         if addressed {
             return index;
         }
-        let lowered = match place {
-            Some(place) => (index, Some(place.clone())),
-            None => self.materialize_in_slot(location.clone(), index, ty),
+        // A place-requiring index with no place is corrupt checked input
+        // the verifier diagnoses; no caller place is manufactured for it.
+        let lowered = match (place, &wanted) {
+            (Some(place), _) => (index, Some(place.clone())),
+            (None, Mutability::Mutable) => return index,
+            (None, _) => self.materialize_in_slot(location.clone(), index, ty),
         };
-        self.address_lowered_operand(
-            location,
-            lowered,
-            mojito_types::origin::Mutability::Immutable,
-        )
-        .0
+        self.address_lowered_operand(location, lowered, wanted).0
     }
 
     /// A whole pack spread into a callee's collector (`show(*args)`,

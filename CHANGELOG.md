@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An augmented assignment through a subscript whose accessor takes its
+  index `mut` or `ref` (`box[index] += 2` with `def __getitem__(self, mut
+  index: Int)`) passes MIR verification again: every subscript accessor
+  call now passes such an index as its place's mutable address, as a
+  plain call does, so the getter's update to `index` is visible to the
+  setter and the caller (R2935).
 - An overloaded function's reference that an expected `def(...)` type
   selects (`var f: def(Int) thin -> Int = transform`, an argument to a
   `def(Int) thin -> Int` parameter) runs again: the reference takes the

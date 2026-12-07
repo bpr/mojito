@@ -2815,17 +2815,6 @@ Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2935 An augmented assignment through a by-address subscript fails
-  MIR verification**
-
-  `conformance/fixtures/augmented_mutating_index.mojo` stops with
-  "selected subscript mut/ref argument Positional(0) passes no reference
-  ... argument 0 of 'Box.__getitem__' is received by address but passes a
-  Int value", where the pin runs it.
-  - A regression since the 2026-11-15 re-pin.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2936 `MaybeUninit[Int]` is no longer trivially copyable or
   movable**
 
