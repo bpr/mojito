@@ -1,7 +1,7 @@
 # Upstream's `std/builtin/float_literal.mojo`, in part: the
 # `FloatLiteral[value]` struct with its default initializer, the implicit
 # initializer from `IntLiteral[_]`, `is_nan`,
-# `is_neg_zero`, `_is_normal`, `__int_literal__`, `__int__`, `__float__`,
+# `is_neg_zero`, `__int_literal__`, `__int__`, `__float__`,
 # `write_to`, `write_repr_to`, `__bool__`, `__neg__`, the arithmetic
 # dunders, the reflected arithmetic dunders, and the comparison dunders. A literal `2.5` is its application
 # `FloatLiteral[2.5]`, as is an explicit one (`FloatLiteral[(2.5).value]()`).
@@ -83,17 +83,6 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         """
         return __mlir_attr[
             `#pop<float_literal_isa<neg_zero `, self.value, `>> : i1`
-        ]
-
-    @always_inline("builtin")
-    def _is_normal(self) -> Bool:
-        """Return whether the FloatLiteral is a normal (i.e. not special) value.
-
-        Returns:
-            True, if the value is a normal float, False otherwise.
-        """
-        return __mlir_attr[
-            `#pop<float_literal_isa<normal `, self.value, `>> : i1`
         ]
 
     # ===------------------------------------------------------------------===#

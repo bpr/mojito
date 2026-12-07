@@ -22,7 +22,8 @@
 # `__rrshift__`, `__bool__`, `__int__`,
 # `__mlir_index__`, `__float__`, `__floor__`, `__ceil__`, `__trunc__`,
 # `__abs__`, both `__round__` overloads, `__hash__`, `__ceildiv__`, `_refine`, `cast`, `is_power_of_two`, `to_bits`,
-# `_to_bits_signed`, `fma`, `_shuffle_variadic`, `_shuffle_list`, the two
+# `_to_bits_signed`, `try_cast` with its `TryCastSIMDError`, `fma`,
+# `_shuffle_variadic`, `_shuffle_list`, the two
 # variadic and the two `Array` `shuffle` overloads, `slice`, `insert`,
 # `join`, `interleave`, `split`, `deinterleave`, `select`, `rotate_left`,
 # `rotate_right`, `shift_left`, `shift_right`, `reversed`, `write_to`, and
@@ -42,8 +43,10 @@
 # the float8 conversion helpers they call (R2224). `Optional` and
 # `StaticString` are imported, which upstream's prelude provides (R894).
 # Omitted: the `@lldb_formatter_wrapping_type` decorator
-# (`std.utils._visualizers`) and `CoordLike`'s static `__len__`
-# (`std.utils.coord`).
+# (`std.utils._visualizers`), `@__transparent_wrapper` (R2957), and
+# `CoordLike`'s static `__len__` (`std.utils.coord`). The element-list
+# initializer is the previous pin's one, defaulting `__list_literal__`,
+# where upstream splits off a `__literal_size__` overload (R2958).
 """Implements SIMD primitives and abstractions.
 
 Provides high-performance SIMD primitives and abstractions for
@@ -103,7 +106,7 @@ from std.string import StaticString
 from std.builtin.enum_like import EnumLike
 from std.memory import bitcast, pack_bits
 from std.os import abort
-from std.bit import pop_count
+from std.bit import log2_floor, pop_count
 from std.collections import Array
 from std.utils.numerics import FPUtils
 from std.builtin.dtype import (
@@ -517,6 +520,24 @@ struct FastMathFlag(
             return __mlir_attr.`#pop.fmf<fast>`
 
         return __mlir_attr.`#pop.fmf<none>`
+
+
+# ===----------------------------------------------------------------------=== #
+# TryCastSIMDError
+# ===----------------------------------------------------------------------=== #
+
+
+@fieldwise_init
+struct TryCastSIMDError(TrivialRegisterPassable, Writable):
+    """Signals that a value is out of range for a checked integer conversion."""
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Writes a description of the error.
+
+        Args:
+            writer: The writer to write to.
+        """
+        writer.write_string("out of range integral type conversion attempted")
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1222,7 +1243,9 @@ struct SIMD[dtype: DType, length: SIMDLength](
             The quotient and remainder as a
             `Tuple(self // denominator, self % denominator)`.
         """
-        var is_zero_mask = denominator.eq(0)
+        var is_zero_mask = Self._Mask(
+            fill=Self.dtype.is_integral()
+        ) and denominator.eq(0)
         var safe_denominator = is_zero_mask.select(Self(1), denominator)
 
         comptime if Self.dtype.is_unsigned():
@@ -2184,6 +2207,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         var exp = Self(10) ** ndigits
         return (self * exp).__round__() / exp
 
+    @stable(since="1.3")
     def __hash__[H: Hasher](self, mut hasher: H):
         """Updates hasher with this SIMD value.
 
@@ -2315,8 +2339,70 @@ struct SIMD[dtype: DType, length: SIMDLength](
         ](self._mlir_value)
         return SIMD(mlir_value=res)
 
+    # TODO: Raise `Never` when the conversion is lossless, as from `Int8` to
+    # `Int16`. A raises type that depends on the dtypes works at concrete call
+    # sites, but a generic caller then can't print the error or convert it to
+    # `Error`.
+    @inline(.always)
+    def try_cast[
+        target: DType, /
+    ](self) raises TryCastSIMDError -> SIMD[target, Self.length] where (
+        Self.dtype.is_integral() and target.is_integral()
+    ):
+        """Casts to the target dtype, raising if any element is out of range.
+
+        This is the checked counterpart of `cast()`. Where
+        `UInt8(200).cast[.int8]()` wraps to `-56`,
+        `UInt8(200).try_cast[.int8]()` raises.
+
+        Parameters:
+            target: The integral dtype to convert to.
+
+        Returns:
+            The cast SIMD value.
+
+        Raises:
+            TryCastSIMDError: If any element is outside the range of `target`.
+
+        Constraints:
+            The source and target dtypes must be integral.
+
+        Examples:
+
+        ```mojo
+        var count = Int64(300)
+        var low = count.try_cast[.uint16]()  # 300
+
+        try:
+            _ = SIMD[.int32, 4](1, 2, 3, 256).try_cast[.uint8]()
+        except e:
+            print(e)  # out of range integral type conversion attempted
+        ```
+        """
+        # TODO: Accept sub-byte dtypes once `cast` to them truncates. Until
+        # then the round trip can't detect an out-of-range value.
+        comptime sub_byte = (DType._uint1, DType._uint2, DType._uint4)
+        comptime assert (
+            Self.dtype not in sub_byte and target not in sub_byte
+        ), "`try_cast` doesn't support sub-byte dtypes"
+
+        var result = self.cast[target]()
+        var in_range = result.cast[Self.dtype]().eq(self)
+        # A signedness change can round-trip yet flip the sign, as in
+        # `Int8(-1)` -> `UInt16(65535)` -> `Int8(-1)`. Only the signed side
+        # can be negative, so it must not be.
+        comptime if Self.dtype.is_signed() and not target.is_signed():
+            in_range &= self.ge(0)
+        elif target.is_signed() and not Self.dtype.is_signed():
+            in_range &= result.ge(0)
+        if not in_range.reduce_and():
+            raise TryCastSIMDError()
+        return result
+
     @always_inline("builtin")
-    def is_power_of_two(self) -> SIMD[.bool, Self.length]:
+    def is_power_of_two(
+        self,
+    ) -> SIMD[.bool, Self.length] where Self.dtype.is_integral():
         """Checks if the input value is a power of 2 for each element of a SIMD vector.
 
         Constraints:
@@ -2326,8 +2412,6 @@ struct SIMD[dtype: DType, length: SIMDLength](
             A SIMD value where the element at position `i` is True if the integer at
             position `i` of the input value is a power of 2, False otherwise.
         """
-        comptime assert Self.dtype.is_integral(), "must be integral"
-
         return self.gt(0) & (self & (self - 1)).eq(0)
 
     @inline(.never)
@@ -2438,7 +2522,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # TODO: Move to global function.
     @inline(.nodebug)
     def fma[
-        flag: FastMathFlag = FastMathFlag.contract
+        flag: FastMathFlag = .contract
     ](self, multiplier: Self, accumulator: Self) -> Self:
         """Performs a fused multiply-add operation, i.e.
         `self*multiplier + accumulator`.
@@ -2925,6 +3009,21 @@ struct SIMD[dtype: DType, length: SIMDLength](
         comptime if Self.length == size_out:
             return self._refine[new_size=size_out]()
         else:
+            # Rotate the whole vector because some backends scalarize a
+            # half-register vector. Each step still pairs lane `i` with lane
+            # `i + half`, so the low lanes match a split exactly. The comptime
+            # interpreter cannot fold `llvm.vector.splice`, and `rotate_left`
+            # without subvector intrinsics recurses into `reduce`, so both
+            # keep the split.
+            comptime if CurrentPlugin.lowers_subvector_intrinsics:
+                if not __is_run_in_comptime_interpreter:
+                    var reduced = self
+                    comptime for i in range(
+                        log2_floor(Int(Self.length) // size_out)
+                    ):
+                        comptime half = Int(Self.length) >> (i + 1)
+                        reduced = func(reduced, reduced.rotate_left[half]())
+                    return reduced.slice[size_out]()
             var lhs, rhs = self.split()
             return func(lhs, rhs).reduce[size_out](func)
 
@@ -3446,7 +3545,7 @@ def _pow[
         result = {}
 
         comptime for i in range(width):
-            result[i] = _powi(base[i], exp[i].cast[DType.int32]())
+            result[i] = _powi(base[i], exp[i])
     elif base.dtype.is_integral() and exp.dtype.is_floating_point():
         comptime assert False, (
             "an integer cannot be raised to a floating point power; use a"
@@ -3502,7 +3601,11 @@ def _powf[
 
 
 @inline(.always)
-def _powi(base: Scalar, exp: Int32) -> type_of(base):
+def _powi(
+    base: Scalar, exp: Scalar
+) -> type_of(base) where (
+    exp.dtype.is_integral(), "exponent must be integral"
+):
     comptime if base.dtype.is_integral():
         if exp < 0:
             # Trap rather than return a truncated result, the way NumPy rejects
@@ -3513,7 +3616,10 @@ def _powi(base: Scalar, exp: Int32) -> type_of(base):
             )
 
     var a = base
-    var b = abs(exp) if base.dtype.is_floating_point() else exp
+    # Negating in the unsigned type gives `min` a magnitude too.
+    var b = exp.cast[_unsigned_integral_type_of[exp.dtype]()]()
+    if exp < 0:
+        b = 0 - b
     var res: Scalar[base.dtype] = 1
     while b > 0:
         if b & 1:

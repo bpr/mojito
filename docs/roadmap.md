@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2957**.
+Next free ID: **R2962**.
 
 ## Ordered Work
 
@@ -1432,6 +1432,28 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     in exclusivity checking", 2026-11-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R2959 A function cannot declare which origins it accesses**
+
+  The pin's signatures state their accesses: a `__accesses(none
+  Self.origin)` clause after the result, and the new
+  `@__unsafe_nested_origins_read_none` decorator. Mojito parses neither, so
+  the bundled library keeps the older `@__unsafe_nested_origins_read_only`.
+  - Probe: the pin's `VariadicPack.__init__(out self, value:
+    Self._mlir_type) __accesses(none Self.origin)`, where the bundled
+    `stdlib/std/builtin/variadics.mojo` keeps the decorator.
+  - Probe: the pin's two `rebind` overloads and `rebind_var` carry
+    `@__unsafe_nested_origins_read_none`, which the checker rejects as an
+    unknown decorator (`checker/decorators.rs`). The two `rebind`
+    overloads are the `checker/rebind.rs` builtin.
+  - The pin's library spells the clause 51 times, in `none`, `imm`, and
+    multi-origin forms (`__accesses(none Self.origin, none rhs.origin)`),
+    mostly on `Pointer` and `Span` members (R2919).
+  - Lever: a signature-level access set the parser reads, honored where
+    `origins/exclusivity.rs` reads `is_nested_origins_read_only`.
+  - Found while landing R2917 (2026-12-07).
+  - Depends on nothing.
+  - Model: Fable, Planned.
 
 - [ ] **R2922 The library's pointers, spans, and iterators carry their
   owner's origin, where the pin's carry an interior origin**
@@ -2897,6 +2919,35 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R2958 A list display binds its literal initializer's
+  `__literal_size__` only through an `out self` type**
+
+  The pin passes a display's element count to the literal initializer's
+  own `__literal_size__` parameter, whatever its signature. Mojito binds
+  it only where the initializer's `out self` type names it, as `Array`'s
+  does (`Array[Self.T, __literal_size__]`), so any other type's
+  `__init__[*, __literal_size__: Int](out self, *elems: T,
+  __list_literal__: NoneType)` matches no display.
+  - Probe: `var v: V = [1, 2, 3]` over a struct `V` declaring that
+    initializer beside a plain `__init__(out self, *elems: Int)` prints
+    `30` for `self.n = __literal_size__ * 10` at the pin, where Mojito
+    reports "no constructor overload matches the supplied arguments".
+  - Probe: the pin's `SIMD` splits its element-list initializer in two: a
+    plain `*elems` one, and that literal one, whose `comptime assert
+    __literal_size__ == Int(Self.length)` rejects a display of the wrong
+    length at compile time. The bundled `stdlib/std/simd.mojo` keeps the
+    previous pin's single initializer with `__list_literal__: NoneType =
+    None`.
+  - The pin prints the binding as a keyword of the initializer
+    (`Array[__literal_size__=Int(2)](…)`), so it is a callee parameter
+    the call binds, not a type argument.
+  - Sites: `Checker::display_construction`
+    (`checker/initializer_list.rs`) and the `out self` binding in
+    `checker/inference.rs`.
+  - Found while landing R2917 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2947 A bare `raise` in an `except` clause does not parse**
 
@@ -4905,6 +4956,26 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R2961 An out-of-range `Tuple` index types as an unresolved
+  `Ts[i]` rather than failing `__getitem_param__`'s constraint**
+
+  `var t = (1, 2); print(t[2])` fails at the pin with "constraint failed:
+  index is out of bounds", from the `comptime assert` the pin's
+  `Tuple.__getitem_param__` now holds. Mojito types the result as the
+  projection `Ts[2]` and fails later, at its first use.
+  - Probe: `print(t[2])` reports "an element of 'values' with type
+    'Ts[2]' does not conform to trait 'Writable'", and `var x = t[2]`
+    reports "cannot copy non-Copyable type 'Ts[2]'".
+  - Probe: `t[-1]` reports the same with `Ts[idx]`, where the pin
+    reports "negative indexing is not supported, use e.g. `x[len(x) -
+    1]`".
+  - The bundled `stdlib/std/builtin/tuple.mojo` holds both asserts, so
+    the lever is that a subscript's call instantiates
+    `__getitem_param__[idx]` before its result type is read.
+  - Found while landing R2917 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2949 A call concatenating an unpacked pack into a `mut` pack
   checks neither its mutability nor its aliasing**
@@ -7339,6 +7410,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `Ordering.RELAXED`, `AddressSpace.GENERIC`) omit upstream's
     `@deprecated(use=…)`, and `String`'s their `@doc_hidden`, so a use
     does not warn as at the pin.
+  - Probe: the bundled `ParameterList` and `VariadicList` omit the pin's
+    `@doc_hidden @deprecated(use=T) comptime type = Self.T` and `comptime
+    element_type = Self.T`, the old names of their element type
+    (`stdlib/std/builtin/variadics.mojo`).
   - Found while landing R1302 (2026-11-05).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7517,6 +7592,29 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R2957 `@__transparent_wrapper` is an unknown decorator**
+
+  The pin's `@__transparent_wrapper` (upstream `62e43cc0ba`, 2026-12-02)
+  lays a struct out as its single field for ABI layout and calling
+  convention lowering, as Rust's `#[repr(transparent)]` does. Mojito
+  rejects it as an unknown decorator.
+  - The pin requires exactly one field ("@__transparent_wrapper is only
+    valid on structs with a single field") and an unconditional
+    `RegisterPassable` conformance ("… only valid on structs that
+    unconditionally conform to 'RegisterPassable'").
+  - Under the Mojo ABI a one-field struct already lowers as its field.
+    Under the C ABI, the wrapper passes as the field where a plain struct
+    passes as a C struct.
+  - Probe: the pin's `Bool`, `NoneType`, `SIMDLength`, `DType`, `SIMD`,
+    `VariadicPack`, `CStringSpan`, and `Optional`'s register storage carry
+    it, and the bundled declarations omit it.
+  - Sites: `Checker::check_decorators` (`checker/decorators.rs`) for the
+    two rules, and the native C-ABI classification in
+    `crates/mojito-native-core` (`docs/native-abi.md`).
+  - Found while landing R2917 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2921 A temporary of a type whose bound is not `Deinitable` is
   abandoned without an error**
@@ -9654,10 +9752,12 @@ Track: `divergences`.
   call `self.cast[DType.float32]()`, so `cast` is on no cycle of `nodebug`
   calls, where upstream's is, and `inline-parametric` inlines callees the
   pin keeps (R924's reach rule).
-  - Restoring them needs upstream's helpers `_convert_f32_to_float8`,
-    `_convert_f32_to_float8_ue8m0`, `_convert_float8_to_f16`,
-    `_convert_float8_to_f32`, and `_convert_float8_ue8m0_to_f32`, and the
-    `_has_native_bf16_support`/`_has_native_f8_support` queries.
+  - At `ef5ce7a4dd`, the four float8 branches are an unflagged `pop.cast`
+    (narrowing through `float32` first), and `_convert_f32_to_float8`,
+    `_convert_float8_to_f16`, `_convert_float8_to_f32`, and
+    `_has_native_bf16_support` are gone. Restoring the branches needs only
+    `_convert_f32_to_float8_ue8m0`, `_convert_float8_ue8m0_to_f32`, and
+    the `_has_native_f8_support` query, plus VM float8 lanes (R2223).
   - Expect inline-decision churn in `tests/mir_passes` and corpus traces.
   - Probe: a `nodebug` `leaf[n]` holding `comptime assert k < 3` and
     `_ = UInt64(x)` over an `Int` `x`, called from `gen[n]` and `gen[5]`
@@ -11778,23 +11878,32 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Model: Fable, Planned.
 
 - [ ] **R1408 `__EnumStorage` is a compiler intrinsic with a `u32` tag,
-  where upstream's is a library struct over `!kgen.variant`**
+  where upstream's is a library struct with an explicit tag**
 
   An enum's storage is the intrinsic `TyKind::Variant` its operations select
   by case index (`__EnumStorage[...](payload, index=i)`, `storage[i]`,
-  `get_discriminant()`), where upstream's `__EnumStorage[case_types]` is a
-  struct in `std/builtin/_enum.mojo` over `!kgen.variant`, read through
-  `pop.variant.discr_gep` and `pop.variant.bitcast`.
+  `get_discriminant()`). At the `ef5ce7a4dd` pin, a `__union`'s storage is
+  `std/builtin/_enum.mojo`'s `__UnionStorage[case_types]`, a
+  `!kgen.untagged_union` beside a `var tag: __EnumTag[n]`, and an
+  `__enum` stores only its `__EnumTag[n]` scalar.
   - Its tag is the variant's `u32`, where upstream's
-    `__enum_discriminant_dtype` picks `u8`, `u16`, or `u32` by case count,
-    so `size_of` of an enum differs from the pin's.
+    `__enum_discriminant_dtype` (now `@always_inline("builtin")`, behind
+    `comptime __EnumTag[num_cases] = Scalar[...]`) picks `u8`, `u16`, or
+    `u32` by case count, so `size_of` of an enum differs from the pin's.
+  - Every union case's payload is a `Tuple` at the pin (`Tuple[]`,
+    `Tuple[T]`, `Tuple[A, B]`), where `mojito_parser::enums` stores a
+    one-type payload bare. `Optional`'s `_union_case_types` follow
+    (`Tuple[], Tuple[Self.T]`).
+  - An enum's storage is `__EnumStorage[NoneType, …]`, where the pin's
+    enum has no storage struct and its case types are `Tuple[]`.
   - Probe (from R2866): `pop.variant.discr_gep`'s result addresses a
     `!kgen.scalar<ui32>`, the layout's tag, where the pin's addresses the
     narrowest unsigned scalar that holds the case count
     (`verify/instr.rs` `variant_discriminant_ty`).
-  - Port upstream's struct, with its conditional conformances and lifecycle
-    bodies, once `__mlir_type` and `__mlir_op` accept the variant type and
-    ops, and delete the intrinsic's checker arms.
+  - Port upstream's `__UnionStorage` and `__EnumTag`, with their conditional
+    conformances and lifecycle bodies, once `__mlir_type` and `__mlir_op`
+    accept `!kgen.untagged_union` and its ops (`kgen.untagged_union.init`,
+    `lit.ref.union.cast`), and delete the intrinsic's checker arms.
   - Probe (from R1868): the bundled `Variant.set(init_with=)` assigns
     `Self(init_with=init_with)`, which builds a fresh storage, and
     `deinit_with` hands its handler `self._storage.unwrap[T]()`, where
@@ -11895,7 +12004,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     special cases, and the VM spells `"storage"` for tuples
     (`vm/adapters.rs`, `vm.rs`, `crossing.rs`).
   - Upstream spells the type
-    `__mlir_type[\`!kgen.struct<:\`, type_of(Self.Ts.values), Self.Ts.values, \` isParamPack>\`]`.
+    `__mlir_type[\`!kgen.struct<:\`, type_of(Self.Ts.values), Self.Ts.values, \`>\`]`.
   - Found while landing R359 (2026-11-08).
   - Depends on nothing.
   - Model: Fable, Not Planned.
@@ -12656,21 +12765,6 @@ residue found inside a task moves to the task that owns its fix.
   - Depends on R2093.
   - Model: Opus, Planned.
 
-- [ ] **R2917 The bundled `builtin`, `simd`, and `math` modules are not
-  diffed against the `ef5ce7a4dd` pin**
-
-  The re-pin read the changelog, but the Review Policy of
-  [`docs/mojo-nightly.md`](mojo-nightly.md) also reads the stdlib diff,
-  since renames and conformances are not always in the changelog.
-  - Diff `Mojo/stdlib/std/{builtin,simd.mojo,math}` from `a431ffa8af` to
-    `ef5ce7a4dd` beside each bundled module. `_format_float.mojo` (R159),
-    `math.mojo`, `simd.mojo`, `variadics.mojo`, and `_enum.mojo` moved the
-    most.
-  - Follow what the bundled module already declares, and file each
-    difference that needs more than one change.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2918 The bundled `collections` and string modules are not diffed
   against the `ef5ce7a4dd` pin**
 
@@ -12689,6 +12783,26 @@ residue found inside a task moves to the task that owns its fix.
   The same review as R2917, over every other bundled module.
   - `memory/pointer.mojo`, `ffi/__init__.mojo`, `sys/info.mojo`,
     `memory/memory.mojo`, `io/io.mojo`, and `io/file.mojo` moved the most.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2960 `std.math` lacks the pin's three-argument integral `pow`**
+
+  The pin adds `pow(base, exp, mod)` over integral `SIMD` lanes (`where
+  dtype.is_integral()`), computing `base ** exp % mod` without overflow.
+  Mojito's `pow` takes two arguments.
+  - Port it with its kernels `_pow_mod`, `_pow_mod_loop`,
+    `_pow_mod_reciprocal`, and `_inverse_mod`, beside the bundled `pow`
+    overloads in `stdlib/std/math/math.mojo`.
+  - `_pow_mod_reciprocal` needs `std.utils.fast_div.FastDiv`, which is not
+    bundled. Port it in the same task.
+  - The rest it reads is bundled: `_int_type_of_width`,
+    `_uint_type_of_width`, `DType.uint128`, `abort`, and
+    `std.sys.info.is_32bit`.
+  - Probe: `print(pow(Int64(3), Int64(200), Int64(1000000007)))` prints
+    `136318165` at the pin. Mojito reports "no overload matches the
+    supplied arguments".
+  - Found while landing R2917 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12850,6 +12964,11 @@ residue found inside a task moves to the task that owns its fix.
     '__getitem__'"), where the pin prints `7 8 0` for `print(y1, y2,
     len(mid))`. So is `var xs = [7, 8]; var s = xs[1:]`. Found while
     landing R1137.
+  - Probe: the pin's `_exp_taylor` binds `comptime coefficients = [
+    Scalar[dtype](1.0), …]` and passes `coefficients[:]` to
+    `polynomial_evaluate`, which Mojito rejects ("failed to infer
+    parameter 'mut'"). The bundled `stdlib/std/math/math.mojo` keeps the
+    previous pin's `List([…])` spelling until this lands.
   - Found at the 2026-10-17 re-pin (Mojo 1.2.0.dev2026101705).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13558,6 +13677,11 @@ residue found inside a task moves to the task that owns its fix.
   - `assets/ok/std_plugin_hooks.mojo` and
     `assets/ok/dtype_value_member_argument.mojo` are `ledgered` in
     `conformance/assets-mojo-rejects.tsv` until this lands.
+  - Probe: at `ef5ce7a4dd`, `_UnaryMathOp` gains `case round`, and
+    `SIMD.__round__()` is `@inline(.nodebug)` and first tries `comptime if
+    case .some(f) = CurrentPlugin.unary_math_fn[.round, Self.dtype,
+    Self.length]` outside the comptime interpreter. The bundled
+    `__round__` keeps its `@always_inline("builtin")` `pop.round` body.
   - Found at the 2026-11-01 re-pin.
   - Depends on nothing.
   - Model: Opus, Not Planned.

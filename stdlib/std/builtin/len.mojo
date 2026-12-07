@@ -13,11 +13,9 @@ trait SizedRaising:
         ...
 
 
-# Upstream spells the parameter `StringSlice`; a free-function overload
-# spelled with that alias mangles a key its call does not find (R240).
 @doc_hidden
 @unavailable(
-    "`len(String/StringSlice)` is not supported because Mojo strings are UTF-8"
+    "`len(String/StringSpan)` is not supported because Mojo strings are UTF-8"
     " encoded, so a single length is ambiguous: it could mean the number of"
     " UTF-8 bytes, the number of Unicode code points, or the number of"
     " user-visible characters (grapheme clusters). Use `s.byte_length()` or"

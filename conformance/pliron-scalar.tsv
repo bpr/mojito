@@ -1476,6 +1476,7 @@ assets/ok/simd_to_bits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_to_bits_default_symbolic.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_to_bits_signed.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_truediv_dunders.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/simd_try_cast.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_wide_widths.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_write_members.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/size_of_builtin.mojo	-	ineligible	no-scalar-entry-shape

@@ -4,7 +4,7 @@
 # folds at compile time.
 from std.math import copysign, e, pi, tau, isnan, isinf, isfinite, nan, inf
 from std.math.constants import log2e
-from std.math.math import _SQRT2, _LN2, _LN2_HI_F64, _LN2_LO_F64
+from std.math.math import _SQRT2, _LN2, _ln2_hi_f64, _ln2_lo_f64
 from std.utils.numerics import neg_inf
 
 
@@ -22,4 +22,4 @@ def main():
     print(copysign(SIMD[DType.float32, 2](1, -2), SIMD[DType.float32, 2](-1, 1)))
     print(copysign(Int8(-128), Int8(1)))
     print(e, pi, tau, log2e)
-    print(_SQRT2, _LN2, _LN2_HI_F64, _LN2_LO_F64)
+    print(_SQRT2, _LN2, _ln2_hi_f64, _ln2_lo_f64)

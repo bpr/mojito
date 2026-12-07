@@ -7,11 +7,16 @@
 # bitwise operators, `Writable` with `write_to` and `write_repr_to`, and
 # the `__bool__`, `__mlir_bool__`, `__mlir_i1__`, `__int__`, `__float__`,
 # and `__hash__` bodies, and `EnumLike` with cases `False` and `True`.
-# Python interop and `@lldb_formatter_wrapping_type` are absent.
+# Python interop, `@lldb_formatter_wrapping_type`, and
+# `@__transparent_wrapper` (R2957) are absent.
 #
-# Upstream's `Iterable` overloads of `any` and `all` are absent: their
-# `where conforms_to(IterableType.IteratorType[origin_of(iterable)].Element,
-# Boolable & Deinitable)` clause takes a projection subject (R792).
+# Upstream's `Iterable` and `IterableOwned` overloads of `any` and `all`
+# are absent: their `where conforms_to(IterableType.IteratorType[
+# origin_of(iterable)].Element, Boolable & Deinitable)` and `where
+# conforms_to(type_of(iterable).IteratorOwnedType.Element, Boolable &
+# Deinitable)` clauses take a projection subject (R792). `MIN` and `MAX`
+# lack upstream's `@deprecated(use=…)`, which a `comptime` member cannot
+# carry yet (R1925).
 
 from std.builtin.enum_like import EnumLike
 from std.builtin.variadics import ParameterList
@@ -26,6 +31,7 @@ trait Boolable:
         ...
 
 
+@stable(since="1.0")
 struct Bool(
     Boolable,
     Comparable,
@@ -418,6 +424,7 @@ struct Bool(
         """
         return lhs ^ self
 
+    @stable(since="1.3")
     def __hash__[H: Hasher](self, mut hasher: H):
         """Updates hasher with the underlying bytes.
 

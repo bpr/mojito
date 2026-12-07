@@ -6,11 +6,14 @@
 # `ComplexSIMD` one is omitted), `_exp_impl`, `copysign`, the `SIMD` overload of `iota`,
 # `fma`, `modf` over `std.simd`'s `_modf`, `clamp`, both overloads each of
 # `max` and `min`, `abs`, `divmod`, both overloads each of `pow` and
-# `round`, and the libm constants `_SQRT2`, `_LN2`, `_LN2_HI_F64`, and `_LN2_LO_F64`,
+# `round`, and the libm constants `_SQRT2`, `_LN2`, `_ln2_hi_f64`,
+# `_ln2_lo_f64`, `_ln2_hi_f32`, and `_ln2_lo_f32`,
 # `_frexp_mask1`, `_frexp_mask2`, `frexp`, `_log_base`, `log`, and their
 # kernels `_assert_float64_supported`, `_log_kernel`, `_is_zero_bits`,
 # `_is_subnormal_bits`, `_frexp_bits`, `_log_reduce`, `_log_combine`, and
 # `_log_accurate`, verbatim (the buffer overload of `iota` is omitted).
+# `_exp_taylor` binds its coefficients as `List([...])`, where upstream binds
+# the bare display, an `Array` the bundled one cannot slice yet (R1126).
 # The traits precede the functions, where upstream interleaves them.
 # `log`'s `is_nvidia_gpu()` arm through `log2` and `exp`'s `is_gpu()`
 # arm through `exp2` are not ported (R1760). The
@@ -139,17 +142,18 @@ comptime _BinaryMathPluginHookFnType = def[dtype: DType, width: SIMDLength, //](
 
 @inline(.always)
 def _ldexp_impl[
-    dtype: DType, width: SIMDLength, //
+    dtype: DType, width: SIMDLength, //, exp_offset: Int = 0
 ](x: SIMD[dtype, width], exp: SIMD[dtype, width]) -> SIMD[dtype, width]:
     """Computes elementwise ldexp function.
 
     The ldexp function multiplies a floating point value x by the number 2
-    raised to the exp power. I.e. $ldexp(x,exp)$ calculate the value of $x *
-    2^{exp}$ and is used within the $erf$ function.
+    raised to the exp + exp_offset power. I.e. $ldexp(x,exp)$ calculate the
+    value of $x * 2^{exp + exp_offset}$ and is used within the $erf$ function.
 
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector.
         width: The width of the input and output SIMD vector.
+        exp_offset: Compile-time offset added to the exponent.
 
     Args:
         x: SIMD vector of floating point values.
@@ -168,6 +172,9 @@ def _ldexp_impl[
     ):
         var res: SIMD[dtype, width] = 0
         var zero: SIMD[dtype, hardware_width] = 0
+        var adjusted_exp = exp
+        comptime if exp_offset != 0:
+            adjusted_exp += Scalar[dtype](exp_offset)
 
         comptime for idx in range(width // hardware_width):
             comptime i = idx * hardware_width
@@ -179,7 +186,7 @@ def _ldexp_impl[
                 has_side_effect=False,
             ](
                 x.slice[hardware_width, offset=i](),
-                exp.slice[hardware_width, offset=i](),
+                adjusted_exp.slice[hardware_width, offset=i](),
                 zero,
                 Int16(-1),
                 Int32(4),
@@ -190,7 +197,7 @@ def _ldexp_impl[
 
     comptime integral_type = FPUtils[dtype].integral_type
     var m = exp.cast[integral_type]() + SIMD[integral_type, width](
-        FPUtils[dtype].exponent_bias()
+        FPUtils[dtype].exponent_bias() + exp_offset
     )
 
     return x * type_of(x)(
@@ -249,6 +256,7 @@ def _exp_taylor[
             2.7557319223985890653e-7,
             2.5052108385441718775e-8,
             2.0876756987868098979e-9,
+            1.6059043836821614599e-10,
         ]
     )
     return polynomial_evaluate[
@@ -295,8 +303,6 @@ def exp[
 def _exp_impl[
     dtype: DType, width: SIMDLength, //
 ](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
-    comptime neg_ln2 = -0.69314718055966295651160180568695068359375
-
     comptime if dtype not in (DType.float32, DType.float64):
         return exp(x.cast[.float32]()).cast[dtype]()
 
@@ -312,7 +318,9 @@ def _exp_impl[
 
     var xc = x.clamp(min_val, max_val)
     var k = floor(xc.fma(log2e, 0.5))
-    var r = k.fma(neg_ln2, xc)
+    var r = k.fma(-_ln2_hi_f64, xc)
+    comptime if dtype == .float64:
+        r = k.fma(-_ln2_lo_f64, r)
     return max(_ldexp_impl(_exp_taylor(r), k), xc)
 
 
@@ -908,10 +916,14 @@ comptime _SQRT2 = 1.41421356237309504880168872420969807856967187537694
 
 comptime _LN2 = 0.69314718055994530941723212145817656807550013436026
 
-# ln2 = _LN2_HI_F64 + _LN2_LO_F64, where _LN2_HI_F64 has 32 significant bits
-# (21 trailing zero bits), so k * _LN2_HI_F64 is exact for |k| < 2^21.
-comptime _LN2_HI_F64 = 6.93147180369123816490e-01
-comptime _LN2_LO_F64 = 1.90821492927058770002e-10
+# ln2 = _ln2_hi_f64 + _ln2_lo_f64, where _ln2_hi_f64 has 32 significant bits
+# (21 trailing zero bits), so k * _ln2_hi_f64 is exact for |k| < 2^21.
+comptime _ln2_hi_f64 = 6.93147180369123816490e-01
+comptime _ln2_lo_f64 = 1.90821492927058770002e-10
+# float32 split: _ln2_hi_f32 has 15 significant bits (9 trailing zero bits),
+# so k * _ln2_hi_f32 is exact for |k| < 512.
+comptime _ln2_hi_f32 = 0.693145751953125
+comptime _ln2_lo_f32 = 1.42860682030941723212e-6
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1054,8 +1066,8 @@ def _log_combine[
     """Returns `k*ln2 + log(1 + f) + c` for small `c`; ln2 is split so that
     `k * ln2_hi` is exact."""
     comptime is_f64 = dtype == .float64
-    comptime ln2_hi = Scalar[dtype](_LN2_HI_F64 if is_f64 else 6.9313812256e-01)
-    comptime ln2_lo = Scalar[dtype](_LN2_LO_F64 if is_f64 else 9.0580006145e-06)
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if is_f64 else 6.9313812256e-01)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if is_f64 else 9.0580006145e-06)
     var hfsq = 0.5 * f * f
     return k.fma(ln2_hi, -((hfsq - (_log_kernel(f) + k.fma(ln2_lo, c))) - f))
 

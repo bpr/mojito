@@ -749,7 +749,7 @@ fn self_hosted_string_len_is_unavailable() {
     );
     let error = run_compiled(&main).unwrap_err();
     assert!(
-        error.contains("`len(String/StringSlice)` is not supported"),
+        error.contains("`len(String/StringSpan)` is not supported"),
         "got {error}"
     );
     let view = d.write(
@@ -758,7 +758,7 @@ fn self_hosted_string_len_is_unavailable() {
     );
     let error = run_compiled(&view).unwrap_err();
     assert!(
-        error.contains("`len(String/StringSlice)` is not supported"),
+        error.contains("`len(String/StringSpan)` is not supported"),
         "got {error}"
     );
     let units = d.write(

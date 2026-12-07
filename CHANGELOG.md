@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The bundled `builtin`, `simd`, and `math` modules follow the
+  `ef5ce7a4dd` pin's library diff: `SIMD.try_cast` with its typed
+  `TryCastSIMDError`, `std.bit.log2_floor`, and `VariadicPack`'s `Writable`
+  conformance and `VariadicPack[…](…)` repr; `exp`'s split-ln2 range
+  reduction and 14-term `float64` polynomial; float `divmod` by zero
+  without the denominator swap; `**` over any integral exponent width;
+  `is_power_of_two` and `try_cast` rejecting a float dtype through a
+  `where` clause; `Slice.indices`, `DType`, and `reduce` bodies; the
+  `_ln2_*` constants' snake_case names; and the plugin's
+  `supports_assertions` gate in `debug_assert`. `FloatLiteral._is_normal`
+  and the `isParamPack` MLIR spelling are gone, as at the pin. Two fixtures
+  the pin rejected compile there again (R2917).
 - `stdin`, `stdout`, and `stderr` are `BorrowedFileDescriptor` values, and
   `print`'s `file` takes a `BorrowedFileDescriptor[_]`, as at the pin: a
   `FileHandle` or `FileDescriptor` passed as `file` converts implicitly, and

@@ -8,8 +8,7 @@
 # `List[String]` `StringSpan.split` does (R189), and the bundled
 # `format_to_comptime` parses its template at run time (R425).
 #
-# Omitted: the `ConvertibleToPython` conformance with `to_python_object`
-# (R1455).
+# Omitted: the `to_python_object` method (R1455).
 """Implements the StringLiteral struct.
 
 These are Mojo built-ins, so you don't need to import them.
@@ -25,7 +24,6 @@ from std.string import (
     PathLike,
     StaticString,
     String,
-    StringSlice,
     StringSpan,
     _FormatUtils,
 )
@@ -108,10 +106,10 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             The string concatenated `n` times.
         """
-        return StringSlice(self) * n
+        return StringSpan(self) * n
 
     @inline(.nodebug)
-    def __eq__(self, rhs: StringSlice) -> Bool:
+    def __eq__(self, rhs: StringSpan) -> Bool:
         """Compare two string literals for equality.
 
         Args:
@@ -123,7 +121,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         return not (self != rhs)
 
     @inline(.nodebug)
-    def __ne__(self, rhs: StringSlice) -> Bool:
+    def __ne__(self, rhs: StringSpan) -> Bool:
         """Compare two string literals for inequality.
 
         Args:
@@ -132,10 +130,10 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             True if they are not equal.
         """
-        return StringSlice(self) != rhs
+        return StringSpan(self) != rhs
 
     @inline(.nodebug)
-    def __lt__(self, rhs: StringSlice) -> Bool:
+    def __lt__(self, rhs: StringSpan) -> Bool:
         """Compare this value to the RHS using lesser than (LT) comparison.
 
         Args:
@@ -144,10 +142,10 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             True if this is strictly less than the RHS and False otherwise.
         """
-        return StringSlice(self) < rhs
+        return StringSpan(self) < rhs
 
     @inline(.nodebug)
-    def __le__(self, rhs: StringSlice) -> Bool:
+    def __le__(self, rhs: StringSpan) -> Bool:
         """Compare this value to the RHS using lesser than or equal to (LE) comparison.
 
         Args:
@@ -159,7 +157,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         return not (rhs < self)
 
     @inline(.nodebug)
-    def __gt__(self, rhs: StringSlice) -> Bool:
+    def __gt__(self, rhs: StringSpan) -> Bool:
         """Compare this value to the RHS using greater than (GT) comparison.
 
         Args:
@@ -171,7 +169,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         return rhs < self
 
     @inline(.nodebug)
-    def __ge__(self, rhs: StringSlice) -> Bool:
+    def __ge__(self, rhs: StringSpan) -> Bool:
         """Compare this value to the RHS using greater than or equal to (GE) comparison.
 
         Args:
@@ -206,7 +204,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Raises:
             If the operation fails.
         """
-        return Int(StringSlice(self))
+        return Int(StringSpan(self))
 
     @inline(.always)
     def __float__(self) raises -> Float64:
@@ -219,7 +217,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Raises:
             If the operation fails.
         """
-        return Float64(StringSlice(self))
+        return Float64(StringSpan(self))
 
     def __fspath__(self) -> String:
         """Return the file system path representation of the object.
@@ -271,7 +269,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             The length in Unicode codepoints.
         """
-        return StringSlice(self).count_codepoints()
+        return StringSpan(self).count_codepoints()
 
     @inline(.nodebug)
     def ptr(
@@ -357,7 +355,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         """
         return StringSpan(self).rfind(substr, start=start)
 
-    def count(self, substr: StringSlice) -> Int:
+    def count(self, substr: StringSpan) -> Int:
         """Return the number of non-overlapping occurrences of substring
         `substr` in the string literal.
 
@@ -367,7 +365,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
           The number of occurrences of `substr`.
         """
-        return StringSlice(self).count(substr)
+        return StringSpan(self).count(substr)
 
     def lower(self) -> String:
         """Returns a copy of the string literal with all cased characters
@@ -376,7 +374,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A new string where cased letters have been converted to lowercase.
         """
-        return StringSlice(self).lower()
+        return StringSpan(self).lower()
 
     def upper(self) -> String:
         """Returns a copy of the string literal with all cased characters
@@ -385,7 +383,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A new string where cased letters have been converted to uppercase.
         """
-        return StringSlice(self).upper()
+        return StringSpan(self).upper()
 
     def ascii_rjust(self, width: Int, fillchar: StaticString = " ") -> String:
         """Pads the string literal on the left with the specified fill
@@ -399,7 +397,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A right-justified string of byte length `width`.
         """
-        return StringSlice(self).ascii_rjust(width, fillchar)
+        return StringSpan(self).ascii_rjust(width, fillchar)
 
     def ascii_ljust(self, width: Int, fillchar: StaticString = " ") -> String:
         """Pads the string literal on the right with the specified fill
@@ -413,7 +411,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A left-justified string of byte length `width`.
         """
-        return StringSlice(self).ascii_ljust(width, fillchar)
+        return StringSpan(self).ascii_ljust(width, fillchar)
 
     def ascii_center(self, width: Int, fillchar: StaticString = " ") -> String:
         """Pads the string literal on both sides with the specified fill
@@ -427,10 +425,10 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A center-justified string of length `width`.
         """
-        return StringSlice(self).ascii_center(width, fillchar)
+        return StringSpan(self).ascii_center(width, fillchar)
 
     def startswith(
-        self, prefix: StringSlice, start: Int = 0, end: Int = -1
+        self, prefix: StringSpan, start: Int = 0, end: Int = -1
     ) -> Bool:
         """Checks if the string literal starts with the specified prefix
         between start and end positions.
@@ -443,10 +441,10 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             True if the `self[byte=start:end]` is prefixed by the input prefix.
         """
-        return StringSlice(self).startswith(prefix, start, end)
+        return StringSpan(self).startswith(prefix, start, end)
 
     def endswith(
-        self, suffix: StringSlice, start: Int = 0, end: Int = -1
+        self, suffix: StringSpan, start: Int = 0, end: Int = -1
     ) -> Bool:
         """Checks if the string literal end with the specified suffix between
         start and end positions.
@@ -459,7 +457,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             True if the `self[byte=start:end]` is suffixed by the input suffix.
         """
-        return StringSlice(self).endswith(suffix, start, end)
+        return StringSpan(self).endswith(suffix, start, end)
 
     def is_ascii_digit(self) -> Bool:
         """A string is a digit string if all characters in the string are
@@ -468,7 +466,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             True if all characters are digits else False.
         """
-        return StringSlice(self).is_ascii_digit()
+        return StringSpan(self).is_ascii_digit()
 
     def isupper(self) -> Bool:
         """Returns True if all cased characters in the string literal are
@@ -477,7 +475,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             True if all cased characters are uppercase, False otherwise.
         """
-        return StringSlice(self).isupper()
+        return StringSpan(self).isupper()
 
     def islower(self) -> Bool:
         """Returns True if all cased characters in the string literal are
@@ -486,7 +484,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             True if all cased characters are lowercase, False otherwise.
         """
-        return StringSlice(self).islower()
+        return StringSpan(self).islower()
 
     def strip(self) -> StaticString:
         """Return a copy of the string literal with leading and trailing
@@ -498,7 +496,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         """
         return self.lstrip().rstrip()
 
-    def strip(self, chars: StringSlice) -> StaticString:
+    def strip(self, chars: StringSpan) -> StaticString:
         """Return a copy of the string literal with leading and trailing
         characters removed.
 
@@ -511,7 +509,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         """
         return self.lstrip(chars).rstrip(chars)
 
-    def rstrip(self, chars: StringSlice) -> StaticString:
+    def rstrip(self, chars: StringSpan) -> StaticString:
         """Return a copy of the string literal with trailing characters
         removed.
 
@@ -521,7 +519,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A `StaticString` into the literal with no trailing characters.
         """
-        return StringSlice(self).rstrip(chars)
+        return StringSpan(self).rstrip(chars)
 
     def rstrip(self) -> StaticString:
         """Return a copy of the string with trailing whitespaces removed.
@@ -529,9 +527,9 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A `StaticString` into the literal with no trailing whitespaces.
         """
-        return StringSlice(self).rstrip()
+        return StringSpan(self).rstrip()
 
-    def lstrip(self, chars: StringSlice) -> StaticString:
+    def lstrip(self, chars: StringSpan) -> StaticString:
         """Return a copy of the string with leading characters removed.
 
         Args:
@@ -540,7 +538,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A `StaticString` into the literal with no leading characters.
         """
-        return StringSlice(self).lstrip(chars)
+        return StringSpan(self).lstrip(chars)
 
     def lstrip(self) -> StaticString:
         """Return a copy of the string with leading whitespaces removed.
@@ -548,7 +546,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A `StaticString` into the literal with no leading whitespaces.
         """
-        return StringSlice(self).lstrip()
+        return StringSpan(self).lstrip()
 
     def codepoint_slices(self) -> CodepointSliceIter[ImmStaticOrigin]:
         """Iterate over the string literal, returning immutable references.
@@ -556,7 +554,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             An iterator of codepoint slices.
         """
-        return StringSlice(self).codepoint_slices()
+        return StringSpan(self).codepoint_slices()
 
     def codepoint_slices_reversed(
         self,
@@ -567,7 +565,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A reversed iterator of references to the string literal elements.
         """
-        return StringSlice(self).codepoint_slices_reversed()
+        return StringSpan(self).codepoint_slices_reversed()
 
     def codepoints(self) -> CodepointsIter[ImmStaticOrigin]:
         """Returns an iterator over the `Codepoint`s encoded in this string
@@ -576,16 +574,16 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             An iterator over successive `Codepoint` values.
         """
-        return StringSlice(self).codepoints()
+        return StringSpan(self).codepoints()
 
     def graphemes(self) -> GraphemeSliceIter[ImmStaticOrigin]:
         """Returns an iterator over the extended grapheme clusters of this
         string literal.
 
         Returns:
-            An iterator yielding each grapheme cluster as a `StringSlice`.
+            An iterator yielding each grapheme cluster as a `StringSpan`.
         """
-        return StringSlice(self).graphemes()
+        return StringSpan(self).graphemes()
 
     def graphemes_reversed(
         self,
@@ -595,9 +593,9 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
 
         Returns:
             A reverse iterator yielding each grapheme cluster as a
-            `StringSlice`.
+            `StringSpan`.
         """
-        return StringSlice(self).graphemes_reversed()
+        return StringSpan(self).graphemes_reversed()
 
     def format[*Ts: Writable](self, *args: *Ts) -> String:
         """Produce a formatted string using the current string as a template.
@@ -631,7 +629,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         return result.join(elems)
 
     @inline(.always)
-    def split(self, sep: StringSlice) -> List[String]:
+    def split(self, sep: StringSpan) -> List[String]:
         """Split the string by a separator.
 
         Args:
@@ -640,10 +638,10 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A List of Strings containing the input split by the separator.
         """
-        return StringSlice(self).split(sep)
+        return StringSpan(self).split(sep)
 
     @inline(.always)
-    def split(self, sep: StringSlice, maxsplit: Int) -> List[String]:
+    def split(self, sep: StringSpan, maxsplit: Int) -> List[String]:
         """Split the string by a separator.
 
         Args:
@@ -653,7 +651,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A List of Strings containing the input split by the separator.
         """
-        return StringSlice(self).split(sep, maxsplit=maxsplit)
+        return StringSpan(self).split(sep, maxsplit=maxsplit)
 
     @inline(.always)
     def split(self, sep: NoneType = None) -> List[String]:
@@ -665,7 +663,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A List of Strings containing the input split by the separator.
         """
-        return StringSlice(self).split(sep)
+        return StringSpan(self).split(sep)
 
     @inline(.always)
     def split(self, sep: NoneType = None, *, maxsplit: Int) -> List[String]:
@@ -678,7 +676,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Returns:
             A List of Strings containing the input split by the separator.
         """
-        return StringSlice(self).split(sep, maxsplit=maxsplit)
+        return StringSpan(self).split(sep, maxsplit=maxsplit)
 
     @always_inline("builtin")
     def _is_identical(self, rhs: StringLiteral) -> Bool:
@@ -700,7 +698,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
             writer: The object to write to.
         """
 
-        writer.write(StringSlice(self))
+        writer.write(StringSpan(self))
 
     def write_repr_to(self, mut writer: Some[Writer]):
         """Write the string representation of the string literal.
@@ -708,4 +706,4 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Args:
             writer: The value to write to.
         """
-        StringSlice(self).write_repr_to(writer)
+        StringSpan(self).write_repr_to(writer)

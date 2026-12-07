@@ -6488,7 +6488,7 @@ fn len_of_a_string_literal_is_unavailable() {
     // like `String`/`StringSpan`.
     let e = err_std("def main():\n    var n: Int = len(\"abc\")\n");
     assert!(
-        matches!(&e, TypeError::Unavailable(message) if message.contains("`len(String/StringSlice)` is not supported")),
+        matches!(&e, TypeError::Unavailable(message) if message.contains("`len(String/StringSpan)` is not supported")),
         "got {e:?}"
     );
 }
@@ -9824,7 +9824,7 @@ fn reference_pack_type_and_extract_resolve() {
 #[test]
 fn reference_pack_extract_rejects_other_operands() {
     let error = err_std(
-        "struct P[*Ts: Writable]:\n    var v: __mlir_type[`!kgen.struct<`, ~Self.Ts.values, ` isParamPack>`]\n\n    def first(self) -> Int:\n        var r = __mlir_op.`lit.ref.pack.extract`[index=Int(0).__mlir_index__()](self.v)\n        return 0\n\ndef main():\n    print(1)\n",
+        "struct P[*Ts: Writable]:\n    var v: __mlir_type[`!kgen.struct<`, ~Self.Ts.values, `>`]\n\n    def first(self) -> Int:\n        var r = __mlir_op.`lit.ref.pack.extract`[index=Int(0).__mlir_index__()](self.v)\n        return 0\n\ndef main():\n    print(1)\n",
     );
     assert!(
         error
@@ -10057,7 +10057,7 @@ fn bracketed_mlir_attr_outside_the_subset_is_rejected() {
 #[test]
 fn kgen_pointer_maps_and_load_indirect_type_as_upstream() {
     // `variadic_ptr_map` and `variadic_ptrremove_map` read a list of types,
-    // a `!kgen.struct<:param_list<type> L isParamPack>` is the literal
+    // a `!kgen.struct<:param_list<type> L>` is the literal
     // struct of the list, and `kgen.struct.load_indirect` loads a struct of
     // pointers into the struct of their pointees, as the bundled
     // `VariadicPack.get_loaded_kgen_pack` spells them.
@@ -10072,7 +10072,7 @@ fn kgen_pointer_maps_and_load_indirect_type_as_upstream() {
         "        `, 0: index>: `, _MLIR.KGENParamListType[__mlir_type.`!kgen.type`],\n",
         "    ]\n",
         "    comptime _pointer_struct = __mlir_type[\n",
-        "        `!kgen.struct<:param_list<type> `, Self._pointers, ` isParamPack>`,\n",
+        "        `!kgen.struct<:param_list<type> `, Self._pointers, `>`,\n",
         "    ]\n",
         "    comptime _removed = __mlir_attr[\n",
         "        `#kgen.param.expr<variadic_ptrremove_map, `, Self._pointers,\n",

@@ -17,12 +17,11 @@ These are Mojo built-ins, so you don't need to import them.
 from std.collections.optional import Optional
 from std.hash.hasher import Hasher
 from std.os import abort
-from std.string import StringSlice
+from std.string import StringSpan
 from std.sys import bit_width_of
 
 comptime _mIsSigned = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`
 comptime _mIsInteger = __mlir_attr.`#kgen.simd<128> : !kgen.scalar<ui8>`
-comptime _mIsNotInteger = __mlir_attr.`#kgen.simd<127> : !kgen.scalar<ui8>`
 comptime _mIsFloat = __mlir_attr.`#kgen.simd<64> : !kgen.scalar<ui8>`
 
 struct DType(
@@ -338,7 +337,7 @@ struct DType(
         self._mlir_value = mlir_value
 
     @staticmethod
-    def _from_str(str: StringSlice) -> Optional[DType]:
+    def _from_str(str: StringSpan) -> Optional[DType]:
         """Construct a DType from a string.
 
         Args:
@@ -489,8 +488,8 @@ struct DType(
 
             case .float64:
                 return writer.write_string("float64")
-
-        return writer.write_string("<<unknown>>")
+            case _:
+                return writer.write_string("<<unknown>>")
 
     @inline(.nodebug)
     def write_repr_to(self, mut writer: Some[Writer]):

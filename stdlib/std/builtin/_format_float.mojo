@@ -9,7 +9,7 @@
 from std.collections import Array
 from std.ffi import external_call
 from std.span import Span
-from std.string import StringSlice
+from std.string import StringSpan
 
 
 def _write_float[
@@ -30,7 +30,7 @@ def _write_float[
         value.cast[DType.float64](), digits.unsafe_ptr()
     )
     writer.write_string(
-        StringSlice(
+        StringSpan(
             unsafe_from_utf8=Span(unsafe_ptr=digits.unsafe_ptr(), length=length)
         )
     )

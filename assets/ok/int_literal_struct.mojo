@@ -28,10 +28,14 @@ def main():
     print(
         FloatLiteral[F]().is_nan(),
         FloatLiteral[F]().is_neg_zero(),
-        FloatLiteral[F]()._is_normal(),
+        Bool(__mlir_attr[`#pop<float_literal_isa<normal `, F, `>> : i1`]),
     )
     print(
         FloatLiteral[(-0.0).value]().is_neg_zero(),
-        FloatLiteral[(-0.0).value]()._is_normal(),
+        Bool(
+            __mlir_attr[
+                `#pop<float_literal_isa<normal `, (-0.0).value, `>> : i1`
+            ]
+        ),
         FloatLiteral[(0.0).value]().is_neg_zero(),
     )

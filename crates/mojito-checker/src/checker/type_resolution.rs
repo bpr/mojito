@@ -1840,8 +1840,8 @@ impl Checker {
     /// `!kgen.simd<length, address>` a vector of `length` addresses
     /// ([`TyKind::KgenAddressSimd`]),
     /// and `!kgen.pointer<T>` the default-address-space address a `Pointer`
-    /// wraps ([`TyKind::KgenPointer`]). `!kgen.struct<:param_list<type> L
-    /// isParamPack>` is the literal struct of a computed list of types
+    /// wraps ([`TyKind::KgenPointer`]). `!kgen.struct<:param_list<type> L>`
+    /// is the literal struct of a computed list of types
     /// (`VariadicPack._kgen_pack_with_pointer_type`). `!lit.origin<mut>` is
     /// an origin's raw attribute type ([`TyKind::LitOrigin`]), and
     /// `!lit.ref<T, origin._mlir_origin[, 0]>` and `!lit.ref.pack<…>` the
@@ -1862,10 +1862,8 @@ impl Checker {
                 width: positive_width(self.mlir_index_operand(length)?)?,
             }
             .into()),
-            ("!kgen.struct<{}isParamPack>", [elements]) => self.mlir_param_pack_struct(elements),
-            ("!kgen.struct<:param_list<type>{}isParamPack>", [list]) => {
-                self.mlir_param_list_struct(list)
-            }
+            ("!kgen.struct<{}>", [elements]) => self.mlir_param_pack_struct(elements),
+            ("!kgen.struct<:param_list<type>{}>", [list]) => self.mlir_param_list_struct(list),
             ("!lit.ref.pack<:param_list<{}>{},{}>", [element_trait, elements, origin]) => {
                 self.mlir_ref_pack_type(element_trait, elements, origin)
             }
@@ -1940,7 +1938,7 @@ impl Checker {
         mojito_types::types::ArraySize::of(size).map_err(param_error)
     }
 
-    /// The literal struct `!kgen.struct<~Ts.values isParamPack>` of a type
+    /// The literal struct `!kgen.struct<~Ts.values>` of a type
     /// list's elements, which Mojito holds as the compiler-private tuple
     /// storage (`TyKind::Tuple`) of the same elements, exactly as
     /// `__RuntimeTuple[*Ts]` builds them.
@@ -1959,7 +1957,7 @@ impl Checker {
         Ok(TyKind::Tuple(self.mlir_type_list_elements(values)?).into())
     }
 
-    /// The literal struct `!kgen.struct<:param_list<type> L isParamPack>`
+    /// The literal struct `!kgen.struct<:param_list<type> L>`
     /// of the list of types a compile-time expression `L` computes
     /// ([`Self::param_list_tuple`]).
     fn mlir_param_list_struct(&self, list: &mojito_ast::ast::ParamArg) -> Result<Ty, TypeError> {
@@ -4582,7 +4580,7 @@ impl Checker {
 
     /// Resolve `Tuple[T1, …, Tn]` from its type arguments (each a type).
     /// The tuple storage of the literal struct of the type list `list`
-    /// (`!kgen.struct<:param_list<type> L isParamPack>`): a known list's
+    /// (`!kgen.struct<:param_list<type> L>`): a known list's
     /// elements, the spread (`*Ts`) of a pack in scope as `Self.Ts` or `Ts`,
     /// and the spread of a list still open otherwise.
     pub(super) fn param_list_tuple(&self, list: ParamExpr, site: &Expr) -> Result<Ty, TypeError> {
@@ -5674,8 +5672,8 @@ pub(super) fn unsupported_mlir_type() -> TypeError {
          '__mlir_type.`!kgen.type`', '__mlir_type.`!kgen.string`', \
          '__mlir_type[`!kgen.param_list<`, T, `>`]', \
          '__mlir_type[`!kgen.simd<`, length._mlir_value, `, `, dtype._mlir_value, `>`]', \
-         '__mlir_type[`!kgen.struct<`, ~Ts.values, ` isParamPack>`]', \
-         '__mlir_type[`!kgen.struct<:param_list<type> `, L, ` isParamPack>`]', \
+         '__mlir_type[`!kgen.struct<`, ~Ts.values, `>`]', \
+         '__mlir_type[`!kgen.struct<:param_list<type> `, L, `>`]', \
          '__mlir_type[`!kgen.pointer<`, T, `>`]' (with an optional address space \
          `as._value._mlir_value` or literal `N`), \
          '__mlir_type[`!lit.origin<`, mut._mlir_value, `>`]', \

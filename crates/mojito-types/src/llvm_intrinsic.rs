@@ -650,7 +650,7 @@ impl LlvmIntrinsic {
     /// register-passable struct is its field, as upstream's KGEN-to-LLVM
     /// lowering unwraps it, and the caller unwraps it before asking. A
     /// literal struct is a `TyKind::Tuple`, upstream's
-    /// `!kgen.struct<…isParamPack>`, which is never unwrapped. A vector
+    /// `!kgen.struct<…>`, which is never unwrapped. A vector
     /// translates as its `!kgen.simd` storage, as upstream's
     /// `LowerKGENToLLVM` lowers the `SIMD` struct to its field, the builtin
     /// `index` as the `Int` it casts from, and the builtin `i1` and a

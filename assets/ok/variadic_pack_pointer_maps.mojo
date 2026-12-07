@@ -1,7 +1,7 @@
 # Upstream's `VariadicPack` pointer maps, spelled outside the bundled
 # library: `#kgen.param.expr<variadic_ptr_map, …>` gives the pointers to a
 # pack's types, `variadic_ptrremove_map` their pointees, a
-# `!kgen.struct<:param_list<type> L isParamPack>` is the literal struct of
+# `!kgen.struct<:param_list<type> L>` is the literal struct of
 # such a list, and `kgen.struct.load_indirect` loads the struct of pointers
 # `get_as_kgen_pack()` rebinds a pack's references to, as the pin's
 # `get_loaded_kgen_pack` does.
@@ -19,7 +19,7 @@ struct P[*Ts: AnyType]:
         _MLIR.KGENParamListType[__mlir_type.`!kgen.type`],
     ]
     comptime _pointer_struct = __mlir_type[
-        `!kgen.struct<:param_list<type> `, Self._pointers, ` isParamPack>`
+        `!kgen.struct<:param_list<type> `, Self._pointers, `>`
     ]
     comptime _removed = __mlir_attr[
         `#kgen.param.expr<variadic_ptrremove_map, `,

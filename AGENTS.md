@@ -97,7 +97,7 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    (today: `Origin._subtree` origin casts —
    upstream's own experimental spelling, which the pinned build parses but
    rejects at the use; and the `enum` and `union` declarations of
-   upstream's enum proposal, which the pin declares as one `__enum`) and is listed in `docs/non-goals.md`; every other
+   upstream's enum proposal, which the pin declares as `__enum` and `__union`) and is listed in `docs/non-goals.md`; every other
    Mojito-only acceptance is a divergence on `docs/roadmap.md`'s `divergences` track,
    waiting to be withdrawn. Both kinds keep their fixtures under
    `assets/extensions/`, where `scripts/sweep-assets-mojo --extensions`

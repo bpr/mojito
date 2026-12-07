@@ -74,7 +74,10 @@
 # (R1824) cleared `file_handle_roundtrip`'s `ledgered` row.
 # Taking a `BorrowedFileDescriptor` as `print`'s `file` (R2926) cleared its
 # three `ledgered` rows.
-# swept-count	2066
+# Diffing `builtin`, `simd`, and `math` against the pin (R2917) cleared its
+# two `ledgered` rows, and dropping `isParamPack` moved
+# `variadic_pack_pointer_maps` past its MLIR type to the `llvm.ctpop` call.
+# swept-count	2067
 fixture	family	first-error
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'
@@ -83,7 +86,6 @@ assets/ok/for_destructuring_lifetimes.mojo	upstream-regression	error: the compil
 assets/ok/for_destructuring_targets.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/hasher_user_conformer.mojo	hasher-protocol	error: 'SumHasher' does not implement all requirements for 'Hasher'
 assets/ok/initializer_list_keyword_entries.mojo	ledgered	error: no matching function in initialization
-assets/ok/int_literal_struct.mojo	ledgered	error: 'FloatLiteral[-3.7000000000000002]' value has no attribute '_is_normal'
 assets/ok/kgen_string_runtime.mojo	ledgered	error: no matching function in initialization
 assets/ok/layout_allocation.mojo	layout-alignment	error: no matching function in initialization
 assets/ok/lit_ref_mlir_origin_type.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
@@ -102,7 +104,6 @@ assets/ok/ref_clause_field_pointer_mut_binder.mojo	ledgered	error: no matching f
 assets/ok/refined_out_self_origin_binder_first.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/result_initializer_origin_binder.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/span_pointer_construction.mojo	ledgered	error: no matching function in initialization
-assets/ok/std_numerics_nan_classes.mojo	ledgered	error: module 'math' does not contain '_LN2_HI_F64'
 assets/ok/std_plugin_hooks.mojo	ledgered	error: parameter 'op' has '_UnaryMathOp' type, but value has type 'StringLiteral["sqrt"]'
 assets/ok/string_inline_form.mojo	ledgered	error: use of invalidated interior reference 's["bytes"]'
 assets/ok/string_iterators_upstream.mojo	ledgered	error: cannot implicitly convert 'CodepointSliceIter[origin_of(s["bytes"])]' value to 'CodepointSliceIter[origin_of(s)]'
@@ -112,4 +113,4 @@ assets/ok/template_method_simd_leaf.mojo	hasher-protocol	error: 'FoldHasher' doe
 assets/ok/template_method_simd_leaf_default_bits.mojo	hasher-protocol	error: 'BitsHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits_lanes.mojo	hasher-protocol	error: 'LaneBitsHasher' does not implement all requirements for 'Hasher'
 assets/ok/tuple_reverse_concat.mojo	upstream-regression	error: cannot implicitly convert 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]' value to 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]'
-assets/ok/variadic_pack_pointer_maps.mojo	upstream-regression	error: invalid MLIR type: !kgen.struct<:param_list<type> #kgen.param.expr<variadic_ptr_map, #kgen.param.expr<rebind, #kgen.param.decl.ref<"Ts.values`"> : !kgen.param_list<trait<@std::@traits::@anytype::@AnyType>>> : !kgen.param_list<type>, 0 : index> : !kgen.param_list<type> isParamPack>
+assets/ok/variadic_pack_pointer_maps.mojo	upstream-regression	error: call intrinsic signature i32 ({ i32 }) to overloaded intrinsic "llvm.ctpop" : !kgen.string does not match any of the overloads: intrinsic argument 0 type (matching overload type 0) expected i32, but got { i32 }

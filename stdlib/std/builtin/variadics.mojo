@@ -45,7 +45,10 @@
 # differs from upstream's:
 # - the `Copyable` conformance has no `else` message, and
 #   `consume_elements` spells its `where ... else` message in the tuple
-#   form (R1115).
+#   form (R1115);
+# - `__init__` keeps `@__unsafe_nested_origins_read_only` where upstream's
+#   declares `__accesses(none Self.origin)` (R2959), and the struct omits
+#   `@__transparent_wrapper` (R2957).
 from std.builtin.constrained import _constrained_conforms_to
 from std.builtin.reversed import reversed
 from std.collections.optional import Optional
@@ -646,6 +649,7 @@ struct VariadicPack[
     Copyable where not is_owned,
     RegisterPassable,
     Sized,
+    Writable where Ts.all_conforms_to[Writable](),
 ):
     """A utility class to access heterogeneous variadic function arguments.
 
@@ -716,14 +720,14 @@ struct VariadicPack[
 
         comptime if Self.is_owned:
             comptime for i in reversed(range(Self.__len__())):
-                comptime element_type = Self.Ts[i]
+                comptime ElementType = Self.Ts[i]
                 _constrained_conforms_to[
-                    conforms_to(element_type, Deinitable),
+                    conforms_to(ElementType, Deinitable),
                     Parent=Self,
-                    Element=element_type,
+                    Element=ElementType,
                     parent_conforms_to="Deinitable",
                 ]()
-                comptime assert conforms_to(element_type, Deinitable)
+                comptime assert conforms_to(ElementType, Deinitable)
 
                 # Safety: We own the elements in this pack.
                 Pointer(to=self[i]).unsafe_mut_cast[
@@ -826,7 +830,7 @@ struct VariadicPack[
     comptime _kgen_pack_with_pointer_type = __mlir_type[
         `!kgen.struct<:param_list<type> `,
         Self._variadic_pointer_types,
-        ` isParamPack>`,
+        `>`,
     ]
     """This is the !kgen.struct type with pointer elements."""
 
@@ -847,7 +851,7 @@ struct VariadicPack[
     comptime _loaded_kgen_pack_type = __mlir_type[
         `!kgen.struct<:param_list<type> `,
         Self._variadic_with_pointers_removed,
-        ` isParamPack>`,
+        `>`,
     ]
     """This is the `!kgen.struct` type that happens if one loads all the elements
     of the pack.
@@ -932,6 +936,14 @@ struct VariadicPack[
         Args:
             writer: The object to write to.
         """
+        # Upstream's text: `FormatStruct(writer, "VariadicPack").params(
+        # TypeNames[*Self.Ts]()).fields(fields)`.
+        writer.write_string("VariadicPack[")
+        comptime for i in range(Self.__len__()):
+            comptime if i != 0:
+                writer.write_string(", ")
+            writer.write(_unqualified_type_name[Self.Ts[i]]())
+        writer.write_string("]")
         self._write_to[is_repr=True](
             writer,
             start=StaticString("("),

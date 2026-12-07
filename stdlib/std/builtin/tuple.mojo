@@ -78,6 +78,10 @@ struct Tuple[*Ts: Movable](
     def __getitem_param__[
         idx: Int
     ](ref self) -> ref[origin_of(self)._get_element[idx]] Self.Ts[idx]:
+        comptime assert (
+            idx >= 0
+        ), "negative indexing is not supported, use e.g. `x[len(x) - 1]`"
+        comptime assert idx < Self.__len__(), "index is out of bounds"
         return self.storage[idx]
 
     @inline(.nodebug)

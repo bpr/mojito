@@ -9453,7 +9453,7 @@ folds, and the check is skipped.
 An intrinsic's signature is checked on the result type LLVM translation
 sees, `MirDeclarations::translated_type` (R1547): a struct
 `register_field` answers is its field, as `LowerKGENToLLVM` unwraps it, and
-a `TyKind::Tuple` (upstream's `!kgen.struct<…isParamPack>`, which the check
+a `TyKind::Tuple` (upstream's `!kgen.struct<…>`, which the check
 resolves to tuple storage) is LLVM's literal struct, never unwrapped. The
 elaborator asks it of an instance's template, since the instance struct is
 declared only once its body is discovered; the concrete verifier, the VM,

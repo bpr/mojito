@@ -281,8 +281,8 @@ point, as upstream's toolchain does.
   over `DivModable`, `pow`'s two `SIMD` overloads, `copysign`,
   `ldexp` over `_ldexp_impl` (with its AVX-512 `scalef` arm), `exp` over
   `_exp_impl` and `_exp_taylor`'s `polynomial_evaluate`, and the libm
-  constants `_SQRT2`, `_LN2`, `_LN2_HI_F64`, and
-  `_LN2_LO_F64`. `polynomial.mojo` holds `polynomial_evaluate` and
+  constants `_SQRT2`, `_LN2`, `_ln2_hi_f64`, `_ln2_lo_f64`, `_ln2_hi_f32`,
+  and `_ln2_lo_f32`. `polynomial.mojo` holds `polynomial_evaluate` and
   `_horner_evaluate` over compile-time `Span` coefficients
   (`from std.math.polynomial import polynomial_evaluate`; the package does
   not re-export it). The package also re-exports `std.utils.numerics`' `inf`,

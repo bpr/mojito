@@ -4,7 +4,7 @@
 # `supports_float64`, `flushes_subnormals`, `lowers_subvector_intrinsics`,
 # `has_generic_address_space`, `default_atomic_ordering`,
 # `atomic_float_minmax_via_int`, `supports_atomic_rmw`, `address_space_fn`,
-# and `_handles_debug_assert`), verbatim.
+# `_handles_debug_assert`, and `supports_assertions`), verbatim.
 # `StaticString` imports from `std.string`, as the bundled modules on the
 # `std.sys.info` import cycle spell it.
 # Omitted, with the imports only they use:
@@ -209,6 +209,11 @@ trait PluginHooks:
     fallback's transitive `OptionalReg.value()` → `debug_assert` recurses
     back through `_debug_assert_msg` and deadlocks instantiation when
     assertions are enabled."""
+
+    comptime supports_assertions: Bool = True
+    """If `False`, `debug_assert` compiles to nothing on this target in every
+    `ASSERT` mode. For a target that cannot run the failed-assertion path,
+    such as one with no way to report the failure or stop the program."""
 
 
 # ===-----------------------------------------------------------------------===#
