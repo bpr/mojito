@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1465
+# swept-count	1458
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -59,16 +59,13 @@ assets/type_error/call_view_conversion_origins_conflict.mojo	compile-reject	agre
 assets/type_error/codepoint_literal_two_characters.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/comptime_guard_else_falls_through.mojo	compile-reject	agree	error: guard 'else' block must not fall through
 assets/type_error/construction_bracket_fixed_mutability_rejects_immutable.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/construction_field_pointer_not_owner_origin.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/construction_lent_mut_to_immutable_needs_conversion.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/construction_struct_tail_field_not_owner_origin.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/custom_self_type_mismatch.mojo	compile-reject	agree	error: invalid call to 'only_int': value passed to 'self' cannot be converted from 'Box[String]' to 'Box[Int]'
 assets/type_error/custom_self_type_not_the_struct.mojo	compile-reject	agree	error: 'self' argument must have type 'Box[T]', but actually has type 'Int'
 assets/type_error/default_cannot_solve_mutable_origin.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 's' cannot be converted from 'StringLiteral["xy"]' to 'StringSpan[origin_of(origin_of(o))]', it depends on an unresolved parameter 'origin_of(o)'
 assets/type_error/function_bracket_explicit_mut_rejects_immutable.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'p' cannot be converted from 'Pointer[Int, ImmUntrackedOrigin]' to 'Pointer[Int, o]'
 assets/type_error/function_bracket_fixed_mutability_rejects_immutable.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'p' cannot be converted from 'Pointer[Int, ImmUntrackedOrigin]' to 'Pointer[Int, o]'
 assets/type_error/function_bracket_unbound_origin_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
-assets/type_error/function_bracket_ref_field_not_owner_origin.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/function_type_bound_then_trait.mojo	compile-reject	agree	error: invalid call to '__and__': value passed to 'self' cannot be converted from 'AnyStruct[Int]' to 'SIMD[dtype, length]', it depends on an unresolved parameter 'dtype'
 assets/type_error/function_value_keyword_bracket_leaves_origin_uninferred.mojo	compile-reject	agree	error: failed to infer parameter 'o', specify the parameter or use '_' or '...' to unbind the parameter explicitly
 assets/type_error/function_value_positional_bracket_leaves_origin_uninferred.mojo	compile-reject	agree	error: failed to infer parameter 'o', specify the parameter or use '_' or '...' to unbind the parameter explicitly
@@ -1160,7 +1157,6 @@ assets/type_error/ref_address_space_mismatch.mojo	compile-reject	agree	error: in
 assets/type_error/ref_argument_aliases_pack_element.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a plain `ref` parameter is an immutable access at the call (R2942)
 assets/type_error/ref_bare_rejects_other_address_space.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'Int' to ref 'Int'
 assets/type_error/ref_binding_parameter_member_call_result.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in 'ref' binding
-assets/type_error/ref_clause_binder_field_pointer_return.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/ref_receiver_address_space_mismatch.mojo	compile-reject	agree	error: invalid call to 'get': value passed to 'self' cannot be converted from 'S' to ref 'S'
 assets/type_error/ref_receiver_bare_rejects_other_address_space.mojo	compile-reject	agree	error: invalid call to 'get': value passed to 'self' cannot be converted from 'S' to ref 'S'
 assets/type_error/ref_receiver_bound_origin_mismatch.mojo	compile-reject	agree	error: invalid call to 'first': value passed to 'self' cannot be converted from 'S' to ref 'S'
@@ -1196,11 +1192,8 @@ assets/type_error/reserved_word_function_name.mojo	compile-reject	agree	error: '
 assets/type_error/result_origin_mut_register_passable.mojo	compile-reject	agree	error: cannot return 'items's origin, because it has RegisterPassable type 'Int'; use a 'ref' argument with a MutOrigin instead
 assets/type_error/result_origin_read_register_passable.mojo	compile-reject	agree	error: value of type 'P' doesn't have a memory origin in origin specifier
 assets/type_error/return_origin_element_under_origin_parameter.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(o["element"])' vs 'origin_of(o)'
-assets/type_error/return_origin_widening_call_result_field.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
-assets/type_error/return_origin_widening_field_view.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
-assets/type_error/return_origin_widening_parameter_field.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
+assets/type_error/return_origin_widening_field_interior.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(self.items["element"])' vs 'origin_of(self)'
 assets/type_error/return_origin_widening_owner_field.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(self.items["element"])' vs 'origin_of(self.items)'
-assets/type_error/return_origin_widening_wrapper_adapter.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/return_origin_whole_under_projected_binder.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(o)' vs 'origin_of(o["element"])'
 assets/type_error/round_undeclared_roundable.mojo	compile-reject	agree	error: no matching function in call to 'round'
 assets/type_error/roundable_missing_ndigits_overload.mojo	compile-reject	agree	error: 'R' does not implement all requirements for 'Roundable'

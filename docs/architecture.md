@@ -4112,8 +4112,10 @@ types at the owner instance its `Self`-typed operand carries
 `Origin::Unbound` marks a slot the use site infers (a bare or `_`
 parameter or initialized-local annotation, an alias body); `Origin::Param` in an
 instance is the struct's own binder, rigid inside its methods. `Origin::coerces_to`
-is the instance rule: unbound accepts anything, everything else demands identity or
-containment. An instance's origins erase below the checker exactly like a pointer
+is the instance rule: unbound accepts anything, everything else demands identity,
+a field or element projection of the slot's origin
+(`Origin::is_specialized_within`, upstream's `isSpecializedOriginWithin`,
+which `OriginType::covers` asks first), or containment. An instance's origins erase below the checker exactly like a pointer
 origin — the type mangler and the specialization encoder emit one `O` marker at
 each origin's position and the overload key none, MIR verification compares
 struct arguments with their origins set aside,
@@ -4549,8 +4551,9 @@ constant first. Any other subscript stays a dynamic index that overlaps
 every element. The same element place feeds the carried-origin rule
 (`Checker::origin_place`). An element is part of its base value, so
 `Origin::union` absorbs an element beside its base, a declared origin
-covers the elements of it a body returns (`origin_is_declared`,
-upstream's `OriginType::covers`), and MIR loan analysis treats an
+covers the fields and elements of it a body returns, stopping at an
+interior (`origin_is_declared` over the shared
+`Origin::is_specialized_within`, upstream's `OriginType::covers`), and MIR loan analysis treats an
 element access as one of the whole base, as upstream's `CheckLifetimes`
 does.
 
@@ -4614,7 +4617,9 @@ origin argument over concrete members (`origin_of(x, y)`) is read as the
 `Origin::Union` value: its loans are each place member's
 (`Flatten::construction_origin_loans` for a construction,
 `Flatten::pointer_origin_loans` for a method's pointer result), its
-coercion is `origin::provenance_coerces`'s, a union binds a struct's
+coercion is `origin::provenance_coerces`'s, which accepts a field or
+element projection of the expected storage (`Pointer(to=b.items)` is a
+`Pointer[List[Int], origin_of(b)]`), a union binds a struct's
 origin binder as a place does, mutable only when every member is, and an
 argument carrying it carries every member place. A `!lit.ref` is
 `TyKind::Ref`, upstream's one reference type,

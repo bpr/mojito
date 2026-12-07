@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A field or tuple element converts to its holder's origin, at any
+  depth, as the pin's `OriginType::covers` walks field and element
+  projections: `self.item` returns at `ref[origin_of(self)]`, a view or
+  pointer over `self.items` is a `View[origin_of(self)]` or
+  `Pointer[T, origin_of(self)]`, and `S[origin_of(h)](Pointer(to=h.x))`
+  constructs, and a method's `-> Pointer[Int, origin_of(self.x)]` over
+  `Pointer(to=self.x)` returns. An element interior (`self.items[0]`)
+  still converts to neither its field's origin nor its holder's. The
+  eight fixtures the pin ran for it move to `assets/ok` (R2928).
 - A method receiver read beside a `mut` argument reaching its storage is
   an aliasing error, as at the pin: `self.bump(self.sizes[0])` over
   `bump(self, mut hits: Int)`, a receiver reached through a `ref`

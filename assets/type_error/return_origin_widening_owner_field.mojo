@@ -1,9 +1,9 @@
 # expect: cannot return reference with incompatible origin
-# A returned reference names exactly its declared origin, as at the pin: a
-# field is a different origin from its owner, so `return self.item` needs
-# `ref[origin_of(self.item)]`, and a List element needs the element interior
-# of the field, `ref[origin_of(self.items)._get_owned_interior["element"]]`.
-# Both owner-wide spellings below are rejected.
+# A returned reference's origin must be within its declared origin, as at
+# the pin. A field is within its owner's origin, but a List element is the
+# field's element interior, which is not the field itself: it needs
+# `ref[origin_of(self.items)._get_owned_interior["element"]]`, so the
+# field-wide spelling below is rejected.
 struct Slot[T: ImplicitlyCopyable & Deinitable]:
     var item: Self.T
     var items: List[Self.T]
@@ -13,14 +13,10 @@ struct Slot[T: ImplicitlyCopyable & Deinitable]:
         self.items = List[Self.T]()
         self.items.append(item^)
 
-    def peek(ref self) -> ref[origin_of(self)] Self.T:
-        return self.item
-
     def at(ref self, index: Int) -> ref[origin_of(self.items)] Self.T:
         return self.items[index]
 
 
 def main():
     var slot = Slot(1)
-    print(slot.peek())
     print(slot.at(0) + 1)

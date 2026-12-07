@@ -355,7 +355,9 @@ assets/ok/conforms_to_trivial_register_passable_undeclared.mojo	-	ineligible	no-
 assets/ok/conforms_to_undeclared_compiler_trait.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/conforms_to_user_and_unasked_traits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/constrained_constant_instantiated_at_read.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/construction_field_pointer_owner_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/construction_lent_mut_converts_to_immutable.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/construction_struct_tail_field_owner_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/construction_type_only_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/construction_unbound_slot_from_arguments.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/construction_union_origin_mut_write.mojo	-	ineligible	no-scalar-entry-shape
@@ -500,6 +502,7 @@ assets/ok/explicit_destroy_raise_edges.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/explicit_initializer_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/explicit_transfer_convention.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/external_call_write_stdout.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/field_origin_within_holder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/field_overwrite_dies_at_last_use.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/field_store_overwrite_drop.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/field_store_overwrite_drop_shapes.mojo	-	ineligible	no-scalar-entry-shape
@@ -535,6 +538,7 @@ assets/ok/free_iter_function.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/func_styles.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_bracket_explicit_origin_mut.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_bracket_fixed_mutability_binder.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/function_bracket_ref_field_owner_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_bracket_unbound_origin_inferred.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_bracket_unbound_origin_marker.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_type_trait_composition.mojo	-	ineligible	no-scalar-entry-shape
@@ -1312,6 +1316,7 @@ assets/ok/ref_binding_projected_field_offset.mojo	-	ineligible	no-scalar-entry-s
 assets/ok/ref_binding_temporary_source.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_binding_to_pointer_reads_pointer.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_binder_body_origin.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/ref_clause_binder_field_pointer_return.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_handle_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_self_origin_in_signature.mojo	-	ineligible	no-scalar-entry-shape
@@ -1368,6 +1373,10 @@ assets/ok/repr_type_names.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/result_initializer.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/result_initializer_origin_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/return_element_reference_under_projected_binder.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/return_origin_widening_call_result_field.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/return_origin_widening_field_view.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/return_origin_widening_parameter_field.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/return_origin_widening_wrapper_adapter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reversed_iteration.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reversed_list.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/runtime_pack_dunder_len.mojo	-	ineligible	no-scalar-entry-shape

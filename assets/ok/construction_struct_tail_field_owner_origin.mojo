@@ -1,6 +1,6 @@
-# A struct-typed argument's origin tail must convert to the supplied origin:
-# an `S` over `h.x` is no `S[origin_of(h)]`, as at the pin.
-# expect: whose origin is the supplied 'o' argument
+# A struct-typed argument's origin tail converts to a supplied origin that
+# holds it: an `S` over `h.x` is an `S[origin_of(h)]`, as the pin's
+# `OriginType::covers` walks field and element projections.
 struct S[mut: Bool, //, o: Origin[mut=mut]]:
     var p: Pointer[Int, Self.o]
 

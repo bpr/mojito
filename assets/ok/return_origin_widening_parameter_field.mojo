@@ -1,7 +1,7 @@
-# expect: cannot implicitly convert 'View[origin_of(b.items)]' value to 'View[origin_of(b)]'
-# A free function's returned view over one of its parameter's fields carries
-# that field's origin: it does not widen to a declared `origin_of(b)` return,
-# as at the pin.
+# A free function's returned view over one of its parameter's fields
+# carries that field's origin, which converts to a declared `origin_of(b)`
+# return, as the pin's `OriginType::covers` walks field and element
+# projections.
 struct View[m: Bool, //, o: Origin[mut=m]]:
     var src: Pointer[List[Int], Self.o]
     var index: Int

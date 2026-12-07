@@ -2690,9 +2690,9 @@ impl Checker {
                         }) && is_bundled_collection_source(e.source.as_deref()))
                             || is_bundled_private_storage_source(e.source.as_deref());
                     if !bundled_private_storage_bridge {
-                        // The returned place must be the declared origin
-                        // itself: a field of a declared owner, or an element of
-                        // a declared container, is a different origin.
+                        // The returned place must be the declared origin or
+                        // a field or tuple element of it; an element interior
+                        // of a declared container is a different origin.
                         if !origin_is_within(&actual, &allowed) {
                             return Err(TypeError::ReturnsReferenceToLocal);
                         }

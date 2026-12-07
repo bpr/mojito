@@ -780,7 +780,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `Origin::canonical_pointer_parts` gives the `origin` and `mut` arguments
   it is spelled with; a body place rooted at
   the receiver compares against `origin_of(self)` at the receiver's place
-  (`origins/construct.rs::SuppliedOrigins`, `origins/subst.rs::{rebase_self_origin, origin_converts_to}`, the latter keeping an owner's interior distinct from the owner's origin and reading a `ref` binding's subtree as its base). Upstream's `Pointer` aliases (`MutPointer`,
+  (`origins/construct.rs::SuppliedOrigins`, `origins/subst.rs::{rebase_self_origin, origin_converts_to}`, the latter converting a field to its holder's origin but keeping an owner's interior distinct from the owner's origin and reading a `ref` binding's subtree as its base; `Checker::clause_binders_in_body` reads each parameter's clause binder at its place). Upstream's `Pointer` aliases (`MutPointer`,
   `ImmPointer`, `OpaquePointer`, …) and `StringSlice` (`comptime
   StringSlice = StringSpan`) are declared `comptime` aliases of the bundled
   library (`std/memory/pointer.mojo`, `std.string`).
@@ -992,8 +992,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   as `Checker::origin_place`'s is), the return-origin check
   (`origins/solve.rs`: `reconcile_return_origins` judges a returned
   struct's origin arguments against the body's `return_annotations` entry resolved
-  over the body's own places, so `origin_of(self.items)` stays a field, and
-  rewrites a fitting origin to the signature origin the declared return names),
+  over the body's own places, so `origin_of(self.items)` stays a field, which
+  fits a bound naming its holder (each parameter's clause binder read at
+  its place, `Checker::clause_binders_in_body`), judges a returned
+  `Pointer`'s provenance by `origin::provenance_coerces`, and rewrites a
+  fitting origin to the signature origin the declared return names),
   the call-result origins (`origins/actuals.rs`:
   `bind_call_result_origins` writes the `call_result_origins` a view-returning
   call resolved into the result's origin arguments, and `call_slot_origins`
@@ -1049,7 +1052,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   bound origin as upstream infers `m`); a pointer's provenance readers
   ask its `!lit.ref` record's `Origin` and `Mutability`:
   `Origin::{pointer_loan_origin, places, single_place, multi_element,
-  ends_in_subtree}`, `Mutability::known`, and `origin::provenance_coerces`
+  ends_in_subtree, is_specialized_within}` (the last upstream's
+  `isSpecializedOriginWithin`: a field or element projection is within
+  its base), `Mutability::known`, and `origin::provenance_coerces`
   (`RefTy::provenance_coerces_to`); a union origin argument over concrete members is
   the `Origin::Union` value, whose loans `Flatten::pointer_origin_loans`
   (`mojito-mir/src/mir/facts.rs`) answers for a method's pointer result and

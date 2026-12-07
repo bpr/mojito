@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2971**.
+Next free ID: **R2972**.
 
 ## Ordered Work
 
@@ -1494,31 +1494,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on R2959.
   - Model: Fable, Planned.
 
-- [ ] **R2928 A field's origin returned or stored as its holder's is
-  rejected, where the pin now accepts it**
-
-  In this window the pin started running eight `assets/type_error`
-  fixtures that return or store a view over `self.items` at
-  `origin_of(self)`, which Mojito rejects as the previous pin did (commit
-  `621bc69d0`).
-  - Fixtures: `construction_field_pointer_not_owner_origin.mojo`,
-    `construction_struct_tail_field_not_owner_origin.mojo`,
-    `function_bracket_ref_field_not_owner_origin.mojo`,
-    `ref_clause_binder_field_pointer_return.mojo`, and the four
-    `return_origin_widening_*.mojo` the errors ledger marks `divergence`.
-  - The pin now names a field's origin by its interior path
-    (`origin_of(self.items["element"])`), which likely makes the field's
-    origin a sub-origin of its holder's. Find the rule in upstream's
-    `OriginTrackable.cpp` before changing the checker.
-  - A lead: upstream `5077e1e965` gave `OriginType::covers` the rule that
-    an enclosing origin covers the projections derived from it
-    (`isSpecializedOriginWithin`, which walks field and element
-    projections). R2903 staged it for element projections in
-    `origins/subst.rs::origin_is_declared`; fields remain.
-  - Move each fixture the pin runs to `assets/ok`.
-  - Depends on R2922 (the same interior-origin model).
-  - Model: Fable, Planned.
-
 - [ ] **R2930 Reassigning a stale interior view is rejected, where the
   pin now accepts it**
 
@@ -1573,12 +1548,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     binder, a struct instance's arguments hold that binder's origin beside
     its sibling's, and `TyKind`'s `Display` (`mojito-types/src/types.rs`)
     prints every origin argument, where it already omits the `mut=` binder.
-  - Probe: the six `assets/type_error` fixtures whose `# expect:` line it
-    now misses: `origin_of_read_parameter_view_mismatch.mojo`,
-    `rebound_view_origin_identity.mojo`,
-    `return_origin_widening_field_view.mojo`,
-    `return_origin_widening_parameter_field.mojo`,
-    `return_origin_widening_wrapper_adapter.mojo`, and
+  - Probe: the three `assets/type_error` fixtures whose `# expect:` line
+    it now misses: `origin_of_read_parameter_view_mismatch.mojo`,
+    `rebound_view_origin_identity.mojo`, and
     `struct_binder_origin_store_mismatch.mojo`.
   - Found while landing R2933 (2026-12-06).
   - Depends on nothing.
@@ -2661,26 +2633,23 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1213 A method's pointer result over a field of `self` is rejected
-  at every call**
+- [ ] **R1213 A method's pointer result over a field of `self` borrows
+  the whole receiver at the call**
 
   Problem: `def ptr(ref self) -> Pointer[Int, origin_of(self.x)]` then
-  `var p = s.ptr()` fails with "Undefined variable 'self'", where the pin
-  prints `p[]`.
-  - `-> Pointer[Int, origin_of(self)]` runs.
+  `var p = s.ptr()` and `poke(s.y, p)` over `poke(mut y: Int, p:
+  Pointer[Int, _])` is rejected as aliasing `s.y`, where the pin prints
+  `4`: the call's result is at `origin_of(s)`, not `s.x`.
+  - `var p = s.ptr(); print(p[])` runs, since R2928 converts the body's
+    `Pointer(to=self.x)` to the widened signature origin.
   - Cause: a receiver pointer origin (`Origin::SelfParam`, projected by
-    `Origin::Projected`) carries interior tags but no field path, so the signature widens `origin_of(self.x)` to the whole
-    receiver (`explicit_origin_argument`, `origins/binders.rs`), and the
-    pointer return coercion does not take the body's `Pointer(to=self.x)`
-    as lying within it: the probe now fails with "type mismatch for
-    return: expected Pointer[Int, origin_of(self)], found Pointer[Int,
-    ImmOrigin(origin@…)]".
-  - Probe: under a declared `ref[o] self`, `-> Pointer[Int,
-    origin_of(self.x)]` returning `Pointer(to=self.x)` fails the same way
-    ("expected Pointer[Int, origin#1]"): the signature widens the field
-    to `o` (`clause_bound_place`, `origins/ref_params.rs`), where the pin
-    reads `o.x` and prints `3`. An `Origin::Param` carries no field path
-    either.
+    `Origin::Projected`) carries interior tags but no field path, so the
+    signature widens `origin_of(self.x)` to the whole receiver
+    (`explicit_origin_argument`, `origins/binders.rs`).
+  - Probe: under a declared `ref[o] self` the same `poke(s.y, p)` is
+    rejected the same way: the signature widens the field to `o`
+    (`clause_bound_place`, `origins/ref_params.rs`), where the pin reads
+    `o.x`. An `Origin::Param` carries no field path either.
   - Found while landing R679 (2026-10-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -8855,26 +8824,25 @@ Track: `divergences`.
   - Model: Opus, Planned.
 
 - [ ] **R182 A struct's parametric `comptime` member over a bare
-  parametric struct is accepted, and a return typed through it escapes the
-  returned-origin check**
+  parametric struct is not rejected at its use**
 
   Problem: `comptime ViewType[m: Bool, //, o: Origin[mut=m]] = View` inside
   `struct Box`, with `def view(ref self) -> Self.ViewType[origin_of(self)]`
-  returning a view over `self.items`, runs in Mojito; the pin rejects the
-  use with "'View[_]' is not concrete, use '[]' to bind missing
+  returning a view over `self.items`, passes the checker; the pin rejects
+  the use with "'View[_]' is not concrete, use '[]' to bind missing
   parameters".
   - The member's parameters never reach `View`, so the return type is
-    the unbound `View` and the returned `View[origin_of(self.items)]`
-    passes. Spelled `-> View[origin_of(self)]` directly, or through `=
-    View[o]`, the same return is rejected as at the pin, for a
-    `Pointer`-field `View`
-    (`assets/type_error/return_origin_widening_field_view.mojo`).
+    the unbound `View`. Spelled `-> View[origin_of(self)]` directly, the
+    same return runs at both compilers
+    (`assets/ok/return_origin_widening_field_view.mojo`).
   - The member is resolved by `resolve_parameterized_member`
     (`checker/type_resolution.rs`), which should reject a body naming a
     parametric struct without its parameters, as a module-level alias's
     application already stops (on its origin parameter).
   - Probe: the `Pointer`-field `View` of the fixture above, returned through
-    `comptime ViewType[m: Bool, //, o: Origin[mut=m]] = View`, prints `7`.
+    `comptime ViewType[m: Bool, //, o: Origin[mut=m]] = View`, fails MIR
+    verification ("holds an unsolved parameter, which cannot cross into
+    MIR") where it should fail the check with the pin's text.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12831,6 +12799,26 @@ follow-ups the landed producer stages filed come last.
     `checker/method_calls/llvm_intrinsic.rs` rejects.
   - Found while landing R2919 (2026-12-07).
   - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2971 Origin conversion is three predicates where upstream has
+  one `OriginType::covers`**
+
+  Upstream converts every origin (a struct's origin slot, a `!lit.ref`
+  downcast, a reference return, a ref upcast) through one
+  `OriginType::covers`; Mojito restates it three times.
+  - `Origin::coerces_to` (struct slots), `origin::provenance_coerces`
+    (pointers and references), and the checker's `origin_is_declared`
+    (returns and supplied origins) each carry their own mutability-cast
+    and union policy; since R2928 they share only
+    `Origin::is_specialized_within`.
+  - The body-side binder-to-place bridge (`clause_binders_in_body`,
+    `clause_binders_at_parameters`) stands in for upstream's
+    `binder.field` origins (R1213).
+  - Probe: `rg -n "coerces_to\(|provenance_coerces|origin_is_declared"
+    crates --type rust` lists every caller; each should ask one
+    `covers`.
+  - Depends on R1213.
   - Model: Opus, Not Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*

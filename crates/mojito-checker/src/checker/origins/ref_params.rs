@@ -276,6 +276,30 @@ impl Checker {
         super::subst::substitute_origin_params(origin, &|id| places.get(&id).cloned())
     }
 
+    /// `origin` with the clause binder of each of the enclosing body's
+    /// parameters and receiver read at its place
+    /// ([`Self::clause_binders_at_parameters`]), so a body place
+    /// (`b.items`) meets the binder (`origin_of(b)`) it projects.
+    pub(in crate::checker) fn clause_binders_in_body(
+        &self,
+        origin: mojito_types::origin::Origin,
+    ) -> mojito_types::origin::Origin {
+        let owners: Vec<_> = self
+            .transfer_frames
+            .borrow()
+            .last()
+            .map(|frame| {
+                frame
+                    .param_owners
+                    .iter()
+                    .copied()
+                    .chain(frame.self_owner)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.clause_binders_at_parameters(origin, owners)
+    }
+
     pub(in crate::checker) fn lookup_reference_parameter(
         &self,
         name: &str,

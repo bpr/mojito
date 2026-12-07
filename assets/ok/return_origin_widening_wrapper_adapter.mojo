@@ -1,7 +1,7 @@
-# expect: cannot implicitly convert 'KeyIter[origin_of(self.entries)]' value to 'KeyIter[origin_of(self)]'
 # A wrapper view built over an inner view of the receiver's field keeps the
-# field's origin in its own tail: it does not widen to a declared
-# `origin_of(self)` return, as at the pin.
+# field's origin in its own tail, which converts to a declared
+# `origin_of(self)` return, as the pin's `OriginType::covers` walks field
+# and element projections.
 struct EntryIter[m: Bool, //, o: Origin[mut=m]](Copyable):
     var src: Pointer[List[Int], Self.o]
     var index: Int

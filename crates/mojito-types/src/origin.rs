@@ -666,13 +666,50 @@ impl Origin {
         matches!(self, Self::MutCast(_, LitOriginMut::Known(false)))
     }
 
+    /// Whether this origin is `root` or a field or element projection of it
+    /// at any depth, upstream's `isSpecializedOriginWithin`: the walk
+    /// toward the base steps only through `Field` and `Element` segments,
+    /// so an interior, a subtree, or a dynamic index (`AnyIndex`) on
+    /// either side is within only itself. Unions and mutability casts are
+    /// the callers' to pair.
+    #[must_use]
+    pub fn is_specialized_within(&self, root: &Self) -> bool {
+        if self == root {
+            return true;
+        }
+        let opaque = |origin: &Self| {
+            let last = match origin {
+                Self::Place(place) => place.path.last(),
+                Self::Projected(_, path) => path.last(),
+                Self::UnsafeAny { .. } => return true,
+                _ => return false,
+            };
+            matches!(
+                last,
+                Some(OriginSeg::Interior(_) | OriginSeg::Subtree | OriginSeg::AnyIndex)
+            )
+        };
+        if opaque(self) || opaque(root) {
+            return false;
+        }
+        let mut current = self.clone();
+        while let Some(base) = current.specialized_base() {
+            if base == *root {
+                return true;
+            }
+            current = base;
+        }
+        false
+    }
+
     /// Whether a struct origin argument `self` satisfies the slot `expected`
     /// when a struct type coerces into another: an unbound slot accepts any
-    /// origin, a struct binder or a concrete place demands identity, a
+    /// origin, a struct binder or a concrete place accepts itself and its
+    /// field and element projections ([`Self::is_specialized_within`]), a
     /// `_subtree` slot also accepts the storage it projects, and an
     /// untracked or union slot accepts what lies within it.
     pub fn coerces_to(&self, expected: &Self) -> bool {
-        if matches!(expected, Self::Unbound) || self == expected {
+        if matches!(expected, Self::Unbound) || self.is_specialized_within(expected) {
             return true;
         }
         if self.mentions_origin_of() || expected.mentions_origin_of() {
@@ -987,6 +1024,31 @@ impl Origin {
             Self::Place(place) => &place.path,
             Self::Projected(_, path) => path,
             _ => &[],
+        }
+    }
+
+    /// The origin one field or element projection above this one,
+    /// upstream's `OriginType::getProjectionBase`, or `None` when this
+    /// origin is not such a projection.
+    fn specialized_base(&self) -> Option<Self> {
+        match self {
+            Self::Place(place) => match place.path.split_last() {
+                Some((OriginSeg::Field(_) | OriginSeg::Element(_), rest)) => {
+                    Some(Self::Place(OriginPlace {
+                        root: place.root,
+                        path: rest.to_vec(),
+                    }))
+                }
+                _ => None,
+            },
+            Self::Projected(base, path) => match path.split_last() {
+                Some((OriginSeg::Field(_) | OriginSeg::Element(_), [])) => Some((**base).clone()),
+                Some((OriginSeg::Field(_) | OriginSeg::Element(_), rest)) => {
+                    Some(Self::Projected(base.clone(), rest.to_vec()))
+                }
+                _ => None,
+            },
+            _ => None,
         }
     }
 }
@@ -1487,9 +1549,11 @@ pub fn provenance_coerces(
         // An immutable expectation accepts its own storage at any
         // permission (upstream's `@implicit` `Pointer.__init__(other:
         // Pointer) -> Pointer[T, ImmOrigin(other.origin)]`), the immutable
-        // untracked one any untracked pointer; every other binds exactly.
+        // untracked one any untracked pointer; every other binds its own
+        // storage or a field or element projection of it.
         Some((expected, expected_own)) if !matches!(origin, Origin::Union(_)) => {
-            (origin == expected && (own == expected_own || expected_own == Mutability::Immutable))
+            (origin.is_specialized_within(&expected)
+                && (own == expected_own || expected_own == Mutability::Immutable))
                 || (expected == Origin::Untracked { mutable: false }
                     && matches!(origin, Origin::Untracked { .. }))
         }
@@ -2001,6 +2065,38 @@ mod tests {
         assert!(!binder.coerces_to(&interior));
         assert!(interior.coerces_to(&subtree));
         assert!(!Origin::UnsafeAny { mutable: true }.coerces_to(&binder));
+    }
+
+    /// A field or element projection, at any depth, is within its base,
+    /// as upstream's `isSpecializedOriginWithin` walks; an interior, a
+    /// subtree, a dynamic index, a sibling, or another root is not, and an
+    /// owner is not within its own field.
+    #[test]
+    fn is_specialized_within_walks_fields_and_elements() {
+        let field = |name: &str| OriginSeg::Field(name.into());
+        let element = OriginSeg::Element(ElementIndex::Known(0));
+        let owner = place(1, &[]);
+        assert!(place(1, &[field("a")]).is_specialized_within(&owner));
+        assert!(place(1, &[field("a"), field("b")]).is_specialized_within(&owner));
+        assert!(
+            place(1, &[field("a"), field("b")]).is_specialized_within(&place(1, &[field("a")]))
+        );
+        assert!(place(1, std::slice::from_ref(&element)).is_specialized_within(&owner));
+        assert!(place(1, &[field("t"), element.clone()]).is_specialized_within(&owner));
+        let binder = Origin::Param(OriginParamId(0));
+        let projected = Origin::Projected(Box::new(binder.clone()), vec![element.clone()]);
+        assert!(projected.is_specialized_within(&binder));
+
+        assert!(
+            !place(1, &[field("items"), OriginSeg::Interior("element".into())])
+                .is_specialized_within(&owner)
+        );
+        assert!(!place(1, &[OriginSeg::Subtree]).is_specialized_within(&owner));
+        assert!(!place(1, &[field("a")]).is_specialized_within(&place(1, &[field("b")])));
+        assert!(!place(1, &[OriginSeg::AnyIndex]).is_specialized_within(&owner));
+        assert!(!place(1, &[field("a")]).is_specialized_within(&place(2, &[])));
+        assert!(!owner.is_specialized_within(&place(1, &[field("a")])));
+        assert!(!Origin::UnsafeAny { mutable: true }.is_specialized_within(&owner));
     }
 
     #[test]

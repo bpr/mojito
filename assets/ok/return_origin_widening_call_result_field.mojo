@@ -1,7 +1,7 @@
-# expect: cannot return reference with incompatible origin
 # A field of a reference-returning call's result is a place within the
-# call's result origin, so `inner(w).t` is `w.t`: a different origin from
-# `w`, and `ref[origin_of(w)]` rejects it, as at the pin.
+# call's result origin, so `inner(w).t` is `w.t`, which is within `w`:
+# `ref[origin_of(w)]` accepts it, as the pin's `OriginType::covers` walks
+# field and element projections.
 @fieldwise_init
 struct W(Copyable, Movable):
     var t: Int

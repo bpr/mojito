@@ -62,11 +62,12 @@ impl Checker {
         };
         let frames = self.transfer_frames.borrow();
         let frame = frames.last();
-        // A found tail fits the bound one when it coerces, or when both name
-        // the same receiver or parameter storage itself — one symbolically,
-        // the other as its place, or the bound through the storage's owned
-        // interior regions. A projection onto a field never fits a wider
-        // bound.
+        // A found tail fits the bound one when it coerces — a field or
+        // element projection converts to its holder's origin, as upstream's
+        // `OriginType::covers` walks them — or when both name the same
+        // receiver or parameter storage itself: one symbolically, the
+        // other as its place, or the bound through the storage's owned
+        // interior regions.
         let self_owner = frame.and_then(|frame| frame.self_owner);
         let is_param_owner = |root| frame.is_some_and(|frame| frame.param_owners.contains(&root));
         let interior_only = |place: &mojito_types::origin::OriginPlace| {
@@ -75,18 +76,19 @@ impl Checker {
                 .iter()
                 .all(|segment| matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree))
         };
-        // The receiver's symbolic origin names its place in the body.
         let receiver = self_owner.map(|root| {
             Origin::Place(mojito_types::origin::OriginPlace {
                 root,
                 path: Vec::new(),
             })
         });
+        // The receiver's symbolic origin names its place in the body, and
+        // each parameter's clause binder its parameter's place.
         let here = |origin: &Origin| {
-            receiver.as_ref().map_or_else(
+            self.clause_binders_in_body(receiver.as_ref().map_or_else(
                 || origin.clone(),
                 |receiver| super::rebase_self_origin(origin, receiver),
-            )
+            ))
         };
         let fits = |actual: &Origin, bound: &Origin| {
             let (actual, bound) = (&here(actual), &here(bound));
@@ -110,8 +112,18 @@ impl Checker {
                     _ => false,
                 }
         };
+        let converts = |actual: &mojito_types::origin::RefTy,
+                        bound: &mojito_types::origin::RefTy| {
+            mojito_types::origin::provenance_coerces(
+                &here(&actual.origin),
+                &actual.mutability,
+                &here(&bound.origin),
+                &bound.mutability,
+            )
+        };
         let mut mismatch = false;
-        let reconciled = reconcile_origins(found, declared, &bound, &fits, &mut mismatch);
+        let reconciled =
+            reconcile_origins(found, declared, &bound, &fits, &converts, &mut mismatch);
         if mismatch {
             return Err(TypeError::OriginIdentityMismatch {
                 found: self.display_ty_with_origin_names(found),
@@ -767,15 +779,33 @@ fn spelled_origin(expression: &Expr) -> Option<String> {
 /// See [`Checker::reconcile_return_origins`]: walk `found`, `declared`,
 /// and the body-resolved `bound` in parallel. A found tail origin that
 /// `fits` the bound one takes the declared origin, a tail still left to
-/// inference stays as found, and any other tail sets `mismatch`.
+/// inference stays as found, and any other tail sets `mismatch`. A found
+/// pointer whose provenance `converts` to the bound pointer's, at another
+/// origin, takes the declared origin; any other pointer stays as found for
+/// the ordinary return coercion to judge.
 fn reconcile_origins(
     found: &Ty,
     declared: &Ty,
     bound: &Ty,
     fits: &dyn Fn(&mojito_types::origin::Origin, &mojito_types::origin::Origin) -> bool,
+    converts: &dyn Fn(&mojito_types::origin::RefTy, &mojito_types::origin::RefTy) -> bool,
     mismatch: &mut bool,
 ) -> Ty {
     use mojito_types::origin::Origin;
+    if let (Some(found_ref), Some(declared_ref), Some(bound_ref)) = (
+        found.pointer_lit_ref(),
+        declared.pointer_lit_ref(),
+        bound.pointer_lit_ref(),
+    ) {
+        return if converts(&found_ref, &bound_ref) {
+            Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
+                origin: declared_ref.origin,
+                ..found_ref
+            })
+        } else {
+            found.clone()
+        };
+    }
     match (found.kind(), declared.kind(), bound.kind()) {
         (
             TyKind::Struct(found_name, found_args),
@@ -820,7 +850,14 @@ fn reconcile_origins(
         {
             let same = |actual: &Origin, bound: &Origin| actual == bound;
             found.reusing(TyKind::Assoc {
-                base: reconcile_origins(found_base, declared_base, bound_base, &same, mismatch),
+                base: reconcile_origins(
+                    found_base,
+                    declared_base,
+                    bound_base,
+                    &same,
+                    &|_, _| false,
+                    mismatch,
+                ),
                 name: found_name.clone(),
                 args: reconcile_origin_arguments(
                     found_args,
@@ -844,7 +881,7 @@ fn reconcile_origins(
                     .zip(declared_elements)
                     .zip(bound_elements)
                     .map(|((found, declared), bound)| {
-                        reconcile_origins(found, declared, bound, fits, mismatch)
+                        reconcile_origins(found, declared, bound, fits, converts, mismatch)
                     })
                     .collect(),
             )
@@ -865,7 +902,7 @@ fn reconcile_origins(
                 .zip(declared_elements)
                 .zip(bound_elements)
                 .map(|((found, declared), bound)| {
-                    reconcile_origins(found, declared, bound, fits, mismatch)
+                    reconcile_origins(found, declared, bound, fits, converts, mismatch)
                 })
                 .collect();
             let mut elements = reconciled.into_iter();
@@ -884,7 +921,8 @@ fn reconcile_origins(
     }
 }
 
-/// [`reconcile_origins`] over one application's arguments.
+/// [`reconcile_origins`] over one application's arguments. A pointer type
+/// argument is invariant: it never takes a wider origin.
 fn reconcile_origin_arguments(
     found_args: &[TyArg],
     declared_args: &[TyArg],
@@ -899,9 +937,9 @@ fn reconcile_origin_arguments(
         .zip(bound_args)
         .map(
             |((found, declared), bound)| match (found, declared, bound) {
-                (TyArg::Ty(found), TyArg::Ty(declared), TyArg::Ty(bound)) => {
-                    TyArg::Ty(reconcile_origins(found, declared, bound, fits, mismatch))
-                }
+                (TyArg::Ty(found), TyArg::Ty(declared), TyArg::Ty(bound)) => TyArg::Ty(
+                    reconcile_origins(found, declared, bound, fits, &|_, _| false, mismatch),
+                ),
                 (TyArg::Origin(Origin::Unbound, ..), TyArg::Origin(..), TyArg::Origin(..)) => {
                     found.clone()
                 }

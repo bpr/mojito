@@ -69,13 +69,15 @@ pub(in crate::checker) struct StructApplication<'a> {
 }
 
 /// The origins a construction's application supplies, checked against its
-/// arguments' origins in the enclosing method's frame: the receiver's
+/// arguments' origins in the enclosing body's frame: the receiver's
 /// symbolic origin (`origin_of(self)`) and a place rooted at the receiver
-/// name the same storage, as upstream's one `self_is_origin` does.
+/// name the same storage, as upstream's one `self_is_origin` does, and a
+/// parameter's clause binder names its parameter's place.
 #[derive(Clone, Copy)]
 pub(in crate::checker) struct SuppliedOrigins<'a> {
     origins: &'a [super::super::BoundOrigin],
     receiver: Option<&'a Origin>,
+    checker: &'a Checker,
 }
 
 impl SuppliedOrigins<'_> {
@@ -84,17 +86,19 @@ impl SuppliedOrigins<'_> {
         self.origins.iter().find(|origin| origin.id == id)
     }
 
-    /// Whether `actual` converts to the supplied `allowed`, each read with
-    /// `origin_of(self)` at the receiver's place: every member of `actual`
-    /// must be a member of `allowed` itself, as upstream converts an argument
-    /// to its parameter's type, so neither a field's origin nor an owner's
-    /// interior storage is its owner's ([`origin_converts_to`]).
+    /// Whether `actual` converts to the supplied `allowed`, each read in the
+    /// body's frame: every member of `actual` must be a member of `allowed`
+    /// or a field or element projection of one, as upstream converts an
+    /// argument to its parameter's type through `OriginType::covers`, so a
+    /// field's origin is its holder's but an owner's interior storage is
+    /// not its owner's ([`origin_converts_to`]).
     fn admits(&self, actual: &Origin, allowed: &Origin) -> bool {
         let here = |origin: &Origin| {
-            self.receiver.map_or_else(
-                || origin.clone(),
-                |receiver| super::rebase_self_origin(origin, receiver),
-            )
+            self.checker
+                .clause_binders_in_body(self.receiver.map_or_else(
+                    || origin.clone(),
+                    |receiver| super::rebase_self_origin(origin, receiver),
+                ))
         };
         origin_converts_to(&here(actual), &here(allowed))
     }
@@ -876,6 +880,7 @@ impl Checker {
         let explicit = SuppliedOrigins {
             origins: application.origins,
             receiver: receiver.as_ref(),
+            checker: self,
         };
         let mut bindings = ConstructorOriginBindings::default();
         for ((index, expression, pattern), actual) in bound.iter().zip(arg_tys) {
@@ -1086,6 +1091,7 @@ impl Checker {
         let explicit = SuppliedOrigins {
             origins: explicit,
             receiver: receiver.as_ref(),
+            checker: self,
         };
         let mut bindings = ConstructorOriginBindings::default();
         let params = &info.params;

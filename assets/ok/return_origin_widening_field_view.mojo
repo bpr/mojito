@@ -1,7 +1,6 @@
-# expect: cannot implicitly convert 'View[origin_of(self.items)]' value to 'View[origin_of(self)]'
-# A view over one of the receiver's fields carries that field's origin: it
-# does not widen to a declared `origin_of(self)` return, as at the pin. The
-# exact `-> View[origin_of(self.items)]` spelling is accepted.
+# A view over one of the receiver's fields carries that field's origin,
+# which converts to a declared `origin_of(self)` return, as the pin's
+# `OriginType::covers` walks field and element projections.
 struct View[m: Bool, //, o: Origin[mut=m]]:
     var src: Pointer[List[Int], Self.o]
     var index: Int

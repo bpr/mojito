@@ -1,7 +1,7 @@
-# A construction's argument must convert to the parameter type the supplied
-# origin fixes: a pointer to the receiver's field carries the field's origin,
-# not its owner's, as at the pin.
-# expect: whose origin is the supplied 'o' argument
+# A construction's argument converts to the parameter type the supplied
+# origin fixes when its origin is within that origin: a pointer to the
+# receiver's field converts to `origin_of(self)`, as the pin's
+# `OriginType::covers` walks field and element projections.
 struct S[mut: Bool, //, o: Origin[mut=mut]]:
     var p: Pointer[Int, Self.o]
 

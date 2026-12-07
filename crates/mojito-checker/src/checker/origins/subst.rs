@@ -1203,9 +1203,10 @@ pub(in crate::checker) fn origin_is_within(
 }
 
 /// Whether an argument's `actual` origin converts to the `allowed` origin an
-/// explicit origin argument fixes ([`origin_is_declared`]). An owner's
-/// interior (`xs["element"]`) is an origin distinct from its owner's, so a
-/// pointer at it does not bind the owner's origin; only the conservative
+/// explicit origin argument fixes ([`origin_is_declared`]). A field converts
+/// to its holder's origin, but an owner's interior (`xs["element"]`) is an
+/// origin distinct from its owner's, so a pointer at it does not bind the
+/// owner's origin; only the conservative
 /// subtree a pointer minted from a `ref` binding takes reads as the binding's
 /// own origin, as upstream's `Pointer(to=r)` is `origin_of(r)`.
 pub(in crate::checker) fn origin_converts_to(
@@ -1216,16 +1217,16 @@ pub(in crate::checker) fn origin_converts_to(
 }
 
 /// Whether a returned reference's origin is one its declaration names: every
-/// member of `actual` must be a member of `declared` itself, not storage
-/// within one. A field is a different origin from its owner, and an element
-/// interior from its container, as upstream's return check compares them.
-/// An index whose value is not part of the origin identity stands for the one
-/// element segment at its position, a declared `_subtree` covers the places
-/// beneath its base, an untracked declared origin accepts any reference, and
-/// a mutability cast (`ImmOrigin(o)`) names the storage of the origin it casts.
-/// An origin covers the element projections derived from it (upstream's
-/// `OriginType::covers` through `isSpecializedOriginWithin`): `t[0]` returns
-/// at `ref[t]`.
+/// member of `actual` must be a member of `declared` or a field or element
+/// projection of one, as upstream's `OriginType::covers` walks them through
+/// `isSpecializedOriginWithin` (`self.x` and `t[0]` return at `ref[self]`
+/// and `ref[t]`). An element interior is a different origin from its
+/// container, and the walk stops at one: `self.items[0]` does not return at
+/// `ref[self.items]` or `ref[self]`. An index whose value is not part of the
+/// origin identity stands for the one element segment at its position, a
+/// declared `_subtree` covers the places beneath its base, an untracked
+/// declared origin accepts any reference, and a mutability cast
+/// (`ImmOrigin(o)`) names the storage of the origin it casts.
 pub(in crate::checker) fn origin_is_declared(
     actual: &mojito_types::origin::Origin,
     declared: &mojito_types::origin::Origin,
@@ -1269,24 +1270,27 @@ pub(in crate::checker) fn origin_is_declared(
                     .get(..base.len())
                     .is_some_and(|prefix| same_path(prefix, base));
             }
-            let elements = actual
-                .path
-                .iter()
-                .rev()
-                .take_while(|segment| matches!(segment, OriginSeg::Element(_)))
-                .count();
-            (0..=elements).any(|dropped| {
+            // Nothing is within an interior or a dynamic index but itself.
+            let projections = if matches!(
+                declared.path.last(),
+                Some(OriginSeg::Interior(_) | OriginSeg::AnyIndex)
+            ) {
+                0
+            } else {
+                actual
+                    .path
+                    .iter()
+                    .rev()
+                    .take_while(|segment| {
+                        matches!(segment, OriginSeg::Field(_) | OriginSeg::Element(_))
+                    })
+                    .count()
+            };
+            (0..=projections).any(|dropped| {
                 same_path(&actual.path[..actual.path.len() - dropped], &declared.path)
             })
         }
-        (Origin::Projected(base, path), _)
-            if path
-                .iter()
-                .all(|segment| matches!(segment, OriginSeg::Element(_))) =>
-        {
-            actual == declared || origin_is_declared(base, declared)
-        }
-        _ => actual == declared,
+        _ => actual.is_specialized_within(declared),
     }
 }
 

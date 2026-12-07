@@ -1,6 +1,6 @@
-# A `ref [o]` argument to a function applied at `origin_of(h)` must be `h`
-# itself: its field `h.x` is a different origin, as at the pin.
-# expect: origin-specialized function value
+# A `ref [o]` argument to a function applied at `origin_of(h)` may be a
+# field of `h`: `h.x` is within `h`'s origin, as the pin's
+# `OriginType::covers` walks field and element projections.
 struct Holder:
     var x: Int
 
