@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `stdin`, `stdout`, and `stderr` are `BorrowedFileDescriptor` values, and
+  `print`'s `file` takes a `BorrowedFileDescriptor[_]`, as at the pin: a
+  `FileHandle` or `FileDescriptor` passed as `file` converts implicitly, and
+  a bare `RawFileDescriptor` no longer does. Three fixtures the pin rejected
+  for it compile there again, and two conformance cases now run on both
+  sides (R2926).
 - `std.io` ports the pin's owning descriptors: the linear `FileDescriptor`
   (`fd^.close()` raises when the close fails, and `copy_borrowed=`
   duplicates one close-on-exec through the newly allowlisted `fcntl`), the

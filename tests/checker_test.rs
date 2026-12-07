@@ -9384,12 +9384,15 @@ fn print_keywords_are_checked() {
     );
     let e = err("def main():\n    print(1, sep=3)\n");
     assert!(
-        matches!(&e, TypeError::TypeMismatch { context, .. } if context == "argument to 'print'"),
+        matches!(&e, TypeError::BadCall { reason, .. }
+            if reason.starts_with("value passed to 'sep' cannot be converted from 'IntLiteral[3]'")),
         "got {e:?}"
     );
     let e = err("def main():\n    print(1, file=2)\n");
     assert!(
-        matches!(&e, TypeError::TypeMismatch { expected, .. } if expected.ends_with("RawFileDescriptor")),
+        matches!(&e, TypeError::BadCall { reason, .. }
+            if reason.starts_with("value passed to 'file' cannot be converted from 'IntLiteral[2]'")
+                && reason.contains("BorrowedFileDescriptor")),
         "got {e:?}"
     );
 }

@@ -71,14 +71,14 @@
 # Respelling the hash aliases as `DefaultHasher` and `DefaultComptimeHasher`
 # (R2925) cleared its nine `ledgered` rows.
 # Porting the owning `FileDescriptor` and the consuming `FileHandle.close`
-# (R1824) cleared `file_handle_roundtrip`'s `ledgered` row;
-# `file_descriptor_stdout_order` stays for `print`'s `file` argument (R2926).
+# (R1824) cleared `file_handle_roundtrip`'s `ledgered` row.
+# Taking a `BorrowedFileDescriptor` as `print`'s `file` (R2926) cleared its
+# three `ledgered` rows.
 # swept-count	2066
 fixture	family	first-error
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'
 assets/ok/dtype_value_member_argument.mojo	ledgered	error: parameter 'op' has '_BinaryMathOp' type, but value has type 'StringLiteral["pow"]'
-assets/ok/file_descriptor_stdout_order.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
 assets/ok/for_destructuring_lifetimes.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/for_destructuring_targets.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/hasher_user_conformer.mojo	hasher-protocol	error: 'SumHasher' does not implement all requirements for 'Hasher'
@@ -98,7 +98,6 @@ assets/ok/origin_parameterized_member_application.mojo	ledgered	error: 'Pointer[
 assets/ok/origin_raw_binder_hole_parameter.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/pointer_field_reborrow_read.mojo	ledgered	error: use of invalidated interior reference 'data["element"]'
 assets/ok/pointer_to_owner_twice.mojo	ledgered	error: use of invalidated interior reference 'xs["element"]'
-assets/ok/print_keywords_file.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	ledgered	error: no matching function in initialization
 assets/ok/refined_out_self_origin_binder_first.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/result_initializer_origin_binder.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
@@ -112,6 +111,5 @@ assets/ok/template_method_reference_argument.mojo	ledgered	error: aliasing value
 assets/ok/template_method_simd_leaf.mojo	hasher-protocol	error: 'FoldHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits.mojo	hasher-protocol	error: 'BitsHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits_lanes.mojo	hasher-protocol	error: 'LaneBitsHasher' does not implement all requirements for 'Hasher'
-assets/ok/template_print_call_keywords.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
 assets/ok/tuple_reverse_concat.mojo	upstream-regression	error: cannot implicitly convert 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]' value to 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]'
 assets/ok/variadic_pack_pointer_maps.mojo	upstream-regression	error: invalid MLIR type: !kgen.struct<:param_list<type> #kgen.param.expr<variadic_ptr_map, #kgen.param.expr<rebind, #kgen.param.decl.ref<"Ts.values`"> : !kgen.param_list<trait<@std::@traits::@anytype::@AnyType>>> : !kgen.param_list<type>, 0 : index> : !kgen.param_list<type> isParamPack>

@@ -181,8 +181,6 @@ lang_item_table! {
         String => "std.string", "String", Struct, "__module$std$string$String";
         Variant => "std.utils.variant", "Variant", Struct,
             "__module$std$utils$variant$Variant";
-        RawFileDescriptor => "std.io.file_descriptor", "RawFileDescriptor", Struct,
-            "__module$std$io$file$descriptor$RawFileDescriptor";
         ContiguousSlice => "std.builtin.builtin_slice", "ContiguousSlice", Struct,
             "__module$std$builtin$builtin$slice$ContiguousSlice";
         ZeroStartingRange => "std.range", "_ZeroStartingRange", Struct,

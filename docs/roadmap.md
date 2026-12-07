@@ -12656,18 +12656,6 @@ residue found inside a task moves to the task that owns its fix.
   - Depends on R2093.
   - Model: Opus, Planned.
 
-- [ ] **R2926 `print`'s `file` argument takes a raw descriptor, where the
-  pin's takes a `BorrowedFileDescriptor`**
-
-  At the pin, `stdin`, `stdout`, and `stderr` are `BorrowedFileDescriptor`
-  values, and `print(..., file=f)` takes one, converting a `FileHandle` or
-  `FileDescriptor` implicitly.
-  - Fixtures the pin rejects for it: `assets/ok/print_keywords_file.mojo`,
-    `template_print_call_keywords.mojo`, and
-    `file_descriptor_stdout_order.mojo`.
-  - Depends on R1824 (`FileDescriptor` and `BorrowedFileDescriptor`).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2917 The bundled `builtin`, `simd`, and `math` modules are not
   diffed against the `ef5ce7a4dd` pin**
 

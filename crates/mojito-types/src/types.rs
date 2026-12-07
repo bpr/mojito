@@ -9283,16 +9283,6 @@ pub fn is_stdlib_string_span_struct(name: &str) -> bool {
     name == LangItem::StringSpan.linked()
 }
 
-/// Whether `name` is the bundled `RawFileDescriptor` struct (`std.io`), the only
-/// accepted `file=` argument of `print`.
-///
-/// Its checked identity is its lang item's linked name; the bare name is the
-/// prelude spelling and shares the other stdlib name lists' shadowing caveat.
-pub fn is_stdlib_file_descriptor_struct(name: &str) -> bool {
-    let item = LangItem::RawFileDescriptor;
-    name == item.name() || name == item.linked()
-}
-
 /// A trait composition read without the trait table: each trait once, in
 /// the order spelled.
 ///

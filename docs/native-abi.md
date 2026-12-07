@@ -496,7 +496,8 @@ order layout rule above matching glibc's x86-64 `struct stat`.
 `print` is the bundled library function, compiled like any other code: it
 writes each argument's display text, `sep` between arguments, and `end`
 into a `_FlushingWriteBuffer` (4096 bytes, `std.format._utils`) and flushes
-it through its `RawFileDescriptor`'s `write_bytes`, an
+it through the `write_bytes` of the `RawFileDescriptor` that its `file`, a
+`BorrowedFileDescriptor` (`stdout` by default), views: an
 `external_call["write"]` to libc `write(fd, data, len)` that aborts on a
 short write. The VM runs the same instances, so print parity is structural:
 there is one implementation of the join and of every value's display text,

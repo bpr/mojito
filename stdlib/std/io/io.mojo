@@ -7,7 +7,7 @@ from std.range import range
 from std.string import String, StringSlice
 from std.span import Span
 from std.sys import stdin, stdout
-from .file_descriptor import RawFileDescriptor
+from .file_descriptor import BorrowedFileDescriptor
 
 
 @inline(.never)
@@ -18,7 +18,7 @@ def print[
     sep: StringSlice = " ",
     end: StringSlice = "\n",
     flush: Bool = False,
-    var file: RawFileDescriptor = stdout,
+    var file: BorrowedFileDescriptor[_] = stdout,
 ):
     """Prints elements to the text stream. Each element is separated by `sep`
     and followed by `end`.
@@ -31,7 +31,8 @@ def print[
         sep: The separator used between elements.
         end: The String to write after printing the elements.
         flush: If set to true, then the stream is forcibly flushed.
-        file: The output stream.
+        file: The output stream. May be `stdout` (default) for normal
+            output or `stderr` for diagnostics.
     """
 
     comptime assert Ts.all_conforms_to[
@@ -41,7 +42,7 @@ def print[
     # Upstream's plugin `print_emit_fn` and GPU branches are not ported, as
     # `std._plugin` omits the hook (R1884); the CPU branch is the comptime
     # interpreter's too.
-    var buffer = _FlushingWriteBuffer(file)
+    var buffer = _FlushingWriteBuffer(file._value)
     # Upstream's `values._write_to(buffer, sep=sep, end=end)`: a bare
     # `StringSlice` parameter declares a `mut` binder beside its origin, so
     # `sep` and `end` do not convert to `_write_to`'s `ImmOrigin` spans
@@ -79,7 +80,7 @@ def input(prompt: String = "") raises -> String:
     # which the callee table lacks. This reads standard input a byte at a
     # time through `read`, as that unbuffered stream does, and raises `EOF`
     # where `getdelim` fails, when the input ends before any byte.
-    var fd = stdin
+    var fd = stdin._value
     var byte = List[Byte](length=1, fill=0)
     var line = List[Byte]()
     var read_any = False

@@ -1,7 +1,13 @@
-"""IO constants and functions: the standard streams as `RawFileDescriptor`s."""
+"""IO constants and functions."""
 
-from std.io.file_descriptor import RawFileDescriptor
+from std.io.file_descriptor import BorrowedFileDescriptor, RawFileDescriptor
 
-comptime stdin = RawFileDescriptor(unsafe_unchecked_value=0)
-comptime stdout = RawFileDescriptor(unsafe_unchecked_value=1)
-comptime stderr = RawFileDescriptor(unsafe_unchecked_value=2)
+comptime stdin = BorrowedFileDescriptor[ImmStaticOrigin](
+    unsafe_from_raw=RawFileDescriptor(unsafe_unchecked_value=0)
+)
+comptime stdout = BorrowedFileDescriptor[ImmStaticOrigin](
+    unsafe_from_raw=RawFileDescriptor(unsafe_unchecked_value=1)
+)
+comptime stderr = BorrowedFileDescriptor[ImmStaticOrigin](
+    unsafe_from_raw=RawFileDescriptor(unsafe_unchecked_value=2)
+)

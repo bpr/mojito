@@ -10114,7 +10114,8 @@ declares the C function on demand and calls it. No compiler-private
 same builtin with keywords: the VM joins the cells and writes them to the
 captured stdout or, for `file=`, through its descriptor table; the native
 backend routes every piece of such a call through libc `write` on the
-`RawFileDescriptor`'s value instead of `mjrt_write_stdout`.
+descriptor that `file`'s `BorrowedFileDescriptor` views instead of
+`mjrt_write_stdout`.
 
 The `with` statement is a checker desugar (`checker/with_stmt.rs`, spliced
 by `checker/desugar.rs`), not a
