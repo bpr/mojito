@@ -76,7 +76,7 @@ def main():
         for j in range(len(items)):
             grand_total += items[j].total()
             name_bytes += len(items[j].name)
-            if items[j].name.find("7") >= 0:
+            if items[j].name.find("7"):
                 sevens += 1
         round_no += 1
 

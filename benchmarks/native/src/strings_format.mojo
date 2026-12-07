@@ -7,7 +7,7 @@ def main() raises:
     while i < 9000:
         var s: String = String("row-") + String(i) + ":" + String(i * i % 97)
         total_len += len(s)
-        if s.find("7") >= 0:
+        if s.find("7"):
             finds += 1
         i += 1
 

@@ -12571,24 +12571,6 @@ recorded limit, listed in impact order: soundness of the executable oracle
 first, then everyday spellings that reject today, then parity details. A
 residue found inside a task moves to the task that owns its fix.
 
-- [ ] **R2908 `find()` and `rfind()` return `-1`, where the pin's return
-  `Optional[Int]`**
-
-  Since upstream `3bb2cddd48` (2026-11-13), `find()` and `rfind()` on
-  `String`, `StringSpan`, and `StringLiteral` return `None` when the
-  substring is missing, and honor `start` for an empty substring
-  (`"abc".find("", 2)` is `2`).
-  - Probe: `if case .some(eq) = line.find("="): print(line[byte=:eq])`
-    prints `key` for `"key=value"`.
-  - Every fixture comparing a result with `-1` changes meaning silently at
-    the pin (`-1` converts to `Optional[Int]`), so search the corpus for
-    `find(` and `rfind(` rather than relying on the sweep.
-  - The `conformance/cases.tsv` case `string-search-extras` is
-    `output-diff` until then: the pin prints `None` where Mojito
-    prints `-1`.
-  - Depends on R2907 (the `.some` pattern).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2909 The library's constants and enum-like members have only
   their uppercase names**
 
@@ -12604,6 +12586,9 @@ residue found inside a task moves to the task that owns its fix.
     at the pin, so `case .CONTRACT:` becomes `case .contract:`.
   - Probe: `print(Int.max, Int.min, UInt8.max, Float32.max_finite,
     Bool.max)` and `print(String.digits)`.
+  - Probe: `assets/ok/pointer_write_repr.mojo` writes
+    `address_space=AddressSpace.generic` at the pin and `GENERIC` in
+    Mojito, its `conformance/assets-mojo-output-diffs.tsv` row.
   - Bundle only what the library already declares. The rest of the
     changelog's list (`Level`, `TestResult`, `Mode`, the prefetch enums)
     names modules Mojito does not bundle.

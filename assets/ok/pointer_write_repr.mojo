@@ -7,7 +7,7 @@ def show[T: Writable](t: T) -> String:
     return repr(t)
 
 def prefix(r: String) -> String:
-    return String(r[byte=0:r.find("(0x")])
+    return String(r[byte=0:r.find("(0x").value()])
 
 def main():
     var x = 5
@@ -18,7 +18,7 @@ def main():
     var s = String("hi")
     print(prefix(repr(Pointer(to=s))))
     var r = repr(p)
-    print(r.endswith(")"), r[byte=r.find("(") + 1:].startswith("0x"))
+    print(r.endswith(")"), r[byte=r.find("(").value() + 1:].startswith("0x"))
     var a = String()
     var b = String()
     p.write_repr_to(a)

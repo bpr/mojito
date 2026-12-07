@@ -28,9 +28,7 @@ def _get_lstat_st_mode(var path: String) raises -> Int:
 # `~` expands through `HOME`; `~user` needs `getpwnam`, which Mojito does
 # not bind, and expands to nothing (the caller keeps the path unchanged).
 def _user_home_path(path: String) -> String:
-    var user_end = path.find(sep, 1)
-    if user_end < 0:
-        user_end = path.byte_length()
+    var user_end = path.find(sep, 1).or_else(path.byte_length())
     if path.byte_length() > 1 and user_end > 1:
         return String("")
     return getenv("HOME")
@@ -103,7 +101,10 @@ def _all_separators(text: String) -> Bool:
 
 def dirname[PathLike: stdPathLike, //](path: PathLike) -> String:
     var fspath = path.__fspath__()
-    var i = fspath.rfind(sep) + 1
+    # Index just past the last separator, or 0 if there is none.
+    var i = 0
+    if case .some(last_sep) = fspath.rfind(sep):
+        i = last_sep + 1
     var head = String(fspath[byte=:i])
     if Bool(head) and not _all_separators(head):
         return String(head.rstrip(sep))
@@ -137,7 +138,10 @@ def is_absolute[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 
 def split[PathLike: stdPathLike, //](path: PathLike) -> Tuple[String, String]:
     var fspath = path.__fspath__()
-    var i = fspath.rfind(sep) + 1
+    # Index just past the last separator, or 0 if there is none.
+    var i = 0
+    if case .some(last_sep) = fspath.rfind(sep):
+        i = last_sep + 1
     var head = String(fspath[byte=:i])
     var tail = String(fspath[byte=i:])
     if Bool(head) and not _all_separators(head):
@@ -148,7 +152,10 @@ def split[PathLike: stdPathLike, //](path: PathLike) -> Tuple[String, String]:
 
 def basename[PathLike: stdPathLike, //](path: PathLike) -> String:
     var fspath = path.__fspath__()
-    var i = fspath.rfind(sep) + 1
+    # Index just past the last separator, or 0 if there is none.
+    var i = 0
+    if case .some(last_sep) = fspath.rfind(sep):
+        i = last_sep + 1
     var head = String(fspath[byte=i:])
     if Bool(head) and not _all_separators(head):
         return String(head.rstrip(sep))
@@ -158,12 +165,17 @@ def basename[PathLike: stdPathLike, //](path: PathLike) -> String:
 def _split_extension(
     path: String, sep: String, alt_sep: String, extension_sep: String
 ) raises -> Tuple[String, String]:
-    var head_end = path.rfind(sep)
+    # The last path component starts just past the last separator, or at 0.
+    var file_start = 0
+    if case .some(last_sep) = path.rfind(sep):
+        file_start = last_sep + 1
     if Bool(alt_sep):
-        head_end = max(head_end, path.rfind(alt_sep))
-    var file_end = path.rfind(extension_sep)
-    if file_end > head_end:
-        var file_start = head_end + 1
+        if case .some(last_alt_sep) = path.rfind(alt_sep):
+            file_start = max(file_start, last_alt_sep + 1)
+
+    # The last extension separator after the last separator; one before
+    # `file_start` runs no loop iteration.
+    if case .some(file_end) = path.rfind(extension_sep):
         var bytes = path.as_bytes()
         var extension_bytes = extension_sep.as_bytes()
         var extension_byte = extension_bytes[0]

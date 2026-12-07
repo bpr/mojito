@@ -56,6 +56,8 @@
 # `upstream-regression` row: `comptime_match_patterns` materializes a
 # compile-time list, which the `1.3.0.dev2026111316` pin ran and this one
 # rejects.
+# Returning `Optional[Int]` from `find()` and `rfind()` (R2908) cleared
+# its three `ledgered` rows.
 # swept-count	2061
 fixture	family	first-error
 assets/ok/comptime_application_named_result.mojo	ledgered	error: no matching method in call to 'shuffle'
@@ -101,7 +103,6 @@ assets/ok/parameter_list_of_alias.mojo	ledgered	error: unexpected keyword parame
 assets/ok/pointer_field_reborrow_read.mojo	ledgered	error: use of invalidated interior reference 'data["element"]'
 assets/ok/pointer_to_owner_twice.mojo	ledgered	error: use of invalidated interior reference 'xs["element"]'
 assets/ok/pointer_unsafe_bitcast.mojo	ledgered	error: invalid call to 'unsafe_bitcast': unexpected keyword parameter 'U'
-assets/ok/pointer_write_repr.mojo	ledgered	error: 'Optional[Int]' does not implement the '__add__' method
 assets/ok/print_keywords_file.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	ledgered	error: no matching function in initialization
 assets/ok/refined_out_self_origin_binder_first.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
@@ -115,12 +116,10 @@ assets/ok/string_inline_form.mojo	ledgered	error: use of invalidated interior re
 assets/ok/string_iterators_upstream.mojo	ledgered	error: cannot implicitly convert 'CodepointSliceIter[origin_of(s["bytes"])]' value to 'CodepointSliceIter[origin_of(s)]'
 assets/ok/string_view_survives_append.mojo	ledgered	error: use of invalidated interior reference 's["bytes"]'
 assets/ok/template_method_binder_construction.mojo	hasher-protocol	error: invalid call to '__init__': no candidates found
-assets/ok/template_method_defaulted_argument.mojo	ledgered	error: cannot implicitly convert 'Optional[Int]' value to 'Int'
 assets/ok/template_method_reference_argument.mojo	ledgered	error: aliasing values passed immutably to 'self' argument and passed mutably to 'hits' argument in 'bump' call
 assets/ok/template_method_simd_leaf.mojo	hasher-protocol	error: 'Dict' parameter 'S' has 'HasherBuilder' type, but value has type 'AnyStruct[PairHasher]'
 assets/ok/template_method_simd_leaf_default_bits.mojo	hasher-protocol	error: 'BitsHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits_lanes.mojo	hasher-protocol	error: 'LaneBitsHasher' does not implement all requirements for 'Hasher'
-assets/ok/template_method_string_literal_argument.mojo	ledgered	error: cannot implicitly convert 'Optional[Int]' value to 'Int'
 assets/ok/template_print_call_keywords.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
 assets/ok/tuple_reverse_concat.mojo	upstream-regression	error: cannot implicitly convert 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]' value to 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]'
 assets/ok/variadic_pack_pointer_maps.mojo	upstream-regression	error: invalid MLIR type: !kgen.struct<:param_list<type> #kgen.param.expr<variadic_ptr_map, #kgen.param.expr<rebind, #kgen.param.decl.ref<"Ts.values`"> : !kgen.param_list<trait<@std::@traits::@anytype::@AnyType>>> : !kgen.param_list<type>, 0 : index> : !kgen.param_list<type> isParamPack>

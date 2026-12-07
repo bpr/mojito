@@ -19,11 +19,13 @@ from std.collections.string.string_span import _get_kgen_string
 from std.builtin.floatable import FloatableRaising
 from std.builtin.int import IntableRaising
 from std.span import Span
+from std.collections.optional import Optional
 from std.string import (
     PathLike,
     StaticString,
     String,
     StringSlice,
+    StringSpan,
     _FormatUtils,
 )
 from std.collections.string.iterators import (
@@ -325,31 +327,35 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
             unsafe_ptr=self.ptr(), length=self.byte_length()
         )
 
-    def find(self, substr: StaticString, start: Int = 0) -> Int:
-        """Finds the offset of the first occurrence of `substr` starting at
-        `start`. If not found, returns -1.
+    def find(self, substr: StaticString, start: Int = 0) -> Optional[Int]:
+        """Finds the offset in bytes of the first occurrence of `substr`
+        starting at `start`.
 
         Args:
           substr: The substring to find.
-          start: The offset from which to find.
+          start: The offset in bytes from which to find. A negative value
+            counts back from the end of the string.
 
         Returns:
-          The offset of `substr` relative to the beginning of the string.
+          An `Optional` holding the offset in bytes of `substr` relative to the
+          beginning of the string, or `None` if `substr` isn't found.
         """
-        return StringSlice(self).find(substr, start=start)
+        return StringSpan(self).find(substr, start=start)
 
-    def rfind(self, substr: StaticString, start: Int = 0) -> Int:
-        """Finds the offset of the last occurrence of `substr` starting at
-        `start`. If not found, returns -1.
+    def rfind(self, substr: StaticString, start: Int = 0) -> Optional[Int]:
+        """Finds the offset in bytes of the last occurrence of `substr`
+        starting at `start`.
 
         Args:
           substr: The substring to find.
-          start: The offset from which to find.
+          start: The offset in bytes from which to find. A negative value
+            counts back from the end of the string.
 
         Returns:
-          The offset of `substr` relative to the beginning of the string.
+          An `Optional` holding the offset in bytes of `substr` relative to the
+          beginning of the string, or `None` if `substr` isn't found.
         """
-        return StringSlice(self).rfind(substr, start=start)
+        return StringSpan(self).rfind(substr, start=start)
 
     def count(self, substr: StringSlice) -> Int:
         """Return the number of non-overlapping occurrences of substring

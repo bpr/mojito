@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `find()` and `rfind()` on `String`, `StringSpan`, and `StringLiteral`
+  return `Optional[Int]`, as since upstream `3bb2cddd48`: `None` when the
+  substring is missing, so `if case .some(eq) = line.find("="):` binds the
+  offset. An empty substring matches at the clamped `start` for `find`
+  (`"abc".find("", 2)` is `2`) and at the byte length for `rfind`, and at
+  neither when `start` is past the end. The bundled `os.path` and
+  `pathlib` callers take upstream's shapes, the three fixtures that used
+  the result as an `Int` are respelled and compile at the pin, and the
+  `string-search-extras` case runs on both compilers (R2908).
 - `Optional`'s and `OptionalReg`'s cases are `some` and `none`, as since
   upstream `38274b8275`, and they match as the pin's enum cases:
   `case .some(x):`, a tag-only `case .some:`, and a bare `case .none:`.

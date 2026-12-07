@@ -37,7 +37,7 @@ struct Named[T: ImplicitlyCopyable & Deinitable & Writable](Movable):
         return view.byte_length()
 
     def position(self) -> Int:
-        return self.name.find("y", 0)
+        return self.name.find("y", 0).or_else(-1)
 
     def has_z(self) -> Bool:
         return self.name.count("z") > 0

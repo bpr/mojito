@@ -139,10 +139,12 @@ struct Path(
     def suffix(self) -> String:
         # +2 skips both `DIR_SEPARATOR` and a leading "." (`/a/.foo` has no
         # suffix; `/a/b.foo`'s is `.foo`).
-        var start = self.path.rfind(DIR_SEPARATOR) + 2
-        var i = self.path.rfind(".", start)
-        if 0 < i < (self.path.byte_length() - 1):
-            return String(self.path[byte=i:])
+        var start = 1
+        if case .some(last_sep) = self.path.rfind(DIR_SEPARATOR):
+            start = last_sep + 2
+        if case .some(i) = self.path.rfind(".", start):
+            if 0 < i < (self.path.byte_length() - 1):
+                return String(self.path[byte=i:])
         return String("")
 
     def joinpath(self, *pathsegments: String) -> Path:

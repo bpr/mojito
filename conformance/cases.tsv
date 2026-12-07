@@ -352,7 +352,7 @@ variant-init-with-no-match	reject	assets/type_error/variant_init_with_no_match.m
 string-replace-join-strip	run	assets/ok/nominal_string_replace.mojo
 string-join	run	assets/ok/nominal_string_join.mojo
 string-strip-views	run	assets/ok/nominal_string_strip.mojo
-string-search-extras	output-diff	assets/ok/nominal_string_search_extras.mojo
+string-search-extras	run	assets/ok/nominal_string_search_extras.mojo
 string-split-forms	run	assets/ok/nominal_string_split_forms.mojo
 string-bool-mul	run	assets/ok/nominal_string_bool_mul.mojo
 string-span-equality	run	assets/ok/string_span_equatable.mojo

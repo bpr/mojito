@@ -29,7 +29,7 @@ struct Named[T: ImplicitlyCopyable & Deinitable & Writable](Movable):
         self.tag = tag^
 
     def position(self) -> Int:
-        return self.name.find("y")
+        return self.name.find("y").or_else(-1)
 
     def starts(self) -> Bool:
         return self.name.startswith(" x")

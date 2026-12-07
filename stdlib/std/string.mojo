@@ -1108,11 +1108,11 @@ struct String(
     def __contains__(self, sub: StringSpan) -> Bool:
         return StringSpan(self).__contains__(sub)
 
-    def find(self, substr: StringSpan, start: Int = 0) -> Int:
+    def find(self, substr: StringSpan, start: Int = 0) -> Optional[Int]:
         return StringSpan(self).find(substr, start)
 
-    def rfind(self, substr: StringSpan, start: Int = 0) -> Int:
-        return StringSpan(self).rfind(substr, start)
+    def rfind(self, substr: StringSpan, start: Int = 0) -> Optional[Int]:
+        return StringSpan(self).rfind(substr, start=start)
 
     def count(self, substr: StringSpan) -> Int:
         return StringSpan(self).count(substr)
@@ -1862,32 +1862,42 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
         return lhs + self
 
     def __contains__(self, substr: StringSpan) -> Bool:
-        return self._find_from(substr, 0) >= 0
+        return Bool(self.find(substr))
 
     # Result APIs use byte offsets, like `len` and the byte-wise slice
-    # (upstream `string_span.mojo`).  An empty needle matches everywhere
-    # (Python semantics): `find` reports 0, `rfind` the byte length, the
-    # affix tests True.  A negative `start` counts from the end and clamps.
+    # (upstream `string_span.mojo`).  `find` and `rfind` give `None` for a
+    # missing needle.  An empty needle matches at the search start for
+    # `find` and at the byte length for `rfind`, unless `start` is past the
+    # end; the affix tests are True for it.  A negative `start` counts from
+    # the end and clamps.
 
-    def find(self, substr: StringSpan, start: Int = 0) -> Int:
+    def find(self, substr: StringSpan, start: Int = 0) -> Optional[Int]:
+        var start_byte = self._search_start(start)
         if substr._size == 0:
-            return 0
+            if start_byte > self._size:
+                return None
+            return start_byte
         if self._size < substr._size + start:
-            return -1
-        return self._find_from(substr, self._search_start(start))
+            return None
+        var at = self._find_from(substr, start_byte)
+        if at < 0:
+            return None
+        return at
 
-    def rfind(self, substr: StringSpan, start: Int = 0) -> Int:
+    def rfind(self, substr: StringSpan, start: Int = 0) -> Optional[Int]:
         if substr._size == 0:
+            if start > self._size:
+                return None
             return self._size
         if self._size < substr._size + start:
-            return -1
+            return None
         var start_byte = self._search_start(start)
         var at = self._size - substr._size
         while at >= start_byte:
             if self._matches_at(substr, at):
                 return at
             at -= 1
-        return -1
+        return None
 
     def count(self, substr: StringSpan) -> Int:
         if substr._size == 0:
@@ -1920,7 +1930,7 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
         if end == -1:
             if self._search_start(start) + suffix._size > self._size:
                 return False
-            return self.rfind(suffix, start) + suffix._size == self._size
+            return self._matches_at(suffix, self._size - suffix._size)
         if start < 0 or end > self._size or end - start < suffix._size:
             return False
         return self._matches_at(suffix, end - suffix._size)
