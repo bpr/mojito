@@ -851,7 +851,7 @@ impl<'a> Flatten<'a> {
                 // and `continue`.
                 let label = Some(self.loop_label());
                 let body = self.region(|this| {
-                    let binding_var = this.var(&format!("$comp{}${}", var, binding.owner.0));
+                    let binding_var = this.declare_binding_var(binding.owner, var);
                     // Retain the raw `__next__` result in a compiler-owned slot, then
                     // adapt it to the comprehension target with the same checked
                     // matrix the statement path uses via `BindIteration`.

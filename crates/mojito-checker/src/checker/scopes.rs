@@ -100,18 +100,29 @@ impl Checker {
     }
 
     /// Bind a loop or comprehension target `name` as `plan` declares it. A
-    /// target not declared `var` binds the element by reference.
+    /// target declared `ref`, or one not declared `var` over a `ref`
+    /// `__next__` result, binds the element by reference; one neither `var`
+    /// nor `ref` over a yielded value owns it immutably, as upstream's bind
+    /// pattern does.
     pub(super) fn declare_loop_binder(
         &mut self,
         name: &str,
         plan: &mojito_checked::checked::CheckedIterationBinding,
     ) -> Result<(), TypeError> {
+        use mojito_ast::ast::BindingMode;
+        use mojito_checked::checked::IterationBindingAction;
         self.declare_with_mutability(name, plan.binding_ty.clone(), plan.mutable)?;
         let Some(owner) = self.lookup_owner(name) else {
             return Ok(());
         };
-        if plan.mode != mojito_ast::ast::BindingMode::Var {
-            self.reference_binders.insert(owner);
+        match (plan.mode, &plan.action) {
+            (BindingMode::Var, _) => {}
+            (BindingMode::Immutable, IterationBindingAction::BorrowValue) => {
+                self.owned_value_binders.insert(owner);
+            }
+            _ => {
+                self.reference_binders.insert(owner);
+            }
         }
         if plan.action == mojito_checked::checked::IterationBindingAction::BorrowReference {
             self.ref_bindings.insert(owner);

@@ -4553,7 +4553,7 @@ impl<'a> Flatten<'a> {
             .iter()
             .any(|(owner, var)| *owner != binding && *var == candidate)
         {
-            let runtime_name = format!("{name}$binding{}", binding.0);
+            let runtime_name = format!("{name}{BINDING_SLOT_TAG}{}", binding.0);
             self.var(&runtime_name)
         } else {
             candidate
@@ -4567,7 +4567,7 @@ impl<'a> Flatten<'a> {
             return var;
         }
         let runtime_name = if self.vars.iter().any(|candidate| candidate == name) {
-            format!("{name}$binding{}", binding.0)
+            format!("{name}{BINDING_SLOT_TAG}{}", binding.0)
         } else {
             name.to_string()
         };

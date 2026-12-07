@@ -403,7 +403,13 @@ impl Checker {
             Some(CaptureKind::Copy | CaptureKind::Move) => (true, false),
             Some(CaptureKind::Imm) => (false, true),
             Some(CaptureKind::Mut | CaptureKind::Ref) => (self.is_binding_mutable(root), true),
-            None => (self.is_binding_mutable(root), false),
+            None => (
+                self.is_binding_mutable(root)
+                    || self
+                        .lookup_owner(root)
+                        .is_some_and(|owner| self.owned_value_binders.contains(&owner)),
+                false,
+            ),
         };
         if !mutable {
             return Err(TypeError::ImmutableTransfer(root.to_string()));

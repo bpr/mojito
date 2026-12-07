@@ -3802,7 +3802,14 @@ capture, which holds only the owner); a binding typed `TyKind::Ref` by any
 other declaration is a value binding. The binding's published type stays
 `TyKind::Ref`, the reference value it holds, as upstream's is `!lit.ref`.
 A module-scope `ref` binding has no interface carrier, so a package refuses
-to export one.
+to export one. `declare_loop_binder` also sorts the loop and comprehension
+targets a `^` may move out of: one declared `ref`, or one not declared `var`
+over a reference `__next__` result, is in `Checker::reference_binders` and
+reaches no tracked root; one neither `var` nor `ref` over a yielded value
+(`BorrowValue`) is in `Checker::owned_value_binders`, whose name cannot be
+assigned but whose storage `transfer_verdict` (`places.rs`) moves out of,
+as upstream's bind pattern holds the `__next__` result in the binder's own
+memory.
 
 No struct field is a reference by declaration, as upstream has no `ref`
 field: the pin rejects `var src: ref[o] T` at parse

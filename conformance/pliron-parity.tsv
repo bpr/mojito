@@ -172,6 +172,7 @@ assets/ok/compilation_target_queries.mojo	main	exe-differential	sanitized
 assets/ok/compilation_target_string_predicates.mojo	main	exe-differential	sanitized
 assets/ok/compile_time_parameter_origin_binders.mojo	main	exe-differential	sanitized
 assets/ok/compile_time_string_types.mojo	main	exe-differential	sanitized
+assets/ok/comprehension_binder_transfer.mojo	main	exe-differential	sanitized
 assets/ok/comprehension_destructuring_targets.mojo	main	exe-differential	sanitized
 assets/ok/comprehension_temporary_source_drop.mojo	main	exe-differential	sanitized
 assets/ok/comptime_alias_generic.mojo	main	exe-differential	sanitized

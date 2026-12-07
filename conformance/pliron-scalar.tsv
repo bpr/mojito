@@ -171,6 +171,7 @@ assets/ok/compilation_target_queries.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/compilation_target_string_predicates.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/compile_time_parameter_origin_binders.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/compile_time_string_types.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comprehension_binder_transfer.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comprehension_destructuring_targets.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comprehension_temporary_source_drop.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_alias_generic.mojo	-	ineligible	no-scalar-entry-shape

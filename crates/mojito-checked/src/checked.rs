@@ -354,9 +354,10 @@ pub enum IterationBindingAction {
     /// and may transfer it onward.
     MoveValue,
     /// Bind a freshly yielded rvalue into an immutable or `ref` target's own
-    /// per-iteration storage, dropped at each iteration's end rather than moved
-    /// onward. The value is stored directly (not aliased) because it has no
-    /// external referent to borrow.
+    /// per-iteration storage, which the target cannot assign; an immutable
+    /// target may still move it out, and what stays is dropped at the
+    /// iteration's end. The value is stored directly (not aliased) because
+    /// it has no external referent to borrow.
     BorrowValue,
     /// Read and lifecycle-copy a yielded reference into an owned `var` target.
     CopyReference,

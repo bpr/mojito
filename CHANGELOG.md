@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A loop or comprehension binder neither `var` nor `ref` over an owning
+  iteration owns each element, as the pin's bind pattern does: `[x^ for
+  x in items^]` and `for s in moved^: out.append(s^)` move the elements
+  out, while the binder still cannot be assigned, and an ownership
+  diagnostic names a comprehension binder by its source spelling. The
+  fixture moves to `assets/ok` (R2931).
 - A view reassigned after its list grows (`var s = l[0:1]`,
   `l.append(2)`, `s = l[0:2]`, `print(s[1])`) runs, as at the pin, instead
   of rejecting its use as an invalidated interior reference: a variable

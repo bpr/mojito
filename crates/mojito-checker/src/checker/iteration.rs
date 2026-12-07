@@ -222,14 +222,16 @@ impl Checker {
             });
         }
 
-        // An immutable/`ref` target over an rvalue result is a borrow of the
-        // freshly yielded value: it lives in the loop variable's own
-        // per-iteration storage and is dropped at the end of each iteration
-        // rather than moved onward, so it must be droppable. Unlike a `var`
-        // target it cannot be transferred out when immutable. Because `__next__`
-        // already produced an owned value with no external referent, the binding
-        // stores that value directly instead of an alias — a synthetic reference
-        // into per-iteration storage would dangle on early control-flow exits.
+        // An immutable/`ref` target over an rvalue result holds the freshly
+        // yielded value in the loop variable's own per-iteration storage,
+        // which destroys it at the end of each iteration unless moved out,
+        // so it must be droppable. An immutable target is upstream's bind
+        // pattern: its name cannot be assigned, but a `^` moves the value
+        // out; a `ref` target designates no origin to move from. Because
+        // `__next__` already produced an owned value with no external
+        // referent, the binding stores that value directly instead of an
+        // alias — a synthetic reference into per-iteration storage would
+        // dangle on early control-flow exits.
         // A `Copyable` element is droppable even without an explicit
         // `Deinitable` bound (its copies must be destroyed), so it also
         // qualifies; only a linear element with no implicit destructor is

@@ -337,10 +337,9 @@ impl<'a> Flatten<'a> {
         }
         match plan.action {
             // A value result binds directly into the loop variable's own
-            // storage: `var` owns and may transfer it onward; an immutable or
-            // `ref` target (`BorrowValue`) instead drops it at each iteration's
-            // end. Both simply move the freshly yielded value into `dest`; the
-            // binding's declared mutability enforces the difference.
+            // storage, which owns it: both simply move the freshly yielded
+            // value into `dest`, and the check decides which targets may be
+            // assigned or transferred.
             IterationBindingAction::MoveValue | IterationBindingAction::BorrowValue => {
                 let value = self.fresh_typed(span, Some(raw), plan.binding_ty.clone());
                 self.emit(MirInstr::UseVar {

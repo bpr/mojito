@@ -714,10 +714,16 @@ pub struct Checker {
     /// binders in scope where it is declared, by the binding it declares
     /// ([`Self::record_nested_symbol`]).
     nested_symbols: HashMap<mojito_types::origin::OwnerId, mojito_types::ct::FuncSymbolRef>,
-    /// The loop and comprehension binders not declared `var`: each binds
-    /// the yielded element by reference, as upstream, so it is no tracked
+    /// The loop and comprehension binders that bind the yielded element by
+    /// reference (a target not declared `var` over a `ref` `__next__`
+    /// result, or one declared `ref`), as upstream, so each is no tracked
     /// root a `^` may move out of.
     reference_binders: HashSet<mojito_types::origin::OwnerId>,
+    /// The loop and comprehension binders neither `var` nor `ref` that hold
+    /// a yielded value: as upstream binds such a target like an `imm`
+    /// argument in the `__next__` result's own memory, its name cannot be
+    /// assigned, but that memory is a tracked root a `^` moves out of.
+    owned_value_binders: HashSet<mojito_types::origin::OwnerId>,
     /// The owners whose declaration is a `ref` binding (a `ref` local, a
     /// `ref` or bare destructuring leaf, a loop or comprehension target
     /// that borrows its element): as upstream's `ref` declaration binds a
@@ -1207,6 +1213,7 @@ impl Checker {
             nested_applications: HashMap::new(),
             nested_symbols: HashMap::new(),
             reference_binders: HashSet::new(),
+            owned_value_binders: HashSet::new(),
             ref_bindings: HashSet::new(),
             owned_collectors: declaration_table::DeclarationTable::default(),
             collector_names: declaration_table::DeclarationTable::default(),

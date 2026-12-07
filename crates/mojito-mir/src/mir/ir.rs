@@ -1594,6 +1594,20 @@ impl UseMode {
 /// elision forwards or lends the source's storage instead.
 pub const CALL_RESULT_SLOT: &str = "$call_result_tmp_r";
 
+/// The tag a slot's name carries after its binding's spelling when another
+/// binding of the function already holds that spelling (`x$binding12`).
+pub const BINDING_SLOT_TAG: &str = "$binding";
+
+/// The source spelling of the binding a slot named `slot` holds: the name
+/// without its [`BINDING_SLOT_TAG`] suffix.
+pub fn binding_slot_spelling(slot: &str) -> &str {
+    slot.rsplit_once(BINDING_SLOT_TAG)
+        .filter(|(spelling, owner)| {
+            !spelling.is_empty() && !owner.is_empty() && owner.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map_or(slot, |(spelling, _)| spelling)
+}
+
 /// One already-evaluated argument to a multi-dimensional subscript.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum MirSubscriptArg {

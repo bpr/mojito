@@ -1875,11 +1875,24 @@ fn every_ref_declaration_reads_through_its_name() {
 }
 
 #[test]
+fn owned_value_binder_transfers_but_cannot_be_assigned() {
+    // A binder neither `var` nor `ref` over an owned `__next__` result owns
+    // the element immutably, as upstream's bind pattern: `^` moves it out.
+    ok_std("def f(var xs: List[String]) -> List[String]:\n    return [x^ for x in xs^]\n");
+    ok_std(
+        "def f(var xs: List[String]) -> String:\n    for x in xs^:\n        return x^\n    return \"\"\n",
+    );
+    let e = err_std("def f(var xs: List[String]):\n    for x in xs^:\n        x = String()\n");
+    assert_eq!(e, TypeError::ImmutableBinding("x".into()));
+}
+
+#[test]
 fn transfer_needs_a_tracked_root_and_no_indirect_capture() {
     for source in [
         "def f(mut s: String) -> String:\n    ref r = s\n    return r^\n",
         "def f(xs: List[String]) -> String:\n    for x in xs:\n        return x^\n    return \"\"\n",
         "def f(mut xs: List[String]) -> String:\n    return xs[0]^\n",
+        "def f(var xs: List[String]) -> String:\n    for ref x in xs^:\n        return x^\n    return \"\"\n",
     ] {
         assert_eq!(err_std(source), TypeError::UntrackedTransfer, "{source}");
     }

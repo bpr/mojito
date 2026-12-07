@@ -1096,6 +1096,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   A `ref` binding is its declaration's fact, `Checker::ref_bindings` by
   owner: `declare_reference` (a `ref` local or destructuring leaf) and
   `declare_loop_binder` (a `BorrowReference` target) record it, and
+  `declare_loop_binder` sorts a target into `reference_binders` (no
+  transfer root) or `owned_value_binders` (an immutable owner `^` moves
+  out of), and
   `lookup_ref_binding` / `owner_binds_reference` are how every reader asks
   whether a name reads through, never by its `TyKind::Ref` type;
   `indexing.rs` `place_reference_storage` asks it of a place. No struct

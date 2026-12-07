@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2972**.
+Next free ID: **R2973**.
 
 ## Ordered Work
 
@@ -1493,16 +1493,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Found while landing R2922 (2026-12-07).
   - Depends on R2959.
   - Model: Fable, Planned.
-
-- [ ] **R2931 A comprehension cannot transfer the elements of a consumed
-  list**
-
-  The pin now runs `var moved = [x^ for x in items^]` over a
-  `List[String]`. Mojito rejects it with "expression does not designate a
-  value with an origin".
-  - Fixture the pin now runs: `assets/type_error/comprehension_binder_transfer.mojo`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2932 The `Origin._subtree` fixtures are extensions, but the pin
   now accepts them**
@@ -4938,6 +4928,30 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     already carries (`ref[origin, address_space] self`); update
     `docs/grammar.md` first.
   - Found while landing R2918 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2972 An overloaded call reports an argument's failed transfer as
+  no overload matching**
+
+  The pin reports `cannot transfer out of immutable reference` for `g(s^)`
+  over a read parameter `s` against an overloaded `g`, and for
+  `l.append(s^)`. Mojito reports "no overload matches the supplied
+  arguments".
+  - Upstream emits the transfer with the argument, before and apart from
+    overload resolution, so its error is the call's whatever the
+    candidates.
+  - The free-function selection (`call_inference.rs`'s
+    `CandidateOutcome::Argument`) treats only a compile-time crossing as
+    failing every candidate alike; the four transfer verdicts of
+    `places.rs`'s `transfer_verdict` belong there too.
+  - The method selection (`mc_infer.rs`'s `selected_method`) has no such
+    channel at all.
+  - Probe: `conformance/probes/overloaded_call_transfer_out_of_read_parameter.mojo`.
+  - Probe: `conformance/probes/overloaded_method_transfer_out_of_read_parameter.mojo`.
+  - Probe: `for x in items: moved.append(x^)` over a borrowed `List[String]`
+    reports "does not designate a value with an origin" at the pin.
+  - Found while landing R2931 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
