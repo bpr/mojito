@@ -5,7 +5,7 @@
 trait HasK:
     comptime K: Int
 
-trait Scaler(HasK, Defaultable, Movable):
+trait Scaler(HasK, Defaultable, Movable, Deinitable):
     def scale(self, value: Int, factor: Int = Self.K) -> Int:
         ...
     def scale2[T: HasK](self, t: T, value: Int, factor: Int = T.K) -> Int:

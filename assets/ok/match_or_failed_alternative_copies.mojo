@@ -17,14 +17,14 @@ struct Tracked(ImplicitlyCopyable):
         print("del", self.v)
 
 
-def guard(v: Int) -> Bool:
+def check(v: Int) -> Bool:
     print("guard", v)
     return False
 
 
 def main():
     match Tracked(7):
-        case var x if guard(x.v):
+        case var x if check(x.v):
             print("wrong")
         case y:
             print("next", y.v)

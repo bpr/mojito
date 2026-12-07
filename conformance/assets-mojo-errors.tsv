@@ -43,7 +43,7 @@ assets/type_error/atomic_bool_has_no_load.mojo	compile-reject	agree	error: no ma
 assets/type_error/atomic_fence_relaxed_ordering.mojo	compile-reject	agree	error: 'pop.fence' op can be given only acquire, release, acq_rel, and seq_cst orderings
 assets/type_error/atomic_load_not_atomic_syncscope.mojo	compile-reject	agree	error: 'pop.load' op cannot specify syncscope without an atomic load
 assets/type_error/atomic_load_release_ordering.mojo	compile-reject	agree	error: 'pop.load' op invalid atomic ordering 'release' for load operation. Valid orderings are: unordered, monotonic, acquire, seq_cst
-assets/type_error/atomic_rmw_unordered_ordering.mojo	compile-reject	agree	error: failed to lower module to LLVM IR for archive compilation, translate module to LLVMIR failed
+assets/type_error/atomic_rmw_unordered_ordering.mojo	compile-reject	agree	error: failed to translate a module slice to LLVM IR
 assets/type_error/atomic_store_acquire_ordering.mojo	compile-reject	agree	error: 'pop.store' op invalid atomic ordering 'acquire' for store operation. Valid orderings are: unordered, monotonic, release, seq_cst
 assets/type_error/call_bare_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'mut'
 assets/type_error/call_bracket_mut_leaves_origin_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
@@ -52,26 +52,26 @@ assets/type_error/call_mut_binder_uninferred.mojo	compile-reject	agree	error: in
 assets/type_error/call_origin_set_binder_origin_binder.mojo	compile-reject	agree	error: invalid call to 'f': 'f' parameter 'os' has 'OriginSet' type, but value has type 'ImmOrigin'
 assets/type_error/call_origin_set_binder_origin_value.mojo	compile-reject	agree	error: invalid call to 'f': 'f' parameter 'os' has 'OriginSet' type, but value has type 'MutOrigin'
 assets/type_error/call_origin_set_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'o'
-assets/type_error/call_raw_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'by_r': failed to infer parameter 'origin_of(r)'
+assets/type_error/call_raw_origin_binder_uninferred.mojo	compile-reject	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/type_error/call_refined_conversion_origin_mutability.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 's' cannot be converted from 'StringLiteral["xy"]' to 'StringSpan[origin_of(origin_of(o))]', it depends on an unresolved parameter 'origin_of(o)'
 assets/type_error/call_sibling_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/call_view_conversion_origins_conflict.mojo	compile-reject	agree	error: invalid call to 'both': value passed to 'b' cannot be converted from 'List[UInt8]' to 'Span[UInt8, origin_of(xs)]'
 assets/type_error/construction_bracket_fixed_mutability_rejects_immutable.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/construction_field_pointer_not_owner_origin.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/construction_field_pointer_not_owner_origin.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/construction_lent_mut_to_immutable_needs_conversion.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/construction_struct_tail_field_not_owner_origin.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/construction_struct_tail_field_not_owner_origin.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/custom_self_type_mismatch.mojo	compile-reject	agree	error: invalid call to 'only_int': value passed to 'self' cannot be converted from 'Box[String]' to 'Box[Int]'
 assets/type_error/custom_self_type_not_the_struct.mojo	compile-reject	agree	error: 'self' argument must have type 'Box[T]', but actually has type 'Int'
 assets/type_error/default_cannot_solve_mutable_origin.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 's' cannot be converted from 'StringLiteral["xy"]' to 'StringSpan[origin_of(origin_of(o))]', it depends on an unresolved parameter 'origin_of(o)'
 assets/type_error/function_bracket_explicit_mut_rejects_immutable.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'p' cannot be converted from 'Pointer[Int, ImmUntrackedOrigin]' to 'Pointer[Int, o]'
 assets/type_error/function_bracket_fixed_mutability_rejects_immutable.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'p' cannot be converted from 'Pointer[Int, ImmUntrackedOrigin]' to 'Pointer[Int, o]'
 assets/type_error/function_bracket_unbound_origin_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
-assets/type_error/function_bracket_ref_field_not_owner_origin.mojo	compile-reject	agree	error: invalid call to 'read': value passed to 'v' cannot be converted from 'Int' to ref 'Int'
-assets/type_error/function_type_bound_then_trait.mojo	compile-reject	agree	error: invalid call to '__and__': value passed to 'self' cannot be converted from type value 'Int' to an instance of 'Int'; did you mean to instantiate 'Int'?
+assets/type_error/function_bracket_ref_field_not_owner_origin.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
+assets/type_error/function_type_bound_then_trait.mojo	compile-reject	agree	error: invalid call to '__and__': value passed to 'self' cannot be converted from 'AnyStruct[Int]' to 'SIMD[dtype, length]', it depends on an unresolved parameter 'dtype'
 assets/type_error/function_value_keyword_bracket_leaves_origin_uninferred.mojo	compile-reject	agree	error: failed to infer parameter 'o', specify the parameter or use '_' or '...' to unbind the parameter explicitly
 assets/type_error/function_value_positional_bracket_leaves_origin_uninferred.mojo	compile-reject	agree	error: failed to infer parameter 'o', specify the parameter or use '_' or '...' to unbind the parameter explicitly
 assets/type_error/getattr_param_assignment.mojo	compile-reject	agree	error: expression must be mutable in assignment
-assets/type_error/implicit_constructor_own_origin_binder_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'V[Int, origin_of(y)]' value to 'V[Int, origin_of(x)]'
+assets/type_error/implicit_constructor_own_origin_binder_mismatch.mojo	compile-reject	agree	error: invalid call to '__init__': lacking evidence to prove correctness
 assets/type_error/indirect_call_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid indirect call: failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/interior_tag_parametric_at_call.mojo	compile-reject	agree	error: interior origin name must be a string literal, it cannot be parametric when used
 assets/type_error/interior_tag_parametric_ref_parameter.mojo	compile-reject	agree	error: interior origin name must be a string literal, it cannot be parametric when used
@@ -166,7 +166,7 @@ assets/ownership_error/comptime_if_untaken_unused_declaration_moves.mojo	compile
 assets/ownership_error/conditional_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/def_interior_view_result_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/def_interior_view_result_stale_after_reassign.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
-assets/ownership_error/def_interior_view_stale_after_reassignment.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
+assets/ownership_error/def_interior_view_stale_after_reassignment.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a reassigned interior view is used after its list grew (R2930)
 assets/ownership_error/deinit_receiver_raising_in_try.mojo	compile-reject	agree	error: use of uninitialized value 'o'
 assets/ownership_error/destructure_starred_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'values'
 assets/ownership_error/destructure_starred_source_mutated.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
@@ -179,22 +179,22 @@ assets/ownership_error/double_move_in_try.mojo	compile-reject	agree	error: use o
 assets/ownership_error/element_call_after_container_move.mojo	compile-reject	agree	error: use of uninitialized value 'objs'
 assets/ownership_error/element_reference_under_projected_binder_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/for_target_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'pairs'
-assets/ownership_error/interior_pointer_offset_stale.mojo	compile-reject	agree	error: use of a never-initialized interior reference 'self_is_origin["items"]'
-assets/ownership_error/interior_pointer_stale_after_mutation.mojo	compile-reject	agree	error: use of a never-initialized interior reference 'self_is_origin["items"]'
+assets/ownership_error/interior_pointer_offset_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'b["items"]'
+assets/ownership_error/interior_pointer_stale_after_mutation.mojo	compile-reject	agree	error: use of invalidated interior reference 'b["items"]'
 assets/ownership_error/interior_tag_binder_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/interior_tag_ref_call_result_names_result.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["other"]'
 assets/ownership_error/interior_view_consume_after_mutation.mojo	compile-reject	agree	error: no matching function in initialization
 assets/ownership_error/interior_view_destroy_after_mutation.mojo	compile-reject	agree	error: no matching function in initialization
-assets/ownership_error/list_element_view_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]["bytes"]'
-assets/ownership_error/list_element_view_stale_after_break_from_try.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]["bytes"]'
-assets/ownership_error/list_element_view_stale_after_continue_from_try.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]["bytes"]'
+assets/ownership_error/list_element_view_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]'
+assets/ownership_error/list_element_view_stale_after_break_from_try.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]'
+assets/ownership_error/list_element_view_stale_after_continue_from_try.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]'
 assets/ownership_error/list_element_view_stale_after_inplace_update.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]["bytes"]'
 assets/ownership_error/list_element_view_stale_after_store.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]["bytes"]'
 assets/ownership_error/list_element_view_used_after_list_moved.mojo	compile-reject	agree	error: use of uninitialized value 'ys'
 assets/ownership_error/list_extend_consumes.mojo	compile-reject	agree	error: use of uninitialized value 'b'
 assets/ownership_error/list_slice_used_after_clear.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
-assets/ownership_error/list_view_stale_after_move_and_reassignment.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
-assets/ownership_error/list_view_stale_after_reassignment.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
+assets/ownership_error/list_view_stale_after_move_and_reassignment.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a reassigned interior view is used after its list grew (R2930)
+assets/ownership_error/list_view_stale_after_reassignment.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a reassigned interior view is used after its list grew (R2930)
 assets/ownership_error/local_view_stale_after_store.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/match_sequence_star_source_mutated.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
 assets/ownership_error/method_on_moved.mojo	compile-reject	agree	error: use of uninitialized value 'p'
@@ -277,10 +277,10 @@ assets/parse_error/unified_capture_list_removed.mojo	compile-reject	agree	error:
 assets/runtime_error/abort_arm_reads_live_values.mojo	trap	agree	error: execution crashed
 assets/runtime_error/allocation_use_after_dealloc.mojo	runs	subset	the pin runs it; Mojito rejects: use after Pointer deallocation
 assets/runtime_error/debug_assert_safe_mode_fails.mojo	trap	agree	error: execution crashed
-assets/runtime_error/file_open_invalid_mode.mojo	trap	agree	invalid mode: "z". Can only be one of: {"r", "w", "rw", "a"}
-assets/runtime_error/file_open_missing.mojo	trap	agree	Failed to open file 'mojito_missing_dir/nothing.txt': No such file or directory
+assets/runtime_error/file_open_invalid_mode.mojo	trap	agree	open mojito_never_created.txt: invalid mode, expected one of "r", "w", "rw" or "a"
+assets/runtime_error/file_open_missing.mojo	trap	agree	open mojito_missing_dir/nothing.txt: No such file or directory (os error 2)
 assets/runtime_error/file_read_closed_handle.mojo	compile-reject	ledgered	error: no matching function in initialization
-assets/runtime_error/file_read_write_only_handle.mojo	trap	agree	Failed to read from file: Bad file descriptor
+assets/runtime_error/file_read_write_only_handle.mojo	trap	agree	read: Bad file descriptor (os error 9)
 assets/runtime_error/int_truediv_zero_divisor.mojo	trap	agree	error: execution crashed
 assets/runtime_error/list_contiguous_slice_negative.mojo	trap	agree	error: execution crashed
 assets/runtime_error/list_contiguous_slice_out_of_range.mojo	trap	agree	error: execution crashed
@@ -305,7 +305,7 @@ assets/runtime_error/pointer_dangling.mojo	trap	agree	error: execution crashed
 assets/runtime_error/pointer_double_free.mojo	runs	subset	the pin runs it; Mojito rejects: double free
 assets/runtime_error/pointer_take_tracked_nontrivial.mojo	runs	subset	the pin runs it; Mojito rejects: use after Pointer deallocation
 assets/runtime_error/pointer_use_after_free.mojo	runs	subset	the pin runs it; Mojito rejects: use after
-assets/runtime_error/simd_element_list_too_few.mojo	timeout	skip	timed out after 60s
+assets/runtime_error/simd_element_list_too_few.mojo	trap	agree	error: execution crashed
 assets/runtime_error/span_index_out_of_range.mojo	trap	agree	error: execution crashed
 assets/runtime_error/span_slice_out_of_range.mojo	trap	agree	error: execution crashed
 assets/runtime_error/string_span_grapheme_slice_out_of_range.mojo	trap	agree	error: execution crashed
@@ -370,7 +370,7 @@ assets/type_error/assert_statement_tuple_condition.mojo	compile-reject	agree	err
 assets/type_error/assign_call_over_viewed_local.mojo	compile-reject	agree	error: aliasing values passed immutably to 'v' argument and constructed as a result in 'takes' call
 assets/type_error/assign_field_interior_view_over_whole.mojo	compile-reject	agree	error: aliasing values passed immutably to 'v' argument and constructed as a result in 'rebox' call
 assets/type_error/assign_interior_element_over_list.mojo	compile-reject	agree	error: aliasing values passed immutably to 'x' argument and constructed as a result in 'rebuild' call
-assets/type_error/assign_interior_mut_element_over_list.mojo	compile-reject	agree	error: aliasing values passed immutably to 'x' argument and constructed as a result in 'rebuild' call
+assets/type_error/assign_interior_mut_element_over_list.mojo	compile-reject	agree	error: aliasing values passed mutably to 'x' argument and constructed as a result in 'rebuild' call
 assets/type_error/assign_interior_view_aggregate_over_source.mojo	compile-reject	agree	error: aliasing values passed immutably to 'h' argument and constructed as a result in 'consume' call
 assets/type_error/assign_interior_view_initializer_over_source.mojo	compile-reject	agree	error: aliasing values passed immutably to 'args' argument and constructed as a result in 'String' initializer call
 assets/type_error/assign_interior_view_over_field.mojo	compile-reject	agree	error: aliasing values passed immutably to 'args' argument and constructed as a result in 'String' initializer call
@@ -388,7 +388,7 @@ assets/type_error/associated_where_unqualified_param.mojo	compile-reject	agree	e
 assets/type_error/auto_parameterized_argument_unresolved.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'x' cannot be converted from 'B' to 'W[x.v]', it depends on an unresolved parameter 'x.v'
 assets/type_error/bad_operator.mojo	compile-reject	agree	error: no matching method in call to '__add__'
 assets/type_error/bare_move_initializer.mojo	compile-reject	agree	error: 'move' argument must be passed as 'deinit'
-assets/type_error/bare_parametric_comptime_annotation.mojo	compile-reject	agree	error: cannot construct a value with parametric type: 'W[_]'
+assets/type_error/bare_parametric_comptime_annotation.mojo	compile-reject	agree	error: 'W[_]' is not concrete, use '[]' to bind missing parameters
 assets/type_error/bare_parametric_named_result.mojo	compile-reject	agree	error: 'W[_]' is not concrete, use '[]' to bind missing parameters
 assets/type_error/bare_parametric_result.mojo	compile-reject	agree	error: 'W[_]' is not concrete, use '[]' to bind missing parameters
 assets/type_error/bare_scalar_argument_type_mismatch.mojo	compile-reject	agree	error: invalid call to 'add': value passed to 'y' cannot be converted from 'Float64' to 'Int32'
@@ -431,7 +431,7 @@ assets/type_error/closure_storage_parameter_argument.mojo	compile-reject	agree	e
 assets/type_error/closure_storage_reference_parameter_argument.mojo	compile-reject	agree	error: invalid call to 'apply': cannot use a dynamic value in a parameter list
 assets/type_error/collection_display_default_element_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/compilation_target_riscv_extension_case.mojo	compile-reject	agree	error: function instantiation failed
-assets/type_error/comprehension_binder_transfer.mojo	compile-reject	agree	error: expression does not designate a value with an origin
+assets/type_error/comprehension_binder_transfer.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: `x^ for x in items^` transfers each element (R2931)
 assets/type_error/comptime_alias_constraint_message.mojo	compile-reject	agree	error: violated constraint
 assets/type_error/comptime_alias_struct_value_opaque.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'B[L]' to 'B[W(k)]', it depends on an unresolved parameter 'k'
 assets/type_error/comptime_alias_value_where_violated.mojo	compile-reject	agree	error: violated constraint
@@ -537,9 +537,9 @@ assets/type_error/conditional_float_literal_arms_int_lane.mojo	compile-reject	ag
 assets/type_error/conditional_int_float_literal_ambiguous_merge.mojo	compile-reject	agree	error: ambiguous merge: left value has type 'IntLiteral[1]' and right value has type 'FloatLiteral[2.5]', and both convert to each other
 assets/type_error/conditional_parameter_type_arm_not_copyable.mojo	compile-reject	agree	error: value of type 'Int if (n > Int(0)) else Plain' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/type_error/conditional_parameter_type_method_arm_missing.mojo	compile-reject	agree	error: 'Int if (n > Int(0)) else Tag' does not implement the '__eq__' method
-assets/type_error/constrained_conforms_to_message.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/constrained_conforms_to_message.mojo	compile-reject	ledgered	error: invalid call to '_constrained_conforms_to': unexpected keyword parameter 'ParentConformsTo'
 assets/type_error/constrained_constant_read_unproven.mojo	compile-reject	agree	error: cannot implicitly convert '__generator_type Int where False' value to 'Int'
-assets/type_error/construction_bracket_on_nonparametric_struct.mojo	compile-reject	agree	error: unexpected parameter
+assets/type_error/construction_bracket_on_nonparametric_struct.mojo	compile-reject	agree	error: 'Q' has no free parameters; remove the extra binding
 assets/type_error/construction_unbound_int_slot_through_simd_length.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/construction_unbound_origin_slot_uninferred.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/constructor_collector_aliases_mut_argument.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'rest' argument in 'V' initializer call
@@ -580,7 +580,7 @@ assets/type_error/dict_display_int_value_then_float_literal.mojo	compile-reject	
 assets/type_error/dict_display_requires_copyable_value.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/dict_display_symbolic_value_lacks_evidence.mojo	compile-reject	agree	error: invalid call to '__init__': lacking evidence to prove correctness, each candidate requires 1 implicit conversion, disambiguate with an explicit cast
 assets/type_error/dict_requires_hashable_key.mojo	compile-reject	agree	error: 'Dict' parameter 'K' has 'KeyElement' type, but value has type 'AnyStruct[Key]'
-assets/type_error/dict_view_index_rejected.mojo	compile-reject	agree	error: '_DictKeyIter[Int, Int, AHasher[SIMD[.uint64, 4](0)], origin_of(d)]' is not subscriptable, it does not implement the `__getitem__`/`__setitem__` methods
+assets/type_error/dict_view_index_rejected.mojo	compile-reject	agree	error: '_DictKeyIter[Int, Int, DefaultHashBuilder[AHasher[SIMD[.uint64, 4](0)]], origin_of(d)]' is not subscriptable, it does not implement the `__getitem__`/`__setitem__` methods
 assets/type_error/dict_view_len_rejected.mojo	compile-reject	agree	error: no matching function in call to 'len'
 assets/type_error/discarded_linear_call_result.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: close me
 assets/type_error/discarded_type_parameter_call_result.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
@@ -603,7 +603,7 @@ assets/type_error/element_call_type_brackets_reject.mojo	compile-reject	agree	er
 assets/type_error/empty_subscript_non_pointer.mojo	compile-reject	agree	error: no matching method in call to '__getitem__'
 assets/type_error/entry_redeclares_imported_name.mojo	compile-reject	agree	error: cannot define a struct here with name 'List'
 assets/type_error/equatable_no_ordering.mojo	compile-reject	agree	error: 'T' does not implement the '__lt__' method
-assets/type_error/erased_origin_parameter.mojo	compile-reject	agree	error: 'RefBox[_]' is not concrete, use '[]' to bind missing parameters
+assets/type_error/erased_origin_parameter.mojo	compile-reject	agree	error: 'List' parameter 'T' has 'AnyType' type, but value has type 'AnyStruct[RefBox[_]]'
 assets/type_error/explicit_destroy_conditional.mojo	compile-reject	agree	error: 'resource' abandoned without being explicitly destroyed: close the resource
 assets/type_error/explicit_destroy_consumed_after_raise_in_try.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
 assets/type_error/explicit_destroy_discard.mojo	compile-reject	agree	error: 'tx' abandoned without being explicitly destroyed: call commit or rollback
@@ -616,8 +616,8 @@ assets/type_error/explicit_destroy_temporary_abandoned_on_raise.mojo	compile-rej
 assets/type_error/explicit_destroy_transfer_abandoned_on_raise.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
 assets/type_error/explicit_destroy_unconditional_deinitable.mojo	compile-reject	agree	error: @explicit_destroy is not valid on `struct` with unconditional conformance to `Deinitable`
 assets/type_error/external_call_string_argument.mojo	compile-reject	agree	error: function instantiation failed
-assets/type_error/external_call_unknown_callee.mojo	runs	subset	the pin runs it; Mojito rejects: is not in Mojito's libc allowlist
-assets/type_error/fieldwise_anytype_field.mojo	compile-reject	agree	error: field 'a' has non-'Deinitable' type 'T'
+assets/type_error/external_call_unknown_callee.mojo	compile-reject	ledgered	error: 'String' value has no attribute 'as_c_string_slice'
+assets/type_error/fieldwise_anytype_field.mojo	compile-reject	agree	error: cannot synthesize fieldwise init because field 'a' has non-copyable and non-movable type 'T'
 assets/type_error/fieldwise_unknown_keyword.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/float32_from_intable.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/float_literal_argument_to_int32.mojo	compile-reject	agree	error: function instantiation failed
@@ -637,7 +637,7 @@ assets/type_error/float_literal_to_int.mojo	compile-reject	agree	error: function
 assets/type_error/float_literal_to_int_vector.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/float_literal_value_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'FloatLiteral[0.20000000000000001]' value to 'FloatLiteral[0.10000000000000001]'
 assets/type_error/for_discard_target_read.mojo	compile-reject	agree	error: cannot read from discard pattern '_'
-assets/type_error/for_sequence_target_not_raising.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
+assets/type_error/for_sequence_target_not_raising.mojo	compile-reject	agree	error: rejected without a diagnostic
 assets/type_error/for_target_arity_mismatch.mojo	compile-reject	agree	error: cannot declare 'a' without a contextual type from its initializer
 assets/type_error/for_target_bind_leaf_immutable.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/for_target_not_tuple.mojo	compile-reject	agree	error: cannot unpack value of type '_ListIter[Int, origin_of(xs)].Element' into 2 values
@@ -650,7 +650,7 @@ assets/type_error/generator_parameter_non_generator.mojo	compile-reject	agree	er
 assets/type_error/generator_parameter_signature_mismatch.mojo	compile-reject	agree	error: invalid call to 'apply': 'apply' parameter 'G' has '__generator_type[Idx: Int] Int' type, but value has type '__generator_type[a: Int, b: Int] Int'
 assets/type_error/generator_parameter_type_mismatch.mojo	compile-reject	agree	error: invalid call to 'apply': 'apply' parameter 'G' has '__generator_type[Idx: Int] Int' type, but value has type '__generator_type[a: Bool] IntLiteral[1]'
 assets/type_error/generator_runtime_value_binder_names.mojo	compile-reject	agree	error: cannot implicitly convert '__generator_type[b: Int] Int' value to '__generator_type[c: Int] Int' in 'var' initializer
-assets/type_error/generator_trait_binder_bound_mismatch.mojo	compile-reject	agree	error: invalid call to 'bound_by': 'bound_by' parameter 'G' has '__generator_type[From: Hashable] AnyType' type, but value has type '__generator_type[From: Copyable] AnyStruct[Int]'
+assets/type_error/generator_trait_binder_bound_mismatch.mojo	compile-reject	agree	error: invalid call to 'bound_by': 'bound_by' parameter 'G' has '__generator_type[From: Hashable] AnyType' type, but value has type 'AnyStruct[Int]'
 assets/type_error/generator_type_result_composition_non_trait.mojo	compile-reject	agree	error: 'AnyTrait[Copyable]' does not implement the '__and__' method
 assets/type_error/generator_type_valued_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'IntLiteral[5]' value to 'G[Int]' in 'var' initializer
 assets/type_error/generator_unbound_not_writable.mojo	compile-reject	agree	error: invalid call to 'print': an element of 'values' with type '__generator_type[b: Int] Int' does not conform to trait 'Writable'; either prove the conformance with 'conforms_to', or add conformance
@@ -661,18 +661,18 @@ assets/type_error/generic_constructor_argument_alias.mojo	compile-reject	agree	e
 assets/type_error/generic_constructor_keyword_argument_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'G[Int]' initializer call
 assets/type_error/generic_def_callable_bound_binder_mismatch.mojo	compile-reject	agree	error: invalid call to 'apply': value passed to 'f' cannot be converted from 'def body[w: Bool]() thin -> Int' to 'F'
 assets/type_error/generic_display_argument_element_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/generic_result_origin_mut_span_tail.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type
-assets/type_error/generic_result_origin_optional_param.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type
-assets/type_error/generic_result_origin_read_param.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type
+assets/type_error/generic_result_origin_mut_span_tail.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with a MutOrigin instead
+assets/type_error/generic_result_origin_optional_param.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with a MutOrigin instead
+assets/type_error/generic_result_origin_read_param.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with an ImmOrigin instead
 assets/type_error/generic_result_origin_var_ref_clause.mojo	compile-reject	agree	error: cannot return 'items's origin, because it might expand to a RegisterPassable type
 assets/type_error/generic_struct_initializer_run_time_function_value.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/getter_ref_result_struct_binder_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/hashable_bound_value_hash.mojo	compile-reject	agree	error: invalid call to '__hash__': missing required argument: 'hasher'
 assets/type_error/hashable_no_equality.mojo	compile-reject	agree	error: 'K' does not implement the '__eq__' method
-assets/type_error/hasher_missing_finish.mojo	compile-reject	agree	error: no matching function in call to 'hash'
+assets/type_error/hasher_missing_finish.mojo	compile-reject	agree	error: invalid call to 'hash': 'hash' parameter 'HasherType' has 'Defaultable & Hasher & Deinitable' type, but value has type 'AnyStruct[BrokenHasher]'
 assets/type_error/hasher_uint64_leaf.mojo	compile-reject	agree	error: 'SumHasher' does not implement all requirements for 'Hasher'
 assets/type_error/hasher_without_import.mojo	compile-reject	agree	error: use of unknown declaration 'Hasher'; did you mean to import it from 'std.hash'? Add 'from std.hash import Hasher'
-assets/type_error/hasher_wrong_finish_type.mojo	compile-reject	agree	error: no matching function in call to 'hash'
+assets/type_error/hasher_wrong_finish_type.mojo	compile-reject	agree	error: invalid call to 'hash': 'hash' parameter 'HasherType' has 'Defaultable & Hasher & Deinitable' type, but value has type 'AnyStruct[NarrowHasher]'
 assets/type_error/if_case_binding_not_after.mojo	compile-reject	agree	error: use of unknown declaration 'y'
 assets/type_error/if_case_binding_not_in_else.mojo	compile-reject	agree	error: use of unknown declaration 'y'
 assets/type_error/imm_capture_transfer.mojo	compile-reject	agree	error: cannot transfer out of immutable reference
@@ -786,24 +786,24 @@ assets/type_error/list_anytype_append_requires_movable.mojo	compile-reject	agree
 assets/type_error/list_display_int_float_literal_ambiguous_merge.mojo	compile-reject	agree	error: ambiguous merge: left value has type 'IntLiteral[1]' and right value has type 'FloatLiteral[2.5]', and both convert to each other
 assets/type_error/list_display_int_then_float_literal.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/list_display_literal_constructor_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/list_element_not_hashable.mojo	compile-reject	agree	error: no matching function in call to 'hash'
+assets/type_error/list_element_not_hashable.mojo	compile-reject	agree	error: invalid call to 'hash': value passed to 'hashable' cannot be converted from 'List[Foo]' to 'T', argument type 'List[Foo]' does not conform to trait 'Hashable'
 assets/type_error/list_explicit_params_with_elements.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/list_slice_assigned_over_source.mojo	compile-reject	agree	error: aliasing values passed immutably to 'v' argument and constructed as a result in 'rebuild' call
-assets/type_error/literal_left_comparison_uint.mojo	compile-reject	agree	error: no matching method in call to '__lt__'
+assets/type_error/list_slice_assigned_over_source.mojo	compile-reject	agree	error: aliasing values passed mutably to 'v' argument and constructed as a result in 'rebuild' call
+assets/type_error/literal_left_comparison_uint.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a literal left operand compares through the right operand's reflected method (R2901)
 assets/type_error/literal_pow_simd_exponent.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/literal_type_not_equatable.mojo	compile-reject	agree	error: invalid call to 'f': 'f' parameter 'T' has 'Equatable' type, but value has type 'AnyStruct[IntLiteral[3]]'
 assets/type_error/literal_undeclared_dunder.mojo	compile-reject	agree	error: 'IntLiteral[2]' value has no attribute '__abs__'
-assets/type_error/llvm_intrinsic_bswap_odd_bytes.mojo	compile-reject	agree	error: failed to lower module to LLVM IR for archive compilation, translate module to LLVMIR failed
+assets/type_error/llvm_intrinsic_bswap_odd_bytes.mojo	compile-reject	agree	error: failed to translate a module slice to LLVM IR
 assets/type_error/llvm_intrinsic_deinterleave_at_compile_time.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/llvm_intrinsic_deinterleave_vector_result.mojo	compile-reject	agree	error: call intrinsic signature <4 x i32> (<8 x i32>) to overloaded intrinsic "llvm.vector.deinterleave2" : !kgen.string does not match any of the overloads: intrinsic return type expected literal non-packed struct with 2 elements, but got <4 x i32>
 assets/type_error/llvm_intrinsic_deinterleave_width.mojo	compile-reject	agree	error: call intrinsic signature { <8 x i32>, <8 x i32> } (<8 x i32>) to overloaded intrinsic "llvm.vector.deinterleave2" : !kgen.string does not match any of the overloads: intrinsic return struct element 0 type (1/nth (n=2) elements vector of overload type 0) expected <4 x i32> (overload type 0 is <8 x i32>), but got <8 x i32>
-assets/type_error/llvm_intrinsic_extract_misaligned.mojo	compile-reject	agree	error: failed to lower module to LLVM IR for archive compilation, translate module to LLVMIR failed
-assets/type_error/llvm_intrinsic_immarg_not_constant.mojo	compile-reject	agree	error: failed to lower module to LLVM IR for archive compilation, translate module to LLVMIR failed
+assets/type_error/llvm_intrinsic_extract_misaligned.mojo	compile-reject	agree	error: failed to translate a module slice to LLVM IR
+assets/type_error/llvm_intrinsic_immarg_not_constant.mojo	compile-reject	agree	error: failed to translate a module slice to LLVM IR
 assets/type_error/llvm_intrinsic_insert_at_compile_time.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/llvm_intrinsic_interleave_width.mojo	compile-reject	agree	error: call intrinsic signature <4 x i32> (<4 x i32>, <4 x i32>) to overloaded intrinsic "llvm.vector.interleave2" : !kgen.string does not match any of the overloads: intrinsic argument 0 type (1/nth (n=2) elements vector of overload type 0) expected <2 x i32> (overload type 0 is <4 x i32>), but got <4 x i32>
 assets/type_error/llvm_intrinsic_reduce_scalar.mojo	compile-reject	agree	error: call intrinsic signature i32 (i32) to overloaded intrinsic "llvm.vector.reduce.smax" : !kgen.string does not match any of the overloads: intrinsic argument 0 type (overload type 0) expected any integer vector, but got i32
 assets/type_error/llvm_intrinsic_scalef_at_compile_time.mojo	compile-reject	agree	error: function instantiation failed
-assets/type_error/llvm_intrinsic_stepvector_bool.mojo	compile-reject	agree	error: failed to lower module to LLVM IR for archive compilation, translate module to LLVMIR failed
+assets/type_error/llvm_intrinsic_stepvector_bool.mojo	compile-reject	agree	error: failed to translate a module slice to LLVM IR
 assets/type_error/llvm_intrinsic_tan_at_compile_time.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/llvm_intrinsic_unknown_name.mojo	compile-reject	agree	error: could not find LLVM intrinsic: "llvm.no.such.thing" : !kgen.string
 assets/type_error/loop_binding_consuming_non_implicit.mojo	compile-reject	agree	error: value of type '_ListIter[Buf, origin_of(a)].Element' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
@@ -813,11 +813,11 @@ assets/type_error/match_bare_binding_write.mojo	compile-reject	agree	error: expr
 assets/type_error/match_binding_scope.mojo	compile-reject	agree	error: use of unknown declaration 'a'
 assets/type_error/match_binding_after_case.mojo	compile-reject	agree	error: use of unknown declaration 'x'
 assets/type_error/match_enum_case_call_head.mojo	compile-reject	agree	error: enum case pattern must be written as 'Type.Case(...)' or '.Case(...)'
-assets/type_error/match_enum_case_keyword.mojo	compile-reject	agree	error: enum case patterns do not support keyword arguments
+assets/type_error/match_enum_case_keyword.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
 assets/type_error/match_enum_case_not_enum_like.mojo	compile-reject	agree	error: cannot resolve inferred member without a contextual type
 assets/type_error/match_enum_case_parametric.mojo	compile-reject	agree	error: cannot match on a parametric enum type
-assets/type_error/match_enum_case_payload_immutable.mojo	compile-reject	agree	error: expression must be mutable for in-place operator destination
-assets/type_error/match_enum_case_temporary_payload_immutable.mojo	compile-reject	agree	error: expression must be mutable for in-place operator destination
+assets/type_error/match_enum_case_payload_immutable.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
+assets/type_error/match_enum_case_temporary_payload_immutable.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[String]'; did you mean 'some'?
 assets/type_error/match_enum_case_unknown.mojo	compile-reject	agree	error: 'Z' is not a case of 'Optional[Int]'
 assets/type_error/match_enum_case_wrong_owner.mojo	compile-reject	agree	error: cannot match value of type 'Optional[Int]' against enum case of type 'Rec'
 assets/type_error/match_literal_type_mismatch.mojo	compile-reject	agree	error: no matching method in call to '__eq__'
@@ -826,17 +826,17 @@ assets/type_error/match_or_missing_name.mojo	compile-reject	agree	error: or-patt
 assets/type_error/match_or_type_mismatch.mojo	compile-reject	agree	error: or-pattern binding 'n' has incompatible types across alternatives
 assets/type_error/match_ref_binding_register_temporary.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in 'ref' binding
 assets/type_error/match_returns_not_concluded.mojo	compile-reject	agree	error: return expected at end of function with results
-assets/type_error/match_sequence_as_register_element.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in 'ref' binding
-assets/type_error/match_sequence_element_sequence_pattern.mojo	compile-reject	agree	error: value of type <<NULL TYPE>> does not conform to 'Sized'
-assets/type_error/match_sequence_element_struct_pattern.mojo	compile-reject	agree	error: cannot match value of type <<NULL TYPE>> against pattern type 'P'
-assets/type_error/match_sequence_element_tuple_pattern.mojo	compile-reject	agree	error: expected a tuple type to match against, got <<NULL TYPE>>
+assets/type_error/match_sequence_as_register_element.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a sequence pattern over tuple, struct, or sequence elements (R2929)
+assets/type_error/match_sequence_element_sequence_pattern.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a sequence pattern over tuple, struct, or sequence elements (R2929)
+assets/type_error/match_sequence_element_struct_pattern.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a sequence pattern over tuple, struct, or sequence elements (R2929)
+assets/type_error/match_sequence_element_tuple_pattern.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a sequence pattern over tuple, struct, or sequence elements (R2929)
 assets/type_error/match_sequence_generic_not_subscriptable.mojo	compile-reject	agree	error: 'T' is not subscriptable, it does not implement the `__getitem__`/`__setitem__` methods
 assets/type_error/match_sequence_generic_unproven_sized.mojo	compile-reject	agree	error: cannot prove that value of type 'T' conforms to 'Sized'
 assets/type_error/match_sequence_not_subscriptable.mojo	compile-reject	agree	error: 'S' is not subscriptable, it does not implement the `__getitem__`/`__setitem__` methods
 assets/type_error/match_sequence_raising_getter.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
 assets/type_error/match_sequence_star_needs_slice_getitem.mojo	compile-reject	agree	error: invalid call to '__getitem__': value passed to 'i' cannot be converted from slice literal to 'Int'
-assets/type_error/match_sequence_star_sequence_pattern.mojo	compile-reject	agree	error: value of type <<NULL TYPE>> does not conform to 'Sized'
-assets/type_error/match_sequence_star_tuple_pattern.mojo	compile-reject	agree	error: expected a tuple type to match against, got <<NULL TYPE>>
+assets/type_error/match_sequence_star_sequence_pattern.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a sequence pattern over tuple, struct, or sequence elements (R2929)
+assets/type_error/match_sequence_star_tuple_pattern.mojo	compile-reject	agree	error: expected a tuple type to match against, got 'Span[Int, origin_of(values["element"])]'
 assets/type_error/match_sequence_subject_not_sized.mojo	compile-reject	agree	error: value of type 'String' does not conform to 'Sized'
 assets/type_error/match_sequence_undeclared_sized.mojo	compile-reject	agree	error: value of type 'S' does not conform to 'Sized'
 assets/type_error/match_struct_positional_args.mojo	compile-reject	agree	error: struct patterns do not support positional or unpacked arguments
@@ -898,10 +898,10 @@ assets/type_error/mlir_pointer_store_abandons_operand.mojo	compile-reject	agree	
 assets/type_error/mlir_pointer_store_element_mismatch.mojo	compile-reject	agree	error: 'pop.store' op failed to verify that pointer element type
 assets/type_error/mlir_pointer_to_pointer_operand.mojo	compile-reject	agree	error: unable to infer result type from MLIR operation 'lit.ref.to_pointer'
 assets/type_error/mlir_pop_array_dynamic_index.mojo	compile-reject	agree	error: cannot use a dynamic value in MLIR magic
-assets/type_error/mlir_pop_array_gep_index_operand.mojo	compile-reject	agree	error: 'pop.array.gep' op operand #1 must be index, but got '!lit.struct<@std::@builtin::@int_literal::@IntLiteral<:!pop.int_literal 0>>'
+assets/type_error/mlir_pop_array_gep_index_operand.mojo	compile-reject	agree	error: 'pop.array.gep' op operand #1 must be !kgen.scalar<index>, but got '!lit.struct<@std::@builtin::@int_literal::@IntLiteral<:!pop.int_literal 0>>'
 assets/type_error/mlir_pop_array_gep_non_array_pointer.mojo	compile-reject	agree	error: unable to infer result type from MLIR operation 'pop.array.gep'
 assets/type_error/mlir_pop_array_gep_operand_count.mojo	compile-reject	agree	error: 'pop.array.gep' op expected 2 operands, but found 1
-assets/type_error/mlir_pop_array_gep_type_mismatch.mojo	compile-reject	agree	error: 'pop.array.gep' op failed to verify that pointer to array element type
+assets/type_error/mlir_pop_array_gep_type_mismatch.mojo	compile-reject	agree	error: 'pop.array.gep' op operand #1 must be !kgen.scalar<index>, but got 'index'
 assets/type_error/mlir_pop_array_get_element_mismatch.mojo	compile-reject	agree	error: 'pop.array.get' op failed to verify that value type matches array element type
 assets/type_error/mlir_pop_array_get_out_of_bounds.mojo	compile-reject	agree	error: 'pop.array.get' op array index out of bounds: 3
 assets/type_error/mlir_pop_array_instance_get_out_of_bounds.mojo	compile-reject	agree	error: 'pop.array.get' op array index out of bounds: 4
@@ -942,7 +942,7 @@ assets/type_error/mut_untracked_origin_local.mojo	compile-reject	agree	error: in
 assets/type_error/nested_def_calls_later_nested_def.mojo	compile-reject	agree	error: use of unknown declaration 'q'
 assets/type_error/nested_def_identical_signature_sibling_blocks.mojo	compile-reject	agree	error: redefinition of function 'h' with identical signature
 assets/type_error/nested_def_recursive_reference.mojo	compile-reject	agree	error: recursive references to nested functions are not supported; define 'walk' at file scope
-assets/type_error/nested_omitted_origin_parameter.mojo	compile-reject	agree	error: 'RefBox[_]' is not concrete, use '[]' to bind missing parameters
+assets/type_error/nested_omitted_origin_parameter.mojo	compile-reject	agree	error: 'List' parameter 'T' has 'AnyType' type, but value has type 'AnyStruct[RefBox[_]]'
 assets/type_error/never_body_falls_through.mojo	compile-reject	agree	error: return expected at end of function with results
 assets/type_error/never_value_converts_to_int.mojo	compile-reject	agree	error: cannot implicitly convert 'Never' value to 'Int'
 assets/type_error/nominal_string_codepoint_arithmetic.mojo	compile-reject	agree	error: invalid call to '__add__': value passed to 'rhs' cannot be converted from 'IntLiteral[1]' to 'StringSpan[rhs.origin]', it depends on an unresolved parameter 'origin_of(rhs.origin)'
@@ -966,7 +966,7 @@ assets/type_error/optional_or_else_consumes_receiver.mojo	compile-reject	agree	e
 assets/type_error/optional_owned_iteration_linear_element.mojo	compile-reject	agree	error: 'opt' abandoned without being explicitly destroyed: type 'Optional' does not conditionally conform to 'Deinitable' for these parameters
 assets/type_error/origin_alias_binder_rejects_immutable_pointer.mojo	compile-reject	agree	error: invalid call to 'bump': value passed to 'p' cannot be converted from 'Pointer[Int, origin_of(x)]' to 'Pointer[Int, o]'
 assets/type_error/origin_annotated_reassignment.mojo	compile-reject	agree	error: cannot implicitly convert 'List[Int]' value to 'Span[Int, origin_of(xs)]'
-assets/type_error/origin_carrying_callable_struct.mojo	compile-reject	agree	error: 'RefBox[_]' is not concrete, use '[]' to bind missing parameters
+assets/type_error/origin_carrying_callable_struct.mojo	compile-reject	agree	error: 'List' parameter 'T' has 'AnyType' type, but value has type 'AnyStruct[RefBox[_]]'
 assets/type_error/origin_cast_from_removed.mojo	compile-reject	agree	error: 'ImmOrigin' value has no attribute 'cast_from'
 assets/type_error/origin_delegated_value_return.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in origin specifier
 assets/type_error/origin_implicit_conversion_rejects_mut.mojo	compile-reject	agree	error: no matching function in initialization
@@ -1116,9 +1116,9 @@ assets/type_error/receiver_aliases_alias_spelled_view.mojo	compile-reject	agree	
 assets/type_error/receiver_carried_origin_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed mutably to 'sink' argument in 'stash' call
 assets/type_error/ref_address_space_duplicate.mojo	compile-reject	agree	error: address space must be specified once; remove duplicate address space specifications
 assets/type_error/ref_address_space_mismatch.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'Int' to ref 'Int'
-assets/type_error/ref_argument_aliases_pack_element.mojo	compile-reject	agree	error: aliasing values passed mutably to 'b' argument and passed immutably to 'rest' argument in 'r' call
+assets/type_error/ref_argument_aliases_pack_element.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: distinct pack elements passed as `mut` arguments (R2903)
 assets/type_error/ref_bare_rejects_other_address_space.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'Int' to ref 'Int'
-assets/type_error/ref_clause_binder_field_pointer_return.mojo	compile-reject	agree	error: invalid call to '__init__': lacking evidence to prove correctness
+assets/type_error/ref_clause_binder_field_pointer_return.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/ref_receiver_address_space_mismatch.mojo	compile-reject	agree	error: invalid call to 'get': value passed to 'self' cannot be converted from 'S' to ref 'S'
 assets/type_error/ref_receiver_bare_rejects_other_address_space.mojo	compile-reject	agree	error: invalid call to 'get': value passed to 'self' cannot be converted from 'S' to ref 'S'
 assets/type_error/ref_receiver_bound_origin_mismatch.mojo	compile-reject	agree	error: invalid call to 'first': value passed to 'self' cannot be converted from 'S' to ref 'S'
@@ -1151,14 +1151,14 @@ assets/type_error/reflection_type_name_runtime_flag.mojo	compile-reject	agree	er
 assets/type_error/register_passable_self_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed immutably to 'rhs' argument in '__imul__' call
 assets/type_error/repr_not_writable.mojo	compile-reject	agree	error: no matching function in call to 'repr'
 assets/type_error/reserved_word_function_name.mojo	compile-reject	agree	error: 'del' cannot be used as a function name in this context
-assets/type_error/result_origin_mut_register_passable.mojo	compile-reject	agree	error: cannot return 'items's origin, because it has RegisterPassable type 'Int'
+assets/type_error/result_origin_mut_register_passable.mojo	compile-reject	agree	error: cannot return 'items's origin, because it has RegisterPassable type 'Int'; use a 'ref' argument with a MutOrigin instead
 assets/type_error/result_origin_read_register_passable.mojo	compile-reject	agree	error: value of type 'P' doesn't have a memory origin in origin specifier
 assets/type_error/return_origin_element_under_origin_parameter.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(o["element"])' vs 'origin_of(o)'
-assets/type_error/return_origin_widening_call_result_field.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(w.t)' vs 'origin_of(w)'
-assets/type_error/return_origin_widening_field_view.mojo	compile-reject	agree	error: cannot implicitly convert 'View[origin_of(self.items)]' value to 'View[origin_of(self)]'
-assets/type_error/return_origin_widening_parameter_field.mojo	compile-reject	agree	error: cannot implicitly convert 'View[origin_of(b.items)]' value to 'View[origin_of(b)]'
-assets/type_error/return_origin_widening_owner_field.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(self.item)' vs 'origin_of(self)'
-assets/type_error/return_origin_widening_wrapper_adapter.mojo	compile-reject	agree	error: cannot implicitly convert 'KeyIter[origin_of(self.entries)]' value to 'KeyIter[origin_of(self)]'
+assets/type_error/return_origin_widening_call_result_field.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
+assets/type_error/return_origin_widening_field_view.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
+assets/type_error/return_origin_widening_parameter_field.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
+assets/type_error/return_origin_widening_owner_field.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(self.items["element"])' vs 'origin_of(self.items)'
+assets/type_error/return_origin_widening_wrapper_adapter.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/return_origin_whole_under_projected_binder.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(o)' vs 'origin_of(o["element"])'
 assets/type_error/round_undeclared_roundable.mojo	compile-reject	agree	error: no matching function in call to 'round'
 assets/type_error/roundable_missing_ndigits_overload.mojo	compile-reject	agree	error: 'R' does not implement all requirements for 'Roundable'
@@ -1188,11 +1188,11 @@ assets/type_error/simd_bool_positional_splat.mojo	compile-reject	agree	error: fu
 assets/type_error/simd_element_intable_struct.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/simd_element_int_narrowing.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/simd_element_list_generic_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/simd_element_list_parameter_identity.mojo	compile-reject	agree	error: cannot implicitly convert 'Tag[SIMD(Int32(3), Int32(3), __list_literal__=NoneType(None))]' value to 'Tag[SIMD[.int32, 2](3)]'
+assets/type_error/simd_element_list_parameter_identity.mojo	compile-reject	agree	error: cannot implicitly convert 'Tag[SIMD(Int32(3), Int32(3))]' value to 'Tag[SIMD[.int32, 2](3)]'
 assets/type_error/simd_element_wider_float.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/simd_fill_non_bool_mask.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/simd_float_bitwise_and.mojo	compile-reject	agree	error: function instantiation failed
-assets/type_error/simd_float_is_power_of_two.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/simd_float_is_power_of_two.mojo	compile-reject	agree	error: invalid call to 'is_power_of_two': violated constraint
 assets/type_error/simd_float_reduce_and.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/simd_fma_bool_lanes.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/simd_from_bits_float_source.mojo	compile-reject	agree	error: function instantiation failed
@@ -1254,18 +1254,18 @@ assets/type_error/static_pointer_alloc_removed.mojo	compile-reject	agree	error: 
 assets/type_error/static_tuple_eq_not_equatable.mojo	compile-reject	agree	error: invalid call to '__eq__': violated constraint
 assets/type_error/static_tuple_get_out_of_bounds.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/static_tuple_nontrivial_element.mojo	compile-reject	agree	error: function instantiation failed
-assets/type_error/static_tuple_register_passable_element.mojo	compile-reject	agree	error: 'StaticTuple' parameter 'element_type' has 'RegisterPassable & ImplicitlyCopyable & Deinitable' type, but value has type 'AnyStruct[String]'
+assets/type_error/static_tuple_register_passable_element.mojo	compile-reject	agree	error: 'StaticTuple' parameter 'T' has 'RegisterPassable & ImplicitlyCopyable & Deinitable' type, but value has type 'AnyStruct[String]'
 assets/type_error/static_tuple_replace_out_of_bounds.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/static_tuple_values_arity.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/std_numerics_fputils_non_float.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/string_grapheme_slice_rejected.mojo	compile-reject	agree	error: no matching method in call to '__getitem__'
 assets/type_error/string_iadd_view_aliases_receiver.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed immutably to 'other' argument in '__iadd__' call
-assets/type_error/string_len_ambiguous.mojo	compile-reject	agree	error: `len(String/StringSlice)` is not supported because Mojo strings are UTF-8 encoded, so a single length is ambiguous: it could mean the number of UTF-8 bytes, the number of Unicode code points, or the number of user-visible characters (grapheme clusters). Use `s.byte_length()` or `len(s.bytes())` for the number of UTF-8 bytes, `len(s.codepoints())` for Unicode code points, or `len(s.graphemes())` for grapheme clusters.
+assets/type_error/string_len_ambiguous.mojo	compile-reject	agree	error: `len(String/StringSpan)` is not supported because Mojo strings are UTF-8 encoded, so a single length is ambiguous: it could mean the number of UTF-8 bytes, the number of Unicode code points, or the number of user-visible characters (grapheme clusters). Use `s.byte_length()` or `len(s.bytes())` for the number of UTF-8 bytes, `len(s.codepoints())` for Unicode code points, or `len(s.graphemes())` for grapheme clusters.
 assets/type_error/string_literal_hash_member.mojo	compile-reject	agree	error: 'StringLiteral["abc"]' value has no attribute '__hash__'
 assets/type_error/string_literal_positional_slice_removed.mojo	compile-reject	agree	error: String does not support direct positional slicing like `s[a:b]` because Mojo strings are UTF-8 encoded, and the same range can mean different things. Use `s[byte=a:b]` to slice by raw UTF-8 byte positions, or `s[codepoint=a:b]` to slice by Unicode code points.
 assets/type_error/string_literal_value_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["b"]' value to 'StringLiteral["a"]'
 assets/type_error/string_not_writable.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/string_span_len_ambiguous.mojo	compile-reject	agree	error: `len(String/StringSlice)` is not supported because Mojo strings are UTF-8 encoded, so a single length is ambiguous: it could mean the number of UTF-8 bytes, the number of Unicode code points, or the number of user-visible characters (grapheme clusters). Use `s.byte_length()` or `len(s.bytes())` for the number of UTF-8 bytes, `len(s.codepoints())` for Unicode code points, or `len(s.graphemes())` for grapheme clusters.
+assets/type_error/string_span_len_ambiguous.mojo	compile-reject	agree	error: `len(String/StringSpan)` is not supported because Mojo strings are UTF-8 encoded, so a single length is ambiguous: it could mean the number of UTF-8 bytes, the number of Unicode code points, or the number of user-visible characters (grapheme clusters). Use `s.byte_length()` or `len(s.bytes())` for the number of UTF-8 bytes, `len(s.codepoints())` for Unicode code points, or `len(s.graphemes())` for grapheme clusters.
 assets/type_error/string_span_return_temporary.mojo	compile-reject	agree	error: cannot implicitly convert 'String' value to 'StringSpan[origin_of(self)]'
 assets/type_error/struct_binder_origin_store_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'RefBox[origin_of(other)]' value to 'RefBox[origin]'
 assets/type_error/struct_callable_parameter_identity.mojo	compile-reject	agree	error: invalid call to 'take': value passed to 's' cannot be converted from 'S[comptime #kgen.func.symbol<@struct_callable_parameter_identity::@"eight()">]' to 'S[comptime #kgen.func.symbol<@struct_callable_parameter_identity::@"seven()">]'
@@ -1341,7 +1341,7 @@ assets/type_error/trait_refinement_renames_generator_param.mojo	compile-reject	a
 assets/type_error/trait_requirement_collector_convention.mojo	compile-reject	agree	error: 'C' does not implement all requirements for 'Eater'
 assets/type_error/trait_requirement_collector_missing.mojo	compile-reject	agree	error: 'Bad' does not implement all requirements for 'Taker'
 assets/type_error/trait_requirement_pack_element_mismatch.mojo	compile-reject	agree	error: 'S' does not implement all requirements for 'Getter'
-assets/type_error/trait_result_origin_read_self.mojo	compile-reject	agree	error: cannot return 'self's origin, because it might expand to a RegisterPassable type
+assets/type_error/trait_result_origin_read_self.mojo	compile-reject	agree	error: cannot return 'self's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with an ImmOrigin instead
 assets/type_error/trait_value_member_not_required.mojo	compile-reject	agree	error: 'HasK' value has no attribute 'Z'
 assets/type_error/transfer_into_mut_parameter.mojo	compile-reject	agree	error: invalid call to 'poke': value passed to mutable argument 't' must be mutable
 assets/type_error/trivial_register_passable_bound_undeclared.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'S' to 'T', argument type 'S' does not conform to trait 'TrivialRegisterPassable'
@@ -1362,7 +1362,7 @@ assets/type_error/tuple_unhashable_element_key.mojo	compile-reject	agree	error: 
 assets/type_error/tuple_unpack_place_element_not_implicitly_copyable.mojo	compile-reject	agree	error: value of type 'List[Int]' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/type_error/type_annotation_is_a_construction.mojo	compile-reject	agree	error: expected a type, not a value
 assets/type_error/type_argument_origin_function_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'items' argument and passed mutably to 'default' argument in 'pick' call
-assets/type_error/type_argument_origin_method_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed mutably to 'value' argument in 'insert' call
+assets/type_error/type_argument_origin_method_alias.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/type_argument_origin_pointer_write_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed mutably to 'value' argument in 'unsafe_write' call
 assets/type_error/type_comparison_value_with_value.mojo	compile-reject	agree	error: 'Movable' does not implement the '__le__' method
 assets/type_error/type_member_unknown.mojo	compile-reject	agree	error: 'Int32' value has no attribute 'size'
@@ -1370,7 +1370,7 @@ assets/type_error/type_of_all_types_spelled.mojo	compile-reject	agree	error: use
 assets/type_error/type_of_later_parameter.mojo	compile-reject	agree	error: use of unknown declaration 'x'
 assets/type_error/type_param_bound_composition_struct_member.mojo	compile-reject	agree	error: 'AnyStruct[List[Int]]' does not implement the '__and__' method
 assets/type_error/type_param_positional_construction.mojo	compile-reject	agree	error: cannot construct 'T' with itself, you can remove the constructor call
-assets/type_error/typed_raise_without_conversion.mojo	compile-reject	agree	error: cannot call function that may raise 'Opaque' in context that supports an error type of 'Error'
+assets/type_error/typed_raise_without_conversion.mojo	compile-reject	agree	error: cannot implicitly convert 'Opaque' value to 'Error'
 assets/type_error/typelist_bad_predicate.mojo	compile-reject	agree	error: invalid call to 'all': 'all' parameter 'predicate' has '__generator_type[Type: AnyType] Bool' type, but value has type '__generator_type[T: Copyable] AnyType'
 assets/type_error/typelist_element_through_bound_mismatch.mojo	compile-reject	agree	error: invalid call to 'first': value passed to 'x' cannot be converted from 'Bool' to ref 'Int'
 assets/type_error/typelist_element_through_bound_not_writable.mojo	compile-reject	agree	error: invalid call to 'print': an element of 'values' with type 'T._types[0]' does not conform to trait 'Writable'; either prove the conformance with 'conforms_to', or add conformance
@@ -1414,7 +1414,7 @@ assets/type_error/variadic_pack_all_conforms_to_false.mojo	compile-reject	agree	
 assets/type_error/variadic_pack_origin_ref_return_escapes.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(a)' vs 'origin_of(args.origin)'
 assets/type_error/variadic_pack_origin_ref_return_immutable.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/variadic_pack_owned_iteration_copies.mojo	compile-reject	agree	error: value of type 'T' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
-assets/type_error/variadic_pack_return_origin_collision.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(args.origin)' vs 'origin_of(o1)'
+assets/type_error/variadic_pack_return_origin_collision.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(args.origin[0])' vs 'origin_of(o1)'
 assets/type_error/variant_deinit_with_bad_handler.mojo	compile-reject	agree	error: invalid call to 'deinit_with': value passed to 'deinit_func' cannot be converted from 'def `lambda_0(a: Int) thin -> Int' to 'F'
 assets/type_error/variant_init_with_no_match.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/variant_operation_non_member.mojo	compile-reject	agree	error: function instantiation failed

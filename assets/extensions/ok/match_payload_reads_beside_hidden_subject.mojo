@@ -47,7 +47,7 @@ def temp_tuple():
             print("other")
 
 
-def guard():
+def check():
     var r = Rec(1, 5)
     match r:
         case .Node(6 as z) if z > 10:
@@ -59,4 +59,4 @@ def guard():
 
 def main():
     temp_tuple()
-    guard()
+    check()

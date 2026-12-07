@@ -8,20 +8,108 @@ differential runner must likewise report its actual `mojo --version`. Advancing
 the audit boundary records work to do—it does not claim that Mojito already
 implements every change at that boundary.
 
-## Pinned Build — `e6e596ce2c` (2026-11-15)
+## Pinned Build — `ef5ce7a4dd` (2026-12-04)
 
-The differential environment moved ahead of the audit. The pinned build is
-`Mojo 1.3.0.dev2026111316 (82498b3d)`, in the Pixi environment
-`~/src/mojo/envs/mojo-2026111316`, and its sources are the worktree
-`~/src/mojo/repos/modular-e6e596ce` at upstream
-[`e6e596ce2cdd94ae36b68ec604cba2e2927370a3`](https://github.com/modular/modular/commit/e6e596ce2cdd94ae36b68ec604cba2e2927370a3),
-whose lockfiles pin that build. The window
-[`a431ffa8af…e6e596ce2c`](https://github.com/modular/modular/compare/a431ffa8af8ef7cb5bb4a11ec6409fed203107bb...e6e596ce2cdd94ae36b68ec604cba2e2927370a3)
-is not yet audited (roadmap R2243). The environments and worktrees of the
-audits below were removed at this re-pin; recreate one from its recorded
-build and commit when an old result needs reproducing.
+The pinned build is `Mojo 1.3.0.dev2026120405 (06742f62)`, in the Pixi
+environment `~/src/mojo/envs/mojo-2026120405`, and its sources are the
+worktree `~/src/mojo/repos/modular-ef5ce7a4` at upstream
+[`ef5ce7a4dd1523b7e3beaac244717a7fe64527dd`](https://github.com/modular/modular/commit/ef5ce7a4dd1523b7e3beaac244717a7fe64527dd),
+whose lockfiles pin that build, the newest on the nightly channel at the
+re-pin (2026-12-06). The window since the last audit,
+[`a431ffa8af…ef5ce7a4dd`](https://github.com/modular/modular/compare/a431ffa8af8ef7cb5bb4a11ec6409fed203107bb...ef5ce7a4dd1523b7e3beaac244717a7fe64527dd),
+takes in the never-audited `e6e596ce2c` pin (`1.3.0.dev2026111316`) and is
+recorded under **Current Audit** below. The `e6e596ce2c` environment and
+worktree are no longer used.
 
-## Current Audit — `a431ffa8af` (2026-11-01)
+## Current Audit — `ef5ce7a4dd` (2026-12-06)
+
+| Role | Immutable revision |
+|---|---|
+| Audited Mojo dev head | [`ef5ce7a4dd1523b7e3beaac244717a7fe64527dd`](https://github.com/modular/modular/commit/ef5ce7a4dd1523b7e3beaac244717a7fe64527dd), whose lockfiles pin `Mojo 1.3.0.dev2026120405` |
+| Previous upstream audit boundary | [`a431ffa8af8ef7cb5bb4a11ec6409fed203107bb`](https://github.com/modular/modular/commit/a431ffa8af8ef7cb5bb4a11ec6409fed203107bb), `Mojo 1.3.0.dev2026110105` |
+| Mojito baseline audited | `dcf635741` (working tree at re-pin, 2026-12-06) |
+| Source delta | [Upstream comparison `a431ffa8af…ef5ce7a4dd`](https://github.com/modular/modular/compare/a431ffa8af8ef7cb5bb4a11ec6409fed203107bb...ef5ce7a4dd1523b7e3beaac244717a7fe64527dd) |
+
+The window covers the unaudited `e6e596ce2c` pin and everything after it,
+about 2,550 upstream commits. Its evidence is the 747 lines the 1.3.0
+nightly changelog gained. The stdlib diff of the bundled modules is not yet
+read (R2917, R2918, R2919). Every language item below was probed on both
+compilers; the probes are under `target/probes/repin/` of the re-pin
+session and are restated in each entry.
+
+The window's language work, in the order to land it:
+
+- A call splats a pack into a variadic pack beside other arguments,
+  `show("[", *args, "]")` (R2897).
+- A `try` block unifies the error types its calls raise (R2898), and takes
+  several typed `except T as e:` clauses (R2899).
+- `guard` is stable, with `comptime guard` (R2900). Mojito had planned the
+  spelling as an extension of upstream's experimental `__guard`.
+- A comparison tries the right operand's reflected method, `0 < value`
+  (R2901).
+- `var (x, y) = (a^, b^)` moves without copying (R2902), and a `var` case
+  binding takes a non-`Movable` payload out of an rvalue (R2906).
+- Tuple and pack elements have their own origins, so two may be passed
+  `mut` at once (R2903).
+- A conditional type `A if c else B` refines to its arm under
+  `comptime if c` (R2904).
+- Interior origins: a reference into a `match` payload dies with the
+  subject's reassignment (R2905), the library's pointers, spans, and
+  iterators carry interior origins (R2922), and the pin now accepts a
+  field's origin returned as its holder's (R2928), a reassigned stale view
+  (R2930), and a comprehension that transfers a consumed list's elements
+  (R2931).
+- A container passed immutably beside its element passed `mut` is an
+  aliasing error, which Mojito misses for a receiver (R2923).
+- The triviality flags are `__unsafe_is_trivially_*` (R2910), and MLIR
+  index operands are `!kgen.scalar<index>` (R2924).
+- Sequence patterns over elements that are tuples, structs, or sequences
+  run at the pin (R2929).
+- `Origin._subtree` is accepted at the pin, so its four fixtures stop
+  being extensions (R2932).
+
+The library's breaking changes: `Optional`'s cases are `some` and `none`
+(R2907), `find()` returns `Optional[Int]` (R2908), constants and
+enum-like members are `snake_case` (R2909), `Dict` and `Set` take a
+`HasherBuilder` (R2913), file and `os` functions raise `IOError` (R2914),
+`SIMD.shuffle()` takes lane parameters (R2915), parameter keywords are
+renamed (R2916), deprecated APIs are removed (R2920), the `hash` aliases
+are `DefaultHasher` and `DefaultComptimeHasher` (R2925), and `print`'s
+`file` is a `BorrowedFileDescriptor` (R2926). Two numeric fixes make
+Mojito diverge: a float `divmod` by zero (R2911) and an integer exponent
+past 32 bits (R2912). Float printing rounds a halfway `Float32` to even
+(added to R159).
+
+**Close-out record (2026-12-06).** The three `assets/` sweeps ran against
+`Mojo 1.3.0.dev2026120405 (06742f62)`. The `_ok` sweep runs 2039
+fixtures: the pin rejects 72, and runs again the three the previous
+re-pin ledgered as upstream regressions. Four were respelled in place (a
+function named `guard`, now a keyword, and a trait that needed
+`Deinitable`), and the 68 rows of `conformance/assets-mojo-rejects.tsv`
+name their entries. Four are new upstream regressions: the pin crashes on
+`for_destructuring_lifetimes`, `for_destructuring_targets`, and
+`mlir_pop_array_operand_bits`, and misprints an MLIR type for
+`variadic_pack_pointer_maps`. `--extensions` finds the pin accepting four
+of 43 (R2932). `--errors` runs 1417 fixtures: 22 verdicts changed, 20 of
+them fixtures the pin now runs (`divergence` rows naming R2901, R2903,
+R2928, R2929, R2930, and R2931), and about fifty first complaints were
+reworded or masked by the library's renames. Twelve `conformance/cases.tsv`
+`run` rows became `mojito-only`. The native CPU table was regenerated: the
+same 79 CPUs, with `cf` added to two, and LLVM stays 23.1.
+
+Differential conformance against the same build passed 554 of 569
+cases. Seven failures are the window's movement: three `run` cases
+became `mojito-only` (R2920, R2925), `string-search-extras` became
+`output-diff` (R2908), `literal-left-comparison` became `mojo-only`
+(R2901), and `subtree-origin-cast` became a `run` row (R2932). The other
+eight are Mojito regressions since the `e6e596ce2c` re-pin, unrelated to
+the pin: a prelude name undefined in a loop's `else` block (R2927, two
+cases and two `assets/ok` fixtures), origin inference for function values
+(R2933, three cases), an overloaded function value (R2934), an augmented
+subscript assignment (R2935), `MaybeUninit`'s triviality (R2936), and a
+dropped call before `.length` (R2937).
+
+## Historical Audit — `a431ffa8af` (2026-11-01)
 
 | Role | Immutable revision |
 |---|---|
@@ -56,7 +144,7 @@ power abort on a negative exponent, and reshapes the descriptor, file,
 floats became unordered, an unread `if` keeps the call in its `elif`
 condition, and a nested residual match completes its enclosing case.
 
-## Prioritized Changeset
+## `a431ffa8af` Prioritized Changeset
 
 The order below is the recommended implementation order. Compatibility
 aliases may be retained deliberately only while upstream itself keeps the
@@ -271,6 +359,27 @@ already covers:
   They are warnings today, so the fixtures still compile; the next window that
   turns one into an error is the one that reaches Mojito.
 
+- From the `ef5ce7a4dd` window: semicolon-separated `if` and `guard`
+  clauses were added (`bfcf3b8dc4`) and deprecated before the December
+  release (`a0cd4ad50a`), so Mojito does not follow them. A partially
+  bound type whose later parameter defaults on an unbound one
+  (`NestedDeps[_]`) already runs. `f(items, items[0])` with a `mut` element
+  and a `List.unsafe_ptr()` used after `append` already reject, the
+  pointer with the pin's text. The `ref` convention over a
+  parametrically mutable origin promising read-only access (`514f99ac31`)
+  has no probe that tells the two compilers apart. Warnings Mojito has no
+  channel for: a `match` over literals with no catch-all, a closure
+  capturing an `UnsafeAnyOrigin` value, `@explicit_destroy` on a trait,
+  and an unreachable `except`. The function-conversion error's
+  explanation, `__accesses(...)` and the nested-origin decorators, the
+  `--elaboration-stats` and `--parser-stats` reports, `mojo precompile
+  --namespace`, the GPU and Python changes, and the macOS crash-report
+  change have no Mojito surface. The library additions (`Dict.keep_if`,
+  `Dict.get_or_insert`, `filter()`, `Iterator.count`, `fold`, and
+  `reduce`, `SIMD.try_cast`, a three-argument `pow`, a raising `ord()`,
+  `Path.devnull()`, typed `assert_raises`, `Span`'s `Equatable`, a
+  `Writable` `VariadicPack`, `exit() -> Never`) wait for demand, as the
+  `stdlib` track's rule says.
 - From the `a431ffa8af` window: `List.insert` and `List.clear` are
   stabilized upstream and already bundled; a precompiled package no longer
   leaks names (`std.os.getenv` after `from std.os import getenv`), which
