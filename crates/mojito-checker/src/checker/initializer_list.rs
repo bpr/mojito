@@ -683,7 +683,7 @@ impl Checker {
     /// `object` applies no such alias, or names a `SIMD` instance, whose
     /// spelling is an alias read through this one again (`Scalar[DType.int8]`
     /// spells `Int8`) and whose members the member read types itself
-    /// (`Scalar[dtype].MIN`), or a type with no source spelling.
+    /// (`Scalar[dtype].min`), or a type with no source spelling.
     fn alias_application_spelling(&self, object: &Expr) -> Option<Result<Expr, TypeError>> {
         let (name, param_args) = object.bracket_application()?;
         if !self.generic_type_alias(name) {

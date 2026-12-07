@@ -435,7 +435,7 @@ mod tests {
         );
         assert_eq!(layout_of(&pointer), Ok(Layout::new(8, 8)));
         // A pointer takes its address space's data-layout entry: x86-64's
-        // `p270` is 32-bit, `AddressSpace.SHARED` the default 64.
+        // `p270` is 32-bit, `AddressSpace.shared` the default 64.
         let in_space = |space| {
             Ty::pointer(
                 Ty::int(),

@@ -16,8 +16,8 @@ def make[T: Defaultable]() -> T:
 
 
 def main() raises:
-    print(Bool.MIN, Bool.MAX)
-    comptime m = Bool.MAX
+    print(Bool.min, Bool.max)
+    comptime m = Bool.max
     print(m)
     var t = True
     var f = False
@@ -26,7 +26,7 @@ def main() raises:
     var b: Bool = Bool.__mlir_i1__(t)
     print(b)
     print(Int(t), Float64(f), UInt8(t))
-    comptime k = Bool.MAX.__int__()
+    comptime k = Bool.max.__int__()
     comptime g = True.__float__()
     print(k, g)
     print(hash(True), hash(False))

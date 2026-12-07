@@ -714,7 +714,7 @@ pub enum TypeError {
         actual: String,
     },
     /// A `ref` parameter received a place in an address space other than
-    /// the one its clause names (`AddressSpace.GENERIC` for a clause naming
+    /// the one its clause names (`AddressSpace.generic` for a clause naming
     /// none). The call site rewrites it into a `BadCall` naming the
     /// function and parameter.
     RefAddressSpaceMismatch {

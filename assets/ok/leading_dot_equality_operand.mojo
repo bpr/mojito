@@ -26,11 +26,11 @@ def kind[dt: DType]() -> String:
     return "i8"
 
 
-struct Space[a: AddressSpace = .GENERIC]:
+struct Space[a: AddressSpace = .generic]:
     def __init__(out self):
         pass
 
-    def generic(self) -> Int where Self.a == .GENERIC:
+    def generic(self) -> Int where Self.a == .generic:
         return 0
 
 

@@ -32,4 +32,4 @@ def k[flag: FastMathFlag]() -> Int:
 def main():
     comptime a = attr()
     print(F[attr()].x(), F[a].x(), F[wrap()].x(), F[pick[False]()].x())
-    print(F[FastMathFlag.FAST._mlir_attr()].x(), k[FastMathFlag.NNAN]())
+    print(F[FastMathFlag.fast._mlir_attr()].x(), k[FastMathFlag.nnan]())

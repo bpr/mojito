@@ -1378,7 +1378,7 @@ pub enum SigMutability {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 /// Reference result or parameter contract retained in a callable signature:
 /// the origins and the one address space a `ref[...]` clause names
-/// (`AddressSpace.GENERIC` when it names none).
+/// (`AddressSpace.generic` when it names none).
 pub struct RefSig {
     pub origin: SigOrigin,
     pub mutability: SigMutability,

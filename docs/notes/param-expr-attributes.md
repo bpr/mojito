@@ -267,9 +267,9 @@ Pin-confirmed corrections it carries (`assets/ok/param_expr_arithmetic.mojo`,
   and native monomorphization used Euclidean division, so `Int(7) // Int(-3)`
   was `-2` and is now `-3`.
 - Machine `Int` and `UInt` `+`, `-`, `*` wrap at 64 bits instead of reporting
-  an overflow; `Int.MIN // -1` is `Int.MIN`.
+  an overflow; `Int.min // -1` is `Int.min`.
 - A literal beside a machine operand converts to the machine type and wraps
-  (`Int(9223372036854775807) + 1` is `Int.MIN`). True division still promotes
+  (`Int(9223372036854775807) + 1` is `Int.min`). True division still promotes
   to an exact float.
 
 Observed and deliberately **not** adopted: at the pin a compile-time `//` or

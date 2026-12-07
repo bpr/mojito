@@ -7538,7 +7538,7 @@ enum ModuleConstant<'a> {
 }
 
 /// The leading-dot operand `right` rooted at the struct `left` builds to
-/// (`dtype == .float64`, `Self.address_space == .GENERIC`): it has no type
+/// (`dtype == .float64`, `Self.address_space == .generic`): it has no type
 /// of its own, so the left operand's dunder types it through its `rhs:
 /// Self`, as the run-time operator check roots it. `None` when `right` is
 /// no leading-dot chain or `left` is no struct value.

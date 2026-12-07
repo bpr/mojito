@@ -5,5 +5,5 @@ from std.simd import FastMathFlag
 
 
 def main():
-    var a = FastMathFlag.FAST._mlir_attr()
+    var a = FastMathFlag.fast._mlir_attr()
     print("unreachable")

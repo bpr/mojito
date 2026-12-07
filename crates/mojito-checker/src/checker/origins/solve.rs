@@ -675,7 +675,7 @@ impl Checker {
 /// untracked actual whose permission covers the demand.
 /// Check `actual`, the place passed in argument `slot`, against its `ref`
 /// contract `signature`: the address space its clause names
-/// (`AddressSpace.GENERIC` when it names none), and the mutability a
+/// (`AddressSpace.generic` when it names none), and the mutability a
 /// mutable clause origin requires.
 fn check_ref_actual(
     signature: &mojito_types::origin::RefSig,

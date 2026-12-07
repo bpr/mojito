@@ -6,5 +6,5 @@ from std.atomic import Atomic, Ordering
 
 def main():
     var a = Atomic[Int](1)
-    a.store[ordering=Ordering.ACQUIRE](2)
+    a.store[ordering=Ordering.acquire](2)
     print(a.load())

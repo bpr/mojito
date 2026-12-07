@@ -1066,7 +1066,7 @@ assets/type_error/param_expr_where_unfolded_atom.mojo	compile-reject	agree	error
 assets/type_error/parametric_static_method_value_unbound.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
 assets/type_error/pointer_address_as_owned_value_not_kgen_pointer.mojo	compile-reject	agree	error: operand must have '!kgen.pointer<T>' type, not 'ref[x] Int'
 assets/type_error/pointer_address_space_hole_not_concrete.mojo	compile-reject	agree	error: 'Pointer[Int, origin_of(x), address_space=_]' is not concrete, use '[]' to bind missing parameters
-assets/type_error/pointer_address_space_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'Pointer[Int, origin_of(x), address_space=AddressSpace.LOCAL]' value to 'Pointer[Int, origin_of(x)]'
+assets/type_error/pointer_address_space_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'Pointer[Int, origin_of(x), address_space=AddressSpace.local]' value to 'Pointer[Int, origin_of(x)]'
 assets/type_error/pointer_augmented_offset_rejected.mojo	compile-reject	agree	error: 'Pointer[Int, MutUntrackedOrigin]' does not implement the '__iadd__' method
 assets/type_error/pointer_bracket_mut_keyword_after_positional.mojo	compile-reject	agree	error: unexpected keyword parameter 'mut'
 assets/type_error/pointer_bracket_mut_true_imm_origin.mojo	compile-reject	agree	error: value passed to 'origin' cannot be converted from 'ImmOrigin' to 'MutOrigin'

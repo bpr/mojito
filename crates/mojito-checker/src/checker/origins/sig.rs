@@ -98,7 +98,7 @@ pub(in crate::checker) struct OriginApplication<'e> {
 /// Whether the `ref[...]` clause operand `expr` is the reference's address
 /// space rather than one of its origins. Upstream classifies a
 /// specifier's operands by type: an `AddressSpace` value — spelled through
-/// the type (`AddressSpace.GENERIC`, `AddressSpace(1)`, `.GENERIC`), or a
+/// the type (`AddressSpace.generic`, `AddressSpace(1)`, `.generic`), or a
 /// binder `decls` declares of type `AddressSpace` (`a`, `Self.a`) — is the
 /// address space, in any position; every other operand is an origin.
 pub(in crate::checker) fn is_address_space_operand(expr: &Expr, decls: &[ParamDecl]) -> bool {
@@ -113,7 +113,7 @@ pub(in crate::checker) fn is_address_space_operand(expr: &Expr, decls: &[ParamDe
 /// The origin operands of the `ref[...]` clause `spec`, its address-space
 /// operand ([`is_address_space_operand`]) dropped: `None` for a clause
 /// naming no origin, whose origin infers as a bare `ref`'s does
-/// (`ref[AddressSpace.GENERIC] x`).
+/// (`ref[AddressSpace.generic] x`).
 pub(in crate::checker) fn clause_origins<'s>(
     spec: Option<&'s [Expr]>,
     decls: &[ParamDecl],
@@ -136,7 +136,7 @@ pub(in crate::checker) fn clause_origins<'s>(
 }
 
 /// The `ref[...]` clause `spec` split by operand type: its origin operands
-/// and the address space it names, `AddressSpace.GENERIC` when it names
+/// and the address space it names, `AddressSpace.generic` when it names
 /// none. A second address-space operand is the pin's error.
 pub(in crate::checker) fn split_ref_clause<'s>(
     spec: &'s [Expr],
@@ -557,7 +557,7 @@ pub(in crate::checker) fn lower_ref_param_sigs(
 
 /// The `ref` contract of one argument passed by `convention`: its clause
 /// `origin` lowered, a bare `ref` inferring its origin and mutability in
-/// `AddressSpace.GENERIC`, and `None` for any other convention. The
+/// `AddressSpace.generic`, and `None` for any other convention. The
 /// receiver's is lowered the same way, as upstream types argument 0, its
 /// clause's binders read beside the method's regular `params`. A clause
 /// projecting an interior at a binder's tag

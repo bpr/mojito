@@ -6,4 +6,4 @@ from std.atomic import Atomic, Ordering
 
 def main():
     var a = Atomic[Int](1)
-    print(a.load[ordering=Ordering.NOT_ATOMIC]())
+    print(a.load[ordering=Ordering.not_atomic]())

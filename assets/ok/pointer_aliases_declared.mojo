@@ -57,7 +57,7 @@ def bump(p: MP[Int, _]) -> Int:
 def main():
     var x = 5
     var p: MutPointer[
-        Int, origin_of(x), address_space=AddressSpace.GENERIC
+        Int, origin_of(x), address_space=AddressSpace.generic
     ] = Pointer(to=x)
     write(p)
     print(read(p))

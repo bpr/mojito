@@ -1,4 +1,4 @@
-# A bare `ref self` takes a receiver in `AddressSpace.GENERIC` only, so a
+# A bare `ref self` takes a receiver in `AddressSpace.generic` only, so a
 # place reached through a `GLOBAL` pointer is rejected, as at the pin.
 # expect: operand address space '1' doesn't match expected address space '0'
 
@@ -16,5 +16,5 @@ struct S:
 def main():
     var s = S()
     var p = Pointer(to=s)
-    var q = p.unsafe_address_space_cast[AddressSpace.GLOBAL]()
+    var q = p.unsafe_address_space_cast[AddressSpace.global]()
     print(q[].get())

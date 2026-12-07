@@ -52,4 +52,4 @@ def main():
         print(x, repr(x))
     print(Optional(True).value(), repr(Optional(False)))
     print((True, 1), Pair(True, 3), repr(Pair(False, 4)))
-    print(Bool.MAX, Bool.MIN)
+    print(Bool.max, Bool.min)

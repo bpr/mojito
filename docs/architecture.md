@@ -6940,7 +6940,7 @@ __mlir_type.`!kgen.scalar<bool>` `` and ``x_is_origin: __mlir_type[`!lit.origin<
 x_is_mut, `>`]``, and Mojito declares it as upstream's
 `addImplicitTypeParams` does: `auto_parameterize` (`mojito-comptime`) gives
 every `ref` argument whose clause names no origin (`ref x`, `ref[_] x`,
-`ref[AddressSpace.GENERIC] x`, `ref self`) the infer-only binders
+`ref[AddressSpace.generic] x`, `ref self`) the infer-only binders
 `$x_is_mut` and `$x_is_origin` (`ast::ref_binder_names`) at those types, after the
 declaration's own infer-only binders in argument order, and rewrites its
 clause to name `$x_is_origin`, so the check sees a declared `ref[o]` and a

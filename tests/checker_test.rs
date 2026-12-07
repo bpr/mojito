@@ -7710,10 +7710,10 @@ fn bool_members_and_conformances_are_its_declaration() {
     // `Bool`, and `Hashable` and `Intable` bind through the traits the
     // declaration lists rather than a compiler model.
     ok_std(
-        "def h[T: Hashable & Intable](t: T) -> Int:\n    return t.__int__()\n\ndef main():\n    var b: Bool = Bool.MIN\n    print(b, h(Bool.MAX), Bool.__int__(True))\n",
+        "def h[T: Hashable & Intable](t: T) -> Int:\n    return t.__int__()\n\ndef main():\n    var b: Bool = Bool.min\n    print(b, h(Bool.max), Bool.__int__(True))\n",
     );
     assert!(matches!(
-        check_with_std("def main():\n    var i: Int = Bool.MIN\n"),
+        check_with_std("def main():\n    var i: Int = Bool.min\n"),
         Err(TypeError::TypeMismatch { .. })
     ));
 }
@@ -9888,8 +9888,8 @@ fn raw_pointer_types_take_an_address_space() {
         "    comptime L = __mlir_type[`!kgen.pointer<`, Self.T, `, `, `3`, `>`]\n",
         "def main():\n",
         "    var x = 1\n",
-        "    comptime R = V[Int, origin_of(x), AddressSpace.SHARED].R\n",
-        "    comptime K = V[Int, origin_of(x), AddressSpace.SHARED].K\n",
+        "    comptime R = V[Int, origin_of(x), AddressSpace.shared].R\n",
+        "    comptime K = V[Int, origin_of(x), AddressSpace.shared].K\n",
         "    print(x)\n",
     ));
 }
@@ -9946,8 +9946,8 @@ fn pointer_address_space_must_be_an_address_space() {
             "index",
         ),
         (
-            "def main():\n    var x = 5\n    var y: Pointer[Int, origin_of(x)] = Pointer(to=x).unsafe_address_space_cast[AddressSpace.LOCAL]()\n    print(y[])\n",
-            "address_space=AddressSpace.LOCAL",
+            "def main():\n    var x = 5\n    var y: Pointer[Int, origin_of(x)] = Pointer(to=x).unsafe_address_space_cast[AddressSpace.local]()\n    print(y[])\n",
+            "address_space=AddressSpace.local",
         ),
     ] {
         let error = err_std(source);

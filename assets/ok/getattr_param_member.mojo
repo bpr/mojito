@@ -3,9 +3,9 @@
 # struct type with a `@staticmethod` hook, a leading-dot member, a
 # compile-time binding, a parameter argument and default, and a value of a
 # type parameter whose bound requires the hook. A declared member
-# (`Color.blue`, `AddressSpace.SHARED`) never reaches the hook.
+# (`Color.blue`, `AddressSpace.shared`) never reaches the hook.
 # Upstream prints `1 7 9`, `42 44`, `41 42 43`, `Color(1) 1 0 Color(2)`, `13`,
-# and `AddressSpace.SHARED`.
+# and `AddressSpace.shared`.
 from std.memory import AddressSpace
 
 
@@ -83,4 +83,4 @@ def main():
     var col: Color = .red
     print(col, pick[.red](), pick[.green](), Color.blue)
     print(via(A(10)))
-    print(AddressSpace.SHARED)
+    print(AddressSpace.shared)

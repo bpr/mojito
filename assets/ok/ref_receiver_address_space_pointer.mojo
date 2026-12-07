@@ -27,7 +27,7 @@ def any_space[a: AddressSpace]() -> Pointer[Int, MutAnyOrigin, address_space=a]:
     )
 
 
-def read(p: Pointer[W, _, address_space=AddressSpace.GENERIC]) -> Int:
+def read(p: Pointer[W, _, address_space=AddressSpace.generic]) -> Int:
     return p[].x
 
 
@@ -38,5 +38,5 @@ def main():
     var p = w.to_self()
     p[].x = 9
     print(read(p), w.x)
-    var q = any_space[AddressSpace.GENERIC]()
+    var q = any_space[AddressSpace.generic]()
     print(q == q)

@@ -57,9 +57,9 @@ struct OwnedPointer[T: AnyType](
     # The interior-generation origin keeps the OwnedPointer alive and
     # stales the reference when it is consumed.
     def __getitem__(
-        ref[AddressSpace.GENERIC] self,
+        ref[AddressSpace.generic] self,
     ) -> ref[
-        origin_of(self)._get_owned_interior["value"], AddressSpace.GENERIC
+        origin_of(self)._get_owned_interior["value"], AddressSpace.generic
     ] Self.T:
         return self._ptr[0]
 

@@ -21,41 +21,41 @@ struct Tag[v: Int8]:
 
 
 def top[dt: DType]() -> Scalar[dt]:
-    return Scalar[dt].MAX
+    return Scalar[dt].max
 
 
 def lo[dt: DType, n: SIMDLength](x: SIMD[dt, n]) -> SIMD[dt, n]:
-    return type_of(x).MIN
+    return type_of(x).min
 
 
 def main():
-    print(SIMD[DType.int32, 1].MAX)
+    print(SIMD[DType.int32, 1].max)
     print(
-        Float32.MAX,
-        Float32.MIN,
-        Float32.MAX_FINITE == Float32(3.4028235e38),
-        Float32.MIN_FINITE == -Float32(3.4028235e38),
+        Float32.max,
+        Float32.min,
+        Float32.max_finite == Float32(3.4028235e38),
+        Float32.min_finite == -Float32(3.4028235e38),
     )
-    print(Int.MAX, Int.MIN, UInt8.MAX, UInt8.MIN, Int8.MIN_FINITE)
-    print(SIMD[DType.int16, 4].MAX)
-    print(Float16.MAX_FINITE, Scalar[DType.bool].MAX, Scalar[DType.bool].MIN)
-    print(UInt.MAX, Int64.MAX, Int32.MIN, UInt64.MAX)
+    print(Int.max, Int.min, UInt8.max, UInt8.min, Int8.min_finite)
+    print(SIMD[DType.int16, 4].max)
+    print(Float16.max_finite, Scalar[DType.bool].max, Scalar[DType.bool].min)
+    print(UInt.max, Int64.max, Int32.min, UInt64.max)
     comptime T = Int
-    print(T.MAX)
+    print(T.max)
     var v = Float32(1)
-    print(type_of(v).MAX, v)
-    print(SIMD[DType.float32, 2].MIN)
-    comptime m = UInt16.MAX
+    print(type_of(v).max, v)
+    print(SIMD[DType.float32, 2].min)
+    comptime m = UInt16.max
     print(m)
     print(top[DType.uint16](), top[DType.float32]())
     print(lo(SIMD[DType.int8, 2](1)))
-    comptime if Int8.MAX == 127:
+    comptime if Int8.max == 127:
         print("yes")
-    var t = Tag[Int8.MAX]()
+    var t = Tag[Int8.max]()
     _ = t^
-    print(Int.MAX - 1, UInt8.MAX // 2)
+    print(Int.max - 1, UInt8.max // 2)
     var x = Int32(5)
-    print(min(x, Int32.MAX))
+    print(min(x, Int32.max))
     print(
         max_finite[DType.uint64](),
         min_finite[DType.int64](),

@@ -19,7 +19,6 @@ assets/ok/pliron_scalar_casts.mojo	arithmetic	out-of-range float-to-int casts: M
 assets/ok/condition_truthiness_reads_in_place.mojo	drop-timing	the owners of `print`'s elements read through reference results die after the call in the order h, o, c in Mojito, c, h, o upstream; roadmap R1929
 assets/ok/call_result_pointer_deref_keeps_owner.mojo	drop-timing	the owner of a value read through a returned pointer and passed to `print` dies before the call in Mojito (del 12 before 12); roadmap R1929
 assets/ok/nominal_string_indexing.mojo	one-off	String subscript yields a character upstream (h), an Int in Mojito (104)
-assets/ok/pointer_write_repr.mojo	one-off	the pin writes `AddressSpace`'s case as `generic` where Mojito writes `GENERIC`; roadmap R2909
 assets/ok/self_hosted_dict.mojo	one-off	the raised-error text differs: DictKeyError[String]() vs "missing key"
 assets/ok/type_names_applied_elements.mojo	one-off	reflection prints <unprintable> upstream where Mojito prints the element types
 assets/ok/tstring_lazy.mojo	one-off	upstream's TString holds references and prints the current value (x=2); Mojito snapshots at creation (x=1), new at the 2026-10-17 re-pin; roadmap R1130

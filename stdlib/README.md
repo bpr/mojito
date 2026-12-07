@@ -98,7 +98,7 @@ point, as upstream's toolchain does.
   Only a scalar `SIMD` is `Intable`, and only an integral one `Indexer`,
   since upstream's methods assert as much (R1397). A scalar answers a
   requirement through its builtin conversion. `bool.mojo` also declares
-  upstream's `struct Bool` (storage, `MIN`/`MAX`, the default initializer,
+  upstream's `struct Bool` (storage, `min`/`max`, the default initializer,
   and the `__bool__`, `__mlir_bool__`, `__mlir_i1__`, `__int__`,
   `__float__`, and `__hash__` bodies) and upstream's `SIMD` overloads of `any` and
   `all`; the prelude exports `Bool`, `any`, and `all`. The `Iterable`
@@ -134,7 +134,7 @@ point, as upstream's toolchain does.
   lists its departures: the omitted `_check_not_poison` call
   (`std.memory._poison` is not bundled, R2614), the explicit imports of
   the prelude names it reads (R894), and `Atomic`'s ordering defaults
-  spelled as `Ordering.SEQUENTIAL` (R592). `std._plugin`'s
+  spelled as `Ordering.sequential` (R592). `std._plugin`'s
   `PluginHooks` declares the three atomic hooks it reads.
 - `std/memory/unsafe.mojo` — upstream's `bitcast` and `pack_bits` over
   `pop.bitcast`, re-exported by `std.memory`.

@@ -1,5 +1,5 @@
 # A `Pointer` in a non-generic address space, upstream's `ptr addrspace(N)`
-# on the host: `unsafe_address_space_cast` to `AddressSpace.SHARED` (an
+# on the host: `unsafe_address_space_cast` to `AddressSpace.shared` (an
 # `addrspacecast`) and back, a binder deducing the space, a struct field in
 # the space read in a callee, an aggregate copied out of the space (a
 # `memcpy` from `addrspace(3)`), a field written through it, a `ref`
@@ -16,10 +16,10 @@ def space_of[a: AddressSpace](p: Pointer[Int, _, address_space=a]) -> Int:
 
 
 struct Holder[o: Origin]:
-    var p: Pointer[Int, Self.o, address_space=AddressSpace.SHARED]
+    var p: Pointer[Int, Self.o, address_space=AddressSpace.shared]
 
     def __init__(
-        out self, p: Pointer[Int, Self.o, address_space=AddressSpace.SHARED]
+        out self, p: Pointer[Int, Self.o, address_space=AddressSpace.shared]
     ):
         self.p = p
 
@@ -52,18 +52,18 @@ def tenfold(x: Int) -> Int:
 
 def main():
     var x = 5
-    var q = Pointer(to=x).unsafe_address_space_cast[AddressSpace.SHARED]()
+    var q = Pointer(to=x).unsafe_address_space_cast[AddressSpace.shared]()
     print(q[], space_of(q))
-    print(q.unsafe_address_space_cast[AddressSpace.GENERIC]()[])
+    print(q.unsafe_address_space_cast[AddressSpace.generic]()[])
 
     var y = 7
     var h = Holder(
-        Pointer(to=y).unsafe_address_space_cast[AddressSpace.SHARED]()
+        Pointer(to=y).unsafe_address_space_cast[AddressSpace.shared]()
     )
     print(read(h), y)
 
     var s = Pair(1, 2)
-    var ps = Pointer(to=s).unsafe_address_space_cast[AddressSpace.SHARED]()
+    var ps = Pointer(to=s).unsafe_address_space_cast[AddressSpace.shared]()
     var t = ps[]
     ps[].b = 5
     ref r = ps[]
@@ -71,7 +71,7 @@ def main():
     print(t.a, t.b, s.a, s.b, r.a)
 
     var c = Cell(1, 2)
-    var pc = Pointer(to=c).unsafe_address_space_cast[AddressSpace.SHARED]()
+    var pc = Pointer(to=c).unsafe_address_space_cast[AddressSpace.shared]()
     print(tenfold(pc[].b), total(pc[]))
 
     print(

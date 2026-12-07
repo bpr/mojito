@@ -40,23 +40,23 @@ def main():
     print(u.fetch_add(10), u.load())
 
     var b = Atomic[Int](1)
-    b.store[ordering=Ordering.RELAXED](5)
-    print(b.load[ordering=Ordering.ACQUIRE]())
+    b.store[ordering=Ordering.relaxed](5)
+    print(b.load[ordering=Ordering.acquire]())
     fence()
-    fence[Ordering.ACQUIRE]()
-    print(Ordering.RELAXED, repr(Ordering.SEQUENTIAL))
+    fence[Ordering.acquire]()
+    print(Ordering.relaxed, repr(Ordering.sequential))
     var s = Atomic[Int, scope="singlethread"](3)
     print(s.fetch_sub(1))
 
     var w = Atomic[Int](1)
-    print(w.load[ordering=Ordering.UNORDERED]())
-    w.store[ordering=Ordering.UNORDERED](4)
-    print(w.load[ordering=Ordering.RELAXED]())
+    print(w.load[ordering=Ordering.unordered]())
+    w.store[ordering=Ordering.unordered](4)
+    print(w.load[ordering=Ordering.relaxed]())
     var we = 4
     print(
         w.compare_exchange[
-            success_ordering=Ordering.RELAXED,
-            failure_ordering=Ordering.RELAXED,
+            success_ordering=Ordering.relaxed,
+            failure_ordering=Ordering.relaxed,
             weak=True,
         ](we, 9),
         w.load(),

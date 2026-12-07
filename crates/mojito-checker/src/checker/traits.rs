@@ -4568,7 +4568,7 @@ impl Checker {
 
     /// Whether the default of header parameter `param` reads a member of a
     /// struct this program declares that has yet to register it
-    /// (`n: K = K.ONE`, or `space: AddressSpace = .GENERIC` read against the
+    /// (`n: K = K.ONE`, or `space: AddressSpace = .generic` read against the
     /// parameter's type): the default waits for that struct's members, as
     /// the pin resolves a declaration's header on demand.
     pub(super) fn reads_unregistered_struct_member(

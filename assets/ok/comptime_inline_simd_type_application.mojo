@@ -13,14 +13,14 @@ def magnitude_mask[dtype: DType, width: SIMDLength](x: SIMD[dtype, width]):
 
 
 def integral_max[dtype: DType, width: SIMDLength](x: SIMD[dtype, width]):
-    comptime k = SIMD[_integral_type_of[dtype](), width].MAX
+    comptime k = SIMD[_integral_type_of[dtype](), width].max
     print(k)
 
 
 def alias_max[dtype: DType, width: SIMDLength](x: SIMD[dtype, width]):
     comptime TInt = SIMD[_integral_type_of[dtype](), width]
     comptime n = TInt(3)[0]
-    comptime k = TInt.MAX
+    comptime k = TInt.max
     print(n, k)
 
 

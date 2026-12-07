@@ -21,7 +21,7 @@ struct S:
     ](ref[origin, address_space] self) -> Int:
         return Int(address_space._value)
 
-    def gen(ref[AddressSpace.GENERIC] self) -> Int:
+    def gen(ref[AddressSpace.generic] self) -> Int:
         return self.x
 
     def __add__[a: AddressSpace](ref[_, a] self, o: Int) -> Int:
@@ -57,13 +57,13 @@ def read_only(c: M):
 def main():
     var s = S()
     var p = Pointer(to=s)
-    var q = p.unsafe_address_space_cast[AddressSpace.GLOBAL]()
+    var q = p.unsafe_address_space_cast[AddressSpace.global]()
     print(s.space())
     print(q[].space())
     print(s.sp(), q[].sp(), S().sp(), s.gen())
     print(S.space(s))
     print(s + 2)
-    print(q[].space[AddressSpace.GLOBAL]())
+    print(q[].space[AddressSpace.global]())
     s.first().x = 5
     print(s.x)
     print(s[5], q[][5], s[1:3], q[][1:3])

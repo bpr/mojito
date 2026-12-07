@@ -1,5 +1,5 @@
 # A `Pointer`'s keyword-only `address_space` parameter, upstream's
-# `Pointer[T, origin, *, address_space: AddressSpace = .GENERIC]`, in the
+# `Pointer[T, origin, *, address_space: AddressSpace = .generic]`, in the
 # generic space every host pointer lives in: spelled in a parameter type,
 # deduced by a binder, cast to its own space by
 # `unsafe_address_space_cast`, and carried by the raw `!kgen.pointer<T, as>`
@@ -23,7 +23,7 @@ struct Raw[T: AnyType, a: AddressSpace]:
     ]
 
 
-def read(p: Pointer[Int, _, address_space=AddressSpace.GENERIC]) -> Int:
+def read(p: Pointer[Int, _, address_space=AddressSpace.generic]) -> Int:
     return p[]
 
 
@@ -32,7 +32,7 @@ def space_of[a: AddressSpace](p: Pointer[Int, _, address_space=a]) -> Int:
 
 
 def round_trip[o: Origin](p: Pointer[Int, o]) -> Int:
-    var address: Raw[Int, AddressSpace.GENERIC].Address = p._mlir_value
+    var address: Raw[Int, AddressSpace.generic].Address = p._mlir_value
     return Pointer[Int, o](_mlir_value=address)[]
 
 
@@ -40,8 +40,8 @@ def main():
     var x = 5
     print(read(Pointer(to=x)))
     print(space_of(Pointer(to=x)))
-    print(Pointer(to=x).unsafe_address_space_cast[AddressSpace.GENERIC]()[])
-    print(Pointer(to=x).unsafe_address_space_cast[.GENERIC]()[])
+    print(Pointer(to=x).unsafe_address_space_cast[AddressSpace.generic]()[])
+    print(Pointer(to=x).unsafe_address_space_cast[.generic]()[])
     print(read(Pointer(to=x).unsafe_address_space_cast()))
     print(round_trip(Pointer(to=x)))
     comptime Literal = __mlir_type[`!kgen.pointer<`, Int, `, `, `0`, `>`]

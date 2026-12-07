@@ -3486,7 +3486,7 @@ struct MethodSig {
     custom_self: Option<Ty>,
     /// The receiver's `ref` contract, as upstream types argument 0: a
     /// `ref[...] self` clause lowered as a `ref` parameter's, a bare `ref
-    /// self` inferring its origin and mutability in `AddressSpace.GENERIC`.
+    /// self` inferring its origin and mutability in `AddressSpace.generic`.
     /// `None` for every other convention.
     self_ref: Option<mojito_types::origin::RefSig>,
     ref_params: Vec<Option<mojito_types::origin::RefSig>>,

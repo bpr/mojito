@@ -710,6 +710,55 @@ struct String(
     var _len_or_data: Int
     var _capacity_or_data: Int
 
+    # Useful string aliases.
+    comptime ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
+    """All lowercase ASCII letters."""
+
+    comptime ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    """All uppercase ASCII letters."""
+
+    comptime ascii_letters = Self.ascii_lowercase + Self.ascii_uppercase
+    """All ASCII letters (lowercase and uppercase)."""
+
+    comptime digits = "0123456789"
+    """All decimal digit characters."""
+
+    comptime hex_digits = Self.digits + "abcdef" + "ABCDEF"
+    """All hexadecimal digit characters."""
+
+    comptime oct_digits = "01234567"
+    """All octal digit characters."""
+
+    comptime punctuation = """!"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"""
+    """All ASCII punctuation characters."""
+
+    comptime printable = Self.digits + Self.ascii_letters + Self.punctuation + " \t\n\r\v\f"
+    """All printable ASCII characters."""
+
+    comptime ASCII_LOWERCASE = Self.ascii_lowercase
+    """Alias for `ascii_lowercase`."""
+
+    comptime ASCII_UPPERCASE = Self.ascii_uppercase
+    """Alias for `ascii_uppercase`."""
+
+    comptime ASCII_LETTERS = Self.ascii_letters
+    """Alias for `ascii_letters`."""
+
+    comptime DIGITS = Self.digits
+    """Alias for `digits`."""
+
+    comptime HEX_DIGITS = Self.hex_digits
+    """Alias for `hex_digits`."""
+
+    comptime OCT_DIGITS = Self.oct_digits
+    """Alias for `oct_digits`."""
+
+    comptime PUNCTUATION = Self.punctuation
+    """Alias for `punctuation`."""
+
+    comptime PRINTABLE = Self.printable
+    """Alias for `printable`."""
+
     # Upstream spells the width `bit_width_of[DType.int]()`; importing
     # `std.sys.info`, which imports this module, stops packaging (R592).
     # The bytes an inline String holds: three words less the capacity
@@ -881,7 +930,7 @@ struct String(
             var refcount = self._ptr_or_data.unsafe_offset(
                 -Self.REF_COUNT_SIZE
             ).unsafe_bitcast[Atomic[Int]]()
-            return refcount[].load[ordering=Ordering.RELAXED]() == 1
+            return refcount[].load[ordering=Ordering.relaxed]() == 1
         else:
             return False
 
@@ -895,7 +944,7 @@ struct String(
             var refcount = self._ptr_or_data.unsafe_offset(
                 -Self.REF_COUNT_SIZE
             ).unsafe_bitcast[Atomic[Int]]()
-            _ = refcount[].fetch_add[ordering=Ordering.RELAXED](1)
+            _ = refcount[].fetch_add[ordering=Ordering.relaxed](1)
 
     @inline(.nodebug)
     def _drop_ref(mut self):
@@ -904,8 +953,8 @@ struct String(
         if self._capacity_or_data & Self.FLAG_IS_REF_COUNTED:
             var ptr = self._ptr_or_data.unsafe_offset(-Self.REF_COUNT_SIZE)
             var refcount = ptr.unsafe_bitcast[Atomic[Int]]()
-            if refcount[].fetch_sub[ordering=.RELEASE](1) == 1:
-                fence[ordering=.ACQUIRE]()
+            if refcount[].fetch_sub[ordering=.release](1) == 1:
+                fence[ordering=.acquire]()
                 dealloc(
                     ThinAllocation(unsafe_owned_ptr=ptr).unsafe_with_layout(
                         Layout[Byte](count=self.capacity_bytes() + Self.REF_COUNT_SIZE)

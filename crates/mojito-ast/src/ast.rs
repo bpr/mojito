@@ -71,7 +71,7 @@ pub fn ref_binder_owner(name: &str) -> Option<&str> {
 /// rather than an origin.
 ///
 /// It is an `AddressSpace(...)` value, a member of `AddressSpace`
-/// (`AddressSpace.GENERIC`), a leading-dot member (`.GENERIC`), or a
+/// (`AddressSpace.generic`), a leading-dot member (`.generic`), or a
 /// parameter `is_space_parameter` says is declared `AddressSpace`
 /// (`space`, `Self.space`).
 pub fn is_address_space_operand(operand: &Expr, is_space_parameter: impl Fn(&str) -> bool) -> bool {
@@ -88,7 +88,7 @@ pub fn is_address_space_operand(operand: &Expr, is_space_parameter: impl Fn(&str
 }
 
 /// The contextual sentinel a leading-dot member chain roots at (`.red`,
-/// `.GENERIC.value`), through members, calls, and subscripts; `None` for
+/// `.generic.value`), through members, calls, and subscripts; `None` for
 /// any other expression.
 pub fn contextual_root(expression: &Expr) -> Option<&Expr> {
     let mut current = expression;

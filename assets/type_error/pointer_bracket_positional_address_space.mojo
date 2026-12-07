@@ -6,5 +6,5 @@ from std.memory import AddressSpace
 def main():
     var x = 5
     var p = Pointer(to=x)
-    var r: Pointer[Int, origin_of(x), AddressSpace.GENERIC] = p
+    var r: Pointer[Int, origin_of(x), AddressSpace.generic] = p
     print(r[])

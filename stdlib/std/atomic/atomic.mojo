@@ -5,11 +5,11 @@
 # `StaticString` imports from `std.string`, and `ImmPointer` and
 # `MutPointer` from `std.memory`, as the bundled modules on the
 # `std.sys.info` import cycle spell prelude names (roadmap R894).
-# `Atomic`'s methods spell their ordering defaults as `Ordering.SEQUENTIAL`
+# `Atomic`'s methods spell their ordering defaults as `Ordering.sequential`
 # in place of the module's `_DEFAULT_*_ORDERING` constants: a struct
 # method's signature reads neither a module constant the check has not yet
 # reached nor `CurrentPlugin`'s members while `std._plugin` is still loading
-# (roadmap R592). `Ordering.SEQUENTIAL` is the bundled `DefaultPlugin`'s
+# (roadmap R592). `Ordering.sequential` is the bundled `DefaultPlugin`'s
 # `default_atomic_ordering`, so every default is the pin's.
 """Implements the `Atomic` struct.
 
@@ -33,9 +33,9 @@ from std.string import StaticString
 # Ordering
 # ===-----------------------------------------------------------------------===#
 
-comptime _DEFAULT_ARITHMETIC_ORDERING = Ordering.SEQUENTIAL
+comptime _DEFAULT_ARITHMETIC_ORDERING = Ordering.sequential
 comptime _DEFAULT_COMPARISON_ORDERING = _DEFAULT_ARITHMETIC_ORDERING
-comptime _DEFAULT_MEMORY_ORDERING = Ordering.SEQUENTIAL
+comptime _DEFAULT_MEMORY_ORDERING = Ordering.sequential
 
 
 struct Ordering(
@@ -50,13 +50,13 @@ struct Ordering(
     orderings for atomic operations.
 
     Attributes:
-        NOT_ATOMIC: Not atomic.
-        UNORDERED: Unordered.
-        RELAXED: Relaxed.
-        ACQUIRE: Acquire.
-        RELEASE: Release.
-        ACQUIRE_RELEASE: Acquire-release.
-        SEQUENTIAL: Sequentially consistent.
+        not_atomic: Not atomic.
+        unordered: Unordered.
+        relaxed: Relaxed.
+        acquire: Acquire.
+        release: Release.
+        acquire_release: Acquire-release.
+        sequential: Sequentially consistent.
     """
 
     var _value: UInt8
@@ -64,20 +64,41 @@ struct Ordering(
     This is the underlying value of the memory ordering.
     """
 
-    comptime NOT_ATOMIC = Self(0)
+    comptime not_atomic = Self(0)
     """Not atomic."""
-    comptime UNORDERED = Self(1)
+    comptime unordered = Self(1)
     """Unordered."""
-    comptime RELAXED = Self(2)
+    comptime relaxed = Self(2)
     """Relaxed."""
-    comptime ACQUIRE = Self(3)
+    comptime acquire = Self(3)
     """Acquire."""
-    comptime RELEASE = Self(4)
+    comptime release = Self(4)
     """Release."""
-    comptime ACQUIRE_RELEASE = Self(5)
+    comptime acquire_release = Self(5)
     """Acquire-release."""
-    comptime SEQUENTIAL = Self(6)
+    comptime sequential = Self(6)
     """Sequentially consistent."""
+
+    comptime NOT_ATOMIC = Self.not_atomic
+    """Deprecated: The former name of `not_atomic`."""
+
+    comptime UNORDERED = Self.unordered
+    """Deprecated: The former name of `unordered`."""
+
+    comptime RELAXED = Self.relaxed
+    """Deprecated: The former name of `relaxed`."""
+
+    comptime ACQUIRE = Self.acquire
+    """Deprecated: The former name of `acquire`."""
+
+    comptime RELEASE = Self.release
+    """Deprecated: The former name of `release`."""
+
+    comptime ACQUIRE_RELEASE = Self.acquire_release
+    """Deprecated: The former name of `acquire_release`."""
+
+    comptime SEQUENTIAL = Self.sequential
+    """Deprecated: The former name of `sequential`."""
 
     @inline(.always)
     def __init__(out self, value: UInt8):
@@ -119,22 +140,22 @@ struct Ordering(
             A string slice representation of this ordering.
         """
 
-        if self == Self.NOT_ATOMIC:
-            return "Ordering.NOT_ATOMIC"
-        if self == Self.UNORDERED:
-            return "Ordering.UNORDERED"
-        if self == Self.RELAXED:
-            return "Ordering.RELAXED"
-        if self == Self.ACQUIRE:
-            return "Ordering.ACQUIRE"
-        if self == Self.RELEASE:
-            return "Ordering.RELEASE"
-        if self == Self.ACQUIRE_RELEASE:
-            return "Ordering.ACQUIRE_RELEASE"
-        if self == Self.SEQUENTIAL:
-            return "Ordering.SEQUENTIAL"
+        if self == Self.not_atomic:
+            return "Ordering.not_atomic"
+        if self == Self.unordered:
+            return "Ordering.unordered"
+        if self == Self.relaxed:
+            return "Ordering.relaxed"
+        if self == Self.acquire:
+            return "Ordering.acquire"
+        if self == Self.release:
+            return "Ordering.release"
+        if self == Self.acquire_release:
+            return "Ordering.acquire_release"
+        if self == Self.sequential:
+            return "Ordering.sequential"
 
-        return "Ordering.UNKNOWN"
+        return "Ordering.unknown"
 
     def write_to(self, mut writer: Some[Writer]):
         """Write the string representation of this `Ordering` to a writer.
@@ -160,19 +181,19 @@ struct Ordering(
         Returns:
             The MLIR attribute representation of the Ordering object.
         """
-        if self == Self.NOT_ATOMIC:
+        if self == Self.not_atomic:
             return __mlir_attr.`#pop.atomic_ordering<not_atomic>`
-        if self == Self.UNORDERED:
+        if self == Self.unordered:
             return __mlir_attr.`#pop.atomic_ordering<unordered>`
-        if self == Self.RELAXED:
+        if self == Self.relaxed:
             return __mlir_attr.`#pop.atomic_ordering<monotonic>`
-        if self == Self.ACQUIRE:
+        if self == Self.acquire:
             return __mlir_attr.`#pop.atomic_ordering<acquire>`
-        if self == Self.RELEASE:
+        if self == Self.release:
             return __mlir_attr.`#pop.atomic_ordering<release>`
-        if self == Self.ACQUIRE_RELEASE:
+        if self == Self.acquire_release:
             return __mlir_attr.`#pop.atomic_ordering<acq_rel>`
-        if self == Self.SEQUENTIAL:
+        if self == Self.sequential:
             return __mlir_attr.`#pop.atomic_ordering<seq_cst>`
 
         abort()
@@ -248,7 +269,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
         dtype: DType,
         //,
         *,
-        ordering: Ordering = Ordering.SEQUENTIAL,
+        ordering: Ordering = Ordering.sequential,
     ](ptr: ImmPointer[Scalar[dtype], _, address_space=_]) -> Scalar[
         dtype
     ] where (Self.T == Scalar[dtype]):
@@ -279,7 +300,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @__allow_legacy_custom_self_type
     @inline(.always)
     def load[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](self: Atomic[Scalar[dtype], scope=_]) -> Scalar[dtype]:
         """Loads the current value from the atomic.
 
@@ -294,7 +315,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @staticmethod
     @inline(.nodebug)
     def fetch_add[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](
         ptr: MutPointer[Scalar[dtype], _, address_space=_],
         rhs: Scalar[dtype],
@@ -337,7 +358,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @staticmethod
     @inline(.always)
     def _xchg[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](
         ptr: MutPointer[Scalar[dtype], _, address_space=_],
         value: Scalar[dtype],
@@ -377,7 +398,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @staticmethod
     @inline(.always)
     def store[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](
         ptr: MutPointer[Scalar[dtype], _, address_space=_],
         value: Scalar[dtype],
@@ -406,7 +427,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @__allow_legacy_custom_self_type
     @inline(.always)
     def store[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](mut self: Atomic[Scalar[dtype], scope=_], value: Scalar[dtype]):
         """Performs an atomic store.
 
@@ -422,7 +443,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @__allow_legacy_custom_self_type
     @inline(.always)
     def fetch_add[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](mut self: Atomic[Scalar[dtype], scope=_], rhs: Scalar[dtype]) -> Scalar[
         dtype
     ]:
@@ -467,7 +488,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @__allow_legacy_custom_self_type
     @inline(.always)
     def fetch_sub[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](mut self: Atomic[Scalar[dtype], scope=_], rhs: Scalar[dtype]) -> Scalar[
         dtype
     ]:
@@ -527,8 +548,8 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     def compare_exchange[
         dtype: DType,
         *,
-        success_ordering: Ordering = Ordering.SEQUENTIAL,
-        failure_ordering: Ordering = Ordering.SEQUENTIAL,
+        success_ordering: Ordering = Ordering.sequential,
+        failure_ordering: Ordering = Ordering.sequential,
         weak: Bool = False,
     ](
         ptr: MutPointer[Scalar[dtype], _, address_space=_],
@@ -598,8 +619,8 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
         dtype: DType,
         //,
         *,
-        success_ordering: Ordering = Ordering.SEQUENTIAL,
-        failure_ordering: Ordering = Ordering.SEQUENTIAL,
+        success_ordering: Ordering = Ordering.sequential,
+        failure_ordering: Ordering = Ordering.sequential,
         weak: Bool = False,
     ](
         mut self: Atomic[Scalar[dtype], scope=_],
@@ -634,7 +655,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @staticmethod
     @inline(.always)
     def max[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](
         ptr: MutPointer[Scalar[dtype], _, address_space=_],
         rhs: Scalar[dtype],
@@ -663,7 +684,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @__allow_legacy_custom_self_type
     @inline(.always)
     def max[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](mut self: Atomic[Scalar[dtype], scope=_], rhs: Scalar[dtype]):
         """Performs atomic in-place max.
 
@@ -687,7 +708,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @staticmethod
     @inline(.always)
     def min[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](
         ptr: MutPointer[Scalar[dtype], _, address_space=_],
         rhs: Scalar[dtype],
@@ -716,7 +737,7 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
     @__allow_legacy_custom_self_type
     @inline(.always)
     def min[
-        dtype: DType, //, *, ordering: Ordering = Ordering.SEQUENTIAL
+        dtype: DType, //, *, ordering: Ordering = Ordering.sequential
     ](mut self: Atomic[Scalar[dtype], scope=_], rhs: Scalar[dtype]):
         """Performs atomic in-place min.
 

@@ -58,7 +58,7 @@ def get_static_string[
     return StaticString(_get_kgen_string[string, *extra]())
 
 
-def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.MAX) -> Int:
+def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.max) -> Int:
     """Get the length of a null-terminated string from a pointer.
 
     Args:

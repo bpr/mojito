@@ -3,11 +3,11 @@
 # default (`AddressSpace.__ne__`, `Equatable`'s) checks at its declaration,
 # but no call proves it: the comparison runs an ordinary method, which no
 # constraint solver reads, as the pin reports.
-struct S[a: AddressSpace = .GENERIC]:
+struct S[a: AddressSpace = .generic]:
     def __init__(out self):
         pass
 
-    def g(self) -> Int where Self.a != AddressSpace.GENERIC:
+    def g(self) -> Int where Self.a != AddressSpace.generic:
         return 1
 
 

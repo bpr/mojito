@@ -460,7 +460,7 @@ pub enum AddressSpaceSlot {
 }
 
 impl AddressSpaceSlot {
-    /// Upstream's `AddressSpace.GENERIC`, every pointer's default.
+    /// Upstream's `AddressSpace.generic`, every pointer's default.
     pub const GENERIC: Self = Self::Known(0);
 
     /// The `address_space=_` inference wildcard of an initialized local's
@@ -532,7 +532,7 @@ impl AddressSpaceSlot {
         }
     }
 
-    /// Whether this is upstream's `AddressSpace.GENERIC`.
+    /// Whether this is upstream's `AddressSpace.generic`.
     pub fn is_generic(&self) -> bool {
         self.known() == Some(0)
     }
@@ -577,12 +577,12 @@ impl AddressSpaceSlot {
 impl fmt::Display for AddressSpaceSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self.known() {
-            Some(0) => "GENERIC",
-            Some(1) => "GLOBAL",
-            Some(3) => "SHARED",
-            Some(4) => "CONSTANT",
-            Some(5) => "LOCAL",
-            Some(7) => "SHARED_CLUSTER",
+            Some(0) => "generic",
+            Some(1) => "global",
+            Some(3) => "shared",
+            Some(4) => "constant",
+            Some(5) => "local",
+            Some(7) => "shared_cluster",
             Some(space) => return write!(f, "{}({space})", LangItem::AddressSpace.name()),
             None => return write!(f, "{}", self.expr().expect("a symbolic slot")),
         };

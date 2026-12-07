@@ -350,11 +350,11 @@ reference) may carry an **origin specifier** — `ref[origin] x` — whose conte
 arbitrary expression treated as `origin_of(...)`, a named origin, or `_` for an unbound
 origin) are retained in the AST for checked resolution. The checker classifies the
 operands by type, as upstream does: one whose type is `AddressSpace`
-(`AddressSpace.GENERIC`, `AddressSpace(1)`, or a binder `a: AddressSpace`) is the
+(`AddressSpace.generic`, `AddressSpace(1)`, or a binder `a: AddressSpace`) is the
 reference's address space, in any position and at most once (`ref[o, a] x`,
-`ref[AddressSpace.GENERIC] x`); every other operand is an origin, the origins
+`ref[AddressSpace.generic] x`); every other operand is an origin, the origins
 forming a union. A specifier naming no address space, and a bare `ref`, is in
-`AddressSpace.GENERIC`; one naming no origin infers it as a bare `ref` does. A member may be wrapped in
+`AddressSpace.generic`; one naming no origin infers it as a bare `ref` does. A member may be wrapped in
 the immutable-origin capability cast `ImmOrigin(origin)` (equivalently
 `Origin[mut=False](origin)`), which pins the reference's capability
 to read-only independent of the inner origin parameter's own `mut=` while
@@ -585,7 +585,7 @@ parses it, whatever the capitalization of the name it starts with:
 the checker decides whether each denotes a type or a value. An operand is a
 `type` only where the type grammar alone spells it: a function type
 `def(...)`, a `ref` type, and a `*` pack. The scalar names are expressions
-like any other name (`List[Int]`, `materialize[Int8.MAX]()`), and so are
+like any other name (`List[Int]`, `materialize[Int8.max]()`), and so are
 `Self` (a name), `Self.T` (a member access on it), and `None` (the `None`
 value, which a type parameter rejects). A member's one bracket operand in a
 type (`M.Of[Int]`, `M.Buf[3]`) is the subscript the checker classifies, and

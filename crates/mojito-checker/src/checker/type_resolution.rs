@@ -4344,7 +4344,7 @@ impl Checker {
 
     /// Bind a `Pointer[...]` bracket as upstream's binder binds
     /// `Pointer[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,
-    /// address_space: AddressSpace = .GENERIC]`: positionals fill `T` and
+    /// address_space: AddressSpace = .generic]`: positionals fill `T` and
     /// `origin`, a keyword binds any slot by name (`mut` only ahead of every
     /// positional, `address_space` only by keyword), and a `mut=` literal
     /// passes the origin at its type: `True` rejects an immutable origin,
@@ -4482,7 +4482,7 @@ impl Checker {
 
     /// The address space a `Pointer`'s `address_space=` argument, or an
     /// `unsafe_address_space_cast` target, names: an `AddressSpace` value,
-    /// closed (`AddressSpace.SHARED`, a leading-dot `.GENERIC`) or a binder
+    /// closed (`AddressSpace.shared`, a leading-dot `.generic`) or a binder
     /// in scope (`Self.address_space`, `a`).
     pub(super) fn address_space_arg(
         &self,
@@ -5565,7 +5565,7 @@ const PACK_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("*Ts")];
 /// `SIMD[dtype: DType, length: SIMDLength]`.
 const SIMD_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("dtype"), BuiltinParam::new("length")];
 /// `Pointer[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,
-/// address_space: AddressSpace = .GENERIC]`.
+/// address_space: AddressSpace = .generic]`.
 const POINTER_PARAMS: &[BuiltinParam] = &[
     BuiltinParam::infer_only("mut"),
     BuiltinParam::new("T"),

@@ -1028,9 +1028,9 @@ fn unsupported_constructs_produce_contextual_diagnostics() {
         // whose MIR records no space; upstream passes `ptr addrspace(3)`
         // (R2432).
         (
-            "from std.memory import AddressSpace\n\n@no_inline\ndef sp[a: AddressSpace](ref[_, a] x: Int) -> Int:\n    return Int(a) + x\n\ndef compute() -> Int:\n    var x = 3\n    var q = Pointer(to=x).unsafe_address_space_cast[AddressSpace.SHARED]()\n    return sp(q[])\n",
+            "from std.memory import AddressSpace\n\n@no_inline\ndef sp[a: AddressSpace](ref[_, a] x: Int) -> Int:\n    return Int(a) + x\n\ndef compute() -> Int:\n    var x = 3\n    var q = Pointer(to=x).unsafe_address_space_cast[AddressSpace.shared]()\n    return sp(q[])\n",
             &["compute"],
-            &["AddressSpace.SHARED", "`ref` or `mut` argument", "R2432"],
+            &["AddressSpace.shared", "`ref` or `mut` argument", "R2432"],
         ),
     ];
     for (src, entries, phrases) in cases {

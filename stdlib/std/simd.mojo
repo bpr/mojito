@@ -13,8 +13,9 @@
 # `__xor__`, `__or__`, `__lshift__`, `__rshift__`, `__invert__`, the
 # comparisons `__eq__`, `__ne__`, `__gt__`, `__ge__`, `__lt__`, and
 # `__le__`, the elementwise `eq`, `ne`, `gt`, `ge`, `lt`, and `le` with
-# their `_Mask` alias, the `MAX`, `MIN`, `MAX_FINITE`, and `MIN_FINITE`
-# members over the bundled `std.utils.numerics`, the in-place `__iadd__`, `__isub__`, `__imul__`,
+# their `_Mask` alias, the `max`, `min`, `max_finite`, and `min_finite`
+# members over the bundled `std.utils.numerics` (with their uppercase
+# aliases, which lack upstream's `@deprecated`, R1925), the in-place `__iadd__`, `__isub__`, `__imul__`,
 # `__itruediv__`, `__ifloordiv__`, `__imod__`, `__ipow__`, `__iand__`, `__ixor__`, `__ior__`, `__ilshift__`, and
 # `__irshift__`, the reflected `__radd__`, `__rsub__`, `__rmul__`,
 # `__rtruediv__`, `__rfloordiv__`, `__rmod__`, `__rpow__`, `__rand__`, `__rxor__`, `__ror__`, `__rlshift__`, and
@@ -343,22 +344,24 @@ def _shift_mask[size: Int, shift: Int]() -> IndexList[size]:
 
 
 @fieldwise_init
-struct FastMathFlag(EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable):
+struct FastMathFlag(
+    EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable, Writable
+):
     """Flags for controlling fast-math optimizations in floating-point operations.
 
     FastMathFlag provides compile-time controls for various floating-point math
     optimization modes that trade strict IEEE 754 compliance for performance.
 
     Available flags:
-    - `NONE`: No fast-math optimizations.
-    - `NNAN`: Assume operands and results are not NaN.
-    - `NINF`: Assume operands and results are not +/- infinity.
-    - `NSZ`: Treat the sign of a zero as insignificant.
-    - `ARCP`: Allow reciprocal of values.
-    - `CONTRACT`: Allow floating-point contraction (e.g., fused multiply-add).
-    - `AFN`: Allow algebraic function approximations.
-    - `REASSOC`: Allow reassociation of floating-point operations.
-    - `FAST`: Enable all fast-math optimizations.
+    - `none`: No fast-math optimizations.
+    - `nnan`: Assume operands and results are not NaN.
+    - `ninf`: Assume operands and results are not +/- infinity.
+    - `nsz`: Treat the sign of a zero as insignificant.
+    - `arcp`: Allow reciprocal of values.
+    - `contract`: Allow floating-point contraction (e.g., fused multiply-add).
+    - `afn`: Allow algebraic function approximations.
+    - `reassoc`: Allow reassociation of floating-point operations.
+    - `fast`: Enable all fast-math optimizations.
 
     Examples:
         ```mojo
@@ -368,52 +371,79 @@ struct FastMathFlag(EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable):
         var accumulator = Float32(1.0)
 
         # Use contract flag for fused multiply-add
-        var result = value.fma[FastMathFlag.CONTRACT](multiplier, accumulator)
+        var result = value.fma[FastMathFlag.contract](multiplier, accumulator)
 
         # Use fast flag for maximum optimization
-        var fast_result = value.fma[FastMathFlag.FAST](multiplier, accumulator)
+        var fast_result = value.fma[FastMathFlag.fast](multiplier, accumulator)
         ```
     """
 
     var _value: UInt8
 
-    comptime NONE = Self(0)
+    comptime none = Self(0)
     """No fast-math optimizations enabled."""
 
-    comptime NNAN = Self(1)
+    comptime nnan = Self(1)
     """Assume no NaN values."""
 
-    comptime NINF = Self(2)
+    comptime ninf = Self(2)
     """Assume no infinite values."""
 
-    comptime NSZ = Self(3)
+    comptime nsz = Self(3)
     """Treat the sign of zero as insignificant."""
 
-    comptime ARCP = Self(4)
+    comptime arcp = Self(4)
     """Allow reciprocal approximations."""
 
-    comptime CONTRACT = Self(5)
+    comptime contract = Self(5)
     """Allow floating-point contraction."""
 
-    comptime AFN = Self(6)
+    comptime afn = Self(6)
     """Allow approximate function implementations."""
 
-    comptime REASSOC = Self(7)
+    comptime reassoc = Self(7)
     """Allow reassociation of operations."""
 
-    comptime FAST = Self(8)
+    comptime fast = Self(8)
     """Enable all fast-math optimizations."""
 
+    comptime NONE = Self.none
+    """Deprecated: The former name of `none`."""
+
+    comptime NNAN = Self.nnan
+    """Deprecated: The former name of `nnan`."""
+
+    comptime NINF = Self.ninf
+    """Deprecated: The former name of `ninf`."""
+
+    comptime NSZ = Self.nsz
+    """Deprecated: The former name of `nsz`."""
+
+    comptime ARCP = Self.arcp
+    """Deprecated: The former name of `arcp`."""
+
+    comptime CONTRACT = Self.contract
+    """Deprecated: The former name of `contract`."""
+
+    comptime AFN = Self.afn
+    """Deprecated: The former name of `afn`."""
+
+    comptime REASSOC = Self.reassoc
+    """Deprecated: The former name of `reassoc`."""
+
+    comptime FAST = Self.fast
+    """Deprecated: The former name of `fast`."""
+
     comptime _sum_case_names = ParameterList.of[
-        "NONE".value,
-        "NNAN".value,
-        "NINF".value,
-        "NSZ".value,
-        "ARCP".value,
-        "CONTRACT".value,
-        "AFN".value,
-        "REASSOC".value,
-        "FAST".value,
+        "none".value,
+        "nnan".value,
+        "ninf".value,
+        "nsz".value,
+        "arcp".value,
+        "contract".value,
+        "afn".value,
+        "reassoc".value,
+        "fast".value,
     ].values
 
     @inline(.always)
@@ -431,24 +461,59 @@ struct FastMathFlag(EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable):
         """
         return self._value == other._value
 
+    def write_to(self, mut writer: Some[Writer]):
+        """Writes a string representation of the `FastMathFlag` to the provided writer.
+
+        Args:
+            writer: The object to write to.
+        """
+        if self == .none:
+            writer.write_string("none")
+        elif self == .nnan:
+            writer.write_string("nnan")
+        elif self == .ninf:
+            writer.write_string("ninf")
+        elif self == .nsz:
+            writer.write_string("nsz")
+        elif self == .arcp:
+            writer.write_string("arcp")
+        elif self == .contract:
+            writer.write_string("contract")
+        elif self == .afn:
+            writer.write_string("afn")
+        elif self == .reassoc:
+            writer.write_string("reassoc")
+        elif self == .fast:
+            writer.write_string("fast")
+        else:
+            writer.write_string("<<unknown>>")
+
+    def write_repr_to(self, mut writer: Some[Writer]):
+        """Writes a repr string of the `FastMathFlag` to the provided writer.
+
+        Args:
+            writer: The object to write to.
+        """
+        writer.write("FastMathFlag.", self)
+
     def _mlir_attr(self) -> __mlir_type.`!kgen.deferred`:
-        if self == FastMathFlag.NONE:
+        if self == .none:
             return __mlir_attr.`#pop.fmf<none>`
-        if self == FastMathFlag.NNAN:
+        if self == .nnan:
             return __mlir_attr.`#pop.fmf<nnan>`
-        if self == FastMathFlag.NINF:
+        if self == .ninf:
             return __mlir_attr.`#pop.fmf<ninf>`
-        if self == FastMathFlag.NSZ:
+        if self == .nsz:
             return __mlir_attr.`#pop.fmf<nsz>`
-        if self == FastMathFlag.ARCP:
+        if self == .arcp:
             return __mlir_attr.`#pop.fmf<arcp>`
-        if self == FastMathFlag.CONTRACT:
+        if self == .contract:
             return __mlir_attr.`#pop.fmf<contract>`
-        if self == FastMathFlag.AFN:
+        if self == .afn:
             return __mlir_attr.`#pop.fmf<afn>`
-        if self == FastMathFlag.REASSOC:
+        if self == .reassoc:
             return __mlir_attr.`#pop.fmf<reassoc>`
-        if self == FastMathFlag.FAST:
+        if self == .fast:
             return __mlir_attr.`#pop.fmf<fast>`
 
         return __mlir_attr.`#pop.fmf<none>`
@@ -621,17 +686,29 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime MAX = Self(_max_or_inf[Self.dtype]())
+    comptime max = Self(_max_or_inf[Self.dtype]())
     """Gets the maximum value for the SIMD value, potentially +inf."""
 
-    comptime MIN = Self(_min_or_neg_inf[Self.dtype]())
+    comptime min = Self(_min_or_neg_inf[Self.dtype]())
     """Gets the minimum value for the SIMD value, potentially -inf."""
 
-    comptime MAX_FINITE = Self(_max_finite[Self.dtype]())
+    comptime max_finite = Self(_max_finite[Self.dtype]())
     """Returns the maximum finite value of SIMD value."""
 
-    comptime MIN_FINITE = Self(_min_finite[Self.dtype]())
+    comptime min_finite = Self(_min_finite[Self.dtype]())
     """Returns the minimum (lowest) finite value of SIMD value."""
+
+    comptime MAX = Self.max
+    """Alias for `max`."""
+
+    comptime MIN = Self.min
+    """Alias for `min`."""
+
+    comptime MAX_FINITE = Self.max_finite
+    """Alias for `max_finite`."""
+
+    comptime MIN_FINITE = Self.min_finite
+    """Alias for `min_finite`."""
 
     comptime _Mask = SIMD[.bool, Self.length]
 
@@ -2361,7 +2438,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # TODO: Move to global function.
     @inline(.nodebug)
     def fma[
-        flag: FastMathFlag = FastMathFlag.CONTRACT
+        flag: FastMathFlag = FastMathFlag.contract
     ](self, multiplier: Self, accumulator: Self) -> Self:
         """Performs a fused multiply-add operation, i.e.
         `self*multiplier + accumulator`.

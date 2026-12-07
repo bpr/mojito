@@ -1,6 +1,6 @@
 # An inferred `address_space=_`: a parameter's hole is an infer-only
 # binder of the function, which each call solves from its argument (a
-# generic pointer and one cast to `AddressSpace.SHARED`), through a plain
+# generic pointer and one cast to `AddressSpace.shared`), through a plain
 # function, a static method, and a homogeneous parameter list; an
 # initialized local's hole takes its initializer's space, which a later
 # assignment must then match.
@@ -28,7 +28,7 @@ struct Reader:
 
 def main():
     var x = 42
-    var shared = Pointer(to=x).unsafe_address_space_cast[AddressSpace.SHARED]()
+    var shared = Pointer(to=x).unsafe_address_space_cast[AddressSpace.shared]()
     print(read(Pointer(to=x)), via(Pointer(to=x)))
     print(read(shared), via(shared))
     print(Reader.read(shared))

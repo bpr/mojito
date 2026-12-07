@@ -1,6 +1,6 @@
 # A typed `#lit.struct<{field = v}> : T` attribute is the value of the
 # struct `T` with each field set from its closed attribute, as upstream's
-# `AddressSpace.GENERIC` and `Scalar`'s length spell a `SIMDLength`: at
+# `AddressSpace.generic` and `Scalar`'s length spell a `SIMDLength`: at
 # module scope, in a struct's `comptime` member, in a local `comptime`, and
 # as a run-time argument.
 from std.memory import AddressSpace
@@ -33,5 +33,5 @@ def main():
     var s: Scalar[DType.int32] = 2
     var t: SIMD[DType.int32, 1] = s
     print(t)
-    print(AddressSpace.GENERIC == AddressSpace(0))
-    print(AddressSpace.GLOBAL == AddressSpace(1))
+    print(AddressSpace.generic == AddressSpace(0))
+    print(AddressSpace.global == AddressSpace(1))

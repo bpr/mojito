@@ -26,7 +26,7 @@ trait Spaced:
 @fieldwise_init
 struct S(Copyable, Spaced):
     def space[a: AddressSpace](ref[_, a] self) -> Int:
-        return 0 if a == AddressSpace.GENERIC else 1
+        return 0 if a == AddressSpace.generic else 1
 
 
 def use_spaced[U: Spaced](u: U):

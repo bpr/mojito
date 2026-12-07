@@ -186,7 +186,7 @@ impl Checker {
 
     /// The address space the place `expr` lives in: its storage's, read
     /// through the fields down to a reference (a `ref` binding, parameter,
-    /// or result), `AddressSpace.GENERIC` for a local's.
+    /// or result), `AddressSpace.generic` for a local's.
     pub(in crate::checker) fn place_address_space(
         &self,
         expr: &Expr,

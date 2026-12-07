@@ -7,7 +7,7 @@
 # universe.
 
 # Not upstream's: loading `std._plugin` first lets `std.string` import
-# `std.atomic`, whose `std._plugin` reads `Ordering.SEQUENTIAL` while
+# `std.atomic`, whose `std._plugin` reads `Ordering.sequential` while
 # `std.atomic` is still loading when `std.string` loads first (R592). It
 # binds no prelude name.
 import std._plugin

@@ -4,7 +4,7 @@
 from std.memory import AddressSpace
 
 
-def g(ref[_, AddressSpace.GENERIC, AddressSpace.GENERIC] x: Int) -> Int:
+def g(ref[_, AddressSpace.generic, AddressSpace.generic] x: Int) -> Int:
     return x
 
 

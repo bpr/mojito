@@ -15,4 +15,4 @@ struct S:
 
 def main():
     var s = S()
-    print(s.space[AddressSpace.GLOBAL]())
+    print(s.space[AddressSpace.global]())

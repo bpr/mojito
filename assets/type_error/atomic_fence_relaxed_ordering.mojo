@@ -4,5 +4,5 @@ from std.atomic import Ordering, fence
 
 
 def main():
-    fence[Ordering.RELAXED]()
+    fence[Ordering.relaxed]()
     print(1)

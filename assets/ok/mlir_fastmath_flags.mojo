@@ -53,4 +53,4 @@ def main():
     print(joined(SIMD[DType.float64, 2](5.0, 1.25), SIMD[DType.float64, 2](2.0, 0.5)))
     print(wraps(Int32(2147483647), Int32(1)))
     print(widened(Float32(0.5)))
-    print(Float32(2.0).fma[FastMathFlag.REASSOC](3.0, 1.0))
+    print(Float32(2.0).fma[FastMathFlag.reassoc](3.0, 1.0))

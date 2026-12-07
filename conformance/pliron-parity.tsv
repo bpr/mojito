@@ -691,6 +691,7 @@ assets/ok/leading_dot_equality_operand.mojo	main	exe-differential	sanitized
 assets/ok/leading_dot_parameter_default.mojo	main	exe-differential	sanitized
 assets/ok/len_library_overloads.mojo	main	exe-differential	sanitized
 assets/ok/library_declared_conformances.mojo	main	exe-differential	sanitized
+assets/ok/library_snake_case_members.mojo	main	exe-differential	sanitized
 assets/ok/lifecycle_deprecated_spellings.mojo	main	exe-differential	sanitized
 assets/ok/lifecycle_member_unread_struct_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/lifted_body_owner_instances.mojo	main	exe-differential	sanitized

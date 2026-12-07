@@ -8,7 +8,7 @@
 from std.memory import AddressSpace
 
 
-def g(ref[_, AddressSpace.GENERIC] x: Int) -> Int:
+def g(ref[_, AddressSpace.generic] x: Int) -> Int:
     return x
 
 
@@ -16,15 +16,15 @@ def h[o: Origin, a: AddressSpace](ref[o, a] x: Int) -> ref[o, a] Int:
     return x
 
 
-def middle(ref a: Int, ref b: Int) -> ref[a, AddressSpace.GENERIC, b] Int:
+def middle(ref a: Int, ref b: Int) -> ref[a, AddressSpace.generic, b] Int:
     return a
 
 
-def first(ref a: Int, ref b: Int) -> ref[AddressSpace.GENERIC, a] Int:
+def first(ref a: Int, ref b: Int) -> ref[AddressSpace.generic, a] Int:
     return a
 
 
-def alone(ref[AddressSpace.GENERIC] x: Int) -> Int:
+def alone(ref[AddressSpace.generic] x: Int) -> Int:
     return x
 
 

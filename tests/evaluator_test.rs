@@ -1318,7 +1318,7 @@ fn print_displays_structs_and_simd() {
 
 /// Integer display runs `SIMD.write_to`'s stdlib `_write_int`, so the
 /// corners a hand-written digit loop gets wrong are pinned here: zero,
-/// the sign, `Int.MIN` (whose magnitude has no `Int` reading), and `UInt.MAX`.
+/// the sign, `Int.min` (whose magnitude has no `Int` reading), and `UInt.max`.
 #[test]
 fn integer_display_covers_the_digit_loop_corners() {
     let e = output(concat!(

@@ -32,7 +32,7 @@ trait Iterator(Deinitable, Movable):
         ...
 
     # Bounds `[lower, upper]` on the remaining length, a pre-allocation hint
-    # only; `None` means unknown (or above `Int.MAX`).
+    # only; `None` means unknown (or above `Int.max`).
     def bounds(self) -> Tuple[Int, Optional[Int]]:
         return (0, None)
 

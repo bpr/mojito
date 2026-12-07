@@ -58,7 +58,7 @@
 # rejects.
 # Returning `Optional[Int]` from `find()` and `rfind()` (R2908) cleared
 # its three `ledgered` rows.
-# swept-count	2061
+# swept-count	2062
 fixture	family	first-error
 assets/ok/comptime_application_named_result.mojo	ledgered	error: no matching method in call to 'shuffle'
 assets/ok/comptime_assert_static_string_message.mojo	ledgered	error: invalid call to '_constrained_conforms_to': unexpected keyword parameter 'ParentConformsTo'
@@ -107,7 +107,6 @@ assets/ok/print_keywords_file.mojo	ledgered	error: invalid call to 'print': valu
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	ledgered	error: no matching function in initialization
 assets/ok/refined_out_self_origin_binder_first.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/result_initializer_origin_binder.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
-assets/ok/simd_fma.mojo	ledgered	error: 'CONTRACT' is not a case of 'FastMathFlag'; did you mean 'contract'?
 assets/ok/simd_rotate_shift_reversed.mojo	ledgered	error: no matching method in call to 'shuffle'
 assets/ok/span_pointer_construction.mojo	ledgered	error: no matching function in initialization
 assets/ok/std_numerics_nan_classes.mojo	ledgered	error: module 'math' does not contain '_LN2_HI_F64'

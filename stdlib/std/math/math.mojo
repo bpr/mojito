@@ -479,7 +479,7 @@ def _log_base[
     else:
         y = y.fma(log2e, exp)
     y = x.eq(inf[dtype]()).select(x, y)
-    return x.eq(0).select(Scalar[dtype].MIN, x.gt(0).select(y, nan[dtype]()))
+    return x.eq(0).select(Scalar[dtype].min, x.gt(0).select(y, nan[dtype]()))
 
 
 @inline(.always)

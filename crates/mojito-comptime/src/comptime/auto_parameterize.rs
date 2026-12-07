@@ -58,7 +58,7 @@ mod parameters;
 /// `addImplicitTypeParams` parameterizes every parameter's type.
 ///
 /// A `ref` argument whose clause names no origin (`ref x`, `ref[_] x`,
-/// `ref[AddressSpace.GENERIC] x`, `ref self`) declares the infer-only pair
+/// `ref[AddressSpace.generic] x`, `ref self`) declares the infer-only pair
 /// `` $x_is_mut: __mlir_type.`!kgen.scalar<bool>` `` and `` $x_is_origin:
 /// __mlir_type[`!lit.origin<`, $x_is_mut, `>`] `` beside its type's
 /// binders, and its clause names `$x_is_origin`, as upstream's
@@ -716,7 +716,7 @@ impl Default for Receiver<'_> {
 
 /// Declare the implicit pair of the argument `owner` when its convention is
 /// `ref` and its clause names no origin: absent, `_`, or only an address
-/// space (`ref[AddressSpace.GENERIC]`, a parameter of `address_spaces`).
+/// space (`ref[AddressSpace.generic]`, a parameter of `address_spaces`).
 /// The clause then names `$owner_is_origin`, in place of its `_` or ahead
 /// of its address space.
 fn implicit_ref_pair(
@@ -1212,7 +1212,7 @@ mod tests {
             (pair(), origin())
         );
         assert_eq!(
-            ref_clause("def f(ref[AddressSpace.GENERIC] x: Int):\n    pass\n"),
+            ref_clause("def f(ref[AddressSpace.generic] x: Int):\n    pass\n"),
             (
                 pair(),
                 vec!["$x_is_origin".to_string(), "<space>".to_string()]

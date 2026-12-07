@@ -5,7 +5,7 @@
 # declaring upstream's three `Pointer` initializers builds itself through
 # its `ref ... to` form, and still selects the `_mlir_value=` ones; the
 # struct's explicit origin binds the `!lit.ref` one's parameter type.
-# Upstream prints `0`, `0`, `5`, `5`, `5`, `AddressSpace.GENERIC`, `True`,
+# Upstream prints `0`, `0`, `5`, `5`, `5`, `AddressSpace.generic`, `True`,
 # and `True`.
 from std.memory import AddressSpace
 
@@ -16,7 +16,7 @@ struct P[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ](ImplicitlyCopyable):
     comptime _mlir_lit_ref = __mlir_type[
         `!lit.ref<`,

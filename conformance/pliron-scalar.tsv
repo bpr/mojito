@@ -690,6 +690,7 @@ assets/ok/leading_dot_equality_operand.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/leading_dot_parameter_default.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/len_library_overloads.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/library_declared_conformances.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/library_snake_case_members.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lifecycle_deprecated_spellings.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lifecycle_member_unread_struct_parameter_instances.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lifted_body_owner_instances.mojo	-	ineligible	no-scalar-entry-shape

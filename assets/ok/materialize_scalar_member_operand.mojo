@@ -1,12 +1,12 @@
 # A sized scalar name in a bracket is one expression, so a member read off
-# it (`Int8.MAX`, `Int32.dtype`) is a compile-time value `materialize` takes,
+# it (`Int8.max`, `Int32.dtype`) is a compile-time value `materialize` takes,
 # and `Int`, `UInt8`, and `Bool` operands still name their types.
 
 
 def main():
-    print(materialize[Int8.MAX]())
+    print(materialize[Int8.max]())
     print(materialize[Int32.dtype]())
-    print(materialize[UInt8.MIN]())
+    print(materialize[UInt8.min]())
     var xs = List[Int]()
     xs.append(3)
     print(xs[0])

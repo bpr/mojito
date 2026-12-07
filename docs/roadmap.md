@@ -923,7 +923,7 @@ change that needs a new `MJRT_ABI_VERSION`.
   space**
 
   `ref.make` over a place reached through a pointer in
-  `AddressSpace.SHARED` types its register as a generic `ref`, where
+  `AddressSpace.shared` types its register as a generic `ref`, where
   upstream's `!lit.ref` carries the place's space.
   - Probe: `sp(q[])`, with `q` a SHARED `Pointer[Int]` and
     `def sp[a: AddressSpace](ref[_, a] x: Int)`, gives `%r8: ref {referent:
@@ -945,7 +945,7 @@ change that needs a new `MJRT_ABI_VERSION`.
   space has no MIR space, so Pliron rejects it at the call boundary**
 
   Natively, a `ref`/`mut` argument, a `ref` result, an indirect-call `ref`
-  contract, or an `external_call` pointer in `AddressSpace.SHARED` fails
+  contract, or an `external_call` pointer in `AddressSpace.shared` fails
   with "... whose native ABI records no address space (R2432)". The pin
   passes and returns `ptr addrspace(3)` there.
   - Probe: `@no_inline def get(self) -> ref[Self.o, Self.a] Int` over a
@@ -954,7 +954,7 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Probe: `@no_inline def sp[a: AddressSpace](ref[_, a] x: Int)` called as
     `sp(q[])` over a SHARED pointer prints `6` at the pin.
   - Probe: `@no_inline def bump[a: AddressSpace](mut x: Int)` called as
-    `bump[AddressSpace.SHARED](q[])` prints `4` at the pin. How the pin
+    `bump[AddressSpace.shared](q[])` prints `4` at the pin. How the pin
     lowers that `mut` argument is not yet probed with `--emit llvm`.
   - Pinned by `pliron_backend_test::unsupported_constructs_produce_contextual_diagnostics`.
   - Cause: `MirFunction::ref_params` is `Vec<bool>` and
@@ -3677,7 +3677,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `stdlib/std/string.mojo`'s `from std.atomic import Atomic`
     stops packaging with "'__module$std$atomic$atomic$Ordering' value has
     no attribute 'SEQUENTIAL'" unless the prelude loads `std._plugin`
-    first: `std._plugin._trait` reads `Ordering.SEQUENTIAL` while
+    first: `std._plugin._trait` reads `Ordering.sequential` while
     `std.atomic` is loading. Drop the prelude's leading `import
     std._plugin` when this lands.
   - Probe: within one module, a struct method's parameter default naming
@@ -3690,7 +3690,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     orderings to `_DEFAULT_MEMORY_ORDERING` and
     `CurrentPlugin.default_atomic_ordering` (through
     `_DEFAULT_ARITHMETIC_ORDERING`); the bundled module spells
-    `Ordering.SEQUENTIAL` in their place, since the first is a module
+    `Ordering.sequential` in their place, since the first is a module
     constant and the second reads `std._plugin` while it is loading
     ("not a compile-time Int constant: unsupported associated comptime
     member access"). Restore upstream's defaults when this lands.
@@ -4495,7 +4495,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     iterable's place against the clause, as a method call now does
     (`Checker::check_receiver_ref`).
   - Probe: `for v in q[]` over a bare `ref self` `__iter__`, `q` a
-    `GLOBAL` pointer, is not checked against `AddressSpace.GENERIC`.
+    `global` pointer, is not checked against `AddressSpace.generic`.
   - Lever: pass the iterable expression from `loop_site_protocol` to
     `instantiate_method_generics` and the receiver check.
   - Found while landing R2412 (2026-11-21).
@@ -4561,7 +4561,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `unsafe_take_pointee()` through an `as_imm()` pointer notes
     "expected 'mut == true and 0 == address_space._value._mlir_value ==
     true and conforms_to(T, Movable)'", where the pin quotes "mut and
-    (address_space == AddressSpace.GENERIC) and conforms_to(T, Movable)"
+    (address_space == AddressSpace.generic) and conforms_to(T, Movable)"
     (found while landing R2467, 2026-11-21).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7305,6 +7305,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     'struct'", where the pin accepts it; the bundled
     `std/memory/pointer.mojo` omits both from upstream's `Pointer`
     aliases, so `OptionalPointer` does not warn.
+  - Probe: the bundled uppercase aliases of the `snake_case` members
+    (`Int.MAX`, `Bool.MIN`, `String.DIGITS`, `FastMathFlag.CONTRACT`,
+    `Ordering.RELAXED`, `AddressSpace.GENERIC`) omit upstream's
+    `@deprecated(use=…)`, and `String`'s their `@doc_hidden`, so a use
+    does not warn as at the pin.
   - Found while landing R1302 (2026-11-05).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7512,7 +7517,7 @@ Track: `divergences`.
 - [ ] **R2912 `**` with an integer exponent truncates it to 32 bits**
 
   Since upstream's fix in this window, `Float64(2.0) ** Int64(4294967296)`
-  is `inf` and `Float64(2.0) ** Int32.MIN` is `0.0`. Mojito prints `1.0`
+  is `inf` and `Float64(2.0) ** Int32.min` is `0.0`. Mojito prints `1.0`
   for both.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7523,7 +7528,7 @@ Track: `divergences`.
   Mojito accepts copying such a value out of a non-default address space,
   or copying or moving it into one, where the pin rejects both.
   - Probe: `var t = q[].copy()` over a `Pointer[Pair, ...,
-    address_space=AddressSpace.SHARED]`, `Pair` only `Copyable`, fails at
+    address_space=AddressSpace.shared]`, `Pair` only `Copyable`, fails at
     the pin with "non-implicitly trivially copyable value cannot be copied
     from a non-default address space". Mojito runs it.
   - Probe: `q[] = String("bye")` through a SHARED `Pointer[String]` fails
@@ -9335,6 +9340,8 @@ Track: `divergences`.
   - A writer that marks each call sees the difference.
   - Upstream also writes a non-printable ASCII byte as a `\x..` escape
     (`_write_hex`), which the bundled body does not.
+  - Probe: `repr(String.printable)` ends `\t\n\r\x0b\x0c'` at the pin and
+    `\t\n\r'` in Mojito, which drops the two bytes.
   - Probe: `e.write_to(w); e.write_repr_to(w)` over `Error("boom")` into a
     writer that writes `|` before each piece gives `|boom|Error|(|'boom'|)`,
     where the pin gives `|boom|Error|(|'|b|o|o|m|'|)`.
@@ -11241,6 +11248,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The `ef5ce7a4dd` pin rounds a `Float32` halfway case to even:
     `Float32(3.37890625)` prints `3.3789062` there and `3.37890625` in
     Mojito.
+  - Probe: `print(Float32.max_finite)` writes `3.4028235e+38` at the pin
+    and `3.4028234663852886e38` in Mojito.
   - Depends on R65, R2221.
   - Model: Opus, Planned.
 
@@ -12570,30 +12579,6 @@ I/O residues left behind the landed files, streams, paths, and tempfile stage.
 recorded limit, listed in impact order: soundness of the executable oracle
 first, then everyday spellings that reject today, then parity details. A
 residue found inside a task moves to the task that owns its fix.
-
-- [ ] **R2909 The library's constants and enum-like members have only
-  their uppercase names**
-
-  Since upstream `62c558e94c` (2026-11-17), the library's members use
-  `snake_case`, keeping the uppercase names as deprecated aliases. Mojito
-  rejects `Int.max` ("'Int' value has no attribute 'max'").
-  - The members: `SIMD`'s `max`, `min`, `max_finite`, and `min_finite` on
-    every scalar alias, `Bool.max` and `min`, `String`'s
-    `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`, `digits`,
-    `hex_digits`, `oct_digits`, `punctuation`, and `printable`, and the
-    `FastMathFlag`, `Ordering`, and `AddressSpace` cases.
-  - `FastMathFlag`'s `String()`, `repr()`, and patterns use the new names
-    at the pin, so `case .CONTRACT:` becomes `case .contract:`.
-  - Probe: `print(Int.max, Int.min, UInt8.max, Float32.max_finite,
-    Bool.max)` and `print(String.digits)`.
-  - Probe: `assets/ok/pointer_write_repr.mojo` writes
-    `address_space=AddressSpace.generic` at the pin and `GENERIC` in
-    Mojito, its `conformance/assets-mojo-output-diffs.tsv` row.
-  - Bundle only what the library already declares. The rest of the
-    changelog's list (`Level`, `TestResult`, `Mode`, the prefetch enums)
-    names modules Mojito does not bundle.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2913 `Dict` and `Set` take a `Hasher`, where the pin's take a
   `HasherBuilder`**

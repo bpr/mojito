@@ -3519,7 +3519,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `Checker::shells_awaiting_defaults`), and
   `Checker::complete_shell_defaults` reclassifies its parameters after
   the builtin folds. A default reading a member another
-  struct has not registered (`n: K = K.ONE`, or `.GENERIC` against an
+  struct has not registered (`n: K = K.ONE`, or `.generic` against an
   `AddressSpace` parameter) defers the same way
   (`Checker::reads_unregistered_struct_member`). A module alias
   constructing a struct of the program whose `__init__` has yet to

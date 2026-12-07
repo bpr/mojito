@@ -8,7 +8,7 @@
 from std.memory.address_space import AddressSpace
 
 comptime MyImm[
-    T: AnyType, origin: ImmOrigin, *, address_space: AddressSpace = .GENERIC
+    T: AnyType, origin: ImmOrigin, *, address_space: AddressSpace = .generic
 ] = Pointer[T, origin, address_space=address_space]
 
 

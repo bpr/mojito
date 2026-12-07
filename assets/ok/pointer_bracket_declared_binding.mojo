@@ -1,6 +1,6 @@
 # A `Pointer[...]` bracket binds over upstream's declared parameter list
 # `Pointer[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,
-# address_space: AddressSpace = .GENERIC]`: keywords bind any slot by name,
+# address_space: AddressSpace = .generic]`: keywords bind any slot by name,
 # `mut=` only ahead of the positionals, and `mut=False` passes the origin
 # as immutable. A bracketed `Pointer[...](to=x)` names the instance the
 # place's pointer converts to; `Pointer[Int](to=x)` is the partial
@@ -27,7 +27,7 @@ def main():
     var e: Pointer[mut=False, Int, origin_of(x)] = p
     print(e[], e.mut, read(e))
     var f = Pointer[mut=True, Int, origin_of(x)](to=x)
-    var g = Pointer[Int, origin_of(x), address_space=AddressSpace.GENERIC](to=x)
+    var g = Pointer[Int, origin_of(x), address_space=AddressSpace.generic](to=x)
     var h = Pointer[T=Int, origin=origin_of(x)](to=x)
     var i = Pointer[origin=origin_of(x)](to=x)
     print(f[], g[], h[], i[])

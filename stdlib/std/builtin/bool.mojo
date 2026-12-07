@@ -43,11 +43,17 @@ struct Bool(
     var _mlir_value: __mlir_type.`!kgen.scalar<bool>`
     """The underlying storage of the boolean value."""
 
-    comptime MIN: Bool = False
+    comptime min: Bool = False
     """The minimum value of a Bool."""
 
-    comptime MAX: Bool = True
+    comptime max: Bool = True
     """The maximum value of a Bool."""
+
+    comptime MIN = Self.min
+    """Alias for `min`."""
+
+    comptime MAX = Self.max
+    """Alias for `max`."""
 
     comptime _sum_case_names = ParameterList.of[
         "False".value, "True".value

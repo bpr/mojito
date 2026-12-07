@@ -646,7 +646,7 @@ impl Checker {
     }
 
     /// The type a settled module value constant the folds do not record
-    /// binds at (`comptime O = Ordering.SEQUENTIAL`, a struct value the
+    /// binds at (`comptime O = Ordering.sequential`, a struct value the
     /// builder builds as no closed attribute): its value's typing, as the
     /// statement binds it. The value the builder builds is the constant's
     /// parameter expression, which every read denotes (a struct

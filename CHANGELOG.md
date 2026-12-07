@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The library's constants and enum-like members use upstream's `snake_case`
+  names, as since `62c558e94c`: `Int.max`, `UInt8.min`, `Float32.max_finite`,
+  `Bool.max`, `String.digits` and the other `String` character classes, and
+  the `FastMathFlag`, `Ordering`, and `AddressSpace` cases. `FastMathFlag`
+  is `Writable` as at the pin, the three types write their new names
+  (`AddressSpace.generic`, also in a pointer type's display), and case
+  patterns take them (`case .contract:`). The uppercase names remain as
+  aliases, still without the pin's deprecation warning (R1925). The bundled
+  library and fixtures are respelled, so `simd_fma.mojo` compiles at the
+  pin again (R2909).
 - `find()` and `rfind()` on `String`, `StringSpan`, and `StringLiteral`
   return `Optional[Int]`, as since upstream `3bb2cddd48`: `None` when the
   substring is missing, so `if case .some(eq) = line.find("="):` binds the
