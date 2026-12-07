@@ -20,6 +20,12 @@ pub(super) fn discharge_comptime_asserts(function: &mut MirFunction) -> Result<(
     Ok(())
 }
 
+/// The failure of the first `comptime assert` `block` keeps, as
+/// [`discharge_comptime_asserts`] reports it.
+pub(super) fn failed_block_assert(block: &MirBlock) -> Option<String> {
+    reached_assert(&block.instrs)
+}
+
 /// The failure of a parameter constant an unrolled iteration could not
 /// compute ([`Specializer::answer_param_constants`]) whose read the
 /// instance still holds once its branches are decided.

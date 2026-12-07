@@ -4771,6 +4771,26 @@ fn retains_callable_parameter_bounds_and_thin_effects() {
 }
 
 #[test]
+fn a_function_type_parameter_may_be_its_type_alone() {
+    let statements = parse("def fill[F: def[Int, n: Int]() -> Int](f: F):\n    pass\n");
+    let StmtKind::Def { type_params, .. } = &statements[0].kind else {
+        panic!("expected a def");
+    };
+    let callable = function_type(type_params[0].callable_bound.as_ref().unwrap());
+    assert_eq!(callable.type_params.len(), 2);
+    assert_eq!(
+        callable.type_params[0].bound_names().collect::<Vec<_>>(),
+        vec!["Int"]
+    );
+    assert_ne!(callable.type_params[0].name, callable.type_params[1].name);
+    assert_eq!(callable.type_params[1].name, "n");
+    // A declaration's own list still names each parameter.
+    let error = mojito::parse("def fill[Int]():\n    pass\n")
+        .expect_err("a declaration's parameter needs a name and a bound");
+    assert!(format!("{error}").contains("requires a ': bound'"));
+}
+
+#[test]
 fn composes_a_function_type_after_trait_bounds() {
     let statements = parse(
         "def apply[F: ImplicitlyCopyable & RegisterPassable & def[w: Int](Int) -> Int, //](f: F):\n    pass\n",

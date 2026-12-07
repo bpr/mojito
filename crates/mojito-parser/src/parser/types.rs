@@ -116,7 +116,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
         // Function signatures may themselves be parameterized, e.g.
         // `def[origin: Origin](ref[origin] Int) -> ref[origin] Int`.
         let type_params = if matches!(self.peek_token()?, Some(Token::LBracket)) {
-            self.parse_type_params()?
+            self.parse_type_param_list(true)?
         } else {
             Vec::new()
         };
@@ -377,6 +377,18 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
     pub(super) fn parse_type_params(
         &mut self,
     ) -> Result<Vec<mojito_ast::ast::TypeParam>, ParseError> {
+        self.parse_type_param_list(false)
+    }
+
+    /// Parses a parameter list as [`Self::parse_type_params`] does. A
+    /// function type's own list (`anonymous`) also takes a parameter that is
+    /// only its type, as upstream's `def[Int]() -> T` does: the binder no
+    /// signature names gets a name no source spells, which alpha-equivalence
+    /// makes immaterial.
+    fn parse_type_param_list(
+        &mut self,
+        anonymous: bool,
+    ) -> Result<Vec<mojito_ast::ast::TypeParam>, ParseError> {
         if !matches!(self.peek_token()?, Some(Token::LBracket)) {
             return Ok(Vec::new());
         }
@@ -402,15 +414,29 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             } else {
                 false
             };
-            let mut name = self.expect_identifier("Expected a type-parameter name")?;
+            let (mut name, bound) = if anonymous && !variadic {
+                let head = self.parse_expression(Precedence::Lowest)?;
+                match head.kind {
+                    ExprKind::Identifier(name)
+                        if matches!(self.peek_token()?, Some(Token::Colon)) =>
+                    {
+                        self.next_token()?;
+                        (name, self.parse_expression(Precedence::Lowest)?)
+                    }
+                    _ => (format!("__anonymous_param{}", params.len()), head),
+                }
+            } else {
+                let name = self.expect_identifier("Expected a type-parameter name")?;
+                self.expect(
+                    &Token::Colon,
+                    "A type parameter requires a ': bound' (e.g. 'T: Copyable')",
+                )?;
+                (name, self.parse_expression(Precedence::Lowest)?)
+            };
             if variadic {
                 name.insert(0, '*');
             }
-            self.expect(
-                &Token::Colon,
-                "A type parameter requires a ': bound' (e.g. 'T: Copyable')",
-            )?;
-            let bound = type_param_bound(&self.parse_expression(Precedence::Lowest)?)?;
+            let bound = type_param_bound(&bound)?;
             if matches!(self.peek_token()?, Some(Token::Identifier(word)) if word == "where") {
                 return Err(ParseError::UnexpectedToken(
                     self.next_token()?,

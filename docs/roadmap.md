@@ -12622,17 +12622,6 @@ residue found inside a task moves to the task that owns its fix.
   - Depends on R2093.
   - Model: Opus, Planned.
 
-- [ ] **R2915 `SIMD.shuffle()` takes its mask as an `IndexList`, which the
-  pin removed**
-
-  Since upstream `d0a2992ebb` (2026-11-24), the mask is the lane indices
-  as parameters (`v.shuffle[3, 2, 1, 0]()`), or a compile-time
-  `Array[SIMDLength, N]`.
-  - Probe: `v.shuffle[reverse_mask[4]()]()`, with `reverse_mask` building
-    an `Array[SIMDLength, n]` by a loop, prints `[4, 3, 2, 1]`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2916 The library's type and value parameters keep their old
   keyword names**
 
@@ -12718,6 +12707,9 @@ residue found inside a task moves to the task that owns its fix.
   The same review as R2917, over `Mojo/stdlib/std/collections`.
   - `dict.mojo`, `optional.mojo`, `string/string_span.mojo`,
     `list.mojo`, `set.mojo`, and `array.mojo` moved the most.
+  - `Array(fill_with=…)` writes one element per iteration where upstream
+    unrolls batches of stores over `std.math`'s `align_down`, which the
+    bundle does not port.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

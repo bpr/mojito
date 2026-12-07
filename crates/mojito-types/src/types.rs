@@ -874,7 +874,7 @@ impl fmt::Display for IndexAttr {
 pub enum LaneMask {
     Known(Vec<usize>),
     /// A `pop.simd.shuffle` mask a template computes from its parameters
-    /// (`_shuffle_list`'s `mask._mlir_value`), a `!pop.array` attribute
+    /// (`_shuffle_list`'s `mask._array`), a `!pop.array` attribute
     /// each instance closes ([`Self::attribute_lanes`]).
     Attribute(ParamExpr),
 }
@@ -893,7 +893,7 @@ impl LaneMask {
 
     /// The lanes of the closed `pop.simd.shuffle` mask attribute `value`: a
     /// `#pop.array` of `index` elements, each a single-field struct lowered
-    /// to its field down to an `index` (a `StaticTuple[SIMDLength, n]`'s
+    /// to its field down to an `index` (an `Array[SIMDLength, n]`'s
     /// storage), as the pin lowers a struct attribute before its verifier
     /// reads the mask. `None` when an element lowers to no `index` (an
     /// `Int`, `!pop.scalar<index>` at the pin).
@@ -8036,6 +8036,10 @@ pub fn own_parameter_bindings(decls: &[ParamDecl], own: &[ParamDecl]) -> ParamBi
     let mut bindings = ParamBindings::new();
     for (decl, own) in decls.iter().zip(own) {
         bind_reowned(&mut bindings, decl, &own.binder());
+        // `own`'s contract is over the reowned binders (`F: def() -> T`).
+        if let (ParamDecl::Type { .. }, TyArg::Ty(ty)) = (decl, own.own_argument()) {
+            bindings.bind_type(decl.id().clone(), ty);
+        }
     }
     bindings
 }
@@ -10893,6 +10897,27 @@ fn reown_parameters(
             subst.insert(declared.id.clone(), ty);
         }
         binders.insert(declared.id, reowned);
+    }
+    // A callable binder's contract may name an earlier binder (`F: def() ->
+    // T`): the parameter type it is bound to carries the contract over the
+    // reowned binders.
+    for decl in decls {
+        if let ParamDecl::Type {
+            id,
+            bounds,
+            callable_bound: Some(contract),
+            ..
+        } = decl
+        {
+            let ty = Ty::new(TyKind::Param {
+                binder: binders[id].clone(),
+                bounds: bounds.clone(),
+                callable_bound: Some(bind_signature_slots(contract, &bindings)),
+                trait_param: None,
+            });
+            bindings.bind_type(id.clone(), ty.clone());
+            subst.insert(id.clone(), ty);
+        }
     }
     let moved = |ty: &Ty| bind_signature_slots(ty, &bindings);
     let reowned = decls

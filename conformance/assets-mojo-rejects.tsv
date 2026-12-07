@@ -62,9 +62,10 @@
 # unmasked three `hasher-protocol` rows' `Hasher` requirements (R25); the
 # 2026-10-17 row left when `template_method_binder_construction` bound its
 # hasher binder `Hasher & Defaultable & Deinitable`, as upstream does.
-# swept-count	2063
+# Taking an `Array[SIMDLength, n]` `shuffle` mask (R2915) cleared its two
+# `ledgered` rows.
+# swept-count	2064
 fixture	family	first-error
-assets/ok/comptime_application_named_result.mojo	ledgered	error: no matching method in call to 'shuffle'
 assets/ok/comptime_assert_static_string_message.mojo	ledgered	error: invalid call to '_constrained_conforms_to': unexpected keyword parameter 'ParentConformsTo'
 assets/ok/comptime_collections.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/comptime_hash.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
@@ -110,7 +111,6 @@ assets/ok/print_keywords_file.mojo	ledgered	error: invalid call to 'print': valu
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	ledgered	error: no matching function in initialization
 assets/ok/refined_out_self_origin_binder_first.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/result_initializer_origin_binder.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
-assets/ok/simd_rotate_shift_reversed.mojo	ledgered	error: no matching method in call to 'shuffle'
 assets/ok/span_pointer_construction.mojo	ledgered	error: no matching function in initialization
 assets/ok/std_numerics_nan_classes.mojo	ledgered	error: module 'math' does not contain '_LN2_HI_F64'
 assets/ok/std_plugin_hooks.mojo	ledgered	error: parameter 'op' has '_UnaryMathOp' type, but value has type 'StringLiteral["sqrt"]'

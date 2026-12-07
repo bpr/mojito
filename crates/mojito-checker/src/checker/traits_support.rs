@@ -170,7 +170,7 @@ pub(super) fn same_method_shape(a: &MethodSig, b: &MethodSig) -> bool {
 
 /// Which explicit compile-time parameters of `sig` are packs, part of its
 /// symbol (`SignatureKey`'s `packs`): `shuffle[*mask: SIMDLength]` overloads
-/// `shuffle[mask: IndexList[…]]`.
+/// `shuffle[mask: Array[SIMDLength, Self.length]]`.
 fn parameter_packs(sig: &MethodSig) -> impl Iterator<Item = bool> + '_ {
     explicit_parameter_names(&sig.declared).map(|name| name.starts_with('*'))
 }

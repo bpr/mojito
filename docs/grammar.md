@@ -525,7 +525,10 @@ Copyable`). A thin function, and a closure whose captures
 all are, satisfies `TrivialRegisterPassable`. The
 function type may declare its own parameter list, as in
 `F: def[T: ImplicitlyCopyable](T) -> T`; binder names are alpha-equivalent, while
-arity and bounds remain part of the checked contract. A function type with its
+arity and bounds remain part of the checked contract. As upstream, a
+parameter of a function type's own list may be its type alone
+(`Some[def[Int]() -> T]`, `Array`'s `fill_with_unrolled`): a bracket entry
+that is not `name: bound` is the bound of a binder no source names. A function type with its
 own `def[...]` parameters may carry trailing `where` clauses constraining them
 (`F: def[w: Int](Int) thin -> None where (w > 0, "msg")`): the clauses lower
 onto the contract's parameter declarations (binder references alpha-renamed),

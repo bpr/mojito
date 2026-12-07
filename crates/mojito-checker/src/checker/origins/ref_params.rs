@@ -422,6 +422,14 @@ impl Checker {
         kind: mojito_ast::ast::CaptureKind,
     ) -> mojito_checked::checked::CheckedCapture {
         use mojito_types::origin::{CaptureAccess, CaptureOrigin, Origin, OriginPlace};
+        // A `ref` capture takes the captured binding's mutability, as
+        // upstream's `ref` convention takes its origin's.
+        let kind = match kind {
+            mojito_ast::ast::CaptureKind::Ref if !self.is_binding_mutable(name) => {
+                mojito_ast::ast::CaptureKind::Imm
+            }
+            kind => kind,
+        };
         let mut origins = self.capture_origins_in_type(&ty);
         match kind {
             mojito_ast::ast::CaptureKind::Imm => origins.push(CaptureOrigin {

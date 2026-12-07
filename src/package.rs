@@ -491,17 +491,28 @@ fn refuse_unequal_units(
 /// within its body by MIR (`$comptime$<function>$<k>`) or by the check
 /// (`$comptime$<function>$c<k>`). A numbered one is the package's own only
 /// while its owner is a function the package holds, never the module
-/// initializer.
+/// initializer. A body nested in a lifted function (a lambda in a
+/// `comptime` initializer, `$comptime$<function>$c<k>$$lambda$<n>`) is as
+/// stable as the packaged function enclosing it.
 fn lifted_name_is_stable(name: &str, program: &MirProgram) -> bool {
     use crate::symbol::LiftedOwner;
+    let packaged = |owner: &str| {
+        program
+            .functions
+            .iter()
+            .any(|(function, _)| function == owner)
+    };
     match crate::symbol::lifted_owner(name) {
         None | Some(LiftedOwner::Constant(_) | LiftedOwner::Default { .. }) => true,
         Some(LiftedOwner::Numbered(owner)) => {
             owner != "__toplevel__"
-                && program
-                    .functions
-                    .iter()
-                    .any(|(function, _)| function == owner)
+                && (packaged(owner)
+                    || std::iter::successors(Some(name), |inner| {
+                        inner.rsplit_once('$').map(|(outer, _)| outer)
+                    })
+                    .skip(1)
+                    .find(|outer| packaged(outer))
+                    .is_some_and(|outer| lifted_name_is_stable(outer, program)))
         }
     }
 }

@@ -4678,7 +4678,7 @@ impl Checker {
             .as_value()
             .and_then(|ty| ty.kind().as_non_pointer_struct())?;
         // The value's type arguments bind the field's declared type
-        // (`_mlir_value` of a `StaticTuple[SIMDLength, n]`), as a run-time
+        // (`_array` of an `Array[SIMDLength, n]`), as a run-time
         // read does.
         let field_ty = self.structs.get(owner).and_then(|info| {
             info.fields

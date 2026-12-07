@@ -18,6 +18,12 @@ def pair(a: Int, b: Int, out result: IndexList[2]):
     result = IndexList[2](a, b)
 
 
+def reversed4(out result: Array[SIMDLength, 4]):
+    result = Array[SIMDLength, 4](fill=0)
+    for i in range(4):
+        result[i] = 3 - i
+
+
 def count[*Ts: Intable](*args: *Ts, out result: Int):
     result = args.__len__()
 
@@ -40,4 +46,4 @@ def main():
     g[Index(5, 6)]()
     n[count(1, 2, 3)]()
     var v = SIMD[DType.int32, 4](1, 2, 3, 4)
-    print(v.shuffle[mask=Index(3, 2, 1, 0)]())
+    print(v.shuffle[mask=reversed4()]())

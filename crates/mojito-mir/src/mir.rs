@@ -5524,6 +5524,8 @@ fn body_parameter_ty<P: DeclaredParam>(
     }
 }
 
+/// The declared list of the generic callable `callable`, or of the one a
+/// reference to it (a captured callable) refers to.
 fn generic_callable_param_decls(callable: &Ty) -> Vec<ParamDecl> {
     match callable.kind() {
         TyKind::GenericFunc(generic) => generic.decls.clone(),
@@ -5531,6 +5533,7 @@ fn generic_callable_param_decls(callable: &Ty) -> Vec<ParamDecl> {
             callable_bound: Some(bound),
             ..
         } => generic_callable_param_decls(bound),
+        TyKind::Ref(reference) => generic_callable_param_decls(&reference.referent),
         _ => Vec::new(),
     }
 }

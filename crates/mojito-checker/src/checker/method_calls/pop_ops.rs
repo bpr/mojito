@@ -238,7 +238,7 @@ impl Checker {
     /// its type names one. The verifier reads the attribute's type, as the
     /// pin's does: a closed type is a compile-time `!pop.array<n, index>`
     /// (a `#pop.array` attribute, or a constant holding one), and an open
-    /// one (`StaticTuple[SIMDLength, n]`'s storage) the instance lowers. A
+    /// one (`Array[SIMDLength, n]`'s storage) the instance lowers. A
     /// constant's lanes are the mask; any other attribute is a template's,
     /// which each instance closes and verifies.
     fn shuffle_mask(

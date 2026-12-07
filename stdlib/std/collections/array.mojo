@@ -164,14 +164,43 @@ struct Array[T: AnyType, length: Int](
                 init_with=lambda () -> Self.T: Self.T()
             )
 
-    # Upstream's body is `Self(fill_with=...)`, whose batched stores the
-    # bundle does not carry; this writes one copy per element.
     @inline(.always)
     def __init__(out self, *, fill: Self.T) where conforms_to(Self.T, Copyable):
-        self = Self(uninitialized=True)
+        self = Self(fill_with=lambda (_i: Int) -> Self.T: fill.copy())
+
+    @inline(.always)
+    def __init__(out self, *, fill_with_unrolled: Some[def[Int]() -> Self.T]):
+        """Constructs an array by calling `fill_with_unrolled[i]()` for each
+        index `i`.
+
+        Args:
+            fill_with_unrolled: A function parameterized on each index in
+                `[0, length)`, whose result is written to that position.
+        """
+        self = {uninitialized = True}
+        var ptr = self.unsafe_ptr()
+
+        comptime for i in range(Self.length):
+            ptr.unsafe_offset(i).unsafe_write(
+                init_with=lambda () {ref} -> Self.T: fill_with_unrolled[i]()
+            )
+
+    # Upstream's body unrolls batches of stores, which the bundle does not
+    # carry; this writes one element per iteration.
+    @inline(.always)
+    def __init__(out self, *, fill_with: Some[def(Int) -> Self.T]):
+        """Constructs an array by calling `fill_with(i)` for each index `i`.
+
+        Args:
+            fill_with: A function called with each index in `[0, length)`,
+                whose result is written to that position.
+        """
+        self = {uninitialized = True}
         var ptr = self.unsafe_ptr()
         for i in range(Self.length):
-            ptr.unsafe_offset(i).unsafe_write(copy=fill)
+            ptr.unsafe_offset(i).unsafe_write(
+                init_with=lambda () {ref} -> Self.T: fill_with(i)
+            )
 
     def __init__[
         *, __literal_size__: Int

@@ -10,7 +10,7 @@
 //!
 //! A `pop.simd.shuffle` op's mask may be known in the template, or an
 //! attribute it computes from its parameters (`_shuffle_list`'s
-//! `mask._mlir_value`), which the instance lowers to its lanes; and a width
+//! `mask._array`), which the instance lowers to its lanes; and a width
 //! the mask is checked against may be a binder. The instance runs that part
 //! of the op's verifier, as the pin's pass manager does. So does a `pop.array.get`
 //! or `pop.array.replace` whose index or array size a binder names.

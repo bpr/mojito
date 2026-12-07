@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `SIMD.shuffle[mask=…]()` and `shuffle[mask=…](other)` take a compile-time
+  `Array[SIMDLength, Self.length]` mask, as since upstream `d0a2992ebb`, which
+  removed the `IndexList` overloads; `_rotate_mask`, `_shift_mask`,
+  `reversed`, `join`, and `_shuffle_variadic` build their masks as `Array`s
+  as at the pin. `Array` gains upstream's `fill_with_unrolled=` and
+  `fill_with=` initializers. A function type's own parameter may be its type
+  alone (`def[Int]() -> T`); a `{ref}` capture of a read-only binding is an
+  immutable reference; a closure capturing a callable argument whose
+  contract names an enclosing binder (`F: def() -> T`) or takes
+  compile-time parameters (`wrap[0]()`) lowers; a lambda in a method's
+  `comptime` initializer packages with the library; and a failed `comptime
+  assert` is reported before a failure in what it guards (R2915).
 - `std.io` exports upstream's `IOError` and `IOErrorKind`, ported from
   `std/io/error.mojo` with its `enum` and `union`s: `last_os_error`, a
   custom error, `kind()`, a path subject, and the pin's `write` and `repr`

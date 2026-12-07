@@ -83,7 +83,18 @@ impl Specializer<'_> {
             dangling,
         };
         let frame = LoopFrame { template };
-        self.elaborate_in(blocks, &frame, bindings, &mut tables)?;
+        // An op past a `comptime assert` the instance fails may demand what
+        // the assertion guards (an inlined `_shuffle_list` reading the mask
+        // `_shuffle_variadic` asserted the count of): the assertion's
+        // failure is the instance's.
+        if let Err(error) = self.elaborate_in(blocks, &frame, bindings, &mut tables) {
+            return Err(
+                failure::failed_block_assert(blocks).map_or(error, |construct| MonoError {
+                    kind: MonoErrorKind::Instantiation,
+                    ..self.error(Some(template), construct)
+                }),
+            );
+        }
         if retired.is_empty() {
             return Ok(());
         }

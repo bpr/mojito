@@ -348,7 +348,7 @@ pub struct SignatureKey {
     /// Indexes of the explicit compile-time parameters that are packs
     /// (`*mask: SIMDLength`). Overloads may differ only there
     /// (`shuffle[*mask: SIMDLength](self, other: Self)` beside
-    /// `shuffle[mask: IndexList[…]](self, other: Self)`), so a pack is part of
+    /// `shuffle[mask: Array[SIMDLength, Self.length]](self, other: Self)`), so a pack is part of
     /// identity whatever the run-time parameters; the suffix stays empty for
     /// a signature without one.
     packs: Vec<usize>,
