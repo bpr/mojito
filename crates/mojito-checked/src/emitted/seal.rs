@@ -936,6 +936,10 @@ impl<'a> Seal<'a> {
                 body: self.spliced(body),
                 orelse: optional(orelse),
             },
+            CheckedStmtOp::Guard { cond, orelse } => CheckedStmtOp::Guard {
+                cond: self.condition(cond),
+                orelse: self.spliced(orelse),
+            },
             CheckedStmtOp::ComptimeFor {
                 var, iter, body, ..
             } => CheckedStmtOp::ComptimeFor {

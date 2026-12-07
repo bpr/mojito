@@ -86,6 +86,15 @@ fn elaborated_stmt(stmt: &Stmt, packs: Packs<'_>) -> Stmt {
             body: block(body, packs),
             orelse: opt_block(orelse.as_deref(), packs),
         },
+        StmtKind::Guard {
+            comptime,
+            cond,
+            orelse,
+        } => StmtKind::Guard {
+            comptime: *comptime,
+            cond: cond.clone(),
+            orelse: block(orelse, packs),
+        },
         // A `match` is checked whole; its case bodies elaborate as a
         // branch's do.
         StmtKind::Match { subject, cases } => StmtKind::Match {

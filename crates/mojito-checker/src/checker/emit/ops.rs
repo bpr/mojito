@@ -342,6 +342,12 @@ impl Ops<'_> {
                 fails: false,
             },
             StmtKind::Scope(body) => CheckedStmtOp::Scope(self.block(body)?),
+            StmtKind::Guard { cond, orelse, .. } => CheckedStmtOp::Guard {
+                cond: self.condition(cond)?,
+                orelse: self.block(orelse)?,
+            },
+            // The check proved the marker unreachable.
+            StmtKind::Unreachable { .. } => CheckedStmtOp::Pass,
             StmtKind::While { cond, body, orelse } => CheckedStmtOp::While {
                 cond: self.condition(cond)?,
                 body: self.block(body)?,

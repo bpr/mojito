@@ -4848,6 +4848,17 @@ commands before it did not. A starred sequence pattern adds no command
 kind: its from-end elements and its slice are reads of ordinary subscripts
 (`$match<id>[$match<id>.__len__() - k]`,
 `$match<id>[i:$match<id>.__len__() - k]`).
+A `guard` is upstream's `parseGuardStmt` emission: a `case` condition's
+anchor in the enclosing scope, then one `HirInstr::Match` whose case region
+tests the condition — the pattern's commands, or a boolean's `hlcf.if {
+yield } else { match.next }` — and ends `MatchComplete`, and whose else
+region holds the `else` block, sealed `Terminator::Unreachable` since the
+check proved it does not fall through. The regions push no name scope, so
+the bindings stay in the enclosing one for the rest of the block, as
+upstream's `installBindings` puts them; HIR slots are frame-wide, so the
+case region's declarations are the slots the continuation reads. A
+`comptime guard` reaches no phase past the parser, which nests the rest of
+its block as its `comptime if` arm.
 No HIR terminator jumps between blocks, so `Cfg::g` holds no edge. HIR
 lowers only a body's live statements (`CheckedTables::live_statements`):
 the statements after a `return`, `break`, `continue`, `raise`, a `comptime

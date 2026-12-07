@@ -286,7 +286,11 @@ fn retype_stmt(s: &mut Stmt, subs: TypeSubs) {
             }
             retype_expr(value, &inner);
         }
-        StmtKind::Return(None) | StmtKind::Pass | StmtKind::Break | StmtKind::Continue => {}
+        StmtKind::Return(None)
+        | StmtKind::Pass
+        | StmtKind::Unreachable { .. }
+        | StmtKind::Break
+        | StmtKind::Continue => {}
         StmtKind::Import { .. } | StmtKind::FromImport { .. } => {}
         StmtKind::SetPlace { place, value } | StmtKind::AugAssign { place, value, .. } => {
             retype_expr(place, subs);
@@ -329,6 +333,10 @@ fn retype_stmt(s: &mut Stmt, subs: TypeSubs) {
             if let Some(body) = orelse {
                 substitute_type_bindings_in_block(body, subs);
             }
+        }
+        StmtKind::Guard { cond, orelse, .. } => {
+            retype_condition(cond, subs);
+            substitute_type_bindings_in_block(orelse, subs);
         }
         StmtKind::For {
             target,

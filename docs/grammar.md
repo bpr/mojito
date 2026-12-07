@@ -60,8 +60,8 @@ and a `#` inside `( … )`/`[ … ]` is skipped like any other continuation whit
 Following the reference tree-sitter Mojo grammar, reserved words split into the ones Mojo
 **shares with Python** (`def return pass None and or not if elif else while for in break
 continue raise assert try except finally import from as`, plus the `True`/`False` literals) and
-the **Mojo-only** ones (`var struct trait comptime raises`, and upstream's
-`__generator_type` and `__is_run_in_comptime_interpreter`). `Token::keyword` is the single
+the **Mojo-only** ones (`var struct trait comptime raises guard`, and upstream's
+`__generator_type`, `__is_run_in_comptime_interpreter`, and the deprecated `__guard`). `Token::keyword` is the single
 lookup table. Soft/contextual words such as `mut` (in `mut self`) are **not** reserved — they
 lex as identifiers, so they stay usable as ordinary names, matching Mojo. `enum` and `union`
 are too: the lexer emits either keyword only where a statement starts with it followed by a
@@ -73,6 +73,8 @@ a variable, parameter, field, or imported name spelled by one is a parse
 error unless stropped (`` `match` ``), and declaration checking rejects a free
 or nested function named by one. A method may still be named `match` or
 `case`, and a member access (`s.match()`) still admits every one of them.
+`guard` is reserved the same way: `var guard = 1` and `def guard(...)` are
+parse errors, while a method or member named `guard` (`s.guard()`) parses.
 
 **Line joining.** A logical line may span several physical lines two ways. *Implicit*:
 inside `( … )` / `[ … ]` newlines and indentation are suppressed (the brackets carry the
@@ -138,12 +140,14 @@ compound_stmt:
     | enum_def
     | trait_def
     | if_stmt
+    | guard_stmt
     | while_stmt
     | for_stmt
     | match_stmt
     | with_stmt
     | try_stmt
     | comptime_if_stmt
+    | comptime_guard_stmt
     | comptime_for_stmt
     | comptime_match_stmt
 ```
@@ -867,6 +871,8 @@ elif_stmt:
 else_block: 'else' ':' block
 condition: expression | 'case' case_patterns '=' expression_list
 
+guard_stmt: 'guard' condition 'else' ':' block
+
 while_stmt: 'while' condition ':' block ['else' ':' block]
 
 for_stmt: 'for' loop_target 'in' expression ':' block ['else' ':' block]
@@ -891,7 +897,31 @@ iteration and runs its `else` on the first failure. A `comptime if`
 chain's `case` branch is built, as upstream checks it, as a `comptime match`
 over the value (`StmtKind::ComptimeMatch` with `if_case`): the pattern's case,
 then the rest of the chain as its `case _`. `while` / `for`
-support loop `else`; `break` bypasses it. A `for` target is upstream's
+support loop `else`; `break` bypasses it.
+
+A **`guard` statement** (`guard case (0, value) = pair else: return -1`,
+`guard n > 0 else: continue`) is upstream's `parseGuardStmt`: its
+continuation is the rest of the enclosing block, which runs when the
+condition holds, and its `else` block runs when it fails. A `case`
+condition's bindings land in the **enclosing** scope, so the statements after
+the guard see them and a name the scope already declares (before or after the
+guard) is a redefinition error; the `else` block does not see them. The
+`else` block must not fall through: the parser appends upstream's
+`hlcf.unreachable` marker with its fallthrough error (`StmtKind::Unreachable`)
+and the checker reports "guard 'else' block must not fall through" unless it
+returns, raises, breaks, continues, calls a `Never` function, or loops
+forever. `comptime guard cond else: …` is the compile-time form: the parser
+nests the rest of its block as the then-arm of a `comptime if` (a `comptime
+match` for a `case` condition), as upstream's `openComptimeGuards` does, so
+its bindings are compile-time values in a child scope, which may shadow; the
+fallthrough rule is judged on the source, whichever arm an instance selects.
+Rejected, as at the pin: a guard at module scope ("'guard' must be contained
+in a function", "'comptime guard' must be contained in a function"), a guard
+as a same-line suite (`if c: guard d else:`), and the deprecated `__guard`
+spelling and semicolon-separated clauses (`guard a; case .Some(x) = o else:`),
+which the pin still accepts with a warning.
+
+A `for` target is upstream's
 `parseTargetListExpr`: the destructuring `target_item` grammar of an
 assignment, where a comma list forms a tuple and a star is valid only inside a
 `[...]` display. Unlike an assignment, a bare `NAME` in a loop target always
@@ -1516,6 +1546,7 @@ like any list, over closed lists and over packs still open alike.
 
 ```
 comptime_if_stmt:  'comptime' if_stmt      # 'comptime' 'if' … 'elif' … 'else' …
+comptime_guard_stmt: 'comptime' guard_stmt # its continuation is the rest of the block
 comptime_for_stmt: 'comptime' for_stmt     # 'comptime' 'for' NAME 'in' expression ':' block
                                            # a destructuring target is a parse error
 comptime_assert_stmt: 'comptime' 'assert' expression [',' expression]

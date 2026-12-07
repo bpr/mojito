@@ -260,6 +260,7 @@ impl CheckedTables {
                     continue;
                 }
                 CheckedStmtOp::If { .. }
+                | CheckedStmtOp::Guard { .. }
                 | CheckedStmtOp::ComptimeIf { .. }
                 | CheckedStmtOp::While { .. }
                 | CheckedStmtOp::For { .. }

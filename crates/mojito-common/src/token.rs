@@ -315,6 +315,13 @@ pub enum Token {
     Trait,
     Comptime,
     Raises,
+    /// `guard`, the early-exit statement (`guard cond else: …`), stable
+    /// upstream since `4e3c928b6e`. A method or member may still be named
+    /// by it.
+    Guard,
+    /// `__guard`, upstream's deprecated experimental spelling of `guard`.
+    /// Reserved so it names nothing; the parser rejects the statement.
+    UnderscoreGuard,
     /// `enum`, the declaration of a sum type, as upstream's enum proposal
     /// spells it (the pinned Mojo spells it `__enum`). A contextual keyword:
     /// the lexer emits it only where a statement starts with `enum Name`, so
@@ -467,6 +474,8 @@ impl Token {
             "trait" => Self::Trait,
             "comptime" => Self::Comptime,
             "raises" => Self::Raises,
+            "guard" => Self::Guard,
+            "__guard" => Self::UnderscoreGuard,
             "__generator_type" => Self::GeneratorType,
             "__is_run_in_comptime_interpreter" => Self::IsRunInComptimeInterpreter,
             // Shared with Python
@@ -510,9 +519,11 @@ impl Token {
     }
 
     /// The spelling of a keyword that may still name a method or a member
-    /// (`class`, `del`, `match`, `yield`, `case`), or `None` for any other token.
+    /// (`class`, `del`, `match`, `yield`, `case`, `guard`), or `None` for any
+    /// other token.
     pub const fn member_name_keyword(&self) -> Option<&'static str> {
         Some(match self {
+            Self::Guard => "guard",
             Self::Class => "class",
             Self::Del => "del",
             Self::Match => "match",

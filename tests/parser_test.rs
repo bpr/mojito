@@ -6105,3 +6105,117 @@ fn annotation_method_call_is_its_expression() {
     };
     assert_eq!(methods[0].ret, Some(parse_expr("Self.make()")));
 }
+
+// --- `guard` ---
+
+#[test]
+fn guard_keeps_its_continuation_as_siblings_and_marks_its_else() {
+    let stmts = parse(
+        "def f(p: Tuple[Int, Int], c: Bool) -> Int:\n    guard c else: return 0\n    guard case (0, v) = p else:\n        return -1\n    return v\n",
+    );
+    let StmtKind::Def { body, .. } = &stmts[0].kind else {
+        panic!("expected a def");
+    };
+    assert_eq!(body.len(), 3);
+    let StmtKind::Guard {
+        comptime: false,
+        cond: Condition::Expr(_),
+        orelse,
+    } = &body[0].kind
+    else {
+        panic!("expected a boolean guard");
+    };
+    assert!(matches!(orelse[0].kind, StmtKind::Return(Some(_))));
+    assert!(matches!(
+        &orelse[1].kind,
+        StmtKind::Unreachable { fallthrough_error }
+            if fallthrough_error == "guard 'else' block must not fall through"
+    ));
+    assert!(matches!(
+        &body[1].kind,
+        StmtKind::Guard {
+            comptime: false,
+            cond: Condition::Case { .. },
+            ..
+        }
+    ));
+    assert!(matches!(body[2].kind, StmtKind::Return(Some(_))));
+}
+
+#[test]
+fn comptime_guard_nests_the_rest_of_its_block() {
+    let stmts = parse(
+        "def f[n: Int, p: Tuple[Int, Int]]() -> Int:\n    var x = 1\n    comptime guard n > 0 else:\n        return 0\n    x += 1\n    comptime guard case (0, v) = p else:\n        return -1\n    return x + v\n",
+    );
+    let StmtKind::Def { body, .. } = &stmts[0].kind else {
+        panic!("expected a def");
+    };
+    assert_eq!(body.len(), 2);
+    let StmtKind::ComptimeIf {
+        branches,
+        orelse: Some(orelse),
+    } = &body[1].kind
+    else {
+        panic!("expected the boolean guard as a comptime if");
+    };
+    assert!(matches!(
+        orelse.last().map(|s| &s.kind),
+        Some(StmtKind::Unreachable { .. })
+    ));
+    let then = &branches[0].1;
+    assert_eq!(then.len(), 2);
+    let StmtKind::ComptimeMatch {
+        cases,
+        if_case: true,
+        ..
+    } = &then[1].kind
+    else {
+        panic!("expected the case guard as a comptime match");
+    };
+    assert!(matches!(cases[0].body[0].kind, StmtKind::Return(Some(_))));
+    assert!(matches!(&cases[1].pattern.kind, MatchPatternKind::Wildcard));
+}
+
+#[test]
+fn guard_rejects_what_the_pin_rejects_or_deprecates() {
+    for (source, message) in [
+        (
+            "def f(c: Bool) -> Int:\n    __guard c else:\n        return 0\n    return 1\n",
+            "'__guard' is deprecated; use 'guard'",
+        ),
+        (
+            "def f(c: Bool, d: Bool) -> Int:\n    guard c; d else:\n        return 0\n    return 1\n",
+            "semicolon-separated clauses in 'if' and 'guard' statements are deprecated",
+        ),
+        (
+            "def f(c: Bool, d: Bool) -> Int:\n    if c: guard d else:\n        return 1\n    return 0\n",
+            "'guard' statement must be on its own line",
+        ),
+        (
+            "comptime N = 1\nguard N > 0 else:\n    pass\n",
+            "'guard' must be contained in a function",
+        ),
+        (
+            "comptime N = 1\ncomptime guard N > 0 else:\n    pass\n",
+            "'comptime guard' must be contained in a function",
+        ),
+        (
+            "def f():\n    var guard = 1\n",
+            "Expected identifier after 'var'",
+        ),
+    ] {
+        let error = mojito::parse(source).expect_err(source);
+        assert!(error.to_string().contains(message), "{source}: {error}");
+    }
+}
+
+#[test]
+fn guard_may_name_a_method() {
+    let stmts = parse(
+        "struct S:\n    def guard(self) -> Int:\n        return 4\ndef main():\n    print(S().guard())\n",
+    );
+    let StmtKind::Struct { methods, .. } = &stmts[0].kind else {
+        panic!("expected a struct");
+    };
+    assert_eq!(methods[0].name, "guard");
+}

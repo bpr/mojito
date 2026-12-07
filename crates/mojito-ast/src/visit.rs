@@ -181,6 +181,16 @@ pub fn walk_stmt<V: Visitor>(visitor: &mut V, statement: &Stmt) {
             walk_condition(visitor, cond, body);
             walk_optional_block(visitor, orelse.as_deref());
         }
+        // A guard's bindings scope over its continuation, the statements
+        // after it, which belong to the enclosing block's walk; its `else`
+        // does not see them.
+        StmtKind::Guard { cond, orelse, .. } => {
+            walk_expr(visitor, cond.value());
+            if let Some(pattern) = cond.pattern() {
+                walk_pattern(visitor, pattern);
+            }
+            walk_block(visitor, orelse);
+        }
         StmtKind::ComptimeAssert { cond, message } | StmtKind::Assert { cond, message } => {
             walk_expr(visitor, cond);
             if let Some(message) = message {
@@ -240,6 +250,7 @@ pub fn walk_stmt<V: Visitor>(visitor: &mut V, statement: &Stmt) {
         | StmtKind::Import { .. }
         | StmtKind::FromImport { .. }
         | StmtKind::Pass
+        | StmtKind::Unreachable { .. }
         | StmtKind::Break
         | StmtKind::Continue => {}
     }
@@ -919,6 +930,10 @@ pub fn walk_stmt_mut<V: MutVisitor>(visitor: &mut V, statement: &mut Stmt) {
                 walk_block_mut(visitor, body);
             }
         }
+        StmtKind::Guard { cond, orelse, .. } => {
+            walk_condition_mut(visitor, cond);
+            walk_block_mut(visitor, orelse);
+        }
         StmtKind::ComptimeAssert { cond, message } | StmtKind::Assert { cond, message } => {
             walk_expr_mut(visitor, cond);
             if let Some(message) = message {
@@ -1063,6 +1078,7 @@ pub fn walk_stmt_mut<V: MutVisitor>(visitor: &mut V, statement: &mut Stmt) {
         | StmtKind::Import { .. }
         | StmtKind::FromImport { .. }
         | StmtKind::Pass
+        | StmtKind::Unreachable { .. }
         | StmtKind::Break
         | StmtKind::Continue => {}
     }

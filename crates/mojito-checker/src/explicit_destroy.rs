@@ -1289,6 +1289,15 @@ fn check_stmt(
             env.check_current_scope()?;
             return Ok(None);
         }
+        // The check proved no path reaches upstream's `hlcf.unreachable`.
+        StmtKind::Unreachable { .. } => return Ok(None),
+        // A guard's condition runs first; its `else` leaves from there, and
+        // the continuation goes on from the same state.
+        StmtKind::Guard { cond, orelse, .. } => {
+            check_expr(cond.value(), &mut env, node_facts, types)?;
+            finish_statement(&mut env, types)?;
+            check_block(orelse, env.clone(), true, node_facts, deletability, types)?;
+        }
         // A nested function's parameters and locals carry their own
         // obligations; its captures never move the enclosing values.
         StmtKind::Def { .. } => check_def(stmt, node_facts, deletability, types, &env)?,

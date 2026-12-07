@@ -640,6 +640,12 @@ fn collect_bound_names<'a>(body: &'a [Stmt], names: &mut HashSet<&'a str>) {
                     collect_bound_names(block, names);
                 }
             }
+            StmtKind::Guard { cond, orelse, .. } => {
+                if let Some(pattern) = cond.pattern() {
+                    names.extend(pattern.bindings().into_iter().map(|(name, _)| name));
+                }
+                collect_bound_names(orelse, names);
+            }
             StmtKind::With { body, .. } => {
                 collect_bound_names(body, names);
             }
@@ -732,6 +738,12 @@ fn remove_bound_names(body: &[Stmt], names: &mut HashMap<String, String>) {
                 if let Some(block) = orelse {
                     remove_bound_names(block, names);
                 }
+            }
+            StmtKind::Guard { cond, orelse, .. } => {
+                for (name, _) in cond.pattern().map(|p| p.bindings()).unwrap_or_default() {
+                    names.remove(name);
+                }
+                remove_bound_names(orelse, names);
             }
             StmtKind::With { body, .. } => {
                 remove_bound_names(body, names);
@@ -832,7 +844,9 @@ fn program_uses_kwargs(program: &[Stmt]) -> bool {
         StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => {
             program_uses_kwargs(body) || orelse.as_deref().is_some_and(program_uses_kwargs)
         }
-        StmtKind::ComptimeFor { body, .. } => program_uses_kwargs(body),
+        StmtKind::ComptimeFor { body, .. } | StmtKind::Guard { orelse: body, .. } => {
+            program_uses_kwargs(body)
+        }
         _ => false,
     })
 }
@@ -1961,7 +1975,9 @@ impl<'p> Linker<'p> {
                     self.resolve_scoped_imports(block, dir, importer, bindings, namespaces)?;
                 }
             }
-            StmtKind::ComptimeFor { body, .. } | StmtKind::With { body, .. } => {
+            StmtKind::ComptimeFor { body, .. }
+            | StmtKind::With { body, .. }
+            | StmtKind::Guard { orelse: body, .. } => {
                 self.resolve_scoped_imports(body, dir, importer, bindings, namespaces)?;
             }
             StmtKind::Try {
@@ -2484,13 +2500,7 @@ fn rewrite_stmt(
                 rewrite_type_param(tp, names, namespaces);
             }
             for p in &mut *params {
-                rewrite_expr(&mut p.ty, names, namespaces);
-                for origin in p.origin.iter_mut().flatten() {
-                    rewrite_expr(origin, names, namespaces);
-                }
-                if let Some(v) = &mut p.default {
-                    rewrite_expr(v, names, namespaces);
-                }
+                rewrite_fn_param(p, names, namespaces);
             }
             if let Some(error) = raises_type {
                 rewrite_expr(error, names, namespaces);
@@ -2584,13 +2594,7 @@ fn rewrite_stmt(
                     rewrite_type_param(parameter, names, namespaces);
                 }
                 for p in &mut m.params {
-                    rewrite_expr(&mut p.ty, names, namespaces);
-                    for origin in p.origin.iter_mut().flatten() {
-                        rewrite_expr(origin, names, namespaces);
-                    }
-                    if let Some(v) = &mut p.default {
-                        rewrite_expr(v, names, namespaces);
-                    }
+                    rewrite_fn_param(p, names, namespaces);
                 }
                 for origin in m.self_origin.iter_mut().flatten() {
                     rewrite_expr(origin, names, namespaces);
@@ -2701,6 +2705,10 @@ fn rewrite_stmt(
             rewrite_program(body, names, namespaces);
             rewrite_program(orelse.as_deref_mut().unwrap_or_default(), names, namespaces);
         }
+        StmtKind::Guard { cond, orelse, .. } => {
+            rewrite_condition(cond, names, namespaces);
+            rewrite_program(orelse, names, namespaces);
+        }
         StmtKind::ComptimeAssert { cond, message } => {
             rewrite_expr(cond, names, namespaces);
             if let Some(message) = message {
@@ -2765,6 +2773,22 @@ fn rewrite_stmt(
 
 /// Rewrite trait method `m`'s signature, parameter defaults, and default
 /// body to the linked names.
+/// A `def`'s or method's parameter: its type, origins, and default, all
+/// read in the declaration's own binders.
+fn rewrite_fn_param(
+    p: &mut mojito_ast::ast::FnParam,
+    names: &HashMap<String, String>,
+    namespaces: &HashMap<String, HashMap<String, String>>,
+) {
+    rewrite_expr(&mut p.ty, names, namespaces);
+    for origin in p.origin.iter_mut().flatten() {
+        rewrite_expr(origin, names, namespaces);
+    }
+    if let Some(v) = &mut p.default {
+        rewrite_expr(v, names, namespaces);
+    }
+}
+
 fn rewrite_trait_method(
     m: &mut mojito_ast::ast::TraitMethod,
     names: &HashMap<String, String>,

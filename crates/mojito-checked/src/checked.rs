@@ -3093,6 +3093,15 @@ pub enum CheckedStmtOp {
         branches: Vec<(CheckedCondition, Vec<CheckedStmtId>)>,
         orelse: Option<Vec<CheckedStmtId>>,
     },
+    /// `guard cond else: orelse`, upstream's one-case `hlcf.match` whose
+    /// case region tests the condition and whose else region is the `else`
+    /// block, which does not fall through. A `case` condition's bindings
+    /// belong to the enclosing block, whose later statements are the
+    /// guard's continuation.
+    Guard {
+        cond: CheckedCondition,
+        orelse: Vec<CheckedStmtId>,
+    },
     While {
         cond: CheckedCondition,
         body: Vec<CheckedStmtId>,
@@ -3237,7 +3246,7 @@ impl CheckedStmtOp {
             Self::ComptimeAssert { cond, message, .. } => {
                 std::iter::once(*cond).chain(*message).collect()
             }
-            Self::While { cond, .. } => cond.expressions(),
+            Self::While { cond, .. } | Self::Guard { cond, .. } => cond.expressions(),
             Self::Return(value) => value.iter().copied().collect(),
             Self::With { items, .. } => items.iter().map(|item| item.context).collect(),
             Self::Import { .. }
@@ -3284,6 +3293,11 @@ impl CheckedStmtOp {
                 .into_iter()
                 .chain(std::iter::once(body.as_slice()))
                 .chain(orelse.as_deref())
+                .collect(),
+            Self::Guard { cond, orelse } => cond
+                .statements()
+                .into_iter()
+                .chain(std::iter::once(orelse.as_slice()))
                 .collect(),
             Self::For { body, orelse, .. } => std::iter::once(body.as_slice())
                 .chain(orelse.as_deref())
@@ -3523,6 +3537,10 @@ impl CheckedStmtOp {
                 body: block(map, body),
                 orelse: optional_block(map, orelse),
             },
+            Self::Guard { cond, orelse } => Self::Guard {
+                cond: cond.map_operands(map),
+                orelse: block(map, orelse),
+            },
             Self::Match {
                 anchor,
                 cases: arms,
@@ -3618,6 +3636,7 @@ impl CheckedStmtOp {
             Self::ComptimeAssert { .. } => "ComptimeAssert",
             Self::ComptimeMatch { .. } => "ComptimeMatch",
             Self::If { .. } => "If",
+            Self::Guard { .. } => "Guard",
             Self::While { .. } => "While",
             Self::Match { .. } => "Match",
             Self::For { .. } => "For",

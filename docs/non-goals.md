@@ -91,9 +91,11 @@ payload-carrying cases with `union`, as upstream's enum proposal
 pinned Mojo implements one declaration for both under its experimental
 keyword `__enum` (owner's decisions, 2026-10-25 and 2026-11-15). Upstream's
 newer sources spell the proposal's declarations `__enum` and `__union`;
-Mojito spells them without the leading underscores, and will spell the
-proposal's guards `guard` the same way. Every `enum` and `union` program
-is rejected at the pin, and Mojito does not accept `__enum` or `__union`.
+Mojito spells them without the leading underscores. Every `enum` and
+`union` program is rejected at the pin, and Mojito does not accept `__enum`
+or `__union`. The proposal's `guard` statement is no extension: upstream
+stabilized it as `guard` in `4e3c928b6e`, and Mojito rejects the `__guard`
+spelling the pin keeps only as a deprecated one.
 
 - The storage follows the pin's `__enum` (`docs/notes/enums.md`): an enum
   case is the pin's case without a payload, and a union case one with a

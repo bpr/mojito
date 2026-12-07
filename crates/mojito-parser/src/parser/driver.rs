@@ -170,8 +170,8 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
 }
 
 /// Upstream requires a `comptime if`, a `comptime match`, a `comptime
-/// assert`, or an `assert` to sit inside a function, with its own wording
-/// for each. The walk stops at every `def`, so
+/// assert`, an `assert`, or a `guard` or `comptime guard` to sit inside a
+/// function, with its own wording for each. The walk stops at every `def`, so
 /// a function body — including a nested one — keeps the form. A struct or
 /// trait body holds members rather than statements; its member parser
 /// rejects the assertion itself (`comptime_assert_outside_function`,
@@ -196,6 +196,11 @@ fn reject_comptime_statement_outside_function(statement: &Stmt) -> Result<(), Pa
             Err(comptime_assert_outside_function().at(statement.span))
         }
         StmtKind::Assert { .. } => Err(assert_outside_function().at(statement.span)),
+        StmtKind::Guard { comptime, .. } => Err(ParseError::Message(format!(
+            "'{}guard' must be contained in a function",
+            if *comptime { "comptime " } else { "" }
+        ))
+        .at(statement.span)),
         // A `def`'s body is exactly where the form belongs.
         StmtKind::Def { .. } => Ok(()),
         StmtKind::If { branches, orelse } => {

@@ -2880,27 +2880,6 @@ Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2900 Mojito has no `guard` statement**
-
-  Upstream stabilized `guard` in `4e3c928b6e` (2026-11-25):
-  `guard case .some(x) = o else: return -1` binds `x` on the normal path,
-  `guard cond else:` exits early, and `comptime guard` is the compile-time
-  form. The `else` body must not fall through. Mojito rejects both forms
-  at the parse.
-  - Probe: `guard case .some(x) = o else: return -1` then `return x * 2`,
-    and `comptime guard n > 0 else: return 0`.
-  - Upstream keeps the experimental `__guard` as a deprecated spelling.
-    Mojito accepts only `guard`, so the guards paragraph of
-    `docs/non-goals.md` §`enum` and `union` follow upstream's enum
-    proposal is updated, since `guard` is no longer an extension.
-  - Upstream's `b18f7663df` keeps temporaries a guard binding refers to
-    alive, and `98d4040558` fixes the reachability after one.
-  - Semicolon-separated clauses (`guard a; case .some(x) = o else:`) are
-    deprecated at the pin (`a0cd4ad50a`) and are not followed.
-  - Update `docs/grammar.md` first.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R2947 A bare `raise` in an `except` clause does not parse**
 
   The pin re-raises the error the enclosing handler caught
@@ -3491,6 +3470,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `conformance/probes/match_cluster_unspelled_members.mojo` warns
     at its third case's body, the second residual of a group whose first
     always matches.
+  - Probe: `guard case (a, b) = p else: return 0` over a `Tuple[Int, Int]`
+    warns `unreachable code after match that always completes` at the
+    `else` block's `return`, the irrefutable pattern's dead else region.
   - The same missing pass leaves a dead region live for the move scan:
     `lowerLITLoop` follows a loop whose body never breaks with
     `hlcf.unreachable`, and `while True` never breaks once its condition's

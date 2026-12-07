@@ -816,7 +816,9 @@ impl Checker {
     /// enclosing function's declared return type (or `None` at module level);
     /// `in_loop` is true inside a `while`/`for` body (gating `break`/`continue`).
     /// A `comptime assert` makes its condition known to the statements after
-    /// it, to the end of this block alone.
+    /// it, to the end of this block alone. An `hlcf.unreachable` marker is
+    /// rejected with its fallthrough error when the statements before it
+    /// may complete normally.
     pub(super) fn check_block(
         &mut self,
         stmts: &[Stmt],
@@ -824,7 +826,15 @@ impl Checker {
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let mut asserted = 0;
-        let result = stmts.iter().try_for_each(|stmt| {
+        let result = stmts.iter().enumerate().try_for_each(|(index, stmt)| {
+            if let StmtKind::Unreachable { fallthrough_error } = &stmt.kind {
+                self.emitter.get_mut().enter_statement(stmt);
+                let reach = |stmt: &Stmt| self.stmt_reach(stmt);
+                if !super::declarations::definitely_exits(&stmts[..index], &reach) {
+                    return Err(TypeError::FallthroughError(fallthrough_error.clone()));
+                }
+                return Ok(());
+            }
             if let StmtKind::ComptimeAssert { cond, message } = &stmt.kind {
                 self.emitter.get_mut().enter_statement(stmt);
                 let constraint = self.check_comptime_assert(cond, message.as_ref())?;
@@ -2339,6 +2349,18 @@ impl Checker {
             StmtKind::If { branches, orelse } => {
                 self.check_conditional(branches, orelse.as_deref(), ret, in_loop, false)
             }
+            StmtKind::Guard {
+                comptime: false,
+                cond,
+                orelse,
+            } => self.check_guard(cond, orelse, ret, in_loop),
+            // The parser nests a `comptime guard`'s continuation into a
+            // `comptime if` everywhere but at module scope, which it rejects.
+            StmtKind::Guard { comptime: true, .. } => Err(TypeError::InvariantViolation(
+                "a 'comptime guard' reached the check unnested".into(),
+            )),
+            // The marker is judged by `check_block`, against its block.
+            StmtKind::Unreachable { .. } => Ok(()),
 
             StmtKind::Match { subject, cases } => {
                 self.check_match(stmt, subject, cases, ret, in_loop)
@@ -4042,7 +4064,10 @@ impl Checker {
             ));
         }
         reject_default_lambdas(params)?;
-        if RESERVED_FUNCTION_NAMES.contains(&name.as_str()) {
+        // A keyword that may still name a method names no free function.
+        if mojito_common::token::Token::keyword(name)
+            .is_some_and(|keyword| keyword.member_name_keyword().is_some())
+        {
             return Err(TypeError::ReservedName(name.clone()));
         }
         super::declarations::check_operator_function(name)?;
@@ -5073,8 +5098,6 @@ impl Checker {
         .map(Some)
     }
 }
-
-const RESERVED_FUNCTION_NAMES: &[&str] = &["class", "del", "match", "yield", "case"];
 
 /// Rejects a lambda in any of `params`' defaults: a default is inferred
 /// without scoped pre-registration, so a lambda there has no declaration

@@ -3035,6 +3035,7 @@ impl<'a> Flatten<'a> {
             // they never arrive here wrapped in a `HirInstr::Stmt`.
             (
                 CheckedStmtOp::If { .. }
+                | CheckedStmtOp::Guard { .. }
                 | CheckedStmtOp::While { .. }
                 | CheckedStmtOp::For { .. }
                 | CheckedStmtOp::Scope(_)

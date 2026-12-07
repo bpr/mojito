@@ -12195,3 +12195,58 @@ def main():
 ";
     check_with_std(source).expect("the program checks");
 }
+
+// --- `guard` ---
+
+#[test]
+fn guard_bindings_reach_the_continuation_and_else_may_leave_any_way() {
+    ok_std(
+        "from std.os import abort\n\
+         def f(p: Tuple[Int, Int]) -> Int:\n    guard case (0, v) = p else:\n        return -1\n    return v\n\
+         def g(n: Int) raises -> Int:\n    guard n > 0 else:\n        raise \"no\"\n    return n\n\
+         def h(n: Int) -> Int:\n    guard n > 0 else:\n        abort(\"no\")\n    return n\n\
+         def k(n: Int) -> Int:\n    guard n > 0 else:\n        while True:\n            pass\n    return n\n\
+         def loops() -> Int:\n    var total = 0\n    for i in range(6):\n        guard i % 2 == 0 else:\n            continue\n        guard i < 5 else:\n            break\n        total += i\n    return total\n",
+    );
+}
+
+#[test]
+fn guard_else_must_not_fall_through() {
+    let message = "guard 'else' block must not fall through";
+    assert_eq!(
+        err_std("def f(x: Int) -> Int:\n    guard case 0 = x else:\n        pass\n    return x\n"),
+        TypeError::FallthroughError(message.into())
+    );
+    assert_eq!(
+        err_std(
+            "def f[n: Int]() -> Int:\n    comptime guard n > 0 else:\n        pass\n    return n\n"
+        ),
+        TypeError::FallthroughError(message.into())
+    );
+}
+
+#[test]
+fn guard_bindings_belong_to_the_enclosing_scope_but_not_the_else() {
+    assert_eq!(
+        err_std(
+            "def f(p: Tuple[Int, Int]) -> Int:\n    var v = 5\n    guard case (0, v) = p else:\n        return -1\n    return v\n"
+        ),
+        TypeError::Redeclaration("v".into())
+    );
+    assert_eq!(
+        err_std(
+            "def f(p: Tuple[Int, Int]) -> Int:\n    guard case (0, v) = p else:\n        return -1\n    var v = 3\n    return v\n"
+        ),
+        TypeError::Redeclaration("v".into())
+    );
+    assert_eq!(
+        err_std(
+            "def f(p: Tuple[Int, Int]) -> Int:\n    guard case (0, v) = p else:\n        return v\n    return v\n"
+        ),
+        TypeError::UndefinedVariable("v".into())
+    );
+    assert_eq!(
+        err_std("def f(c: Bool) -> Int:\n    guard c else:\n        return 0\n"),
+        TypeError::MissingReturn("f".into())
+    );
+}

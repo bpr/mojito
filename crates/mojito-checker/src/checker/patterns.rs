@@ -62,7 +62,8 @@ use super::desugar::Synth;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{
-    BindingMode, DestructureTargetKind, MatchCase, MatchPattern, MatchPatternKind, SequencePattern,
+    BindingMode, Condition, DestructureTargetKind, MatchCase, MatchPattern, MatchPatternKind,
+    SequencePattern,
 };
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
@@ -145,34 +146,86 @@ impl Checker {
         ret: Option<&Ty>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
+        self.push_scope();
+        let checked = self.check_case_test(
+            pattern,
+            value,
+            (ret, in_loop),
+            |_| Ok(()),
+            |this| this.check_block(body, ret, in_loop),
+        );
+        self.pop_scope();
+        checked
+    }
+
+    /// `guard cond else: orelse`, upstream's `parseGuardStmt`: the
+    /// condition is tested in the current scope, so a `case` condition's
+    /// bindings land there for the continuation, and a name the scope
+    /// already declares is a redefinition. The `else` block is checked in
+    /// a child scope before the bindings exist, and since it does not fall
+    /// through (its `hlcf.unreachable` marker says so), the definite
+    /// initialization after the guard is the state after the condition.
+    pub(super) fn check_guard(
+        &mut self,
+        cond: &Condition,
+        orelse: &[Stmt],
+        ret: Option<&Ty>,
+        in_loop: bool,
+    ) -> Result<(), TypeError> {
+        let check_else = |this: &mut Self| {
+            let after = this.uninitialized.borrow().clone();
+            let checked = this.check_scoped_block(orelse, ret, in_loop);
+            *this.uninitialized.borrow_mut() = after;
+            checked
+        };
+        match cond {
+            Condition::Expr(value) => {
+                self.register_named_bindings(value)?;
+                self.expect_bool(value, "guard condition")?;
+                check_else(self)
+            }
+            Condition::Case { pattern, value } => {
+                self.check_case_test(pattern, value, (ret, in_loop), check_else, |_| Ok(()))
+            }
+        }
+    }
+
+    /// One `case pattern = value` test in the current scope: anchor the
+    /// value, run `unbound` before the pattern binds anything, compile the
+    /// pattern in upstream's consuming mode (as an unguarded case), run
+    /// `bound` with its bindings in scope, and record the one-case plan at
+    /// the value.
+    fn check_case_test(
+        &mut self,
+        pattern: &MatchPattern,
+        value: &Expr,
+        (ret, in_loop): (Option<&Ty>, bool),
+        unbound: impl FnOnce(&mut Self) -> Result<(), TypeError>,
+        bound: impl FnOnce(&mut Self) -> Result<(), TypeError>,
+    ) -> Result<(), TypeError> {
         let synth = Synth::for_pattern(pattern, value.source.clone());
         let name = format!("$case{}", synth.parent().0);
         let read_only = !binds_by_reference(pattern);
         let paths = PathTable::new(!read_only);
-        self.push_scope();
-        let checked = self
-            .anchor_subject(&synth, &name, value, read_only, ret, in_loop)
-            .and_then(|(anchor, ty, temporary)| {
-                let anchored =
-                    Anchored::of(temporary, || self.infer_reference_value(value).is_none());
-                let subject = MatchSubject::root(&synth, &paths, &name, ty, anchored);
-                let commands = self.compile_case_pattern(pattern, &subject, false)?;
-                self.check_block(body, ret, in_loop)?;
-                let (program, reads, _) = commands.into_parts();
-                let plan = MatchPlan {
-                    anchor: Some(self.emitted_statement(&anchor)?),
-                    cases: vec![program],
-                    reads: vec![reads],
-                    emission: MatchEmission::default(),
-                    conditions: Vec::new(),
-                    concluded: false,
-                    unreachable: Vec::new(),
-                };
-                self.record_at(value.source_span()).match_plan = Some(plan);
-                Ok(())
-            });
-        self.pop_scope();
-        checked
+        let (anchor, ty, temporary) =
+            self.anchor_subject(&synth, &name, value, read_only, ret, in_loop)?;
+        let anchored = Anchored::of(temporary, || self.infer_reference_value(value).is_none());
+        unbound(self)?;
+        let subject = MatchSubject::root(&synth, &paths, &name, ty, anchored);
+        let commands = self.compile_case_pattern(pattern, &subject, false)?;
+        bound(self)?;
+        let (program, reads, _) = commands.into_parts();
+        let plan = MatchPlan {
+            anchor: Some(self.emitted_statement(&anchor)?),
+            cases: vec![program],
+            reads: vec![reads],
+            emission: MatchEmission::default(),
+            conditions: Vec::new(),
+            concluded: false,
+            unreachable: Vec::new(),
+        };
+        self.record_at(value.source_span()).match_plan = Some(plan);
+        Ok(())
     }
 
     /// Declare the hidden `name` over `subject` in the current scope: a

@@ -2185,6 +2185,25 @@ pub enum StmtKind {
         branches: Vec<(Condition, Vec<Stmt>)>,
         orelse: Option<Vec<Stmt>>,
     },
+    /// `guard cond else: <orelse>` — upstream's `parseGuardStmt`. Its
+    /// continuation is the statements after it in its block, which run when
+    /// `cond` holds; `orelse` runs when it fails and ends in an
+    /// [`StmtKind::Unreachable`] marker, since it must not fall through. A
+    /// `case` condition's bindings belong to the enclosing scope. The parser
+    /// nests a `comptime guard`'s continuation into the `comptime if` (or
+    /// `comptime match`) upstream's `openComptimeGuards` builds, so one with
+    /// `comptime` set survives only at module scope, where the parser
+    /// rejects it.
+    Guard {
+        comptime: bool,
+        cond: Condition,
+        orelse: Vec<Stmt>,
+    },
+    /// Upstream's `hlcf.unreachable` with a `fallthroughError`: the end of a
+    /// block that must not complete normally, such as a `guard`'s `else`.
+    /// The checker reports `fallthrough_error` when the statements before it
+    /// may reach it; otherwise it has no effect.
+    Unreachable { fallthrough_error: String },
     /// `while cond: <body>`
     While {
         cond: Condition,
@@ -3152,7 +3171,9 @@ pub fn lambdas_in_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
                 lambdas_in_condition(cond, out);
             }
         }
-        StmtKind::While { cond, .. } => lambdas_in_condition(cond, out),
+        StmtKind::While { cond, .. } | StmtKind::Guard { cond, .. } => {
+            lambdas_in_condition(cond, out);
+        }
         StmtKind::ComptimeAssert { cond, message } | StmtKind::Assert { cond, message } => {
             lambdas_in_expr(cond, out);
             if let Some(message) = message {
@@ -3191,6 +3212,7 @@ pub fn lambdas_in_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
         | StmtKind::Import { .. }
         | StmtKind::FromImport { .. }
         | StmtKind::Pass
+        | StmtKind::Unreachable { .. }
         | StmtKind::Break
         | StmtKind::Continue => {}
     }
@@ -3620,6 +3642,10 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                         self.block(body);
                     }
                 }
+                StmtKind::Guard { cond, orelse, .. } => {
+                    self.condition(cond);
+                    self.block(orelse);
+                }
                 StmtKind::ComptimeAssert { cond, message } | StmtKind::Assert { cond, message } => {
                     self.expr(cond);
                     if let Some(message) = message {
@@ -3818,6 +3844,7 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                 | StmtKind::Import { .. }
                 | StmtKind::FromImport { .. }
                 | StmtKind::Pass
+                | StmtKind::Unreachable { .. }
                 | StmtKind::Break
                 | StmtKind::Continue => {}
             }

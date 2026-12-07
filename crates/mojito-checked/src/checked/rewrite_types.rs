@@ -1001,6 +1001,7 @@ impl RewriteTypes for CheckedStmtOp {
                 body: _,
                 orelse: _,
             }
+            | Self::Guard { cond: _, orelse: _ }
             | Self::Match {
                 anchor: _,
                 cases: _,

@@ -251,6 +251,7 @@ fn child_blocks(stmt: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
         StmtKind::ComptimeFor { body, .. }
         | StmtKind::With { body, .. }
         | StmtKind::Scope(body)
+        | StmtKind::Guard { orelse: body, .. }
         | StmtKind::Def { body, .. } => vec![body],
         StmtKind::Match { cases, .. } | StmtKind::ComptimeMatch { cases, .. } => {
             cases.iter_mut().map(|case| &mut case.body).collect()

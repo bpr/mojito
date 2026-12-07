@@ -3360,6 +3360,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- The `guard` statement, stable upstream since `4e3c928b6e`: `guard cond
+  else: …` and `guard case pattern = value else: …` run the rest of their
+  block when the condition holds and the `else` block, which must not fall
+  through, when it fails. A `case` guard's bindings belong to the
+  enclosing scope, so the rest of the block reads them and a name the
+  scope already declares is a redefinition. `comptime guard` nests the
+  rest of its block as its `comptime if` arm, as upstream does. `guard` is
+  a reserved word that a method may still use as its name; the deprecated
+  `__guard` spelling and semicolon-separated clauses are rejected (R2900).
+
 - A `try` takes several `except` clauses, as the pin does since upstream
   `68718f4f63`: each raise enters the first clause that takes its type.
   `except T as e:` takes an error that converts implicitly to `T`, the

@@ -62,7 +62,14 @@ impl BodyParam<'_> {
 }
 
 pub(super) fn definitely_returns(body: &[Stmt], reach: &dyn Fn(&Stmt) -> StmtReach) -> bool {
-    body.iter().any(|stmt| stmt_returns(stmt, reach))
+    block_leaves(body, reach, false)
+}
+
+/// Whether `body` never completes normally, a `break` or `continue` of an
+/// enclosing loop leaving it as a `return` does: what a `guard`'s `else`
+/// must do before its `hlcf.unreachable` marker.
+pub(super) fn definitely_exits(body: &[Stmt], reach: &dyn Fn(&Stmt) -> StmtReach) -> bool {
+    block_leaves(body, reach, true)
 }
 
 /// Whether a receiver of `convention` under the `ref` clause `origin` is
@@ -162,13 +169,24 @@ pub(super) fn unify_through_callable_bounds(
     Ok(())
 }
 
-/// Whether `stmt` never completes normally. `reach` gives a `match`
-/// statement's coverage facts: whether its cases cover every value of its
-/// subject, and which cases earlier ones already cover; a case the subject
-/// cannot miss concludes it regardless.
-pub(super) fn stmt_returns(stmt: &Stmt, reach: &dyn Fn(&Stmt) -> StmtReach) -> bool {
+/// Whether some statement of `body` leaves it, per [`stmt_leaves`].
+fn block_leaves(body: &[Stmt], reach: &dyn Fn(&Stmt) -> StmtReach, jumps: bool) -> bool {
+    body.iter().any(|stmt| stmt_leaves(stmt, reach, jumps))
+}
+
+/// Whether `stmt` never completes normally, counting a `break` or
+/// `continue` of the enclosing loop when `jumps` is set. A loop body is
+/// never descended into, so an inner loop's own `break` does not count.
+/// `reach` gives a `match` statement's coverage facts: whether its cases
+/// cover every value of its subject, and which cases earlier ones already
+/// cover; a case the subject cannot miss concludes it regardless.
+fn stmt_leaves(stmt: &Stmt, reach: &dyn Fn(&Stmt) -> StmtReach, jumps: bool) -> bool {
     match &stmt.kind {
         StmtKind::Return(_) => true,
+        StmtKind::Break | StmtKind::Continue => jumps,
+        // Upstream's `hlcf.unreachable` is a terminator; the check rejects
+        // one the statements before it may reach.
+        StmtKind::Unreachable { .. } => true,
         // A `raise` diverges (it never falls through to the end), so for
         // reachability it behaves like a `return`.
         StmtKind::Raise(_) => true,
@@ -182,8 +200,8 @@ pub(super) fn stmt_returns(stmt: &Stmt, reach: &dyn Fn(&Stmt) -> StmtReach) -> b
         StmtKind::If { branches, orelse } | StmtKind::ComptimeIf { branches, orelse } => {
             orelse
                 .as_ref()
-                .is_some_and(|e| definitely_returns(e, reach))
-                && branches.iter().all(|(_, b)| definitely_returns(b, reach))
+                .is_some_and(|e| block_leaves(e, reach, jumps))
+                && branches.iter().all(|(_, b)| block_leaves(b, reach, jumps))
         }
         // A `match` falls through unless its cases cover the subject or a
         // case the subject cannot miss concludes it; then every case a value
@@ -193,7 +211,7 @@ pub(super) fn stmt_returns(stmt: &Stmt, reach: &dyn Fn(&Stmt) -> StmtReach) -> b
             reached.concluded
                 && reached
                     .reachable(cases)
-                    .all(|case| definitely_returns(&case.body, reach))
+                    .all(|case| block_leaves(&case.body, reach, jumps))
         }
         // A `comptime for` reaches here only under source validation, where
         // it may unroll zero times: the pin judges the source body before
@@ -212,7 +230,7 @@ pub(super) fn stmt_returns(stmt: &Stmt, reach: &dyn Fn(&Stmt) -> StmtReach) -> b
         } => !block_breaks_loop(body),
         // A `with` body runs exactly once (its desugar is a `try`/`finally`
         // whose cleanup cannot divert control), so it diverges iff the body does.
-        StmtKind::With { body, .. } | StmtKind::Scope(body) => definitely_returns(body, reach),
+        StmtKind::With { body, .. } | StmtKind::Scope(body) => block_leaves(body, reach, jumps),
         // A `try` definitely diverges when: a `finally` does (it overrides every
         // path); or the **normal-completion** path diverges (the body — or, if the
         // body may complete, the `else`) *and* the **exceptional** path does (every
@@ -226,17 +244,19 @@ pub(super) fn stmt_returns(stmt: &Stmt, reach: &dyn Fn(&Stmt) -> StmtReach) -> b
         } => {
             if finalbody
                 .as_ref()
-                .is_some_and(|fb| definitely_returns(fb, reach))
+                .is_some_and(|fb| block_leaves(fb, reach, jumps))
             {
                 return true;
             }
             let normal = match orelse {
-                Some(else_) => definitely_returns(body, reach) || definitely_returns(else_, reach),
-                None => definitely_returns(body, reach),
+                Some(else_) => {
+                    block_leaves(body, reach, jumps) || block_leaves(else_, reach, jumps)
+                }
+                None => block_leaves(body, reach, jumps),
             };
             let exceptional = handlers
                 .iter()
-                .all(|handler| definitely_returns(&handler.body, reach));
+                .all(|handler| block_leaves(&handler.body, reach, jumps));
             normal && exceptional
         }
         _ => false,
@@ -260,6 +280,7 @@ fn block_breaks_loop(body: &[Stmt]) -> bool {
         }
         StmtKind::ComptimeFor { body, .. }
         | StmtKind::With { body, .. }
+        | StmtKind::Guard { orelse: body, .. }
         | StmtKind::Scope(body) => block_breaks_loop(body),
         StmtKind::Try {
             body,
@@ -323,8 +344,17 @@ pub(super) fn definitely_initializes_named_result(
             StmtKind::Expr(_) if reach(stmt).diverges => return true,
             StmtKind::ComptimeAssert { .. } if reach(stmt).fails => return true,
             StmtKind::Return(None) => return initialized,
+            // No path continues past upstream's `hlcf.unreachable`.
+            StmtKind::Unreachable { .. } => return true,
             StmtKind::Scope(body) => {
                 initialized |= definitely_initializes_named_result(body, name, reach);
+            }
+            // A guard's `else` leaves; every way it does must have the
+            // result, and the continuation goes on as before.
+            StmtKind::Guard { orelse, .. }
+                if !definitely_initializes_named_result(orelse, name, reach) =>
+            {
+                return false;
             }
             StmtKind::If { branches, orelse } | StmtKind::ComptimeIf { branches, orelse } => {
                 let Some(orelse) = orelse else { continue };
@@ -644,11 +674,16 @@ fn init_field_flow(
                     valid: valid && (initialized || value.is_some()),
                 };
             }
-            StmtKind::Raise(_) => {
+            StmtKind::Raise(_) | StmtKind::Unreachable { .. } => {
                 return InitFieldFlow {
                     normal: None,
                     valid,
                 };
+            }
+            // A guard's `else` never falls through, so only its exits
+            // matter; the continuation keeps the state before it.
+            StmtKind::Guard { orelse, .. } => {
+                valid &= init_field_flow(orelse, field, initialized, reach).valid;
             }
             StmtKind::ComptimeAssert { .. } if reach(stmt).fails => {
                 return InitFieldFlow {

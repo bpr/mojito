@@ -564,9 +564,9 @@ fn collect_function_implicit_names(
             CheckedStmtOp::ComptimeFor { body, .. }
             | CheckedStmtOp::With { body, .. }
             | CheckedStmtOp::Scope(body) => vec![body.as_slice()],
-            CheckedStmtOp::Match { .. } | CheckedStmtOp::ComptimeMatch { .. } => {
-                statement.op.bodies()
-            }
+            CheckedStmtOp::Match { .. }
+            | CheckedStmtOp::ComptimeMatch { .. }
+            | CheckedStmtOp::Guard { .. } => statement.op.bodies(),
             _ => Vec::new(),
         };
         for body in bodies {
@@ -968,6 +968,7 @@ impl Lower {
             CheckedStmtOp::While { cond, body, orelse } => {
                 self.while_loop(cond, body, orelse.as_deref());
             }
+            CheckedStmtOp::Guard { cond, orelse } => self.guard(cond, orelse),
             CheckedStmtOp::Match {
                 anchor: Some(anchor),
                 cases,
@@ -1247,6 +1248,46 @@ impl Lower {
                 self.scopes.pop();
             }
         }
+    }
+
+    /// `guard`, as upstream's `parseGuardStmt` emits it: the anchor of a
+    /// `case` condition declares the subject's slot in the enclosing scope,
+    /// then one `hlcf.match` whose case region tests the condition — the
+    /// pattern's commands, or the boolean's `hlcf.if { yield } else {
+    /// match.next }` — and completes, and whose else region is the `else`
+    /// block, ending unreachable since it does not fall through. The
+    /// regions push no name scope, so the bindings the case region
+    /// declares stay in the enclosing one for the continuation, as
+    /// upstream's `installBindings` puts them.
+    fn guard(&mut self, cond: &CheckedCondition, orelse: &[CheckedStmtId]) {
+        let case = match cond {
+            CheckedCondition::Expr(test) => self.region(|this| {
+                this.case_test(*test);
+                Terminator::MatchComplete
+            }),
+            CheckedCondition::Case {
+                anchor,
+                commands,
+                reads,
+                ..
+            } => {
+                if let Some(anchor) = anchor {
+                    self.stmt(*anchor);
+                }
+                self.region(|this| {
+                    this.case_commands(reads, commands, &mut PatternState::default());
+                    Terminator::MatchComplete
+                })
+            }
+        };
+        let orelse = self.region(|this| {
+            this.scoped_block(orelse);
+            Terminator::Unreachable
+        });
+        self.push(HirInstr::Match {
+            cases: vec![case],
+            orelse,
+        });
     }
 
     /// `match` as upstream's `emitCases` emits it: the anchor declares the
@@ -2106,7 +2147,9 @@ fn explicit_local_names(checked: &CheckedTables, body: &[CheckedStmtId]) -> Hash
                 | CheckedStmtOp::ComptimeFor { body, .. }
                 | CheckedStmtOp::With { body, .. }
                 | CheckedStmtOp::Scope(body) => walk(checked, body, names),
-                CheckedStmtOp::Match { .. } | CheckedStmtOp::ComptimeMatch { .. } => {
+                CheckedStmtOp::Match { .. }
+                | CheckedStmtOp::ComptimeMatch { .. }
+                | CheckedStmtOp::Guard { .. } => {
                     for body in statement.op.bodies() {
                         walk(checked, body, names);
                     }

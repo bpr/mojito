@@ -449,6 +449,8 @@ pub fn validate_module_scope(stmts: &[Stmt]) -> Result<(), TypeError> {
             | StmtKind::ComptimeAssert { .. }
             | StmtKind::ComptimeMatch { .. } => "unelaborated compile-time statement",
             StmtKind::If { .. } => "if statement",
+            StmtKind::Guard { .. } => "guard statement",
+            StmtKind::Unreachable { .. } => "unreachable marker",
             StmtKind::While { .. } => "while statement",
             StmtKind::For { .. } => "for statement",
             StmtKind::Return(_) => "return statement",

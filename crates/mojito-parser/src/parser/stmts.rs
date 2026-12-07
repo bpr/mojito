@@ -72,6 +72,13 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
                 Some(Token::Trait) => self.parse_trait()?,
                 Some(Token::Comptime) => self.parse_comptime()?,
                 Some(Token::If) => self.parse_if()?,
+                Some(Token::Guard) => self.parse_guard(false)?,
+                Some(Token::UnderscoreGuard) => {
+                    return Err(
+                        ParseError::Message("'__guard' is deprecated; use 'guard'".into())
+                            .at((start, start + "__guard".len())),
+                    );
+                }
                 Some(Token::Match) => self.parse_match(false)?,
                 Some(Token::Case) => {
                     return Err(ParseError::UnexpectedToken(
@@ -338,6 +345,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
                 Ok(comptime_if_chain(branches, orelse))
             }
             Some(Token::Match) => self.parse_match(true),
+            Some(Token::Guard) => self.parse_guard(true),
             // The expression form `comptime(expr)` in statement position.
             Some(Token::LParen) => {
                 let start = self.last_span.0;
@@ -928,6 +936,37 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
         Ok((branches, orelse))
     }
 
+    /// `guard cond else: <block>`, upstream's `parseGuardStmt`, the
+    /// current token `guard` (after `comptime` for `comptime`). The `else`
+    /// block ends in upstream's `hlcf.unreachable` marker, spanned at the
+    /// keyword, since it must not fall through. Semicolon-separated clauses
+    /// are deprecated at the pin and rejected here.
+    pub(super) fn parse_guard(&mut self, comptime: bool) -> Result<StmtKind, ParseError> {
+        let start = self.peek_start();
+        self.expect(&Token::Guard, "Expected 'guard'")?;
+        let keyword = (start, self.last_span.1);
+        let cond = self.parse_condition()?;
+        if matches!(self.peek_token()?, Some(Token::Semicolon)) {
+            return Err(ParseError::Message(
+                "semicolon-separated clauses in 'if' and 'guard' statements are deprecated".into(),
+            ));
+        }
+        self.expect(&Token::Else, "expected 'else' after guard condition")?;
+        self.expect(&Token::Colon, "expected ':' after guard else")?;
+        let mut orelse = self.parse_suite()?;
+        orelse.push(Stmt::new(
+            StmtKind::Unreachable {
+                fallthrough_error: "guard 'else' block must not fall through".to_string(),
+            },
+            keyword,
+        ));
+        Ok(StmtKind::Guard {
+            comptime,
+            cond,
+            orelse,
+        })
+    }
+
     /// `while cond: <block>`
     pub(super) fn parse_while(&mut self) -> Result<StmtKind, ParseError> {
         self.expect(&Token::While, "Expected 'while'")?;
@@ -996,7 +1035,14 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
         } else {
             let mut body = Vec::new();
             loop {
-                body.push(self.parse_statement()?);
+                let statement = self.parse_statement()?;
+                if matches!(statement.kind, StmtKind::Guard { .. }) {
+                    return Err(ParseError::Message(
+                        "'guard' statement must be on its own line".into(),
+                    )
+                    .at(statement.span));
+                }
+                body.push(statement);
                 if !self.last_stmt_ended_with_semicolon {
                     break;
                 }
@@ -1068,7 +1114,36 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
                 _ => body.push(self.parse_statement()?),
             }
         }
+        fold_comptime_guards(&mut body);
         Ok(body)
+    }
+}
+
+/// Nest the rest of `body` after each `comptime guard` into it, as
+/// upstream's `parseSuite` closes the `openComptimeGuards` when the suite
+/// ends: the guard is a `comptime if` (a `comptime match` for a `case`
+/// condition) whose then-arm is the statements after it, a child scope,
+/// and whose else-arm is the guard's `else` block.
+fn fold_comptime_guards(body: &mut Vec<Stmt>) {
+    while let Some(index) = body
+        .iter()
+        .rposition(|statement| matches!(statement.kind, StmtKind::Guard { comptime: true, .. }))
+    {
+        let rest = body.split_off(index + 1);
+        let Some(guard) = body.pop() else {
+            return;
+        };
+        let StmtKind::Guard { cond, orelse, .. } = guard.kind else {
+            body.push(guard);
+            return;
+        };
+        let end = rest
+            .last()
+            .map_or(guard.span.1, |statement| statement.span.1);
+        body.push(Stmt::new(
+            comptime_if_chain(vec![(cond, rest)], Some(orelse)),
+            (guard.span.0, end),
+        ));
     }
 }
 

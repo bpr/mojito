@@ -580,6 +580,7 @@ assets/ok/generic_struct_string_field_copy.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/generic_struct_template_reach.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generic_struct_tuple_field.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/getattr_param_member.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/guard_statement.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/hash_traits_library.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/hashable_bucketing.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/hashable_extra_hash_overload.mojo	-	ineligible	no-scalar-entry-shape
@@ -2035,6 +2036,7 @@ assets/extensions/ok/match_enum_case_none_payload.mojo	-	ineligible	no-scalar-en
 assets/extensions/ok/match_enum_cases_custom.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/match_enum_cases_optional.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/match_enum_tag_clusters.mojo	-	ineligible	no-scalar-entry-shape
+assets/extensions/ok/match_guard_optional.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/match_optional_enum_cases.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/match_payload_reads_beside_hidden_subject.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/pointer_field_comprehension_borrowed_named_source.mojo	-	ineligible	no-scalar-entry-shape

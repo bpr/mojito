@@ -198,6 +198,9 @@ pub enum TypeError {
     },
     /// Re-declaring a name already bound in the same scope.
     Redeclaration(String),
+    /// A block reaches an `hlcf.unreachable` marker that carries this
+    /// fallthrough error (a `guard`'s `else` that may fall through).
+    FallthroughError(String),
     /// Two traits' requirements of one associated member whose types do
     /// not agree: `found` is the first one met, `expected` the other
     /// trait's, each spelled as upstream spells its type.
@@ -908,6 +911,7 @@ impl fmt::Display for TypeError {
             Self::Redeclaration(name) => {
                 write!(f, "'{name}' is already declared in this scope")
             }
+            Self::FallthroughError(message) => write!(f, "{message}"),
             Self::InvalidRedefinition {
                 name,
                 found,

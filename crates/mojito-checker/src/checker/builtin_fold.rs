@@ -910,6 +910,8 @@ impl Checker {
                     Some(builtin_rejection("could not resolve operand value"))
                 }
                 StmtKind::Return(_) if index != last => Some(early_return()),
+                // A guard's `else` leaves the body early.
+                StmtKind::Guard { .. } => Some(early_return()),
                 StmtKind::If { .. } => Some(if returns(std::slice::from_ref(statement)) {
                     early_return()
                 } else {
