@@ -142,8 +142,9 @@ impl Specializer<'_> {
             },
             Eq(left, right) | Ne(left, right) => {
                 // A proposition compared with a `Bool` (a struct's declared
-                // `__move_ctor_is_trivial = Self.Ts.all[IsTriviallyMovable]()`
-                // hook) is decided as the constraint it states.
+                // `__unsafe_is_trivially_movable =
+                // Self.Ts.all[IsTriviallyMovable]()` hook) is decided as the
+                // constraint it states.
                 if let Some((proposition, expected)) = bool_proposition(left, right) {
                     return self
                         .constraint_holds(&proposition, bindings, visiting)

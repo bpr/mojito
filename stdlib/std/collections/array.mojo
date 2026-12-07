@@ -135,9 +135,9 @@ struct Array[T: AnyType, length: Int](
 ):
     comptime Element = Self.T
 
-    comptime __del__is_trivial: Bool = IsTriviallyDeinitable[Self.T]
-    comptime __copy_ctor_is_trivial: Bool = IsTriviallyCopyable[Self.T]
-    comptime __move_ctor_is_trivial: Bool = IsTriviallyMovable[Self.T]
+    comptime __unsafe_is_trivially_deinitable: Bool = IsTriviallyDeinitable[Self.T]
+    comptime __unsafe_is_trivially_copyable: Bool = IsTriviallyCopyable[Self.T]
+    comptime __unsafe_is_trivially_movable: Bool = IsTriviallyMovable[Self.T]
 
     comptime type = __mlir_type[
         `!pop.array<`, Self.length.__mlir_index__(), `, `, Self.T, `>`

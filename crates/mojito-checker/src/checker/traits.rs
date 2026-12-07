@@ -3377,8 +3377,9 @@ impl Checker {
     /// ([`mojito_types::types::trivial_hook_name`]) holding, or, where it
     /// declares none, with no user lifecycle member for the facet and every
     /// field trivial, as upstream's `IsTriviallyDeinitable` reads the
-    /// `__del__is_trivial` witness `populateSpecialFnIsTrivial` synthesizes
-    /// for a struct that declares none.
+    /// `__unsafe_is_trivially_deinitable` witness
+    /// `populateSpecialFnIsTrivial` synthesizes for a struct that declares
+    /// none.
     fn trivial_lifecycle_conditions(
         &self,
         name: &str,

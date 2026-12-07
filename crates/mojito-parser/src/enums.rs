@@ -206,9 +206,9 @@ const STRUCT_MEMBER_NAMES: [&str; 6] = [
     "_enum_is_exhaustive",
     "__init__",
     "__del__",
-    "__copy_ctor_is_trivial",
-    "__move_ctor_is_trivial",
-    "__del__is_trivial",
+    "__unsafe_is_trivially_copyable",
+    "__unsafe_is_trivially_movable",
+    "__unsafe_is_trivially_deinitable",
 ];
 
 /// Every clash between the members an enum or union gets and the members

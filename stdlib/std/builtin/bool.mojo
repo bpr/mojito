@@ -53,9 +53,9 @@ struct Bool(
         "False".value, "True".value
     ].values
 
-    comptime __del__is_trivial: Bool = True
-    comptime __move_ctor_is_trivial: Bool = True
-    comptime __copy_ctor_is_trivial: Bool = True
+    comptime __unsafe_is_trivially_deinitable: Bool = True
+    comptime __unsafe_is_trivially_movable: Bool = True
+    comptime __unsafe_is_trivially_copyable: Bool = True
 
     @always_inline("builtin")
     def __init__(out self):

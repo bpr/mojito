@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct decides its lifecycle triviality through upstream's current
+  `__unsafe_is_trivially_deinitable`, `__unsafe_is_trivially_copyable`,
+  and `__unsafe_is_trivially_movable` members, renamed from
+  `__del__is_trivial`, `__copy_ctor_is_trivial`, and
+  `__move_ctor_is_trivial` in `102b5144a0`; a member with an old name is
+  an ordinary member, so `comptime __copy_ctor_is_trivial = False` leaves
+  `IsTriviallyCopyable[S]` `True`, as at the pin. The bundled library
+  spells the new names (R2910).
 - `pop.array.gep`, `pop.simd.extractelement`, and `pop.simd.insertelement`
   take their element index as an `Int`'s `!kgen.scalar<index>` storage
   (`i._mlir_value`), and `pop.string.size` gives one, as at the pin, so

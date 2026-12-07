@@ -881,12 +881,12 @@ impl MirDeclarations {
     /// nothing, a `Tuple`'s private storage (upstream's trivially
     /// destructible `!kgen.struct`; the declared `Tuple.__deinit__`
     /// destroys the elements), a pack or `Variant` storage of such types,
-    /// as `_DefaultVariantStorage`'s `__del__is_trivial` answers, a
-    /// `!pop.array`, which never destroys its elements, a struct with no
-    /// explicit-destroy obligation whose `IsTriviallyDeinitable` row holds
-    /// at its arguments, as upstream's
-    /// `CheckLifetimes` binds a destructor's `__del__is_trivial` witness to
-    /// the instance's parameters and calls none where it is `True`
+    /// as `_DefaultVariantStorage`'s `__unsafe_is_trivially_deinitable`
+    /// answers, a `!pop.array`, which never destroys its elements, a struct
+    /// with no explicit-destroy obligation whose `IsTriviallyDeinitable` row
+    /// holds at its arguments, as upstream's `CheckLifetimes` binds a
+    /// destructor's `__unsafe_is_trivially_deinitable` witness to the
+    /// instance's parameters and calls none where it is `True`
     /// (`VariadicList[T, False]`), or a struct with no declared destructor
     /// whose every field answers so, judged at the struct's
     /// arguments ([`Self::field_types`]) or, when they leave one open, as
@@ -908,8 +908,8 @@ impl MirDeclarations {
     /// destructor ([`has_no_destructor`]), a pointer or reference, a
     /// function value that captures nothing, compiler-private tuple, pack,
     /// or `Variant` storage of such types, as
-    /// `_DefaultVariantStorage`'s `__copy_ctor_is_trivial` answers, a
-    /// `!pop.array`, whose copy copies its elements' bits, or a
+    /// `_DefaultVariantStorage`'s `__unsafe_is_trivially_copyable` answers,
+    /// a `!pop.array`, whose copy copies its elements' bits, or a
     /// struct whose `IsTriviallyCopyable` row holds at its arguments, which
     /// a struct declaring its own copy initializer never has. Upstream
     /// copies such a value bit for bit, so its lifetime check sees no copy

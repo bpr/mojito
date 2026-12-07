@@ -1009,7 +1009,7 @@ fn lower_closure_storage(
     );
     // Upstream's storage `__del__` is trivial exactly when the storage is
     // trivially register-passable (`ClosureEmitter`'s
-    // `__del__is_trivial`), as are its copy and move.
+    // `__unsafe_is_trivially_deinitable`), as are its copy and move.
     if !storage.declared.trivially_register_passable() {
         lower_synthesized_member(
             (name, &storage.param_decls),

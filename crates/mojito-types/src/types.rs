@@ -3803,16 +3803,18 @@ pub const fn trivial_predicate_spelling(kind: TrivialLifecycle) -> &'static str 
 /// The `comptime` member through which a struct decides a
 /// [`TrivialLifecycle`] facet itself.
 ///
-/// These are upstream's `__del__is_trivial`, `__copy_ctor_is_trivial`, and
-/// `__move_ctor_is_trivial` witnesses: a struct that declares one is
-/// trivial for the facet exactly where its value is `True` at the
-/// instance's arguments (`comptime __del__is_trivial: Bool = not
-/// Self.is_owned`), whatever its lifecycle members and fields.
+/// These are upstream's `__unsafe_is_trivially_deinitable`,
+/// `__unsafe_is_trivially_copyable`, and `__unsafe_is_trivially_movable`
+/// witnesses: a struct that declares one is trivial for the facet exactly
+/// where its value is `True` at the instance's arguments (`comptime
+/// __unsafe_is_trivially_deinitable: Bool = not Self.is_owned`), whatever its
+/// lifecycle members and fields. A member spelled with a name upstream
+/// retired (`__del__is_trivial`) is an ordinary member, as at the pin.
 pub const fn trivial_hook_name(kind: TrivialLifecycle) -> &'static str {
     match kind {
-        TrivialLifecycle::Movable => "__move_ctor_is_trivial",
-        TrivialLifecycle::Copyable => "__copy_ctor_is_trivial",
-        TrivialLifecycle::Deinitable => "__del__is_trivial",
+        TrivialLifecycle::Movable => "__unsafe_is_trivially_movable",
+        TrivialLifecycle::Copyable => "__unsafe_is_trivially_copyable",
+        TrivialLifecycle::Deinitable => "__unsafe_is_trivially_deinitable",
     }
 }
 

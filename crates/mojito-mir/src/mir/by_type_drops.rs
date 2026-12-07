@@ -29,7 +29,7 @@ use std::collections::HashSet;
 pub trait DropParts {
     /// Whether the struct instance `ty` is `IsTriviallyDeinitable`, so its
     /// destroy calls nothing, as upstream calls no destructor whose
-    /// `__del__is_trivial` witness holds.
+    /// `__unsafe_is_trivially_deinitable` witness holds.
     fn trivially_deinitable(&mut self, ty: &Ty) -> bool;
     /// The destructor instance of the struct `ty`, demanded, or `None` when
     /// it has none.

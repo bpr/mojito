@@ -708,8 +708,9 @@ register's death, and the operand that takes it ends it otherwise, so
 Pliron keeps no register bookkeeping of its own and releases no register
 temporary. A register whose type's `IsTriviallyDeinitable` row holds at
 its arguments (`MirDeclarations::drop_runs_no_code`) owns nothing, as
-upstream's `CheckLifetimes` binds a struct's `__del__is_trivial` witness
-to the instance and calls no destructor where it is `True`. A `raise` of a `String` register MIR owns consumes it, so its
+upstream's `CheckLifetimes` binds a struct's
+`__unsafe_is_trivially_deinitable` witness to the instance and calls no
+destructor where it is `True`. A `raise` of a `String` register MIR owns consumes it, so its
 buffer becomes the error's message (`FnLowering::mir_owned`).
 
 Variant storage lowering (the `__VariantStorage` primitive behind the
@@ -7511,9 +7512,9 @@ storage's elements, and `Variant` storage's active payload, under a
 `variant.is` test of each alternative whose destroy runs code, by a named
 drop of the `Proj::Variant` payload place. A struct instance whose
 `IsTriviallyDeinitable` row holds calls nothing, as upstream calls no
-destructor whose `__del__is_trivial` witness holds, and a drop no part of
-which names a destructor is erased. `lower_drops` then writes the named
-parts as their calls, so concrete MIR holds no `drop.*` op: the concrete
+destructor whose `__unsafe_is_trivially_deinitable` witness holds, and a
+drop no part of which names a destructor is erased. `lower_drops` then
+writes the named parts as their calls, so concrete MIR holds no `drop.*` op: the concrete
 verifier refuses one, and neither backend runs a drop by type. A `drop.reg`
 is the death of an
 owned register (upstream's direct `ValueToDestroy`, MIR text 1.99): it

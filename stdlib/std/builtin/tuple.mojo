@@ -5,7 +5,8 @@
 # as upstream's `!kgen.struct`, and `__deinit__` destroys each element through
 # `unsafe_deinit_pointee`. The default and copy
 # initializers build through `init_with`, and the copy and move initializers
-# take upstream's `__copy_ctor_is_trivial`/`__move_ctor_is_trivial` fast paths.
+# take upstream's `__unsafe_is_trivially_copyable` and
+# `__unsafe_is_trivially_movable` fast paths.
 
 from std.reflection.type_info import _unqualified_type_name
 from std.range import range
@@ -33,9 +34,11 @@ struct Tuple[*Ts: Movable](
 ):
     comptime element_types = Self.Ts
 
-    comptime __del__is_trivial = Self.Ts.all[IsTriviallyDeinitable]()
-    comptime __copy_ctor_is_trivial = Self.Ts.all[IsTriviallyCopyable]()
-    comptime __move_ctor_is_trivial = Self.Ts.all[IsTriviallyMovable]()
+    comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
+        IsTriviallyDeinitable
+    ]()
+    comptime __unsafe_is_trivially_copyable = Self.Ts.all[IsTriviallyCopyable]()
+    comptime __unsafe_is_trivially_movable = Self.Ts.all[IsTriviallyMovable]()
 
     var storage: __RuntimeTuple[*Self.Ts]
 
@@ -238,7 +241,7 @@ struct Tuple[*Ts: Movable](
     def __init__(
         out self, *, copy: Self
     ) where Self.Ts.all_conforms_to[Copyable]():
-        comptime if Self.__copy_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_copyable:
             self.storage = copy.storage.copy()
         else:
             self = Self(
@@ -251,7 +254,7 @@ struct Tuple[*Ts: Movable](
     def __init__(
         out self, *, deinit move: Self
     ) where Self.Ts.all_conforms_to[Movable]():
-        comptime if Self.__move_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_movable:
             self.storage = move.storage
         else:
             __mlir_op.`lit.ownership.mark_initialized`(

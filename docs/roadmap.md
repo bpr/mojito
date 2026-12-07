@@ -2936,22 +2936,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R2910 A struct's triviality flags keep their old names**
-
-  Since upstream `102b5144a0` (2026-11-29), `__del__is_trivial`,
-  `__move_ctor_is_trivial`, and `__copy_ctor_is_trivial` are
-  `__unsafe_is_trivially_deinitable`, `__unsafe_is_trivially_movable`, and
-  `__unsafe_is_trivially_copyable`, and the pin ignores a member that
-  still uses an old name.
-  - Probe: `comptime __unsafe_is_trivially_copyable = False` in a
-    `Copyable` struct makes `IsTriviallyCopyable[S]` `False`, and the same
-    with `__copy_ctor_is_trivial` leaves it `True`.
-  - The names appear 36 times across `stdlib`, `crates`, and `assets`,
-    including `parser/enums.rs`, `types.rs`, `checker/traits.rs`, and
-    `mir/by_type_drops.rs`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2518 Overload resolution ranks a `ref` candidate as concrete
   as a by-value one**
 
@@ -7333,7 +7317,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   no concrete MIR declaration fact", where the pin runs it.
   - `len(pack.copy())`, a temporary, runs; so the binding's destruction is
     the difference.
-  - The pack declares `__del__is_trivial = not Self.is_owned`, and its
+  - The pack declares `__unsafe_is_trivially_deinitable = not Self.is_owned`, and its
     `__deinit__`'s `comptime for` over `Self.Ts` sits under `comptime if
     Self.is_owned`: either the drop ignores the trivial hook here, or the
     elaborator lowers the dead arm over the symbolic pack.
@@ -10712,6 +10696,16 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`checker/constraints.rs`).
   - Probe: `T_PARAMS` for the `IsTrivially*` tests
     (`checker/constraints.rs`).
+  - Probe: upstream's alias body reads
+    `downcast[T, Copyable].__unsafe_is_trivially_copyable`, a requirement
+    the bundled `Copyable`, `Movable`, and `Deinitable` do not declare and
+    a struct holds only when it writes it, where the pin synthesizes it
+    on every struct (`populateSpecialFnIsTrivial`). So `comptime if
+    T.__unsafe_is_trivially_copyable:` over `T: Copyable` is "'Copyable'
+    value has no attribute", and `comptime if
+    String.__unsafe_is_trivially_movable:` is "'String' value has no
+    attribute", where the pin takes both arms (found while landing R2910,
+    2026-12-07).
   - The lever: declare each in the bundled library and bind its
     application through `resolve_use_params`, deleting its table.
   - Done when only compiler-private names (`__param_list_address`, the
