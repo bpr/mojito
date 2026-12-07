@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `var` case binding takes its element out of an owned rvalue tuple
+  subject instead of copying it, as at the pin: `match make(): case (var
+  x, var y):` binds a `Movable` element that is not `Copyable` instead of
+  failing with "cannot copy non-Copyable type", and over `Copyable`
+  elements copies nothing. An unguarded case whose bindings are all `var`
+  takes the subject apart once it matches, as upstream's consuming
+  binding mode does, in `match`, `if case`, and `while case` alike; an
+  unbound element is destroyed before the body, and a binding under an
+  element still copies out of it (R2906).
 - A reference to a `match` or `if case` payload is invalidated when the
   subject is reassigned, as at the pin: `if case .Some(ref s) = opt:
   opt = None; print(s)` is rejected with "use of invalidated interior

@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1425
+# swept-count	1426
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -829,6 +829,7 @@ assets/type_error/match_or_missing_name.mojo	compile-reject	agree	error: or-patt
 assets/type_error/match_or_type_mismatch.mojo	compile-reject	agree	error: or-pattern binding 'n' has incompatible types across alternatives
 assets/type_error/match_ref_binding_register_temporary.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in 'ref' binding
 assets/type_error/match_returns_not_concluded.mojo	compile-reject	agree	error: return expected at end of function with results
+assets/type_error/match_rvalue_tuple_nested_var_not_copyable.mojo	compile-reject	agree	error: value of type 'Token' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/type_error/match_sequence_as_register_element.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a sequence pattern over tuple, struct, or sequence elements (R2929)
 assets/type_error/match_sequence_element_sequence_pattern.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a sequence pattern over tuple, struct, or sequence elements (R2929)
 assets/type_error/match_sequence_element_struct_pattern.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a sequence pattern over tuple, struct, or sequence elements (R2929)

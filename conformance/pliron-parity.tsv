@@ -760,6 +760,7 @@ assets/ok/match_or_alternatives_bind.mojo	main	exe-differential	sanitized
 assets/ok/match_or_failed_alternative_copies.mojo	main	exe-differential	sanitized
 assets/ok/match_raises_and_finally.mojo	main	exe-differential	sanitized
 assets/ok/match_ref_and_as_bindings.mojo	main	exe-differential	sanitized
+assets/ok/match_rvalue_tuple_var_bindings_take.mojo	main	exe-differential	sanitized
 assets/ok/match_sequence_custom_sized.mojo	main	exe-differential	sanitized
 assets/ok/match_sequence_fixed_length.mojo	main	exe-differential	sanitized
 assets/ok/match_struct_and_initializer_patterns.mojo	main	exe-differential	sanitized

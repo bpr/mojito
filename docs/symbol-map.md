@@ -320,7 +320,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   a `|` pattern (`compile_or_pattern`) compiles each
   alternative as a program of its own under a `Join` (the first alternative
   declares its `var` bindings, the later ones assign them, names and types
-  compared) — keeps each case's commands in pattern order, one per
+  compared); a case over an owned rvalue tuple (`Anchored::Owned`)
+  that `compile_case_pattern` finds consuming (unguarded, a tuple pattern,
+  `var_bindings_only`) defers its bindings (`DeferredBind`) until
+  `consume_subject` has checked the destructure `var ($own<id>_i, _, ...)
+  = $match<id>^` (a `CheckedCommand::Consume`, upstream's
+  `getConsumedBindingValues`) and rebinds each over its element's owner
+  (`Step::Taken`, through `bind_declaration`) — keeps each case's commands
+  in pattern order, one per
   coverage command (`Commands::program`), checks the guard once the
   bindings exist, and attaches the `MatchPlan` (anchor statement, per-case
   `CheckedCommand`s and `CheckedPathRead`s, `Alternatives` nested, and the

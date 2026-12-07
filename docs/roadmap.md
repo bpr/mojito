@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2944**.
+Next free ID: **R2945**.
 
 ## Ordered Work
 
@@ -1411,18 +1411,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `own_place` (`origins/exclusivity.rs`).
   - The likely upstream change is `8f78a59e0c` ("Honor access refinements
     in exclusivity checking", 2026-11-27).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2906 A `var` case binding cannot take a non-`Movable` payload out
-  of an rvalue subject**
-
-  Since upstream `63cfd1bed3` (2026-11-01), `case (var x, var y):` over an
-  rvalue binds non-`Movable` payloads in place. Mojito rejects the binding
-  with "cannot copy non-Copyable type 'Pin' (variable 'x')".
-  - Probe: `match make(): case (var x, var y): print(x.v, y.v)`, where
-    `make() -> Tuple[Pin, Pin]` and `Pin` is neither `Copyable` nor
-    `Movable`, prints `1 2`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -2858,6 +2846,22 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Found while landing R2344 (2026-11-19).
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R2944 A temporary `match` subject is destroyed before a case's
+  `var` binding that dies at the same use**
+
+  `match loud(): case (var x, ref y): print(x.v, y.v)`, with `loud() ->
+  Tuple[Loud, Loud]` over `Loud(4), Loud(5)` that print when destroyed,
+  prints `del loud 4`, `del loud 5`, `del loud 4` after the body, where
+  the pin destroys `x` first and prints `4`, `4`, `5`.
+  - The hidden `var $match<id>` anchor and `x` both die at the `print`;
+    the pin destroys them in reverse declaration order, as it does two
+    locals, and Mojito destroys the anchor first.
+  - Probe: the shape above; with no `ref` binding the case takes the
+    subject apart (R2906) and the order already matches.
+  - Found while landing R2906 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Catch Up To Current Mojo: Calls, Overloads, Conversions, And Traits
 

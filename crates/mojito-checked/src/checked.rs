@@ -4137,6 +4137,16 @@ pub enum CheckedCommand {
         declaration: CheckedStmtId,
         reads: Vec<u32>,
     },
+    /// Take an owned rvalue tuple subject apart once its case has matched,
+    /// as upstream's `getConsumedBindingValues` does for an unguarded case
+    /// whose bindings are all `var`: the declaration the check synthesized
+    /// (`var ($own<id>_0, _, ...) = $match<id>^`) takes each element out of
+    /// the subject through `TupleNode::getConsumedElements`'s plan, into a
+    /// hidden owner when a binding is under it and destroyed otherwise.
+    /// It runs first among the case's bindings, each of which then reads
+    /// its element's owner: a whole element moves (`var x =
+    /// $own<id>_0^`), and anything under one is copied out of it.
+    Consume { declaration: CheckedStmtId },
     /// The alternatives of a `|` pattern, each a command list of its own
     /// that reads what it needs afresh, from the reads made before the
     /// `|`: the first whose tests all pass selects, and the case advances
@@ -4154,7 +4164,7 @@ impl CheckedCommand {
             | Self::EnumTag { test, .. } => {
                 vec![*test]
             }
-            Self::Bind { .. } => Vec::new(),
+            Self::Bind { .. } | Self::Consume { .. } => Vec::new(),
             Self::Alternatives(alternatives) => alternatives
                 .iter()
                 .flatten()
@@ -4168,6 +4178,7 @@ impl CheckedCommand {
     pub fn statements(&self) -> Vec<&[CheckedStmtId]> {
         match self {
             Self::Bind { declaration, .. }
+            | Self::Consume { declaration }
             | Self::EnumTag {
                 tag: declaration, ..
             } => {
@@ -4190,7 +4201,7 @@ impl CheckedCommand {
             | Self::ListLength { reads, .. }
             | Self::EnumTag { reads, .. }
             | Self::Bind { reads, .. } => reads,
-            Self::Alternatives(_) => &[],
+            Self::Consume { .. } | Self::Alternatives(_) => &[],
         }
     }
 
@@ -4201,13 +4212,14 @@ impl CheckedCommand {
             Self::Equal { test, .. }
             | Self::ListLength { test, .. }
             | Self::EnumTag { test, .. } => Some(*test),
-            Self::Bind { .. } | Self::Alternatives(_) => None,
+            Self::Bind { .. } | Self::Consume { .. } | Self::Alternatives(_) => None,
         }
     }
 
-    /// Whether the command is a binding, which cannot fail.
+    /// Whether the command is a binding (or the case's consuming
+    /// destructure, which its bindings follow), which cannot fail.
     pub const fn is_bind(&self) -> bool {
-        matches!(self, Self::Bind { .. })
+        matches!(self, Self::Bind { .. } | Self::Consume { .. })
     }
 
     fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
@@ -4234,6 +4246,9 @@ impl CheckedCommand {
             Self::Bind { declaration, reads } => Self::Bind {
                 declaration: map.statement(*declaration),
                 reads: reads.clone(),
+            },
+            Self::Consume { declaration } => Self::Consume {
+                declaration: map.statement(*declaration),
             },
             Self::Alternatives(alternatives) => Self::Alternatives(
                 alternatives

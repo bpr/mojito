@@ -12,6 +12,15 @@
 //! is `ref name = $match<id>` with the subject's own capability, and a guard
 //! is a `Bool` condition checked once the case's bindings exist.
 //!
+//! An unguarded case over an owned rvalue tuple subject whose pattern is a
+//! tuple binding only `var` names, none inside a `|`, takes the subject
+//! apart once it has matched, as upstream's consuming binding mode does:
+//! its first binding command is the destructure `var ($own<id>_0, _, ...)
+//! = $match<id>^`, which takes each element out into a hidden owner when a
+//! binding is under it and destroys it otherwise, and each binding then
+//! reads its element's owner — a whole element by transfer, anything under
+//! it by the implicit-copy rule.
+//!
 //! A sequence pattern `[p0, p1, ...]` over a `Sized` subject first tests the
 //! length through upstream's library function
 //! (`list_length_matches($match<id>, arity, True)`), then compiles each
@@ -52,7 +61,9 @@ use super::coverage::{CoverCase, CoverCommand};
 use super::desugar::Synth;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::ast::{BindingMode, MatchCase, MatchPattern, MatchPatternKind, SequencePattern};
+use mojito_ast::ast::{
+    BindingMode, DestructureTargetKind, MatchCase, MatchPattern, MatchPatternKind, SequencePattern,
+};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
     CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission, MatchPlan,
@@ -79,8 +90,10 @@ impl Checker {
         let checked = self
             .anchor_subject(&synth, &name, subject, read_only, ret, in_loop)
             .and_then(|(anchor, ty, temporary)| {
-                let subject = MatchSubject::root(&synth, &paths, &name, ty, temporary);
-                self.check_match_cases(stmt, &subject, &anchor, cases, ret, in_loop)
+                let anchored =
+                    Anchored::of(temporary, || self.infer_reference_value(subject).is_none());
+                let root = MatchSubject::root(&synth, &paths, &name, ty, anchored);
+                self.check_match_cases(stmt, &root, &anchor, cases, ret, in_loop)
             });
         self.pop_scope();
         checked
@@ -140,9 +153,10 @@ impl Checker {
         let checked = self
             .anchor_subject(&synth, &name, value, read_only, ret, in_loop)
             .and_then(|(anchor, ty, temporary)| {
-                let subject = MatchSubject::root(&synth, &paths, &name, ty, temporary);
-                let mut commands = Commands::default();
-                self.compile_pattern(pattern, &subject, Join::None, &mut commands)?;
+                let anchored =
+                    Anchored::of(temporary, || self.infer_reference_value(value).is_none());
+                let subject = MatchSubject::root(&synth, &paths, &name, ty, anchored);
+                let commands = self.compile_case_pattern(pattern, &subject, false)?;
                 self.check_block(body, ret, in_loop)?;
                 let (program, reads, _) = commands.into_parts();
                 let plan = MatchPlan {
@@ -389,7 +403,7 @@ impl Checker {
             let ty = declared
                 .or_else(|| self.infer(subject).ok())
                 .unwrap_or_else(Ty::error);
-            let mut root = MatchSubject::root(synth, paths, &name, ty, false);
+            let mut root = MatchSubject::root(synth, paths, &name, ty, Anchored::Place);
             root.reading = Reading::Comptime(Some(subject.clone()));
             return Ok((None, root));
         }
@@ -404,7 +418,7 @@ impl Checker {
         let ty = self.lookup(&name).cloned().ok_or_else(|| {
             TypeError::InvariantViolation("the comptime match subject was not declared".into())
         })?;
-        let mut root = MatchSubject::root(synth, paths, &name, ty, false);
+        let mut root = MatchSubject::root(synth, paths, &name, ty, Anchored::Place);
         root.reading = Reading::Comptime(None);
         Ok((Some(anchor), root))
     }
@@ -586,14 +600,144 @@ impl Checker {
         ret: Option<&Ty>,
         in_loop: bool,
     ) -> Result<Commands, TypeError> {
-        let mut commands = Commands::default();
-        self.compile_pattern(&case.pattern, subject, Join::None, &mut commands)?;
+        let commands = self.compile_case_pattern(&case.pattern, subject, case.guard.is_some())?;
         if let Some(guard) = &case.guard {
             self.register_named_bindings(guard)?;
             self.expect_bool(guard, "case guard")?;
         }
         self.check_block(&case.body, ret, in_loop)?;
         Ok(commands)
+    }
+
+    /// The commands a case's `pattern` compiles to over its whole
+    /// `subject`. An unguarded case over an owned rvalue tuple whose
+    /// pattern is a tuple binding only `var` names, none in a `|`, takes
+    /// the subject apart once it has matched, as upstream's consuming
+    /// binding mode does: its bindings wait until its tests are compiled
+    /// (see [`Self::consume_subject`]).
+    fn compile_case_pattern(
+        &mut self,
+        pattern: &MatchPattern,
+        subject: &MatchSubject,
+        guarded: bool,
+    ) -> Result<Commands, TypeError> {
+        let consuming = !guarded
+            && subject.anchored == Anchored::Owned
+            && matches!(pattern.kind, MatchPatternKind::Tuple(_))
+            && tuple_elements(&subject.ty).is_some()
+            && var_bindings_only(pattern) == Some(true);
+        let mut commands = Commands {
+            deferred: consuming.then(Vec::new),
+            ..Commands::default()
+        };
+        self.compile_pattern(pattern, subject, Join::None, &mut commands)?;
+        if consuming {
+            self.consume_subject(subject, &mut commands)?;
+        }
+        Ok(commands)
+    }
+
+    /// Take a consuming case's tuple `subject` apart and make its deferred
+    /// bindings, as upstream's `getConsumedBindingValues`: one destructure,
+    /// `var ($own<id>_0, _, ...) = $match<id>^`, takes every element out of
+    /// the subject, into a hidden owner when a binding is under it and
+    /// destroyed otherwise, and each binding then reads its element's
+    /// owner — a whole element moves out of it, and anything under one is
+    /// copied, as upstream re-reads a nested binding's path from the
+    /// element's own storage. The destructure is the first of the case's
+    /// bindings, in the command list and in its coverage alike.
+    fn consume_subject(
+        &mut self,
+        subject: &MatchSubject,
+        commands: &mut Commands,
+    ) -> Result<(), TypeError> {
+        let deferred = commands.deferred.take().unwrap_or_default();
+        let Some(first) = deferred.first() else {
+            return Ok(());
+        };
+        let arity = tuple_elements(&subject.ty).map_or(0, |elements| elements.len());
+        let element = |bind: &DeferredBind| match bind.path.first() {
+            Some(Step::Element(index)) => Ok(*index),
+            _ => Err(TypeError::InvariantViolation(
+                "a consuming case binds an element of its tuple subject".into(),
+            )),
+        };
+        let bound = deferred
+            .iter()
+            .map(element)
+            .collect::<Result<HashSet<_>, _>>()?;
+        let synth = subject.synth;
+        let value = synth.expr(ExprKind::Transfer(Box::new(
+            synth.identifier(&subject.name),
+        )));
+        let id = value.syntax_id.0;
+        let owner = |index: usize| format!("$own{id}_{index}");
+        let items = (0..arity)
+            .map(|index| {
+                synth.target(if bound.contains(&index) {
+                    DestructureTargetKind::Declare {
+                        name: owner(index),
+                        mode: BindingMode::Var,
+                    }
+                } else {
+                    DestructureTargetKind::Discard
+                })
+            })
+            .collect();
+        let declaration = synth.stmt(StmtKind::Destructure {
+            target: synth.target(DestructureTargetKind::Tuple(items)),
+            value,
+        });
+        self.check_stmt(&declaration, None, false)?;
+        let consume = CheckedCommand::Consume {
+            declaration: self.emitted_statement(&declaration)?,
+        };
+        // A binding of a whole element names it from the destructure on,
+        // as upstream's binds the element's owner itself, so it is made
+        // before the copies out of an element.
+        let mut order: Vec<usize> = (0..deferred.len()).collect();
+        order.sort_by_key(|&index| deferred[index].path.len() > 1);
+        let earlier = std::mem::take(&mut commands.program);
+        for &index in &order {
+            let bind = &deferred[index];
+            let element = element(bind)?;
+            let mut path = bind.path.clone();
+            path[0] = Step::Taken(element);
+            let whole = path.len() == 1;
+            let owned = MatchSubject {
+                name: owner(element),
+                ty: bind.ty.clone(),
+                anchored: Anchored::Place,
+                rvalue: false,
+                root: false,
+                owned: whole.then_some(true),
+                reads: bind.reads.clone(),
+                path,
+                ..subject.clone()
+            };
+            self.bind_declaration(&bind.name, Binding::Var, &owned, Join::None, commands)?;
+        }
+        let binds = std::mem::replace(&mut commands.program, earlier);
+        // The bindings run together where the pattern's first one was, the
+        // destructure first, and their coverage moves with them: the
+        // destructure's is a binding of the first one's path.
+        let at = first.at;
+        let mut covers = std::mem::take(&mut commands.cover);
+        for (offset, bind) in deferred.iter().enumerate().rev() {
+            covers.remove(bind.at + offset);
+        }
+        let cover = |index: usize| CoverCommand::Bind {
+            path: deferred[index].path.clone(),
+        };
+        covers.splice(
+            at..at,
+            std::iter::once(cover(order[0])).chain(order.iter().map(|&index| cover(index))),
+        );
+        commands.cover = covers;
+        commands
+            .program
+            .splice(at..at, std::iter::once(consume).chain(binds));
+        Ok(())
     }
 
     /// The commands `pattern` compiles to over `subject`: a literal or
@@ -1043,7 +1187,7 @@ impl Checker {
             paths: subject.paths,
             name: read.name,
             ty: if whole { read.ty } else { subject.ty.clone() },
-            temporary: false,
+            anchored: Anchored::Place,
             rvalue: subject.rvalue,
             root: false,
             owned: (whole && read.owned).then_some(element.moves),
@@ -1461,6 +1605,30 @@ impl Checker {
         if subject.comptime() {
             return comptime_binding(name, binding, subject, join, commands);
         }
+        if let Some(deferred) = &mut commands.deferred {
+            deferred.push(DeferredBind {
+                name: name.to_string(),
+                at: commands.program.len(),
+                path: subject.path.clone(),
+                ty: subject.ty.clone(),
+                reads: subject.reads.clone(),
+            });
+            return Ok(());
+        }
+        self.bind_declaration(name, binding, subject, join, commands)
+    }
+
+    /// The command binding `name` to `subject`, after the path reads it
+    /// needs: [`Self::bind_subject`]'s declaration, or a later `|`
+    /// alternative's assignment.
+    fn bind_declaration(
+        &mut self,
+        name: &str,
+        binding: Binding,
+        subject: &MatchSubject,
+        join: Join<'_>,
+        commands: &mut Commands,
+    ) -> Result<(), TypeError> {
         let (subject, reads) = self.materialize(subject, commands)?;
         let subject = &subject;
         match join {
@@ -1504,7 +1672,7 @@ impl Checker {
         // name when it is register-passable; a root temporary has its
         // anchor's slot, which `as` may name.
         let rvalue = match binding {
-            Binding::Ref => subject.temporary || subject.owned.is_some(),
+            Binding::Ref => subject.anchored != Anchored::Place || subject.owned.is_some(),
             Binding::As => subject.owned.is_some(),
             Binding::Bare | Binding::Var => false,
         };
@@ -1614,10 +1782,12 @@ impl StmtReach {
 /// One projection of a subject: a tuple element, a struct field, one of
 /// upstream's sequence paths — an element by index, an element counted
 /// from the end, or the slice between a fixed prefix and suffix — or an
-/// enum case's payload.
+/// enum case's payload. `Taken` is a tuple element a consuming case took
+/// out of its subject, which its hidden owner names.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Step {
     Element(usize),
+    Taken(usize),
     Field(String),
     SequenceElement(usize),
     SequenceFromEnd(usize),
@@ -1639,9 +1809,9 @@ struct MatchSubject<'a> {
     /// unread sequence element, as upstream's list element path is
     /// untyped.
     ty: Ty,
-    /// Whether the whole subject is a temporary the anchor materializes
-    /// rather than a place it borrows; a projection never is.
-    temporary: bool,
+    /// What the anchor holds the whole subject as; a projection is never
+    /// a temporary.
+    anchored: Anchored,
     /// Whether the whole subject is a temporary, which every projection
     /// inherits: an enum payload read from it is immutable, as a `ref
     /// self` getter's result over an rvalue is.
@@ -1663,14 +1833,20 @@ struct MatchSubject<'a> {
 
 impl<'a> MatchSubject<'a> {
     /// The whole subject, the hidden `name` the anchor declared.
-    fn root(synth: &'a Synth, paths: &'a PathTable, name: &str, ty: Ty, temporary: bool) -> Self {
+    fn root(
+        synth: &'a Synth,
+        paths: &'a PathTable,
+        name: &str,
+        ty: Ty,
+        anchored: Anchored,
+    ) -> Self {
         MatchSubject {
             synth,
             paths,
             name: name.to_string(),
             ty,
-            temporary,
-            rvalue: temporary,
+            anchored,
+            rvalue: anchored != Anchored::Place,
             root: true,
             owned: None,
             reading: Reading::Runtime,
@@ -1725,7 +1901,7 @@ impl<'a> MatchSubject<'a> {
             paths: self.paths,
             name: self.name.clone(),
             ty,
-            temporary: false,
+            anchored: Anchored::Place,
             rvalue: self.rvalue,
             root: false,
             owned: None,
@@ -1741,6 +1917,31 @@ impl<'a> MatchSubject<'a> {
         let mut child = self.project(step, ty);
         child.reads.push((child.path.len(), element));
         child
+    }
+}
+
+/// What a `match` anchor holds its subject as: a place it borrows, a
+/// temporary it materializes, or an owned rvalue it materializes (a
+/// temporary no reference lends), which a case's `var` bindings may take
+/// apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Anchored {
+    Place,
+    Temporary,
+    Owned,
+}
+
+impl Anchored {
+    /// A `temporary` anchor's subject is `Owned` when `owned` says no
+    /// reference lends it.
+    fn of(temporary: bool, owned: impl FnOnce() -> bool) -> Self {
+        if !temporary {
+            Self::Place
+        } else if owned() {
+            Self::Owned
+        } else {
+            Self::Temporary
+        }
     }
 }
 
@@ -1760,6 +1961,8 @@ enum Reading {
 /// alternative, those made before it too.
 /// In compile-time mode the tests are `conditions` and the bindings
 /// `bindings` instead.
+/// In a consuming case the bindings are `deferred` until its tests are
+/// compiled and its subject taken apart.
 #[derive(Default)]
 struct Commands {
     program: Vec<CheckedCommand>,
@@ -1768,6 +1971,7 @@ struct Commands {
     cached: HashMap<Vec<Step>, (u32, Read)>,
     conditions: Vec<Expr>,
     bindings: Vec<ComptimeBinding>,
+    deferred: Option<Vec<DeferredBind>>,
 }
 
 impl Commands {
@@ -1885,6 +2089,17 @@ struct ElementRead {
     moves: bool,
 }
 
+/// A `var` binding of a consuming case, made once the subject is taken
+/// apart: its name, the subject it binds before that, and the position in
+/// the case's command list it takes.
+struct DeferredBind {
+    name: String,
+    at: usize,
+    path: Vec<Step>,
+    ty: Ty,
+    reads: Vec<(usize, ElementRead)>,
+}
+
 /// One path read a case made: the hidden name holding it, its type,
 /// and whether it is an owned value rather than a reference.
 #[derive(Clone)]
@@ -1922,6 +2137,7 @@ fn spell(synth: &Synth, name: &str, base: Option<&Expr>, steps: &[Step]) -> Expr
     for (at, step) in steps.iter().enumerate() {
         let object = Box::new(value);
         value = match step {
+            Step::Taken(_) => *object,
             Step::Element(index) | Step::SequenceElement(index) => synth.expr(ExprKind::Index {
                 object,
                 index: Box::new(synth.int(*index)),
@@ -1998,6 +2214,41 @@ fn binds_by_reference(pattern: &MatchPattern) -> bool {
         | MatchPatternKind::Equal { .. }
         | MatchPatternKind::Head(_) => false,
     }
+}
+
+/// Whether every name `pattern` binds is a `var` binding outside any `|`:
+/// `Some(true)` when it binds one, `Some(false)` when it binds none, and
+/// `None` when it binds some other way, as upstream keeps the subject of
+/// such a case whole.
+fn var_bindings_only(pattern: &MatchPattern) -> Option<bool> {
+    match &pattern.kind {
+        MatchPatternKind::Bind { mode, .. } => (*mode == BindingMode::Var).then_some(true),
+        MatchPatternKind::As { .. } => None,
+        MatchPatternKind::Or(alternatives) => {
+            all_var_bindings_only(alternatives).filter(|binds| !binds)
+        }
+        MatchPatternKind::Tuple(items) => all_var_bindings_only(items),
+        MatchPatternKind::Call { args, kwargs, .. } => {
+            all_var_bindings_only(args.iter().chain(kwargs.iter().map(|(_, pattern)| pattern)))
+        }
+        MatchPatternKind::Fields(fields) => {
+            all_var_bindings_only(fields.iter().map(|(_, pattern)| pattern))
+        }
+        MatchPatternKind::Sequence(items) => {
+            all_var_bindings_only(items.iter().map(SequencePattern::pattern))
+        }
+        MatchPatternKind::Wildcard
+        | MatchPatternKind::Literal { .. }
+        | MatchPatternKind::Equal { .. }
+        | MatchPatternKind::Head(_) => Some(false),
+    }
+}
+
+/// [`var_bindings_only`] of `patterns` together.
+fn all_var_bindings_only<'p>(patterns: impl IntoIterator<Item = &'p MatchPattern>) -> Option<bool> {
+    patterns.into_iter().try_fold(false, |any, pattern| {
+        var_bindings_only(pattern).map(|binds| any || binds)
+    })
 }
 
 /// How many names `pattern` binds to its subject itself in any one

@@ -1466,15 +1466,21 @@ impl Lower {
     /// `|`, and whose else region advances the enclosing case — then every
     /// binding's declaration, in order, once every test has passed. A
     /// binding the first alternative declares is the slot the later ones
-    /// assign.
+    /// assign. A consuming case takes its subject apart before its
+    /// bindings, which then read the taken elements afresh, so a binding
+    /// after the `Consume` makes its path reads with its declaration.
     fn case_commands<'c>(
         &mut self,
         reads: &[CheckedPathRead],
         commands: impl IntoIterator<Item = &'c CheckedCommand> + Clone,
         state: &mut PatternState,
     ) {
+        let mut consumed = false;
         for command in commands.clone() {
-            self.path_reads(reads, command.reads(), state);
+            consumed |= matches!(command, CheckedCommand::Consume { .. });
+            if !(consumed && command.is_bind()) {
+                self.path_reads(reads, command.reads(), state);
+            }
             match command {
                 CheckedCommand::Equal { test, .. } | CheckedCommand::ListLength { test, .. } => {
                     self.case_test(*test);
@@ -1483,7 +1489,7 @@ impl Lower {
                     self.stmt(*tag);
                     self.case_test(*test);
                 }
-                CheckedCommand::Bind { .. } => {}
+                CheckedCommand::Bind { .. } | CheckedCommand::Consume { .. } => {}
                 CheckedCommand::Alternatives(alternatives) => {
                     let cases = alternatives
                         .iter()
@@ -1499,9 +1505,23 @@ impl Lower {
                 }
             }
         }
+        let mut consumed = false;
         for command in commands {
-            if let CheckedCommand::Bind { declaration, .. } = command {
-                self.stmt(*declaration);
+            match command {
+                CheckedCommand::Consume { declaration } => {
+                    consumed = true;
+                    self.stmt(*declaration);
+                }
+                CheckedCommand::Bind {
+                    declaration,
+                    reads: chain,
+                } => {
+                    if consumed {
+                        self.path_reads(reads, chain, state);
+                    }
+                    self.stmt(*declaration);
+                }
+                _ => {}
             }
         }
     }

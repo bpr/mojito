@@ -114,6 +114,13 @@ impl Synth {
         expression
     }
 
+    pub(super) fn target(&self, kind: DestructureTargetKind) -> DestructureTarget {
+        let mut target = DestructureTarget::new(kind, self.span);
+        target.source.clone_from(&self.module);
+        target.syntax_id = self.identity();
+        target
+    }
+
     pub(super) fn identifier(&self, name: &str) -> Expr {
         self.expr(ExprKind::Identifier(name.to_string()))
     }

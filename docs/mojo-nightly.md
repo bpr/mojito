@@ -48,7 +48,7 @@ The window's language work, in the order to land it:
 - A comparison tries the right operand's reflected method, `0 < value`
   (R2901).
 - `var (x, y) = (a^, b^)` moves without copying (R2902), and a `var` case
-  binding takes a non-`Movable` payload out of an rvalue (R2906).
+  binding takes its element out of an rvalue tuple subject (R2906).
 - Tuple and pack elements have their own origins, so two may be passed
   `mut` at once (R2903).
 - A conditional type `A if c else B` refines to its arm under
