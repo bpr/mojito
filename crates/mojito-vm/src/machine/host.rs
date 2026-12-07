@@ -34,6 +34,7 @@ pub(super) enum Callee {
     Read,
     Write,
     Close,
+    Fcntl,
     Lseek,
     Unlink,
     Rmdir,
@@ -63,6 +64,7 @@ impl Callee {
             "read" => Self::Read,
             "write" => Self::Write,
             "close" => Self::Close,
+            "fcntl" => Self::Fcntl,
             "lseek" => Self::Lseek,
             "unlink" => Self::Unlink,
             "rmdir" => Self::Rmdir,
@@ -215,6 +217,7 @@ impl VmBackend {
                     self.fail_code(EBADF)
                 }
             }
+            Callee::Fcntl => self.fcntl(int(0) as i32, int(1), int(2)),
             Callee::Lseek => self.lseek(int(0) as i32, int(1), int(2)),
             Callee::Unlink => {
                 let path = self.c_string(pointer(0))?;
@@ -333,6 +336,30 @@ impl VmBackend {
                     .unwrap_or(i32::MAX);
                 self.host.files.insert(fd, file);
                 Ok(i64::from(fd))
+            }
+            Err(error) => self.fail(&error),
+        }
+    }
+
+    /// `fcntl` for the one command the library sends, `F_DUPFD_CLOEXEC`:
+    /// the lowest free descriptor at or above `arg`, sharing `fd`'s open
+    /// file description. A standard stream is the process's own, so it
+    /// duplicates only natively.
+    fn fcntl(&mut self, fd: i32, cmd: i64, arg: i64) -> Result<i64, RuntimeError> {
+        if cmd != F_DUPFD_CLOEXEC || arg < 0 {
+            return self.fail_code(EINVAL);
+        }
+        let Some(file) = self.host.files.get(&fd) else {
+            return self.fail_code(EBADF);
+        };
+        match file.try_clone() {
+            Ok(copy) => {
+                let from = i32::try_from(arg).unwrap_or(i32::MAX).max(3);
+                let duplicate = (from..i32::MAX)
+                    .find(|fd| !self.host.files.contains_key(fd))
+                    .unwrap_or(i32::MAX);
+                self.host.files.insert(duplicate, copy);
+                Ok(i64::from(duplicate))
             }
             Err(error) => self.fail(&error),
         }
@@ -629,6 +656,7 @@ struct Dirent {
     name: Vec<u8>,
 }
 
+const F_DUPFD_CLOEXEC: i64 = 1030;
 const EIO: i32 = 5;
 const EBADF: i32 = 9;
 const EFAULT: i32 = 14;

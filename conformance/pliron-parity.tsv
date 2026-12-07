@@ -506,6 +506,7 @@ assets/ok/fieldwise_init_owned_arguments.mojo	main	exe-differential	sanitized
 assets/ok/fieldwise_init_view_conversion.mojo	main	exe-differential	sanitized
 assets/ok/fieldwise_init_with_spelled_copy_constructor.mojo	main	exe-differential	sanitized
 assets/ok/fieldwise_keyword_construction.mojo	main	exe-differential	sanitized
+assets/ok/file_descriptor_ownership.mojo	main	exe-differential	sanitized
 assets/ok/file_descriptor_stdout_order.mojo	main	exe-differential	sanitized
 assets/ok/file_handle_roundtrip.mojo	main	exe-differential	sanitized
 assets/ok/float16_display.mojo	main	exe-differential	sanitized
@@ -2102,7 +2103,6 @@ assets/runtime_error/allocation_use_after_dealloc.mojo	main,__toplevel__	error-d
 assets/runtime_error/debug_assert_safe_mode_fails.mojo	main,__toplevel__	error-differential	category=Abort
 assets/runtime_error/file_open_invalid_mode.mojo	main,__toplevel__	error-differential	category=UnhandledError
 assets/runtime_error/file_open_missing.mojo	main,__toplevel__	error-differential	category=UnhandledError
-assets/runtime_error/file_read_closed_handle.mojo	main,__toplevel__	error-differential	category=UnhandledError
 assets/runtime_error/file_read_write_only_handle.mojo	main,__toplevel__	error-differential	category=UnhandledError
 assets/runtime_error/int_truediv_zero_divisor.mojo	main,__toplevel__	error-differential	category=DivModZero
 assets/runtime_error/list_contiguous_slice_negative.mojo	main,__toplevel__	error-differential	category=Abort

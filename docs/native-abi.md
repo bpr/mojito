@@ -476,13 +476,14 @@ linkage — never exported from produced objects.
 
 The only other foreign symbols generated code references are the libc
 callees of `mojito_types::ffi::CALLEES` behind the `external_call` builtin
-(`open`, `read`, `write`, `close`, `lseek`, `unlink`, `mkdir`, `rmdir`,
-`opendir`, `readdir`, `closedir`, `getcwd`, `getenv`, `setenv`, `unsetenv`,
-`strerror`, `__errno_location`, `memcpy`, `strlen`, `__xstat`, `__lxstat`),
-declared on demand as undefined imports with the table's C prototype —
-`int` parameters and results are `i32`, the `size_t`/`ssize_t`/`off_t`
-family `i64`, pointers opaque `ptr`, and `open` is variadic (`i32 (ptr, i32,
-...)`, its `mode` passed as a promoted `i32`). Integer operands resize from
+(`open`, `read`, `write`, `close`, `fcntl`, `lseek`, `unlink`, `mkdir`,
+`rmdir`, `opendir`, `readdir`, `closedir`, `getcwd`, `getenv`, `setenv`,
+`unsetenv`, `strerror`, `__errno_location`, `memcpy`, `strlen`, `__xstat`,
+`__lxstat`), declared on demand as undefined imports with the table's C
+prototype — `int` parameters and results are `i32`, the
+`size_t`/`ssize_t`/`off_t` family `i64`, pointers opaque `ptr`, and `open`
+and `fcntl` are variadic (`i32 (ptr, i32, ...)` and `i32 (i32, i32, ...)`,
+the trailing `mode` or argument passed as a promoted `i32`). Integer operands resize from
 the checked scalar width to the C width and results back to the destination
 register's width; a `CStringSpan` operand passes its single pointer field.
 None of this is part of the runtime contract table, so it does not move the

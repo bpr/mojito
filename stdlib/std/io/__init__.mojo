@@ -4,5 +4,9 @@
 
 from .error import IOError, IOErrorKind
 from .file import FileHandle, open
-from .file_descriptor import RawFileDescriptor
+from .file_descriptor import (
+    BorrowedFileDescriptor,
+    FileDescriptor,
+    RawFileDescriptor,
+)
 from .io import input, print

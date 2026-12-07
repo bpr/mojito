@@ -322,18 +322,21 @@ point, as upstream's toolchain does.
   libc table (`std/ffi`).
 - `std/io/` — `error.mojo` (upstream's `IOError` and `IOErrorKind`, the
   enum and unions spelled `enum`/`union`, without the `_Subject.addr` case),
-  `file.mojo` (`FileHandle` over a raw descriptor and `open`;
+  `file.mojo` (`FileHandle`, which owns a `FileDescriptor`, and `open`;
   both prelude names) and `file_descriptor.mojo` (`RawFileDescriptor`, a
-  `Writer` over a descriptor; `print(file=)` writes through it). `std/sys/`
+  `Writer` over a descriptor that `print(file=)` writes through; the linear
+  `FileDescriptor`; and the `BorrowedFileDescriptor` view). `std/sys/`
   adds `_io.mojo` (`stdin`/`stdout`/`stderr` as compile-time
-  `RawFileDescriptor` values). Because the prelude imports `std.io`, every
+  `RawFileDescriptor` values) and `_libc.mojo` (`close`, `fcntl`, and
+  `FcntlCommands`; `fcntl` takes one argument where upstream's spreads a
+  pack, roadmap R2130). Because the prelude imports `std.io`, every
   module on its import graph (`std.os`, `std.sys`, `std.stat`, ...) loads
   while the prelude bootstraps and must import `String` explicitly (`from
   std.string import String`); `range` is not visible there either.
 - `std/pathlib/` — `path.mojo` (`Path`, `cwd`, `DIR_SEPARATOR`; `joinpath`
   iterates its pack and binds each view before `/=`, the shape both backends
   run). `std/tempfile/` — `tempfile.mojo` (`gettempdir`, `mkdtemp`,
-  `TemporaryDirectory`; `_get_random_name` reads `/dev/urandom` until
+  `TemporaryDirectory`, `NamedTemporaryFile`; `_get_random_name` reads `/dev/urandom` until
   `std.random` lands).
 - `std/ffi/__init__.mojo` — the `c_*` scalar aliases, the `external_call`
   builtin's import home, `CStringSpan` (declared in `std/string.mojo`, which

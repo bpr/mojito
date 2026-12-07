@@ -108,8 +108,8 @@ impl CType {
 }
 
 /// One allowlisted libc function: its symbol, fixed parameters, the
-/// optional trailing variadic parameters (`open`'s `mode`), the return kind,
-/// and whether a pointer return may be null.
+/// optional trailing variadic parameters (`open`'s `mode`, `fcntl`'s
+/// argument), the return kind, and whether a pointer return may be null.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FfiCallee {
     pub name: &'static str,
@@ -169,6 +169,13 @@ pub const CALLEES: &[FfiCallee] = &[
         name: "close",
         params: &[CType::Int],
         variadic_extra: &[],
+        ret: CType::Int,
+        nullable_ret: false,
+    },
+    FfiCallee {
+        name: "fcntl",
+        params: &[CType::Int, CType::Int],
+        variadic_extra: &[CType::Int],
         ret: CType::Int,
         nullable_ret: false,
     },
@@ -441,13 +448,16 @@ mod tests {
     }
 
     #[test]
-    fn open_is_the_only_variadic_row() {
+    fn open_and_fcntl_are_the_variadic_rows() {
         let variadic: Vec<_> = CALLEES.iter().filter(|row| row.variadic()).collect();
-        assert_eq!(variadic.len(), 1);
+        assert_eq!(variadic.len(), 2);
         assert_eq!(variadic[0].name, "open");
         assert_eq!(variadic[0].arity(), (2, 3));
         assert_eq!(variadic[0].param(2), Some(CType::UInt));
         assert_eq!(variadic[0].param(3), None);
+        assert_eq!(variadic[1].name, "fcntl");
+        assert_eq!(variadic[1].arity(), (2, 3));
+        assert_eq!(variadic[1].param(2), Some(CType::Int));
     }
 
     #[test]

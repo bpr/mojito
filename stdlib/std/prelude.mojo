@@ -130,5 +130,5 @@ from std.memory.pointer import (
 )
 from std.span import ImmSpan, MutSpan, Span
 from std.hash import Hashable, hash, hash_bytes
-from std.io import RawFileDescriptor, FileHandle, open
+from std.io import BorrowedFileDescriptor, RawFileDescriptor, FileHandle, open
 from std.io.io import input, print

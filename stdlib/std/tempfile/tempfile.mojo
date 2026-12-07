@@ -1,10 +1,13 @@
 """Temporary file and directory creation (`gettempdir`, `mkdtemp`,
-`TemporaryDirectory`)."""
+`TemporaryDirectory`, `NamedTemporaryFile`)."""
 
 from std.collections.list import List
 from std.ffi import c_int, c_ssize_t, external_call
 from std.collections.optional import Optional
-from std.os import abort, getenv, listdir, mkdir, remove, rmdir
+from std.format import Writable
+from std.format._utils import _FlushingWriteBuffer
+from std.os import SEEK_SET, abort, getenv, listdir, mkdir, remove, rmdir, sep
+from std.span import Span
 from std.os.path import exists, isdir, isfile, islink, join
 from std.pathlib import cwd
 from std.range import range
@@ -182,3 +185,100 @@ struct TemporaryDirectory:
             return True
         except:
             return False
+
+
+struct NamedTemporaryFile(Movable):
+    """Temporary file with automatic cleanup: deleted when closed or
+    destroyed, unless `delete=False`.
+
+    A `NamedTemporaryFile` always refers to an open file. `close()` consumes
+    it.
+    """
+
+    var _file_handle: FileHandle
+    """The underlying file handle."""
+    var _delete: Bool
+    """Whether the file is deleted on close."""
+    var name: String
+    """Name of the file."""
+
+    def __init__(
+        out self,
+        mode: String = "w",
+        name: Optional[String] = None,
+        suffix: String = "",
+        prefix: String = "tmp",
+        dir: Optional[String] = None,
+        delete: Bool = True,
+    ) raises:
+        var final_dir: String
+        if case .some(dir) = dir:
+            final_dir = dir
+        else:
+            final_dir = _get_default_tempdir()
+
+        self._delete = delete
+        self.name = ""
+
+        if case .some(name) = name:
+            self.name = name
+        else:
+            for _ in range(TMP_MAX):
+                var potential_name = (
+                    final_dir + sep + prefix + _get_random_name() + suffix
+                )
+                if not exists(potential_name):
+                    self.name = potential_name
+                    break
+        try:
+            # The name may be relative (no `abspath`/`normpath` yet), as upstream.
+            self._file_handle = FileHandle(self.name, mode=mode)
+            return
+        except:
+            raise Error("Failed to create temporary file")
+
+    def __deinit__(deinit self):
+        """Closes the file and deletes it if `delete` is set, ignoring any
+        error."""
+        try:
+            self._file_handle^.close()
+        except:
+            pass
+        if self._delete:
+            try:
+                remove(self.name)
+            except:
+                pass
+
+    def close(deinit self) raises:
+        """Closes the file, consuming it, and deletes it if `delete` is set.
+
+        Raises:
+            If closing or deleting the file fails.
+        """
+        self._file_handle^.close()
+        if self._delete:
+            remove(self.name)
+
+    def read(self, size: Int = -1) raises -> String:
+        return self._file_handle.read(size)
+
+    def read_bytes(self, size: Int = -1) raises -> List[UInt8]:
+        return self._file_handle.read_bytes(size)
+
+    def seek(self, offset: Int, whence: UInt8 = SEEK_SET) raises -> UInt64:
+        return self._file_handle.seek(offset, whence)
+
+    def write[*Ts: Writable](mut self, *args: *Ts):
+        var file = RawFileDescriptor(self._file_handle)
+        var buffer = _FlushingWriteBuffer(file)
+        comptime for i in range(args.__len__()):
+            args[i].write_to(buffer)
+        buffer.flush()
+
+    @inline(.always)
+    def write_bytes(mut self, bytes: Span[Byte, _]):
+        self._file_handle.write_bytes(bytes)
+
+    def __enter__(var self) -> Self:
+        return self^

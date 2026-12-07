@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1455
+# swept-count	1456
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -194,6 +194,7 @@ assets/ownership_error/double_move.mojo	compile-reject	agree	error: use of unini
 assets/ownership_error/double_move_in_try.mojo	compile-reject	agree	error: use of uninitialized value 's'
 assets/ownership_error/element_call_after_container_move.mojo	compile-reject	agree	error: use of uninitialized value 'objs'
 assets/ownership_error/element_reference_under_projected_binder_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
+assets/ownership_error/file_read_closed_handle.mojo	compile-reject	agree	error: use of uninitialized value 'f'
 assets/ownership_error/for_target_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'pairs'
 assets/ownership_error/if_case_payload_stale_after_subject_reassignment.mojo	compile-reject	agree	error: use of invalidated interior reference 'opt["value"]'
 assets/ownership_error/interior_pointer_offset_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'b["items"]'
@@ -303,7 +304,6 @@ assets/runtime_error/allocation_use_after_dealloc.mojo	runs	subset	the pin runs 
 assets/runtime_error/debug_assert_safe_mode_fails.mojo	trap	agree	error: execution crashed
 assets/runtime_error/file_open_invalid_mode.mojo	trap	agree	open mojito_never_created.txt: invalid mode, expected one of "r", "w", "rw" or "a"
 assets/runtime_error/file_open_missing.mojo	trap	agree	open mojito_missing_dir/nothing.txt: No such file or directory (os error 2)
-assets/runtime_error/file_read_closed_handle.mojo	compile-reject	ledgered	error: no matching function in initialization
 assets/runtime_error/file_read_write_only_handle.mojo	trap	agree	read: Bad file descriptor (os error 9)
 assets/runtime_error/int_truediv_zero_divisor.mojo	trap	agree	error: execution crashed
 assets/runtime_error/list_contiguous_slice_negative.mojo	trap	agree	error: execution crashed
@@ -648,6 +648,7 @@ assets/type_error/external_call_string_argument.mojo	compile-reject	agree	error:
 assets/type_error/external_call_unknown_callee.mojo	runs	subset	the pin runs it; Mojito rejects: a callee outside its libc allowlist
 assets/type_error/fieldwise_anytype_field.mojo	compile-reject	agree	error: cannot synthesize fieldwise init because field 'a' has non-copyable and non-movable type 'T'
 assets/type_error/fieldwise_unknown_keyword.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/file_descriptor_abandoned.mojo	compile-reject	agree	error: 'copy' abandoned without being explicitly destroyed: close it with `fd^.close()`, since closing can fail
 assets/type_error/float32_from_intable.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/float_literal_argument_to_int32.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/float_literal_element_list_int.mojo	compile-reject	agree	error: function instantiation failed

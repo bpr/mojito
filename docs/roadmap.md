@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2956**.
+Next free ID: **R2957**.
 
 ## Ordered Work
 
@@ -10732,6 +10732,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     ordinary binder.
   - Probe: `infer_external_call` (`checker/ffi_calls.rs`) reads its
     bracket by position, with no declaration at all.
+  - Probe: since it types each argument alone, `external_call["fcntl",
+    c_int, num_fixed_args=2](fd, cmd, *args)` in `def fcntl[*Ts:
+    Intable](fd: c_int, cmd: c_int, *args: *Ts)`, upstream's
+    `std/sys/_libc.mojo` body, is "no symbolic rule for an unbound pack",
+    so the bundled `fcntl` takes one `arg: c_int` (found while landing
+    R1824, 2026-12-07).
   - Probe: `T_PARAMS` for `_unqualified_type_name`
     (`checker/call_inference.rs`), `TypeList.contains`, and the
     `IsTrivially*` tests (`checker/constraints.rs`).
@@ -12627,8 +12633,10 @@ residue found inside a task moves to the task that owns its fix.
     `_DirHandle` drops its `isdir` pre-check, and `makedirs` and
     `_open_file` re-raise the error unwrapped.
   - `FileHandle.read()` and `Path.read_text()` still raise `Error`.
-  - `RawFileDescriptor.read_bytes` raises `IOError` too: port it and drop
-    that bullet from R1824.
+  - The descriptors raise `IOError` too: `RawFileDescriptor.read_bytes`
+    and `close()`, `FileDescriptor.close()` and its `copy_borrowed=`
+    initializer, and `FileHandle.close()`, each through upstream's
+    `std/io/_syscall.mojo` `check`, which is not bundled.
   - Since `906a2647b8`, `String(from_utf8=)` and upstream's
     `StringSpan(from_utf8=)`, which is not bundled, raise
     `std.collections.string`'s `UTF8Error` (`valid_up_to()`).
@@ -12858,18 +12866,20 @@ residue found inside a task moves to the task that owns its fix.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1127 `RawFileDescriptor` holds a `c_int` with `-1` as its niche**
+- [ ] **R1127 The bundled descriptors and file handles have no niche, so
+  an `Optional` over one is two words**
 
-  Problem: the bundled `RawFileDescriptor` keeps `_value: Int`, an
-  `__init__(value: Int = 1)` that accepts any integer, and no
-  `unsafe_unchecked_value=` constructor, where the pin's takes `c_int`,
-  aborts on a negative value, exposes `-1` through
-  `UnsafeSingleNicheable` so `Optional[RawFileDescriptor]` is one word,
-  and spells `stdout = RawFileDescriptor(unsafe_unchecked_value=1)`.
-  - The 2026-10-17 re-pin renamed the struct from `FileDescriptor` and the
-    field from `value`; the type and the niche are this entry.
-  - The VM's `descriptor_value` and the Pliron `print` lowering read
-    `_value` as an `Int`; a `c_int` reaches them as a `SIMD` scalar.
+  Problem: `std.utils._nicheable` is not bundled, so `RawFileDescriptor`
+  does not conform to `UnsafeSingleNicheable` (`-1` as its niche) and
+  `FileDescriptor`, `BorrowedFileDescriptor`, `FileHandle`, and
+  `NamedTemporaryFile` do not conform to `_FieldNicheable` through their
+  `_kgen_niched_field_name`.
+  - At the pin, `Optional[FileHandle]` is the size of a descriptor, and
+    the docs steer an absent file to it.
+  - Port `_nicheable.mojo`, then the conformances, `write_niche`, and
+    `isa_niche` of `std/io/file_descriptor.mojo`, `file.mojo`, and
+    `std/tempfile/tempfile.mojo`.
+  - Probe: `size_of[Optional[RawFileDescriptor]]()` is `4` at the pin.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13235,7 +13245,9 @@ residue found inside a task moves to the task that owns its fix.
 
   Problem: the I/O stage left `isatty` (`RawFileDescriptor.isatty` / `fchdir`)
   unported.
-  - A small port.
+  - A small port: the `isatty` and `fchdir` rows of
+    `mojito_types::ffi::CALLEES`, their VM emulation, and the methods.
+  - `BorrowedFileDescriptor.isatty` forwards to the raw one.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13509,33 +13521,6 @@ residue found inside a task moves to the task that owns its fix.
     keep their output.
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R1824 `std.io` has no owning `FileDescriptor`, and `FileHandle` is
-  `Defaultable` with a non-consuming `close`**
-
-  At `1.3.0.dev2026110105` upstream's descriptor surface is three types,
-  where the bundled `std.io` has only `RawFileDescriptor`.
-  - `FileDescriptor` owns a descriptor and is linear: `fd^.close()`
-    raises if the close fails, and `FileDescriptor(copy_borrowed=)`
-    duplicates one with close-on-exec.
-  - `BorrowedFileDescriptor` is a copyable view carrying its owner's
-    origin.
-  - `RawFileDescriptor` gains a raising `close()`, and the descriptor
-    reads, `fchdir`, and closes raise `IOError`.
-  - `FileHandle` owns a `FileDescriptor`, is no longer `Defaultable`, and
-    its `close()` consumes it. `NamedTemporaryFile` follows.
-  - Port `stdlib/std/io/file_descriptor.mojo`, `file.mojo`, and
-    `stdlib/std/tempfile/` from the pinned worktree, then the fixtures that
-    call `close()` on a `mut` handle.
-  - `assets/ok/file_handle_roundtrip.mojo` and
-    `assets/ok/file_descriptor_stdout_order.mojo` are `ledgered` in
-    `conformance/assets-mojo-rejects.tsv`, and
-    `assets/runtime_error/file_read_closed_handle.mojo` in
-    `conformance/assets-mojo-errors.tsv`, until this lands.
-  - Ledger name: `file-handle-roundtrip`, `file-descriptor-stdout-order`.
-  - Found at the 2026-11-01 re-pin.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R1825 `OwnedPointer` has no in-place `init_with` initializer or
   `deinit_with`**

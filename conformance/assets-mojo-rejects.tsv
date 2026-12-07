@@ -70,13 +70,15 @@
 # Removing the APIs the pin removed (R2920) cleared its five `ledgered` rows.
 # Respelling the hash aliases as `DefaultHasher` and `DefaultComptimeHasher`
 # (R2925) cleared its nine `ledgered` rows.
-# swept-count	2065
+# Porting the owning `FileDescriptor` and the consuming `FileHandle.close`
+# (R1824) cleared `file_handle_roundtrip`'s `ledgered` row;
+# `file_descriptor_stdout_order` stays for `print`'s `file` argument (R2926).
+# swept-count	2066
 fixture	family	first-error
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'
 assets/ok/dtype_value_member_argument.mojo	ledgered	error: parameter 'op' has '_BinaryMathOp' type, but value has type 'StringLiteral["pow"]'
 assets/ok/file_descriptor_stdout_order.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
-assets/ok/file_handle_roundtrip.mojo	ledgered	error: value of type 'FileHandle' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/ok/for_destructuring_lifetimes.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/for_destructuring_targets.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/hasher_user_conformer.mojo	hasher-protocol	error: 'SumHasher' does not implement all requirements for 'Hasher'

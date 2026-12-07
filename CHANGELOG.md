@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `std.io` ports the pin's owning descriptors: the linear `FileDescriptor`
+  (`fd^.close()` raises when the close fails, and `copy_borrowed=`
+  duplicates one close-on-exec through the newly allowlisted `fcntl`), the
+  copyable `BorrowedFileDescriptor` view, and a raising
+  `RawFileDescriptor.close()`; `RawFileDescriptor` holds a `c_int` and
+  aborts on a negative one, and the standard streams are built with
+  `unsafe_unchecked_value=`, as upstream's. `FileHandle` owns a `FileDescriptor`, is no
+  longer `Defaultable`, and its `close()` consumes it, so a read after
+  `f^.close()` is a use of a moved value as at the pin; `std.tempfile` gains
+  `NamedTemporaryFile`. `file_handle_roundtrip` compiles at the pin again
+  (R1824).
 - `std.hash` exports only the pin's `DefaultHasher` and
   `DefaultComptimeHasher`: an import of the old `default_hasher` or
   `default_comp_time_hasher` from the package now fails as at the pin, while

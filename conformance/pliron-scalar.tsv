@@ -505,6 +505,7 @@ assets/ok/fieldwise_init_owned_arguments.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/fieldwise_init_view_conversion.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/fieldwise_init_with_spelled_copy_constructor.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/fieldwise_keyword_construction.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/file_descriptor_ownership.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/file_descriptor_stdout_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/file_handle_roundtrip.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/float16_display.mojo	-	ineligible	no-scalar-entry-shape
@@ -2070,7 +2071,6 @@ assets/runtime_error/allocation_use_after_dealloc.mojo	-	ineligible	no-scalar-en
 assets/runtime_error/debug_assert_safe_mode_fails.mojo	-	ineligible	no-scalar-entry-shape
 assets/runtime_error/file_open_invalid_mode.mojo	-	ineligible	no-scalar-entry-shape
 assets/runtime_error/file_open_missing.mojo	-	ineligible	no-scalar-entry-shape
-assets/runtime_error/file_read_closed_handle.mojo	-	ineligible	no-scalar-entry-shape
 assets/runtime_error/file_read_write_only_handle.mojo	-	ineligible	no-scalar-entry-shape
 assets/runtime_error/int_truediv_zero_divisor.mojo	-	ineligible	no-scalar-entry-shape
 assets/runtime_error/list_contiguous_slice_negative.mojo	-	ineligible	no-scalar-entry-shape
