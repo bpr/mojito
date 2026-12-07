@@ -70,12 +70,13 @@ fn try_in_loop(src: &str) -> (Cfg, u32) {
     (cfg, label)
 }
 
-/// The parts of the one `Try` op of `region`'s entry block.
+/// The parts of the one `Try` op of `region`'s entry block: its body and
+/// first `except` part.
 fn the_try<'c>(cfg: &'c Cfg, region: &HirRegion) -> (&'c HirRegion, Option<&'c HirExcept>) {
     entry_instrs(cfg, region)
         .iter()
         .find_map(|instruction| match instruction {
-            HirInstr::Try { body, except, .. } => Some((body, except.as_ref())),
+            HirInstr::Try { body, handlers, .. } => Some((body, handlers.first())),
             _ => None,
         })
         .expect("a try op")
@@ -490,7 +491,7 @@ fn raise_erases_rest_of_block() {
             .iter()
             .any(|instruction| matches!(instruction, HirInstr::Stmt(_)))
     );
-    assert!(matches!(last_term(&cfg, &cfg.root), Terminator::Raise(_)));
+    assert!(matches!(last_term(&cfg, &cfg.root), Terminator::Raise(..)));
 }
 
 #[test]
@@ -819,13 +820,13 @@ fn named_local_rebinds_one_slot() {
 }
 
 /// The `try` ops HIR keeps in `cfg`, in graph order: each one's body and
-/// `except` part.
+/// first `except` part.
 fn try_ops(cfg: &Cfg) -> Vec<(&HirRegion, Option<&HirExcept>)> {
     cfg.g
         .node_weights()
         .flat_map(|block| &block.instrs)
         .filter_map(|instruction| match instruction {
-            HirInstr::Try { body, except, .. } => Some((body, except.as_ref())),
+            HirInstr::Try { body, handlers, .. } => Some((body, handlers.first())),
             _ => None,
         })
         .collect()

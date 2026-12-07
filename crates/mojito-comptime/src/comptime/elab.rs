@@ -105,14 +105,18 @@ fn elaborated_stmt(stmt: &Stmt, packs: Packs<'_>) -> Stmt {
         },
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => StmtKind::Try {
             body: block(body, packs),
-            except: except
-                .as_ref()
-                .map(|(name, body)| (name.clone(), block(body, packs))),
+            handlers: handlers
+                .iter()
+                .map(|clause| mojito_ast::ast::ExceptClause {
+                    body: block(&clause.body, packs),
+                    ..clause.clone()
+                })
+                .collect(),
             orelse: opt_block(orelse.as_deref(), packs),
             finalbody: opt_block(finalbody.as_deref(), packs),
         },

@@ -3120,7 +3120,13 @@ pub enum CheckedStmtOp {
         protocol: Option<Box<IterationProtocol>>,
     },
     Return(Option<CheckedNodeId>),
-    Raise(CheckedNodeId),
+    /// `raise value`. `raised` is the type the operand raises before its
+    /// conversion to the error its context takes, which a handling `try`
+    /// routes the raise by ([`CheckedRaiseRoute`]).
+    Raise {
+        value: CheckedNodeId,
+        raised: Option<Ty>,
+    },
     Import {
         path: Vec<String>,
         alias: Option<String>,
@@ -3134,11 +3140,19 @@ pub enum CheckedStmtOp {
         items: Vec<CheckedWithItem>,
         body: Vec<CheckedStmtId>,
     },
+    /// `lit.try`: `body`, its `except` clauses as `handlers` in source
+    /// order, `orelse`, and `finalbody`. `routes` names the handler each
+    /// raised type enters when there are several. A `try` without `except`
+    /// inside a handling `try` body re-raises its body's errors, unified to
+    /// the statement's `binding_ty`, converted by `reraise_conversion`, as
+    /// upstream's `parseTryStmt` records its synthesized handler's raise.
     Try {
         body: Vec<CheckedStmtId>,
-        except: Option<(Option<String>, Vec<CheckedStmtId>)>,
+        handlers: Vec<CheckedExcept>,
         orelse: Option<Vec<CheckedStmtId>>,
         finalbody: Option<Vec<CheckedStmtId>>,
+        routes: Vec<CheckedRaiseRoute>,
+        reraise_conversion: Option<Box<ConversionMaterialization>>,
     },
     Scope(Vec<CheckedStmtId>),
     Pass,
@@ -3161,7 +3175,7 @@ impl CheckedStmtOp {
             Self::VarDecl { value, .. }
             | Self::RefDecl { value, .. }
             | Self::Assign { value, .. }
-            | Self::Raise(value)
+            | Self::Raise { value, .. }
             | Self::Expr(value) => vec![*value],
             Self::AugAssign { place, value, .. } | Self::SetPlace { place, value } => {
                 vec![*place, *value]
@@ -3285,11 +3299,12 @@ impl CheckedStmtOp {
                 .collect(),
             Self::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
+                ..
             } => std::iter::once(body.as_slice())
-                .chain(except.as_ref().map(|(_, body)| body.as_slice()))
+                .chain(handlers.iter().map(|handler| handler.body.as_slice()))
                 .chain(orelse.as_deref())
                 .chain(finalbody.as_deref())
                 .collect(),
@@ -3305,7 +3320,7 @@ impl CheckedStmtOp {
             | Self::Comptime { .. }
             | Self::ComptimeAssert { .. }
             | Self::Return(_)
-            | Self::Raise(_)
+            | Self::Raise { .. }
             | Self::Import { .. }
             | Self::FromImport { .. }
             | Self::Pass
@@ -3540,7 +3555,10 @@ impl CheckedStmtOp {
                 protocol: protocol.clone(),
             },
             Self::Return(value) => Self::Return(value.map(|value| map.expression(value))),
-            Self::Raise(value) => Self::Raise(map.expression(*value)),
+            Self::Raise { value, raised } => Self::Raise {
+                value: map.expression(*value),
+                raised: raised.clone(),
+            },
             Self::Expr(value) => Self::Expr(map.expression(*value)),
             Self::With { items, body } => Self::With {
                 items: items
@@ -3554,16 +3572,24 @@ impl CheckedStmtOp {
             },
             Self::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
+                routes,
+                reraise_conversion,
             } => Self::Try {
                 body: block(map, body),
-                except: except
-                    .as_ref()
-                    .map(|(name, body)| (name.clone(), block(map, body))),
+                handlers: handlers
+                    .iter()
+                    .map(|handler| CheckedExcept {
+                        body: block(map, &handler.body),
+                        ..handler.clone()
+                    })
+                    .collect(),
                 orelse: optional_block(map, orelse),
                 finalbody: optional_block(map, finalbody),
+                routes: routes.clone(),
+                reraise_conversion: reraise_conversion.clone(),
             },
             Self::Scope(body) => Self::Scope(block(map, body)),
             Self::Import { .. }
@@ -3596,7 +3622,7 @@ impl CheckedStmtOp {
             Self::Match { .. } => "Match",
             Self::For { .. } => "For",
             Self::Return(_) => "Return",
-            Self::Raise(_) => "Raise",
+            Self::Raise { .. } => "Raise",
             Self::Import { .. } => "Import",
             Self::FromImport { .. } => "FromImport",
             Self::With { .. } => "With",
@@ -3884,6 +3910,46 @@ pub struct CheckedTraitDefault {
 pub struct CheckedTraitComptime {
     pub name: String,
     pub where_clauses: Vec<CheckedNodeId>,
+}
+
+/// One `except` clause of a checked `try`, `lit.try`'s except region:
+/// the name it binds the caught error to, that binding's owner, the type
+/// of its error slot, and its handler body.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CheckedExcept {
+    pub name: Option<String>,
+    pub binding: Option<mojito_types::origin::OwnerId>,
+    pub error_ty: Option<Ty>,
+    pub body: Vec<CheckedStmtId>,
+}
+
+/// The handler a raise of `raised`, its type before conversion, enters.
+///
+/// A `try` with several `except` clauses routes each raise to the first
+/// handler whose type it converts to, as upstream's
+/// `finalizeErrorSlotsForHandler` stamps each raise site with its index.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckedRaiseRoute {
+    pub raised: Ty,
+    pub handler: u32,
+}
+
+/// What the check decided about a handling `try` statement: its clauses,
+/// in source order, and the routes of its raises ([`CheckedStmtOp::Try`]).
+#[derive(Debug, Clone, Default)]
+pub struct TryHandling {
+    pub handlers: Vec<HandlerFacts>,
+    pub routes: Vec<CheckedRaiseRoute>,
+}
+
+/// What the check decided about one `except` clause: the name it binds
+/// (`None` for a bare `except NAME:` that names a struct), that binding's
+/// owner, and the type of its error slot.
+#[derive(Debug, Clone)]
+pub struct HandlerFacts {
+    pub name: Option<String>,
+    pub binding: Option<mojito_types::origin::OwnerId>,
+    pub error_ty: Ty,
 }
 
 /// One `with` item: its context as a node.
@@ -5242,7 +5308,7 @@ impl CheckedTables {
                 CheckedStmtOp::Return(_)
                 | CheckedStmtOp::Break
                 | CheckedStmtOp::Continue
-                | CheckedStmtOp::Raise(_) => true,
+                | CheckedStmtOp::Raise { .. } => true,
                 CheckedStmtOp::ComptimeAssert { fails, .. } => *fails,
                 CheckedStmtOp::Expr(_) => self.never_returns(id),
                 CheckedStmtOp::Scope(body) | CheckedStmtOp::With { body, .. } => {
@@ -5259,9 +5325,10 @@ impl CheckedTables {
                 }
                 CheckedStmtOp::Try {
                     body,
-                    except,
+                    handlers,
                     orelse,
                     finalbody,
+                    ..
                 } => {
                     finalbody
                         .as_deref()
@@ -5270,9 +5337,9 @@ impl CheckedTables {
                             || orelse
                                 .as_deref()
                                 .is_some_and(|orelse| self.body_ends_block(orelse)))
-                            && except
-                                .as_ref()
-                                .is_none_or(|(_, handler)| self.body_ends_block(handler)))
+                            && handlers
+                                .iter()
+                                .all(|handler| self.body_ends_block(&handler.body)))
                 }
                 CheckedStmtOp::If { branches, orelse } => orelse.as_deref().is_some_and(|orelse| {
                     self.body_ends_block(orelse)
@@ -5483,7 +5550,7 @@ impl OccurrenceIndex {
         // nested one's, as upstream emits them.
         let mut warned: Vec<(&SourceSpan, &Vec<Warning>)> = emitted
             .records()
-            .filter_map(|(at, facts)| Some((at, facts.match_warnings.as_ref()?)))
+            .filter_map(|(at, facts)| Some((at, facts.statement_warnings.as_ref()?)))
             .collect();
         warned.sort_by_key(|(at, _)| (&at.source, at.span, at.syntax.map(|syntax| syntax.0)));
         Self {
@@ -7140,8 +7207,13 @@ node_facts! {
         declared_leaves: Vec<DeclaredLeaf>,
         /// A `match` statement's anchor and commands.
         match_plan: MatchPlan,
-        /// A `match` statement's coverage warnings, in case order.
-        match_warnings: Vec<Warning>,
+        /// A statement's nonfatal diagnostics: a `match`'s coverage, a
+        /// `try`'s unreachable `except` clauses, in source order.
+        statement_warnings: Vec<Warning>,
+        /// See [`TryHandling`].
+        try_handling: TryHandling,
+        /// See [`CheckedStmtOp::Raise`]'s `raised`.
+        raised_error: Ty,
         /// See [`CheckedCallee::interior_reference`]; a variant
         /// projection's is its op's ([`VariantOp::Project`]).
         interior_reference: mojito_types::origin::OriginPlace,

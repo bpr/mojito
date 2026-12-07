@@ -1407,6 +1407,55 @@ pub struct WithItem {
     pub var: Option<String>,
 }
 
+/// One `except` clause of a `try`: its header, its handler body, and the span
+/// of its `except` keyword, where upstream locates the clause's diagnostics.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ExceptClause {
+    pub head: ExceptHead,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+impl PartialEq for ExceptClause {
+    fn eq(&self, other: &Self) -> bool {
+        self.head == other.head && self.body == other.body
+    }
+}
+
+impl ExceptClause {
+    /// The name the clause binds the caught error to, if any: a typed
+    /// clause's `as` name, a catch-all's, or a legacy `except NAME:`'s when
+    /// the check reads `NAME` as a binding.
+    pub fn binding(&self) -> Option<&str> {
+        match &self.head {
+            ExceptHead::CatchAll(name) | ExceptHead::Typed { binding: name, .. } => name.as_deref(),
+            ExceptHead::Name(name) => Some(name),
+        }
+    }
+
+    /// The clause's spelled type expression (`except T as e:`), if any.
+    pub const fn type_expr(&self) -> Option<&Expr> {
+        match &self.head {
+            ExceptHead::Typed { ty, .. } => Some(ty),
+            _ => None,
+        }
+    }
+}
+
+/// The header of an [`ExceptClause`], as upstream's `parseTryStmt` reads it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ExceptHead {
+    /// `except:` or `except as NAME:`: every error no earlier clause takes.
+    CatchAll(Option<String>),
+    /// `except NAME:`: a type filter binding nothing when `NAME` names
+    /// exactly one struct declaration, else the legacy catch-all binding
+    /// `NAME`; the check decides.
+    Name(String),
+    /// `except T as NAME:`: the errors that convert implicitly to `T`.
+    /// `binding` is `None` only for a clause the check built.
+    Typed { ty: Expr, binding: Option<String> },
+}
+
 /// A statement node: its [`StmtKind`] plus the source [`Span`] it was parsed from.
 /// Like [`Expr`], equality ignores the span (it is metadata), so AST-literal
 /// assertions stay span-agnostic.
@@ -2187,11 +2236,12 @@ pub enum StmtKind {
         items: Vec<WithItem>,
         body: Vec<Stmt>,
     },
-    /// `try: <body> [except [e]: ...] [else: ...] [finally: ...]`. At least one of
-    /// `except`/`finally` is present. `except` optionally binds the error name.
+    /// `try: <body> (except [head]: ...)* [else: ...] [finally: ...]`. At least
+    /// one `except` or the `finally` is present. The `except` clauses are
+    /// `lit.try`'s handlers, tried in source order.
     Try {
         body: Vec<Stmt>,
-        except: Option<(Option<String>, Vec<Stmt>)>,
+        handlers: Vec<ExceptClause>,
         orelse: Option<Vec<Stmt>>,
         finalbody: Option<Vec<Stmt>>,
     },
@@ -3613,13 +3663,16 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                 }
                 StmtKind::Try {
                     body,
-                    except,
+                    handlers,
                     orelse,
                     finalbody,
                 } => {
                     self.block(body);
-                    if let Some((_, block)) = except {
-                        self.block(block);
+                    for clause in handlers {
+                        if let ExceptHead::Typed { ty, .. } = &mut clause.head {
+                            self.expr(ty);
+                        }
+                        self.block(&mut clause.body);
                     }
                     if let Some(block) = orelse {
                         self.block(block);

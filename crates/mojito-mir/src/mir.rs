@@ -3825,11 +3825,49 @@ struct Flatten<'a> {
     /// The number of the next `try` this function lowers, its label:
     /// `LowerSemanticCF`'s `tryCounter`.
     next_try: u32,
-    /// The `try` a raise lowered here names, and its error slot: the
-    /// nearest whose body encloses it, as `emitRaise` builds
+    /// The `try` a raise lowered here names, and its handlers' error
+    /// slots: the nearest whose body encloses it, as `emitRaise` builds
     /// `lit.try.raise` to it and `findNearestErrorSlot` finds its `$err`;
     /// `None` outside every `try` body, where a raise leaves the function.
-    raise_target: Option<(TryLabel, VarId)>,
+    raise_target: Option<TryTarget>,
+}
+
+/// A `try` the raises of its body name: its label, each handler's error
+/// slot by handler index, and the check's routes from a raised type to
+/// its handler, empty when there is one handler.
+#[derive(Debug, Clone)]
+struct TryTarget {
+    label: TryLabel,
+    slots: Vec<VarId>,
+    routes: Vec<mojito_checked::checked::CheckedRaiseRoute>,
+}
+
+impl TryTarget {
+    /// The target of a `try` with the one handler slot `slot`.
+    fn single(label: TryLabel, slot: VarId) -> Self {
+        Self {
+            label,
+            slots: vec![slot],
+            routes: Vec::new(),
+        }
+    }
+
+    /// The handler a raise of `raised`, its type before conversion,
+    /// enters, and that handler's slot, as upstream's raise site carries
+    /// the handler index `finalizeErrorSlotsForHandler` stamped on it.
+    fn handler(&self, raised: Option<&Ty>) -> (u32, VarId) {
+        let handler = if self.routes.is_empty() {
+            0
+        } else {
+            let raised = raised.expect("a raise in a routed try has its checked type");
+            self.routes
+                .iter()
+                .find(|route| route.raised == *raised)
+                .expect("the check routes every type a try body raises")
+                .handler
+        };
+        (handler, self.slots[handler as usize])
+    }
 }
 
 /// The expression the local `comptime` binding `owner` denotes among
@@ -4286,8 +4324,8 @@ impl<'a> Flatten<'a> {
     fn raises(&mut self, ty: Option<Ty>, span: SourceSpan) -> Option<Raises> {
         let ty = ty?;
         let flag = self.fresh_typed(span, None, Ty::bool());
-        let error = match self.raise_target {
-            Some((_, slot)) => Some(slot),
+        let error = match &self.raise_target {
+            Some(target) => Some(target.handler(Some(&ty)).1),
             None => self.f.error_slot.and_then(ErrorSlot::var),
         }
         .unwrap_or_else(|| self.edge_error_slot(flag, &ty));
@@ -4356,44 +4394,12 @@ impl<'a> Flatten<'a> {
         });
         let term = match self.raise_conversions.remove(&error_slot) {
             Some((conversion, site)) => {
-                // A constructor reading a memory-only error takes the
-                // slot's address, and the slot keeps the error, which the
-                // raise destroys; any other one takes the moved error.
-                let raised = if conversion.by_address {
-                    let place = MirPlace::root(error_slot, Some(raises.ty.clone()));
-                    self.place_address(
-                        site.clone(),
-                        &place,
-                        mojito_types::origin::Mutability::Immutable,
-                    )
-                } else {
-                    let raised = self.fresh_typed(site.clone(), None, raises.ty.clone());
-                    self.emit(MirInstr::UseVar {
-                        dest: raised,
-                        var: error_slot,
-                        mode: UseMode::Move,
-                        constructor: None,
-                    });
-                    raised
-                };
-                let error = self.fresh_typed(site, None, conversion.ty.clone());
-                self.emit(MirInstr::Call {
-                    dest: error,
-                    func: FuncRef::named(&conversion.constructor),
-                    raises: None,
-                    args: vec![raised],
-                    capture_accesses: Vec::new(),
-                    param_arg_regs: Vec::new(),
-                    receiver: None,
-                    instantiated_args: conversion.instantiated_args,
-                    spread: None,
-                });
-                self.record_call(error, Some(SymbolRef::new(conversion.constructor)), 0);
-                let (exit, term) = self.raise_exit(error);
+                let error = self.converted_error(error_slot, &raises.ty, conversion, site);
+                let (exit, term) = self.raise_exit(error, Some(&raises.ty));
                 self.f.body.instrs.extend(exit);
                 term
             }
-            None => self.raise_term(),
+            None => self.raise_term(Some(&raises.ty)),
         };
         let instrs = std::mem::replace(&mut self.f.body.instrs, outer);
         self.emit(MirInstr::If {
@@ -4409,15 +4415,61 @@ impl<'a> Flatten<'a> {
         });
     }
 
-    /// The terminator raising from where lowering stands, once the error
-    /// is in the nearest error slot: inside a `try` body, `lit.try.raise`
-    /// to its handler, and outside every body, `lit.error_return` through
-    /// the function's error slot.
-    const fn raise_term(&self) -> MirTerm {
-        match self.raise_target {
-            Some((label, _)) => MirTerm::TryRaise {
-                label,
-                handler: 0,
+    /// The error in `slot`, of type `ty`, converted by `conversion` at
+    /// `site`, as the error region of a converting raise emits it. A
+    /// constructor reading a memory-only error takes the slot's address,
+    /// and the slot keeps the error, which the raise destroys; any other
+    /// one takes the moved error.
+    fn converted_error(
+        &mut self,
+        slot: VarId,
+        ty: &Ty,
+        conversion: mojito_checked::checked::ConversionMaterialization,
+        site: SourceSpan,
+    ) -> Reg {
+        let raised = if conversion.by_address {
+            let place = MirPlace::root(slot, Some(ty.clone()));
+            self.place_address(
+                site.clone(),
+                &place,
+                mojito_types::origin::Mutability::Immutable,
+            )
+        } else {
+            let raised = self.fresh_typed(site.clone(), None, ty.clone());
+            self.emit(MirInstr::UseVar {
+                dest: raised,
+                var: slot,
+                mode: UseMode::Move,
+                constructor: None,
+            });
+            raised
+        };
+        let error = self.fresh_typed(site, None, conversion.ty.clone());
+        self.emit(MirInstr::Call {
+            dest: error,
+            func: FuncRef::named(&conversion.constructor),
+            raises: None,
+            args: vec![raised],
+            capture_accesses: Vec::new(),
+            param_arg_regs: Vec::new(),
+            receiver: None,
+            instantiated_args: conversion.instantiated_args,
+            spread: None,
+        });
+        self.record_call(error, Some(SymbolRef::new(conversion.constructor)), 0);
+        error
+    }
+
+    /// The terminator raising an error of `raised`, its type before
+    /// conversion, from where lowering stands, once the error is in the
+    /// nearest error slot: inside a `try` body, `lit.try.raise` to the
+    /// handler it routes to, and outside every body, `lit.error_return`
+    /// through the function's error slot.
+    fn raise_term(&self, raised: Option<&Ty>) -> MirTerm {
+        match &self.raise_target {
+            Some(target) => MirTerm::TryRaise {
+                label: target.label,
+                handler: target.handler(raised).0,
                 values: Vec::new(),
             },
             None => MirTerm::ErrorReturn,
@@ -4426,17 +4478,18 @@ impl<'a> Flatten<'a> {
 
     /// The exit raising the error `src` from where lowering stands, as
     /// `emitRaise` lowers a raise after the error is in the nearest error
-    /// slot `findNearestErrorSlot` finds: the store of `src` into that
+    /// slot `findNearestErrorSlot` finds, of the handler `raised`, its type
+    /// before conversion, routes it to: the store of `src` into that
     /// slot, then [`Self::raise_term`]. The first raise naming a `try`
     /// types its slot, as upstream's first raise resolves
     /// `__try_error__`'s type; a string raised into an `Error` slot
     /// converts to `Error` first, as the raise converts its value to the
     /// slot's type. A raise out of a nonraising function, which has no
     /// slot, stores nothing, and `verify` reports it.
-    fn raise_exit(&mut self, src: Reg) -> (Vec<MirInstr>, MirTerm) {
-        let term = self.raise_term();
-        let slot = match self.raise_target {
-            Some((_, slot)) => Some(slot),
+    fn raise_exit(&mut self, src: Reg, raised: Option<&Ty>) -> (Vec<MirInstr>, MirTerm) {
+        let term = self.raise_term(raised);
+        let slot = match &self.raise_target {
+            Some(target) => Some(target.handler(raised).1),
             None => self.f.error_slot.and_then(ErrorSlot::var),
         };
         let Some(slot) = slot else {

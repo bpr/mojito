@@ -12,9 +12,9 @@ use std::collections::HashMap;
 
 use crate::ast::{
     ComprehensionClause, Condition, Decorator, DestructureTarget, DestructureTargetKind, EnumCase,
-    Expr, ExprKind, FnParam, FunctionTypeParam, MatchCase, MatchPattern, MatchPatternKind, Method,
-    Param, ParamArg, SequenceTarget, Stmt, StmtKind, StructComptime, SubscriptArg, TStringPart,
-    TraitComptime, TraitMethod, TypeParam,
+    ExceptHead, Expr, ExprKind, FnParam, FunctionTypeParam, MatchCase, MatchPattern,
+    MatchPatternKind, Method, Param, ParamArg, SequenceTarget, Stmt, StmtKind, StructComptime,
+    SubscriptArg, TStringPart, TraitComptime, TraitMethod, TypeParam,
 };
 
 /// Callbacks for a read-only walk. Every method has a no-op default.
@@ -221,15 +221,16 @@ pub fn walk_stmt<V: Visitor>(visitor: &mut V, statement: &Stmt) {
         }
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => {
             walk_block(visitor, body);
-            if let Some((binder, body)) = except {
-                let names = binder.iter().map(String::as_str).collect::<Vec<_>>();
+            for clause in handlers {
+                walk_optional_annotation(visitor, clause.type_expr());
+                let names = clause.binding().into_iter().collect::<Vec<_>>();
                 if visitor.enter_scope(&names) {
-                    walk_block(visitor, body);
+                    walk_block(visitor, &clause.body);
                 }
             }
             walk_optional_block(visitor, orelse.as_deref());
@@ -950,13 +951,16 @@ pub fn walk_stmt_mut<V: MutVisitor>(visitor: &mut V, statement: &mut Stmt) {
         }
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => {
             walk_block_mut(visitor, body);
-            if let Some((_, block)) = except {
-                walk_block_mut(visitor, block);
+            for clause in handlers {
+                if let ExceptHead::Typed { ty, .. } = &mut clause.head {
+                    walk_annotation_mut(visitor, ty);
+                }
+                walk_block_mut(visitor, &mut clause.body);
             }
             if let Some(block) = orelse {
                 walk_block_mut(visitor, block);

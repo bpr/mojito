@@ -1843,7 +1843,9 @@ assets/ok/try_region_shadowed_binding.mojo	main	exe-differential	sanitized
 assets/ok/try_return.mojo	main	exe-differential	sanitized
 assets/ok/try_return_destroys_held_values.mojo	main	exe-differential	sanitized
 assets/ok/try_slot_carried_through_results.mojo	main	exe-differential	sanitized
+assets/ok/try_typed_except_clauses.mojo	main	exe-differential	sanitized
 assets/ok/try_unifies_raised_error_types.mojo	main	exe-differential	sanitized
+assets/ok/try_unreachable_except_warnings.mojo	main	exe-differential	sanitized
 assets/ok/tstring_forms.mojo	main	exe-differential	sanitized
 assets/ok/tstring_generic_interpolation.mojo	main	exe-differential	sanitized
 assets/ok/tstring_lazy.mojo	main	exe-differential	sanitized

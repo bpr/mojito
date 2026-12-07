@@ -958,6 +958,23 @@ impl RewriteTypes for CheckedStmtOp {
             } => {
                 iteration.rewrite_types(rewrite);
             }
+            Self::Raise { value: _, raised } => raised.rewrite_types(rewrite),
+            Self::Try {
+                body: _,
+                handlers,
+                orelse: _,
+                finalbody: _,
+                routes,
+                reraise_conversion,
+            } => {
+                for handler in handlers {
+                    handler.error_ty.rewrite_types(rewrite);
+                }
+                for route in routes {
+                    route.raised.rewrite_types(rewrite);
+                }
+                reraise_conversion.rewrite_types(rewrite);
+            }
             Self::ComptimeMatch { anchor: _, cases } => {
                 for case in cases {
                     case.condition_value.rewrite_types(rewrite);
@@ -990,7 +1007,6 @@ impl RewriteTypes for CheckedStmtOp {
                 emission: _,
             }
             | Self::Return(_)
-            | Self::Raise(_)
             | Self::Import { path: _, alias: _ }
             | Self::FromImport {
                 level: _,
@@ -998,12 +1014,6 @@ impl RewriteTypes for CheckedStmtOp {
                 names: _,
             }
             | Self::With { items: _, body: _ }
-            | Self::Try {
-                body: _,
-                except: _,
-                orelse: _,
-                finalbody: _,
-            }
             | Self::Scope(_)
             | Self::Pass
             | Self::Break

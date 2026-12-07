@@ -353,9 +353,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   through `finite_dims`, capped by `product_cells`; the open literal set;
   opaque; too complex) and credits each case in order, returning a
   `CoverageVerdict` — the unreachable cases, the concluding case, and the
-  warnings in emission order (`NodeFacts::match_warnings`, which
-  `OccurrenceIndex::recorded` gathers per statement in source order into
-  `CheckedProgram::warnings`). `checker/clusters.rs`'s
+  warnings in emission order (`NodeFacts::statement_warnings`, a
+  statement's nonfatal diagnostics, which `OccurrenceIndex::recorded`
+  gathers per statement in source order into `CheckedProgram::warnings`). `checker/clusters.rs`'s
   `Checker::plan_match_emission` then ports upstream's `emitCases` /
   `emitCaseCluster` decisions over the same commands: `find_cluster_size`
   cuts the cases into runs, `Entry::key` is `SpellingOrEnumCase`,
@@ -417,6 +417,23 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `emit_case` seals an unreachable case's region and runs a case's
   commands, guard, and body. The VM runs its exits by `RegionFrame`, and
   Pliron's `lower/regions.rs` lowers them.
+- `checker/try_stmt.rs` owns the `try` statement's raise routing, as
+  upstream's `parseTryStmt` routes through its `RaiseContext`:
+  `Checker::check_try` opens a raise-site frame for a handling `try` or a
+  handler-less one in a raising context; `check_except_clauses` walks the
+  `except` clauses (`ast::ExceptClause`, `ast::ExceptHead`) in source
+  order, `except_filter` reading a clause's type (a bare `except NAME:`
+  only when `NAME` names one struct), `route_typed_handler` splitting the
+  pending sites as `finalizeErrorSlotsForHandler` does, a catch-all
+  unifying the rest (`Checker::unify_try_errors`, `convert_raise_site`),
+  and records `TryHandling` (`HandlerFacts` per clause, `CheckedRaiseRoute`s)
+  and the `unreachable 'except' clause` warnings; a type no clause takes is
+  `TypeError::UnhandledTryErrors`. `reraise_try_errors` re-raises a
+  handler-less `try`'s unified error as a `RaiseSiteKind::Reraise` site.
+  The seal installs the facts as `CheckedStmtOp::Try`'s `handlers`
+  (`CheckedExcept`), `routes`, and `reraise_conversion`, and
+  `CheckedStmtOp::Raise::raised`; MIR lowering's `TryTarget::handler`
+  reads the routes.
 - `checker/with_stmt.rs` owns the `with` statement: `check_with` classifies
   the manager into a `WithForm` (`context_manager_form`: consuming
   `__enter__`, plain and error-taking `__exit__` overloads, upstream's

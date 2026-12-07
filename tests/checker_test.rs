@@ -112,12 +112,11 @@ fn declared_name(op: &mojito::checked::CheckedStmtOp) -> Option<&str> {
         CheckedStmtOp::VarDecl { name, .. }
         | CheckedStmtOp::RefDecl { name, .. }
         | CheckedStmtOp::Comptime { name, .. }
-        | CheckedStmtOp::Try {
-            except: Some((Some(name), _)),
-            ..
-        }
         | CheckedStmtOp::For { var: name, .. }
         | CheckedStmtOp::ComptimeFor { var: name, .. } => Some(name),
+        CheckedStmtOp::Try { handlers, .. } => {
+            handlers.iter().find_map(|handler| handler.name.as_deref())
+        }
         _ => None,
     }
 }

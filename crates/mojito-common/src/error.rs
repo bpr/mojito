@@ -154,6 +154,11 @@ pub enum TypeError {
     TryErrorUnification {
         types: Vec<String>,
     },
+    /// A `try` body raises `types`, distinct in first-raise order, that no
+    /// `except` clause takes; the text is upstream's diagnostic.
+    UnhandledTryErrors {
+        types: Vec<String>,
+    },
     /// A non-`Copyable` value is used where it would be copied (bound to a new
     /// variable, passed by value, returned, …). Mojo move-only semantics: transfer
     /// it with `^`, or make the type `Copyable`. `ty` is the type; `context` is the
@@ -844,6 +849,15 @@ impl fmt::Display for TypeError {
                 f,
                 "cannot find a unified error type for the try body: {}",
                 types.join(", ")
+            ),
+            Self::UnhandledTryErrors { types } => write!(
+                f,
+                "unhandled error types in try body: {}",
+                types
+                    .iter()
+                    .map(|ty| format!("'{ty}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             Self::NonCopyable { ty, context } => write!(
                 f,

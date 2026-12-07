@@ -32,14 +32,14 @@ pub(super) fn block_can_escape_owned_iteration(statements: &[Stmt], nested_loops
         }
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => {
             block_can_escape_owned_iteration(body, nested_loops)
-                || except
-                    .as_ref()
-                    .is_some_and(|(_, body)| block_can_escape_owned_iteration(body, nested_loops))
+                || handlers
+                    .iter()
+                    .any(|clause| block_can_escape_owned_iteration(&clause.body, nested_loops))
                 || orelse
                     .as_ref()
                     .is_some_and(|body| block_can_escape_owned_iteration(body, nested_loops))

@@ -1179,6 +1179,77 @@ def main():
     assert_eq!(actual, "101\n5\n7\n8\ninner 1\nAErr(code=1)\n");
 }
 
+/// Typed `except` clauses route each raise to the first clause whose type
+/// its error converts to, the `@implicit` constructor included, with the
+/// binding converted and mutable, and a catch-all takes the rest, as the
+/// pin does (`assets/ok/try_typed_except_clauses.mojo` pins the fieldless
+/// shapes natively).
+#[test]
+fn typed_except_clauses_route_errors_with_fields() {
+    let actual = output(
+        r#"@fieldwise_init
+struct AErr(Writable):
+    var code: Int
+
+@fieldwise_init
+struct BErr(Writable):
+    var msg: String
+
+struct CErr(Writable):
+    var code: Int
+
+    @implicit
+    def __init__(out self, a: AErr):
+        self.code = a.code + 100
+
+    def __init__(out self, *, code: Int):
+        self.code = code
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("CErr(", self.code, ")")
+
+def fa() raises AErr:
+    raise AErr(1)
+
+def fb() raises BErr:
+    raise BErr("b")
+
+def fi() raises Int:
+    raise 7
+
+def run(k: Int):
+    try:
+        if k == 0:
+            fa()
+        elif k == 1:
+            fb()
+        else:
+            fi()
+    except BErr as e:
+        print("B", e.msg)
+    except CErr as c:
+        c.code += 1
+        print("C", c.code)
+    except as rest:
+        print("rest", rest)
+
+def main():
+    for k in range(3):
+        run(k)
+    try:
+        try:
+            fa()
+        except AErr as e:
+            e.code += 10
+            print("A", e.code)
+            raise BErr("from handler")
+    except BErr as e:
+        print("outer", e.msg)
+"#,
+    );
+    assert_eq!(actual, "C 102\nB b\nrest 7\nA 11\nouter from handler\n");
+}
+
 #[test]
 fn parametric_error_effect_erases_to_never_for_nonraising_callback() {
     let actual = output(

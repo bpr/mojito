@@ -1,10 +1,10 @@
 use mojito::ast::{
     ArgConvention, BindingMode, Capture, CaptureKind, CollectionKind, ComprehensionClause,
-    Condition, Decorator, DestructureTarget, DestructureTargetKind, Expr, ExprKind, FnParam,
-    FunctionTypeExpr, FunctionTypeParam, ImportName, ImportNames, InfixOp, KwArg, MatchPattern,
-    MatchPatternKind, Method, Param, ParamArg, ParamKind, PrefixOp, SequencePattern,
-    SequenceTarget, Stmt, StmtKind, StructComptime, SubscriptArg, SumKind, TStringPart,
-    TraitComptime, TraitMethod, TypeParam, WithItem,
+    Condition, Decorator, DestructureTarget, DestructureTargetKind, ExceptClause, ExceptHead, Expr,
+    ExprKind, FnParam, FunctionTypeExpr, FunctionTypeParam, ImportName, ImportNames, InfixOp,
+    KwArg, MatchPattern, MatchPatternKind, Method, Param, ParamArg, ParamKind, PrefixOp,
+    SequencePattern, SequenceTarget, Stmt, StmtKind, StructComptime, SubscriptArg, SumKind,
+    TStringPart, TraitComptime, TraitMethod, TypeParam, WithItem,
 };
 use mojito::{FloatLiteral, Lexer, Parser, parse_diagnostics};
 
@@ -2166,11 +2166,54 @@ fn parses_try_except_else_finally() {
         stmts[0],
         Stmt::from(StmtKind::Try {
             body: vec![Stmt::from(StmtKind::Pass)],
-            except: Some((Some("e".into()), vec![Stmt::from(StmtKind::Pass)])),
+            handlers: vec![except(ExceptHead::Name("e".into()))],
             orelse: Some(vec![Stmt::from(StmtKind::Pass)]),
             finalbody: Some(vec![Stmt::from(StmtKind::Pass)]),
         })
     );
+}
+
+/// An `except` clause with header `head` whose body is `pass`.
+fn except(head: ExceptHead) -> ExceptClause {
+    ExceptClause {
+        head,
+        body: vec![Stmt::from(StmtKind::Pass)],
+        span: (0, 0),
+    }
+}
+
+#[test]
+fn parses_try_typed_except_clauses() {
+    let source = "try:\n    pass\nexcept AErr as e:\n    pass\nexcept BErr:\n    pass\nexcept List[Int] as l:\n    pass\nexcept as rest:\n    pass\nexcept:\n    pass\n";
+    let typed = |name: &str, binding: &str| ExceptHead::Typed {
+        ty: Expr::from(ExprKind::Identifier(name.into())),
+        binding: Some(binding.into()),
+    };
+    let StmtKind::Try { handlers, .. } = &parse(source)[0].kind else {
+        panic!("a try statement");
+    };
+    assert_eq!(handlers.len(), 5);
+    assert_eq!(handlers[0], except(typed("AErr", "e")));
+    assert_eq!(handlers[1], except(ExceptHead::Name("BErr".into())));
+    assert!(matches!(
+        &handlers[2].head,
+        ExceptHead::Typed { binding: Some(binding), .. } if binding == "l"
+    ));
+    assert_eq!(
+        handlers[3],
+        except(ExceptHead::CatchAll(Some("rest".into())))
+    );
+    assert_eq!(handlers[4], except(ExceptHead::CatchAll(None)));
+}
+
+#[test]
+fn rejects_malformed_except_heads() {
+    // A parenthesized binding, as the pin rejects it.
+    assert!(mojito::parse("try:\n    pass\nexcept AErr as (e):\n    pass\n").is_err());
+    // A non-name head without `as`.
+    assert!(mojito::parse("try:\n    pass\nexcept List[Int]:\n    pass\n").is_err());
+    // The pin's deprecated `__as` spelling.
+    assert!(mojito::parse("try:\n    pass\nexcept AErr __as e:\n    pass\n").is_err());
 }
 
 #[test]
@@ -2180,7 +2223,7 @@ fn parses_try_with_only_finally_and_bare_except() {
         parse("try:\n    pass\nfinally:\n    pass\n")[0],
         Stmt::from(StmtKind::Try {
             body: vec![Stmt::from(StmtKind::Pass)],
-            except: None,
+            handlers: Vec::new(),
             orelse: None,
             finalbody: Some(vec![Stmt::from(StmtKind::Pass)])
         })
@@ -2189,7 +2232,7 @@ fn parses_try_with_only_finally_and_bare_except() {
         parse("try:\n    pass\nexcept:\n    pass\n")[0],
         Stmt::from(StmtKind::Try {
             body: vec![Stmt::from(StmtKind::Pass)],
-            except: Some((None, vec![Stmt::from(StmtKind::Pass)])),
+            handlers: vec![except(ExceptHead::CatchAll(None))],
             orelse: None,
             finalbody: None
         })

@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::ast::{MatchCase, MatchPattern, MatchPatternKind};
+use mojito_ast::ast::{ExceptClause, ExceptHead, MatchCase, MatchPattern, MatchPatternKind};
 
 impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
     /// Consume one raw lexer item even when it is an error, guaranteeing forward
@@ -812,19 +812,10 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
         self.expect(&Token::Colon, "Expected ':' after 'try'")?;
         let body = self.parse_suite()?;
 
-        let except = if matches!(self.peek_token()?, Some(Token::Except)) {
-            // An optional name binds the caught error.
-            self.next_token()?; // consume 'except'
-            let name = if matches!(self.peek_token()?, Some(Token::Identifier(_))) {
-                Some(self.expect_identifier("unreachable")?)
-            } else {
-                None
-            };
-            self.expect(&Token::Colon, "Expected ':' after 'except'")?;
-            Some((name, self.parse_suite()?))
-        } else {
-            None
-        };
+        let mut handlers = Vec::new();
+        while matches!(self.peek_token()?, Some(Token::Except)) {
+            handlers.push(self.parse_except_clause()?);
+        }
 
         let orelse = if matches!(self.peek_token()?, Some(Token::Else)) {
             self.next_token()?; // consume 'else'
@@ -842,7 +833,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             None
         };
 
-        if except.is_none() && finalbody.is_none() {
+        if handlers.is_empty() && finalbody.is_none() {
             return Err(ParseError::UnexpectedToken(
                 Token::Try,
                 "a 'try' needs at least one of 'except' or 'finally'".into(),
@@ -850,9 +841,49 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
         }
         Ok(StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
+        })
+    }
+
+    /// Parses one `except [head]: block` clause, as upstream's
+    /// `parseTryStmt` reads its header: `except:`, `except as NAME:`,
+    /// `except TYPE as NAME:`, or `except NAME:`, whose `NAME` the checker
+    /// reads as a type filter or a binding.
+    fn parse_except_clause(&mut self) -> Result<ExceptClause, ParseError> {
+        self.expect(&Token::Except, "Expected 'except'")?;
+        let span = self.last_span;
+        let binding = |this: &mut Self| {
+            this.next_token()?; // consume 'as'
+            this.expect_identifier("Expected a name after 'as' in an 'except' clause")
+        };
+        let head = match self.peek_token()? {
+            Some(Token::Colon) => ExceptHead::CatchAll(None),
+            Some(Token::As) => ExceptHead::CatchAll(Some(binding(self)?)),
+            _ => {
+                let start = self.peek_start();
+                let ty = self.parse_annotation()?;
+                if matches!(self.peek_token()?, Some(Token::As)) {
+                    ExceptHead::Typed {
+                        ty,
+                        binding: Some(binding(self)?),
+                    }
+                } else if let ExprKind::Identifier(name) = ty.kind {
+                    ExceptHead::Name(name)
+                } else {
+                    return Err(ParseError::Message(
+                        "expected 'as' after an 'except' type".to_string(),
+                    )
+                    .at((start, self.last_span.1)));
+                }
+            }
+        };
+        self.expect(&Token::Colon, "Expected ':' after 'except'")?;
+        Ok(ExceptClause {
+            head,
+            body: self.parse_suite()?,
+            span,
         })
     }
 

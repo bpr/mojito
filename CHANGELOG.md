@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `try`/`finally` without an `except` in a raising function no longer
+  fails MIR verification when its body raises different error types: as at
+  the pin, its body's raises unify, and the handler it gets re-raises the
+  unified error, converted to the function's error type there. Inside a
+  handling `try` it re-raises that one type, so an empty one re-raises an
+  `Error`, which a typed `except` alone does not take (R2945).
+
 - A `try` whose body raises different error types binds their unified
   type, as at the pin, instead of failing with "multiple error types in
   one try block": the common type of the raised types in first-raise
@@ -3352,6 +3359,18 @@ to evolve under the `0.x` compatibility rules.
   program's behavior changes.
 
 ### Added
+
+- A `try` takes several `except` clauses, as the pin does since upstream
+  `68718f4f63`: each raise enters the first clause that takes its type.
+  `except T as e:` takes an error that converts implicitly to `T`, the
+  type itself or through an `@implicit` initializer, and binds it,
+  mutable; `except NAME:` filters by `NAME` when it names exactly one
+  struct, and still binds the error otherwise; `except:` and `except as
+  e:` take the rest, unified. An error type no clause takes is rejected
+  with the pin's "unhandled error types in try body", a clause no raise
+  reaches warns "unreachable 'except' clause", and reading the binding of
+  one in a `try` whose body raises elsewhere is rejected as a read of an
+  uninitialized value (R2899).
 
 - MIR has upstream's lowered memory ops, the first slice of
   `docs/memory-lowering-plan.md` (M1, R2866): `pop.stack_allocation`,

@@ -5453,18 +5453,33 @@ their types, as `RaiseContext::finalizeErrorSlots` does
 (`Checker::unify_try_errors`), and converts each site raising another
 type to the unified one; a `raise` there raises its operand's own
 materialized type, as `parseRaiseStmt` stores into an unresolved slot.
+Several `except` clauses route the sites in source order
+(`Checker::check_try`, `checker/try_stmt.rs`): a typed clause takes the
+pending sites whose type converts implicitly to its own, converting each,
+as `finalizeErrorSlotsForHandler` does, and a catch-all unifies the rest;
+the check records each raised type's handler index
+(`CheckedStmtOp::Try::routes`, keyed by the type a site raises before
+conversion, which a `raise` statement carries as
+`CheckedStmtOp::Raise::raised`), and rejects a type no clause takes. A
+`try` without an `except` in a raising context collects its body's sites
+too and re-raises their unified type as one site of the enclosing context,
+converted there by the conversion it records
+(`CheckedStmtOp::Try::reraise_conversion`).
 `sroa` and `mem-2-reg` keep
 the slot whole, and `renumber_slots` renumbers it. Likewise
 upstream's `parseTryStmt` declares `__try_error__` before each `lit.try`,
 which takes it as its `$err` operand, each handler of a `MirInstr::Try`
 names its error slot (`MirHandler::error`; the `except` binding's own slot
 when the clause binds one,
-else a `$try_error<N>` MIR lowering declares with a `var.declare` before
-the `try`, `Flatten::try_error_slot`), and a raise naming the `try` first
-stores its error there with a `var.store` (`Flatten::raise_exit`). A
-handling `try`'s slot takes the type the check unified its body's raises
-to (`HirInstr::Try::error_ty`) before the body lowers; any other `try`'s
-slot is typed by its first raise.
+else a `$try_error<N>` (`$try_error<N>_<i>` for handler `i` past the
+first) MIR lowering declares with a `var.declare` before the `try`,
+`Flatten::try_error_slot`), and a raise naming the `try` first stores its
+error in the slot of the handler its type routes to, with a `var.store`,
+and names that handler (`Flatten::raise_exit`, `TryTarget::handler`). A
+handler's slot takes the type the check gave its clause
+(`HirExcept::error_ty`) before the body lowers, a re-raising `try`'s the
+type its body's raises unify to (`HirInstr::Try::error_ty`); any other
+`try`'s slot is typed by its first raise.
 The handler reads the error from the slot, which dies as a variable: drop
 elaboration destroys it where it dies, right after the store when the
 handler never reads it. Both backends stage a store into an error slot as
@@ -5480,7 +5495,7 @@ stores it into the function's `MjError` staging slot, which the
 propagate block hands out and a drop of the slot releases. MIR lowering labels each `try` with the
 function's next `try` number (`Flatten::next_try`, upstream's
 `tryCounter`) and lowers a raise in its body naming it and its slot
-(`Flatten::raise_target`), and one in its handler, `else`, or `finally`
+(`Flatten::raise_target`, a `TryTarget`), and one in its handler, `else`, or `finally`
 naming the enclosing `try`, or none. The ownership walks
 treat a `try.raise` as an exit to its `try`'s body frame
 (`RegionFrame::Try`, `region_walk.rs`: a forward walk joins its state into
@@ -5552,8 +5567,9 @@ ending in its own exit replaces the exit it is copied before, the replaced
 `CheckLifetimes` destroys it. A raising body without an `except` gets the
 handler upstream's parser synthesizes in a raising context
 (`Flatten::reraising_handler`): it moves the error out of the `try`'s
-slot into the nearest error slot outside it, the enclosing `try`'s or the
-function's, and raises it there, the `finally` copied before that raise,
+slot into the nearest error slot outside it, the enclosing `try`'s
+handler's its type routes to or the function's, converted first when the
+check recorded a conversion, and raises it there, the `finally` copied before that raise,
 and a `finally` ending in its own exit leaves the error in that slot,
 where it dies as a variable; an absent `else` becomes one holding only `try.yield`, as the
 parser stubs it. So every exit is an ordinary terminator preceded by real

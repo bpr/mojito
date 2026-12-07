@@ -1019,6 +1019,9 @@ pub struct Checker {
     /// `RaiseContext` collects its raise sites until `finalizeErrorSlots`
     /// unifies them.
     handled_raise_sites: RefCell<Vec<Vec<RaiseSite>>>,
+    /// The cleanup `try` statements of `with` desugars, which re-raise
+    /// only what their bodies raise ([`Self::check_try`]).
+    with_cleanup_tries: RefCell<HashSet<SyntaxId>>,
     uninitialized: RefCell<HashSet<mojito_types::origin::OwnerId>>,
     /// The compilation's check context. The driver lends it for one check
     /// and takes it back; every other entry point checks in a default one.
@@ -1274,6 +1277,7 @@ impl Checker {
             raising_context: Vec::new(),
             handled_raise_depth: 0,
             handled_raise_sites: RefCell::new(Vec::new()),
+            with_cleanup_tries: RefCell::new(HashSet::new()),
             uninitialized: RefCell::new(HashSet::new()),
             context: RefCell::new(CheckContext::default()),
             top_level_callables: RefCell::new(HashSet::new()),
@@ -1341,16 +1345,16 @@ impl Checker {
         self.handled_raise_sites.borrow_mut().push(Vec::new());
     }
 
-    /// Close the innermost handling `try` body's frame and unify the error
-    /// types its sites raise ([`Self::unify_try_errors`]).
-    fn close_try_raise_sites(&mut self) -> Result<Ty, TypeError> {
+    /// Close the innermost handling `try` body's frame, returning its raise
+    /// sites in first-raise order.
+    fn take_try_raise_sites(&mut self) -> Vec<RaiseSite> {
         let sites = self
             .handled_raise_sites
             .borrow_mut()
             .pop()
             .unwrap_or_default();
         self.handled_raise_depth -= 1;
-        self.unify_try_errors(sites)
+        sites
     }
 
     /// The error type a handling `try` binds, unified over the raise sites
@@ -1360,9 +1364,9 @@ impl Checker {
     /// fails on an ambiguous merge too), else `Error` when every raised
     /// type converts to it implicitly. Each site raising another type
     /// converts to the unified one at its raise.
-    fn unify_try_errors(&self, sites: Vec<RaiseSite>) -> Result<Ty, TypeError> {
+    fn unify_try_errors(&self, sites: &[RaiseSite]) -> Result<Ty, TypeError> {
         let mut distinct: Vec<&Ty> = Vec::new();
-        for site in &sites {
+        for site in sites {
             if !distinct.contains(&&site.ty) {
                 distinct.push(&site.ty);
             }
@@ -1392,29 +1396,36 @@ impl Checker {
             error
         };
         for site in sites {
-            let mismatch = || TypeError::RaiseTypeMismatch {
-                expected: unified.to_string(),
-                found: site.ty.to_string(),
-            };
-            match &site.at {
-                RaiseSiteKind::Value { expr, source } => {
-                    if *source != unified
-                        && !self.record_implicit_conversion(expr, source, &unified)?
-                    {
-                        return Err(mismatch());
-                    }
-                }
-                _ if site.ty == unified => {}
-                RaiseSiteKind::Call(span) => {
-                    let conversion = self
-                        .raise_conversion(&site.ty, &unified)?
-                        .ok_or_else(mismatch)?;
-                    self.record_at(span.clone()).raise_conversion = Some(Box::new(conversion));
-                }
-                RaiseSiteKind::Fixed => return Err(mismatch()),
-            }
+            self.convert_raise_site(site, &unified)?;
         }
         Ok(unified)
+    }
+
+    /// Convert the error `site` raises to `to`, its handler's type, at the
+    /// raise, as upstream's raise site converts into the handler's error
+    /// slot: a `raise` statement's operand as an implicit conversion, a
+    /// call's or a re-raising `try`'s error through the recorded
+    /// `raise_conversion`; a site without a conversion seam must raise
+    /// `to` already.
+    fn convert_raise_site(&self, site: &RaiseSite, to: &Ty) -> Result<(), TypeError> {
+        let mismatch = || TypeError::RaiseTypeMismatch {
+            expected: to.to_string(),
+            found: site.ty.to_string(),
+        };
+        match &site.at {
+            RaiseSiteKind::Value { expr, source } => {
+                if source != to && !self.record_implicit_conversion(expr, source, to)? {
+                    return Err(mismatch());
+                }
+            }
+            _ if site.ty == *to => {}
+            RaiseSiteKind::Call(span) | RaiseSiteKind::Reraise(span) => {
+                let conversion = self.raise_conversion(&site.ty, to)?.ok_or_else(mismatch)?;
+                self.record_at(span.clone()).raise_conversion = Some(Box::new(conversion));
+            }
+            RaiseSiteKind::Fixed => return Err(mismatch()),
+        }
+        Ok(())
     }
 
     fn require_error_at(
@@ -1453,7 +1464,7 @@ impl Checker {
             if *expected == error {
                 return Ok(());
             }
-            if let RaiseSiteKind::Call(span) = site
+            if let RaiseSiteKind::Call(span) | RaiseSiteKind::Reraise(span) = site
                 && let Some(conversion) = self.raise_conversion(&error, expected)?
             {
                 self.record_at(span).raise_conversion = Some(Box::new(conversion));
@@ -4833,6 +4844,10 @@ enum RaiseSiteKind {
     /// A raising call, whose error region runs the recorded
     /// `raise_conversion`.
     Call(SourceSpan),
+    /// The handler a `try` without `except` re-raises its body's unified
+    /// error through, which runs the `raise_conversion` recorded at the
+    /// statement.
+    Reraise(SourceSpan),
     /// A `raise` statement's operand of type `source`, converted as an
     /// implicit conversion of the operand.
     Value { expr: Expr, source: Ty },
@@ -4842,9 +4857,10 @@ enum RaiseSiteKind {
 }
 
 impl RaiseSiteKind {
-    /// Whether both sites are the call at one span.
+    /// Whether both sites are the call, or the re-raising `try`, at one
+    /// span.
     fn same_call(&self, other: &Self) -> bool {
-        matches!((self, other), (Self::Call(a), Self::Call(b)) if a == b)
+        matches!((self, other), (Self::Call(a), Self::Call(b)) | (Self::Reraise(a), Self::Reraise(b)) if a == b)
     }
 }
 
@@ -4946,6 +4962,7 @@ mod desugar;
 mod patterns;
 pub use patterns::irrefutable as irrefutable_pattern;
 mod statements;
+mod try_stmt;
 mod with_stmt;
 
 #[cfg(test)]

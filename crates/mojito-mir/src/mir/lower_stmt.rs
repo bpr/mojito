@@ -170,17 +170,19 @@ impl<'a> Flatten<'a> {
             HirInstr::Stmt(s) => self.lower_hir_stmt(s),
             HirInstr::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
+                routes,
                 error_ty,
+                reraise_conversion,
             } => self.with_statement_loans(|this| {
                 this.emit_try(
                     body,
-                    except.as_ref(),
-                    orelse.as_ref(),
-                    finalbody.as_ref(),
-                    error_ty.as_ref(),
+                    handlers,
+                    (orelse.as_ref(), finalbody.as_ref()),
+                    routes,
+                    (error_ty.as_ref(), reraise_conversion.as_deref()),
                 );
             }),
             HirInstr::KeepAlive(var) => {
@@ -2040,57 +2042,94 @@ impl<'a> Flatten<'a> {
 
     /// Lower a `try`'s parts and emit the [`MirInstr::Try`], labelled
     /// with the function's next `try` number as `LowerSemanticCF` labels
-    /// it, after the declaration of its error slot, as `parseTryStmt`
-    /// declares `__try_error__` before the `lit.try` taking it: the
-    /// `except` binding's slot when the clause binds one, which upstream
-    /// renames the declaration to. The body lowers under that label, so a
-    /// raise in it stores into the slot and names this `try`; the handler,
-    /// `else`, and `finally` lower in the enclosing context. A handling
-    /// `try`'s slot has the type the check unified its body's errors to
-    /// (`error_ty`), as `finalizeErrorSlots` types the slot before each
-    /// raise site converts into it; elsewhere the first raise types the
-    /// slot, or it is an `Error`. A `finally` is copied
-    /// before each exit of the parts ([`Self::lower_try_finally`]), after
-    /// a raising body without an `except` gets the handler that re-raises
-    /// its error; a `try` nothing raises to and without an `except` gets
-    /// the [`MirHandler::unreachable`] stub, as `lit.try` holds at least
-    /// one handler.
+    /// it, after the declaration of each handler's error slot, as
+    /// `parseTryStmt` declares each `except` region's error before the
+    /// `lit.try` taking them: the clause's binding's slot when it binds
+    /// one, which upstream renames the declaration to. The body lowers
+    /// under that label, so a raise in it stores into the slot of the
+    /// handler the check routed its type to (`routes`, empty with one
+    /// handler) and names that handler; the handlers, `else`, and
+    /// `finally` lower in the enclosing context. A handler's slot has the
+    /// type the check gave the clause (`error_ty`), as
+    /// `finalizeErrorSlots` types it before each raise site converts into
+    /// it. A `finally` is copied before each exit of the parts
+    /// ([`Self::lower_try_finally`]), after a raising body without an
+    /// `except` gets the handler that re-raises its error, whose type the
+    /// check unified to `error_ty` in a raising context, converting it by
+    /// `reraise_conversion` when it recorded one, and otherwise the first
+    /// raise gives; a `try` nothing raises to and without an
+    /// `except` gets the [`MirHandler::unreachable`] stub, as `lit.try`
+    /// holds at least one handler.
     fn emit_try(
         &mut self,
         body: &'a hir::HirRegion,
-        except: Option<&'a hir::HirExcept>,
-        orelse: Option<&'a hir::HirRegion>,
-        finalbody: Option<&'a hir::HirRegion>,
-        error_ty: Option<&Ty>,
+        handlers: &'a [hir::HirExcept],
+        (orelse, finalbody): (Option<&'a hir::HirRegion>, Option<&'a hir::HirRegion>),
+        routes: &[mojito_checked::checked::CheckedRaiseRoute],
+        (error_ty, reraise_conversion): (
+            Option<&Ty>,
+            Option<&mojito_checked::checked::ConversionMaterialization>,
+        ),
     ) {
         let label = TryLabel(self.next_try);
         self.next_try += 1;
-        let error = self.try_error_slot(label, except.and_then(|except| except.slot));
+        let slots: Vec<VarId> = if handlers.is_empty() {
+            vec![self.try_error_slot(label, None, 0)]
+        } else {
+            handlers
+                .iter()
+                .enumerate()
+                .map(|(index, except)| self.try_error_slot(label, except.slot, index))
+                .collect()
+        };
+        for (slot, except) in slots.iter().zip(handlers) {
+            if let Some(ty) = &except.error_ty {
+                self.var_types.insert(*slot, ty.clone());
+            }
+            if let Some(binding) = except.binding.filter(|_| except.slot.is_some()) {
+                self.owner_vars.insert(binding, *slot);
+            }
+        }
         if let Some(ty) = error_ty {
-            self.var_types.insert(error, ty.clone());
+            self.var_types.insert(slots[0], ty.clone());
         }
-        if let Some((binding, slot)) = except.and_then(|except| except.binding.zip(except.slot)) {
-            self.owner_vars.insert(binding, slot);
-        }
-        let enclosing = self.raise_target.replace((label, error));
+        let enclosing = self.raise_target.replace(TryTarget {
+            label,
+            slots: slots.clone(),
+            routes: routes.to_vec(),
+        });
         let mut body = Box::new(self.try_part(body));
         self.raise_target = enclosing;
-        self.var_types.entry(error).or_insert_with(Ty::error);
-        let mut handler = except.map(|except| self.try_part(&except.body));
+        for slot in &slots {
+            self.var_types.entry(*slot).or_insert_with(Ty::error);
+        }
+        let blocks: Vec<MirBlock> = handlers
+            .iter()
+            .map(|except| self.try_part(&except.body))
+            .collect();
         let mut orelse = orelse.map(|part| Box::new(self.try_part(part)));
         let finalbody = finalbody.map(|finalbody| self.try_part(finalbody));
-        if finalbody.is_some() && handler.is_none() && raises_to(&body, label) {
-            handler = Some(self.reraising_handler(error, &body));
-        }
-        let slot = Some(ErrorSlot::Var(error));
-        let mut handlers = vec![handler.map_or_else(
-            || MirHandler::unreachable(slot),
-            |block| MirHandler {
-                error: slot,
+        let mut handlers: Vec<MirHandler> = slots
+            .iter()
+            .zip(blocks)
+            .map(|(slot, block)| MirHandler {
+                error: Some(ErrorSlot::Var(*slot)),
                 args: Vec::new(),
                 block,
-            },
-        )];
+            })
+            .collect();
+        if handlers.is_empty() {
+            let slot = Some(ErrorSlot::Var(slots[0]));
+            handlers.push(if finalbody.is_some() && raises_to(&body, label) {
+                MirHandler {
+                    error: slot,
+                    args: Vec::new(),
+                    block: self.reraising_handler(slots[0], &body, reraise_conversion),
+                }
+            } else {
+                MirHandler::unreachable(slot)
+            });
+        }
         if let Some(finalbody) = finalbody {
             let orelse = orelse.get_or_insert_with(|| {
                 Box::new(MirBlock {
@@ -3003,7 +3042,7 @@ impl<'a> Flatten<'a> {
                 | CheckedStmtOp::Continue
                 | CheckedStmtOp::Try { .. }
                 | CheckedStmtOp::Return(_)
-                | CheckedStmtOp::Raise(_)
+                | CheckedStmtOp::Raise { .. }
                 | CheckedStmtOp::VarDecl { .. }
                 | CheckedStmtOp::Assign { .. }
                 | CheckedStmtOp::Expr(_),
@@ -4138,10 +4177,10 @@ impl<'a> Flatten<'a> {
             Terminator::ComptimeContinue => MirTerm::ComptimeContinue(Vec::new()),
             Terminator::MatchNext => MirTerm::MatchNext(Vec::new()),
             Terminator::MatchComplete => MirTerm::MatchComplete(Vec::new()),
-            Terminator::Raise(value) => {
+            Terminator::Raise(value, raised) => {
                 let src = self.expr_hir(value);
                 self.flush_argument_anchors();
-                let (instrs, term) = self.raise_exit(src);
+                let (instrs, term) = self.raise_exit(src, raised.as_ref());
                 for instruction in instrs {
                     self.emit(instruction);
                 }

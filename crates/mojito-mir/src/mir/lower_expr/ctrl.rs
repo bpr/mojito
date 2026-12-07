@@ -996,8 +996,10 @@ impl<'a> Flatten<'a> {
     ) {
         let try_label = TryLabel(self.next_try);
         self.next_try += 1;
-        let slot = self.try_error_slot(try_label, None);
-        let enclosing = self.raise_target.replace((try_label, slot));
+        let slot = self.try_error_slot(try_label, None, 0);
+        let enclosing = self
+            .raise_target
+            .replace(TryTarget::single(try_label, slot));
         let body = self.region(|this| {
             this.call_raising_next(iter, raw, call, error);
             MirTerm::TryYield(Vec::new())

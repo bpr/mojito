@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2947**.
+Next free ID: **R2949**.
 
 ## Ordered Work
 
@@ -1009,6 +1009,11 @@ change that needs a new `MJRT_ABI_VERSION`.
     raises, and an inner handler binding `AErr` all stop natively the same
     way. Move them into `assets/ok/try_unifies_raised_error_types.mojo`
     once they run.
+  - Probe: `tests/evaluator_test.rs`
+    `typed_except_clauses_route_errors_with_fields`: typed `except`
+    clauses binding `BErr`, `CErr`, and the `Int` a catch-all takes stop
+    natively the same way. Move them into
+    `assets/ok/try_typed_except_clauses.mojo` once they run.
   - Found while landing R1152 (2026-11-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -2875,55 +2880,6 @@ Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2945 A `try`/`finally` without an `except` does not unify its
-  body's error types**
-
-  Upstream's `parseTryStmt` gives a `try` with no `except` in a raising
-  context its own lazy `RaiseContext`, finalized like a handling one, and
-  its synthesized handler re-raises the unified error into the outer
-  context, which converts it to its own type. Mojito pushes no frame for
-  it, so each raise converts straight to the function's type, and the
-  first raise types the MIR slot.
-  - Probe: `def run() raises:` running `try: fa(); fb()` with a `finally:
-    print("fin")`, where `fa` raises `AErr` and `fb` `BErr`, fails MIR
-    verification ("binding of Error to a slot of type AErr"), where the pin
-    prints `fin`, and the caller's handler `AErr(code=1)`.
-  - A chain such as `AErr` to `CErr` to `Error` converts directly instead
-    of through the unified `CErr`.
-  - Lever: a raise-site frame per handler-less `try` when raising is
-    allowed, kept apart from `handled_raise_depth` (its errors still escape
-    the observation frames), unified by `Checker::unify_try_errors`, then
-    re-raised with the `try` statement's span as a call-like site.
-  - The re-raise conversion needs a `CheckedStmt` field the checked codec
-    and `rewrite_types` carry, which `Flatten::reraising_handler` applies as
-    `Flatten::error_region` does.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
-- [ ] **R2899 A `try` block takes only one `except` clause, not several
-  typed ones**
-
-  Since upstream `68718f4f63` (2026-11-21), `except IOError as error:`
-  clauses select the first handler whose type accepts the raised error, a
-  final untyped `except` catches the rest, and an unhandled error type is a
-  compile-time error. Mojito does not parse `except T as e` or `except as
-  e`, and it reads `except StructName:` as a binding, not a type filter.
-  - Probe: a `try` calling `fa() raises AErr` and `fb() raises BErr`, with
-    `except AErr as e:` and `except BErr as e:`, prints the handler that
-    matches.
-  - Update `docs/grammar.md` first.
-  - The pin warns `unreachable 'except' clause`. Mojito's checked warning
-    channel (`NodeFacts::match_warnings`, `CheckedProgram::warnings`)
-    carries it.
-  - Plan: §Part II of `R2899-a-try-block-takes-only-one-plan.md` (repo
-    root), with the pin probes q1–q22.
-  - Depends on R2898 (the untyped clause catches the unified type) and
-    R2946 (one MIR handler region per `except` clause).
-  - MIR already holds `lit.try`'s variadic handlers: `MirInstr::Try`'s
-    `handlers` and `try.raise`'s `handler` index. Lowering one handler per
-    clause and raising to the matching index is this entry's work.
-  - Model: Opus, Planned.
-
 - [ ] **R2900 Mojito has no `guard` statement**
 
   Upstream stabilized `guard` in `4e3c928b6e` (2026-11-25):
@@ -2944,6 +2900,44 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Update `docs/grammar.md` first.
   - Depends on nothing.
   - Model: Opus, Planned.
+
+- [ ] **R2947 A bare `raise` in an `except` clause does not parse**
+
+  The pin re-raises the error the enclosing handler caught
+  (`parseRaiseStmt`'s `caughtErrorVarDecl`, `ParserStmts.cpp:1705`), where
+  Mojito's `raise` statement requires an operand.
+  - Probe: `def run() raises: try: fa() except AErr as e: print("in", e);
+    raise`, where `fa` raises `AErr(1)`, caught in `main` by `except e:
+    print("outer", e)`: the pin prints `in AErr(code=1)` and `outer
+    AErr(code=1)`; Mojito stops at the parse ("Expected an expression").
+  - The raise moves the handler's error slot, which every handler has
+    (`HirExcept::slot`, or `$try_error<N>_<i>` for one without a binding),
+    so a bare `raise` re-raises the handler's own type, routed like any
+    raise of it.
+  - Outside an `except` the pin rejects it; update `docs/grammar.md` first.
+  - Found while landing R2899 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2948 A `try` whose body raises nothing does not warn that its
+  `except` logic is unreachable**
+
+  The pin warns `'except' logic is unreachable, try doesn't raise an
+  exception` beside the clauses' `unreachable 'except' clause` warnings,
+  located at the first expression of the first handler; Mojito emits only
+  the clause warnings.
+  - Probe: `assets/ok/try_unreachable_except_warnings.mojo`'s
+    `nothing_raises`, whose pin run prints the warning at the handler's
+    `print` argument (35:15); `tests/compiler_test.rs`
+    `compiler_reports_unreachable_except_clauses` pins Mojito's three.
+  - The pin also warns for one untyped clause (`try: print("x") except e:
+    print(e)`), which warns nothing else.
+  - The warning rides the checked warning channel
+    (`NodeFacts::statement_warnings`), recorded by `Checker::check_try`
+    when the body has no raise site.
+  - Found while landing R2899 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2901 A comparison does not try the right operand's reflected
   method**

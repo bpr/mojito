@@ -21,7 +21,7 @@
 use super::desugar::{StatementDesugar, Synth};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::ast::WithItem;
+use mojito_ast::ast::{ExceptClause, ExceptHead, WithItem};
 use mojito_types::types::TyKind;
 
 /// The desugar a `with` statement takes.
@@ -90,6 +90,16 @@ impl Checker {
         })?;
         let form = self.context_manager_form(&manager_ty)?;
         statements.extend(desugar_tail(item, body, synth, &manager, form));
+        // A cleanup `try` re-raises only what its body raises, as
+        // upstream's `parseWithStmt` finalizes its error slot as optional.
+        self.with_cleanup_tries.borrow_mut().extend(
+            statements
+                .iter()
+                .filter(|statement| {
+                    matches!(&statement.kind, StmtKind::Try { handlers, .. } if handlers.is_empty())
+                })
+                .map(|statement| statement.syntax_id),
+        );
         for statement in &statements[1..] {
             self.check_stmt(statement, ret, in_loop)?;
         }
@@ -251,24 +261,25 @@ fn desugar_tail(
             kwargs: Vec::new(),
         })))
     };
-    let protect =
-        |body: Vec<Stmt>, except: Option<(Option<String>, Vec<Stmt>)>, finalbody: Vec<Stmt>| {
-            synth.stmt(StmtKind::Try {
-                body,
-                except,
-                orelse: None,
-                finalbody: Some(finalbody),
-            })
-        };
+    let protect = |body: Vec<Stmt>, handlers: Vec<ExceptClause>, finalbody: Vec<Stmt>| {
+        synth.stmt(StmtKind::Try {
+            body,
+            handlers,
+            orelse: None,
+            finalbody: Some(finalbody),
+        })
+    };
 
     match form {
         // No `__exit__`; the stand-in lives to the block end.
         WithForm::ConsumingEnter { .. } => match &bound {
-            Some(name) => desugar.push(protect(body, None, vec![keep_alive(name)])),
+            Some(name) => desugar.push(protect(body, Vec::new(), vec![keep_alive(name)])),
             None => desugar.extend(body),
         },
         // No `__exit__`: the manager itself lives to the block end.
-        WithForm::KeptManager => desugar.push(protect(body, None, vec![keep_alive(manager)])),
+        WithForm::KeptManager => {
+            desugar.push(protect(body, Vec::new(), vec![keep_alive(manager)]));
+        }
         // `var handled = False` / `try: body except err: handled = True; if
         // not manager.__exit__(err): raise err finally: if not handled:
         // manager.__exit__()`.
@@ -311,10 +322,15 @@ fn desugar_tail(
                 )],
                 orelse: None,
             })];
-            desugar.push(protect(body, Some((Some(error), handler)), cleanup));
+            let clause = ExceptClause {
+                head: ExceptHead::CatchAll(Some(error)),
+                body: handler,
+                span: synth.span(),
+            };
+            desugar.push(protect(body, vec![clause], cleanup));
         }
         // `try: body finally: manager.__exit__()`.
-        WithForm::PlainExit => desugar.push(protect(body, None, vec![plain_exit()])),
+        WithForm::PlainExit => desugar.push(protect(body, Vec::new(), vec![plain_exit()])),
     }
     desugar
 }

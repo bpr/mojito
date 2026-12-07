@@ -17,10 +17,10 @@
 use super::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedStmt, Unsealed, substituted};
 use crate::checked::{
     CheckedCommand, CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedCondition,
-    CheckedDef, CheckedDefaultWrapper, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp,
-    CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedStmtId, CheckedStmtOp,
-    CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind,
-    CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
+    CheckedDef, CheckedDefaultWrapper, CheckedExcept, CheckedMatchCase, CheckedMethod,
+    CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedStmtId,
+    CheckedStmtOp, CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget,
+    CheckedTargetKind, CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
     CheckedTupleUnpackElement, ConformanceFacts, DecidedOp, DeclarationSites, DeclaredLeaf,
     ImplicitOp, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict,
     apply_spelled, expression_node, implicit_node, implicit_ops, lifted, lifted_node, map_params,
@@ -993,16 +993,42 @@ impl<'a> Seal<'a> {
             },
             CheckedStmtOp::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
-            } => CheckedStmtOp::Try {
-                body: self.spliced(body),
-                except: except
-                    .as_ref()
-                    .map(|(name, body)| (name.clone(), self.spliced(body))),
-                orelse: optional(orelse),
-                finalbody: optional(finalbody),
+                ..
+            } => {
+                let handling = facts.try_handling.as_ref();
+                CheckedStmtOp::Try {
+                    body: self.spliced(body),
+                    handlers: handlers
+                        .iter()
+                        .enumerate()
+                        .map(|(index, handler)| {
+                            let decided =
+                                handling.and_then(|handling| handling.handlers.get(index));
+                            CheckedExcept {
+                                name: decided.map_or_else(
+                                    || handler.name.clone(),
+                                    |decided| decided.name.clone(),
+                                ),
+                                binding: decided.and_then(|decided| decided.binding),
+                                error_ty: decided.map(|decided| decided.error_ty.clone()),
+                                body: self.spliced(&handler.body),
+                            }
+                        })
+                        .collect(),
+                    orelse: optional(orelse),
+                    finalbody: optional(finalbody),
+                    routes: handling
+                        .map(|handling| handling.routes.clone())
+                        .unwrap_or_default(),
+                    reraise_conversion: facts.raise_conversion.clone(),
+                }
+            }
+            CheckedStmtOp::Raise { value, .. } => CheckedStmtOp::Raise {
+                value: *value,
+                raised: facts.raised_error.clone(),
             },
             CheckedStmtOp::Scope(body) => CheckedStmtOp::Scope(self.spliced(body)),
             op => op.clone(),

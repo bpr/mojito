@@ -277,7 +277,10 @@ impl Ops<'_> {
                 value: self.expr(value)?,
                 invalidations: Vec::new(),
             },
-            StmtKind::Raise(value) => CheckedStmtOp::Raise(self.expr(value)?),
+            StmtKind::Raise(value) => CheckedStmtOp::Raise {
+                value: self.expr(value)?,
+                raised: None,
+            },
             StmtKind::Expr(value) if let Some((cond, message)) = value.kgen_param_assert() => {
                 CheckedStmtOp::ComptimeAssert {
                     cond: self.expr(cond)?,
@@ -385,17 +388,26 @@ impl Ops<'_> {
             },
             StmtKind::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
             } => CheckedStmtOp::Try {
                 body: self.block(body)?,
-                except: except
-                    .as_ref()
-                    .map(|(name, body)| Ok((name.clone(), self.block(body)?)))
-                    .transpose()?,
+                handlers: handlers
+                    .iter()
+                    .map(|clause| {
+                        Ok(mojito_checked::checked::CheckedExcept {
+                            name: clause.binding().map(str::to_string),
+                            binding: None,
+                            error_ty: None,
+                            body: self.block(&clause.body)?,
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
                 orelse: self.optional_block(orelse.as_deref())?,
                 finalbody: self.optional_block(finalbody.as_deref())?,
+                routes: Vec::new(),
+                reraise_conversion: None,
             },
             StmtKind::Import { path, alias } => CheckedStmtOp::Import {
                 path: path.clone(),

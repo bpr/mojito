@@ -220,7 +220,7 @@ pub(super) fn stmt_returns(stmt: &Stmt, reach: &dyn Fn(&Stmt) -> StmtReach) -> b
         // exits, so only the normal path can fall through).
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => {
@@ -234,10 +234,9 @@ pub(super) fn stmt_returns(stmt: &Stmt, reach: &dyn Fn(&Stmt) -> StmtReach) -> b
                 Some(else_) => definitely_returns(body, reach) || definitely_returns(else_, reach),
                 None => definitely_returns(body, reach),
             };
-            let exceptional = match except {
-                Some((_, handler)) => definitely_returns(handler, reach),
-                None => true,
-            };
+            let exceptional = handlers
+                .iter()
+                .all(|handler| definitely_returns(&handler.body, reach));
             normal && exceptional
         }
         _ => false,
@@ -264,14 +263,14 @@ fn block_breaks_loop(body: &[Stmt]) -> bool {
         | StmtKind::Scope(body) => block_breaks_loop(body),
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => {
             block_breaks_loop(body)
-                || except
-                    .as_ref()
-                    .is_some_and(|(_, body)| block_breaks_loop(body))
+                || handlers
+                    .iter()
+                    .any(|handler| block_breaks_loop(&handler.body))
                 || orelse.as_deref().is_some_and(block_breaks_loop)
                 || finalbody.as_deref().is_some_and(block_breaks_loop)
         }
@@ -742,7 +741,7 @@ fn init_field_flow(
             }
             StmtKind::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
             } => {
@@ -755,18 +754,19 @@ fn init_field_flow(
                         valid: true,
                     },
                 });
-                let exceptional_flow = except
-                    .as_ref()
-                    .map(|(_, handler)| init_field_flow(handler, field, initialized, reach));
+                let exceptional_flows: Vec<_> = handlers
+                    .iter()
+                    .map(|handler| init_field_flow(&handler.body, field, initialized, reach))
+                    .collect();
                 valid &= normal_flow.is_none_or(|flow| flow.valid)
-                    && exceptional_flow.is_none_or(|flow| flow.valid);
+                    && exceptional_flows.iter().all(|flow| flow.valid);
 
                 let mut exits: Vec<bool> = normal_flow
                     .and_then(|flow| flow.normal)
                     .into_iter()
-                    .chain(exceptional_flow.and_then(|flow| flow.normal))
+                    .chain(exceptional_flows.iter().filter_map(|flow| flow.normal))
                     .collect();
-                if except.is_none() && body_flow.normal.is_none() {
+                if handlers.is_empty() && body_flow.normal.is_none() {
                     exits.clear();
                 }
                 if let Some(finalbody) = finalbody {

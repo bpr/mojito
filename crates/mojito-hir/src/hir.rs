@@ -163,19 +163,23 @@ pub enum HirInstr {
         plan: mojito_checked::checked::CheckedIterationBinding,
         binding: mojito_types::origin::OwnerId,
     },
-    /// `lit.try`: `body`, then the `except` handler when it raises, `orelse`
-    /// when it completes, and `finalbody` on every exit. Every part that
-    /// completes ends in [`Terminator::TryYield`]; a `break`/`continue` in a
-    /// part names the enclosing loop it leaves. `error_ty` is the type of
-    /// the `try`'s error slot as the check unified the errors its body
-    /// raises, when it handles them; `None` leaves the slot to the first
-    /// raise into it.
+    /// `lit.try`: `body`, then the `except` handler a raise names when it
+    /// raises, `orelse` when it completes, and `finalbody` on every exit.
+    /// Every part that completes ends in [`Terminator::TryYield`]; a
+    /// `break`/`continue` in a part names the enclosing loop it leaves.
+    /// `routes` names the handler each raised type enters when there are
+    /// several. A `try` without handlers that the check made re-raise its
+    /// body's errors has `error_ty`, the type they unify to, and
+    /// `reraise_conversion`, that error's conversion to the type its
+    /// enclosing handler takes; otherwise the first raise types its slot.
     Try {
         body: HirRegion,
-        except: Option<HirExcept>,
+        handlers: Vec<HirExcept>,
         orelse: Option<HirRegion>,
         finalbody: Option<HirRegion>,
+        routes: Vec<mojito_checked::checked::CheckedRaiseRoute>,
         error_ty: Option<Ty>,
+        reraise_conversion: Option<Box<mojito_checked::checked::ConversionMaterialization>>,
     },
     /// `hlcf.if`: `then` when `cond` holds, else each of `elifs` in order,
     /// else `orelse`. Every arm that completes ends in [`Terminator::Yield`].
@@ -267,12 +271,13 @@ pub struct HirElif {
 }
 
 /// An [`HirInstr::Try`]'s `except` part: its handler's checked `binding`
-/// and `slot` when it names the error, and its region, whose scope the
-/// handler's name is declared in.
+/// and `slot` when it names the error, the type of its error slot, and its
+/// region, whose scope the handler's name is declared in.
 #[derive(Debug, Clone)]
 pub struct HirExcept {
     pub binding: Option<OwnerId>,
     pub slot: Option<VarId>,
+    pub error_ty: Option<Ty>,
     pub body: HirRegion,
 }
 
@@ -332,8 +337,10 @@ pub enum Terminator {
     /// leave the op.
     MatchComplete,
     /// A `raise` statement: leave every region for the nearest enclosing
-    /// [`HirInstr::Try`]'s raise edge, or out of the function.
-    Raise(HirExpr),
+    /// [`HirInstr::Try`]'s raise edge, or out of the function. The type is
+    /// the one the value raises before its conversion, which the `try`
+    /// routes it by.
+    Raise(HirExpr, Option<Ty>),
     /// `hlcf.unreachable`: no execution reaches the region's end — a case
     /// earlier ones cover, the fall-through of a `match` whose cases cover
     /// its subject, or the rest of a block after a `comptime assert` whose
@@ -545,11 +552,12 @@ fn collect_function_implicit_names(
             }
             CheckedStmtOp::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
+                ..
             } => std::iter::once(body.as_slice())
-                .chain(except.as_ref().map(|(_, body)| body.as_slice()))
+                .chain(handlers.iter().map(|handler| handler.body.as_slice()))
                 .chain(orelse.as_deref())
                 .chain(finalbody.as_deref())
                 .collect(),
@@ -972,9 +980,9 @@ impl Lower {
             CheckedStmtOp::Break => self.leave(id, true),
             CheckedStmtOp::Continue => self.leave(id, false),
             CheckedStmtOp::Return(value) => self.ret(*value),
-            CheckedStmtOp::Raise(value) => {
+            CheckedStmtOp::Raise { value, raised } => {
                 let value = self.expr(*value);
-                self.seal(Terminator::Raise(value));
+                self.seal(Terminator::Raise(value, raised.clone()));
             }
 
             CheckedStmtOp::VarDecl { name, value, .. }
@@ -1113,19 +1121,19 @@ impl Lower {
 
             CheckedStmtOp::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
+                routes,
+                reraise_conversion,
             } => self.try_statement(
                 body,
-                except
-                    .as_ref()
-                    .map(|(name, body)| (name.as_deref(), body.as_slice())),
-                orelse.as_deref(),
-                finalbody.as_deref(),
+                handlers,
+                (orelse.as_deref(), finalbody.as_deref()),
+                routes,
                 (
-                    s.binding,
-                    except.as_ref().and_then(|_| s.binding_ty.clone()),
+                    handlers.is_empty().then(|| s.binding_ty.clone()).flatten(),
+                    reraise_conversion.clone(),
                 ),
             ),
 
@@ -1600,40 +1608,52 @@ impl Lower {
     }
 
     /// `try`/`except`/`else`/`finally` as `lit.try`, each part a region of
-    /// this walk; a named handler, the checked `binding`, is declared in its
+    /// this walk; a named handler, its checked `binding`, is declared in its
     /// `except` region's scope.
     fn try_statement(
         &mut self,
         body: &[CheckedStmtId],
-        except: Option<(Option<&str>, &[CheckedStmtId])>,
-        orelse: Option<&[CheckedStmtId]>,
-        finalbody: Option<&[CheckedStmtId]>,
-        (binding, error_ty): (Option<OwnerId>, Option<Ty>),
+        handlers: &[mojito_checked::checked::CheckedExcept],
+        (orelse, finalbody): (Option<&[CheckedStmtId]>, Option<&[CheckedStmtId]>),
+        routes: &[mojito_checked::checked::CheckedRaiseRoute],
+        (error_ty, reraise_conversion): (
+            Option<Ty>,
+            Option<Box<mojito_checked::checked::ConversionMaterialization>>,
+        ),
     ) {
         let body = self.try_part(body);
-        let except = except.map(|(name, body)| {
-            let mut slot = None;
-            let body = self.region(|this| {
-                this.scopes.push(HashMap::new());
-                slot = name.map(|name| this.declare_handler(binding, name));
-                this.block(body);
-                this.scopes.pop();
-                Terminator::TryYield
-            });
-            HirExcept {
-                binding: name.and(binding),
-                slot,
-                body,
-            }
-        });
+        let handlers = handlers
+            .iter()
+            .map(|handler| {
+                let mut slot = None;
+                let body = self.region(|this| {
+                    this.scopes.push(HashMap::new());
+                    slot = handler
+                        .name
+                        .as_deref()
+                        .map(|name| this.declare_handler(handler.binding, name));
+                    this.block(&handler.body);
+                    this.scopes.pop();
+                    Terminator::TryYield
+                });
+                HirExcept {
+                    binding: handler.name.as_ref().and(handler.binding),
+                    slot,
+                    error_ty: handler.error_ty.clone(),
+                    body,
+                }
+            })
+            .collect();
         let orelse = orelse.map(|body| self.try_part(body));
         let finalbody = finalbody.map(|body| self.try_part(body));
         self.push(HirInstr::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
+            routes: routes.to_vec(),
             error_ty,
+            reraise_conversion,
         });
     }
 
@@ -1998,14 +2018,17 @@ impl Lower {
             let except = HirExcept {
                 binding: None,
                 slot: None,
+                error_ty: None,
                 body: this.loop_exit(label, orelse.as_deref()),
             };
             this.push(HirInstr::Try {
                 body: advance,
-                except: Some(except),
+                handlers: vec![except],
                 orelse: None,
                 finalbody: None,
+                routes: Vec::new(),
                 error_ty: None,
+                reraise_conversion: None,
             });
             this.scopes.extend(scope);
             this.push(HirInstr::BindIteration {
@@ -2090,13 +2113,14 @@ fn explicit_local_names(checked: &CheckedTables, body: &[CheckedStmtId]) -> Hash
                 }
                 CheckedStmtOp::Try {
                     body,
-                    except,
+                    handlers,
                     orelse,
                     finalbody,
+                    ..
                 } => {
                     walk(checked, body, names);
-                    if let Some((_, body)) = except {
-                        walk(checked, body, names);
+                    for handler in handlers {
+                        walk(checked, &handler.body, names);
                     }
                     if let Some(body) = orelse {
                         walk(checked, body, names);

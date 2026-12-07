@@ -998,15 +998,31 @@ follows the ordinary effect rules (see `docs/features.md`, Contexts).
 ### try_stmt
 
 ```
-try_stmt: 'try' ':' block [except_clause] [else_block] [finally_clause]
-except_clause: 'except' [NAME] ':' block
+try_stmt: 'try' ':' block except_clause* [else_block] [finally_clause]
+except_clause: 'except' [except_head] ':' block
+except_head: 'as' NAME | type_expr 'as' NAME | NAME
 finally_clause: 'finally' ':' block
 ```
 
-`try` runs its block; if it raises, control jumps to the `except` clause (which may
-bind the error to a `NAME` — there is no `except Type as e:` form, matching Mojo);
-`else` runs only when the block did *not* raise; `finally` always runs. At least one of
-`except` / `finally` is required (a checker rule). Errors are raised with `raise` (see
+`try` runs its block; if it raises, control jumps to the first `except` clause that
+takes the raised error; `else` runs only when the block did *not* raise; `finally`
+always runs. At least one of `except` / `finally` is required. The clauses are tried
+in source order, as upstream's `parseTryStmt` routes them:
+
+- `except T as e:` takes an error whose type converts implicitly to `T` (the type
+  itself included) and binds it, converted, to the mutable `e`.
+- `except NAME:` is such a type filter, binding nothing, when `NAME` names exactly
+  one struct declaration; otherwise (a local, a `comptime` alias, an unknown name)
+  it binds the caught error to `NAME`, the legacy spelling.
+- `except:` and `except as e:` take every error no earlier clause took; their type
+  is the one those errors unify to (see `raise_stmt`).
+- An error type no clause takes is an error at the `try`
+  (`unhandled error types in try body: 'T'`), and a clause no raise reaches warns
+  `unreachable 'except' clause`.
+
+The parser rejects a head other than a bare `NAME` without `as`, a binding that is
+not a plain `NAME` (`except T as (e):`), and the pin's deprecated `__as` spelling.
+Errors are raised with `raise` (see
 `raise_stmt`), whose operand is an `Error` (from the built-in `Error(msg)` constructor)
 or a `String` (auto-wrapped). Re-raise a caught error with the transfer sigil:
 `raise e^`. The checker rejects a statically unhandled effect; dynamically raised

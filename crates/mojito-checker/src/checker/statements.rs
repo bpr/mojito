@@ -2386,7 +2386,10 @@ impl Checker {
                     }
                     Some(_) => self.require_error("'raise'", ty),
                     None => {
+                        // The materialized type is the one a handling
+                        // `try` routes the raise by.
                         let error = self.merge_target(&ty).unwrap_or_else(|| ty.clone());
+                        self.record_at(stmt.source_span()).raised_error = Some(error.clone());
                         self.require_raise_value(expr, ty, error)
                     }
                 }
@@ -2398,44 +2401,17 @@ impl Checker {
 
             StmtKind::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
-            } => {
-                if except.is_some() {
-                    self.open_try_raise_sites();
-                }
-                let body_result = self.check_scoped_block(body, ret, in_loop);
-                let handled = except.as_ref().map(|_| self.close_try_raise_sites());
-                body_result?;
-                if let Some((name, ex_body)) = except {
-                    let error = handled.transpose()?.unwrap_or_else(Ty::error);
-                    // The error slot's type, which MIR types the `try`'s slot
-                    // by before its body raises into it.
-                    self.record_at(stmt.source_span()).binding_ty = Some(error.clone());
-                    self.push_scope();
-                    let result = match name {
-                        Some(n) => self.declare(n, error).and_then(|()| {
-                            // The exception target is a real lexical binding. Its
-                            // owner is attached to the containing `try` syntax
-                            // because the AST stores the target as a name rather
-                            // than as an expression node.
-                            self.record_statement_binding(stmt, n);
-                            self.check_block(ex_body, ret, in_loop)
-                        }),
-                        None => self.check_block(ex_body, ret, in_loop),
-                    };
-                    self.pop_scope();
-                    result?;
-                }
-                if let Some(body) = orelse {
-                    self.check_scoped_block(body, ret, in_loop)?;
-                }
-                if let Some(body) = finalbody {
-                    self.check_scoped_block(body, ret, in_loop)?;
-                }
-                Ok(())
-            }
+            } => self.check_try(
+                stmt,
+                body,
+                handlers,
+                (orelse.as_deref(), finalbody.as_deref()),
+                ret,
+                in_loop,
+            ),
 
             StmtKind::For {
                 target,

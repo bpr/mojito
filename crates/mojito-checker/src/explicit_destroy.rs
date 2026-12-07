@@ -757,13 +757,13 @@ fn check_comptime_if(
 /// The blocks of a `try` statement.
 struct TryBlocks<'a> {
     body: &'a [Stmt],
-    except: Option<&'a [Stmt]>,
+    handlers: Vec<&'a [Stmt]>,
     orelse: Option<&'a [Stmt]>,
     finalbody: Option<&'a [Stmt]>,
 }
 
-/// Check a `try` statement. The body raises into its `except` arm, or with
-/// none into its `finally` body, and the arm and the `else` block raise into
+/// Check a `try` statement. The body raises into its `except` arms, each
+/// entered from every raise edge, or with none into its `finally` body, and the arm and the `else` block raise into
 /// the `finally` body. A raise target starts from the join of the raise
 /// edges that reach it (`join_parametric`), and one no edge reaches is
 /// unreachable and unchecked. A raise continues from the end of the
@@ -783,7 +783,7 @@ fn check_try(
     };
     let outer = env.frames.clone();
     let finally = blocks.finalbody.map(|_| env.raise_frame());
-    let handler = blocks.except.map(|_| env.raise_frame());
+    let handler = (!blocks.handlers.is_empty()).then(|| env.raise_frame());
     let mut after_body = outer.clone();
     after_body.extend(finally.clone());
     let mut region = env.clone();
@@ -808,18 +808,20 @@ fn check_try(
         }
     }
     let mut raised = Vec::new();
-    if let (Some(frame), Some(arm)) = (&handler, blocks.except)
+    if let Some(frame) = &handler
         && let Some(entry) = join_parametric(frame.entries.take())
     {
         let entry = with_frames(entry, &after_body);
-        raised.extend(check_block(
-            arm,
-            entry,
-            true,
-            node_facts,
-            deletability,
-            types,
-        )?);
+        for arm in &blocks.handlers {
+            raised.extend(check_block(
+                arm,
+                entry.clone(),
+                true,
+                node_facts,
+                deletability,
+                types,
+            )?);
+        }
     }
     if let (Some(frame), Some(finalbody)) = (&finally, blocks.finalbody)
         && let Some(entry) = join_parametric(frame.entries.take())
@@ -1234,13 +1236,16 @@ fn check_stmt(
         }
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => {
             let blocks = TryBlocks {
                 body,
-                except: except.as_ref().map(|(_, arm)| arm.as_slice()),
+                handlers: handlers
+                    .iter()
+                    .map(|clause| clause.body.as_slice())
+                    .collect(),
                 orelse: orelse.as_deref(),
                 finalbody: finalbody.as_deref(),
             };

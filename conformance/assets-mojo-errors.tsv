@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1427
+# swept-count	1432
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -263,6 +263,7 @@ assets/parse_error/comptime_if_case_module_level.mojo	compile-reject	agree	error
 assets/parse_error/comptime_if_module_level.mojo	compile-reject	agree	error: 'comptime if' must be contained in a function
 assets/parse_error/comptime_match_module_level.mojo	compile-reject	agree	error: 'comptime match' must be contained in a function
 assets/parse_error/copy_capture_decorator.mojo	compile-reject	agree	error: '@__copy_capture' is no longer supported; list the captures in a capture list like '{var x}' instead
+assets/parse_error/except_parenthesized_binding.mojo	compile-reject	agree	error: 'for' loop variables must be identifiers; use a valid name
 assets/parse_error/for_target_trailing_comma.mojo	compile-reject	agree	error: unexpected token in expression
 assets/parse_error/generator_type_missing_result.mojo	compile-reject	agree	error: unexpected token in expression
 assets/parse_error/lambda_missing_colon.mojo	compile-reject	agree	error: unknown function effect 'x', expected 'raises' or 'thin'
@@ -608,6 +609,7 @@ assets/type_error/empty_subscript_non_pointer.mojo	compile-reject	agree	error: n
 assets/type_error/entry_redeclares_imported_name.mojo	compile-reject	agree	error: cannot define a struct here with name 'List'
 assets/type_error/equatable_no_ordering.mojo	compile-reject	agree	error: 'T' does not implement the '__lt__' method
 assets/type_error/erased_origin_parameter.mojo	compile-reject	agree	error: 'List' parameter 'T' has 'AnyType' type, but value has type 'AnyStruct[RefBox[_]]'
+assets/type_error/except_unreachable_handler_reads_binding.mojo	compile-reject	agree	error: use of uninitialized value 'e'
 assets/type_error/explicit_destroy_conditional.mojo	compile-reject	agree	error: 'resource' abandoned without being explicitly destroyed: close the resource
 assets/type_error/explicit_destroy_consumed_after_raise_in_try.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
 assets/type_error/explicit_destroy_discard.mojo	compile-reject	agree	error: 'tx' abandoned without being explicitly destroyed: call commit or rollback
@@ -1353,6 +1355,9 @@ assets/type_error/transfer_into_mut_parameter.mojo	compile-reject	agree	error: i
 assets/type_error/trivial_register_passable_bound_undeclared.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'S' to 'T', argument type 'S' does not conform to trait 'TrivialRegisterPassable'
 assets/type_error/truthiness_not_raising_bool_nonraising_context.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
 assets/type_error/truthiness_raising_bool_nonraising_context.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
+assets/type_error/try_finally_reraises_error_into_typed_handlers.mojo	compile-reject	agree	error: unhandled error types in try body: 'Error'
+assets/type_error/try_unhandled_error_types.mojo	compile-reject	agree	error: unhandled error types in try body: 'BErr'
+assets/type_error/try_unhandled_error_types_in_raising_function.mojo	compile-reject	agree	error: unhandled error types in try body: 'BErr'
 assets/type_error/tstring_annotation.mojo	compile-reject	agree	error: cannot implicitly convert 'TString[origin_of(anonymous*), origin_of(__call_result_tmp__)]' value to 'String'
 assets/type_error/tstring_concat.mojo	compile-reject	agree	error: 'TString[ImmUntrackedOrigin, origin_of(__call_result_tmp__)]' does not implement the '__add__' method
 assets/type_error/tstring.mojo	compile-reject	agree	error: no matching function in initialization

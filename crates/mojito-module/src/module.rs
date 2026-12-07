@@ -12,7 +12,8 @@ use crate::package::{
     ModuleIdentity, ModuleRecords, PackageModule, PackageModules, PackagedModule,
 };
 use mojito_ast::ast::{
-    ComprehensionClause, Expr, ExprKind, ImportNames, ParamArg, Stmt, StmtKind, TStringPart,
+    ComprehensionClause, ExceptClause, ExceptHead, Expr, ExprKind, ImportNames, ParamArg, Stmt,
+    StmtKind, TStringPart,
 };
 use mojito_ast::lang_items::{LangItem, LangItemKind, LangItemRow, LangMethod, STUBS_MODULE};
 use mojito_ast::visit::{Visitor, walk_block};
@@ -644,16 +645,16 @@ fn collect_bound_names<'a>(body: &'a [Stmt], names: &mut HashSet<&'a str>) {
             }
             StmtKind::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
             } => {
                 collect_bound_names(body, names);
-                if let Some((binding, block)) = except {
-                    if let Some(binding) = binding {
+                for clause in handlers {
+                    if let Some(binding) = except_binder(clause) {
                         names.insert(binding);
                     }
-                    collect_bound_names(block, names);
+                    collect_bound_names(&clause.body, names);
                 }
                 if let Some(block) = orelse {
                     collect_bound_names(block, names);
@@ -737,16 +738,16 @@ fn remove_bound_names(body: &[Stmt], names: &mut HashMap<String, String>) {
             }
             StmtKind::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
             } => {
                 remove_bound_names(body, names);
-                if let Some((binding, block)) = except {
-                    if let Some(binding) = binding {
+                for clause in handlers {
+                    if let Some(binding) = except_binder(clause) {
                         names.remove(binding);
                     }
-                    remove_bound_names(block, names);
+                    remove_bound_names(&clause.body, names);
                 }
                 if let Some(block) = orelse {
                     remove_bound_names(block, names);
@@ -1965,13 +1966,19 @@ impl<'p> Linker<'p> {
             }
             StmtKind::Try {
                 body,
-                except,
+                handlers,
                 orelse,
                 finalbody,
             } => {
                 self.resolve_scoped_imports(body, dir, importer, bindings, namespaces)?;
-                if let Some((_, block)) = except {
-                    self.resolve_scoped_imports(block, dir, importer, bindings, namespaces)?;
+                for clause in handlers {
+                    self.resolve_scoped_imports(
+                        &mut clause.body,
+                        dir,
+                        importer,
+                        bindings,
+                        namespaces,
+                    )?;
                 }
                 if let Some(block) = orelse {
                     self.resolve_scoped_imports(block, dir, importer, bindings, namespaces)?;
@@ -2731,13 +2738,13 @@ fn rewrite_stmt(
         }
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => {
             rewrite_program(body, names, namespaces);
-            if let Some((_, b)) = except {
-                rewrite_program(b, names, namespaces);
+            for clause in handlers {
+                rewrite_except_clause(clause, names, namespaces);
             }
             rewrite_program(orelse.as_deref_mut().unwrap_or_default(), names, namespaces);
             rewrite_program(
@@ -2854,6 +2861,31 @@ fn lexical_binding_name(statement: &Stmt) -> Option<&str> {
         | StmtKind::Trait { name, .. }
         | StmtKind::Comptime { name, .. } => Some(name),
         _ => None,
+    }
+}
+
+/// Rewrite an `except` clause's type and handler body; a bare `except
+/// NAME:` is renamed as the reference to a struct it may be.
+fn rewrite_except_clause(
+    clause: &mut ExceptClause,
+    names: &HashMap<String, String>,
+    namespaces: &HashMap<String, HashMap<String, String>>,
+) {
+    match &mut clause.head {
+        ExceptHead::Typed { ty, .. } => rewrite_expr(ty, names, namespaces),
+        ExceptHead::Name(name) => rename(name, names),
+        ExceptHead::CatchAll(_) => {}
+    }
+    rewrite_program(&mut clause.body, names, namespaces);
+}
+
+/// The name an `except` clause binds for certain: a typed or catch-all
+/// clause's `as` name. A bare `except NAME:` may name a struct, so it is
+/// renamed as a reference rather than bound.
+fn except_binder(clause: &ExceptClause) -> Option<&str> {
+    match &clause.head {
+        ExceptHead::CatchAll(name) | ExceptHead::Typed { binding: name, .. } => name.as_deref(),
+        ExceptHead::Name(_) => None,
     }
 }
 

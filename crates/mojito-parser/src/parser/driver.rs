@@ -212,13 +212,13 @@ fn reject_comptime_statement_outside_function(statement: &Stmt) -> Result<(), Pa
         StmtKind::With { body, .. } => block(body),
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => {
             block(body)?;
-            if let Some((_, handler)) = except {
-                block(handler)?;
+            for clause in handlers {
+                block(&clause.body)?;
             }
             orelse.as_deref().map_or(Ok(()), &block)?;
             finalbody.as_deref().map_or(Ok(()), block)

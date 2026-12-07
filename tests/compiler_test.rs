@@ -4825,6 +4825,36 @@ fn compiler_reports_match_coverage_warnings_without_stderr() {
     assert_eq!(execution.output, "t\nother\n");
 }
 
+/// A `try`'s `except` clauses no raise reaches warn at their `except`
+/// keywords, in source order, as the pin warns `unreachable 'except'
+/// clause`, and the program runs.
+#[test]
+fn compiler_reports_unreachable_except_clauses() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("assets/ok/try_unreachable_except_warnings.mojo");
+    let source = std::fs::read_to_string(&path).expect("read the fixture");
+    let compiler = Compiler::default();
+    let program = compiler.compile_path(&path).expect("the fixture compiles");
+    let warnings: Vec<(usize, &str)> = program
+        .warnings()
+        .iter()
+        .map(|warning| {
+            let line = source[..warning.span.span.0].matches('\n').count() + 1;
+            (line, warning.message.as_str())
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            (25, "unreachable 'except' clause"),
+            (34, "unreachable 'except' clause"),
+            (36, "unreachable 'except' clause"),
+        ]
+    );
+    let execution = compiler.execute(&program).expect("execute");
+    assert_eq!(execution.output, "rest\nnothing raises\n");
+}
+
 /// The coverage warnings of the enum, product, and conformer fixtures, in
 /// the pin's order and wording: per statement in source order, a match's
 /// unreachable cases in case order before its own missing-case warning.

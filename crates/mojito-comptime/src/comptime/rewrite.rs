@@ -349,13 +349,16 @@ fn retype_stmt(s: &mut Stmt, subs: TypeSubs) {
         }
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => {
             substitute_type_bindings_in_block(body, subs);
-            if let Some((_, body)) = except {
-                substitute_type_bindings_in_block(body, subs);
+            for clause in handlers {
+                if let mojito_ast::ast::ExceptHead::Typed { ty, .. } = &mut clause.head {
+                    retype_annotation(ty, subs);
+                }
+                substitute_type_bindings_in_block(&mut clause.body, subs);
             }
             if let Some(body) = orelse {
                 substitute_type_bindings_in_block(body, subs);

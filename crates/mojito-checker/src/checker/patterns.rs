@@ -374,7 +374,7 @@ impl Checker {
         };
         let mut facts = self.record_at(stmt.source_span());
         facts.match_plan = Some(plan);
-        facts.match_warnings = (!verdict.warnings.is_empty()).then_some(verdict.warnings);
+        facts.statement_warnings = (!verdict.warnings.is_empty()).then_some(verdict.warnings);
         Ok(())
     }
 
@@ -523,7 +523,7 @@ impl Checker {
         // A `comptime if case` branch reports no coverage warning, as
         // upstream's does not.
         let spelled_if = matches!(stmt.kind, StmtKind::ComptimeMatch { if_case: true, .. });
-        facts.match_warnings =
+        facts.statement_warnings =
             (!spelled_if && !verdict.warnings.is_empty()).then_some(verdict.warnings);
         Ok(())
     }

@@ -100,6 +100,11 @@ impl Synth {
         self.parent
     }
 
+    /// The span every node it builds carries.
+    pub(super) const fn span(&self) -> mojito_common::token::Span {
+        self.span
+    }
+
     pub(super) fn stmt(&self, kind: StmtKind) -> Stmt {
         let mut statement = Stmt::new(kind, self.span);
         statement.module.clone_from(&self.module);
@@ -252,11 +257,11 @@ fn child_blocks(stmt: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
         }
         StmtKind::Try {
             body,
-            except,
+            handlers,
             orelse,
             finalbody,
         } => std::iter::once(body)
-            .chain(except.as_mut().map(|(_, block)| block))
+            .chain(handlers.iter_mut().map(|clause| &mut clause.body))
             .chain(orelse.as_mut())
             .chain(finalbody.as_mut())
             .collect(),
