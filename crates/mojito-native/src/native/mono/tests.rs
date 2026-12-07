@@ -27,14 +27,14 @@ fn instructions(block: &MirBlock) -> Vec<&MirInstr> {
     for instruction in &block.instrs {
         if let MirInstr::Try {
             body,
-            handler,
+            handlers,
             orelse,
             ..
         } = instruction
         {
             result.extend(instructions(body));
-            if let Some(blocks) = handler {
-                result.extend(instructions(blocks));
+            for handler in handlers {
+                result.extend(instructions(&handler.block));
             }
             if let Some(blocks) = orelse {
                 result.extend(instructions(blocks));

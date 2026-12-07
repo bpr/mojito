@@ -145,13 +145,12 @@ pub(super) fn region_arguments(instruction: &MirInstr) -> Vec<&[Reg]> {
             .chain(std::iter::once(&else_args[..]))
             .collect(),
         MirInstr::Try {
-            handler_args,
-            handler,
+            handlers,
             else_args,
             orelse,
             ..
         } => std::iter::once(&[][..])
-            .chain(handler.as_ref().map(|_| &handler_args[..]))
+            .chain(handlers.iter().map(|handler| &handler.args[..]))
             .chain(orelse.as_ref().map(|_| &else_args[..]))
             .collect(),
         _ => vec![&[]; instruction_regions(instruction).len()],

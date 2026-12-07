@@ -25,9 +25,9 @@ fn parse(source: &str) -> Result<Vec<mojito::ast::Stmt>, String> {
 
 use mojito::mir::{
     Const, ErrorSlot, FuncRef, LoopLabel, MirBlock, MirCase, MirDeclarations, MirFunction,
-    MirInstr, MirInteriorOrigin, MirIntrinsicSubscript, MirLoan, MirParamArg, MirPlace, MirProgram,
-    MirSubscriptArg, MirTerm, Proj, Raises, Reg, SpanTable, TraitDeclaration, TraitRequirement,
-    TryLabel, UseMode,
+    MirHandler, MirInstr, MirInteriorOrigin, MirIntrinsicSubscript, MirLoan, MirParamArg, MirPlace,
+    MirProgram, MirSubscriptArg, MirTerm, Proj, Raises, Reg, SpanTable, TraitDeclaration,
+    TraitRequirement, TryLabel, UseMode,
 };
 use mojito::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
 use mojito::types::DependentType;
@@ -2992,6 +2992,7 @@ fn raising_call() -> Vec<MirInstr> {
                 Vec::new(),
                 MirTerm::TryRaise {
                     label: TRY,
+                    handler: 0,
                     values: Vec::new(),
                 },
             )),
@@ -3005,15 +3006,22 @@ fn raising_call() -> Vec<MirInstr> {
 /// The label of [`try_region`]'s `try`, which [`raising_call`] raises to.
 const TRY: TryLabel = TryLabel(0);
 
-/// A `try` labelled [`TRY`] around `body`, with `handler` as its handler.
+/// A `try` labelled [`TRY`] around `body`, with `handler` as its handler,
+/// or the `unreachable` stub when nothing raises to it.
 fn try_region(body: MirBlock, handler: Option<MirBlock>) -> MirInstr {
+    let error = Some(ErrorSlot::Var(1));
     MirInstr::Try {
         label: TRY,
-        error: Some(ErrorSlot::Var(1)),
         results: Vec::new(),
         body: Box::new(body),
-        handler_args: Vec::new(),
-        handler: handler.map(Box::new),
+        handlers: vec![handler.map_or_else(
+            || MirHandler::unreachable(error),
+            |block| MirHandler {
+                error,
+                args: Vec::new(),
+                block,
+            },
+        )],
         else_args: Vec::new(),
         orelse: None,
     }

@@ -4,7 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::{
-    ErrorSlot, LoopLabel, MirCase, MirElif, MirRefinedBound, MirResultAdapter, TryLabel,
+    ErrorSlot, LoopLabel, MirCase, MirElif, MirHandler, MirRefinedBound, MirResultAdapter, TryLabel,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::types::{ScalarKind, TyKind};
@@ -1072,7 +1072,9 @@ impl Decoder {
                     .field(fields, "error")
                     .ok()
                     .and_then(|error| self.option_error_slot(error));
-                let handler = {
+                // A `handler: absent`, which MIR before 1.267 writes for a
+                // `try` nothing raises to, reads as upstream's stub.
+                let block = {
                     let field = self.required(value, fields, "handler")?;
                     match self.option_value(Some(field)) {
                         None => None,
@@ -1085,11 +1087,35 @@ impl Decoder {
                             })?;
                             let block = self.req(inner, handler_fields, "blocks", Self::region)?;
                             self.unknown(handler_fields, &["error_var", "blocks"]);
-                            Some(Box::new(block))
+                            Some(block)
                         }
-                        Some(inner) => Some(Box::new(self.region(inner)?)),
+                        Some(inner) => Some(self.region(inner)?),
                     }
                 };
+                let args = self.added_regs(fields, "handler_arguments");
+                let mut handlers = vec![MirHandler {
+                    args,
+                    ..block.map_or_else(
+                        || MirHandler::unreachable(error),
+                        |block| MirHandler {
+                            error,
+                            args: Vec::new(),
+                            block,
+                        },
+                    )
+                }];
+                if let Ok(extra) = self.field(fields, "extra_handlers") {
+                    if self.minor < 267 {
+                        self.error(
+                            extra.span,
+                            "a `try` holds more than one handler only since MIR 1.267",
+                        );
+                        return None;
+                    }
+                    for handler in self.list(extra).ok()? {
+                        handlers.push(self.extra_handler(handler)?);
+                    }
+                }
                 let orelse = {
                     let field = self.required(value, fields, "orelse")?;
                     match self.option_value(Some(field)) {
@@ -1106,11 +1132,9 @@ impl Decoder {
                 };
                 Some(MirInstr::Try {
                     label,
-                    error,
                     results: self.added_regs(fields, "results"),
                     body,
-                    handler_args: self.added_regs(fields, "handler_arguments"),
-                    handler,
+                    handlers,
                     else_args: self.added_regs(fields, "else_arguments"),
                     orelse,
                 })
@@ -1264,6 +1288,10 @@ impl Decoder {
             "match.complete" => Some(MirTerm::MatchComplete(self.added_regs(fields, "values"))),
             "try.raise" => Some(MirTerm::TryRaise {
                 label: self.req(value, fields, "label", Self::try_label)?,
+                handler: match self.field(fields, "handler") {
+                    Ok(handler) => self.uint32(handler)?,
+                    Err(()) => 0,
+                },
                 values: self.added_regs(fields, "values"),
             }),
             // MIR older than 1.108 raises its operand out of the function,
@@ -1293,7 +1321,14 @@ impl Decoder {
                     (LEGACY_FUNCTION_ERROR_SLOT, MirTerm::ErrorReturn),
                     |label| {
                         let values = self.added_regs(fields, "values");
-                        (LEGACY_ERROR_SLOT, MirTerm::TryRaise { label, values })
+                        (
+                            LEGACY_ERROR_SLOT,
+                            MirTerm::TryRaise {
+                                label,
+                                handler: 0,
+                                values,
+                            },
+                        )
                     },
                 );
                 self.legacy_raise = Some((slot, src));
@@ -1485,6 +1520,17 @@ impl Decoder {
         MirBlock { instrs, term }
     }
 
+    /// One of a `try`'s `extra_handlers` (schema 1.267): a handler record
+    /// naming its error slot, arguments, and region.
+    fn extra_handler(&mut self, value: &Value) -> Option<MirHandler> {
+        let fields = self.record(value, "handler").ok()?;
+        let error = self.req(value, fields, "error", |d, v| Some(d.option_error_slot(v)))?;
+        let args = self.req(value, fields, "arguments", |d, v| Some(d.regs(v)))?;
+        let block = self.req(value, fields, "region", Self::region)?;
+        self.unknown(fields, &["error", "arguments", "region"]);
+        Some(MirHandler { error, args, block })
+    }
+
     fn try_label(&mut self, value: &Value) -> Option<TryLabel> {
         let id = self.identity(Some(value), "try")?;
         u32::try_from(id).ok().map(TryLabel)
@@ -1558,20 +1604,24 @@ fn infer_try_labels(block: &mut MirBlock, next: &mut u32, target: Option<TryLabe
         if let MirInstr::Try {
             label,
             body,
-            handler,
+            handlers,
             orelse,
             ..
         } = instruction
         {
             *label = TryLabel(*next);
             *next += 1;
-            let inner = if handler.is_some() {
-                Some(*label)
-            } else {
+            let inner = if handlers.iter().all(MirHandler::is_unreachable) {
                 target
+            } else {
+                Some(*label)
             };
             infer_try_labels(body, next, inner);
-            for region in handler.iter_mut().chain(orelse) {
+            for region in handlers
+                .iter_mut()
+                .map(|handler| &mut handler.block)
+                .chain(orelse.as_deref_mut())
+            {
                 infer_try_labels(region, next, target);
             }
             continue;
@@ -1587,6 +1637,7 @@ fn infer_try_labels(block: &mut MirBlock, next: &mut u32, target: Option<TryLabe
         *var = LEGACY_ERROR_SLOT;
         block.term = MirTerm::TryRaise {
             label,
+            handler: 0,
             values: Vec::new(),
         };
     }
@@ -1820,8 +1871,12 @@ fn upgrade_blocks(block: &mut MirBlock, function: &mut MirFunction) {
     while index < block.instrs.len() {
         let mut declare = None;
         if let MirInstr::Try {
-            label, error, body, ..
+            label,
+            handlers,
+            body,
+            ..
         } = &mut block.instrs[index]
+            && let Some(MirHandler { error, .. }) = handlers.first_mut()
         {
             let mut slot = error.and_then(ErrorSlot::var);
             let mut fresh = false;
@@ -1867,11 +1922,15 @@ fn legacy_stores(
         match instruction {
             MirInstr::Try {
                 label: inner,
-                handler,
+                handlers,
                 orelse,
                 ..
             } if *inner == label => {
-                for region in handler.iter_mut().chain(orelse) {
+                for region in handlers
+                    .iter_mut()
+                    .map(|handler| &mut handler.block)
+                    .chain(orelse.as_deref_mut())
+                {
                     legacy_stores(region, label, visit);
                 }
             }

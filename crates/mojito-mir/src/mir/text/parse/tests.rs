@@ -1,7 +1,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::text::write;
-use crate::mir::{ErrorSlot, MirResultAdapter, Raises, TryLabel};
+use crate::mir::{ErrorSlot, MirHandler, MirResultAdapter, Raises, TryLabel};
 use mojito_symbol::symbol::OV_SEP;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
@@ -1813,27 +1813,28 @@ fn nested_try_regions_reprint_without_region_source_marks() {
     };
     let inner_try = MirInstr::Try {
         label: TryLabel(1),
-        error: None,
         results: Vec::new(),
         body: Box::new(region_block(MirTerm::TryRaise {
             label: TryLabel(0),
+            handler: 0,
             values: Vec::new(),
         })),
-        handler_args: Vec::new(),
-        handler: None,
+        handlers: vec![MirHandler::unreachable(None)],
         else_args: Vec::new(),
         orelse: None,
     };
     let outer_try = MirInstr::Try {
         label: TryLabel(0),
-        error: Some(ErrorSlot::Var(3)),
         results: Vec::new(),
         body: Box::new(MirBlock {
             instrs: vec![inner_try],
             term: MirTerm::TryYield(Vec::new()),
         }),
-        handler_args: Vec::new(),
-        handler: Some(Box::new(region_block(MirTerm::TryYield(Vec::new())))),
+        handlers: vec![MirHandler {
+            error: Some(ErrorSlot::Var(3)),
+            args: Vec::new(),
+            block: region_block(MirTerm::TryYield(Vec::new())),
+        }],
         else_args: Vec::new(),
         orelse: Some(Box::new(region_block(MirTerm::TryYield(Vec::new())))),
     };
@@ -1859,6 +1860,109 @@ fn nested_try_regions_reprint_without_region_source_marks() {
             "function/regions/bb0/terminator",
         ]
     );
+}
+
+/// A `try` whose second handler (`lit.try`'s `exceptRegions[1]`) has its
+/// own slot and argument, entered by a `try.raise` naming handler 1, reads
+/// back as written.
+#[test]
+fn a_try_with_two_handlers_round_trips() {
+    let try_op = MirInstr::Try {
+        label: TryLabel(0),
+        results: Vec::new(),
+        body: Box::new(MirBlock {
+            instrs: Vec::new(),
+            term: MirTerm::TryRaise {
+                label: TryLabel(0),
+                handler: 1,
+                values: vec![Reg(0)],
+            },
+        }),
+        handlers: vec![
+            MirHandler {
+                error: Some(ErrorSlot::Var(0)),
+                args: Vec::new(),
+                block: MirBlock {
+                    instrs: Vec::new(),
+                    term: MirTerm::TryYield(Vec::new()),
+                },
+            },
+            MirHandler {
+                error: Some(ErrorSlot::Var(1)),
+                args: vec![Reg(1)],
+                block: MirBlock {
+                    instrs: Vec::new(),
+                    term: MirTerm::TryYield(Vec::new()),
+                },
+            },
+        ],
+        else_args: Vec::new(),
+        orelse: None,
+    };
+    let program = program_with(vec![(
+        "handlers".into(),
+        function_with(vec![Ty::int(), Ty::int()], vec![try_op]),
+    )]);
+    let text = write::program(&program);
+    assert!(
+        text.contains("extra_handlers: [handler { error: present($v1)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("try.raise { label: try0, handler: 1, values: [%r0] }"),
+        "{text}"
+    );
+    let parsed =
+        artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse canonical artifact");
+    assert_eq!(write::program(&parsed.program), text);
+    let MirInstr::Try { handlers, .. } = &parsed.program.functions[0].1.body.instrs[0] else {
+        panic!("the try reads");
+    };
+    assert_eq!(handlers.len(), 2);
+    assert_eq!(handlers[1].args, vec![Reg(1)]);
+}
+
+/// MIR before 1.267 writes `handler: absent` for a `try` nothing raises
+/// to; it reads as upstream's `UnreachableOp` stub, keeping its slot.
+#[test]
+fn an_absent_handler_reads_as_an_unreachable_stub() {
+    let try_op = MirInstr::Try {
+        label: TryLabel(0),
+        results: Vec::new(),
+        body: Box::new(MirBlock {
+            instrs: Vec::new(),
+            term: MirTerm::TryYield(Vec::new()),
+        }),
+        handlers: vec![MirHandler::unreachable(Some(ErrorSlot::Var(0)))],
+        else_args: Vec::new(),
+        orelse: None,
+    };
+    let program = program_with(vec![(
+        "stub".into(),
+        function_with(Vec::new(), vec![try_op]),
+    )]);
+    let text = write::program(&program);
+    let stub = "handler: present([bb0 { instructions: [], terminator: unreachable {} }])";
+    assert!(text.contains(stub), "{text}");
+    let header = format!(
+        "{} {}.{}",
+        crate::mir::text::MAGIC,
+        crate::mir::text::VERSION_MAJOR,
+        crate::mir::text::VERSION_MINOR
+    );
+    let older = text
+        .replacen(&header, "mojito-mir 1.266", 1)
+        .replace(stub, "handler: absent");
+    let parsed = artifact(older.as_bytes(), "unit.mir".to_string()).expect("1.266 text reads");
+    let MirInstr::Try { handlers, .. } = &parsed.program.functions[0].1.body.instrs[0] else {
+        panic!("the try reads");
+    };
+    let [handler] = &handlers[..] else {
+        panic!("the try has one handler");
+    };
+    assert!(handler.is_unreachable());
+    assert_eq!(handler.error.and_then(ErrorSlot::var), Some(0));
+    assert_eq!(write::program(&parsed.program), text);
 }
 
 /// MIR 1.88 has no CFG terminator: an older artifact whose block ends in
@@ -1919,14 +2023,23 @@ fn tries_older_than_1_92_take_the_labels_their_raises_meant() {
         MirInstr::DeclareVar { var: declared },
         MirInstr::Try {
             label,
-            error: Some(slot),
             body,
-            handler: Some(handler),
+            handlers,
             ..
         },
     ] = &parsed.program.functions[0].1.body.instrs[..]
     else {
         panic!("the outer try reads");
+    };
+    let [
+        MirHandler {
+            error: Some(slot),
+            block: handler,
+            ..
+        },
+    ] = &handlers[..]
+    else {
+        panic!("the outer try has one handler, with a slot");
     };
     assert_eq!(*label, TryLabel(0));
     assert_eq!(Some(*declared), slot.var());
@@ -6086,11 +6199,13 @@ fn older_call_places_pair_with_their_calls_in_every_region() {
         },
         MirInstr::Try {
             label: TryLabel(0),
-            error: None,
             results: Vec::new(),
             body: boxed(11, MirTerm::TryYield(Vec::new())),
-            handler_args: Vec::new(),
-            handler: Some(boxed(12, MirTerm::TryYield(Vec::new()))),
+            handlers: vec![MirHandler {
+                error: None,
+                args: Vec::new(),
+                block: *boxed(12, MirTerm::TryYield(Vec::new())),
+            }],
             else_args: Vec::new(),
             orelse: Some(boxed(13, MirTerm::TryYield(Vec::new()))),
         },

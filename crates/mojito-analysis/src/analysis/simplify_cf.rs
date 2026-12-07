@@ -137,7 +137,7 @@ impl Census {
                 MirInstr::Try {
                     label,
                     body,
-                    handler,
+                    handlers,
                     orelse,
                     ..
                 } => {
@@ -146,7 +146,11 @@ impl Census {
                     self.tries.push((*label, id));
                     self.walk(body);
                     self.tries.pop();
-                    for part in handler.iter().chain(orelse) {
+                    for part in handlers
+                        .iter()
+                        .map(|handler| &handler.block)
+                        .chain(orelse.as_deref())
+                    {
                         self.walk(part);
                     }
                 }
@@ -297,8 +301,7 @@ impl Removal {
         let MirInstr::Try {
             results,
             body,
-            handler_args,
-            handler,
+            handlers,
             else_args,
             orelse,
             ..
@@ -307,9 +310,9 @@ impl Removal {
             block.instrs.insert(at, instruction);
             return;
         };
-        self.erased.extend(handler_args.iter().map(|arg| arg.0));
-        if let Some(handled) = &handler {
-            for instruction in &handled.instrs {
+        for handler in &handlers {
+            self.erased.extend(handler.args.iter().map(|arg| arg.0));
+            for instruction in &handler.block.instrs {
                 erased_results(instruction, &mut self.erased);
             }
         }

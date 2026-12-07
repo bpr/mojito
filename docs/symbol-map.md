@@ -2045,7 +2045,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
 ### MIR
 
 - `mir/ir.rs` defines `MirInstr`, `MirTerm`, `MirPlace`, `MirFunction`, and
-  `MirProgram`.
+  `MirProgram`, and the region records `MirElif`, `MirCase`, and
+  `MirHandler` (one of a `try`'s `except` regions, `lit.try`'s
+  `exceptRegions`, with `MirHandler::unreachable`, the stub a `try`
+  nothing raises to holds).
 - `mir/text.rs` owns the public disassembler, the verified artifact-loading
   entry points (`verify_artifact`/`load_artifact`, including the mapping of
   canonical `mir::verify` finding prefixes to artifact spans), textual-schema
@@ -2671,7 +2674,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `interpret`, `transfer` each region terminator's (a region exit resolving
   by `mir::region_exit` and `RegionFrame::names`, `lit.try.yield` moving to
   `else` or past the `try`), and `catch` unwinds a `try.raise` naming a
-  `mir::TryLabel` to that `try`'s `except`, the error already in its slot.
+  `mir::TryLabel` to that `try`'s handler the raise indexes
+  (`RegionRef::TryHandler(index)`), the error already in its slot.
   It reads and binds registers through `RegisterFile` (whose `holds_true`
   fails on a condition holding no value), which the VM implements over its
   register block (`machine/mod.rs` `Registers`).

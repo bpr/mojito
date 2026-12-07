@@ -431,10 +431,16 @@ impl VmBackend {
                             })
                     },
                 )?),
-                Transfer::TryRaise { label, values } => {
+                Transfer::TryRaise {
+                    label,
+                    handler,
+                    values,
+                } => {
                     let mut registers =
                         Registers::of(&mut frame.registers, &mut frame.attributes, function);
-                    frame.cursor.catch(body, label, values, &mut registers)?;
+                    frame
+                        .cursor
+                        .catch(body, label, handler, values, &mut registers)?;
                     self.frames.push(frame);
                     continue;
                 }

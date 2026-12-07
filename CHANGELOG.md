@@ -1604,6 +1604,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A MIR `try` holds upstream's variadic `except` regions
+  (`MirInstr::Try::handlers`, each a `MirHandler` with its own error
+  slot, arguments, and region), and a `try.raise` names the handler it
+  enters by index, as `lit.try` and `lit.try.raise` do. The verifier
+  requires at least one handler and rejects an index out of range, as
+  `TryOp::verify` and `TryRaiseOp::verify` do, and a `try` nothing raises
+  to holds the `unreachable` stub `parseTryStmt` gives it. MIR text moves
+  to 1.267 (`extra_handlers`, `try.raise`'s `handler`, and `handler:
+  absent` read as the stub) and the package format to `mojito-package
+  340`. No program's output changes (R2946).
+
 - The inliner's splice types an erased callee instance's struct
   (`Layout[_REMOVED_ARG]`) as the caller's instance the call binds a
   parameter or the result to (`Layout[UInt8]`), as the pin's `LowerLIT`

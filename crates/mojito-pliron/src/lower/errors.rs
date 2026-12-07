@@ -189,17 +189,18 @@ impl FnLowering<'_> {
         Ok(())
     }
 
-    /// A `try.raise`: jump to the landing block of the `try` labelled
-    /// `label`, carrying `values` into the handler's arguments. The raise
-    /// stored its error into the `try`'s allocation first
-    /// ([`Self::stage_error`]).
+    /// A `try.raise`: jump to the landing block of handler `handler` of
+    /// the `try` labelled `label`, carrying `values` into that handler's
+    /// arguments. The raise stored its error into the handler's allocation
+    /// first ([`Self::stage_error`]).
     pub(super) fn lower_try_raise(
         &mut self,
         ctx: &mut Context,
         label: TryLabel,
+        handler: u32,
         values: &[Reg],
     ) -> Result<(), PlironError> {
-        let landing = self.raise_target(label)?;
+        let landing = self.raise_target(label, handler)?;
         let operands = self.carry(ctx, landing, values)?;
         let jump = BrOp::new(ctx, self.carrier_block(landing), operands);
         self.append(ctx, jump.get_operation(), None);
@@ -346,18 +347,32 @@ impl FnLowering<'_> {
         Ok(())
     }
 
-    /// The landing carrier of the nearest enclosing `try` body carrying
-    /// `label`, which a raise naming it enters, as `lit.try.raise`
-    /// branches to its `try`'s handler.
-    fn raise_target(&self, label: TryLabel) -> Result<usize, PlironError> {
-        self.try_frames
+    /// The landing carrier of handler `handler` of the nearest enclosing
+    /// `try` body carrying `label`, which a raise naming them enters, as
+    /// `lit.try.raise` branches to its `try`'s `exceptRegions[handler]`.
+    fn raise_target(&self, label: TryLabel, handler: u32) -> Result<usize, PlironError> {
+        let frame = self
+            .try_frames
             .iter()
             .rev()
             .find(|frame| frame.label == label)
-            .map(|frame| frame.landing)
             .ok_or_else(|| {
                 self.unsupported(
                     format!("a raise naming try{}, which does not enclose it", label.0),
+                    None,
+                )
+            })?;
+        frame
+            .landings
+            .get(handler as usize)
+            .copied()
+            .ok_or_else(|| {
+                self.unsupported(
+                    format!(
+                        "a raise naming handler {handler} of try{}, which has {} handlers",
+                        label.0,
+                        frame.landings.len()
+                    ),
                     None,
                 )
             })

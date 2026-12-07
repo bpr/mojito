@@ -693,12 +693,13 @@ storage and out into storage of the block's own, so a `continue` permuting
 a loop's arguments stays a parallel copy. A `break`, `continue`,
 `match.next`, or `match.complete` resolves to the innermost region op it
 names (`mir::region_exit`, `RegionFrame::names`), a `try` part's exit
-too, and a raise to the landing block of the `try` its label names, or
-to the function's propagate block. A `try`'s exit, landing block, and
-`else` each take its values as an `if`'s exit does: a labelled raise
-carries the handler's arguments, the body's `try.yield` the `else`'s (the
-results without one), and the handler's and `else`'s the results; the
-landing block binds them before it binds the staged error.
+too, and a raise to the landing block of the handler it indexes of the
+`try` its label names, or to the function's propagate block. A `try`'s
+exit, landing blocks (one per handler), and `else` each take its values
+as an `if`'s exit does: a labelled raise carries its handler's
+arguments, the body's `try.yield` the `else`'s (the results without
+one), and the handlers' and `else`'s the results; a landing block binds
+them before it binds the staged error.
 `hlcf.unreachable` is `llvm.unreachable`.
 Concrete MIR reaches `compile` structured, every region one block, as
 `mir::verify` requires. MIR destroys every register it owns
@@ -5421,7 +5422,7 @@ Besides the `hlcf` region terminators (below), the terminators are:
 pub enum MirTerm {
     Return(Option<Reg>),
     TryYield,
-    TryRaise { label: TryLabel },
+    TryRaise { label: TryLabel, handler: u32 },
     ErrorReturn,
     // Yield, ElifCond, Break, Continue, ComptimeYield, ComptimeBreak,
     // ComptimeContinue, MatchNext, MatchComplete, Unreachable
@@ -5431,8 +5432,8 @@ pub enum MirTerm {
 `TryYield` (`lit.try.yield`) completes a `try` part and never ends a function
 body; its values (MIR text 1.93) define the `else`'s arguments or the
 `try`'s results. `TryRaise` (`lit.try.raise`, MIR text 1.107) leaves every
-enclosing region for the handler of the nearest `try` carrying its label
-whose body holds it, and `ErrorReturn` (`lit.error_return`, MIR text
+enclosing region for the handler it indexes (`$handlerIndex`, MIR text
+1.267) of the nearest `try` carrying its label whose body holds it, and `ErrorReturn` (`lit.error_return`, MIR text
 1.108) raises the error its function's error slot holds out of the
 function, as upstream's `LowerSemanticCF` lowers a `raise`; both may end
 any region. Neither carries an error. A raising function names its error
@@ -5455,8 +5456,9 @@ materialized type, as `parseRaiseStmt` stores into an unresolved slot.
 `sroa` and `mem-2-reg` keep
 the slot whole, and `renumber_slots` renumbers it. Likewise
 upstream's `parseTryStmt` declares `__try_error__` before each `lit.try`,
-which takes it as its `$err` operand, each `MirInstr::Try` names its error
-slot (`error`; the `except` binding's own slot when the clause binds one,
+which takes it as its `$err` operand, each handler of a `MirInstr::Try`
+names its error slot (`MirHandler::error`; the `except` binding's own slot
+when the clause binds one,
 else a `$try_error<N>` MIR lowering declares with a `var.declare` before
 the `try`, `Flatten::try_error_slot`), and a raise naming the `try` first
 stores its error there with a `var.store` (`Flatten::raise_exit`). A
@@ -6615,13 +6617,17 @@ result—not permission for compatibility APIs to guess from unchecked input.
 ```rust
 Try {
     label: TryLabel,
-    error: Option<VarId>,
     results: Vec<Reg>,
     body: Box<MirBlock>,
-    handler_args: Vec<Reg>,
-    handler: Option<Box<MirBlock>>,
+    handlers: Vec<MirHandler>, // at least one
     else_args: Vec<Reg>,
     orelse: Option<Box<MirBlock>>,
+}
+
+MirHandler {
+    error: Option<ErrorSlot>,
+    args: Vec<Reg>,
+    block: MirBlock,
 }
 ```
 
@@ -6632,8 +6638,14 @@ outer function frame.
 The structure is upstream's `lit.try` once `lowerTryFinally` has run:
 
 - body runs first
-- `except` handles an error a raise naming the `try`'s label raises from
-  the body
+- `handlers` are `lit.try`'s variadic `exceptRegions`, of which the
+  verifier requires at least one (`TryOp::verify`); a raise naming the
+  `try`'s label enters the one its `handler` index names, and the
+  verifier rejects an index out of range (`TryRaiseOp::verify`); each
+  handler names its own error slot and arguments; a `try` nothing raises
+  to and without an `except` holds `MirHandler::unreachable`, the stub
+  region upstream's `parseTryStmt` gives a `try`/`finally`; MIR lowering
+  emits one handler per `try` today
 - `else` runs only when the body completes normally
 - a source `finally` has no region: MIR lowering copied it before each
   exit of the parts (*Stage 5*)
@@ -6641,10 +6653,11 @@ The structure is upstream's `lit.try` once `lowerTryFinally` has run:
   leave the region as non-normal flows
 - its values (MIR text 1.93) are `lit.try`'s, which only `mem-2-reg`
   gives it: the body takes none (`TryOp::getEntryTargets`); every raise
-  naming the `try` carries its handler's arguments, `handler_args`, as
-  `lit.try.raise`'s operands do (`mir::try_raises_mut` finds them); the
-  body's `try.yield` carries the `else`'s, `else_args`; and the handler's
-  and `else`'s `try.yield`s carry the `results`, which the body's carries
+  entering a handler carries that handler's arguments, `args`, as
+  `lit.try.raise`'s operands do (`mir::try_raises_mut` finds them with
+  their handler index); the body's `try.yield` carries the `else`'s,
+  `else_args`; and the handlers' and `else`'s `try.yield`s carry the
+  `results`, which the body's carries
   instead when there is no `else` (R1292)
 
 ### Structured Region Ops
@@ -9967,9 +9980,9 @@ cursor level. `lit.try.yield` ends a part: the body moves to the `else`
 region when there is one, and otherwise, like the end of `except` or
 `else`, leaves the `try`, binding the values it carries to the `else`'s
 arguments or the `try`'s results. A raise naming a `try`
-(`lit.try.raise`) unwinds the cursor to that `try`'s body, enters its
-`except`, binds the values it carries to the handler's arguments, and
-binds the error to the handler's variable; the label names a `try` of the same
+(`lit.try.raise`) unwinds the cursor to that `try`'s body, enters the
+`except` region its handler index names, binds the values it carries to
+that handler's arguments, and binds the error to the handler's variable; the label names a `try` of the same
 function, so the frame stack is untouched. A `return`, `break`, or
 `continue` crosses `try` levels as it crosses any other, and each
 `finally` it crosses already ran before it, copied there by MIR lowering.

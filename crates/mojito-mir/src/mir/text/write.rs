@@ -1753,26 +1753,49 @@ fn instruction_value(instruction: &MirInstr) -> String {
         ),
         MirInstr::Try {
             label,
-            error,
             results,
             body,
-            handler_args,
-            handler,
+            handlers,
             else_args,
             orelse,
-        } => record(
-            tag,
-            &[
+        } => {
+            let first = handlers.first();
+            let mut fields = vec![
                 ("label", try_label(*label)),
-                ("error", option(error.map(error_slot_value))),
+                (
+                    "error",
+                    option(first.and_then(|handler| handler.error.map(error_slot_value))),
+                ),
                 ("results", regs(results)),
                 ("body", region_value(body)),
-                ("handler_arguments", regs(handler_args)),
-                ("handler", option(handler.as_deref().map(region_value))),
-                ("else_arguments", regs(else_args)),
-                ("orelse", option(orelse.as_deref().map(region_value))),
-            ],
-        ),
+                (
+                    "handler_arguments",
+                    regs(first.map_or(&[][..], |handler| &handler.args)),
+                ),
+                (
+                    "handler",
+                    option(first.map(|handler| region_value(&handler.block))),
+                ),
+            ];
+            if handlers.len() > 1 {
+                fields.push((
+                    "extra_handlers",
+                    list(handlers[1..].iter().map(|handler| {
+                        record(
+                            "handler",
+                            &[
+                                ("error", option(handler.error.map(error_slot_value))),
+                                ("arguments", regs(&handler.args)),
+                                ("region", region_value(&handler.block)),
+                            ],
+                        )
+                    })),
+                ));
+            }
+            fields.push(("else_arguments", regs(else_args)));
+            fields.push(("orelse", option(orelse.as_deref().map(region_value))));
+            record(tag, &fields)
+        }
         MirInstr::If {
             results,
             cond,
@@ -1924,10 +1947,18 @@ fn term_value(term: &MirTerm) -> String {
     match term {
         MirTerm::Return(value) => record(tag, &[("value", option(value.map(reg_value)))]),
         MirTerm::Unreachable | MirTerm::ErrorReturn => record(tag, &[]),
-        MirTerm::TryRaise { label, values } => record(
-            tag,
-            &[("label", try_label(*label)), ("values", regs(values))],
-        ),
+        MirTerm::TryRaise {
+            label,
+            handler,
+            values,
+        } => {
+            let mut fields = vec![("label", try_label(*label))];
+            if *handler != 0 {
+                fields.push(("handler", handler.to_string()));
+            }
+            fields.push(("values", regs(values)));
+            record(tag, &fields)
+        }
         MirTerm::Yield(values)
         | MirTerm::TryYield(values)
         | MirTerm::ComptimeYield(values)

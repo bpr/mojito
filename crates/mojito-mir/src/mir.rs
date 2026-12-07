@@ -4417,6 +4417,7 @@ impl<'a> Flatten<'a> {
         match self.raise_target {
             Some((label, _)) => MirTerm::TryRaise {
                 label,
+                handler: 0,
                 values: Vec::new(),
             },
             None => MirTerm::ErrorReturn,

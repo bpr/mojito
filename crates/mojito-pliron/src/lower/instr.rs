@@ -538,15 +538,13 @@ impl FnLowering<'_> {
                 label,
                 results,
                 body,
-                handler_args,
-                handler,
+                handlers,
                 else_args,
                 orelse,
-                ..
             } => self.lower_try(
                 ctx,
                 (*label, results, body),
-                (handler_args, handler.as_deref()),
+                handlers,
                 (else_args, orelse.as_deref()),
             ),
             MirInstr::SourceLoc { .. } => Err(self.unsupported(

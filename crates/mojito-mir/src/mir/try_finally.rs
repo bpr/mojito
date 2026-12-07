@@ -6,19 +6,19 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 
-/// The parts of a `try` its `finally` is copied into: the body, the
-/// handler when it has one, and the `else`, which MIR lowering supplies
-/// when the source has none, as upstream's parser stubs it.
+/// The parts of a `try` its `finally` is copied into: the body, each
+/// handler, and the `else`, which MIR lowering supplies when the source
+/// has none, as upstream's parser stubs it.
 pub(super) struct TryParts<'p> {
     pub(super) body: &'p mut MirBlock,
-    pub(super) handler: Option<&'p mut MirBlock>,
+    pub(super) handlers: &'p mut [MirHandler],
     pub(super) orelse: &'p mut MirBlock,
 }
 
 impl Flatten<'_> {
     /// Copy `finalbody`, the lowered `finally` of the `try` labelled
     /// `label`, before every terminator in `parts` that leaves the `try`,
-    /// then at the handler's and the `else`'s own `try.yield`, as
+    /// then at each handler's and the `else`'s own `try.yield`, as
     /// `lowerTryFinally` pastes it. A terminator leaves the `try` when it
     /// is a `return`, a raise naming no `try` entered on the way down from
     /// the part (the `try` itself counts as entered in its body), or a
@@ -42,7 +42,12 @@ impl Flatten<'_> {
         };
         let entered = &mut vec![RegionFrame::Try(label)];
         self.paste_before_exits(&mut paste, parts.body, entered);
-        for part in parts.handler.into_iter().chain([parts.orelse]) {
+        for part in parts
+            .handlers
+            .iter_mut()
+            .map(|handler| &mut handler.block)
+            .chain([parts.orelse])
+        {
             self.paste_before_exits(&mut paste, part, &mut Vec::new());
             if matches!(part.term, MirTerm::TryYield(_)) {
                 self.paste_finally(&mut paste, part);
@@ -225,7 +230,7 @@ fn leaves(term: &MirTerm, entered: &[RegionFrame]) -> bool {
 /// inside it: a loop's body its loop, a `comptime for`'s body its op, a
 /// `match` case its case, and a `try` body its `try`; an `if` arm, a
 /// `comptime if` arm, a `match`'s or `comptime for`'s else region, and a
-/// `try`'s handler and `else` none.
+/// `try`'s handlers and `else` none.
 fn framed_regions_mut(instruction: &mut MirInstr) -> Vec<(Option<RegionFrame>, &mut MirBlock)> {
     match instruction {
         MirInstr::Loop { label, body, .. } => vec![(Some(RegionFrame::Loop(*label)), body)],
@@ -240,11 +245,15 @@ fn framed_regions_mut(instruction: &mut MirInstr) -> Vec<(Option<RegionFrame>, &
         MirInstr::Try {
             label,
             body,
-            handler,
+            handlers,
             orelse,
             ..
         } => std::iter::once((Some(RegionFrame::Try(*label)), &mut **body))
-            .chain(handler.iter_mut().map(|region| (None, &mut **region)))
+            .chain(
+                handlers
+                    .iter_mut()
+                    .map(|handler| (None, &mut handler.block)),
+            )
             .chain(orelse.iter_mut().map(|region| (None, &mut **region)))
             .collect(),
         instruction => instruction_regions_mut(instruction)

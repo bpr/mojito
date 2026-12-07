@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.266
+mojito-mir 1.267
 ```
 
-The writer emits 1.266. The reader accepts 1.0 through 1.266; *Schema 1.0*
+The writer emits 1.267. The reader accepts 1.0 through 1.267; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,21 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.267 gives a `try` upstream's variadic `exceptRegions`: a
+`try` holds at least one handler (`TryOp::verify`), each with its own
+error slot, arguments, and region, and a `try.raise` names the handler
+it enters by index (`lit.try.raise`'s `$handlerIndex`). The `error`,
+`handler_arguments`, and `handler` fields spell handler 0, and `handler`
+is always `present`: a `try` nothing raises to holds the stub upstream's
+`parseTryStmt` gives a `try`/`finally`, a region holding only
+`unreachable {}`. A `try` with more than one handler adds
+`extra_handlers: [handler { error, arguments, region }...]` after
+`handler`, and a `try.raise` entering a handler other than 0 adds
+`handler: N` after `label`; both are written only then. The reader
+reads an older minor's `handler: absent` as the stub, keeping the
+`try`'s `error` slot, and rejects `extra_handlers` before 1.267
+(R2946). The package format moves to `mojito-package 340`.
 
 Schema 1.266 adds the element path segments `element(N)`,
 `element_expr(param-expr)` and `element_binder(N)`: upstream's
@@ -3437,7 +3452,7 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `Atomic` | `atomic { dest, op: load\|store\|rmw.<op>\|cmpxchg\|cmpxchg.weak\|fence, reference: option<%rR>, operands: [%rA, …], ordering: <const>, failure_ordering: option<const>, syncscope: option<const> }` (schema 1.236): `std.atomic`'s atomic `pop` ops through an untracked `ref` to the element; the orderings are `#pop.atomic_ordering<…>` constants and the scope a `!kgen.string`, each a `param(...)` in a template |
 | `ExternalCall` | `external_call { dest, symbol, args: [%rA, …] }` (schema 1.252): upstream's `pop.external_call`; `symbol` names a callee of the closed libc table, and `args` are its loaded operand values, within the callee's arity; concrete verification checks each operand's type against the callee's C parameter and `dest`'s against its C result; the op may read and write any memory its pointer operands reach |
 | `CallLlvmIntrinsic` | `llvm.intrinsic { dest, intrinsic, has_side_effect, args: [%rA, …], spread: option<N> }` (schema 1.121): upstream's `pop.call_llvm_intrinsic`; `intrinsic` is a `!kgen.string` constant and `has_side_effect` a `Bool` constant, each a `value(...)` or, in a template, a `param(...)`; `spread` names a heterogeneous collector operand the elaborator replaces by its elements; the call is pure when `has_side_effect` is `false` |
-| `Try` | `try { label: tryN, error: option<$vN>, results: [%rN...], body, handler_arguments: [%rN...], handler, else_arguments: [%rN...], orelse }` — `lit.try` after `lowerTryFinally`: `label` names it for the raises in its body (schema 1.92; before, a `try` named nothing and held `finalbody` and `cleanup`, see *Compatibility*); `error` is its error slot, `lit.try`'s `$err`, which each raise naming it stores into and its handler reads (schema 1.107; before, the handler record's `error_var` bound the error); `results` are the op's, `handler_arguments` the handler's, which every raise naming it defines, and `else_arguments` the `else`'s, which the body's `try.yield` defines (schema 1.93) |
+| `Try` | `try { label: tryN, error: option<$vN>, results: [%rN...], body, handler_arguments: [%rN...], handler, extra_handlers?: [handler { error, arguments, region }...], else_arguments: [%rN...], orelse }` — `lit.try` after `lowerTryFinally`: `label` names it for the raises in its body (schema 1.92; before, a `try` named nothing and held `finalbody` and `cleanup`, see *Compatibility*); `error`, `handler_arguments`, and `handler` are handler 0's, and each `extra_handlers` record one more handler's, `lit.try`'s `exceptRegions` (schema 1.267; before, one optional handler); a handler's `error` is its error slot, the `__try_error__` declaration, which each raise entering it stores into and it reads (schema 1.107; before, the handler record's `error_var` bound the error); `results` are the op's, a handler's arguments are defined by every raise entering it, and `else_arguments` are the `else`'s, which the body's `try.yield` defines (schema 1.93) |
 | `DeclareVar` | `var.declare` (schema 1.50: a `var x: T` slot's declaration point; no def, no use, a no-op on both backends, counted as a def site by region locality; unlike the lifetime markers it survives `lower-lit`, as upstream lowers `lit.var.decl` to an allocation) |
 | `Drop` / `DropVar` / `DropPlace` | `drop.reg { reg }` / `drop.var { var }` / `drop.place { place }` — each carries `destructor: "<symbol>"` after its operand when it names the `__deinit__` it runs on the whole value, as upstream's destructor insertion names the `__del__` at each death: the template member in a parametric body, its instance in concrete MIR; the writer omits the field when the drop names none, the reader takes an absent field as none, and the verifier reports a drop naming an undeclared function or other than the destructor its struct's member table records (schema 1.67) |
 | `ConsumeVar` | `consume.var` (a `deinit` parameter's or pack's end before the exit, upstream's exit `mark_destroyed`, which `lower-lit` erases with the lifetime markers, so drop-elaborated and concrete MIR hold none; schema 1.98 withdraws `consume.place`, as a `deinit`-receiver `call.method` consumes its receiver itself) |
@@ -3464,9 +3479,9 @@ model holds as one `MirBlock`. The text keeps the one-entry list `[bb0 { … }]`
 for it, as MLIR prints a region's entry block label only when it has
 arguments; a reader rejects a list of any other length. Parametric and
 concrete MIR alike hold them: the VM runs it as it stands, and Pliron lowers
-its region ops to LLVM blocks itself. Handler
-absence differs from a present empty handler; a `try.raise` naming a
-`try` without one fails verification. All call fields,
+its region ops to LLVM blocks itself. A `try` without a handler fails
+verification, as does a `try.raise` naming a handler index its `try`
+does not have. All call fields,
 including caller places, capture accesses, compile-time arguments, instantiated
 contracts, reference-result ABI, and checked subscript contracts, are required
 as explicit options/lists. Backends must not reconstruct omitted selections.
@@ -3483,7 +3498,7 @@ as explicit options/lists. Backends must not reconstruct omitted selections.
 | `ComptimeYield` | `comptime.yield { values: [reg...] }` — ends a `comptime.if` arm (schema 1.54) |
 | `ComptimeBreak` / `ComptimeContinue` | `comptime.for.break { values: [reg...] }` / `comptime.for.continue { values: [reg...] }` — the nearest enclosing `comptime.for` (schema 1.54); a break's `values` define its results and a continue's its body's arguments for the next iteration, one per register (schema 1.85) |
 | `MatchNext` / `MatchComplete` | `match.next { values: [reg...] }` / `match.complete { values: [reg...] }` — `hlcf.match.next`/`hlcf.match.complete`: leave the nearest enclosing `match` case for the next case or for the op's end (schema 1.74); a `match.next`'s `values` (schema 1.84) define the next region's arguments, one per argument, and a `match.complete`'s (schema 1.85) the op's results, one per result |
-| `TryRaise` | `try.raise { label: tryN, values: [%rN...] }` — `lit.try.raise`: leave every enclosing region for the handler of the nearest `try` carrying `label` whose body holds it, its values defining that handler's arguments; the error is already in that `try`'s `error` slot (schema 1.107; before, `raise { src, label: present(tryN), values }`, schema 1.90 to 1.106, see *Compatibility*) |
+| `TryRaise` | `try.raise { label: tryN, handler?: N, values: [%rN...] }` — `lit.try.raise`: leave every enclosing region for handler `handler` (0 when absent; schema 1.267) of the nearest `try` carrying `label` whose body holds it, its values defining that handler's arguments; the error is already in that handler's `error` slot (schema 1.107; before, `raise { src, label: present(tryN), values }`, schema 1.90 to 1.106, see *Compatibility*) |
 | `ErrorReturn` | `error_return {}` — `lit.error_return`: raise the error the function's `error_slot` holds out of the function; the raise stored it there first (schema 1.108; schema 1.107 spelled `error_return { src: %rN }`, and before, `raise { src, label: absent }`, see *Compatibility*) |
 | `Unreachable` | `unreachable {}` — `hlcf.unreachable` (schema 1.54) |
 

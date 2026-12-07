@@ -371,23 +371,25 @@ impl Promoter<'_> {
                 label,
                 results,
                 body,
-                handler_args,
-                handler,
+                handlers,
                 else_args,
                 orelse,
                 ..
             } => {
                 let carried = !variant.is_empty();
-                let raised = carried && {
-                    let mut found = false;
-                    try_raises_mut(body, *label, &mut |_| found = true);
-                    found
-                };
+                let mut raised = vec![false; handlers.len()];
+                if carried {
+                    try_raises_mut(body, *label, &mut |handler, _| {
+                        if let Some(entered) = raised.get_mut(handler as usize) {
+                            *entered = true;
+                        }
+                    });
+                }
                 let completes = carried && matches!(body.term, MirTerm::TryYield(_));
                 self.walk_region(body, Some(RegionFrame::Try(*label)), &variant, &[]);
-                if let Some(blocks) = handler {
-                    let args = self.arguments(&variant, raised, handler_args);
-                    self.walk_region(blocks, None, &variant, &args);
+                for (handler, raised) in handlers.iter_mut().zip(raised) {
+                    let args = self.arguments(&variant, raised, &mut handler.args);
+                    self.walk_region(&mut handler.block, None, &variant, &args);
                 }
                 if let Some(blocks) = orelse {
                     let args = self.arguments(&variant, completes, else_args);

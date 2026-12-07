@@ -452,7 +452,7 @@ mod constant_tuple_place_tests {
 mod interior_origin_tests {
     use super::*;
     use mojito_common::token::SourceSpan;
-    use mojito_mir::mir::{LoopLabel, MirLoan, SpanTable, TryLabel, UseMode};
+    use mojito_mir::mir::{LoopLabel, MirHandler, MirLoan, SpanTable, TryLabel, UseMode};
     use mojito_types::origin::OriginSeg;
     use mojito_types::types::Ty;
     use std::collections::HashMap;
@@ -661,11 +661,9 @@ mod interior_origin_tests {
     fn invalidation_before_a_break_from_a_try_reaches_the_loop_exit() {
         let body = MirInstr::Try {
             label: TryLabel(0),
-            error: None,
             results: Vec::new(),
             body: Box::new(region(vec![invalidate(1)], BREAK)),
-            handler_args: Vec::new(),
-            handler: None,
+            handlers: vec![MirHandler::unreachable(None)],
             else_args: Vec::new(),
             orelse: None,
         };
@@ -953,11 +951,9 @@ mod interior_origin_tests {
         };
         let guarded = MirInstr::Try {
             label: TryLabel(0),
-            error: None,
             results: Vec::new(),
             body: Box::new(region(vec![moved], MirTerm::TryYield(Vec::new()))),
-            handler_args: Vec::new(),
-            handler: None,
+            handlers: vec![MirHandler::unreachable(None)],
             else_args: Vec::new(),
             orelse: None,
         };
@@ -975,20 +971,20 @@ mod interior_origin_tests {
     fn stale_uses_inside_try_handlers_are_checked() {
         let try_instr = MirInstr::Try {
             label: TryLabel(0),
-            error: None,
             results: Vec::new(),
             body: Box::new(block(
                 vec![invalidate(1)],
                 MirTerm::TryRaise {
                     label: TryLabel(0),
+                    handler: 0,
                     values: Vec::new(),
                 },
             )),
-            handler_args: Vec::new(),
-            handler: Some(Box::new(block(
-                vec![use_reference(1, 3)],
-                MirTerm::TryYield(Vec::new()),
-            ))),
+            handlers: vec![MirHandler {
+                error: None,
+                args: Vec::new(),
+                block: block(vec![use_reference(1, 3)], MirTerm::TryYield(Vec::new())),
+            }],
             else_args: Vec::new(),
             orelse: None,
         };
@@ -1059,7 +1055,7 @@ mod interior_origin_tests {
 #[cfg(test)]
 mod structured_move_tests {
     use super::*;
-    use mojito_mir::mir::{LoopLabel, TryLabel, UseMode};
+    use mojito_mir::mir::{LoopLabel, MirHandler, TryLabel, UseMode};
     use mojito_types::types::Ty;
 
     const X: VarId = 0;
@@ -1142,11 +1138,9 @@ mod structured_move_tests {
     fn try_part(body: MirBlock) -> MirInstr {
         MirInstr::Try {
             label: TryLabel(0),
-            error: None,
             results: Vec::new(),
             body: Box::new(body),
-            handler_args: Vec::new(),
-            handler: None,
+            handlers: vec![MirHandler::unreachable(None)],
             else_args: Vec::new(),
             orelse: None,
         }

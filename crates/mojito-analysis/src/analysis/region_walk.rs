@@ -5,12 +5,12 @@
 //! `CheckLifetimes`: an `if` joins its arms (`checkIfOp`), a loop iterates
 //! its body until its continue set is stable (`checkLoopOp`), a `match` case
 //! starts from its predecessors' `match.next` states (`checkMatchOp`), and a
-//! `try`'s handler starts from the states of the raises naming it
+//! `try`'s handler starts from the states of the raises entering it
 //! (`checkTryOp`). The backward walk is `DestructorInsertion`'s shape: a
 //! `break` reads its loop's break set, a `continue` its continue set, a
 //! loop is dry-run until stable, then replayed once, and a `try` walks its
-//! handler and `else` before its body (`checkTryOp`), a raise naming it
-//! keeping live what its handler reads. A raise names its `try` as a
+//! handlers and `else` before its body (`checkTryOp`), a raise naming it
+//! keeping live what the handler it enters reads. A raise names its `try` as a
 //! `break` names its loop, through a frame; a raising call raises through
 //! its error region's `raise`, as upstream's `addErrorRegions` makes it.
 //! MIR lowering has copied each `finally` before the exits that cross it,
@@ -19,7 +19,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_mir::mir::{MirCase, RegionFrame, region_exit};
+use mojito_mir::mir::{MirCase, RegionFrame, TryLabel, region_exit};
 
 /// A forward analysis the walk carries through regions.
 pub(super) trait ForwardScan {
@@ -209,14 +209,17 @@ impl<T: Clone> Flow<T> {
 }
 
 /// An op a region terminator inside it leaves to, upstream's break and
-/// continue sets of a loop and the next and complete sets of a `match`
-/// entry: the states joined at each of its two exits.
+/// continue sets of a loop, the next and complete sets of a `match`
+/// entry, and the raise sets of a `try`'s handlers: the states joined at
+/// each of its exits.
 struct Frame<T> {
     kind: RegionFrame,
     /// A loop's break set; a `match` case's complete set.
     leave: Option<T>,
     /// A loop's continue set; a `match` case's next set.
     resume: Option<T>,
+    /// A `try`'s raise set per handler, by the index a raise names.
+    handlers: Vec<Option<T>>,
 }
 
 impl<T> Frame<T> {
@@ -225,6 +228,7 @@ impl<T> Frame<T> {
             kind,
             leave: None,
             resume: None,
+            handlers: Vec::new(),
         }
     }
 }
@@ -278,9 +282,9 @@ where
             let seed = scan.raise_seed(&state);
             add_state(scan, &mut flow.raises, Some(&seed));
         }
-        MirTerm::TryRaise { label, .. } => {
+        MirTerm::TryRaise { label, handler, .. } => {
             let seed = scan.raise_seed(&state);
-            leave_to(scan, frames, RegionFrame::Try(label), false, &seed);
+            raise_to(scan, frames, label, handler, &seed);
         }
         MirTerm::Break { .. }
         | MirTerm::Continue { .. }
@@ -410,6 +414,28 @@ fn leave_to<S: ForwardScan>(
             &mut frame.leave
         };
         add_state(scan, set, Some(state));
+    }
+}
+
+/// Join `state` into the raise set of handler `handler` of the nearest
+/// enclosing `try` frame labelled `label`.
+fn raise_to<S: ForwardScan>(
+    scan: &S,
+    frames: &mut [Frame<S::State>],
+    label: TryLabel,
+    handler: u32,
+    state: &S::State,
+) {
+    if let Some(frame) = frames
+        .iter_mut()
+        .rev()
+        .find(|frame| RegionFrame::Try(label).names(frame.kind))
+    {
+        let index = handler as usize;
+        if frame.handlers.len() <= index {
+            frame.handlers.resize_with(index + 1, || None);
+        }
+        add_state(scan, &mut frame.handlers[index], Some(state));
     }
 }
 
@@ -589,8 +615,8 @@ where
 
 /// Walk the regions of one `try`, as `checkTryOp`: the body from `entry`
 /// under the frame its raises name, `else` from the body's normal
-/// completion, and the handler from the states the raises naming the `try`
-/// carry. The live-out is the join of the handler's and the `else`'s (or
+/// completion, and each handler from the states the raises entering it
+/// carry. The live-out is the join of the handlers' and the `else`'s (or
 /// the body's) fall-offs.
 fn walk_try<S, O>(
     scan: &S,
@@ -606,7 +632,7 @@ where
     let MirInstr::Try {
         label,
         body,
-        handler,
+        handlers,
         orelse,
         ..
     } = instr
@@ -634,22 +660,32 @@ where
         }
         None => add_state(scan, &mut flow.normal, body_flow.normal.as_ref()),
     }
-    if let Some(handler) = handler {
-        let handler_flow = walk_region(scan, caught.leave, handler, observer, frames)?;
+    let mut caught = caught.handlers.into_iter();
+    for handler in handlers {
+        let raised = caught.next().flatten();
+        let handler_flow = walk_region(
+            scan,
+            raised,
+            &handler.block,
+            observer.as_deref_mut(),
+            frames,
+        )?;
         flow.absorb(scan, &handler_flow);
     }
     Ok(flow)
 }
 
-/// A frame of the backward walk: the states live where its two exits go.
+/// A frame of the backward walk: the states live where its exits go.
 struct BackFrame<T> {
     kind: RegionFrame,
     leave: T,
     resume: T,
+    /// A `try`'s handlers' live-ins, by the index a raise names.
+    handlers: Vec<T>,
 }
 
 /// One backward walk: the frames enclosing the region being walked, a
-/// `try` body's leave set the live-in of its handler.
+/// `try` body's frame holding the live-in of each of its handlers.
 struct BackWalk<'s, S: BackwardScan> {
     scan: &'s S,
     frames: Vec<BackFrame<S::State>>,
@@ -685,13 +721,15 @@ impl<S: BackwardScan> BackWalk<'_, S> {
             } else {
                 self.scan.transfer(&mut live, instr);
                 if raises_to_handler(instr)
-                    && let Some(handler) = self
+                    && let Some(tried) = self
                         .frames
                         .iter()
                         .rev()
                         .find(|frame| matches!(frame.kind, RegionFrame::Try(_)))
                 {
-                    self.scan.join(&mut live, &handler.leave);
+                    for handler in &tried.handlers {
+                        self.scan.join(&mut live, handler);
+                    }
                 }
             }
             if let Some(recorder) = recorder.as_deref_mut() {
@@ -712,8 +750,8 @@ impl<S: BackwardScan> BackWalk<'_, S> {
 
     /// The state live after a block's terminator: `exit` after a yield,
     /// nothing after a `return` or a raise out of the function, and the
-    /// named frame's set after a region terminator or a raise naming a
-    /// `try`, its handler's live-in.
+    /// named frame's set after a region terminator, and the live-in of the
+    /// handler a raise naming a `try` enters.
     fn live_out(&self, term: &MirTerm, exit: &S::State) -> S::State {
         match term {
             MirTerm::TryYield(_)
@@ -721,18 +759,21 @@ impl<S: BackwardScan> BackWalk<'_, S> {
             | MirTerm::ComptimeYield(_)
             | MirTerm::ElifCond { .. } => exit.clone(),
             MirTerm::Return(_) | MirTerm::ErrorReturn | MirTerm::Unreachable => S::State::default(),
-            MirTerm::TryRaise { .. }
-            | MirTerm::Break { .. }
+            MirTerm::TryRaise { label, handler, .. } => self
+                .frames
+                .iter()
+                .rev()
+                .find(|frame| RegionFrame::Try(*label).names(frame.kind))
+                .and_then(|frame| frame.handlers.get(*handler as usize))
+                .cloned()
+                .unwrap_or_default(),
+            MirTerm::Break { .. }
             | MirTerm::Continue { .. }
             | MirTerm::ComptimeBreak(_)
             | MirTerm::ComptimeContinue(_)
             | MirTerm::MatchComplete(_)
             | MirTerm::MatchNext(_) => {
-                let target = match term {
-                    MirTerm::TryRaise { label, .. } => Some((RegionFrame::Try(*label), false)),
-                    term => region_exit(term),
-                };
-                let Some((target, resume)) = target else {
+                let Some((target, resume)) = region_exit(term) else {
                     return S::State::default();
                 };
                 self.frames
@@ -814,6 +855,7 @@ impl<S: BackwardScan> BackWalk<'_, S> {
                         kind: RegionFrame::MatchCase,
                         leave: exit.clone(),
                         resume: next,
+                        handlers: Vec::new(),
                     });
                     next = self.region(&case.body, &S::State::default(), recorder.as_deref_mut());
                     self.scan.region_args(&mut next, &case.args);
@@ -873,6 +915,7 @@ impl<S: BackwardScan> BackWalk<'_, S> {
             kind,
             leave: exit.clone(),
             resume,
+            handlers: Vec::new(),
         });
         let live = self.region(body, &S::State::default(), recorder);
         self.frames.pop();
@@ -880,9 +923,9 @@ impl<S: BackwardScan> BackWalk<'_, S> {
     }
 
     /// The live-in of a `try` whose live-out is `exit`, as `checkTryOp`
-    /// walks it: the handler and `else` from `exit`, then the body from the
-    /// `else`'s live-in (or `exit`) under a frame whose leave set is the
-    /// handler's live-in, which a raise naming the `try` keeps live.
+    /// walks it: each handler and the `else` from `exit`, then the body
+    /// from the `else`'s live-in (or `exit`) under a frame holding each
+    /// handler's live-in, which a raise entering it keeps live.
     fn tried<R: BackwardRecorder<S::State>>(
         &mut self,
         instr: &MirInstr,
@@ -892,8 +935,7 @@ impl<S: BackwardScan> BackWalk<'_, S> {
         let MirInstr::Try {
             label,
             body,
-            handler_args,
-            handler,
+            handlers,
             else_args,
             orelse,
             ..
@@ -901,12 +943,13 @@ impl<S: BackwardScan> BackWalk<'_, S> {
         else {
             return exit.clone();
         };
-        let handler_in = handler.as_ref().map(|h| {
-            let mut live = self.region(h, exit, recorder.as_deref_mut());
-            self.scan.region_args(&mut live, handler_args);
-            self.scan.enter(&mut live, h);
-            live
-        });
+        let mut handlers_in = Vec::with_capacity(handlers.len());
+        for handler in handlers {
+            let mut live = self.region(&handler.block, exit, recorder.as_deref_mut());
+            self.scan.region_args(&mut live, &handler.args);
+            self.scan.enter(&mut live, &handler.block);
+            handlers_in.push(live);
+        }
         let else_in = orelse.as_ref().map(|e| {
             let mut live = self.region(e, exit, recorder.as_deref_mut());
             self.scan.region_args(&mut live, else_args);
@@ -915,8 +958,9 @@ impl<S: BackwardScan> BackWalk<'_, S> {
         });
         self.frames.push(BackFrame {
             kind: RegionFrame::Try(*label),
-            leave: handler_in.unwrap_or_default(),
+            leave: S::State::default(),
             resume: S::State::default(),
+            handlers: handlers_in,
         });
         let mut live = self.region(body, else_in.as_ref().unwrap_or(exit), recorder);
         self.frames.pop();

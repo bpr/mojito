@@ -802,17 +802,16 @@ impl Splice<'_> {
     }
 
     /// Place the drops of a `try`'s parts: each region destroys on arrival
-    /// the owned arguments it never reads. The caught error is the `try`'s
-    /// error slot, which the raises naming it store into, so it dies as a
-    /// variable.
+    /// the owned arguments it never reads. The caught error is its
+    /// handler's error slot, which the raises entering it store into, so
+    /// it dies as a variable.
     fn try_op(&self, instr: &mut MirInstr) {
         if !self.plan.ops.contains_key(&std::ptr::from_ref(&*instr)) {
             return;
         }
         let MirInstr::Try {
             body,
-            handler_args,
-            handler,
+            handlers,
             else_args,
             orelse,
             ..
@@ -820,9 +819,10 @@ impl Splice<'_> {
         else {
             return;
         };
-        if let Some(h) = handler {
+        for handler in handlers {
+            let h = &mut handler.block;
             self.region(h);
-            let unread = self.unread_arguments(h, handler_args);
+            let unread = self.unread_arguments(h, &handler.args);
             h.instrs
                 .splice(0..0, unread.into_iter().map(Death::into_drop));
         }

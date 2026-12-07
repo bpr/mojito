@@ -54,7 +54,7 @@ pub fn fresh_register(function: &mut MirFunction, ty: Ty, span: Option<&SourceSp
 /// The order is fixed: an `if`'s then region, each elif's condition and
 /// then regions, and its else region; a loop's body; a `comptime if`'s arms
 /// and its else region; a `comptime for`'s body and else region; a `try`'s
-/// body, handler, and else parts.
+/// body, each handler in order, and its else part.
 pub fn instruction_regions(instruction: &MirInstr) -> Vec<&MirBlock> {
     match instruction {
         MirInstr::If {
@@ -78,13 +78,12 @@ pub fn instruction_regions(instruction: &MirInstr) -> Vec<&MirBlock> {
             .collect(),
         MirInstr::Try {
             body,
-            handler,
+            handlers,
             orelse,
             ..
-        } => std::iter::once(body)
-            .chain(handler.iter())
-            .chain(orelse.iter())
-            .map(|region| &**region)
+        } => std::iter::once(&**body)
+            .chain(handlers.iter().map(|handler| &handler.block))
+            .chain(orelse.as_deref())
             .collect(),
         _ => Vec::new(),
     }
@@ -119,13 +118,12 @@ pub fn instruction_regions_mut(instruction: &mut MirInstr) -> Vec<&mut MirBlock>
             .collect(),
         MirInstr::Try {
             body,
-            handler,
+            handlers,
             orelse,
             ..
-        } => std::iter::once(body)
-            .chain(handler.iter_mut())
-            .chain(orelse.iter_mut())
-            .map(|region| &mut **region)
+        } => std::iter::once(&mut **body)
+            .chain(handlers.iter_mut().map(|handler| &mut handler.block))
+            .chain(orelse.as_deref_mut())
             .collect(),
         _ => Vec::new(),
     }
@@ -305,27 +303,31 @@ pub fn match_completes_mut(case: &mut MirBlock, visit: &mut impl FnMut(&mut Vec<
     case_exits_in(case, false, BreakSite::default(), visit);
 }
 
-/// Visit the `values` of every `raise` that enters the handler of the
-/// `try` labelled `label` whose body is `body`.
+/// Visit the handler index and `values` of every `raise` that enters a
+/// handler of the `try` labelled `label` whose body is `body`.
 ///
 /// A raise resolves as `TryRaiseOp`'s label does: it names the nearest
 /// enclosing `try` carrying its label whose body holds it, so a nested
 /// `try` carrying the same label captures its body's raises, and its
-/// handler's and `else`'s reach this one.
+/// handlers' and `else`'s reach this one.
 pub fn try_raises_mut(
     block: &mut MirBlock,
     label: TryLabel,
-    visit: &mut impl FnMut(&mut Vec<Reg>),
+    visit: &mut impl FnMut(u32, &mut Vec<Reg>),
 ) {
     for instruction in &mut block.instrs {
         match instruction {
             MirInstr::Try {
                 label: inner,
-                handler,
+                handlers,
                 orelse,
                 ..
             } if *inner == label => {
-                for region in handler.iter_mut().chain(orelse) {
+                for region in handlers
+                    .iter_mut()
+                    .map(|handler| &mut handler.block)
+                    .chain(orelse.as_deref_mut())
+                {
                     try_raises_mut(region, label, visit);
                 }
             }
@@ -338,11 +340,12 @@ pub fn try_raises_mut(
     }
     if let MirTerm::TryRaise {
         label: found,
+        handler,
         values,
     } = &mut block.term
         && *found == label
     {
-        visit(values);
+        visit(*handler, values);
     }
 }
 
@@ -1138,7 +1141,11 @@ pub fn instruction_slots(instruction: &MirInstr) -> Vec<VarId> {
         | MirInstr::DeclareVar { var }
         | MirInstr::DropVar { var, .. }
         | MirInstr::ConsumeVar { var } => out.push(*var),
-        MirInstr::Try { error, .. } => out.extend(error.and_then(ErrorSlot::var)),
+        MirInstr::Try { handlers, .. } => out.extend(
+            handlers
+                .iter()
+                .filter_map(|handler| handler.error.and_then(ErrorSlot::var)),
+        ),
         _ => {}
     }
     out.extend(
@@ -1193,10 +1200,13 @@ pub fn for_each_instruction_slot_mut(
         | MirInstr::DeclareVar { var }
         | MirInstr::DropVar { var, .. }
         | MirInstr::ConsumeVar { var } => visit(var),
-        MirInstr::Try {
-            error: Some(ErrorSlot::Var(error)),
-            ..
-        } => visit(error),
+        MirInstr::Try { handlers, .. } => {
+            for handler in handlers {
+                if let Some(ErrorSlot::Var(error)) = &mut handler.error {
+                    visit(error);
+                }
+            }
+        }
         _ => {}
     }
     if let Some(Raises {
@@ -2981,30 +2991,28 @@ pub enum MirInstr {
     /// `try`/`except`/`else` whose `finally` MIR lowering copied before
     /// each terminator leaving it. Each part is a region of one block that
     /// **shares this function's registers and slots**, its block ids local.
-    /// `handler` is `Some` when the `try` has an `except` clause, or MIR
-    /// lowering synthesized the re-raising one a raising `try`/`finally`
-    /// needs; a [`MirTerm::TryRaise`] in `body` naming `label` enters it.
-    /// `error` is `lit.try`'s `$err`, the slot upstream's `parseTryStmt`
-    /// declares as `__try_error__` (the `except` binding's own, when the
-    /// clause binds one): each raise naming the `try` initializes it, and
-    /// the handler reads it. `label` is upstream's `try<N>`, numbered per
-    /// function; labels need not be unique, as a raise names the nearest
-    /// `try` carrying its label.
+    /// `handlers` are `lit.try`'s `exceptRegions`, of which there is at
+    /// least one (`TryOp::verify`): the `except` clause's, the re-raising
+    /// one MIR lowering synthesizes for a raising `try`/`finally`, or,
+    /// when nothing raises to the `try`, the [`MirHandler::unreachable`]
+    /// stub upstream's `parseTryStmt` gives a `try`/`finally`. A
+    /// [`MirTerm::TryRaise`] in `body` naming `label` enters the handler
+    /// it indexes. `label` is upstream's `try<N>`, numbered per function;
+    /// labels need not be unique, as a raise names the nearest `try`
+    /// carrying its label.
     ///
     /// The values are `lit.try`'s, which only `mem-2-reg` gives it, as
     /// upstream's `Mem2Reg` does: `body` takes no arguments
-    /// (`TryOp::getEntryTargets`); `handler_args` are the handler's, which
-    /// every raise naming `label` defines; `else_args` are `orelse`'s,
-    /// which the body's [`MirTerm::TryYield`] defines; and `results` are
-    /// the op's, which the handler's and `orelse`'s `try.yield`s define, or
-    /// the body's when there is no `orelse`.
+    /// (`TryOp::getEntryTargets`); each handler's `args` are defined by
+    /// every raise entering it; `else_args` are `orelse`'s, which the
+    /// body's [`MirTerm::TryYield`] defines; and `results` are the op's,
+    /// which the handlers' and `orelse`'s `try.yield`s define, or the
+    /// body's when there is no `orelse`.
     Try {
         label: TryLabel,
-        error: Option<ErrorSlot>,
         results: Vec<Reg>,
         body: Box<MirBlock>,
-        handler_args: Vec<Reg>,
-        handler: Option<Box<MirBlock>>,
+        handlers: Vec<MirHandler>,
         else_args: Vec<Reg>,
         orelse: Option<Box<MirBlock>>,
     },
@@ -3967,15 +3975,16 @@ pub enum MirTerm {
     /// case ran; leave the op, its values defining the op's results.
     MatchComplete(Vec<Reg>),
     /// `lit.try.raise`, as `LowerSemanticCF`'s `emitRaise` lowers a raise
-    /// inside a `try` body: enter the handler of the nearest enclosing
-    /// [`MirInstr::Try`] carrying `label`, whose body holds the raise,
-    /// leaving every region in between. The error is already in that
-    /// `try`'s `error` slot, which the raise initialized first; `values`
-    /// define the handler's arguments, as `lit.try.raise`'s operands do.
-    /// A `raise` statement and a raising instruction's error region both
-    /// end in one inside a `try` body.
+    /// inside a `try` body: enter handler `handler` (`$handlerIndex`) of
+    /// the nearest enclosing [`MirInstr::Try`] carrying `label`, whose body
+    /// holds the raise, leaving every region in between. The error is
+    /// already in that handler's `error` slot, which the raise initialized
+    /// first; `values` define the handler's arguments, as
+    /// `lit.try.raise`'s operands do. A `raise` statement and a raising
+    /// instruction's error region both end in one inside a `try` body.
     TryRaise {
         label: TryLabel,
+        handler: u32,
         values: Vec<Reg>,
     },
     /// `lit.error_return`, as `emitRaise` lowers a raise outside every
@@ -4013,6 +4022,42 @@ pub struct MirCase {
     pub body: MirBlock,
 }
 
+/// One `except` region of a [`MirInstr::Try`], an element of `lit.try`'s
+/// `exceptRegions`.
+///
+/// `error` is the slot the raises entering it initialize and its region
+/// reads: the `__try_error__` declaration upstream's
+/// `finalizeErrorSlotsForHandler` makes for it (the `except` binding's
+/// own, when the clause binds one). `args` are the region's arguments,
+/// which every [`MirTerm::TryRaise`] entering it defines.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MirHandler {
+    pub error: Option<ErrorSlot>,
+    pub args: Vec<Reg>,
+    pub block: MirBlock,
+}
+
+impl MirHandler {
+    /// The except region upstream's `parseTryStmt` gives a `try`/`finally`
+    /// nothing raises to: one holding only `UnreachableOp`, since
+    /// `lit.try` holds at least one.
+    pub fn unreachable(error: Option<ErrorSlot>) -> Self {
+        Self {
+            error,
+            args: Vec::new(),
+            block: MirBlock::default(),
+        }
+    }
+
+    /// Whether this is the [`MirHandler::unreachable`] stub: no arguments
+    /// and one empty block ending in `unreachable`.
+    pub const fn is_unreachable(&self) -> bool {
+        self.args.is_empty()
+            && self.block.instrs.is_empty()
+            && matches!(self.block.term, MirTerm::Unreachable)
+    }
+}
+
 /// The label of a [`MirInstr::Loop`]: upstream's string attribute, spelled
 /// as a number. Labels need not be unique; a labelled `break`/`continue`
 /// targets the nearest enclosing loop carrying it.
@@ -4037,7 +4082,7 @@ impl LoopLabel {
 }
 
 /// The label of a [`MirInstr::Try`]: `LowerSemanticCF`'s `try<N>`, spelled
-/// as a number. A [`MirTerm::Raise`] carrying it raises to the nearest
+/// as a number. A [`MirTerm::TryRaise`] carrying it raises to the nearest
 /// enclosing `try` carrying it whose body holds the raise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TryLabel(pub u32);
@@ -4592,16 +4637,20 @@ fn region_op_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             .collect(),
         MirInstr::Try {
             results,
-            handler_args,
+            handlers,
             else_args,
-            error,
             ..
-        } => results
-            .iter_mut()
-            .chain(handler_args)
-            .chain(else_args)
-            .chain(error_address_mut(error))
-            .collect(),
+        } => {
+            let mut regs: Vec<&mut Reg> = results.iter_mut().collect();
+            let mut addresses = Vec::new();
+            for handler in handlers {
+                regs.extend(&mut handler.args);
+                addresses.extend(error_address_mut(&mut handler.error));
+            }
+            regs.extend(else_args);
+            regs.extend(addresses);
+            regs
+        }
         MirInstr::ComptimeIf { results, .. } => results.iter_mut().collect(),
         MirInstr::Loop {
             operands,

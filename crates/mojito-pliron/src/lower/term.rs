@@ -22,7 +22,11 @@ impl FnLowering<'_> {
             | MirTerm::Continue { values, .. }
             | MirTerm::MatchNext(values)
             | MirTerm::MatchComplete(values) => self.lower_region_exit(ctx, term, values),
-            MirTerm::TryRaise { label, values } => self.lower_try_raise(ctx, *label, values),
+            MirTerm::TryRaise {
+                label,
+                handler,
+                values,
+            } => self.lower_try_raise(ctx, *label, *handler, values),
             MirTerm::ErrorReturn => self.lower_error_return(ctx),
             // `hlcf.unreachable`.
             MirTerm::Unreachable => {

@@ -106,10 +106,16 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         ),
         MirInstr::Try {
             results,
-            handler_args,
+            handlers,
             else_args,
             ..
-        } => out.extend(results.iter().chain(handler_args).chain(else_args).copied()),
+        } => out.extend(
+            results
+                .iter()
+                .chain(handlers.iter().flat_map(|handler| &handler.args))
+                .chain(else_args)
+                .copied(),
+        ),
         MirInstr::ComptimeIf { results, .. } => out.extend(results.iter().copied()),
         MirInstr::Loop { results, args, .. } | MirInstr::ComptimeFor { results, args, .. } => {
             out.extend(results.iter().chain(args).copied());
@@ -125,11 +131,14 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
 /// place index registers, and the address a lowered error slot names).
 /// Region ops' blocks are walked separately.
 pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
-    let error = match instruction {
-        MirInstr::Try { error, .. } => *error,
-        other => other.raise_edge().map(|raises| raises.error),
-    };
-    out.extend(error.and_then(crate::mir::ErrorSlot::address));
+    match instruction {
+        MirInstr::Try { handlers, .. } => out.extend(
+            handlers
+                .iter()
+                .filter_map(|handler| handler.error.and_then(crate::mir::ErrorSlot::address)),
+        ),
+        other => out.extend(other.raise_edge().and_then(|raises| raises.error.address())),
+    }
     match instruction {
         MirInstr::EstablishLoans { loans, .. } => {
             for loan in loans {

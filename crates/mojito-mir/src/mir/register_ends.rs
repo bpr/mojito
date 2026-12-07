@@ -790,10 +790,15 @@ pub fn region_argument_regs(instruction: &MirInstr) -> Vec<Reg> {
             .copied()
             .collect(),
         MirInstr::Try {
-            handler_args,
+            handlers,
             else_args,
             ..
-        } => handler_args.iter().chain(else_args).copied().collect(),
+        } => handlers
+            .iter()
+            .flat_map(|handler| &handler.args)
+            .chain(else_args)
+            .copied()
+            .collect(),
         _ => Vec::new(),
     }
 }

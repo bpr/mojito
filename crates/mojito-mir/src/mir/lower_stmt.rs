@@ -2052,7 +2052,9 @@ impl<'a> Flatten<'a> {
     /// slot, or it is an `Error`. A `finally` is copied
     /// before each exit of the parts ([`Self::lower_try_finally`]), after
     /// a raising body without an `except` gets the handler that re-raises
-    /// its error.
+    /// its error; a `try` nothing raises to and without an `except` gets
+    /// the [`MirHandler::unreachable`] stub, as `lit.try` holds at least
+    /// one handler.
     fn emit_try(
         &mut self,
         body: &'a hir::HirRegion,
@@ -2074,13 +2076,22 @@ impl<'a> Flatten<'a> {
         let mut body = Box::new(self.try_part(body));
         self.raise_target = enclosing;
         self.var_types.entry(error).or_insert_with(Ty::error);
-        let mut handler = except.map(|except| Box::new(self.try_part(&except.body)));
+        let mut handler = except.map(|except| self.try_part(&except.body));
         let mut orelse = orelse.map(|part| Box::new(self.try_part(part)));
+        let finalbody = finalbody.map(|finalbody| self.try_part(finalbody));
+        if finalbody.is_some() && handler.is_none() && raises_to(&body, label) {
+            handler = Some(self.reraising_handler(error, &body));
+        }
+        let slot = Some(ErrorSlot::Var(error));
+        let mut handlers = vec![handler.map_or_else(
+            || MirHandler::unreachable(slot),
+            |block| MirHandler {
+                error: slot,
+                args: Vec::new(),
+                block,
+            },
+        )];
         if let Some(finalbody) = finalbody {
-            let finalbody = self.try_part(finalbody);
-            if handler.is_none() && raises_to(&body, label) {
-                handler = Some(Box::new(self.reraising_handler(error, &body)));
-            }
             let orelse = orelse.get_or_insert_with(|| {
                 Box::new(MirBlock {
                     instrs: Vec::new(),
@@ -2092,18 +2103,16 @@ impl<'a> Flatten<'a> {
                 &finalbody,
                 TryParts {
                     body: &mut body,
-                    handler: handler.as_deref_mut(),
+                    handlers: &mut handlers,
                     orelse,
                 },
             );
         }
         self.emit(MirInstr::Try {
             label,
-            error: Some(ErrorSlot::Var(error)),
             results: Vec::new(),
             body,
-            handler_args: Vec::new(),
-            handler,
+            handlers,
             else_args: Vec::new(),
             orelse,
         });

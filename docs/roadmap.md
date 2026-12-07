@@ -2900,32 +2900,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R2946 A MIR `try` holds one handler region, where upstream's
-  `lit.try` holds one per `except` clause**
-
-  `MirInstr::Try` has one `handler` and one error slot, where `lit.try`
-  has a variadic `exceptRegions` group and `lit.try.raise "L" handler N`
-  names one of them (`LITOps.td` `TryOp`/`TryRaiseOp`).
-  - Fix: `MirInstr::Try` holds `handlers: Vec<MirHandler>`, each with its
-    own `error` slot, `args`, and `block`, and `MirTerm::TryRaise` gains
-    upstream's `handler` index.
-  - No behavior change: every producer emits one handler and index 0.
-  - MIR text keeps today's fields as handler 0's, adds `extra_handlers`
-    and a `try.raise` `handler` field written only when non-empty or
-    non-zero, and bumps the text version and `PACKAGE_FORMAT`.
-  - New verifier rule: a `try.raise`'s handler index is below its `try`'s
-    handler count.
-  - Every consumer (about 40 files in mojito-mir, mojito-analysis,
-    mojito-vm, and mojito-pliron) iterates `handlers` and keys per-handler
-    state by `(label, handler)`.
-  - Plan: §Part I of `R2899-a-try-block-takes-only-one-plan.md` (repo root)
-    lists every site and the stop fixtures.
-  - Probe: the try fixtures that plan lists print today's output on both
-    backends, and their emitted MIR differs only in the version header.
-  - Found while planning R2899 (2026-12-06).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R2899 A `try` block takes only one `except` clause, not several
   typed ones**
 
@@ -2945,6 +2919,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     root), with the pin probes q1–q22.
   - Depends on R2898 (the untyped clause catches the unified type) and
     R2946 (one MIR handler region per `except` clause).
+  - MIR already holds `lit.try`'s variadic handlers: `MirInstr::Try`'s
+    `handlers` and `try.raise`'s `handler` index. Lowering one handler per
+    clause and raising to the matching index is this entry's work.
   - Model: Opus, Planned.
 
 - [ ] **R2900 Mojito has no `guard` statement**
@@ -10653,21 +10630,24 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1292 A MIR `try` may lack its `except` or `else` region, where
-  upstream's `lit.try` always holds both**
+- [ ] **R1292 A MIR `try` may lack its `else` region, where upstream's
+  `lit.try` always holds one**
 
-  `MirInstr::Try` keeps `handler` and `orelse` optional, where
-  `parseTryStmt` creates both regions for every `try`.
-  - Upstream stubs an `except` holding `hlcf.unreachable` outside a
-    raising context, and an `else` holding a lone `lit.try.yield`.
+  `MirInstr::Try` keeps `orelse` optional, where `parseTryStmt` creates an
+  `else` region for every `try`.
+  - Upstream stubs an `else` holding a lone `lit.try.yield`.
   - So the body's `try.yield` enters the `else` there, and only the
-    `else`'s and handler's define the results.
+    `else`'s and the handlers' define the results.
   - Mojito's absent `else` makes the body's `try.yield` define the results
     instead, a special case in the VM cursor, Pliron's `lower_try`,
     `simplify-cf`'s `remove_trivial_try`, the verifier's `TryBody`, and
     `mem-2-reg`.
-  - Fix: MIR lowering emits both stubs, `handler` and `orelse` stop being
-    `Option`, and those special cases go.
+  - Fix: MIR lowering emits the stub, `orelse` stops being `Option`, and
+    those special cases go.
+  - Probe: a try/finally whose body raises nothing gets the `unreachable`
+    handler stub even in a raising context, where `parseTryStmt`
+    synthesizes the re-raising handler (`Flatten::emit_try`'s `raises_to`
+    guard). Fix it with the `else` stub.
   - Found while landing R1264 (2026-10-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.

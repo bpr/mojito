@@ -666,7 +666,7 @@ type_visitor! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{MirTerm, Reg, TryLabel};
+    use crate::mir::{MirHandler, MirTerm, Reg, TryLabel};
     use mojito_types::symbol_ref::SymbolRef;
 
     /// Counts each hook's visits and the sites its types sit at.
@@ -844,11 +844,9 @@ mod tests {
                     },
                     MirInstr::Try {
                         label: TryLabel(0),
-                        error: None,
                         results: Vec::new(),
                         body: Box::new(region),
-                        handler_args: Vec::new(),
-                        handler: None,
+                        handlers: vec![MirHandler::unreachable(None)],
                         else_args: Vec::new(),
                         orelse: None,
                     },

@@ -662,14 +662,17 @@ impl Loader<'_> {
     }
 
     /// The traced error slots, by the registers holding their addresses:
-    /// the function's own, and each `try`'s, when it holds an `Error` or a
-    /// `String`.
+    /// the function's own, and each `try` handler's, when it holds an
+    /// `Error` or a `String`.
     fn traces(&self) -> HashMap<u32, Trace> {
         let tries = mojito_mir::mir::nested_instructions(&self.function.body)
             .into_iter()
-            .filter_map(|instruction| match instruction {
-                MirInstr::Try { error, .. } => error.and_then(ErrorSlot::address),
-                _ => None,
+            .flat_map(|instruction| match instruction {
+                MirInstr::Try { handlers, .. } => handlers
+                    .iter()
+                    .filter_map(|handler| handler.error.and_then(ErrorSlot::address))
+                    .collect(),
+                _ => Vec::new(),
             });
         self.function
             .error_slot
@@ -2074,11 +2077,11 @@ fn regions(instruction: &MirInstr) -> Vec<&MirBlock> {
             .collect(),
         MirInstr::Try {
             body,
-            handler,
+            handlers,
             orelse,
             ..
         } => std::iter::once(&**body)
-            .chain(handler.as_deref())
+            .chain(handlers.iter().map(|handler| &handler.block))
             .chain(orelse.as_deref())
             .collect(),
         _ => Vec::new(),

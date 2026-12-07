@@ -133,9 +133,14 @@ impl RegionCursor {
                 self.try_yield(root, values, regs)?;
             }
             MirTerm::Return(value) => return Ok(Transfer::Return(*value)),
-            MirTerm::TryRaise { label, values } => {
+            MirTerm::TryRaise {
+                label,
+                handler,
+                values,
+            } => {
                 return Ok(Transfer::TryRaise {
                     label: *label,
+                    handler: *handler,
                     values: read(regs, values),
                 });
             }
@@ -158,12 +163,14 @@ impl RegionCursor {
     }
 
     /// `lit.try.raise`: unwind to the body of the `try` labelled `label`
-    /// around the cursor and enter its `except` region, `values` defining
-    /// its arguments. The raise stored the error into the `try`'s slot.
+    /// around the cursor and enter its `except` region `handler`, `values`
+    /// defining its arguments. The raise stored the error into that
+    /// handler's slot.
     pub fn catch<R: RegisterFile + ?Sized>(
         &mut self,
         root: &MirBlock,
         label: TryLabel,
+        handler: u32,
         values: Vec<R::Value>,
         regs: &mut R,
     ) -> Result<(), RuntimeError> {
@@ -176,23 +183,19 @@ impl RegionCursor {
                     label.0
                 ))
             })?;
-        let MirInstr::Try {
-            handler,
-            handler_args,
-            ..
-        } = self.op(root, depth)?
-        else {
+        let MirInstr::Try { handlers, .. } = self.op(root, depth)? else {
             return Err(lost_position());
         };
-        if handler.is_none() {
-            return Err(RuntimeError::Unsupported(format!(
-                "vm: a raise named try{}, which has no handler",
-                label.0
-            )));
-        }
+        let entered = handlers.get(handler as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(format!(
+                "vm: a raise named handler {handler} of try{}, which has {} handlers",
+                label.0,
+                handlers.len()
+            ))
+        })?;
         self.levels.truncate(depth + 1);
-        self.levels[depth] = RegionLevel::entry(RegionRef::TryHandler);
-        store(regs, handler_args, values);
+        self.levels[depth] = RegionLevel::entry(RegionRef::TryHandler(handler));
+        store(regs, &entered.args, values);
         Ok(())
     }
 
@@ -270,7 +273,7 @@ impl RegionCursor {
                 self.levels[depth] = RegionLevel::entry(RegionRef::TryElse);
                 store(regs, else_args, values);
             }
-            RegionRef::TryBody(_) | RegionRef::TryHandler | RegionRef::TryElse => {
+            RegionRef::TryBody(_) | RegionRef::TryHandler(_) | RegionRef::TryElse => {
                 self.levels.pop();
                 store(regs, results, values);
                 self.advance();
@@ -359,9 +362,13 @@ pub enum Transfer<V> {
     Moved,
     /// A `return` of the register it names: the driver's to run.
     Return(Option<Reg>),
-    /// A `try.raise` to the `try` labelled `label`, with the values it
-    /// carries into that `try`'s handler: the driver's to run.
-    TryRaise { label: TryLabel, values: Vec<V> },
+    /// A `try.raise` to handler `handler` of the `try` labelled `label`,
+    /// with the values it carries into that handler: the driver's to run.
+    TryRaise {
+        label: TryLabel,
+        handler: u32,
+        values: Vec<V>,
+    },
     /// A `lit.error_return` of the error the function's error slot holds:
     /// the driver's to run.
     ErrorReturn,
@@ -386,7 +393,7 @@ impl RegionLevel {
 
 /// A region of a region op: an `if`'s `then`, an elif's condition or arm,
 /// an `if`'s or `match`'s else region, a loop's body, a `match` case, or a
-/// `try`'s body, `except`, or `else`.
+/// `try`'s body, one of its `except` regions, or its `else`.
 #[derive(Clone, Copy)]
 enum RegionRef {
     Root,
@@ -397,7 +404,7 @@ enum RegionRef {
     Body(Option<LoopLabel>),
     Case(usize),
     TryBody(TryLabel),
-    TryHandler,
+    TryHandler(u32),
     TryElse,
 }
 
@@ -413,7 +420,7 @@ impl RegionRef {
             | Self::ElifThen(_)
             | Self::Else
             | Self::TryBody(_)
-            | Self::TryHandler
+            | Self::TryHandler(_)
             | Self::TryElse => None,
         }
     }
@@ -464,7 +471,9 @@ fn region(op: &MirInstr, region: RegionRef) -> Option<&MirBlock> {
             cases.get(index).map(|case| &case.body)
         }
         (MirInstr::Try { body, .. }, RegionRef::TryBody(_)) => Some(body),
-        (MirInstr::Try { handler, .. }, RegionRef::TryHandler) => handler.as_deref(),
+        (MirInstr::Try { handlers, .. }, RegionRef::TryHandler(index)) => {
+            handlers.get(index as usize).map(|handler| &handler.block)
+        }
         (MirInstr::Try { orelse, .. }, RegionRef::TryElse) => orelse.as_deref(),
         _ => None,
     }

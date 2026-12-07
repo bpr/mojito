@@ -1,5 +1,5 @@
 //! `Try` region lowering: the body under its raise target, the landing
-//! block that enters the handler, and the `else`.
+//! block that enters each handler, and the `else`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -7,26 +7,34 @@ use super::*;
 impl FnLowering<'_> {
     /// `lit.try`, a control-flow node like `hlcf`'s: each part is a block of
     /// its own, entered and left by explicit edges. The body lowers with a
-    /// landing block taking the handler's arguments as the target of the
-    /// raises naming `label`, which stored the error into the `try`'s slot
-    /// first; the landing block enters the handler. The body's `lit.try.yield` enters `orelse` with
-    /// its arguments, or the exit with the results without one, and the
-    /// handler's and `orelse`'s enter the exit with the results. MIR
+    /// landing block per handler, taking that handler's arguments, as the
+    /// target of the raises naming `label` and its index, which stored the
+    /// error into the handler's slot first; each landing block enters its
+    /// handler. The body's `lit.try.yield` enters `orelse` with its
+    /// arguments, or the exit with the results without one, and the
+    /// handlers' and `orelse`'s enter the exit with the results. MIR
     /// lowering copied the `finally` before each exit, so none remains
     /// here.
     pub(super) fn lower_try(
         &mut self,
         ctx: &mut Context,
         (label, results, body): (TryLabel, &[Reg], &MirBlock),
-        (handler_args, handler): (&[Reg], Option<&MirBlock>),
+        handlers: &[MirHandler],
         (else_args, orelse): (&[Reg], Option<&MirBlock>),
     ) -> Result<(), PlironError> {
         let exit = self.carrier(ctx, results)?;
-        let landing = self.carrier(ctx, handler_args)?;
+        let landings = handlers
+            .iter()
+            .map(|handler| self.carrier(ctx, &handler.args))
+            .collect::<Result<Vec<_>, _>>()?;
         let else_entry = orelse.map(|_| self.carrier(ctx, else_args)).transpose()?;
 
-        // Body: raises naming this `try` land on its landing block.
-        self.try_frames.push(TryFrame { label, landing });
+        // Body: raises naming this `try` land on the landing block of the
+        // handler they index.
+        self.try_frames.push(TryFrame {
+            label,
+            landings: landings.clone(),
+        });
         let body_entry = self.lower_part(ctx, body, else_entry.unwrap_or(exit));
         self.try_frames.pop();
         let body_entry = body_entry?;
@@ -34,16 +42,14 @@ impl FnLowering<'_> {
         let enter = BrOp::new(ctx, body_entry, vec![]);
         self.append(ctx, enter.get_operation(), None);
 
-        // Landing: the handler's arguments. A `try` no raise names has no
-        // handler, and its landing block no predecessor.
-        self.enter_exit(ctx, landing);
-        if let Some(handler_blocks) = handler {
-            let handler_entry = self.lower_part(ctx, handler_blocks, exit)?;
+        // Landings: each handler's arguments. A handler no raise enters,
+        // such as the `unreachable` stub of a `try` nothing raises to, has
+        // a landing block without predecessors.
+        for (handler, landing) in handlers.iter().zip(landings) {
+            self.enter_exit(ctx, landing);
+            let handler_entry = self.lower_part(ctx, &handler.block, exit)?;
             let jump = BrOp::new(ctx, handler_entry, vec![]);
             self.append(ctx, jump.get_operation(), None);
-        } else {
-            let unreachable = UnreachableOp::new(ctx);
-            self.append(ctx, unreachable.get_operation(), None);
         }
 
         // Normal completion: `orelse`, entered only from the body.

@@ -602,12 +602,12 @@ impl Lowering<'_> {
                 return Err(", which `lower-lit` erases".to_string());
             }
             MirInstr::Try {
-                error: Some(ErrorSlot::Var(var)),
-                ..
+                ref mut handlers, ..
             } => {
-                let address = self.address(var)?;
-                if let MirInstr::Try { error, .. } = &mut instruction {
-                    *error = Some(ErrorSlot::Address(address));
+                for handler in handlers {
+                    if let Some(ErrorSlot::Var(var)) = handler.error {
+                        handler.error = Some(ErrorSlot::Address(self.address(var)?));
+                    }
                 }
             }
             _ => {}
@@ -1597,10 +1597,11 @@ impl Census {
                 .and_then(|raises| raises.error.var())
                 .into_iter()
                 .chain(match instruction {
-                    MirInstr::Try {
-                        error: Some(error), ..
-                    } => error.var(),
-                    _ => None,
+                    MirInstr::Try { handlers, .. } => handlers
+                        .iter()
+                        .filter_map(|handler| handler.error.and_then(ErrorSlot::var))
+                        .collect(),
+                    _ => Vec::new(),
                 });
             for var in instruction_slots(instruction).into_iter().chain(raised) {
                 *counts.entry(var).or_default() += 1;

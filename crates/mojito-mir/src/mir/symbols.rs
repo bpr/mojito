@@ -634,7 +634,9 @@ impl ser::SerializeStructVariant for &mut Walker<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::SymbolTable;
-    use crate::mir::{Const, FuncRef, MirBlock, MirFunction, MirInstr, MirTerm, Reg, TryLabel};
+    use crate::mir::{
+        Const, FuncRef, MirBlock, MirFunction, MirHandler, MirInstr, MirTerm, Reg, TryLabel,
+    };
     use mojito_types::param_expr::{ParamId, ParamRef};
     use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{Ty, TyKind};
@@ -714,20 +716,22 @@ mod tests {
         let mut table = SymbolTable::new(["Box", "Other"]);
         let mut function = body(vec![MirInstr::Try {
             label: TryLabel(0),
-            error: None,
             results: Vec::new(),
             body: Box::new(MirBlock {
                 instrs: Vec::new(),
                 term: MirTerm::TryYield(Vec::new()),
             }),
-            handler_args: Vec::new(),
-            handler: Some(Box::new(MirBlock {
-                instrs: vec![MirInstr::ConstructType {
-                    dest: Reg(0),
-                    ty: Ty::new(TyKind::Struct(SymbolRef::new("Box"), Vec::new())),
-                }],
-                term: MirTerm::TryYield(Vec::new()),
-            })),
+            handlers: vec![MirHandler {
+                error: None,
+                args: Vec::new(),
+                block: MirBlock {
+                    instrs: vec![MirInstr::ConstructType {
+                        dest: Reg(0),
+                        ty: Ty::new(TyKind::Struct(SymbolRef::new("Box"), Vec::new())),
+                    }],
+                    term: MirTerm::TryYield(Vec::new()),
+                },
+            }],
             else_args: Vec::new(),
             orelse: None,
         }]);

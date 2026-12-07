@@ -8,8 +8,9 @@ use crate::mir::{Const, LoopLabel};
 use mojito_types::types::TyKind;
 
 /// Verify each region a region op holds, under the region's kind and its
-/// handler protection. A `try` body is protected by its handler; every other
-/// region keeps its op's protection.
+/// handler protection. A `try` body is protected by its handlers unless the
+/// only ones it has are [`crate::mir::MirHandler::unreachable`] stubs, which
+/// nothing raises to; every other region keeps its op's protection.
 pub(super) fn verify_regions(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
     let protected = cx.context.protected;
     match instruction {
@@ -17,27 +18,26 @@ pub(super) fn verify_regions(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &
             label,
             results,
             body,
-            handler_args,
-            handler,
+            handlers,
             else_args,
             orelse,
-            ..
         } => {
-            for (args, region, part) in [
-                (handler_args, handler.is_some(), "handler"),
-                (else_args, orelse.is_some(), "else"),
-            ] {
-                if !region && !args.is_empty() {
-                    errors.push(format!(
-                        "{}: `try` has {} {part} arguments but no {part}",
-                        cx.prefix,
-                        args.len()
-                    ));
-                }
+            if handlers.is_empty() {
+                errors.push(format!("{}: `try` has no handler", cx.prefix));
+            }
+            if orelse.is_none() && !else_args.is_empty() {
+                errors.push(format!(
+                    "{}: `try` has {} else arguments but no else",
+                    cx.prefix,
+                    else_args.len()
+                ));
             }
             let kind = RegionKind::TryBody {
                 label: *label,
-                handled: handler.as_ref().map(|_| handler_args.clone()),
+                handlers: handlers
+                    .iter()
+                    .map(|handler| handler.args.clone())
+                    .collect(),
                 completes: if orelse.is_some() {
                     else_args.clone()
                 } else {
@@ -45,8 +45,13 @@ pub(super) fn verify_regions(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &
                 },
                 into_else: orelse.is_some(),
             };
-            verify_region(cx, kind, protected || handler.is_some(), body, errors);
-            for region in handler.iter().chain(orelse) {
+            let handled = handlers.iter().any(|handler| !handler.is_unreachable());
+            verify_region(cx, kind, protected || handled, body, errors);
+            for region in handlers
+                .iter()
+                .map(|handler| &handler.block)
+                .chain(orelse.as_deref())
+            {
                 let kind = RegionKind::TryPart(results.clone());
                 verify_region(cx, kind, protected, region, errors);
             }
@@ -272,19 +277,30 @@ pub(super) fn verify_region_terminator(
             yielded_values(prefix, function, mnemonic, values, results, target, errors);
         }
         (MirTerm::ErrorReturn, _) => {}
-        (MirTerm::TryRaise { label, values }, _) => match context.raise_target(*label) {
+        (
+            MirTerm::TryRaise {
+                label,
+                handler,
+                values,
+            },
+            _,
+        ) => match context.raise_target(*label) {
             None => errors.push(format!(
                 "{prefix}: `{mnemonic}` names try{}, which no enclosing try body carries",
                 label.0
             )),
-            Some(None) => errors.push(format!(
-                "{prefix}: `{mnemonic}` names try{}, which has no handler",
-                label.0
-            )),
-            Some(Some(args)) => {
-                let target = YieldTarget::Arguments;
-                yielded_values(prefix, function, mnemonic, values, args, target, errors);
-            }
+            Some(handlers) => match handlers.get(*handler as usize) {
+                None => errors.push(format!(
+                    "{prefix}: `{mnemonic}` names handler {handler} of try{}, which has {} \
+                     handlers",
+                    label.0,
+                    handlers.len()
+                )),
+                Some(args) => {
+                    let target = YieldTarget::Arguments;
+                    yielded_values(prefix, function, mnemonic, values, args, target, errors);
+                }
+            },
         },
         (
             MirTerm::Yield(_)
@@ -1479,17 +1495,20 @@ mod tests {
         let raising = |label| {
             function_with(vec![MirInstr::Try {
                 label: crate::mir::TryLabel(0),
-                error: None,
                 results: Vec::new(),
                 body: Box::new(one(
                     Vec::new(),
                     MirTerm::TryRaise {
                         label: crate::mir::TryLabel(label),
+                        handler: 0,
                         values: Vec::new(),
                     },
                 )),
-                handler_args: Vec::new(),
-                handler: Some(Box::new(one(Vec::new(), MirTerm::TryYield(Vec::new())))),
+                handlers: vec![crate::mir::MirHandler {
+                    error: None,
+                    args: Vec::new(),
+                    block: one(Vec::new(), MirTerm::TryYield(Vec::new())),
+                }],
                 else_args: Vec::new(),
                 orelse: None,
             }])
@@ -1519,6 +1538,7 @@ mod tests {
                 Vec::new(),
                 MirTerm::TryRaise {
                     label,
+                    handler: 0,
                     values: raised,
                 },
             )),
@@ -1528,11 +1548,13 @@ mod tests {
         };
         let mut function = function_with(vec![MirInstr::Try {
             label,
-            error: None,
             results: vec![Reg(4)],
             body: Box::new(one(vec![raise], MirTerm::TryYield(yielded))),
-            handler_args,
-            handler: Some(Box::new(one(Vec::new(), MirTerm::TryYield(vec![Reg(5)])))),
+            handlers: vec![crate::mir::MirHandler {
+                error: None,
+                args: handler_args,
+                block: one(Vec::new(), MirTerm::TryYield(vec![Reg(5)])),
+            }],
             else_args: vec![Reg(3)],
             orelse: Some(Box::new(one(Vec::new(), MirTerm::TryYield(vec![Reg(3)])))),
         }]);
@@ -1588,14 +1610,33 @@ mod tests {
     }
 
     #[test]
-    fn a_try_without_a_handler_taking_arguments_is_a_finding() {
+    fn a_try_without_a_handler_is_a_finding() {
         let mut function = valued_try(Vec::new(), vec![Reg(2)], vec![Reg(5)]);
-        if let MirInstr::Try { handler, .. } = &mut function.body.instrs[0] {
-            *handler = None;
+        if let MirInstr::Try { handlers, .. } = &mut function.body.instrs[0] {
+            handlers.clear();
         }
+        assert_finding(&try_value_findings(&function), "`try` has no handler");
+    }
+
+    #[test]
+    fn a_raise_naming_a_missing_handler_is_a_finding() {
+        let mut function = valued_try(vec![Reg(1)], vec![Reg(2)], vec![Reg(5)]);
+        let mut raised = 0;
+        if let MirInstr::Try { body, .. } = &mut function.body.instrs[0] {
+            crate::mir::try_raises_mut(body, crate::mir::TryLabel(0), &mut |handler, _| {
+                raised += 1;
+                assert_eq!(handler, 0);
+            });
+            if let MirInstr::If { then, .. } = &mut body.instrs[0]
+                && let MirTerm::TryRaise { handler, .. } = &mut then.term
+            {
+                *handler = 1;
+            }
+        }
+        assert_eq!(raised, 1);
         assert_finding(
             &try_value_findings(&function),
-            "`try` has 1 handler arguments but no handler",
+            "`try.raise` names handler 1 of try0, which has 1 handlers",
         );
     }
 

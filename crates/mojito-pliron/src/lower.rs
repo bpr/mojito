@@ -61,7 +61,7 @@ use mojito_common::literal::FloatLiteral;
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::{
     Const as MirConst, ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration,
-    MirInstr, MirStructDeclaration, MirTerm, Raises, Reg, RegionFrame, TryLabel,
+    MirHandler, MirInstr, MirStructDeclaration, MirTerm, Raises, Reg, RegionFrame, TryLabel,
 };
 use mojito_types::types::{Ty, canonical_simd_ty, scalar_simd_dtype};
 use mojito_vm::runtime::ExactNum;
@@ -348,11 +348,11 @@ struct RuntimeStr {
 }
 
 /// One enclosing `try` body during lowering: its label, which a raise
-/// naming it carries, and the landing carrier such a raise enters with the
-/// handler's arguments, whose block binds the error for the handler.
+/// naming it carries, and per handler the landing carrier a raise naming
+/// that handler enters with its arguments.
 struct TryFrame {
     label: TryLabel,
-    landing: usize,
+    landings: Vec<usize>,
 }
 
 struct FnLowering<'a> {
@@ -495,13 +495,16 @@ fn error_addresses(function: &MirFunction) -> HashMap<u32, ErrorAddress> {
     }
     let instructions = mojito_mir::mir::nested_instructions(&function.body);
     for instruction in &instructions {
-        if let MirInstr::Try { error, .. } = instruction
-            && let Some(allocation) = error.and_then(ErrorSlot::address)
-        {
-            addresses.entry(allocation.0).or_insert(ErrorAddress {
-                allocation,
-                caught: true,
-            });
+        if let MirInstr::Try { handlers, .. } = instruction {
+            for allocation in handlers
+                .iter()
+                .filter_map(|handler| handler.error.and_then(ErrorSlot::address))
+            {
+                addresses.entry(allocation.0).or_insert(ErrorAddress {
+                    allocation,
+                    caught: true,
+                });
+            }
         }
     }
     for instruction in instructions {

@@ -1004,20 +1004,22 @@ impl<'a> Flatten<'a> {
         });
         self.raise_target = enclosing;
         self.var_types.entry(slot).or_insert_with(|| error.clone());
-        let handler = Box::new(MirBlock {
-            instrs: Vec::new(),
-            term: MirTerm::Break {
-                label,
-                values: Vec::new(),
+        let handler = MirHandler {
+            error: Some(ErrorSlot::Var(slot)),
+            args: Vec::new(),
+            block: MirBlock {
+                instrs: Vec::new(),
+                term: MirTerm::Break {
+                    label,
+                    values: Vec::new(),
+                },
             },
-        });
+        };
         self.emit(MirInstr::Try {
             label: try_label,
-            error: Some(ErrorSlot::Var(slot)),
             results: Vec::new(),
             body: Box::new(body),
-            handler_args: Vec::new(),
-            handler: Some(handler),
+            handlers: vec![handler],
             else_args: Vec::new(),
             orelse: None,
         });

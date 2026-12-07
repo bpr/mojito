@@ -205,16 +205,16 @@ impl Held {
 
 /// The states a region (or one block) leaves by: falling off, raising out
 /// of the function, leaving the function, and leaving or resuming an
-/// enclosing region op (a raise to a `try` leaves its body's frame).
+/// enclosing region op (a raise to a `try` leaves its body's frame for
+/// one of its handlers).
 #[derive(Default, Clone)]
 struct Flow {
     normal: Option<Held>,
     raises: Option<Held>,
     exits: Option<Held>,
     /// The enclosing frames this flow leaves or resumes: the frame's depth
-    /// in [`Walk::frames`], whether it resumes it, and the states joined
-    /// there.
-    frame_exits: Vec<(usize, bool, Held)>,
+    /// in [`Walk::frames`], the exit it takes, and the states joined there.
+    frame_exits: Vec<(usize, FrameExit, Held)>,
 }
 
 impl Flow {
@@ -222,21 +222,20 @@ impl Flow {
     fn absorb(&mut self, other: Self) {
         meet(&mut self.raises, other.raises.as_ref());
         meet(&mut self.exits, other.exits.as_ref());
-        for (depth, resume, state) in other.frame_exits {
-            self.leave(depth, resume, &state);
+        for (depth, exit, state) in other.frame_exits {
+            self.leave(depth, exit, &state);
         }
     }
 
-    /// Join `state` into the exit to the frame at `depth`, resuming it
-    /// when `resume`.
-    fn leave(&mut self, depth: usize, resume: bool, state: &Held) {
+    /// Join `state` into exit `exit` of the frame at `depth`.
+    fn leave(&mut self, depth: usize, exit: FrameExit, state: &Held) {
         match self
             .frame_exits
             .iter_mut()
-            .find(|(at, resumes, _)| *at == depth && *resumes == resume)
+            .find(|(at, taken, _)| *at == depth && *taken == exit)
         {
             Some((.., joined)) => joined.meet(state),
-            None => self.frame_exits.push((depth, resume, state.clone())),
+            None => self.frame_exits.push((depth, exit, state.clone())),
         }
     }
 
@@ -245,14 +244,48 @@ impl Flow {
     fn take_frame(&mut self, depth: usize) -> (Option<Held>, Option<Held>) {
         let mut leave = None;
         let mut resume = None;
-        self.frame_exits.retain(|(at, resumes, state)| {
-            if *at != depth {
-                return true;
-            }
-            meet(if *resumes { &mut resume } else { &mut leave }, Some(state));
+        self.frame_exits.retain(|(at, exit, state)| {
+            let into = match (*at == depth, exit) {
+                (true, FrameExit::Leave) => &mut leave,
+                (true, FrameExit::Resume) => &mut resume,
+                _ => return true,
+            };
+            meet(into, Some(state));
             false
         });
         (leave, resume)
+    }
+
+    /// Take the raises to the `try` frame at `depth`: the states joined
+    /// where each of its `count` handlers is entered.
+    fn take_handlers(&mut self, depth: usize, count: usize) -> Vec<Option<Held>> {
+        let mut entered = vec![None; count];
+        self.frame_exits.retain(|(at, exit, state)| match exit {
+            FrameExit::Handler(handler) if *at == depth => {
+                if let Some(into) = entered.get_mut(*handler as usize) {
+                    meet(into, Some(state));
+                }
+                false
+            }
+            _ => true,
+        });
+        entered
+    }
+}
+
+/// Which exit of an enclosing frame a flow takes: leaving or resuming a
+/// loop, a `comptime for`, or a `match` case, or entering handler `N` of a
+/// `try`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameExit {
+    Leave,
+    Resume,
+    Handler(u32),
+}
+
+impl FrameExit {
+    const fn of(resume: bool) -> Self {
+        if resume { Self::Resume } else { Self::Leave }
     }
 }
 
@@ -277,9 +310,9 @@ struct Walk<'a> {
     /// region ops nested in it, so without the memo the walks multiply
     /// with each loop of the nest.
     memo: Memo,
-    /// The label and error slot of each `try` whose body encloses the
-    /// region being walked, innermost last.
-    try_slots: Vec<(TryLabel, Option<VarId>)>,
+    /// The label and the error slot of each handler of each `try` whose
+    /// body encloses the region being walked, innermost last.
+    try_slots: Vec<(TryLabel, Vec<Option<VarId>>)>,
 }
 
 impl<'a> Walk<'a> {
@@ -307,12 +340,12 @@ impl<'a> Walk<'a> {
     /// correlation the join after the body cannot see.
     fn error_region_slot(&self, block: &MirBlock) -> Option<VarId> {
         let slot = match block.term {
-            MirTerm::TryRaise { label, .. } => self
+            MirTerm::TryRaise { label, handler, .. } => self
                 .try_slots
                 .iter()
                 .rev()
                 .find(|(at, _)| *at == label)
-                .and_then(|(_, slot)| *slot),
+                .and_then(|(_, slots)| slots.get(handler as usize).copied().flatten()),
             MirTerm::ErrorReturn => self.function.error_slot.and_then(ErrorSlot::var),
             _ => None,
         }?;
@@ -345,20 +378,20 @@ impl<'a> Walk<'a> {
             ) => meet(&mut flow.normal, normal),
             (MirTerm::Return(_), exits) => meet(&mut flow.exits, exits),
             (MirTerm::ErrorReturn, raises) => meet(&mut flow.raises, raises),
-            (MirTerm::TryRaise { label, .. }, Some(state)) => {
+            (MirTerm::TryRaise { label, handler, .. }, Some(state)) => {
                 if let Some(depth) = self
                     .frames
                     .iter()
                     .rposition(|&frame| RegionFrame::Try(*label).names(frame))
                 {
-                    flow.leave(depth, false, state);
+                    flow.leave(depth, FrameExit::Handler(*handler), state);
                 }
             }
             (term, Some(state)) => {
                 if let Some((target, resume)) = region_exit(term)
                     && let Some(depth) = self.frames.iter().rposition(|&frame| target.names(frame))
                 {
-                    flow.leave(depth, resume, state);
+                    flow.leave(depth, FrameExit::of(resume), state);
                 }
             }
             _ => {}
@@ -562,17 +595,15 @@ impl<'a> Walk<'a> {
     }
 
     /// A `try` from `entry`, as `checkTryOp` walks it: the body under its
-    /// own frame, the handler from the raises naming it, which stored the
-    /// error into its slot, and `orelse` from the body's fall-off; the `try`
-    /// completes as the handler's and `orelse`'s (or the body's) fall-offs
-    /// join.
+    /// own frame, each handler from the raises entering it, which stored
+    /// the error into its slot, and `orelse` from the body's fall-off; the
+    /// `try` completes as the handlers' and `orelse`'s (or the body's)
+    /// fall-offs join.
     fn try_regions(&mut self, entry: Held, instruction: &'a MirInstr, report: bool) -> Flow {
         let MirInstr::Try {
             label,
-            error,
             body,
-            handler_args,
-            handler,
+            handlers,
             else_args,
             orelse,
             ..
@@ -585,12 +616,15 @@ impl<'a> Walk<'a> {
         };
         let depth = self.frames.len();
         self.frames.push(RegionFrame::Try(*label));
-        self.try_slots
-            .push((*label, error.and_then(ErrorSlot::var)));
+        let slots = handlers
+            .iter()
+            .map(|handler| handler.error.and_then(ErrorSlot::var))
+            .collect();
+        self.try_slots.push((*label, slots));
         let mut body_flow = self.region(&entry, body, report);
         self.try_slots.pop();
         self.frames.pop();
-        let (body_raises, _) = body_flow.take_frame(depth);
+        let body_raises = body_flow.take_handlers(depth, handlers.len());
         let body_normal = body_flow.normal.take();
         let mut flow = body_flow;
         match orelse {
@@ -603,10 +637,12 @@ impl<'a> Walk<'a> {
             }
             None => meet(&mut flow.normal, body_normal.as_ref()),
         }
-        if let (Some(handler), Some(mut start)) = (handler, body_raises) {
-            start.define(handler_args);
-            let arm = self.enter(&mut flow, &start, handler, report);
-            meet(&mut flow.normal, arm.as_ref());
+        for (handler, raised) in handlers.iter().zip(body_raises) {
+            if let Some(mut start) = raised {
+                start.define(&handler.args);
+                let arm = self.enter(&mut flow, &start, &handler.block, report);
+                meet(&mut flow.normal, arm.as_ref());
+            }
         }
         flow
     }

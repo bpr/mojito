@@ -735,11 +735,9 @@ fn raising_next_is_called_in_a_try_whose_handler_breaks() {
     let (body, handler) = nested_instructions(&main.body)
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::Try {
-                body,
-                handler: Some(handler),
-                ..
-            } => Some((body, handler)),
+            MirInstr::Try { body, handlers, .. } => {
+                handlers.first().map(|handler| (body, &handler.block))
+            }
             _ => None,
         })
         .expect("the stepping `try`");
@@ -7999,14 +7997,14 @@ fn bare_element_call_lowers_subscript_then_call_method() {
         for instruction in &block.instrs {
             if let MirInstr::Try {
                 body,
-                handler,
+                handlers,
                 orelse,
                 ..
             } = instruction
             {
                 collect_instructions(body, out);
-                if let Some(handler) = handler {
-                    collect_instructions(handler, out);
+                for handler in handlers {
+                    collect_instructions(&handler.block, out);
                 }
                 if let Some(orelse) = orelse {
                     collect_instructions(orelse, out);
