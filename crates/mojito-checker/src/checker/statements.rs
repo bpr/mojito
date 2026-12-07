@@ -1703,16 +1703,15 @@ impl Checker {
                         // could move it to an outer binding; a thin function
                         // value captures nothing. A parametric function binds
                         // none of its parameters, so it converts to no
-                        // function type, and an overloaded callable is not a
-                        // first-class value here whatever its environment, as
-                        // at `return`.
+                        // function type. An overload set of thin functions
+                        // converts to the one candidate the target selects.
                         if matches!(found.kind(), TyKind::GenericFunc(_)) {
                             return Err(TypeError::GeneratorConversion {
                                 found: found.to_string(),
                                 expected: target.to_string(),
                             });
                         }
-                        if matches!(found.kind(), TyKind::Overload(_)) || holds_closure(&found) {
+                        if holds_closure(&found) {
                             return Err(TypeError::ClosureEscape);
                         }
                         // Recorded before the origins are read, as at the
@@ -5121,7 +5120,8 @@ pub(super) fn reject_default_lambdas(params: &[FnParam]) -> Result<(), TypeError
 /// `def` that captures nothing is thin exactly as a plain one is, so
 /// `(identity, offset)` stores no closure. A thin
 /// callable's signature is not searched, since the value captures nothing
-/// whatever contracts its parameters name.
+/// whatever contracts its parameters name. An overload set holds a closure
+/// when one of its candidates is one.
 ///
 /// This is the storage question alone. Whether a *named* generic or
 /// overloaded callable may be assigned or returned at all is the caller's
@@ -5134,7 +5134,7 @@ fn holds_closure(ty: &Ty) -> bool {
                 mojito_types::origin::CallableEnvironment::Thin
             )
         }),
-        TyKind::Overload(_) => true,
+        TyKind::Overload(candidates) => candidates.iter().any(holds_closure),
         struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => arguments.iter().any(|argument| {
             matches!(argument, mojito_types::types::TyArg::Ty(element) if holds_closure(element))
         }),

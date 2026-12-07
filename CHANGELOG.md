@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An overloaded function's reference that an expected `def(...)` type
+  selects (`var f: def(Int) thin -> Int = transform`, an argument to a
+  `def(Int) thin -> Int` parameter) runs again: the reference takes the
+  selected candidate's type rather than the overload set's, which the VM
+  could not materialize. Assigning such a reference to an existing
+  binding (`f = transform`) is accepted too, as the pin accepts it
+  (R2934).
 - A function value whose bracket binds an origin binder
   (`borrow[origin_of(value)]`, `borrow[Int, origin_of(value)]`) binds that
   binder's implicit `_mlir_origin` binder from it again, so a call through

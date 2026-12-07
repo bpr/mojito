@@ -5716,6 +5716,18 @@ fn contextually_selects_an_overloaded_callable_value() {
     ok_std(
         "def choose(value: Int) -> Int:\n    return value + 1\n\ndef choose(value: StringLiteral) -> Int:\n    return 0\n\ndef main():\n    var callback: def(Int) thin -> Int = choose\n    var result: Int = callback(41)\n",
     );
+    // Assignment selects as the declaration does: an overload set of thin
+    // functions holds no closure.
+    ok_std(
+        "def choose(value: Int) -> Int:\n    return value + 1\n\ndef choose(value: StringLiteral) -> Int:\n    return 0\n\ndef main():\n    var callback: def(Int) thin -> Int\n    callback = choose\n    var result: Int = callback(41)\n",
+    );
+    let error = err_std(
+        "def choose(value: Int) -> Int:\n    return value + 1\n\ndef choose(value: StringLiteral) -> Int:\n    return 0\n\ndef main():\n    var callback: def(Float64) thin -> Int\n    callback = choose\n",
+    );
+    assert!(
+        matches!(error, TypeError::TypeMismatch { ref context, .. } if context.contains("callback")),
+        "got {error:?}"
+    );
 }
 
 #[test]

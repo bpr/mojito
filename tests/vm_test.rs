@@ -974,6 +974,12 @@ fn overloaded_callable_values_execute_contextual_targets() {
 }
 
 #[test]
+fn overloaded_callable_values_select_at_arguments_and_assignments() {
+    let src = "def transform(value: Int) -> Int:\n    return value + 1\n\ndef transform(value: String) raises -> Int:\n    raise Error(\"string overload\")\n\ndef apply(f: def(Int) thin -> Int) -> Int:\n    return f(41)\n\ndef main():\n    print(apply(transform))\n    var h: def(Int) thin -> Int\n    h = transform\n    print(h(2))\n";
+    assert_eq!(vm(src), "42\n3\n");
+}
+
+#[test]
 fn overload_symbols_distinguish_stropped_type_names() {
     let src = "@fieldwise_init\nstruct `A-B`:\n    var x: Int\n\n@fieldwise_init\nstruct `A_B`:\n    var x: Int\n\ndef choose(x: `A-B`) -> Int:\n    return 1\n\ndef choose(x: `A_B`) -> Int:\n    return 2\n\ndef main():\n    print(choose(`A-B`(0)))\n    print(choose(`A_B`(0)))\n";
     assert_eq!(vm(src), "1\n2\n");

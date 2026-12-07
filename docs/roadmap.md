@@ -2815,18 +2815,6 @@ Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2934 An overloaded function value reaches the VM as a constant it
-  cannot materialize**
-
-  `conformance/fixtures/overloaded_callable_values.mojo` stops with
-  "unsupported feature: vm: const of `overload(def(Int) thin -> Int |
-  def(String) thin raises -> Int)`", where the pin prints `42` and
-  `caught`.
-  - A regression since the 2026-11-15 re-pin. The byte engine's
-    materializer (F5) or the lowered pipeline is the likely cause.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2935 An augmented assignment through a by-address subscript fails
   MIR verification**
 
@@ -3323,6 +3311,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   returns the function and prints `25` for `pick()(5)`.
   - A module function's value captures nothing, so returning it escapes
     nothing. R83 covers only a parametric function's message.
+  - Probe: `return transform` over an overloaded `transform` whose
+    `def(Int) thin -> Int` candidate the return type selects; the pin
+    returns that candidate. The return check rejects `TyKind::Overload`
+    beside `Func`; the selection itself is `record_implicit_conversion`'s,
+    which the declaration and assignment paths already use (R2934).
   - Found while planning R1707 (2026-11-12).
   - Depends on nothing.
   - Model: Opus, Not Planned.

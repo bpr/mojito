@@ -2709,8 +2709,12 @@ impl Checker {
                 })
                 .collect();
             return match matches.as_slice() {
-                [(_, target)] => {
-                    self.record_at(expression.source_span()).overload_target = Some(target.clone());
+                // The reference denotes the selected function, at its type,
+                // as upstream resolves an overloaded reference to one symbol.
+                [(selected, target)] => {
+                    let mut record = self.record_at(expression.source_span());
+                    record.overload_target = Some(target.clone());
+                    record.ty = Some((*selected).clone());
                     Ok(true)
                 }
                 [] => Ok(false),
