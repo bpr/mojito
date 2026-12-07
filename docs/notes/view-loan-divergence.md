@@ -34,7 +34,7 @@ Upstream's `_DictKeyIter` does not hold a language-level reference. It
 holds a pointer:
 
 ```mojo
-var src: Pointer[Dict[Self.K, Self.V, Self.H], Self.origin]
+var src: Pointer[Dict[Self.K, Self.V, Self.S], Self.origin]
 ```
 
 built with `Pointer(to=dict)`. The `origin` parameter records

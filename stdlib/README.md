@@ -220,15 +220,16 @@ point, as upstream's toolchain does.
   both.
 - `std/builtin/constrained.mojo` — upstream's `_field_conforms_to_error`,
   the `StaticString` a reflective default's field assert reports.
-- `std/collections/set.mojo` — a generic, list-backed `Set[T, H: Hasher = default_hasher]` for `Hashable & Equatable &
-  Copyable & Movable` elements (upstream's KeyElement bound and hasher
-  parameter; the dense list preserves insertion order and never hashes). It supports `add`, membership through `in`/`__contains__`, `len`, and
+- `std/collections/set.mojo` — a generic, list-backed `Set[T, S: HasherBuilder = DefaultHashBuilder[DefaultHasher]]` for `Hashable & Equatable &
+  Copyable & Movable` elements (upstream's KeyElement bound and hasher-state
+  parameter, stored; the dense list preserves insertion order and never hashes). It supports `add`, membership through `in`/`__contains__`, `len`, and
   borrowed reference-yielding iteration through the backing list's borrowed
   `_ListIter`. It conforms to
   `Iterable`.
 - `std/collections/dict.mojo` — a generic, hash-backed, insertion-ordered
-  `Dict[K: Hashable & Equatable & Movable, V: Movable, H: Hasher = default_hasher]`: dense entries
-  (each caching its `UInt64` hash under `H`) preserve order while
+  `Dict[K: Hashable & Equatable & Movable, V: Movable, S: HasherBuilder =
+  DefaultHashBuilder[DefaultHasher]]`: dense entries (each caching its
+  `UInt64` hash from a hasher the stored `S` builds) preserve order while
   `List[List[Int]]` buckets index them by the hash's low bits, doubling when
   the load factor reaches one. It supports subscripts, overloaded `get`,
   membership, key iteration, self-iterable non-indexable `keys`/`values`/`items`
@@ -244,11 +245,13 @@ point, as upstream's toolchain does.
   compile-time facts. It includes `first_or[C: Iterable]`, which consumes
   `C.Element` through an opaque iterable bound.
 - `std/hash/` — current Mojo's hashing package: `hash.mojo` is the
-  `Hashable` home and defines `hash[T: Hashable, //, HasherType: Hasher =
-  default_hasher](x) -> UInt64` and the bytes overload `hash[HasherType](bytes:
+  `Hashable` home and defines `hash[T: Hashable, //, HasherType: Hasher & Defaultable &
+  Deinitable = default_hasher](x) -> UInt64` and the bytes overload `hash[HasherType](bytes:
   ImmPointer[UInt8, _], n: Int)`; `hasher.mojo` is the `Hasher` home and
-  defines `default_hasher` (the zero-keyed `AHasher[SIMD[DType.uint64,
-  4](0)]`) and `default_comp_time_hasher` (`Fnv1a`); `_ahash.mojo` (the
+  defines upstream's `HasherBuilder` trait and `DefaultHashBuilder`,
+  `DefaultHasher` (the zero-keyed `AHasher[SIMD[DType.uint64, 4](0)]`), and
+  `DefaultComptimeHasher` (`Fnv1a`), with the old names `default_hasher`
+  and `default_comp_time_hasher` beside them; `_ahash.mojo` (the
   keyed `AHasher[key: U256]`, `hash_seeded`, `hash_seeded_bytes`) and
   `_fnv1a.mojo` port the two algorithms in upstream's `_update_with_simd(mut
   self, value: SIMD[_, _])` spelling over `to_bits`/`.length` (a 32-bit-limb

@@ -8,7 +8,7 @@
 
 from std.collections.dict import DictEntry, _DictEntryIter, _DictKeyIter
 from std.collections.list import List
-from std.hash import default_hasher, hash
+from std.hash import DefaultHashBuilder, DefaultHasher, hash
 from std.iter import Iterable
 from std.collections.optional import Optional
 from std.builtin.len import len
@@ -24,7 +24,9 @@ struct StringDict[V: Movable](
     comptime Element = String
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ] = _DictKeyIter[String, Self.V, default_hasher, iterable_origin]
+    ] = _DictKeyIter[
+        String, Self.V, DefaultHashBuilder[DefaultHasher], iterable_origin
+    ]
 
     var entries: List[DictEntry[String, Self.V]]
     var index: List[List[Int]]
@@ -78,11 +80,11 @@ struct StringDict[V: Movable](
     ):
         var existing: Int = self.find_index(key)
         if existing >= 0:
-            self.entries[existing] = DictEntry[String, Self.V](key, value^)
+            self.entries[existing] = DictEntry[String, Self.V](key, value^, unsafe_hash=hash(key))
             return
 
         var entry_index: Int = len(self.entries)
-        self.entries.append(DictEntry[String, Self.V](key, value^))
+        self.entries.append(DictEntry[String, Self.V](key, value^, unsafe_hash=hash(key)))
         var bucket: Int = Int(hash(key)) & (self.nbuckets - 1)
         var bucket_entries: List[Int] = self.index._get_copy(bucket)
         bucket_entries.append(entry_index)
@@ -139,13 +141,13 @@ struct StringDict[V: Movable](
                 data.unsafe_offset(existing).unsafe_take_pointee()
             )
             data.unsafe_offset(existing).unsafe_write(
-                DictEntry[String, Self.V](key, value^)
+                DictEntry[String, Self.V](key, value^, unsafe_hash=hash(key))
             )
             return displaced^
         # Fresh-key path: append and index directly (like `__setitem__`'s
         # fresh branch) — delegating would demand its `Deinitable` bound.
         var entry_index: Int = len(self.entries)
-        self.entries.append(DictEntry[String, Self.V](key, value^))
+        self.entries.append(DictEntry[String, Self.V](key, value^, unsafe_hash=hash(key)))
         var bucket: Int = Int(hash(key)) & (self.nbuckets - 1)
         var bucket_entries: List[Int] = self.index._get_copy(bucket)
         bucket_entries.append(entry_index)
@@ -210,5 +212,7 @@ struct StringDict[V: Movable](
         Self.V, Copyable
     ):
         return _DictKeyIter(
-            _DictEntryIter(Pointer(to=self.entries).unsafe_origin_cast[origin_of(self)](), 0)
+            _DictEntryIter[String, Self.V, DefaultHashBuilder[DefaultHasher]](
+                Pointer(to=self.entries).unsafe_origin_cast[origin_of(self)](), 0
+            )
         )

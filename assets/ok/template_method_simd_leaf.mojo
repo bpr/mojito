@@ -8,7 +8,7 @@
 # Each clone bakes the binder to one vector type, from a `Bool` lane to a
 # demanded `SIMD[DType.uint8, 4]`, and folds the dtype and width into what
 # the template left open.
-from std.hash import Hasher
+from std.hash import DefaultHashBuilder, Hasher
 
 
 struct FoldHasher(Defaultable, Hasher):
@@ -33,7 +33,7 @@ struct FoldHasher(Defaultable, Hasher):
     def update(mut self, value: Some[Hashable]):
         value.__hash__(self)
 
-    def finish(var self) -> UInt64:
+    def finish(self) -> UInt64:
         return self.acc
 
 
@@ -70,7 +70,7 @@ struct PairHasher(Defaultable, Hasher):
     def update(mut self, value: Some[Hashable]):
         value.__hash__(self)
 
-    def finish(var self) -> UInt64:
+    def finish(self) -> UInt64:
         return self.acc ^ UInt64(self.lanes)
 
 
@@ -90,7 +90,7 @@ def main() raises:
     print(hash[FoldHasher](True) == hash[FoldHasher](True), hash[PairHasher](True) == hash[PairHasher](False))
     print(hash[FoldHasher](Quad(SIMD[DType.uint8, 4](1, 2, 3, 4))), hash[PairHasher](Quad(SIMD[DType.uint8, 4](1, 2, 3, 4))))
     print(hash[FoldHasher](String("ab")), hash[PairHasher](String("ab")))
-    var d = Dict[Int, Int, PairHasher]()
+    var d = Dict[Int, Int, DefaultHashBuilder[PairHasher]]()
     d[1] = 10
     d[2] = 20
     print(d[1], d[2], len(d))

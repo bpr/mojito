@@ -31,7 +31,7 @@ struct LaneBitsHasher(Defaultable, Hasher):
     def update(mut self, value: Some[Hashable]):
         value.__hash__(self)
 
-    def finish(var self) -> UInt64:
+    def finish(self) -> UInt64:
         return self.acc
 
 

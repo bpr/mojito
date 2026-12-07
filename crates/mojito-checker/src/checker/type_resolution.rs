@@ -4215,8 +4215,9 @@ impl Checker {
         ))
     }
 
-    /// `Set[T]` with the hasher argument filled from the linked declaration's
-    /// default (`H: Hasher = default_hasher`); a seam program without the
+    /// `Set[T]` with the hasher-state argument filled from the linked
+    /// declaration's default (`S: HasherBuilder =
+    /// DefaultHashBuilder[DefaultHasher]`); a seam program without the
     /// stdlib keeps the element-only spelling.
     pub(super) fn nominal_set(&self, element: Ty) -> Ty {
         match self.default_hasher_argument(LangItem::Set.linked()) {
@@ -4260,8 +4261,8 @@ impl Checker {
             })
     }
 
-    /// The declared default of a hash collection's trailing `H: Hasher`
-    /// parameter, when the collection is linked with one.
+    /// The declared default of a hash collection's trailing
+    /// `S: HasherBuilder` parameter, when the collection is linked with one.
     fn default_hasher_argument(&self, collection: &str) -> Option<Ty> {
         let info = self.structs.get(collection)?;
         match info.decls().last()? {
@@ -4271,7 +4272,7 @@ impl Checker {
                 ..
             } if bounds
                 .iter()
-                .any(|bound| bound == LangItem::Hasher.linked()) =>
+                .any(|bound| bound == LangItem::HasherBuilder.linked()) =>
             {
                 Some((*default).clone())
             }
@@ -5551,13 +5552,13 @@ impl Checker {
 
 /// `List[T: AnyType, /]`.
 const LIST_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("T")];
-/// `Set[T: KeyElement, H: Hasher & … = default_hasher]`.
-const SET_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("T"), BuiltinParam::new("H")];
-/// `Dict[K: KeyElement, V: Movable, H: Hasher & … = default_hasher]`.
+/// `Set[T: KeyElement, S: HasherBuilder = DefaultHashBuilder[DefaultHasher]]`.
+const SET_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("T"), BuiltinParam::new("S")];
+/// `Dict[K: KeyElement, V: Movable, S: HasherBuilder = …]`.
 const DICT_PARAMS: &[BuiltinParam] = &[
     BuiltinParam::new("K"),
     BuiltinParam::new("V"),
-    BuiltinParam::new("H"),
+    BuiltinParam::new("S"),
 ];
 /// A pack-only list: `Tuple[*Ts: AnyType]`, `Variant[*Ts: AnyType]`, and
 /// the compiler-private storages over one.

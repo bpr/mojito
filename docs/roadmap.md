@@ -3514,6 +3514,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The synthesized `__init__` must be the member the struct's
     `Defaultable` witness table records, since `T()` at a struct names
     that witness (`MirDeclarations::default_initializer`).
+  - Probe: the bundled `DefaultHashBuilder` (`std/hash/hasher.mojo`)
+    writes an empty `__init__` that upstream's leaves to `Defaultable`.
   - Found at the 2026-10-17 re-pin (Mojo 1.2.0.dev2026101705).
   - Depends on nothing.
   - Model: Fable, Not Planned.
@@ -9070,15 +9072,17 @@ Track: `divergences`.
   - Model: Opus, Not Planned.
 
 - [ ] **R2083 The bundled `Set` is backed by a `List`, where upstream's
-  wraps a `Dict[T, NoneType, H]`**
+  wraps a `Dict[T, NoneType, S]`**
 
   `reflect[Set[Int]].field_names()` yields `items`, where the pin yields
-  `_data`, upstream's `Dict[Self.T, NoneType, Self.H]` field.
+  `_data`, upstream's `Dict[Self.T, NoneType, Self.S]` field.
+  - The set stores its `S: HasherBuilder` beside the list but never hashes
+    through it; upstream's `Set` passes it to its `Dict`.
   - Lever: `struct Set` in `stdlib/std/collections/set.mojo`, whose
     membership, `remove`, and set algebra scan `items` linearly.
   - Probe: `reflect[type_of(s^.__iter__())].name()` over a `Set[Int]`
     names `_ListIterOwned[...]`; upstream's `IteratorOwnedType` is
-    `_DictKeyIterOwned[downcast[T, KeyElement & Deinitable], NoneType, H]`,
+    `_DictKeyIterOwned[downcast[T, KeyElement & Deinitable], NoneType, S]`,
     which the bundled `Dict` does not declare.
   - Found while landing R1906 (2026-11-10).
   - Depends on nothing.
@@ -12580,20 +12584,6 @@ recorded limit, listed in impact order: soundness of the executable oracle
 first, then everyday spellings that reject today, then parity details. A
 residue found inside a task moves to the task that owns its fix.
 
-- [ ] **R2913 `Dict` and `Set` take a `Hasher`, where the pin's take a
-  `HasherBuilder`**
-
-  Since upstream `f4a36d7adb` (2026-12-03), `Dict` and `Set` are
-  parameterized on a `HasherBuilder`, defaulting to
-  `DefaultHashBuilder[default_hasher]`, so a seeded hasher can come later.
-  - The bundled types still name `AHasher` directly, as Mojito's own
-    error text shows:
-    `Dict[String, Int, __module$std$hash$$ahash$AHasher[...]]`.
-  - Port the trait and the default builder from
-    `std/hash/hasher.mojo` and the two collections.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2914 The `std.os`, file, and `Path` functions raise `Error`, where
   the pin's raise `IOError`**
 
@@ -12660,6 +12650,10 @@ residue found inside a task moves to the task that owns its fix.
   `DefaultHasher` and `DefaultComptimeHasher`, and an import of the old
   `default_hasher` or `default_comp_time_hasher` from the package fails
   ("package 'hash' does not contain 'default_comp_time_hasher'").
+  - Since R2913 the bundled package exports the new names too; what
+    remains is respelling the fixtures and dropping the old names from
+    `stdlib/std/hash/__init__.mojo` (`hasher.mojo` keeps them, as
+    upstream's deprecated aliases).
   - Nine `assets/ok` fixtures the pin rejects for it, among them
     `comptime_hash.mojo`, `hashlib_values.mojo`, and
     `hasher_upstream_spellings.mojo`.
@@ -12841,26 +12835,20 @@ residue found inside a task moves to the task that owns its fix.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1125 `Hasher` drops `__init__` and `finish` reads `self`**
+- [ ] **R1125 `Hasher` drops `__init__`**
 
-  Problem: the bundled `Hasher` requires `__init__(out self)` and
-  `finish(var self) -> UInt64`, where the pin's trait requires neither:
-  `finish(self)` borrows, construction comes from `Defaultable`, and
-  `Dict`, `Set`, and `StringDict` bound their hasher
-  `H: Hasher & Defaultable & Deinitable`.
-  - `stdlib/std/hash/hasher.mojo` states the requirement set;
-    `_ahash.mojo`, `_fnv1a.mojo`, and the user hashers in
-    `assets/ok/hashable_hasher_protocol.mojo`,
-    `hasher_upstream_spellings.mojo`, and `hasher_user_conformer.mojo`
-    spell `finish(var self)`.
-  - Probe: `hasher_user_conformer.mojo` with `Defaultable` dropped from
-    `SumHasher(Defaultable, Hasher)` passes the check, which lets `Hasher`
-    stand for `Defaultable` (`Checker::bound_default_constructs`, through
-    its `__init__` requirement) under the bundled
-    `hash[HasherType: Hasher]`, where the pin rejects it. Since R1283
-    names the `Defaultable` witness at `HasherType()`, it fails at
-    elaboration ("constructs the type `SumHasher` … after
-    monomorphization") rather than in the check.
+  Problem: the bundled `Hasher` requires `__init__(out self)`, where the
+  pin's trait does not: construction comes from `Defaultable`, and
+  `hash()` and `DefaultHashBuilder` bound their hasher
+  `Hasher & Defaultable & Deinitable`.
+  - `stdlib/std/hash/hasher.mojo` states the requirement set; `finish`
+    already reads `self`, as the pin's does.
+  - Probe: `H()` over a bare `[H: Hasher]` binder runs
+    (`compiler_test.rs`'s `template_method_struct_binder_construction_runs`),
+    where the pin has no `__init__` candidate.
+  - Since R2913, `hash[SumHasher]` over a `SumHasher(Hasher)` that drops
+    `Defaultable` is rejected in the check, as `hash()` now states the
+    pin's `Defaultable & Deinitable` bound.
   - Found at the 2026-10-17 re-pin (Mojo 1.2.0.dev2026101705).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13226,6 +13214,10 @@ residue found inside a task moves to the task that owns its fix.
   upstream keeps a non-prelude struct's module path
   (`Optional[std.collections.dict.Dict[...]]`, `List[up.Flag[True]]`).
   - `List`, `Optional`, `String`, and `SIMD` stay bare.
+  - Probe: `repr(Set[Int]())` prints
+    `Hasher=DefaultHashBuilder[AHasher[...]]`, where the pin prints
+    `Hasher=DefaultHashBuilder[std.hash._ahash.AHasher[...]]`, and a
+    nested `Set` names `std.hash.hasher.DefaultHashBuilder`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

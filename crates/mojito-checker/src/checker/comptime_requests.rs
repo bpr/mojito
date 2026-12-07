@@ -104,7 +104,7 @@ pub fn applies_callable(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
 /// It is when it applies a callable ([`applies_callable`]), when it is a
 /// collection display (`[1, 2]`, `{"a": 1}`) or an initializer list
 /// (`{1, kw=2}`), or when it calls a dictionary
-/// or set's literal constructor (`Dict[K, V, H](keys, values, None)`): the
+/// or set's literal constructor (`Dict[K, V, S](keys, values, None)`): the
 /// pin constructs each by running its initializer (it names `[1, 2]` an
 /// `Array[Int, Int(2)]`), never folds one as an attribute.
 pub fn lifts_comptime_value(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
@@ -143,7 +143,7 @@ pub fn computes_value(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
 }
 
 /// Whether `expression` is a dictionary or set display, bare or spelled by
-/// its literal constructor (`Dict[K, V, H](keys, values, None)`).
+/// its literal constructor (`Dict[K, V, S](keys, values, None)`).
 fn is_keyed_display(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
     match &expression.kind {
         ExprKind::BraceLit(_) => true,

@@ -1,6 +1,6 @@
 from std.collections.list import List, _ListIterOwned
 from std.reflection.type_info import _unqualified_type_name
-from std.hash import Hasher, default_hasher, hash
+from std.hash import Hasher, HasherBuilder, DefaultHashBuilder, DefaultHasher, hash
 from std.iter import Iterable, IterableOwned, Iterator, StopIteration
 from std.collections.optional import Optional
 from std.builtin.len import len
@@ -51,17 +51,19 @@ struct _SetIter[
     " non-`Deinitable` element type"
 )
 struct Set[
-    T: Hashable & Equatable & Movable, H: Hasher = default_hasher
+    T: Hashable & Equatable & Movable,
+    S: HasherBuilder = DefaultHashBuilder[DefaultHasher],
 ](
     Boolable,
     Comparable where conforms_to(T, Copyable) and conforms_to(T, Equatable),
-    Copyable where conforms_to(T, Copyable),
-    Deinitable where conforms_to(T, Deinitable),
+    Copyable where conforms_to(T, Copyable) and conforms_to(S, Copyable),
+    Defaultable where conforms_to(S, Defaultable),
+    Deinitable where conforms_to(T, Deinitable) and conforms_to(S, Deinitable),
     Equatable where conforms_to(T, Copyable) and conforms_to(T, Equatable),
     Hashable where conforms_to(T, Copyable) and conforms_to(T, Hashable),
     Iterable where conforms_to(T, Copyable),
     IterableOwned where conforms_to(T, Deinitable),
-    Movable,
+    Movable where conforms_to(S, Movable),
     Sized,
     Writable where conforms_to(T, Copyable) and conforms_to(T, Writable),
 ):
@@ -73,35 +75,59 @@ struct Set[
         Self.T, Deinitable
     ) = _ListIterOwned[Self.T]
 
+    # The hasher state the set's elements hash under.
+    var _hash_builder: Self.S
     # A dense list deliberately preserves display and iteration insertion order.
     var items: List[Self.T]
 
-    def __init__(out self):
+    def __init__(out self) where conforms_to(Self.S, Defaultable):
+        self._hash_builder = Self.S()
+        self.items = List[Self.T]()
+
+    # An empty set hashing its elements with hashers built from `state`,
+    # for a builder with runtime state (a seed) or one not `Defaultable`.
+    def __init__(out self, *, var state: Self.S) where conforms_to(
+        Self.S, Movable
+    ):
+        self._hash_builder = state^
         self.items = List[Self.T]()
 
     def __init__(
         out self, *ts: Self.T, __set_literal__: NoneType = None
-    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
+    ) where conforms_to(Self.T, Copyable) and conforms_to(
+        Self.T, Deinitable
+    ) and conforms_to(Self.S, Defaultable):
         # TODO: Reserve space in this set. Also, take the elements as 'owned'
         # and transfer them into the set to eliminate copyability.
+        self._hash_builder = Self.S()
         self.items = List[Self.T]()
         for t in ts:
             self.add(t.copy())
 
     def __init__(
         out self, elements: List[Self.T]
-    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
+    ) where conforms_to(Self.T, Copyable) and conforms_to(
+        Self.T, Deinitable
+    ) and conforms_to(Self.S, Defaultable):
         self = Self()
         for e in elements:
             self.add(e.copy())
 
-    def __init__(out self, *, copy: Self) where conforms_to(Self.T, Copyable):
+    def __init__(out self, *, copy: Self) where conforms_to(
+        Self.T, Copyable
+    ) and conforms_to(Self.S, Copyable):
+        self._hash_builder = copy._hash_builder.copy()
         self.items = copy.items.copy()
 
-    def copy(self) -> Self where conforms_to(Self.T, Copyable):
-        return Set[Self.T, Self.H](copy: self)
+    def copy(self) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
+        Self.S, Copyable
+    ):
+        return Set[Self.T, Self.S](copy: self)
 
-    def __init__(out self, *, deinit move: Self):
+    def __init__(out self, *, deinit move: Self) where conforms_to(
+        Self.S, Movable
+    ):
+        self._hash_builder = move._hash_builder^
         self.items = move.items^
 
     def __contains__(self, value: Self.T) -> Bool:
@@ -179,33 +205,33 @@ struct Set[
 
     def intersection_update(mut self, other: Self) where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         var result = self.intersection(other)
         self.items = result^._take_items()
 
     def difference_update(mut self, other: Self) where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         var result = self.difference(other)
         self.items = result^._take_items()
 
     def symmetric_difference_update(mut self, other: Self) where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         var result = self.symmetric_difference(other)
         self.items = result^._take_items()
 
     def union(self, other: Self) -> Self where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         var result = self.copy()
         result.update(other)
         return result^
 
     def intersection(self, other: Self) -> Self where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
-        var result = Set[Self.T, Self.H]()
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
+        var result = Set[Self.T, Self.S](state=self._hash_builder.copy())
         var i = 0
         while i < len(self.items):
             if other.contains(self.items._get_copy(i)):
@@ -215,8 +241,8 @@ struct Set[
 
     def difference(self, other: Self) -> Self where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
-        var result = Set[Self.T, Self.H]()
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
+        var result = Set[Self.T, Self.S](state=self._hash_builder.copy())
         var i = 0
         while i < len(self.items):
             if not other.contains(self.items._get_copy(i)):
@@ -226,34 +252,38 @@ struct Set[
 
     def symmetric_difference(self, other: Self) -> Self where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         var result = self.difference(other)
-        result.update(other.difference(self))
+        var i = 0
+        while i < len(other.items):
+            if not self.contains(other.items._get_copy(i)):
+                result.add(other.items._get_copy(i))
+            i += 1
         return result^
 
     def __and__(self, other: Self) -> Self where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         return self.intersection(other)
 
     def __or__(self, other: Self) -> Self where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         return self.union(other)
 
     def __sub__(self, other: Self) -> Self where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         return self.difference(other)
 
     def __xor__(self, other: Self) -> Self where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         return self.symmetric_difference(other)
 
     def __isub__(mut self, other: Self) where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
         self.difference_update(other)
 
     # The comparisons, hashing, and printing are available for copyable
@@ -298,7 +328,7 @@ struct Set[
         return len(self.items) > len(other.items) and self.issuperset(other)
 
     # Order-independent, as upstream: XOR of each element's `hash` (the
-    # default hasher, deliberately not `Self.H`), then one UInt64 leaf.
+    # default hasher, deliberately not `Self.S`'s), then one UInt64 leaf.
     def __hash__(self, mut hasher: Some[Hasher]) where conforms_to(Self.T, Copyable):
         var hash_value: UInt64 = 0
         for e in self:
@@ -346,7 +376,8 @@ struct Set[
         writer.write("}")
 
     # Upstream's text shape: `Set[SIMD[DType.int, 1],
-    # Hasher=AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]({Int(3)})`.
+    # Hasher=DefaultHashBuilder[std.hash._ahash.AHasher[[0, 0, 0, 0] :
+    # SIMD[DType.uint64, 4]]]]({Int(3)})`.
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]) where conforms_to(
         Self.T, Copyable
@@ -355,7 +386,7 @@ struct Set[
             "Set[",
             _unqualified_type_name[Self.T](),
             ", Hasher=",
-            _unqualified_type_name[Self.H](),
+            _unqualified_type_name[Self.S](),
             "]({",
         )
         var i = 0

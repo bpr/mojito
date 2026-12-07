@@ -200,6 +200,8 @@ lang_item_table! {
         Enum => "std.builtin._enum", "__Enum", Trait, "__module$std$builtin$$enum$__Enum";
         Union => "std.builtin._enum", "__Union", Trait, "__module$std$builtin$$enum$__Union";
         Hasher => "std.hash.hasher", "Hasher", Trait, "__module$std$hash$hasher$Hasher";
+        HasherBuilder => "std.hash.hasher", "HasherBuilder", Trait,
+            "__module$std$hash$hasher$HasherBuilder";
         Defaultable => "std.builtin.value", "Defaultable", Trait;
         Sized => "std.builtin.len", "Sized", Trait;
         SizedRaising => "std.builtin.len", "SizedRaising", Trait;

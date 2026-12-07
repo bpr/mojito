@@ -4376,11 +4376,12 @@ under a bound that is `Defaultable` or requires a nullary `__init__`, as
 naming its binder, which `native::mono` writes as the bound type's default
 construction. A type bracket argument has no run-time form: as Mojo's call
 carries a type parameter as an attribute, it rides the call's instantiated
-arguments, and a forwarded binder (`hash[Self.H](key)` in
-`DictEntry.__init__`) is a `TyKind::Param` there, which substitution closes under
-the caller's bindings (`Bindings.types`, keyed by `ParamRef`), so an explicit
-`Dict[K, V, SumHasher]` hashes under `SumHasher` on insertion as well as
-lookup. A value argument built from the caller's own value binders
+arguments, and a forwarded binder (`hash[HasherType=Self.H](x)` in a body
+generic over `H`) is a `TyKind::Param` there, which substitution closes under
+the caller's bindings (`Bindings.types`, keyed by `ParamRef`), as it closes
+`DefaultHashBuilder.build_hasher`'s `Self.H()`, so an explicit
+`Dict[K, V, DefaultHashBuilder[SumHasher]]` hashes under `SumHasher` on
+insertion as well as lookup. A value argument built from the caller's own value binders
 (`successor[n, 1 + n]()`, `below[Self.n, k]()`) keeps its runtime register
 for the VM and records the expression over those binders beside it
 (`MirParamArg::expr`, built by `Flatten::forwarded_value` through

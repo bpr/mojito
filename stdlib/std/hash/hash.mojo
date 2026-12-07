@@ -14,19 +14,19 @@ trait Hashable:
         ...
 
 
-def hash[T: Hashable, //, HasherType: Hasher = default_hasher](
+def hash[T: Hashable, //, HasherType: Hasher & Defaultable & Deinitable = default_hasher](
     hashable: T
 ) -> UInt64:
     var hasher = HasherType()
     hasher.update(hashable)
-    return hasher^.finish()
+    return hasher.finish()
 
 
 # Upstream's raw-bytes overload: hash `n` bytes behind `bytes` under
 # `HasherType` (`Span(unsafe_ptr=, length=)` over the untracked view).
-def hash[HasherType: Hasher = default_hasher](
+def hash[HasherType: Hasher & Defaultable & Deinitable = default_hasher](
     bytes: Pointer[UInt8, _], n: Int
 ) -> UInt64:
     var hasher = HasherType()
     hasher._update_with_bytes(Span[Byte](unsafe_ptr=bytes, length=n))
-    return hasher^.finish()
+    return hasher.finish()

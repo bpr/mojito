@@ -4786,8 +4786,8 @@ impl Checker {
     /// `type_params` with every default left out that selects only after
     /// the method signatures: one applying a function (`_mlir_value: T =
     /// f()`), or one naming a module type alias of this program yet to register
-    /// (`H: Hasher = default_hasher` while it waits for `SIMD`'s
-    /// initializers). `None` when no default does.
+    /// (`S: HasherBuilder = DefaultHashBuilder[DefaultHasher]` while it waits
+    /// for `SIMD`'s initializers). `None` when no default does.
     fn deferred_defaults(
         &self,
         type_params: &[mojito_ast::ast::TypeParam],

@@ -440,7 +440,7 @@ pub enum CtValue {
     /// later duplicate key replaces the value in place, as `Dict.__setitem__`
     /// does). `spelling` is the explicit nominal type when one was given — an
     /// annotation (`comptime E: Dict[String, Int] = {}`) or the explicit
-    /// literal constructor (`Dict[K, V, H](keys, values, None)`) — so
+    /// literal constructor (`Dict[K, V, S](keys, values, None)`) — so
     /// materialization spells that constructor; `None` is the bare display,
     /// which the checker types with the default hasher.
     Dict {
@@ -1518,7 +1518,7 @@ impl CtValue {
             Self::Tuple(vs) => ExprKind::TupleLit(materialize_all(vs, span)?),
             Self::List(vs) => ExprKind::ListLit(materialize_all(vs, span)?),
             // The bare display, or the explicit literal constructor
-            // `Dict[K, V, H](keys, values, None)` when the value was spelled
+            // `Dict[K, V, S](keys, values, None)` when the value was spelled
             // with one (an empty explicit dict is `Dict[K, V]()`).
             Self::Dict { spelling, entries } => match spelling {
                 None => ExprKind::BraceLit(
@@ -1786,7 +1786,7 @@ impl CtValue {
     }
 }
 
-/// The source expression spelling a closed type (`Dict[String, Int, Fnv1a]`).
+/// The source expression spelling a closed type (`Dict[String, Int, DefaultHashBuilder[Fnv1a]]`).
 ///
 /// Scalars, nominal structs over type/value arguments, and SIMD, as a
 /// materialized collection type or an initializer list's construction spells

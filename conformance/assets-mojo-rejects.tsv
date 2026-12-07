@@ -58,16 +58,19 @@
 # rejects.
 # Returning `Optional[Int]` from `find()` and `rfind()` (R2908) cleared
 # its three `ledgered` rows.
+# The `HasherBuilder` parameter (R2913) cleared its `ledgered` row and
+# unmasked three `hasher-protocol` rows' `Hasher` requirements (R25); the
+# 2026-10-17 row left when `template_method_binder_construction` bound its
+# hasher binder `Hasher & Defaultable & Deinitable`, as upstream does.
 # swept-count	2062
 fixture	family	first-error
 assets/ok/comptime_application_named_result.mojo	ledgered	error: no matching method in call to 'shuffle'
 assets/ok/comptime_assert_static_string_message.mojo	ledgered	error: invalid call to '_constrained_conforms_to': unexpected keyword parameter 'ParentConformsTo'
 assets/ok/comptime_collections.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/comptime_hash.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
-assets/ok/comptime_local_display_applications.mojo	ledgered	error: 'Dict' parameter 'S' has 'HasherBuilder' type, but value has type 'AnyStruct[AHasher[SIMD[.uint64, 4](0)]]'
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
 assets/ok/container_hashable.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
-assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'Dict' parameter 'S' has 'HasherBuilder' type, but value has type 'AnyStruct[LoudHasher]'
+assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'
 assets/ok/dtype_value_member_argument.mojo	ledgered	error: parameter 'op' has '_BinaryMathOp' type, but value has type 'StringLiteral["pow"]'
 assets/ok/errno_strerror.mojo	ledgered	error: 'String' value has no attribute 'as_c_string_slice'
 assets/ok/external_call_write_stdout.mojo	ledgered	error: package 'ffi' does not contain 'CStringSlice'
@@ -78,7 +81,7 @@ assets/ok/for_destructuring_targets.mojo	upstream-regression	error: the compiler
 assets/ok/hash_traits_library.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/hashable_bucketing.mojo	ledgered	error: package 'hash' does not contain 'default_hasher'
 assets/ok/hasher_upstream_spellings.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
-assets/ok/hasher_user_conformer.mojo	hasher-protocol	error: 'Dict' parameter 'S' has 'HasherBuilder' type, but value has type 'AnyStruct[SumHasher]'
+assets/ok/hasher_user_conformer.mojo	hasher-protocol	error: 'SumHasher' does not implement all requirements for 'Hasher'
 assets/ok/hashlib_bytes_hash.mojo	ledgered	error: invalid call to 'hash': unexpected argument
 assets/ok/hashlib_explicit_hasher_containers.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/hashlib_values.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
@@ -114,9 +117,8 @@ assets/ok/std_plugin_hooks.mojo	ledgered	error: parameter 'op' has '_UnaryMathOp
 assets/ok/string_inline_form.mojo	ledgered	error: use of invalidated interior reference 's["bytes"]'
 assets/ok/string_iterators_upstream.mojo	ledgered	error: cannot implicitly convert 'CodepointSliceIter[origin_of(s["bytes"])]' value to 'CodepointSliceIter[origin_of(s)]'
 assets/ok/string_view_survives_append.mojo	ledgered	error: use of invalidated interior reference 's["bytes"]'
-assets/ok/template_method_binder_construction.mojo	hasher-protocol	error: invalid call to '__init__': no candidates found
 assets/ok/template_method_reference_argument.mojo	ledgered	error: aliasing values passed immutably to 'self' argument and passed mutably to 'hits' argument in 'bump' call
-assets/ok/template_method_simd_leaf.mojo	hasher-protocol	error: 'Dict' parameter 'S' has 'HasherBuilder' type, but value has type 'AnyStruct[PairHasher]'
+assets/ok/template_method_simd_leaf.mojo	hasher-protocol	error: 'FoldHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits.mojo	hasher-protocol	error: 'BitsHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits_lanes.mojo	hasher-protocol	error: 'LaneBitsHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_print_call_keywords.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'

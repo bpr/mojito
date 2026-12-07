@@ -2,8 +2,9 @@
 # `_update_with_simd(mut self, value: SIMD[_, _])` as its own vector type
 # (`to_bits` reads the lanes), a string's bytes arrive as a `Span[Byte, _]`
 # (`_update_with_bytes`), and `update` dispatches a Hashable value's own
-# `__hash__`. The conformer works through `hash[H]` and as a `Dict` hasher.
-from std.hash import Hasher
+# `__hash__`. The conformer works through `hash[H]` and as a `Dict` hasher
+# through `DefaultHashBuilder`.
+from std.hash import DefaultHashBuilder, Hasher
 
 struct SumHasher(Defaultable, Hasher):
     var total: UInt64
@@ -21,7 +22,7 @@ struct SumHasher(Defaultable, Hasher):
     def update(mut self, value: Some[Hashable]):
         value.__hash__(self)
 
-    def finish(var self) -> UInt64:
+    def finish(self) -> UInt64:
         return self.total
 
 @fieldwise_init
@@ -33,7 +34,7 @@ def main() raises:
     print(hash[SumHasher](Int(40)))
     print(hash[SumHasher](Point(40, 2)))
     print(hash[SumHasher](String("ab")))
-    var d = Dict[Int, Int, SumHasher]()
+    var d = Dict[Int, Int, DefaultHashBuilder[SumHasher]]()
     d[1] = 10
     d[2] = 20
     print(d[1], d[2], len(d))

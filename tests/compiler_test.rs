@@ -1115,7 +1115,7 @@ fn type_names_accept_applied_pack_elements_and_nested_spellings() {
         .expect("run the applied pack elements");
     assert_eq!(
         output.output,
-        "Tuple[SIMD[DType.int, 1], Bool]\nSIMD[DType.int, 4]\nDict[String, SIMD[DType.int, 1], AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]\nOptional[Set[SIMD[DType.int, 1], AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]]\nList[Flag[True]]\n"
+        "Tuple[SIMD[DType.int, 1], Bool]\nSIMD[DType.int, 4]\nDict[String, SIMD[DType.int, 1], DefaultHashBuilder[AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]]\nOptional[Set[SIMD[DType.int, 1], DefaultHashBuilder[AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]]]\nList[Flag[True]]\n"
     );
 }
 
@@ -2532,8 +2532,9 @@ fn template_method_raises_run() {
 
 #[test]
 fn template_method_binder_construction_runs() {
-    // A construction of the method's own `[H: Hasher]` binder, closed per
-    // call, and the fresh hasher consumed through `finish`.
+    // A construction of the method's own `[H: Hasher & Defaultable &
+    // Deinitable]` binder, closed per call, and the fresh hasher read through
+    // `finish`.
     assert_entry_output(
         include_str!("../assets/ok/template_method_binder_construction.mojo"),
         "True False\nTrue False\nTrue False\n",

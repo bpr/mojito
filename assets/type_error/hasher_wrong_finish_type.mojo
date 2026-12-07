@@ -1,5 +1,5 @@
 # expect: method 'finish' does not match the signature required by trait 'Hasher'
-# `Hasher.finish` consumes the hasher and returns `UInt64`; a word-sized
+# `Hasher.finish` reads the hasher and returns `UInt64`; a word-sized
 # `UInt` result does not satisfy the protocol.
 from std.hash import Hasher
 
@@ -18,7 +18,7 @@ struct NarrowHasher(Hasher):
     def update(mut self, value: Some[Hashable]):
         value.__hash__(self)
 
-    def finish(var self) -> UInt:
+    def finish(self) -> UInt:
         return UInt(0)
 
 def main():

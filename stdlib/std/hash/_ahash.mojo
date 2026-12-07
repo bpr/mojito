@@ -111,7 +111,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
         value.__hash__(self)
 
     @inline(.always)
-    def finish(var self) -> UInt64:
+    def finish(self) -> UInt64:
         var rotation = self.buffer & UInt64(63)
         var folded = _folded_multiply(self.buffer, self.pad)
         return (folded << rotation) | (
@@ -126,9 +126,9 @@ comptime _ZeroKeyAHasher = AHasher[U256(0)]
 def hash_seeded_bytes(data: Pointer[UInt8, _], n: Int, seed: U256) -> UInt64:
     var hasher = _ZeroKeyAHasher(seed)
     hasher._update_with_bytes(Span[Byte](unsafe_ptr=data, length=n))
-    return hasher^.finish()
+    return hasher.finish()
 
 def hash_seeded[T: Hashable](value: T, seed: U256) -> UInt64:
     var hasher = _ZeroKeyAHasher(seed)
     hasher.update(value)
-    return hasher^.finish()
+    return hasher.finish()

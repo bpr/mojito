@@ -1,9 +1,9 @@
-# A Dict's hasher parameter reaches every hashing site on both backends: the
+# A Dict's hasher-state parameter reaches every hashing site on both backends: the
 # insert's single hash (shared by its bucket probe and the cached entry hash,
 # as upstream's `_insert`) and the lookup's probe.
 # The hasher reports each leaf it receives, so a fallback to the default
 # hasher anywhere would change the output (or miss the key).
-from std.hash import Hasher
+from std.hash import DefaultHashBuilder, Hasher
 
 struct LoudHasher(Defaultable, Hasher):
     var total: UInt64
@@ -23,10 +23,10 @@ struct LoudHasher(Defaultable, Hasher):
     def update(mut self, value: Some[Hashable]):
         value.__hash__(self)
 
-    def finish(var self) -> UInt64:
+    def finish(self) -> UInt64:
         return self.total
 
 def main() raises:
-    var d = Dict[Int, Int, LoudHasher]()
+    var d = Dict[Int, Int, DefaultHashBuilder[LoudHasher]]()
     d[7] = 1
     print(d[7])

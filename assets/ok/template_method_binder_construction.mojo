@@ -1,11 +1,12 @@
 # A per-instantiation method clone inherits its checked template's facts when
 # the body constructs a value of the method's own trait-bounded binder
 # (`docs/notes/instantiation-from-template.md`, class MethodBody, feature
-# `bound_binders`). Every clone keeps `[H: Hasher]` symbolic, so each records
-# the template's construction (`H()`) and consumes the fresh hasher through
-# the same `finish` builtin (`inner^.finish()`), whatever the struct's own
+# `bound_binders`). Every clone keeps `[H: Hasher & Defaultable &
+# Deinitable]` symbolic, upstream's bound on a hasher a body builds, so each
+# records the template's construction (`H()`) and reads the fresh hasher
+# through the same `finish` (`inner.finish()`), whatever the struct's own
 # parameter binds.
-from std.hash import Hasher
+from std.hash import DefaultComptimeHasher, DefaultHasher, Hasher
 
 
 @fieldwise_init
@@ -24,10 +25,15 @@ struct Sealed[T: Copyable & Deinitable & Hashable](Hashable, Movable):
     def __init__(out self, var value: Self.T):
         self.value = value^
 
-    def __hash__[H: Hasher](self, mut hasher: H):
+    def _seal[H: Hasher & Defaultable & Deinitable](self) -> UInt64:
         var inner = H()
         self.value.__hash__(inner)
-        var sealed = inner^.finish()
+        return inner.finish()
+
+    def __hash__[H: Hasher](self, mut hasher: H):
+        var sealed = self._seal[DefaultHasher]() ^ self._seal[
+            DefaultComptimeHasher
+        ]()
         hasher._update_with_simd(sealed)
 
 

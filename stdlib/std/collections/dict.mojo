@@ -1,7 +1,8 @@
 # A hash-backed, insertion-ordered dictionary.
 #
 # Dense entries preserve insertion order; a nested-list index maps each hash
-# bucket (the low bits of the entry's cached `H` hash; the bucket count is
+# bucket (the low bits of the entry's cached hash, built by the dictionary's
+# `S: HasherBuilder`; the bucket count is
 # always a power of two) to entry positions, doubling when the load factor
 # reaches one. The
 # iterators borrow the whole dictionary through a pointer to its entries list
@@ -13,7 +14,7 @@
 
 from std.collections.list import List
 from std.reflection.type_info import _unqualified_type_name
-from std.hash import Hasher, default_hasher, hash
+from std.hash import Hasher, HasherBuilder, DefaultHashBuilder, DefaultHasher
 from std.iter import Iterable, Iterator, StopIteration
 from std.collections.optional import Optional
 from std.builtin.len import len
@@ -22,19 +23,21 @@ from std.format.repr import repr
 struct DictEntry[
     K: Hashable & Equatable & Movable,
     V: Movable,
-    H: Hasher = default_hasher,
 ](
     Copyable where conforms_to(K, Copyable) and conforms_to(V, Copyable),
     Deinitable where conforms_to(K, Deinitable) and conforms_to(V, Deinitable),
     Movable,
 ):
-    # `key`'s hash under `H`, stored so lookups never rehash.
+    # `key`'s hash under the owning dictionary's hasher state, stored so
+    # lookups never rehash.
     var _hash: UInt64
     var key: Self.K
     var value: Self.V
 
-    def __init__(out self, var key: Self.K, var value: Self.V):
-        self._hash = hash[Self.H](key)
+    def __init__[
+        S: HasherBuilder
+    ](out self, var key: Self.K, var value: Self.V, state: S):
+        self._hash = state.hash(key)
         self.key = key^
         self.value = value^
 
@@ -58,15 +61,15 @@ struct _DictEntryIter[
     mut: Bool, //,
     K: Hashable & Equatable & Movable,
     V: Movable,
-    H: Hasher,
+    S: HasherBuilder,
     origin: Origin[mut=mut],
 ](Copyable, Iterator where conforms_to(K, Copyable) and conforms_to(V, Copyable)):
-    comptime Element = DictEntry[Self.K, Self.V, Self.H]
+    comptime Element = DictEntry[Self.K, Self.V]
     comptime IteratorType[
         view_mut: Bool, //, view_origin: Origin[mut=view_mut]
     ] = Self
 
-    var src: Pointer[List[DictEntry[Self.K, Self.V, Self.H]], Self.origin]
+    var src: Pointer[List[DictEntry[Self.K, Self.V]], Self.origin]
     var index: Int
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
@@ -80,7 +83,7 @@ struct _DictEntryIter[
     @inline(.always)
     def __next__(mut self) raises StopIteration -> ref[
         ImmOrigin(Self.origin._get_owned_interior["element"])
-    ] DictEntry[Self.K, Self.V, Self.H] where conforms_to(
+    ] DictEntry[Self.K, Self.V] where conforms_to(
         Self.K, Copyable
     ) and conforms_to(Self.V, Copyable):
         if self.index >= len(self.src[]):
@@ -96,14 +99,14 @@ struct _DictKeyIter[
     mut: Bool, //,
     K: Hashable & Equatable & Movable,
     V: Movable,
-    H: Hasher,
+    S: HasherBuilder,
     origin: Origin[mut=mut],
 ](Copyable, Iterator where conforms_to(K, Copyable) and conforms_to(V, Copyable)):
     comptime Element = Self.K
     comptime IteratorType[
         view_mut: Bool, //, view_origin: Origin[mut=view_mut]
     ] = Self
-    comptime dict_entry_iter = _DictEntryIter[Self.K, Self.V, Self.H, Self.origin]
+    comptime dict_entry_iter = _DictEntryIter[Self.K, Self.V, Self.S, Self.origin]
 
     var iter: Self.dict_entry_iter
 
@@ -133,7 +136,7 @@ struct _DictValueIter[
     mut: Bool, //,
     K: Hashable & Equatable & Movable,
     V: Movable,
-    H: Hasher,
+    S: HasherBuilder,
     origin: Origin[mut=mut],
 ](Copyable, Iterator where conforms_to(K, Copyable) and conforms_to(V, Copyable)):
     comptime Element = Self.V
@@ -141,7 +144,7 @@ struct _DictValueIter[
         view_mut: Bool, //, view_origin: Origin[mut=view_mut]
     ] = Self
 
-    var iter: _DictEntryIter[Self.K, Self.V, Self.H, Self.origin]
+    var iter: _DictEntryIter[Self.K, Self.V, Self.S, Self.origin]
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
@@ -165,22 +168,22 @@ struct _DictValueIter[
 struct _TakeDictEntryIter[
     K: Hashable & Equatable & Movable,
     V: Movable,
-    H: Hasher,
+    S: HasherBuilder,
     origin: Origin[mut=True],
 ](Copyable, Iterator):
-    comptime Element = DictEntry[Self.K, Self.V, Self.H]
+    comptime Element = DictEntry[Self.K, Self.V]
     comptime IteratorType[
         view_mut: Bool, //, view_origin: Origin[mut=view_mut]
     ] = Self
 
-    var src: Pointer[Dict[Self.K, Self.V, Self.H], Self.origin]
+    var src: Pointer[Dict[Self.K, Self.V, Self.S], Self.origin]
 
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
 
     @inline(.always)
-    def __next__(mut self) raises StopIteration -> DictEntry[Self.K, Self.V, Self.H]:
+    def __next__(mut self) raises StopIteration -> DictEntry[Self.K, Self.V]:
         if len(self.src[].entries) == 0:
             raise StopIteration()
         var entry = self.src[].entries.pop(0)
@@ -194,16 +197,20 @@ struct _TakeDictEntryIter[
 struct Dict[
     K: Hashable & Equatable & Movable,
     V: Movable,
-    H: Hasher = default_hasher,
+    S: HasherBuilder = DefaultHashBuilder[DefaultHasher],
 ](
     Boolable,
-    Copyable where conforms_to(K, Copyable) and conforms_to(V, Copyable),
-    Defaultable,
-    Deinitable where conforms_to(K, Deinitable) and conforms_to(V, Deinitable),
+    Copyable where conforms_to(K, Copyable) and conforms_to(
+        V, Copyable
+    ) and conforms_to(S, Copyable),
+    Defaultable where conforms_to(S, Defaultable),
+    Deinitable where conforms_to(K, Deinitable) and conforms_to(
+        V, Deinitable
+    ) and conforms_to(S, Deinitable),
     Equatable where conforms_to(K, Copyable) and conforms_to(V, Equatable),
     Hashable where conforms_to(K, Copyable) and conforms_to(V, Hashable),
     Iterable where conforms_to(K, Copyable) and conforms_to(V, Copyable),
-    Movable,
+    Movable where conforms_to(S, Movable),
     Sized,
     Writable where conforms_to(K, Copyable) and conforms_to(K, Writable) and conforms_to(
         V, Writable
@@ -212,23 +219,40 @@ struct Dict[
     comptime Element = Self.K
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ] = _DictKeyIter[Self.K, Self.V, Self.H, iterable_origin]
+    ] = _DictKeyIter[Self.K, Self.V, Self.S, iterable_origin]
     comptime ValuesIterType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ] = _DictValueIter[Self.K, Self.V, Self.H, iterable_origin]
+    ] = _DictValueIter[Self.K, Self.V, Self.S, iterable_origin]
     comptime ItemsIterType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ] = _DictEntryIter[Self.K, Self.V, Self.H, iterable_origin]
+    ] = _DictEntryIter[Self.K, Self.V, Self.S, iterable_origin]
     comptime TakeIterType[
         take_origin: Origin[mut=True]
-    ] = _TakeDictEntryIter[Self.K, Self.V, Self.H, take_origin]
-    var entries: List[DictEntry[Self.K, Self.V, Self.H]]
+    ] = _TakeDictEntryIter[Self.K, Self.V, Self.S, take_origin]
+    # Builds a fresh hasher for each key the dictionary hashes.
+    var _hash_builder: Self.S
+    var entries: List[DictEntry[Self.K, Self.V]]
     var index: List[List[Int]]
     var nbuckets: Int
 
     @inline(.always)
-    def __init__(out self):
-        self.entries = List[DictEntry[Self.K, Self.V, Self.H]]()
+    def __init__(out self) where conforms_to(Self.S, Defaultable):
+        self._hash_builder = Self.S()
+        self.entries = List[DictEntry[Self.K, Self.V]]()
+        self.index = List[List[Int]]()
+        self.nbuckets = 8
+        var i = 0
+        while i < self.nbuckets:
+            self.index.append(List[Int]())
+            i += 1
+
+    # An empty dictionary hashing its keys with hashers built from `state`,
+    # for a builder with runtime state (a seed) or one not `Defaultable`.
+    def __init__(out self, *, var state: Self.S) where conforms_to(
+        Self.S, Movable
+    ):
+        self._hash_builder = state^
+        self.entries = List[DictEntry[Self.K, Self.V]]()
         self.index = List[List[Int]]()
         self.nbuckets = 8
         var i = 0
@@ -239,8 +263,11 @@ struct Dict[
     # Capacity is a bucket-count hint: the index starts wide enough that the
     # first `capacity` insertions never rehash.
     @inline(.always)
-    def __init__(out self, *, capacity: Int):
-        self.entries = List[DictEntry[Self.K, Self.V, Self.H]]()
+    def __init__(out self, *, capacity: Int) where conforms_to(
+        Self.S, Defaultable
+    ):
+        self._hash_builder = Self.S()
+        self.entries = List[DictEntry[Self.K, Self.V]]()
         self.index = List[List[Int]]()
         self.nbuckets = 8
         while self.nbuckets < capacity:
@@ -258,8 +285,11 @@ struct Dict[
         __dict_literal__: NoneType,
     ) where conforms_to(Self.K, Deinitable) and conforms_to(
         Self.V, Deinitable
-    ) and conforms_to(Self.K, Copyable) and conforms_to(Self.V, Copyable):
-        self.entries = List[DictEntry[Self.K, Self.V, Self.H]]()
+    ) and conforms_to(Self.K, Copyable) and conforms_to(
+        Self.V, Copyable
+    ) and conforms_to(Self.S, Defaultable):
+        self._hash_builder = Self.S()
+        self.entries = List[DictEntry[Self.K, Self.V]]()
         self.index = List[List[Int]]()
         self.nbuckets = 8
         var b = 0
@@ -275,39 +305,44 @@ struct Dict[
 
     def __init__(out self, *, copy: Self) where conforms_to(
         Self.K, Copyable
-    ) and conforms_to(Self.V, Copyable):
-        self.entries = List[DictEntry[Self.K, Self.V, Self.H]](copy: copy.entries)
+    ) and conforms_to(Self.V, Copyable) and conforms_to(Self.S, Copyable):
+        self._hash_builder = copy._hash_builder.copy()
+        self.entries = List[DictEntry[Self.K, Self.V]](copy: copy.entries)
         self.index = List[List[Int]](copy: copy.index)
         self.nbuckets = copy.nbuckets
 
     def copy(self) -> Self where conforms_to(Self.K, Copyable) and conforms_to(
         Self.V, Copyable
-    ):
-        return Dict[Self.K, Self.V, Self.H](copy: self)
+    ) and conforms_to(Self.S, Copyable):
+        return Dict[Self.K, Self.V, Self.S](copy: self)
 
     # Upstream's `fromkeys` is generic over `Iterable`/`IterableOwned` key
     # sources; Mojito subsets it to the `List` key source, so upstream-valid
     # calls like `Dict.fromkeys(keys, 0)` check against the same behavior.
     @staticmethod
     def fromkeys(
-        keys: List[Self.K], value: Self.V
-    ) -> Self where conforms_to(Self.K, Deinitable) and conforms_to(
+        keys: List[Self.K], value: Self.V, out result: Self
+    ) where conforms_to(Self.K, Deinitable) and conforms_to(
         Self.V, Deinitable
-    ) and conforms_to(Self.K, Copyable) and conforms_to(Self.V, Copyable):
-        var result = Dict[Self.K, Self.V, Self.H]()
+    ) and conforms_to(Self.K, Copyable) and conforms_to(
+        Self.V, Copyable
+    ) and conforms_to(Self.S, Defaultable):
+        result = Self()
         var i = 0
         while i < len(keys):
             result[keys._get_copy(i)] = value.copy()
             i += 1
-        return result^
 
-    def __init__(out self, *, deinit move: Self):
+    def __init__(out self, *, deinit move: Self) where conforms_to(
+        Self.S, Movable
+    ):
+        self._hash_builder = move._hash_builder^
         self.entries = move.entries^
         self.index = move.index^
         self.nbuckets = move.nbuckets
 
     def find_index(self, key: Self.K) -> Int:
-        return self._find_index(hash[Self.H](key), key)
+        return self._find_index(self._hash_builder.hash(key), key)
 
     @inline(.always)
     def __contains__(self, key: Self.K) -> Bool:
@@ -326,15 +361,15 @@ struct Dict[
     def __setitem__(mut self, var key: Self.K, var value: Self.V) where conforms_to(
         Self.K, Deinitable
     ) and conforms_to(Self.V, Deinitable):
-        var key_hash = hash[Self.H](key)
+        var key_hash = self._hash_builder.hash(key)
         var i = self._find_index(key_hash, key)
         if i >= 0:
-            self.entries[i] = DictEntry[Self.K, Self.V, Self.H](
+            self.entries[i] = DictEntry[Self.K, Self.V](
                 key^, value^, unsafe_hash=key_hash
             )
         else:
             self._append_new(
-                DictEntry[Self.K, Self.V, Self.H](key^, value^, unsafe_hash=key_hash)
+                DictEntry[Self.K, Self.V](key^, value^, unsafe_hash=key_hash)
             )
 
     # Displacement-returning insertion: replacing an existing key moves the
@@ -342,25 +377,25 @@ struct Dict[
     # an empty Optional. Nothing is destroyed in place, so no `Deinitable`
     # bound is required.
     def insert(mut self, var key: Self.K, var value: Self.V) -> Optional[
-        DictEntry[Self.K, Self.V, Self.H]
+        DictEntry[Self.K, Self.V]
     ]:
-        var key_hash = hash[Self.H](key)
+        var key_hash = self._hash_builder.hash(key)
         var i = self._find_index(key_hash, key)
         if i >= 0:
             var data = self.entries._storage._alloc._ptr
-            var displaced = Optional[DictEntry[Self.K, Self.V, Self.H]](
+            var displaced = Optional[DictEntry[Self.K, Self.V]](
                 data.unsafe_offset(i).unsafe_take_pointee()
             )
             data.unsafe_offset(i).unsafe_write(
-                DictEntry[Self.K, Self.V, Self.H](
+                DictEntry[Self.K, Self.V](
                     key^, value^, unsafe_hash=key_hash
                 )
             )
             return displaced^
         self._append_new(
-            DictEntry[Self.K, Self.V, Self.H](key^, value^, unsafe_hash=key_hash)
+            DictEntry[Self.K, Self.V](key^, value^, unsafe_hash=key_hash)
         )
-        return Optional[DictEntry[Self.K, Self.V, Self.H]]()
+        return Optional[DictEntry[Self.K, Self.V]]()
 
     # Drain every entry through a lazily draining borrowed iterator: each
     # step moves the next entry out (`len` shrinks as the drain progresses)
@@ -368,7 +403,7 @@ struct Dict[
     def take_items(mut self) -> Self.TakeIterType[origin_of(self)] where conforms_to(
         Self.K, Deinitable
     ) and conforms_to(Self.V, Deinitable):
-        return _TakeDictEntryIter[Self.K, Self.V, Self.H](Pointer(to=self))
+        return _TakeDictEntryIter[Self.K, Self.V, Self.S](Pointer(to=self))
 
     # Remove the entry for `key` and return its value; the discarded key
     # needs `Deinitable`. Missing keys raise (`pop(key, default)` instead
@@ -394,7 +429,7 @@ struct Dict[
         return entry^.reap_value()
 
     # Remove and return the last-inserted entry (LIFO), raising when empty.
-    def popitem(mut self) raises -> DictEntry[Self.K, Self.V, Self.H]:
+    def popitem(mut self) raises -> DictEntry[Self.K, Self.V]:
         if len(self.entries) == 0:
             raise Error("empty dictionary")
         var entry = self.entries.pop(len(self.entries) - 1)
@@ -411,12 +446,12 @@ struct Dict[
     ] Self.V where conforms_to(Self.K, Deinitable) and conforms_to(
         Self.V, Deinitable
     ):
-        var key_hash = hash[Self.H](key)
+        var key_hash = self._hash_builder.hash(key)
         var i = self._find_index(key_hash, key)
         if i < 0:
             i = len(self.entries)
             self._append_new(
-                DictEntry[Self.K, Self.V, Self.H](key^, default^, unsafe_hash=key_hash)
+                DictEntry[Self.K, Self.V](key^, default^, unsafe_hash=key_hash)
             )
         return self.entries[i].value
 
@@ -475,6 +510,10 @@ struct Dict[
     def __len__(self) -> Int:
         return len(self.entries)
 
+    # The hasher state the dictionary builds each key's hasher from.
+    def hasher(self) -> ref[self._hash_builder] Self.S:
+        return self._hash_builder
+
     # Borrowing views: each returns a self-iterable, non-indexable iterator
     # that borrows the entries list, so source mutation while a view lives
     # is rejected and no elements are copied at call time. Each view is
@@ -496,7 +535,7 @@ struct Dict[
     def items(ref self) -> Self.ItemsIterType[origin_of(self)] where conforms_to(
         Self.K, Copyable
     ) and conforms_to(Self.V, Copyable):
-        return _DictEntryIter[Self.K, Self.V, Self.H](
+        return _DictEntryIter[Self.K, Self.V, Self.S](
             Pointer(to=self.entries).unsafe_origin_cast[origin_of(self)](), 0
         )
 
@@ -533,7 +572,8 @@ struct Dict[
         return not (self == other)
 
     # Order-independent (Python's frozenset mixing, as upstream): each entry
-    # hashes key then value into a fresh `H2`, the results are diffused and
+    # hashes key then value into a hasher its own builder makes, the results
+    # are diffused and
     # XORed, and the combination enters the caller's hasher as one leaf.
     def __hash__[H2: Hasher](self, mut hasher: H2) where conforms_to(
         Self.K, Copyable
@@ -542,10 +582,10 @@ struct Dict[
         var i = 0
         while i < len(self.entries):
             ref entry = self.entries[i]
-            var entry_hasher = H2()
+            var entry_hasher = self._hash_builder.build_hasher()
             entry.key.__hash__(entry_hasher)
             entry.value.__hash__(entry_hasher)
-            var h = entry_hasher^.finish()
+            var h = entry_hasher.finish()
             h = ((h ^ 89869747) ^ (h << 16)) * 3644798167
             combined ^= h
             i += 1
@@ -556,7 +596,7 @@ struct Dict[
         Self.K, Deinitable
     ) and conforms_to(Self.V, Deinitable) and conforms_to(
         Self.K, Copyable
-    ) and conforms_to(Self.V, Copyable):
+    ) and conforms_to(Self.V, Copyable) and conforms_to(Self.S, Copyable):
         var result = self.copy()
         result.update(other)
         return result^
@@ -609,7 +649,7 @@ struct Dict[
                 return entry_index
         return -1
 
-    def _append_new(mut self, var entry: DictEntry[Self.K, Self.V, Self.H]):
+    def _append_new(mut self, var entry: DictEntry[Self.K, Self.V]):
         var entry_index = len(self.entries)
         var bucket = Int(entry._hash) & (self.nbuckets - 1)
         self.entries.append(entry^)

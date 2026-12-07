@@ -214,7 +214,7 @@ fn container_hashes_match_the_audited_head() {
 fn keyed_ahasher_matches_the_audited_head() {
     // Upstream's `AHasher[key: U256]`: `default_hasher` is the zero-keyed
     // specialization and `hash_seeded` folds a seed into the key; `repr(set)`
-    // spells the keyed hasher exactly as upstream.
+    // spells the keyed hasher inside its `DefaultHashBuilder`.
     let directory = TempDir::new();
     let main = directory.write(
         "main.mojo",
@@ -230,7 +230,7 @@ fn keyed_ahasher_matches_the_audited_head() {
     );
     assert_eq!(
         run_compiled(&repr).unwrap(),
-        "Set[SIMD[DType.int, 1], Hasher=AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]({Int(1), Int(2), Int(3)})\nSet[SIMD[DType.int, 1], Hasher=Fnv1a]({Int(1)})\n"
+        "Set[SIMD[DType.int, 1], Hasher=DefaultHashBuilder[AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]]({Int(1), Int(2), Int(3)})\nSet[SIMD[DType.int, 1], Hasher=DefaultHashBuilder[Fnv1a]]({Int(1)})\n"
     );
 }
 

@@ -2963,7 +2963,7 @@ pub fn set_type(element: Ty) -> Ty {
     nominal_type(LangItem::Set.linked(), vec![element])
 }
 
-/// `Set[T, H]` with an explicit hasher argument.
+/// `Set[T, S]` with an explicit hasher-state argument.
 pub fn set_type_with(element: Ty, hasher: Ty) -> Ty {
     nominal_type(LangItem::Set.linked(), vec![element, hasher])
 }
@@ -2996,7 +2996,7 @@ pub fn dict_type(key: Ty, value: Ty) -> Ty {
     nominal_type(LangItem::Dict.linked(), vec![key, value])
 }
 
-/// `Dict[K, V, H]` with an explicit hasher argument.
+/// `Dict[K, V, S]` with an explicit hasher-state argument.
 pub fn dict_type_with(key: Ty, value: Ty, hasher: Ty) -> Ty {
     nominal_type(LangItem::Dict.linked(), vec![key, value, hasher])
 }

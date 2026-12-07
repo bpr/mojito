@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `Dict` and `Set` take a hasher state, `S: HasherBuilder =
+  DefaultHashBuilder[DefaultHasher]`, as since upstream `f4a36d7adb`, where
+  they took a `Hasher`. `std.hash` ports upstream's `HasherBuilder` trait
+  (with its default `hash` method) and `DefaultHashBuilder`, and exports
+  `DefaultHasher` and `DefaultComptimeHasher` beside the old names. The
+  collections store their builder, hash keys through it, and take a
+  stateful one with `Dict(state=...)` and `Set(state=...)`; `Dict.hasher()`
+  returns it, and their `Copyable`, `Defaultable`, `Deinitable`, and
+  `Movable` conformances follow `S`, as upstream's do. `Hasher.finish` now
+  reads `self`, and `hash()` bounds its hasher `Hasher & Defaultable &
+  Deinitable`, as at the pin. An explicit `Dict[K, V, Fnv1a]` is now
+  spelled `Dict[K, V, DefaultHashBuilder[Fnv1a]]`, and
+  `comptime_local_display_applications.mojo` and
+  `template_method_binder_construction.mojo` compile at the pin (R2913).
 - The library's constants and enum-like members use upstream's `snake_case`
   names, as since `62c558e94c`: `Int.max`, `UInt8.min`, `Float32.max_finite`,
   `Bool.max`, `String.digits` and the other `String` character classes, and
