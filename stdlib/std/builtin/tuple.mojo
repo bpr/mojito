@@ -32,8 +32,6 @@ struct Tuple[*Ts: Movable](
     Sized,
     Writable where conforms_to(Ts.values, Writable),
 ):
-    comptime element_types = Self.Ts
-
     comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
         IsTriviallyDeinitable
     ]()

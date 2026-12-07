@@ -114,6 +114,7 @@ assets/ok/bundled_instance_loan_carrying_argument.mojo	main	exe-differential	san
 assets/ok/by_value_argument_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/by_value_argument_read_at_call_setup.mojo	main	exe-differential	sanitized
 assets/ok/by_value_subscript_temporary_drop.mojo	main	exe-differential	sanitized
+assets/ok/c_string_span_views.mojo	main	exe-differential	sanitized
 assets/ok/call_result_pointer_argument_keeps_owner.mojo	main	exe-differential	sanitized
 assets/ok/call_result_pointer_deref_keeps_owner.mojo	main	exe-differential	sanitized
 assets/ok/call_result_pointer_deref_store.mojo	main	exe-differential	sanitized

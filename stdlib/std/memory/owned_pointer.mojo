@@ -66,13 +66,6 @@ struct OwnedPointer[T: AnyType](
     def ptr[origin: Origin, //](ref[origin] self) -> Pointer[Self.T, origin]:
         return Pointer[Self.T, origin](_mlir_value=self._ptr._mlir_value)
 
-    @doc_hidden
-    @deprecated(use=ptr)
-    def unsafe_ptr[
-        origin: Origin, //
-    ](ref[origin] self) -> Pointer[Self.T, origin]:
-        return self.ptr()
-
     def into_inner(deinit self) -> Self.T where conforms_to(Self.T, Movable):
         var result = self._ptr.unsafe_take_pointee()
         self._ptr.unsafe_free()

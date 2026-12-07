@@ -246,8 +246,8 @@ point, as upstream's toolchain does.
   `C.Element` through an opaque iterable bound.
 - `std/hash/` — current Mojo's hashing package: `hash.mojo` is the
   `Hashable` home and defines `hash[T: Hashable, //, HasherType: Hasher & Defaultable &
-  Deinitable = default_hasher](x) -> UInt64` and the bytes overload `hash[HasherType](bytes:
-  ImmPointer[UInt8, _], n: Int)`; `hasher.mojo` is the `Hasher` home and
+  Deinitable = default_hasher](x) -> UInt64` and `hash_bytes[HasherType](bytes:
+  ImmSpan[Byte, _])`; `hasher.mojo` is the `Hasher` home and
   defines upstream's `HasherBuilder` trait and `DefaultHashBuilder`,
   `DefaultHasher` (the zero-keyed `AHasher[SIMD[DType.uint64, 4](0)]`), and
   `DefaultComptimeHasher` (`Fnv1a`), with the old names `default_hasher`
@@ -257,7 +257,7 @@ point, as upstream's toolchain does.
   self, value: SIMD[_, _])` spelling over `to_bits`/`.length` (a 32-bit-limb
   folded multiply stands in for the 128-bit product; the rotation is spelled
   inline). `hash.mojo` declares upstream's `Hashable` (the prelude exports
-  it) and `hasher.mojo` the `Hasher` trait with Mojito's requirement set
+  it, `hash`, and `hash_bytes`) and `hasher.mojo` the `Hasher` trait with Mojito's requirement set
   (R25); the reflective `__hash__` default is still synthesized by the
   compiler (R1481). The compiler
   instantiates the `_update_with_simd` template per hashed vector type, which
@@ -335,7 +335,7 @@ point, as upstream's toolchain does.
   `TemporaryDirectory`; `_get_random_name` reads `/dev/urandom` until
   `std.random` lands).
 - `std/ffi/__init__.mojo` — the `c_*` scalar aliases, the `external_call`
-  builtin's import home, `CStringSlice` (declared in `std/string.mojo`, which
+  builtin's import home, `CStringSpan` (declared in `std/string.mojo`, which
   loads first) and `get_errno` re-exports.
 - `std/sys/info.mojo` — upstream's `CompilationTarget` (`current`,
   `_unknown`, `_has_feature`, the `has_*` x86, Neon, and RISC-V queries,

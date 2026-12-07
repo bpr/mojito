@@ -8,8 +8,8 @@
 # `List[String]` `StringSpan.split` does (R189), and the bundled
 # `format_to_comptime` parses its template at run time (R425).
 #
-# Omitted: `as_c_string_span` and `as_c_string_slice` (R222), and the
-# `ConvertibleToPython` conformance with `to_python_object` (R1455).
+# Omitted: the `ConvertibleToPython` conformance with `to_python_object`
+# (R1455).
 """Implements the StringLiteral struct.
 
 These are Mojo built-ins, so you don't need to import them.
@@ -21,6 +21,7 @@ from std.builtin.int import IntableRaising
 from std.span import Span
 from std.collections.optional import Optional
 from std.string import (
+    CStringSpan,
     PathLike,
     StaticString,
     String,
@@ -283,18 +284,17 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         """
         return __mlir_op.`pop.string.address`(self.value)
 
-    @doc_hidden
-    @inline(.nodebug)
-    @deprecated(use=ptr)
-    def unsafe_ptr(
+    @inline(.always)
+    def as_c_string_span(
         self,
-    ) -> Pointer[Byte, ImmStaticOrigin]:
-        """Get a pointer to the underlying data.
+    ) -> CStringSpan[ImmStaticOrigin]:
+        """Return a `CStringSpan` to the underlying memory of the string.
 
         Returns:
-            The pointer to the data.
+            The `CStringSpan` of the string.
         """
-        return self.ptr()
+        # Safety: StringLiteral is guaranteed to be nul-terminated.
+        return CStringSpan(unsafe_from_ptr=self.ptr().unsafe_bitcast[Int8]())
 
     @inline(.nodebug)
     def as_string_slice(self) -> StaticString:

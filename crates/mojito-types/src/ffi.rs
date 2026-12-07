@@ -39,7 +39,7 @@ pub enum CType {
     OffT,
     /// `double`.
     Double,
-    /// `const char *`: a NUL-terminated string (a `CStringSlice` or a
+    /// `const char *`: a NUL-terminated string (a `CStringSpan` or a
     /// `Pointer` to `Int8`/`UInt8` bytes).
     ConstCharPtr,
     /// `char *`: a byte buffer the callee writes, or a NUL-terminated
@@ -95,7 +95,7 @@ impl CType {
             Self::Double => format!("a C double ({})", LangItem::Float64.name()),
             Self::ConstCharPtr => format!(
                 "a C string ({} or {pointer}[{}]/{pointer}[{}])",
-                LangItem::CStringSlice.name(),
+                LangItem::CStringSpan.name(),
                 LangItem::Int8.name(),
                 LangItem::UInt8.name()
             ),
@@ -346,7 +346,7 @@ pub fn callee_names() -> String {
 /// Integer kinds take `Int`, `UInt`, `Bool`, an integer literal, or any
 /// width-1 integer SIMD scalar (the backends resize to the C width); pointer
 /// kinds take any `Pointer` (a byte element for `const char *`) or the
-/// `CStringSlice` view struct.
+/// `CStringSpan` view struct.
 pub fn accepts_arg(kind: CType, ty: &Ty) -> bool {
     match kind {
         CType::Int | CType::UInt | CType::SizeT | CType::SSizeT | CType::OffT => {
@@ -354,12 +354,12 @@ pub fn accepts_arg(kind: CType, ty: &Ty) -> bool {
         }
         CType::ConstCharPtr => match ty.kind() {
             kind if let Some(element) = kind.pointer_element() => is_byte(element),
-            TyKind::Struct(name, _) => is_c_string_slice_struct(name),
+            TyKind::Struct(name, _) => is_c_string_span_struct(name),
             _ => false,
         },
         CType::CharPtr | CType::VoidPtr | CType::IntPtr => match ty.kind() {
             kind if kind.is_pointer() => true,
-            TyKind::Struct(name, _) => is_c_string_slice_struct(name),
+            TyKind::Struct(name, _) => is_c_string_span_struct(name),
             _ => false,
         },
         CType::Double => ty.is_float64() || matches!(scalar_simd_dtype(ty), Some(Dtype::Float64)),
@@ -389,10 +389,10 @@ pub fn accepts_ret(kind: CType, ty: &Ty) -> bool {
     }
 }
 
-/// Whether `name` is the stdlib `CStringSlice` view (qualified or bare),
+/// Whether `name` is the stdlib `CStringSpan` view (qualified or bare),
 /// or an elaborated instance of it.
-pub fn is_c_string_slice_struct(name: &str) -> bool {
-    let declared = LangItem::CStringSlice.name();
+pub fn is_c_string_span_struct(name: &str) -> bool {
+    let declared = LangItem::CStringSpan.name();
     let name = struct_template(name);
     name == declared
         || name
@@ -466,7 +466,7 @@ mod tests {
         assert!(accepts_arg(
             CType::ConstCharPtr,
             &Ty::new(TyKind::Struct(
-                SymbolRef::new("__module$std$ffi$CStringSlice"),
+                SymbolRef::new("__module$std$ffi$CStringSpan"),
                 Vec::new()
             ))
         ));

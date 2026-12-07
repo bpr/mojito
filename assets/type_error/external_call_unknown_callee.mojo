@@ -6,5 +6,5 @@ from std.ffi import c_int, external_call
 
 def main():
     var command = String("true")
-    var status = external_call["system", c_int](command.as_c_string_slice())
+    var status = external_call["system", c_int](command.as_c_string_span())
     print(Int(status))

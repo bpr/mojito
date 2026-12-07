@@ -8730,7 +8730,7 @@ fn spread_pack_and_external_call_operands_are_values() {
     // elements borrowed through the pack type's origin, and
     // `external_call` hands the C function its loaded operands: neither
     // keeps a place-table entry.
-    let src = "from std.ffi import c_size_t, external_call\n\ndef show[*Ts: Writable](*args: *Ts):\n    comptime for i in range(args.__len__()):\n        print(args[i])\n\ndef fwd[*Ts: Writable](*args: *Ts):\n    show(*args)\n\ndef main():\n    fwd(1, \"two\")\n    var text = String(\"hello\")\n    var view = text.as_c_string_slice()\n    print(external_call[\"strlen\", c_size_t](view))\n";
+    let src = "from std.ffi import c_size_t, external_call\n\ndef show[*Ts: Writable](*args: *Ts):\n    comptime for i in range(args.__len__()):\n        print(args[i])\n\ndef fwd[*Ts: Writable](*args: *Ts):\n    show(*args)\n\ndef main():\n    fwd(1, \"two\")\n    var text = String(\"hello\")\n    var view = text.as_c_string_span()\n    print(external_call[\"strlen\", c_size_t](view))\n";
     let compiled = Compiler::default()
         .compile_source(src, Path::new("mir_test.mojo"))
         .expect("compile");

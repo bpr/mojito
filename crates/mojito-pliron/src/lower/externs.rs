@@ -3,7 +3,7 @@
 //! on-demand `llvm.func` declaration. Integer operands and results resize
 //! between the checked scalar width and the C width; pointer operands are
 //! the checked `Pointer` value or the single pointer field of a
-//! `CStringSlice` view.
+//! `CStringSpan` view.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -98,7 +98,7 @@ impl FnLowering<'_> {
     }
 
     /// A checked `Pointer` value, or the pointer field of a one-pointer view
-    /// struct (`CStringSlice`) loaded from its storage.
+    /// struct (`CStringSpan`) loaded from its storage.
     fn c_pointer_operand(
         &mut self,
         ctx: &mut Context,

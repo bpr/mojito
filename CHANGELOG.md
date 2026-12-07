@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The bundled library drops the APIs upstream `924d81e04c` and
+  `5913af2376` removed, and gains their replacements: `CStringSpan`, ported
+  with upstream's `c_char` view, `unsafe_from_ptr=` and raising span
+  initializers, `ptr()`, and `as_bytes()`, replaces `CStringSlice`;
+  `String.as_c_string_span()` and the new `StringLiteral.as_c_string_span()`
+  replace `as_c_string_slice()`; `hash_bytes(ImmSpan[Byte, _])` replaces the
+  pointer-and-length `hash()`, and `hash_seeded_bytes` takes a span too;
+  `ptr()` alone remains on `OwnedPointer`; and `Tuple` and `VariadicPack`
+  drop `element_types` for `Ts`. `StringLiteral.unsafe_ptr()`, the free
+  `is_triple`, and `isspace` go as well, and the prelude exports `ImmSpan`,
+  `MutSpan`, and `hash_bytes` as upstream's does. Five fixtures the pin
+  rejected compile there again (R2920, R222).
 - The bundled library's type parameters take the pin's `PascalCase`
   keywords and its value and origin parameters `snake_case` ones, as since
   upstream `58a4fb708b` and `c2967fbee3`: `rebind[DestType=Int](x)` and

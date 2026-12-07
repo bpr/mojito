@@ -5,7 +5,7 @@
 # `_os`, `__triple`, `__triple_arch`, `__arch`, `_is_arch`,
 # `_is_triple_arch`), `default_compile_options`, its x86, Neon, and RISC-V
 # feature queries, the platform, Apple, accelerator, and OS predicates,
-# the free `is_triple`, `is_apple_m5`, `is_gpu`, `is_nvidia_gpu`,
+# `is_apple_m5`, `is_gpu`, `is_nvidia_gpu`,
 # `is_amd_gpu`, `is_apple_gpu`, the AMD architecture families,
 # `is_32bit`, `is_64bit`, `simd_bit_width`, `simd_byte_width`,
 # `stdlib_plugin`, `size_of`, `align_of`, `bit_width_of`, and
@@ -719,24 +719,6 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             True if the host operating system is macOS and False otherwise.
         """
         return Self._os() in ["darwin", "macosx"]
-
-@inline(.nodebug)
-@deprecated("use CompilationTarget.is_triple instead")
-def is_triple[
-    name: StringLiteral, target: CompilationTarget = CompilationTarget.current()
-]() -> Bool:
-    """Returns True if the target triple of the compiler matches the input and
-    False otherwise.
-
-    Parameters:
-      name: The name of the triple value.
-      target: The triple value to be checked against.
-
-    Returns:
-        True if the triple matches and False otherwise.
-    """
-    return target.is_triple[name]()
-
 
 @inline(.nodebug)
 def is_apple_m5() -> Bool:

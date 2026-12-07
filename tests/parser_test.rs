@@ -1762,7 +1762,7 @@ fn parses_associated_type_annotation() {
 #[test]
 fn parses_dependent_indexed_type_projection_structurally() {
     let program = parse(
-        "def outer():\n    var values = (1, True)\n    def visit[index: Int](value: values.element_types[index + 1]):\n        pass\n",
+        "def outer():\n    var values = (1, True)\n    def visit[index: Int](value: values.Ts[index + 1]):\n        pass\n",
     );
     let StmtKind::Def { body, .. } = &program[0].kind else {
         panic!("expected outer def");
@@ -1775,7 +1775,7 @@ fn parses_dependent_indexed_type_projection_structurally() {
         Expr::from(ExprKind::Index {
             object: bx(ExprKind::Member {
                 object: ident("values"),
-                field: "element_types".into(),
+                field: "Ts".into(),
             }),
             index: bx(ExprKind::Infix(InfixOp::Add, ident("index"), int(1))),
         })

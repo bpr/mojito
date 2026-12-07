@@ -55,7 +55,7 @@ struct _DirHandle:
         if not isdir(path):
             raise Error(String("the directory '") + path + "' does not exist")
         var handle = external_call["opendir", Pointer[UInt8, MutUntrackedOrigin]](
-            path.as_c_string_slice()
+            path.as_c_string_span()
         )
         if Int(handle) == 0:
             var err = get_errno()
@@ -166,7 +166,7 @@ def abort(message: String) -> Never:
 
 def remove[PathLike: stdPathLike](path: PathLike) raises:
     var fspath = path.__fspath__()
-    var error = external_call["unlink", Int32](fspath.as_c_string_slice())
+    var error = external_call["unlink", Int32](fspath.as_c_string_span())
     if error != 0:
         var err = get_errno()
         raise Error(String("Can not remove file: ") + fspath + " Err: " + String(err))
@@ -178,7 +178,7 @@ def unlink[PathLike: stdPathLike](path: PathLike) raises:
 
 def mkdir[PathLike: stdPathLike](path: PathLike, mode: Int = 0o777) raises:
     var fspath = path.__fspath__()
-    var error = external_call["mkdir", Int32](fspath.as_c_string_slice(), mode)
+    var error = external_call["mkdir", Int32](fspath.as_c_string_span(), mode)
     if error != 0:
         var err = get_errno()
         raise Error(String("Can not create directory: ") + fspath + " Err: " + String(err))
@@ -217,7 +217,7 @@ def makedirs[
 
 def rmdir[PathLike: stdPathLike](path: PathLike) raises:
     var fspath = path.__fspath__()
-    var error = external_call["rmdir", Int32](fspath.as_c_string_slice())
+    var error = external_call["rmdir", Int32](fspath.as_c_string_span())
     if error != 0:
         var err = get_errno()
         raise Error(String("Can not remove directory: ") + fspath + " Err: " + String(err))

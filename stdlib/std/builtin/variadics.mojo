@@ -45,8 +45,7 @@
 # differs from upstream's:
 # - the `Copyable` conformance has no `else` message, and
 #   `consume_elements` spells its `where ... else` message in the tuple
-#   form (R1115);
-# - `element_types` has no `@deprecated(use=Ts)` (R1925).
+#   form (R1115).
 from std.builtin.constrained import _constrained_conforms_to
 from std.builtin.reversed import reversed
 from std.collections.optional import Optional
@@ -667,10 +666,6 @@ struct VariadicPack[
         is_owned: Whether the elements are owned by the pack. If so, the pack
                   will release the elements when it is destroyed.
         Ts: The list of types held by the argument pack.
-    """
-
-    comptime element_types = Self.Ts
-    """The list of types held by the argument pack. Deprecated alias for `Ts`.
     """
 
     comptime _mlir_type = __mlir_type[

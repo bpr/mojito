@@ -175,8 +175,8 @@ lang_item_table! {
         TString => "std.format.tstring", "TString", Struct;
         Span => "std.span", "Span", Struct;
         StringSpan => "std.string", "StringSpan", Struct;
-        CStringSlice => "std.string", "CStringSlice", Struct,
-            "__module$std$string$CStringSlice";
+        CStringSpan => "std.string", "CStringSpan", Struct,
+            "__module$std$string$CStringSpan";
         Slice => "std.builtin.builtin_slice", "Slice", Struct;
         String => "std.string", "String", Struct, "__module$std$string$String";
         Variant => "std.utils.variant", "Variant", Struct,

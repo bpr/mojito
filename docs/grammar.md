@@ -1376,7 +1376,7 @@ own forms:
   and `` __mlir_type.`!kgen.none` ``).
 - A subscript of a `NAME` other than `Self` applies it (`Pair[Int]`,
   `tl[1]`). On any other base, one compile-time value is a dependent
-  projection (`Self[0]`, `M.Buf[3]`, `values.element_types[i]`), and any
+  projection (`Self[0]`, `M.Buf[3]`, `values.Ts[i]`), and any
   other list applies a member (`M.A[1, 2]`).
 - `type_of(expression)` is the type of its operand.
 - A `def` function type and a `__generator_type` are the type they spell;

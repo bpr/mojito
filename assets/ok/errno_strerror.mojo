@@ -16,6 +16,6 @@ def main():
     except e:
         print(e)
     var missing = String("mojito_missing_dir")
-    var status = external_call["rmdir", Int32](missing.as_c_string_slice())
+    var status = external_call["rmdir", Int32](missing.as_c_string_span())
     var err = get_errno()
     print(Int(status), String(err), err == ErrNo(2), err != ErrNo(9))

@@ -236,8 +236,8 @@ fn keyed_ahasher_matches_the_audited_head() {
 
 #[test]
 fn bytes_hash_overloads_match_the_audited_head() {
-    // `hash(bytes, n)` over an `ImmPointer[UInt8, _]` and `hash_seeded_bytes`
-    // agree with hashing the String those bytes spell.
+    // `hash_bytes` and `hash_seeded_bytes` over an `ImmSpan[Byte, _]` agree
+    // with hashing the String those bytes spell.
     let directory = TempDir::new();
     let main = directory.write(
         "main.mojo",

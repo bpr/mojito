@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2955**.
+Next free ID: **R2956**.
 
 ## Ordered Work
 
@@ -1450,6 +1450,13 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Mojito already invalidates `List.unsafe_ptr()` across `append` with
     the pin's text, so the analysis exists and the library's signatures
     are the lever.
+  - Probe: `var c = s.as_c_string_span(); s += "x"; print(c)` prints
+    `hello`, where the pin reports "use of invalidated interior reference
+    's["bytes"]'". The bundled signature already names the interior
+    (`CStringSpan[ImmOrigin(origin_of(self)._get_owned_interior["bytes"])]`),
+    so a struct value whose origin parameter is an interior is not
+    invalidated, where a pointer is. The same holds for
+    `c == s.as_c_string_span()`, which the pin rejects.
   - A fixture whose program the pin now refuses moves to
     `assets/ownership_error`.
   - Depends on nothing.
@@ -2797,6 +2804,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: declare `as_unsafe_any_origin` in `std/memory/pointer.mojo`;
     `print(Pointer(to=x).as_unsafe_any_origin()[])` then prints `5`, as
     at the pin.
+  - Probe: the bundled `CStringSpan` omits upstream's
+    `as_unsafe_any_origin`, which calls the pointer's
+    (`stdlib/std/string.mojo`).
   - Lever: the mutability becomes a `LitOriginMut`-like slot, substituted
     as `Origin::Param` is.
   - Probe: the line above.
@@ -3754,6 +3764,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `StaticTuple` omit upstream's `DevicePassable` conformance, a trait
     with `@staticmethod` requirements; `StaticTuple` also omits
     `_to_device_type` and the static `get_type_name`.
+  - Probe: the bundled `CStringSpan` omits upstream's `UnsafeNicheable`
+    conformance and its static `niche_count` (`stdlib/std/string.mojo`).
   - Probe: a trait requiring `@staticmethod def __getattr_param__[name:
     StaticString]() -> Int`, read as `T.ab` over `T: HasStatic`, runs
     through the hook at the pin.
@@ -4455,6 +4467,13 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     explicit compile-time parameter names only for an overload with no
     run-time parameter (`SignatureKey::with_parameter_names`, R1550), and
     never their kinds.
+  - Probe: in `struct V[origin: ImmOrigin]`, `__eq__(self, rhs_same:
+    Self)` beside `__eq__(self, rhs: V)` both key `__eq__$ov$Self`, since
+    origins erase from the key, and the `rhs=` call fails "leaves out an
+    argument the call cannot fill". The bundled `CStringSpan` declares
+    only the `Self` overloads, so two views of different origins do not
+    compare as at the pin (`stdlib/std/string.mojo`); on landing, take
+    back upstream's pair.
   - Probe: a struct's `comptime ONE = P(Int(1))` over `__init__(out self,
     x: Int)` beside `__init__(out self, *xs: Int)`
     (`target/probes/R2741/p4.mojo`) fails "not an associated comptime
@@ -7303,11 +7322,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 - [ ] **R1925 A decorator before a struct's `comptime` member is a parse
   error**
 
-  `@deprecated(use=Ts)` before `comptime element_types = Self.Ts` stops
-  with "a decorator in a struct body must precede a 'def' method", where
-  the pin accepts it and warns at each use of the member.
-  - Probe: the bundled `VariadicPack` declares `element_types` without
-    upstream's `@deprecated(use=Ts)`.
+  `@deprecated(use=success)` before `comptime SUCCESS = Self.success`
+  stops with "a decorator in a struct body must precede a 'def' method",
+  where the pin accepts it and warns at each use of the member.
+  - Probe: the bundled `ErrNo` declares `SUCCESS` without upstream's
+    `@deprecated(use=success)` (`stdlib/std/sys/_libc_errno.mojo`).
   - Lever: the struct-body parser takes decorators before a `comptime`
     member; the warning itself is R1164's.
   - Probe: a module-level `@deprecated("…")` or `@stable(since="1.0")`
@@ -12621,30 +12640,13 @@ residue found inside a task moves to the task that owns its fix.
   - Update `os_dir_operations.mojo`'s message tests to `kind()` tests,
     `assets/runtime_error/file_open_invalid_mode.mojo`'s `# expect:`, and
     `tests/compiler_test.rs` `template_def_slice_stringify_runs`.
+  - The `conformance/cases.tsv` cases `errno-strerror` and
+    `os-dir-operations` are `output-diff` for the raise texts; return them
+    to `run`.
   - Probe: `try: os.remove(path) except e: if e.kind() != .not_found:
     raise e`.
   - Depends on R2093.
   - Model: Opus, Planned.
-
-- [ ] **R2920 The bundled library still declares APIs the pin removed**
-
-  Upstream `924d81e04c` and `5913af2376` (2026-11) removed the APIs
-  deprecated in Mojo 1.2 and earlier.
-  - The ones Mojito bundles: the `UnsafePointer` alias, `CStringSlice`
-    and `as_c_string_slice()` (now `CStringSpan` and
-    `as_c_string_span()`), `unsafe_ptr()` on `OwnedPointer` and
-    `ArcPointer` (now `ptr()`), the pointer-and-length `hash()` overload
-    (now `hash_bytes()`), and `Tuple.element_types`.
-  - Fixtures the pin rejects for it: `assets/ok/errno_strerror.mojo`,
-    `os_dir_operations.mojo`, `external_call_write_stdout.mojo`,
-    `owned_pointer_api.mojo`, and `hashlib_bytes_hash.mojo`, and
-    `assets/type_error/external_call_unknown_callee.mojo`.
-  - Add each replacement, respell the library and the fixtures, then
-    delete the removed name.
-  - The `conformance/cases.tsv` case `tuple-consume-elements` (`Ts` for
-    `element_types`) is `mojito-only` until then.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2925 The `hash` package exports `default_hasher`, where the pin's
   exports `DefaultHasher`**
@@ -13143,25 +13145,6 @@ residue found inside a task moves to the task that owns its fix.
     (the notes in `stdlib/std/builtin/string_literal.mojo` and
     `stdlib/std/string.mojo`).
   - Drop `is_bundled_kgen_string_source`'s address gate.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R222 `CStringSlice` views `Byte` elements instead of `c_char`**
-
-  Problem: upstream's `CStringSlice` views `c_char` elements, Mojito's views
-  `Byte`.
-  - Upstream's type is now `CStringSpan`, built `CStringSpan(unsafe_from_ptr=
-    ptr.unsafe_bitcast[c_char]())`; the bundled `CStringSlice` has only the
-    `String` initializer.
-  - Probe: `"ab".as_c_string_span()` and its deprecated
-    `as_c_string_slice()` are unported for that reason, where the pin's
-    `len(…)` prints `2` (found while landing R1655).
-  - Probe: `var s = String("hello"); var c = s.as_c_string_span()` prints
-    `5 True 5` at the pin for `len(c)`, whether `s.unsafe_ptr()` is
-    unchanged, and `s.capacity_bytes()`: the literal's
-    `FLAG_HAS_NUL_TERMINATOR` keeps the String static. The bundled
-    `as_c_string_slice()` does the same; add the probe as an `assets/ok`
-    fixture when the name lands (found while landing R2604).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

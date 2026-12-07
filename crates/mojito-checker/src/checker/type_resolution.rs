@@ -1350,7 +1350,7 @@ impl Checker {
                 return applied.ok_or_else(dependent_indexing_unsupported);
             }
             // `C.IteratorType[..]` over a bounded type parameter or another
-            // base; a base that names no type (`values.element_types` over a
+            // base; a base that names no type (`values.Ts` over a
             // value binding) falls through to dependent sequence indexing.
             ExprKind::Member { object, field } => {
                 self.member_index_application(object, field, index)?
@@ -2738,9 +2738,9 @@ impl Checker {
             _ => self.emit_expr_type(object)?,
         };
 
-        // Public Tuple exposes its concrete element pack as `element_types`.
-        // Use the checked nominal arguments, never its generated symbol text.
-        if (name == "element_types" || name == "Ts")
+        // Public Tuple exposes its concrete element pack as `Ts`. Use the
+        // checked nominal arguments, never its generated symbol text.
+        if name == "Ts"
             && let Some(elements) = tuple_elements(&base_ty)
         {
             return Ok(elements.into_iter().cloned().collect());

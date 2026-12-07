@@ -73,7 +73,7 @@ while-loop	run	assets/ok/while.mojo
 control-break-continue	run	conformance/fixtures/control_break_continue.mojo
 tuple-values	run	conformance/fixtures/tuple_values.mojo
 noncopyable-tuple-element-transfer	reject	conformance/fixtures/noncopyable_tuple_element_transfer.mojo
-tuple-consume-elements	mojito-only	conformance/fixtures/tuple_consume_elements.mojo
+tuple-consume-elements	run	conformance/fixtures/tuple_consume_elements.mojo
 tuple-move-transforms	run	conformance/fixtures/tuple_move_transforms.mojo
 current-parameter-indexing	run	conformance/fixtures/current_parameter_indexing.mojo
 list-values	run	conformance/fixtures/list_values.mojo
@@ -301,7 +301,7 @@ container-hashable	mojito-only	assets/ok/container_hashable.mojo
 list-element-not-hashable	reject	assets/type_error/list_element_not_hashable.mojo
 hashlib-keyed-ahasher	run	assets/ok/hashlib_keyed_ahasher.mojo
 set-repr-keyed-hasher	mojito-only	conformance/fixtures/set_repr_keyed_hasher.mojo
-hashlib-bytes-hash	mojito-only	assets/ok/hashlib_bytes_hash.mojo
+hashlib-bytes-hash	run	assets/ok/hashlib_bytes_hash.mojo
 pointer-placeholder-parameter	run	assets/ok/pointer_placeholder_parameter.mojo
 pointer-placeholder-immutable-write	reject	assets/type_error/pointer_placeholder_immutable_write.mojo
 pointer-placeholder-mutable-forward	reject	assets/type_error/pointer_placeholder_mutable_forward.mojo
@@ -413,11 +413,12 @@ nested-type-name-spellings	mojito-only	conformance/fixtures/nested_type_name_spe
 dict-movable-only-elements	run	assets/ok/dict_movable_only_elements.mojo
 list-unsafe-uninit-length	run	assets/ok/list_unsafe_uninit_length.mojo
 os-path-functions	run	assets/ok/os_path_functions.mojo
-os-dir-operations	mojito-only	assets/ok/os_dir_operations.mojo
+os-dir-operations	output-diff	assets/ok/os_dir_operations.mojo
 env-roundtrip	run	assets/ok/env_roundtrip.mojo
-errno-strerror	mojito-only	assets/ok/errno_strerror.mojo
+errno-strerror	output-diff	assets/ok/errno_strerror.mojo
 io-error-kind	run	assets/ok/io_error_kind.mojo
-external-call-write-stdout	mojito-only	assets/ok/external_call_write_stdout.mojo
+external-call-write-stdout	run	assets/ok/external_call_write_stdout.mojo
+c-string-span-views	run	assets/ok/c_string_span_views.mojo
 with-enter-only	run	assets/ok/with_enter_only.mojo
 with-exit-error-swallow	run	assets/ok/with_exit_error_swallow.mojo
 with-multiple-dependent	run	assets/ok/with_multiple_dependent.mojo

@@ -83,6 +83,15 @@ Parameters:
 """
 
 
+comptime ImmSpan[T: AnyType, origin: ImmOrigin] = Span[T, origin]
+"""A span providing read-only access to its elements.
+
+Parameters:
+    T: The type of the elements in the span.
+    origin: The origin of the span.
+"""
+
+
 struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     Boolable,
     ImplicitlyCopyable,

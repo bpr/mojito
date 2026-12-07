@@ -29,9 +29,9 @@ comptime c_double = Float64
 comptime c_pid_t = Int
 
 
-# `CStringSlice` is declared beside `StringSpan` in `std.string` (this module
-# loads before it) and re-exported here under upstream's import path.
-from std.string import CStringSlice
+# `CStringSpan` is declared beside `StringSpan` in `std.string`, which
+# loads first, and re-exported here under upstream's import path.
+from std.string import CStringSpan
 
 # `errno` access lives with the libc vocabulary in `std.sys._libc_errno` and
 # is re-exported here as upstream does.

@@ -1,6 +1,6 @@
 # The OwnedPointer surface with current Mojo's naming: by-value, copying
 # (`copy_value=`, a borrowed non-implicitly-copyable value, `other=`)
-# construction, the `p[]` dereference, `ptr()`/`unsafe_ptr()` views,
+# construction, the `p[]` dereference, `ptr()` views,
 # `into_inner` (never the pre-rename `take`), and a conditional destructor (a
 # linear pointee makes the OwnedPointer itself linear).
 from std.memory import OwnedPointer, Allocation, Layout, alloc, dealloc
@@ -19,14 +19,14 @@ struct Res(Copyable):
 
 def main():
     var p = OwnedPointer[Int](41)
-    var view = p.unsafe_ptr()
+    var view = p.ptr()
     view[0] += 1
     print("deref", view[0])
     print("inner", p^.into_inner())
 
     # implicit drop runs the pointee destructor exactly once
     var r = OwnedPointer[Res](Res(9))
-    var rview = r.unsafe_ptr()
+    var rview = r.ptr()
     print("held", rview[0].id)
     print("done")
 

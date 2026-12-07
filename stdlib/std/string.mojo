@@ -25,6 +25,7 @@ from std.collections.list import List
 from std.collections.optional import Optional
 from std.builtin.builtin_slice import ContiguousSlice
 from std.span import Span
+from std.memory.pointer import ImmPointer
 
 from std.builtin.floatable import FloatableRaising
 from std.builtin.int import IntableRaising
@@ -1223,10 +1224,6 @@ struct String(
     def is_ascii_whitespace(self) -> Bool:
         return StringSpan(self).is_ascii_whitespace()
 
-    @deprecated(use=is_ascii_whitespace)
-    def isspace(self) -> Bool:
-        return self.is_ascii_whitespace()
-
     def is_ascii_digit(self) -> Bool:
         return StringSpan(self).is_ascii_digit()
 
@@ -1282,13 +1279,17 @@ struct String(
     # string and every mutation may overwrite it, so the view is taken fresh
     # at each call site) and views the buffer as `c_char` bytes.
     @inline(.always)
-    def as_c_string_slice(mut self) -> CStringSlice[origin_of(self)]:
+    def as_c_string_span(
+        mut self,
+    ) -> CStringSpan[ImmOrigin(origin_of(self)._get_owned_interior["bytes"])]:
         if not self._has_nul_terminator():
             var length = self.byte_length()
             var ptr = self.unsafe_ptr_mut(capacity=length + 1)
             ptr[length] = 0
             self._set_nul_terminated()
-        return CStringSlice(self)
+        return CStringSpan(
+            unsafe_from_ptr=self.unsafe_ptr().unsafe_bitcast[Int8]().as_imm()
+        )
 
     # `os.PathLike`: a String is its own filesystem path.
     @inline(.nodebug)
@@ -2099,10 +2100,6 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
                 return False
             at += width
         return self._size > 0
-
-    @deprecated(use=is_ascii_whitespace)
-    def isspace(self) -> Bool:
-        return self.is_ascii_whitespace()
 
     def is_ascii_digit(self) -> Bool:
         var i = 0
@@ -3121,26 +3118,117 @@ struct _BytesIter[
 
 
 
-# Upstream's `CStringSlice` (std.ffi, re-exported there): a view over the
-# NUL-terminated bytes of a String, the argument C-string parameters take.
-# `String.as_c_string_slice()` writes the terminator and mints the view; the
-# constructor itself does not, so it is not `@implicit`. Mojito views `Byte`
-# rather than upstream's `c_char` (`Int8`) elements.
-struct CStringSlice[mut: Bool, //, origin: Origin[mut=mut]](
-    ImplicitlyCopyable, Movable, Sized, Writable
+# Upstream's `_unsafe_strlen` (`std/collections/string/string_span.mojo`).
+def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.max) -> Int:
+    var offset = 0
+    while offset < max and ptr[unsafe_offset=offset]:
+        offset += 1
+    return offset
+
+
+# Upstream's `std/ffi/cstring.mojo`: `_validate_bytes` and `CStringSpan`,
+# a view over a NUL-terminated `c_char` sequence (`const char*`), the
+# argument C-string parameters take. They are declared here, beside
+# `StringSpan`, so `String.as_c_string_span()` names the view without
+# importing `std.ffi`, which imports this module and re-exports
+# `CStringSpan` under upstream's path; `c_char` is spelled `Int8`.
+# A span's pointer names the span's element interior, where upstream's names
+# its origin, so the initializers from a span cast it back. `__eq__` and
+# `__ne__` take `Self`, where upstream's also compare a view of another
+# origin: the two overloads would share one overload key (R105).
+# Omitted: `@__transparent_wrapper`, the `UnsafeNicheable` conformance with
+# `niche_count` (R942), and `as_unsafe_any_origin` (R2384).
+@inline(.always)
+def _validate_bytes(slice: Span[Byte, _]) raises:
+    var length = Int(_unsafe_strlen(slice.unsafe_ptr(), Int(len(slice))))
+    if length == len(slice) - 1:
+        return
+    elif length == 0 or length == len(slice):
+        raise Error("CStringSpan is not nul-terminated")
+    else:
+        raise Error("CStringSpan has interior nul byte")
+
+
+struct CStringSpan[origin: ImmOrigin](
+    Equatable,
+    ImplicitlyCopyable,
+    Sized,
+    TrivialRegisterPassable,
+    Writable,
 ):
-    var _data: Pointer[Byte, Self.origin._get_owned_interior["bytes"]]
+    comptime _PointerType = Pointer[Int8, Self.origin]
 
-    def __init__(out self, ref [Self.origin] src: String):
-        self._data = src.unsafe_ptr().unsafe_origin_cast[
-            origin._get_owned_interior["bytes"]
-        ]()
+    var _data: Self._PointerType
 
-    def unsafe_ptr(self) -> Pointer[Byte, Self.origin._get_owned_interior["bytes"]]:
-        return self._data
+    @inline(.always)
+    def __init__(
+        out self,
+        *,
+        unsafe_from_ptr: Pointer[Int8, Self.origin],
+    ):
+        self._data = unsafe_from_ptr
 
+    @inline(.always)
+    def __init__(out self, span: StringSpan[Self.origin]) raises:
+        _validate_bytes(span.as_bytes())
+        self._data = (
+            span.as_bytes()
+            .unsafe_ptr()
+            .unsafe_bitcast[Int8]()
+            .unsafe_origin_cast[Self.origin]()
+        )
+
+    @inline(.always)
+    def __init__(out self, span: Span[Byte, Self.origin]) raises:
+        _validate_bytes(span)
+        self._data = (
+            span.unsafe_ptr()
+            .unsafe_bitcast[Int8]()
+            .unsafe_origin_cast[Self.origin]()
+        )
+
+    @inline(.always)
+    def __eq__(self, rhs: Self) -> Bool:
+        var a = self.ptr()
+        var b = rhs.ptr()
+        if a == b:
+            return True
+
+        while a[] == b[]:
+            if a[] == Int8(0):
+                return True
+            a = a.unsafe_offset(1)
+            b = b.unsafe_offset(1)
+        return False
+
+    @inline(.always)
+    def __ne__(self, rhs: Self) -> Bool:
+        return not (self == rhs)
+
+    @inline(.always)
     def __len__(self) -> Int:
-        return Int(external_call["strlen", UInt](self._data))
+        return Int(_unsafe_strlen(self._data.unsafe_bitcast[Byte]()))
 
     def write_to(self, mut writer: Some[Writer]):
-        writer.write(String(unsafe_from_utf8_ptr=self._data))
+        writer.write_string(StringSpan(unsafe_from_utf8=self.as_bytes()))
+
+    def write_repr_to(self, mut writer: Some[Writer]):
+        t"CStringSpan({self.as_bytes_with_nul()})".write_to(writer)
+
+    @inline(.always)
+    def ptr(self) -> Pointer[Int8, Self.origin]:
+        return self._data
+
+    @inline(.always)
+    def as_bytes(self) -> Span[Byte, Self.origin]:
+        return Span[Byte, Self.origin](
+            unsafe_ptr=self._data.unsafe_bitcast[Byte](),
+            length=len(self),
+        )
+
+    @inline(.always)
+    def as_bytes_with_nul(self) -> Span[Byte, Self.origin]:
+        return Span[Byte, Self.origin](
+            unsafe_ptr=self._data.unsafe_bitcast[Byte](),
+            length=len(self) + 1,
+        )

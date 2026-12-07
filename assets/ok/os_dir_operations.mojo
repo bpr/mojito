@@ -10,7 +10,7 @@ from std.os.path import exists, isdir, isfile, join
 def _random_digits(count: Int) raises -> String:
     var device = String("/dev/urandom")
     var fd = external_call["open", c_int, num_fixed_args=2](
-        device.as_c_string_slice(), c_int(0), c_int(0)
+        device.as_c_string_span(), c_int(0), c_int(0)
     )
     if Int(fd) < 0:
         raise Error("cannot open /dev/urandom")
@@ -29,7 +29,7 @@ def _random_digits(count: Int) raises -> String:
 def _touch(var path: String) raises:
     # open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644) then close.
     var fd = external_call["open", c_int, num_fixed_args=2](
-        path.as_c_string_slice(), c_int(0o1101), c_int(0o644)
+        path.as_c_string_span(), c_int(0o1101), c_int(0o644)
     )
     if Int(fd) < 0:
         raise Error("cannot create the marker file")

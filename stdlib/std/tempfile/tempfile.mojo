@@ -20,7 +20,7 @@ comptime _NAME_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 def _get_random_name(size: Int = 8) -> String:
     var device = String("/dev/urandom")
     var fd = external_call["open", c_int, num_fixed_args=2](
-        device.as_c_string_slice(), c_int(0), c_int(0)
+        device.as_c_string_span(), c_int(0), c_int(0)
     )
     if Int(fd) < 0:
         abort("cannot open /dev/urandom")

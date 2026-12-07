@@ -645,7 +645,7 @@ assets/type_error/explicit_destroy_temporary_abandoned_on_raise.mojo	compile-rej
 assets/type_error/explicit_destroy_transfer_abandoned_on_raise.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
 assets/type_error/explicit_destroy_unconditional_deinitable.mojo	compile-reject	agree	error: @explicit_destroy is not valid on `struct` with unconditional conformance to `Deinitable`
 assets/type_error/external_call_string_argument.mojo	compile-reject	agree	error: function instantiation failed
-assets/type_error/external_call_unknown_callee.mojo	compile-reject	ledgered	error: 'String' value has no attribute 'as_c_string_slice'
+assets/type_error/external_call_unknown_callee.mojo	runs	subset	the pin runs it; Mojito rejects: a callee outside its libc allowlist
 assets/type_error/fieldwise_anytype_field.mojo	compile-reject	agree	error: cannot synthesize fieldwise init because field 'a' has non-copyable and non-movable type 'T'
 assets/type_error/fieldwise_unknown_keyword.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/float32_from_intable.mojo	compile-reject	agree	error: function instantiation failed
