@@ -26,42 +26,35 @@ pub(super) struct InteriorInvalidationState {
 
 /// Forward may-state for interior origins. `active[reference]` is the set of
 /// generations the reference variable may carry on paths reaching this point.
-/// Invalidations are retained only while their generation remains carried
-/// (active or formed); this preserves path correlation when a hidden handle is
-/// refreshed on one branch after an invalidation and another branch keeps the
-/// old, still-valid one.
+/// Invalidations are retained only while their generation remains carried;
+/// this preserves path correlation when one branch refreshes a reference
+/// after invalidating it and another branch keeps the old, still-valid one.
 /// Mojo interior origins are invalidation generations, not exclusive loans:
 /// ordinary reads and element writes may coexist with references into a
 /// container, while a structural mutation makes every matching old
-/// generation stale.
-///
-/// `formed[var]` is the generation a declared variable's type was bound to
-/// at its first initialization since its declaration (empty while declared
-/// but not yet initialized), as upstream's `TrackedAndInteriorLiveness`
-/// forms a `var`'s reference once: a later assignment, even after the value
-/// was moved out, stores into that same type, so a use after an
-/// invalidation of the formed generation is stale whatever was stored since.
-/// A compiler temporary has no declaration and is re-formed by each store.
+/// generation stale. A store replaces the generations its destination
+/// carries, as upstream's `TrackedAndInteriorLiveness` tracks the value a
+/// variable holds: a view reassigned after its container grew carries only
+/// the fresh generation.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct InteriorState {
     active: BTreeMap<VarId, BTreeSet<u32>>,
-    formed: BTreeMap<VarId, BTreeSet<u32>>,
     invalidated: BTreeMap<u32, InteriorInvalidationState>,
 }
 
 impl InteriorState {
-    /// Every reference variable with the generations it carries: those its
-    /// current value may hold and those its declaration formed.
+    /// Every reference variable with the generations its current value may
+    /// hold.
     fn carried(&self) -> impl Iterator<Item = (VarId, &BTreeSet<u32>)> {
         self.active
             .iter()
-            .chain(&self.formed)
             .map(|(var, generations)| (*var, generations))
     }
 
     fn carries(&self, generation: u32) -> bool {
-        self.carried()
-            .any(|(_, generations)| generations.contains(&generation))
+        self.active
+            .values()
+            .any(|generations| generations.contains(&generation))
     }
 }
 
@@ -94,9 +87,6 @@ pub(super) fn join_interior_states(
             .entry(*reference)
             .or_default()
             .extend(generations);
-    }
-    for (var, generations) in &right.formed {
-        left.formed.entry(*var).or_default().extend(generations);
     }
     for (generation, invalidation) in &right.invalidated {
         match left.invalidated.entry(*generation) {
@@ -160,33 +150,13 @@ pub(super) fn transfer_interior_instruction(
                 span_for_reg(f, *dest)
             });
         }
-        // A declaration resets the generation its variable's type forms.
-        MirInstr::DeclareVar { var }
-        | MirInstr::DefVar {
-            var,
-            binding_ty: Some(_),
-            ..
-        } => {
-            let removed = state.formed.insert(*var, BTreeSet::new());
-            forget_uncarried_invalidations(state, removed.unwrap_or_default());
-        }
-        // A declared variable's first initialization forms its generation;
-        // a later store keeps it, beside the stored value's own.
+        // A store replaces the generations its destination carried.
         MirInstr::EstablishLoans {
             reference, marker, ..
         } => {
             remove_active_interior_reference(state, *reference);
-            let fresh = generations.contains_key(&marker.0).then_some(marker.0);
-            let mut active: BTreeSet<u32> = fresh.into_iter().collect();
-            if let Some(formed) = state.formed.get_mut(reference) {
-                if formed.is_empty() {
-                    formed.clone_from(&active);
-                } else {
-                    active.extend(formed.iter().copied());
-                }
-            }
-            if !active.is_empty() {
-                state.active.insert(*reference, active);
+            if generations.contains_key(&marker.0) {
+                state.active.insert(*reference, BTreeSet::from([marker.0]));
             }
         }
         MirInstr::InvalidateInteriors {

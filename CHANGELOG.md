@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A view reassigned after its list grows (`var s = l[0:1]`,
+  `l.append(2)`, `s = l[0:2]`, `print(s[1])`) runs, as at the pin, instead
+  of rejecting its use as an invalidated interior reference: a variable
+  carries the interior generation of the value stored in it last, not the
+  one its first initialization formed. The three fixtures move to
+  `assets/ownership_ok` (R2930).
 - A field or tuple element converts to its holder's origin, at any
   depth, as the pin's `OriginType::covers` walks field and element
   projections: `self.item` returns at `ref[origin_of(self)]`, a view or

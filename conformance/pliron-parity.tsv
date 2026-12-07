@@ -2058,8 +2058,11 @@ assets/ownership_ok/comptime_for_break_continue.mojo	main	exe-differential	sanit
 assets/ownership_ok/comptime_for_loop_carried_refill.mojo	main	exe-differential	sanitized
 assets/ownership_ok/comptime_for_per_iteration_value.mojo	main	exe-differential	sanitized
 assets/ownership_ok/comptime_if_conditional_use_then_after.mojo	main	exe-differential	sanitized
+assets/ownership_ok/def_interior_view_stale_after_reassignment.mojo	main	exe-differential	sanitized
 assets/ownership_ok/dict_mutation_then_break_no_later_use.mojo	main	exe-differential	sanitized
 assets/ownership_ok/dict_value_reads_during_iteration.mojo	main	exe-differential	sanitized
+assets/ownership_ok/list_view_stale_after_move_and_reassignment.mojo	main	exe-differential	sanitized
+assets/ownership_ok/list_view_stale_after_reassignment.mojo	main	exe-differential	sanitized
 assets/ownership_ok/mapping_mutation_after_iteration.mojo	main	exe-differential	sanitized
 assets/ownership_ok/match_payload_ref_before_subject_reassignment.mojo	main	exe-differential	sanitized
 assets/ownership_ok/move_then_reinit.mojo	main	exe-differential	sanitized

@@ -148,21 +148,24 @@ fn structural_list_mutation_invalidates_an_old_element_generation() {
 }
 
 #[test]
-fn a_view_variable_keeps_the_generation_its_first_initialization_formed() {
+fn a_view_variable_carries_the_generation_of_the_value_stored_last() {
     let reassigned = "def main():\n    var l: List[Int] = [1]\n    var s = l[0:1]\n    l.append(2)\n    s = l[0:2]\n    print(s[1])\n";
+    assert!(own_linked(reassigned).is_ok());
+
+    let reassigned_in_loop = "def main():\n    var l: List[Int] = [1]\n    var s = l[0:1]\n    for i in range(3):\n        l.append(i)\n        s = l[0:len(l)]\n    print(s[1])\n";
+    assert!(own_linked(reassigned_in_loop).is_ok());
+
+    let reassigned_on_one_path = "def main():\n    var l: List[Int] = [1]\n    var s = l[0:1]\n    l.append(2)\n    if len(l) > 5:\n        s = l[0:2]\n    print(s[0])\n";
     assert!(matches!(
-        own_linked(reassigned),
+        own_linked(reassigned_on_one_path),
         Err(OwnershipError::InvalidatedInteriorReference { reference, .. }) if reference == "s"
     ));
 
-    let unmutated = "def main():\n    var l: List[Int] = [1, 2]\n    var s = l[0:1]\n    s = l[0:2]\n    print(s[1])\n";
-    assert!(own_linked(unmutated).is_ok());
-
-    let first_initialized_after = "def main():\n    var l: List[Int] = [1]\n    var u = l[0:1]\n    var s: Span[Int, origin_of(l)._get_owned_interior[\"element\"]]\n    l.append(2)\n    s = l[0:2]\n    print(s[1])\n";
-    assert!(own_linked(first_initialized_after).is_ok());
-
-    let redeclared_in_loop = "def main():\n    var l: List[Int] = [1]\n    for i in range(3):\n        l.append(i)\n        var s = l[0:len(l)]\n        print(s[0])\n";
-    assert!(own_linked(redeclared_in_loop).is_ok());
+    let mutated_after_reassignment = "def main():\n    var l: List[Int] = [1]\n    var s = l[0:1]\n    l.append(2)\n    s = l[0:2]\n    l.append(3)\n    print(s[1])\n";
+    assert!(matches!(
+        own_linked(mutated_after_reassignment),
+        Err(OwnershipError::InvalidatedInteriorReference { reference, .. }) if reference == "s"
+    ));
 }
 
 #[test]

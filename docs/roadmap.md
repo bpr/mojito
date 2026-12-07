@@ -1494,19 +1494,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on R2959.
   - Model: Fable, Planned.
 
-- [ ] **R2930 Reassigning a stale interior view is rejected, where the
-  pin now accepts it**
-
-  The pin runs `var s = l[0:1]; l.append(2); s = l[0:2]; print(s[1])`,
-  since the reassignment replaces the stale view before any use. Mojito
-  rejects it as a use of an invalidated interior reference.
-  - Fixtures the pin now runs: `assets/ownership_error/def_interior_view_stale_after_reassignment.mojo`,
-    `list_view_stale_after_move_and_reassignment.mojo`, and
-    `list_view_stale_after_reassignment.mojo`.
-  - Move them to `assets/ownership_ok` once Mojito runs them.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2931 A comprehension cannot transfer the elements of a consumed
   list**
 
