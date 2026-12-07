@@ -3,7 +3,7 @@
 # case list.
 def first[T: EnumLike](value: T):
     match value:
-        case .Some(y):
+        case .some(y):
             pass
         case _:
             pass

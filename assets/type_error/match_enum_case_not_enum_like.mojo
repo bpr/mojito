@@ -4,7 +4,7 @@
 def main():
     var i = 3
     match i:
-        case .Some(x):
+        case .some(x):
             print(x)
         case _:
             pass

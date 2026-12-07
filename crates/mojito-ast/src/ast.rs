@@ -1727,7 +1727,7 @@ pub enum MatchPatternKind {
     Sequence(Vec<SequencePattern>),
     /// `Head(p, name=q)` — a call-shaped pattern: a struct pattern over
     /// keyword fields (`Point(x=0, y=yv)`) or an enum payload case
-    /// (`Optional.Some(x)`, `.Some(x)`, whose head is a member chain, the
+    /// (`Optional.some(x)`, `.some(x)`, whose head is a member chain, the
     /// leading-dot form rooted at the contextual sentinel).
     Call {
         head: Expr,

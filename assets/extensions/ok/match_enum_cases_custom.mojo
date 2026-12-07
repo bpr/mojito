@@ -76,18 +76,18 @@ def main():
         case Rec.Node(var x):
             x += 1
             print("node", x)
-        case .Leaf():
+        case .Leaf:
             print("leaf")
     print("--")
     match r:
-        case .Leaf() | .Node(_):
+        case .Leaf | .Node(_):
             print("any")
         case _:
             print("other")
     print("--")
     var second_leaf = Rec(2, 0)
     match second_leaf:
-        case .Leaf():
+        case .Leaf:
             print("leaf")
         case _:
             print("other")
@@ -101,9 +101,9 @@ def main():
     print("--")
     var w = Open(2, 0)
     match w:
-        case .A():
+        case .A:
             print("a")
-        case .C():
+        case .C:
             print("c")
         case _:
             print("other")

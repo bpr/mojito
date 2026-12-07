@@ -49,8 +49,9 @@ working, as at the pin.
 - **Union cases are constructors.** A union case is a static method taking
   the payload's elements; unapplied (`Poll[Int].pending`) it is a function
   value.
-- **Union patterns always take parentheses.** Over a `union`, `.eof()`
-  matches the empty payload, `.ident(name)` binds the payload, and
+- **Union patterns always take parentheses.** The rule keys on the
+  declaration, as the pin's `isUnionType` keys on its `__union`: over a
+  `union`, `.eof()` matches the empty payload, `.ident(name)` binds the payload, and
   `.span(a, b)` is a tuple pattern over a `Tuple[Int, Int]` payload, so
   `.span((a, b))` and `.span(pair)` match too. A bare `.eof` and a keyword
   subpattern are errors; a struct payload destructures by its fields
@@ -65,18 +66,20 @@ working, as at the pin.
     `Bool` and `FastMathFlag`.
   - `UnionLike(SumType)` adds `_union_case_types`,
     `_union_elt_type_for_case`, and `_unsafe_get_union_payload`. Every
-    `union` conforms, and so do `Optional` and `OptionalReg`, whose `None`
-    case carries `Tuple[]` and is matched `.None()`; `.None(x)` binds the
-    empty tuple `Optional` stores in a zero-sized `_none` field.
+    `union` conforms, and so do `Optional` and `OptionalReg`, whose `none`
+    case carries `Tuple[]`, the empty tuple `Optional` stores in a
+    zero-sized `_none` field.
   - A case pattern asks `SumType` for the case and `UnionLike` for the
     payload (`checker/patterns.rs`). A parenthesized pattern over a subject
-    that is not `UnionLike` is an error, and so is a bare one over a subject
-    that is.
+    that is not `UnionLike` is an error, and so is a bare one over a `union`
+    declaration. Any other `UnionLike` subject (`Optional`, a hand-written
+    conformer) takes the pin's enum rule: `.none` bare, `.some` bare or
+    with exactly one subpattern, `.none()` an error.
   - `SumType` keeps the pin's defaulted `_enum_is_exhaustive`, which the
     proposal's sketch does not mention: the pin and upstream's newer sources
     both have open enums, and coverage reads the flag.
-  - A program written against the pin's protocol, or matching a bare
-    `.None`, is rejected. Upstream had not implemented the three traits by
+  - A program written against the pin's protocol members is rejected.
+    Upstream had not implemented the three traits by
     2026-11-13 (`e6e596ce2c`), so the proposal's text is the only source.
 
 ## What the pin generates, and what Mojito generates
@@ -154,4 +157,6 @@ proposal adds (`enum_derived_conformances`, `enum_nullary_constants`,
 the trait fixtures `enum_like_*`, `union_like_*`, and `match_*` under
 `assets/extensions/`) have no pin to compare against; their words are
 Mojito's where upstream has published none. The `match_*` ones ran at the
-pin under its protocol, with `.None` for `.None()`, before they moved.
+pin under its protocol before they moved. `Optional`'s case patterns,
+which the pin compiles since its cases became `some` and `none`, are
+ordinary fixtures again.

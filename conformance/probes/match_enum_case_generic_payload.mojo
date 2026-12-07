@@ -15,9 +15,9 @@
 #         cargo run -- run conformance/probes/match_enum_case_generic_payload.mojo
 def h[T: Copyable & Writable](o: Optional[T]):
     match o:
-        case .Some(x):
+        case .some(x):
             print("some", x)
-        case .None:
+        case .none:
             print("none")
 
 

@@ -41,26 +41,29 @@
 # The 2026-12-06 re-pin (`1.3.0.dev2026120405`, upstream `ef5ce7a4dd`) added
 # rows in two families. `upstream-regression`: four the `e6e596ce2c` pin ran
 # and this one crashes on or misprints an MLIR type for. `ledgered`, each
-# owned by a roadmap entry: `Optional`'s `some`/`none` cases (R2907),
-# `find()` returning `Optional[Int]` (R2908), the snake_case members
-# (R2909), the hash aliases' new names (R2925), the `HasherBuilder`
-# parameter (R2913, beside R1125's `hasher-protocol` rows), the removed APIs
-# (R2920), the `shuffle` mask (R2915), renamed parameter keywords (R2916),
-# private library names the pin changed (R2917, R2919), interior origins of
-# library pointers, spans, and iterators (R2922), a container read beside an
-# element passed `mut` (R2923), `!kgen.scalar<index>` MLIR operands (R2924),
-# and `print`'s `file` argument (R2926). The three `guard` fixtures named a
-# function `guard`, now a keyword, and were respelled. The pin runs the
-# 2026-11-01 re-pin's three `upstream-regression` rows again, and they left.
-# swept-count	2056
+# owned by a roadmap entry: `find()` returning `Optional[Int]` (R2908), the
+# snake_case members (R2909), the hash aliases' new names (R2925), the
+# `HasherBuilder` parameter (R2913, beside R1125's `hasher-protocol` rows),
+# the removed APIs (R2920), the `shuffle` mask (R2915), renamed parameter
+# keywords (R2916), private library names the pin changed (R2917, R2919),
+# interior origins of library pointers, spans, and iterators (R2922), a
+# container read beside an element passed `mut` (R2923), `!kgen.scalar<index>`
+# MLIR operands (R2924), and `print`'s `file` argument (R2926). The three
+# `guard` fixtures named a function `guard`, now a keyword, and were
+# respelled. The pin runs the 2026-11-01 re-pin's three `upstream-regression`
+# rows again, and they left.
+# Respelling `Optional`'s cases as `some`/`none` (R2907) unmasked one more
+# `upstream-regression` row: `comptime_match_patterns` materializes a
+# compile-time list, which the `1.3.0.dev2026111316` pin ran and this one
+# rejects.
+# swept-count	2061
 fixture	family	first-error
-assets/ok/access_beside_live_ref_binding.mojo	ledgered	error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
 assets/ok/comptime_application_named_result.mojo	ledgered	error: no matching method in call to 'shuffle'
 assets/ok/comptime_assert_static_string_message.mojo	ledgered	error: invalid call to '_constrained_conforms_to': unexpected keyword parameter 'ParentConformsTo'
 assets/ok/comptime_collections.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/comptime_hash.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/comptime_local_display_applications.mojo	ledgered	error: 'Dict' parameter 'S' has 'HasherBuilder' type, but value has type 'AnyStruct[AHasher[SIMD[.uint64, 4](0)]]'
-assets/ok/comptime_match_patterns.mojo	ledgered	error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
+assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
 assets/ok/container_hashable.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'Dict' parameter 'S' has 'HasherBuilder' type, but value has type 'AnyStruct[LoudHasher]'
 assets/ok/dtype_value_member_argument.mojo	ledgered	error: parameter 'op' has '_BinaryMathOp' type, but value has type 'StringLiteral["pow"]'
@@ -84,7 +87,6 @@ assets/ok/kgen_string_runtime.mojo	ledgered	error: no matching function in initi
 assets/ok/layout_allocation.mojo	layout-alignment	error: no matching function in initialization
 assets/ok/lit_ref_mlir_origin_type.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/loan_beside_owner_access.mojo	ledgered	error: use of invalidated interior reference 'l["element"]'
-assets/ok/match_cluster_lifecycle.mojo	ledgered	error: 'Some' is not a case of 'Optional[T]'; did you mean 'some'?
 assets/ok/mlir_pop_array_gep.mojo	ledgered	error: 'pop.array.gep' op operand #1 must be !kgen.scalar<index>, but got 'index'
 assets/ok/mlir_pop_array_operand_bits.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/mlir_simd_lane_ops.mojo	ledgered	error: 'pop.simd.extractelement' op operand #1 must be !kgen.scalar<index>, but got 'index'
@@ -122,4 +124,3 @@ assets/ok/template_method_string_literal_argument.mojo	ledgered	error: cannot im
 assets/ok/template_print_call_keywords.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
 assets/ok/tuple_reverse_concat.mojo	upstream-regression	error: cannot implicitly convert 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]' value to 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]'
 assets/ok/variadic_pack_pointer_maps.mojo	upstream-regression	error: invalid MLIR type: !kgen.struct<:param_list<type> #kgen.param.expr<variadic_ptr_map, #kgen.param.expr<rebind, #kgen.param.decl.ref<"Ts.values`"> : !kgen.param_list<trait<@std::@traits::@anytype::@AnyType>>> : !kgen.param_list<type>, 0 : index> : !kgen.param_list<type> isParamPack>
-assets/ownership_ok/match_payload_ref_before_subject_reassignment.mojo	ledgered	error: 'Some' is not a case of 'Optional[String]'; did you mean 'some'?

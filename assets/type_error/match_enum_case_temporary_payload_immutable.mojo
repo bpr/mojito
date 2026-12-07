@@ -3,7 +3,7 @@
 # over an rvalue, so even a `ref` payload binding cannot write it.
 def main():
     match Optional(String("tmp")):
-        case .Some(ref s):
+        case .some(ref s):
             s += "!"
         case _:
             pass

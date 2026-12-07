@@ -1,5 +1,5 @@
 # Coverage over user `UnionLike` conformers: a repeated case name is one
-# constructor per index, so `.Leaf()` covers only the first `Leaf` and the
+# constructor per index, so `.Leaf` covers only the first `Leaf` and the
 # second is missing; an open conformer (`_enum_is_exhaustive = False`)
 # keeps its fall-through after every named case, warns nothing missing,
 # and still finds a repeated case.
@@ -67,7 +67,7 @@ struct Open(UnionLike):
 
 def rec_cases(r: Rec):
     match r:
-        case .Leaf():
+        case .Leaf:
             print("leaf")
         case .Node(x):
             print("node", x)
@@ -75,20 +75,20 @@ def rec_cases(r: Rec):
 
 def open_all_cases(w: Open):
     match w:
-        case .A():
+        case .A:
             print("a")
         case .B(n):
             print("b", n)
-        case .C():
+        case .C:
             print("c")
     print("fell through")
 
 
 def open_repeated_case(w: Open):
     match w:
-        case .A():
+        case .A:
             print("a")
-        case .A():
+        case .A:
             print("a again")
         case _:
             print("other")

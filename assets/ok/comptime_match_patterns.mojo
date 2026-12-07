@@ -127,7 +127,7 @@ def main():
     print(S[1].name(), S[2].name())
     comptime o = Optional[Int](3)
     comptime match o:
-        case .Some(x):
+        case .some(x):
             print("some", x)
         case _:
             print("none")

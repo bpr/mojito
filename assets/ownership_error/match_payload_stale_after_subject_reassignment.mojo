@@ -6,8 +6,8 @@
 def main():
     var opt: Optional[String] = String("a")
     match opt:
-        case .Some(s):
+        case .some(s):
             opt = String("b")
             print(s)
-        case .None():
+        case .none:
             pass

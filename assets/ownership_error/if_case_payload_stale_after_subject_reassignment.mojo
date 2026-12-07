@@ -6,6 +6,6 @@
 # requires: stdlib
 def main():
     var opt: Optional[String] = String("a")
-    if case .Some(ref s) = opt:
+    if case .some(ref s) = opt:
         opt = None
         print(s)

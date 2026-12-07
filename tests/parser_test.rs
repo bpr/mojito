@@ -3214,7 +3214,7 @@ fn parses_pattern_forms_and_precedence() {
 #[test]
 fn parses_structural_patterns() {
     let cases = match_cases(
-        "def f(x: Int):\n    match x:\n    case (a, (b, _)):\n        pass\n    case [first, *rest, 0]:\n        pass\n    case Point(x=0, y=yv):\n        pass\n    case .Some(ref s):\n        pass\n    case Optional.None:\n        pass\n    case {v=1} as whole:\n        pass\n    case ():\n        pass\n    case (n,):\n        pass\n    case [*var vs]:\n        pass\n    case [*_]:\n        pass\n",
+        "def f(x: Int):\n    match x:\n    case (a, (b, _)):\n        pass\n    case [first, *rest, 0]:\n        pass\n    case Point(x=0, y=yv):\n        pass\n    case .some(ref s):\n        pass\n    case Optional.none:\n        pass\n    case {v=1} as whole:\n        pass\n    case ():\n        pass\n    case (n,):\n        pass\n    case [*var vs]:\n        pass\n    case [*_]:\n        pass\n",
     );
     assert_eq!(
         cases[0].pattern,
@@ -3241,11 +3241,11 @@ fn parses_structural_patterns() {
     assert!(matches!(
         &cases[3].pattern.kind,
         MatchPatternKind::Call { head: Expr { kind: ExprKind::Member { field, .. }, .. }, args, kwargs }
-            if field == "Some" && args.len() == 1 && kwargs.is_empty()
+            if field == "some" && args.len() == 1 && kwargs.is_empty()
     ));
     assert!(matches!(
         &cases[4].pattern.kind,
-        MatchPatternKind::Head(Expr { kind: ExprKind::Member { field, .. }, .. }) if field == "None"
+        MatchPatternKind::Head(Expr { kind: ExprKind::Member { field, .. }, .. }) if field == "none"
     ));
     assert!(matches!(
         &cases[5].pattern.kind,
@@ -3278,7 +3278,7 @@ fn parses_structural_patterns() {
 #[test]
 fn parses_parameterized_pattern_heads() {
     let cases = match_cases(
-        "def f(x: Int):\n    match x:\n    case P[Int](a=z):\n        pass\n    case Optional[Int].Some(z):\n        pass\n    case Optional[String].None:\n        pass\n",
+        "def f(x: Int):\n    match x:\n    case P[Int](a=z):\n        pass\n    case Optional[Int].some(z):\n        pass\n    case Optional[String].none:\n        pass\n",
     );
     assert!(matches!(
         &cases[0].pattern.kind,
@@ -3296,11 +3296,11 @@ fn parses_parameterized_pattern_heads() {
         ),
         _ => false,
     };
-    assert!(member_over_apply(&cases[1].pattern.kind, "Some"));
+    assert!(member_over_apply(&cases[1].pattern.kind, "some"));
     assert!(
         matches!(&cases[1].pattern.kind, MatchPatternKind::Call { args, .. } if args.len() == 1)
     );
-    assert!(member_over_apply(&cases[2].pattern.kind, "None"));
+    assert!(member_over_apply(&cases[2].pattern.kind, "none"));
     assert!(matches!(&cases[2].pattern.kind, MatchPatternKind::Head(_)));
     // A struct-pattern head needs its parentheses.
     let mut parser = Parser::new(Lexer::new(

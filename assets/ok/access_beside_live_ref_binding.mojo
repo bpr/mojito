@@ -72,7 +72,7 @@ def as_beside_parts():
             print(v, whole[1])
     var o = Optional(3)
     match o:
-        case .Some(v) as whole:
+        case .some(v) as whole:
             print(v, whole.value())
         case _:
             print("none")

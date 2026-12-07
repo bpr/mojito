@@ -4861,9 +4861,7 @@ fn compiler_reports_unreachable_except_clauses() {
 #[test]
 fn compiler_reports_enum_and_product_coverage_warnings_in_pin_order() {
     let warnings = |fixture: &str| {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("assets/extensions/ok")
-            .join(fixture);
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(fixture);
         let source = std::fs::read_to_string(&path).expect("read the fixture");
         let program = Compiler::default()
             .compile_path(&path)
@@ -4883,21 +4881,21 @@ fn compiler_reports_enum_and_product_coverage_warnings_in_pin_order() {
     };
     let missing = |values: &str| format!("'match' is not exhaustive; missing {values}");
     assert_eq!(
-        warnings("match_coverage_enums_and_products.mojo"),
+        warnings("assets/ok/match_coverage_enums_and_products.mojo"),
         [
-            (41, missing("case for 'Some'")),
-            (52, covered("Some")),
-            (66, unreachable.to_string()),
-            (74, covered("Some")),
-            (71, missing("case for 'None'")),
-            (79, missing("case for 'Some, False'")),
-            (89, missing("case for 'False, True'")),
+            (39, missing("case for 'some'")),
+            (50, covered("some")),
+            (64, unreachable.to_string()),
+            (72, covered("some")),
+            (69, missing("case for 'none'")),
+            (77, missing("case for 'some, False'")),
+            (87, missing("case for 'False, True'")),
             (
-                107,
+                105,
                 missing("cases for 'False, False', 'False, True', and 'True, False'")
             ),
             (
-                113,
+                111,
                 missing(
                     "cases for 'False, False, False, False', 'False, False, False, True', \
                      'False, False, True, False', 'False, False, True, True', \
@@ -4906,18 +4904,18 @@ fn compiler_reports_enum_and_product_coverage_warnings_in_pin_order() {
                 )
             ),
             (
-                121,
+                119,
                 "'match' is too complex to check for exhaustivity; add a '_' case".to_string()
             ),
-            (146, covered("4")),
-            (158, covered("0.5")),
-            (170, covered("\"a\"")),
-            (182, unreachable.to_string()),
-            (190, covered("Some")),
+            (144, covered("4")),
+            (156, covered("0.5")),
+            (168, covered("\"a\"")),
+            (180, unreachable.to_string()),
+            (188, covered("some")),
         ]
     );
     assert_eq!(
-        warnings("match_coverage_enum_like_conformers.mojo"),
+        warnings("assets/extensions/ok/match_coverage_enum_like_conformers.mojo"),
         [(69, missing("case for 'Leaf'")), (91, covered("A"))]
     );
 }

@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1450
+# swept-count	1454
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -82,6 +82,10 @@ assets/type_error/indirect_call_origin_binder_uninferred.mojo	compile-reject	agr
 assets/type_error/interior_tag_parametric_at_call.mojo	compile-reject	agree	error: interior origin name must be a string literal, it cannot be parametric when used
 assets/type_error/interior_tag_parametric_ref_parameter.mojo	compile-reject	agree	error: interior origin name must be a string literal, it cannot be parametric when used
 assets/type_error/lit_origin_rejects_non_bool_mutability.mojo	compile-reject	agree	error: invalid MLIR type: !lit.origin<#lit.struct.extract<:!lit.struct<@std::@simd::@SIMD<:!lit.struct<@std::@builtin::@dtype::@DType> {:dtype index}, :!lit.struct<@std::@builtin::@simd_length::@SIMDLength> {1}>> n, "_mlir_value"> : !kgen.scalar<index>>
+assets/type_error/match_enum_case_missing_payload.mojo	compile-reject	agree	error: enum case 'some' requires a payload pattern inside the parentheses
+assets/type_error/match_enum_case_two_payloads.mojo	compile-reject	agree	error: expected 1 subpattern for enum case 'some', found 2
+assets/type_error/match_optional_none_payload_pattern.mojo	compile-reject	agree	error: enum case 'none' has no associated value
+assets/type_error/match_optional_old_case_name.mojo	compile-reject	agree	error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
 assets/type_error/method_bracket_origin_mismatch_struct_parameter.mojo	compile-reject	agree	error: invalid call to 'view': value passed to 'p' cannot be converted from 'Pointer[Int, origin_of(b)]' to 'Pointer[Int, origin_of(a)]'
 assets/type_error/method_bracket_origin_ref_result_aliases_mut_argument.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'bump' call
 assets/type_error/method_bracket_unbound_origin_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
@@ -191,7 +195,7 @@ assets/ownership_error/double_move_in_try.mojo	compile-reject	agree	error: use o
 assets/ownership_error/element_call_after_container_move.mojo	compile-reject	agree	error: use of uninitialized value 'objs'
 assets/ownership_error/element_reference_under_projected_binder_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/for_target_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'pairs'
-assets/ownership_error/if_case_payload_stale_after_subject_reassignment.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[String]'; did you mean 'some'?
+assets/ownership_error/if_case_payload_stale_after_subject_reassignment.mojo	compile-reject	agree	error: use of invalidated interior reference 'opt["value"]'
 assets/ownership_error/interior_pointer_offset_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'b["items"]'
 assets/ownership_error/interior_pointer_stale_after_mutation.mojo	compile-reject	agree	error: use of invalidated interior reference 'b["items"]'
 assets/ownership_error/interior_tag_binder_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
@@ -209,7 +213,7 @@ assets/ownership_error/list_slice_used_after_clear.mojo	compile-reject	agree	err
 assets/ownership_error/list_view_stale_after_move_and_reassignment.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a reassigned interior view is used after its list grew (R2930)
 assets/ownership_error/list_view_stale_after_reassignment.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a reassigned interior view is used after its list grew (R2930)
 assets/ownership_error/local_view_stale_after_store.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
-assets/ownership_error/match_payload_stale_after_subject_reassignment.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[String]'; did you mean 'some'?
+assets/ownership_error/match_payload_stale_after_subject_reassignment.mojo	compile-reject	agree	error: use of invalidated interior reference 'opt["value"]'
 assets/ownership_error/match_sequence_star_source_mutated.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
 assets/ownership_error/method_on_moved.mojo	compile-reject	agree	error: use of uninitialized value 'p'
 assets/ownership_error/move_in_loop.mojo	compile-reject	agree	error: use of uninitialized value 'a'
@@ -837,11 +841,11 @@ assets/type_error/match_bare_binding_write.mojo	compile-reject	agree	error: expr
 assets/type_error/match_binding_scope.mojo	compile-reject	agree	error: use of unknown declaration 'a'
 assets/type_error/match_binding_after_case.mojo	compile-reject	agree	error: use of unknown declaration 'x'
 assets/type_error/match_enum_case_call_head.mojo	compile-reject	agree	error: enum case pattern must be written as 'Type.Case(...)' or '.Case(...)'
-assets/type_error/match_enum_case_keyword.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
+assets/type_error/match_enum_case_keyword.mojo	compile-reject	agree	error: enum case patterns do not support keyword arguments
 assets/type_error/match_enum_case_not_enum_like.mojo	compile-reject	agree	error: cannot resolve inferred member without a contextual type
 assets/type_error/match_enum_case_parametric.mojo	compile-reject	agree	error: cannot match on a parametric enum type
-assets/type_error/match_enum_case_payload_immutable.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
-assets/type_error/match_enum_case_temporary_payload_immutable.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[String]'; did you mean 'some'?
+assets/type_error/match_enum_case_payload_immutable.mojo	compile-reject	agree	error: expression must be mutable for in-place operator destination
+assets/type_error/match_enum_case_temporary_payload_immutable.mojo	compile-reject	agree	error: expression must be mutable for in-place operator destination
 assets/type_error/match_enum_case_unknown.mojo	compile-reject	agree	error: 'Z' is not a case of 'Optional[Int]'
 assets/type_error/match_enum_case_wrong_owner.mojo	compile-reject	agree	error: cannot match value of type 'Optional[Int]' against enum case of type 'Rec'
 assets/type_error/match_literal_type_mismatch.mojo	compile-reject	agree	error: no matching method in call to '__eq__'

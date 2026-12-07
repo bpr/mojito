@@ -37,7 +37,7 @@ fixture assets/runtime_error/maybe_uninit_deinit_uninitialized.mojo
 # Gate failures (2026-11-15 overnight run)
 fixture assets/ok/for_destructuring_lifetimes.mojo
 fixture assets/ok/for_destructuring_targets.mojo
-fixture assets/extensions/ok/match_enum_cases_optional.mojo
+fixture assets/ok/match_enum_cases_optional.mojo
 fixture assets/ok/mut_pointer_parameter_reassign.mojo
 fixture assets/ok/mut_pointer_parameter_reseat.mojo
 fixture assets/ok/parameter_default_application_removed_receiver.mojo

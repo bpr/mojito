@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `Optional`'s and `OptionalReg`'s cases are `some` and `none`, as since
+  upstream `38274b8275`, and they match as the pin's enum cases:
+  `case .some(x):`, a tag-only `case .some:`, and a bare `case .none:`.
+  Only a `union` declaration's cases always take parentheses, as the pin
+  keys the rule on its `__union`; over any other conformer `.none()` is
+  "enum case 'none' has no associated value", and `.some()`, `.some(a, b)`,
+  and `.some(v=x)` get the pin's texts. An unknown case name suggests the
+  case spelled the same up to letter case (`'Some' is not a case of
+  'Optional[Int]'; did you mean 'some'?`). The bundled library and every
+  fixture are respelled (`perl -pi -e 'if (/\bcase\b/) {
+  s/\.Some\b/.some/g; s/\.None\(\)/.none/g; s/\.None\b/.none/g }'`), and
+  the four `Optional` case-pattern fixtures the pin now compiles left
+  `assets/extensions/` (R2907).
 - A struct decides its lifecycle triviality through upstream's current
   `__unsafe_is_trivially_deinitable`, `__unsafe_is_trivially_copyable`,
   and `__unsafe_is_trivially_movable` members, renamed from

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2953**.
+Next free ID: **R2954**.
 
 ## Ordered Work
 
@@ -2979,7 +2979,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   batch-7 instantiation baselines with "MakeRef destination recovers
   permission unavailable through its source capability".
   - `for_destructuring_lifetimes.mojo`, `for_destructuring_targets.mojo`,
-    and `match_enum_cases_optional.mojo` (now under `assets/extensions/ok`)
+    and `match_enum_cases_optional.mojo`
     fail in `main` after the
     pre-elaboration `inline-parametric` pass, and every later pass repeats
     the finding.
@@ -11776,6 +11776,33 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R1879 and R1880.
   - Model: Opus, Not Planned.
 
+- [ ] **R2953 A `union` case pattern follows the enum proposal's rules,
+  where the pin's `__union` matches its payload's elements**
+
+  `checker/patterns.rs` (`compile_enum_case` over a `union` declaration)
+  lets one subpattern match a whole multi-element payload and forms a
+  tuple pattern from any other count, where the pin's
+  `CallNode::buildEnumCheckList` (`ExprPatterns.cpp`) matches a union
+  case's subpatterns one-for-one against its `Tuple` payload's elements,
+  with its own texts.
+  - Probe: `.span(pair)` and `.span((a, b))` over `case span(Int, Int)`
+    run in Mojito; the pin's `__union` rejects both with "expected 2
+    subpatterns for union case 'span', found 1".
+  - Probe: a bare `.eof` gives Mojito's "union case 'eof' requires a
+    payload pattern in parentheses; write '.eof()'", where the pin's is
+    "pattern for union case 'eof' must have parentheses; add '()'" (with
+    "add '(_, _)' to match any payload" for a payload case).
+  - Probe: a keyword subpattern gives Mojito's "union case patterns do not
+    support keyword arguments; match a struct payload by its fields",
+    where the pin's text stops at "arguments".
+  - Respell `assets/extensions/ok/union_tuple_payload_patterns.mojo` and
+    the `union_case_pattern_*` error fixtures, and update
+    `docs/non-goals.md` §`enum` and `union`, which lists the tuple-formed
+    subpatterns as what the proposal adds.
+  - Found while landing R2907 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R324 `reflect[T]` is a compiler builtin where upstream's is a
   stdlib struct over parameter attributes**
 
@@ -12543,25 +12570,6 @@ I/O residues left behind the landed files, streams, paths, and tempfile stage.
 recorded limit, listed in impact order: soundness of the executable oracle
 first, then everyday spellings that reject today, then parity details. A
 residue found inside a task moves to the task that owns its fix.
-
-- [ ] **R2907 `Optional`'s cases are `Some` and `None`, where the pin's are
-  `some` and `none`**
-
-  Since upstream `38274b8275` (2026-12-01), `Optional` and `OptionalReg`
-  match as `case .some(x):` and `case .none:`, and the old spellings are
-  errors ("'Some' is not a case of 'Optional[Int]'; did you mean
-  'some'?"). Mojito accepts only the old ones.
-  - Probe: `if case .some(x) = Optional(3): print(x)` and a `match` with
-    `case .none: print("empty")` print `3` and `empty` at the pin.
-  - The bundled `Optional` is a `union` whose `None` case is matched
-    `.None()` (`docs/non-goals.md` §`enum` and `union`). The pin's bare
-    `.none` pattern on a payload-free case needs deciding against the
-    proposal's always-parenthesized union cases.
-  - Respell every fixture and bundled module that matches the old names,
-    and the `conformance/assets-mojo-rejects.tsv` rows the sweep files
-    for them.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R2908 `find()` and `rfind()` return `-1`, where the pin's return
   `Optional[Int]`**

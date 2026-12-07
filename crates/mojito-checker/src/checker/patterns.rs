@@ -36,11 +36,16 @@
 //!
 //! A case `.Case` or `Owner.Case` over a subject that declares the bundled
 //! `SumType` tests the case's index, looked up by name in the subject's
-//! `_sum_case_names`, against `_get_sum_discriminant()`. Over a `UnionLike`
-//! subject the case takes parentheses, `.Case(p)`, and then compiles `p`
-//! over the payload `_unsafe_get_union_payload[case]()`, read like an
-//! element (lazily, once per case, immutably under a temporary subject).
-//! Over any other subject a bare head is an equality test, as upstream's.
+//! `_sum_case_names`, against `_get_sum_discriminant()`. A `.Case(p)` over a
+//! `UnionLike` subject then compiles `p` over the payload
+//! `_unsafe_get_union_payload[case]()`, read like an element (lazily, once
+//! per case, immutably under a temporary subject). Which shapes a case
+//! takes is keyed on the declaration, as upstream's `isUnionType` is: over a
+//! `union` every case takes parentheses, and over any other conformer
+//! (`Optional`) a payload-free case is bare (`.none`) and a payload case is
+//! bare or takes exactly one subpattern (`.some`, `.some(x)`).
+//! Over a subject that is no `SumType` a bare head is an equality test, as
+//! upstream's.
 //!
 //! Each command's shape is recorded at its path for `coverage.rs`, whose
 //! verdict concludes the match and seals the cases earlier ones cover.
@@ -848,7 +853,7 @@ impl Checker {
             }
             MatchPatternKind::Head(head) if self.is_sum_type(subject) => {
                 let (case, name) = self.enum_case(head, subject)?;
-                if self.is_union_like(subject) {
+                if self.is_union_declaration(subject) {
                     let empty = self
                         .enum_case_payload(&subject.ty, case)
                         .is_ok_and(|payload| {
@@ -1351,10 +1356,12 @@ impl Checker {
     /// upstream's order: the head's shape and owner, the case, that the
     /// subject is `UnionLike`, its payload type, then the payload pattern.
     /// The tag test, then the pattern over the payload
-    /// `subject._unsafe_get_union_payload[case]()`. One subpattern matches
-    /// the whole payload, and any other count forms one tuple pattern over
-    /// it: `.eof()` matches the empty tuple, and `.span(a, b)` the elements
-    /// of a `Tuple[Int, Int]` payload.
+    /// `subject._unsafe_get_union_payload[case]()`. Over a `union`
+    /// declaration one subpattern matches the whole payload, and any other
+    /// count forms one tuple pattern over it: `.eof()` matches the empty
+    /// tuple, and `.span(a, b)` the elements of a `Tuple[Int, Int]`
+    /// payload. Over any other conformer the case takes upstream's enum
+    /// rule (`enum_case_subpattern`).
     fn compile_enum_case(
         &mut self,
         head: &Expr,
@@ -1376,13 +1383,14 @@ impl Checker {
             )));
         }
         let payload = self.enum_case_payload(&subject.ty, case)?;
-        if !kwargs.is_empty() {
+        let formed;
+        let pattern = if !self.is_union_declaration(subject) {
+            enum_case_subpattern(&name, &payload, args, kwargs)?
+        } else if !kwargs.is_empty() {
             return Err(TypeError::MatchPattern(
                 "union case patterns do not support keyword arguments; match a struct payload by its fields".into(),
             ));
-        }
-        let formed;
-        let pattern = if let [pattern] = args {
+        } else if let [pattern] = args {
             pattern
         } else {
             formed = MatchPattern::new(MatchPatternKind::Tuple(args.to_vec()), head.span);
@@ -1462,27 +1470,48 @@ impl Checker {
     }
 
     /// Whether `subject` is a typed value whose type declares the bundled
-    /// `UnionLike`, whose case patterns always take a parenthesized payload
-    /// pattern.
+    /// `UnionLike`, whose cases carry payloads a pattern can match.
     fn is_union_like(&self, subject: &MatchSubject) -> bool {
         !subject.untyped() && self.conforms_to(&subject.ty, LangItem::UnionLike.linked())
     }
 
+    /// Whether `subject` is a typed value of a `union` declaration, which
+    /// declares `__Union` and whose case patterns always take parentheses:
+    /// upstream's `isUnionType`, keyed on the declaration, not the trait.
+    fn is_union_declaration(&self, subject: &MatchSubject) -> bool {
+        !subject.untyped() && self.conforms_to(&subject.ty, LangItem::Union.linked())
+    }
+
     /// The index of the case `name` in `ty`'s `_sum_case_names`, the first
-    /// of a repeated name, as upstream reads it.
+    /// of a repeated name, as upstream reads it. An unknown name suggests
+    /// the first case spelled the same up to ASCII case, as upstream's
+    /// `lookupEnumCaseIndex` does.
     fn enum_case_index(&self, ty: &Ty, name: &str) -> Result<usize, TypeError> {
         let Some(names) = self.sum_type_list(ty, "_sum_case_names")? else {
             return Err(TypeError::MatchPattern(
                 "cannot match on a parametric enum type".into(),
             ));
         };
+        let spelled = |case: &mojito_types::param_expr::ParamExpr| match case.as_constant() {
+            Some(CtValue::KgenString(case) | CtValue::Str(case)) => Some(case.clone()),
+            _ => None,
+        };
         names
             .iter()
-            .position(|case| {
-                matches!(case.as_constant(),
-                    Some(CtValue::KgenString(case) | CtValue::Str(case)) if case == name)
+            .position(|case| spelled(case).is_some_and(|case| case == name))
+            .ok_or_else(|| {
+                let unknown = format!("'{name}' is not a case of '{ty}'");
+                TypeError::MatchPattern(
+                    match names
+                        .iter()
+                        .filter_map(spelled)
+                        .find(|case| case.eq_ignore_ascii_case(name))
+                    {
+                        Some(near) => format!("{unknown}; did you mean '{near}'?"),
+                        None => unknown,
+                    },
+                )
             })
-            .ok_or_else(|| TypeError::MatchPattern(format!("'{name}' is not a case of '{ty}'")))
     }
 
     /// The payload type of case `index` in `ty`'s `_union_case_types`, read
@@ -2396,4 +2425,35 @@ fn subject_binder(payload: Ty, subject: &Ty) -> Ty {
             _ => None,
         })
         .unwrap_or(payload)
+}
+
+/// The one subpattern of the case `name`'s pattern over a sum type that is
+/// not a `union` declaration, under upstream's enum rule
+/// (`CallNode::buildEnumCheckList`): a payload-free case (an empty-tuple
+/// payload) takes no parentheses, and a payload case takes exactly one
+/// positional subpattern, matched over the whole payload.
+fn enum_case_subpattern<'p>(
+    name: &str,
+    payload: &Ty,
+    args: &'p [MatchPattern],
+    kwargs: &[(String, MatchPattern)],
+) -> Result<&'p MatchPattern, TypeError> {
+    if tuple_elements(payload).is_some_and(|elements| elements.is_empty()) {
+        return Err(TypeError::MatchPattern(format!(
+            "enum case '{name}' has no associated value"
+        )));
+    }
+    match (args, kwargs) {
+        ([pattern], []) => Ok(pattern),
+        ([], []) => Err(TypeError::MatchPattern(format!(
+            "enum case '{name}' requires a payload pattern inside the parentheses"
+        ))),
+        (_, [_, ..]) => Err(TypeError::MatchPattern(
+            "enum case patterns do not support keyword arguments".into(),
+        )),
+        _ => Err(TypeError::MatchPattern(format!(
+            "expected 1 subpattern for enum case '{name}', found {}",
+            args.len()
+        ))),
+    }
 }

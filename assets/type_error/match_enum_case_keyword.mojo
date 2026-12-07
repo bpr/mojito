@@ -3,7 +3,7 @@
 def main():
     var o = Optional[Int](3)
     match o:
-        case .Some(v=x):
+        case .some(v=x):
             print(x)
         case _:
             pass

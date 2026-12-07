@@ -87,13 +87,11 @@ hold only programs the pinned Mojo compiles.
 
 Not to be removed: Mojito declares payload-free cases with `enum` and
 payload-carrying cases with `union`, as upstream's enum proposal
-(`Mojo/proposals/enums.md`, 2026-11-07) splits the declaration, where the
-pinned Mojo implements one declaration for both under its experimental
-keyword `__enum` (owner's decisions, 2026-10-25 and 2026-11-15). Upstream's
-newer sources spell the proposal's declarations `__enum` and `__union`;
-Mojito spells them without the leading underscores. Every `enum` and
-`union` program is rejected at the pin, and Mojito does not accept `__enum`
-or `__union`. The proposal's `guard` statement is no extension: upstream
+(`Mojo/proposals/enums.md`, 2026-11-07) splits the declaration (owner's
+decisions, 2026-10-25 and 2026-11-15). The pinned Mojo spells the two
+declarations `__enum` and `__union`; Mojito spells them without the leading
+underscores. Every `enum` and `union` program is rejected at the pin, and
+Mojito does not accept `__enum` or `__union`. The proposal's `guard` statement is no extension: upstream
 stabilized it as `guard` in `4e3c928b6e`, and Mojito rejects the `__guard`
 spelling the pin keeps only as a deprecated one.
 
@@ -102,20 +100,31 @@ spelling the pin keeps only as a deprecated one.
   payload, an empty `()` being `Tuple[]`.
 - Matching and reflection run on the proposal's `SumType`, `EnumLike`, and
   `UnionLike` traits, which replace the pin's one `EnumLike` protocol. The
-  bundled `Optional` and `OptionalReg` are `UnionLike`, so their `None` case
-  is matched `.None()`, and `Bool` and `FastMathFlag` are `EnumLike`. A
-  program written against the pin's members or matching a bare `.None` is
-  rejected.
+  bundled `Optional` and `OptionalReg` are `UnionLike`, and `Bool` and
+  `FastMathFlag` are `EnumLike`. A program written against the pin's
+  members is rejected.
+- Case patterns follow the pin's rule, which keys on the declaration: only a
+  `union` declaration's cases always take parentheses, as the pin's
+  `__union`'s do. `Optional`'s and any other hand-written conformer's cases
+  match as the pin's enum cases (`case .some(x):`, `case .some:`,
+  `case .none:`).
+- `case .some(x)` over `Optional[Tuple[]]` is rejected ("enum case 'some'
+  has no associated value"), where the pin binds `()`. `UnionLike` lists a
+  one-value payload as `T`, where the pin's protocol lists `Tuple[T]`, so
+  `some`'s `Tuple[]` payload cannot be told from `none`'s. No fixture or
+  library function matches it; write `case .some:` and read `opt.value()`.
+  Reopen with the move to the pin's one `EnumLike` protocol.
 - What the proposal adds beyond the pin: an enum's cases listed on one
   line, its implicit `ImplicitlyCopyable`, and its derived `Equatable`,
-  `Comparable`, and `Hashable`; a union's always-parenthesized cases; and
-  union case patterns whose several subpatterns form one tuple pattern.
+  `Comparable`, and `Hashable`; and union case patterns whose several
+  subpatterns form one tuple pattern.
 - `enum` and `union` are contextual keywords: only `enum Name` or
   `union Name` starting a statement declares one, so each stays an
   ordinary name elsewhere, as at the pin.
 - The fixtures live under `assets/extensions/<folder>/{enum,union}_*.mojo`,
-  with the hand-written conformers and `Optional` case patterns in
-  `enum_like_*.mojo`, `union_like_*.mojo`, and `match_*.mojo` there.
+  with the hand-written conformers in `enum_like_*.mojo`,
+  `union_like_*.mojo`, and `match_*.mojo` there. `Optional`'s case patterns,
+  which the pin compiles, are ordinary fixtures.
   Those carried over from the pin's `__enum` were checked against the pin's
   output under that spelling.
 - Reopen when upstream settles the keywords: if it keeps the

@@ -117,7 +117,7 @@ struct Optional[T: AnyType](
 
     var data: Pointer[Self.T, MutUntrackedOrigin]
     var _size: Int
-    # The `None` case's empty-tuple payload, which
+    # The `none` case's empty-tuple payload, which
     # `_unsafe_get_union_payload[0]` refers to.
     var _none: Tuple[]
 
@@ -275,7 +275,7 @@ struct Optional[T: AnyType](
     # ===-------------------------------------------------------------------===#
 
     comptime _sum_case_names = ParameterList.of[
-        "None".value, "Some".value
+        "none".value, "some".value
     ].values
     comptime _union_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
         Trait=AnyType, Tuple[], Self.T
@@ -283,7 +283,7 @@ struct Optional[T: AnyType](
 
     @inline(.always)
     def _get_sum_discriminant(self) -> Int:
-        """Return 0 for `None` and 1 for `Some`."""
+        """Return 0 for `none` and 1 for `some`."""
         return 1 if self else 0
 
     @inline(.always)
@@ -293,7 +293,7 @@ struct Optional[T: AnyType](
         origin_of(self)._get_owned_interior["value"]
     ] TypeList[Trait=AnyType, Self._union_case_types]()[id]:
         """Return a reference to the active case's payload: the empty tuple
-        for `None` and the value for `Some`.
+        for `none` and the value for `some`.
 
         Only valid when the discriminant is `id`.
         """
@@ -427,7 +427,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     # ===-------------------------------------------------------------------===#
 
     comptime _sum_case_names = ParameterList.of[
-        "None".value, "Some".value
+        "none".value, "some".value
     ].values
     comptime _union_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
         Trait=AnyType, Tuple[], Self.T
@@ -435,7 +435,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def _get_sum_discriminant(self) -> Int:
-        """Return 0 for `None` and 1 for `Some`."""
+        """Return 0 for `none` and 1 for `some`."""
         return 1 if self else 0
 
     @inline(.always)
@@ -445,7 +445,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
         origin_of(self)._get_owned_interior["value"]
     ] TypeList[Trait=AnyType, Self._union_case_types]()[id]:
         """Return a reference to the active case's payload: the empty tuple
-        for `None` and the value for `Some`.
+        for `none` and the value for `some`.
 
         Only valid when the discriminant is `id`.
         """

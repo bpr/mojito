@@ -198,6 +198,7 @@ lang_item_table! {
         UnionLike => "std.builtin.enum_like", "UnionLike", Trait,
             "__module$std$builtin$enum$like$UnionLike";
         Enum => "std.builtin._enum", "__Enum", Trait, "__module$std$builtin$$enum$__Enum";
+        Union => "std.builtin._enum", "__Union", Trait, "__module$std$builtin$$enum$__Union";
         Hasher => "std.hash.hasher", "Hasher", Trait, "__module$std$hash$hasher$Hasher";
         Defaultable => "std.builtin.value", "Defaultable", Trait;
         Sized => "std.builtin.len", "Sized", Trait;

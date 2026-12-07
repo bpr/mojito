@@ -5,8 +5,6 @@
 # and a case earlier ones cover warns and is never reached. A subject with
 # an open leaf (`Int`) only finds repeated root literal spellings, so
 # `0x4` is no repeat of `4`. Each shape is its own function.
-# `Optional` is `UnionLike` under upstream's enum proposal, so its `None`
-# case is matched `.None()`, which the pin rejects (`docs/non-goals.md`).
 @fieldwise_init
 struct P(Copyable, Movable):
     var a: Bool
@@ -15,9 +13,9 @@ struct P(Copyable, Movable):
 
 def optional_returns(o: Optional[Int]) -> Int:
     match o:
-        case .None():
+        case .none:
             return 0
-        case .Some(x):
+        case .some(x):
             return x
 
 
@@ -30,28 +28,28 @@ def bool_alternatives_return(b: Bool) -> Int:
 def optional_initializes(o: Optional[Int]) -> Int:
     var y: Int
     match o:
-        case .None():
+        case .none:
             y = 0
-        case .Some(v):
+        case .some(v):
             y = v
     return y
 
 
 def payload_refines(o: Optional[Int]):
     match o:
-        case .Some(0):
+        case .some(0):
             print("some zero")
-        case .None():
+        case .none:
             print("none")
 
 
 def payload_after_whole(o: Optional[Int]):
     match o:
-        case .Some(_):
+        case .some(_):
             print("some")
-        case .Some(0):
+        case .some(0):
             print("some zero")
-        case .None():
+        case .none:
             print("none")
 
 
@@ -59,9 +57,9 @@ def payload_after_whole(o: Optional[Int]):
 # that cover it, though it warns as Mojito does.
 def catch_all_after_optional_cases(o: Optional[Int]):
     match o:
-        case .Some(_):
+        case .some(_):
             print("some")
-        case .None():
+        case .none:
             print("none")
         case _:
             print("after")
@@ -69,19 +67,19 @@ def catch_all_after_optional_cases(o: Optional[Int]):
 
 def repeated_payload_binding(o: Optional[Int]):
     match o:
-        case .Some(x):
+        case .some(x):
             print("x", x)
-        case .Some(y):
+        case .some(y):
             print("y", y)
 
 
 def optional_and_bool(o: Optional[Int], b: Bool):
     match (o, b):
-        case (.Some(_), True):
+        case (.some(_), True):
             print("some, true")
-        case (.None(), _):
+        case (.none, _):
             print("none")
-        case (.Some(1), False):
+        case (.some(1), False):
             print("one, false")
 
 
@@ -185,11 +183,11 @@ def unreachable_arms_skip_return_analysis(b: Bool) -> Int:
 
 def mid_list_unreachable_arm(o: Optional[Int]) -> Int:
     match o:
-        case .Some(x):
+        case .some(x):
             return x
-        case .Some(y):
+        case .some(y):
             pass
-        case .None():
+        case .none:
             return 0
 
 

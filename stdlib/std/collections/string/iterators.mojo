@@ -133,7 +133,7 @@ struct CodepointSliceIter[
         """
         var result: Optional[StringSpan[Self.origin]] = self.peek_next()
 
-        if case .Some(codepoint_slice) = result:
+        if case .some(codepoint_slice) = result:
             var slice_len = codepoint_slice.byte_length()
             # Advance the pointer in _slice.
             self._slice._data = self._slice._data.unsafe_offset(slice_len)
@@ -152,7 +152,7 @@ struct CodepointSliceIter[
         """
         var result: Optional[StringSpan[Self.origin]] = self.peek_back()
 
-        if case .Some(codepoint_slice) = result:
+        if case .some(codepoint_slice) = result:
             var slice_len = codepoint_slice.byte_length()
             # Decrement the byte-length of _slice.
             self._slice._size -= slice_len

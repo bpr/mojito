@@ -3,7 +3,7 @@
 # after it. The pin prints `a`, `az`, and `False`.
 def main():
     var opt: Optional[String] = String("a")
-    if case .Some(ref s) = opt:
+    if case .some(ref s) = opt:
         print(s)
         s += "z"
         print(opt.value())

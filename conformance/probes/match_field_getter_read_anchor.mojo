@@ -1,4 +1,4 @@
-# PROBE: a getter called on a field of a place `match` subject that no case binds by reference (`W(l=[a, b])`, `W(o=.Some(x))`).
+# PROBE: a getter called on a field of a place `match` subject that no case binds by reference (`W(l=[a, b])`, `W(o=.some(x))`).
 #
 # The pin runs it and prints:
 #   field 1 2
@@ -25,7 +25,7 @@ def main():
         case _:
             print("other")
     match w:
-        case W(o=.Some(x)):
+        case W(o=.some(x)):
             print("some", x)
         case _:
             print("other")

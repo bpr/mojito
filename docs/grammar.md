@@ -890,7 +890,7 @@ with_item: expression ['as' NAME]
 
 A boolean condition is any `expression` (the checker requires `Bool`). A
 **`case` condition** (`if case (var x, 0) = get():`, `elif case [a] = xs:`,
-`while case .Some(item) = next():`) evaluates its right-hand side when the
+`while case .some(item) = next():`) evaluates its right-hand side when the
 branch is reached and succeeds when the pattern matches, binding the
 pattern's names in that body only; a `while case` re-evaluates per
 iteration and runs its `else` on the first failure. A `comptime if`
@@ -918,7 +918,7 @@ fallthrough rule is judged on the source, whichever arm an instance selects.
 Rejected, as at the pin: a guard at module scope ("'guard' must be contained
 in a function", "'comptime guard' must be contained in a function"), a guard
 as a same-line suite (`if c: guard d else:`), and the deprecated `__guard`
-spelling and semicolon-separated clauses (`guard a; case .Some(x) = o else:`),
+spelling and semicolon-separated clauses (`guard a; case .some(x) = o else:`),
 which the pin still accepts with a warning.
 
 A `for` target is upstream's
@@ -972,7 +972,7 @@ closed_pattern:
     | '[' [seq_pattern (',' seq_pattern)* ','?] ']'     # sequence, at most one star
     | '{' [NAME '=' pattern (',' NAME '=' pattern)* ','?] '}'          # contextual struct fields
     | head                                              # `.red`, `Color.red`
-    | head '(' [pattern_arg (',' pattern_arg)* ','?] ')'               # `Point(x=0)`, `.Some(x)`, `.None()`
+    | head '(' [pattern_arg (',' pattern_arg)* ','?] ')'               # `Point(x=0)`, `.some(x)`, `.eof()`
 seq_pattern: pattern | '*' closed_pattern
 head: '.' NAME | NAME ('.' NAME)* | NAME '[' param_args ']' ('.' NAME)*
 pattern_arg: pattern | NAME '=' pattern                 # keyword fields (struct) or a payload (union-like)
@@ -990,10 +990,11 @@ subscript is not a pattern — write `== expr`, whose operand is parsed at
 unary precedence (`== a | b` is `(== a) | b`).
 `var`/`ref` take one name (`var ref x` is rejected as redundant). The
 checker decides whether a call-shaped head is a struct pattern (keyword
-fields, `Point(x=0, y=yv)`) or an enum case with one positional payload
-(`.Some(x)`, `Optional.Some(0)`); over a `union`, positional subpatterns
-other than exactly one form a tuple pattern over the payload (`.eof()`,
-`.span(a, b)`). A `*`/`**` argument there is a syntax error. A sequence pattern's star takes a closed pattern (`*_`, `*rest`,
+fields, `Point(x=0, y=yv)`) or an enum case with exactly one positional
+payload subpattern (`.some(x)`, `Optional.some(0)`); a payload-free case
+takes no parentheses (`.none`). Only over a `union` declaration does every
+case take parentheses, and positional subpatterns other than exactly one
+form a tuple pattern over the payload (`.eof()`, `.span(a, b)`). A `*`/`**` argument there is a syntax error. A sequence pattern's star takes a closed pattern (`*_`, `*rest`,
 `*var rest`, `*[a, b]`), never an `as` pattern or a `|`, and a second star
 is an error. A mapping pattern (`{"k": v}`, `{k: v}`) is upstream's
 dictionary literal in pattern position, which upstream has not implemented:

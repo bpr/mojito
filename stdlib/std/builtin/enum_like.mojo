@@ -39,8 +39,10 @@ trait EnumLike(SumType):
 
 trait UnionLike(SumType):
     """A sum type whose every case carries one payload. Every `union`
-    conforms, and so may a hand-written type (notably `Optional`), whose
-    cases then match as `case .Some(x):` / `case .None():`.
+    conforms, and its case patterns always take parentheses (`.eof()`).
+    A hand-written conformer (notably `Optional`) matches as an enum does:
+    a payload-free case is written bare (`case .none:`), and a payload
+    case takes one subpattern (`case .some(x):`) or none (`case .some:`).
     """
 
     comptime _union_case_types: _MLIR.KGENParamListType[AnyType]

@@ -1,23 +1,21 @@
-# `guard case .Some(x) = o` over the bundled `Optional`, whose cases are
-# `UnionLike` under upstream's enum proposal (the pin spells them `.some`,
-# which it does not declare as cases; `docs/non-goals.md`): a read binding,
+# `guard case .some(x) = o` over the bundled `Optional`: a read binding,
 # a `ref` binding written through, a `var` binding over a call result, and
-# the `None` case.
+# the payload-free `none` case.
 def double(o: Optional[Int]) -> Int:
-    guard case .Some(x) = o else:
+    guard case .some(x) = o else:
         return -1
     return x * 2
 
 
 def raising(o: Optional[Int]) raises -> Int:
-    guard case .Some(v) = o else:
+    guard case .some(v) = o else:
         raise "none"
     return v
 
 
 def bump() -> Int:
     var maybe = Optional(10)
-    guard case .Some(ref v) = maybe else:
+    guard case .some(ref v) = maybe else:
         return -1
     v += 5
     return maybe.value()
@@ -30,14 +28,14 @@ def make(n: Int) -> Optional[String]:
 
 
 def owned(n: Int) -> String:
-    guard case .Some(var s) = make(n) else:
+    guard case .some(var s) = make(n) else:
         return "empty"
     s += "!"
     return s
 
 
 def is_none(o: Optional[Int]) -> Bool:
-    guard case .None() = o else:
+    guard case .none = o else:
         return False
     return True
 

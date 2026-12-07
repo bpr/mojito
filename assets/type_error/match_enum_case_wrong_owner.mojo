@@ -7,7 +7,7 @@ struct Rec:
 def main():
     var o = Optional[Int](3)
     match o:
-        case Rec.Some(x):
+        case Rec.some(x):
             print(x)
         case _:
             pass

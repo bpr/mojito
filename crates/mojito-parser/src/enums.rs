@@ -144,12 +144,16 @@ pub fn synthesize_enum_members(program: &mut [Stmt], source: &str) -> Result<(),
         {
             conforms.push(Expr::new(ExprKind::Identifier(implicit.to_string()), span));
         }
+        // `__Enum` or `__Union` by its linked name, which linking leaves as
+        // it is, as upstream's compiler finds the module implementing enums
+        // by path.
         conforms.push(Expr::new(
             ExprKind::Identifier(
                 match kind {
-                    SumKind::Enum => ENUM_TRAIT,
-                    SumKind::Union => UNION_TRAIT,
+                    SumKind::Enum => LangItem::Enum,
+                    SumKind::Union => LangItem::Union,
                 }
+                .linked()
                 .to_string(),
             ),
             span,
@@ -178,14 +182,6 @@ fn implicit_value_conformance(opted_out: impl Fn(&str) -> bool) -> Option<&'stat
         Some("ImplicitlyCopyable")
     }
 }
-
-/// `std.builtin._enum.__Enum` by its linked name, which linking leaves as it
-/// is, as upstream's compiler finds the module implementing enums by path.
-const ENUM_TRAIT: &str = "__module$std$builtin$$enum$__Enum";
-
-/// `std.builtin._enum.__Union`, which every `union` declares, and which
-/// brings `UnionLike`.
-const UNION_TRAIT: &str = "__module$std$builtin$$enum$__Union";
 
 /// The names `__Enum` and the generated members declare, which no member
 /// written in an enum may declare. `_enum_is_exhaustive` is not among them:

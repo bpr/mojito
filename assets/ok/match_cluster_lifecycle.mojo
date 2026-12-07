@@ -60,14 +60,14 @@ def main():
     print("optional cases")
     var o = Optional(T(6))
     match o:
-        case .Some(_) if g("some"):
+        case .some(_) if g("some"):
             print("some")
-        case .Some(var a):
+        case .some(var a):
             print("a", a.n)
         case _:
             print("none")
     match o:
-        case .Some(ref r):
+        case .some(ref r):
             print("r", r.n)
         case _:
             print("none")

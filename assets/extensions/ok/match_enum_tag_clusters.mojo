@@ -90,7 +90,7 @@ def main():
             print("pair", x)
         case .Node(x):
             print("node", x)
-        case .Leaf():
+        case .Leaf:
             print("leaf")
     print("payload literals")
     match r:
@@ -104,7 +104,7 @@ def main():
     match r:
         case .Node(x) if g("a"):
             print("node-a", x)
-        case .Leaf():
+        case .Leaf:
             print("leaf")
         case .Node(y):
             print("node-b", y)
@@ -117,11 +117,11 @@ def main():
         case Rec.Node(var x):
             x += 1
             print("node", x)
-        case .Leaf():
+        case .Leaf:
             print("leaf")
     print("a binding ends the run")
     match r:
-        case .Leaf():
+        case .Leaf:
             print("leaf")
         case v if g("v"):
             print("v", v.n)
@@ -146,7 +146,7 @@ def main():
             print("other")
     print("alternatives read afresh")
     match r:
-        case .Leaf() | .Node(_):
+        case .Leaf | .Node(_):
             print("any")
     var b = Box(1, 7, 2)
     match b:
@@ -154,7 +154,7 @@ def main():
             print("small", x)
         case .Full((y, _)):
             print("other", y)
-        case .Empty():
+        case .Empty:
             print("empty")
     print("payload elements cluster below the tag")
     match b:

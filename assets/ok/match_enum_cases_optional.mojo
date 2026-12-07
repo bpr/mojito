@@ -5,9 +5,8 @@
 # refined payloads before a whole-payload case, `ref` payloads writing
 # through a place, ignored payloads, nested and tuple payloads, `if case`,
 # `|`, guards, a generic `Optional[T]`, and the equality a qualified head
-# is over a subject that is no sum type (`DType`).
-# `Optional` is `UnionLike` under upstream's enum proposal, so its `None`
-# case is matched `.None()`, which the pin rejects (`docs/non-goals.md`).
+# is over a subject that is no sum type (`DType`). The payload-free `none`
+# case is written bare, `.none`.
 @fieldwise_init
 struct Holder(Copyable):
     var o: Optional[Int]
@@ -15,28 +14,28 @@ struct Holder(Copyable):
 
 def describe(o: Optional[Int]):
     match o:
-        case .Some(x):
+        case .some(x):
             print("some", x)
-        case .None():
+        case .none:
             print("none")
 
 
 def refine(o: Optional[Int]):
     match o:
-        case Optional.Some(0):
+        case Optional.some(0):
             print("zero")
-        case Optional.Some(var x):
+        case Optional.some(var x):
             x += 1
             print("some+1", x)
-        case Optional.None():
+        case Optional.none:
             print("none")
 
 
 def tag[T: Copyable & Writable](o: Optional[T]):
     match o:
-        case .None():
+        case .none:
             print("generic none")
-        case .Some(_):
+        case .some(_):
             print("generic some")
 
 
@@ -49,85 +48,85 @@ def main():
 
     var o: Optional[String] = String("hi")
     match o:
-        case .Some(ref s):
+        case .some(ref s):
             s += "!"
-        case .None():
+        case .none:
             pass
     print(o.value())
     match Optional(String("tmp")):
-        case .Some(ref s):
+        case .some(ref s):
             print(s)
-        case .None():
+        case .none:
             pass
-    if case .Some(v) = o:
+    if case .some(v) = o:
         print("if-case", v)
     match o:
-        case .Some(_) | .None():
+        case .some(_) | .none:
             print("any")
     match o:
-        case .Some(x) if x.byte_length() > 10:
+        case .some(x) if x.byte_length() > 10:
             print("long")
-        case .Some(x):
+        case .some(x):
             print("short", x)
-        case .None():
+        case .none:
             print("none")
 
     var pair = Optional((1, 2))
     match pair:
-        case .Some((a, b)):
+        case .some((a, b)):
             print("pair", a, b)
         case _:
             pass
     var nested = Optional(Optional(5))
     match nested:
-        case .Some(.Some(x)):
+        case .some(.some(x)):
             print("nested", x)
-        case .Some(.None()):
+        case .some(.none):
             print("inner none")
-        case .None():
+        case .none:
             print("outer none")
     var inner_none = Optional(Optional[Int]())
     match inner_none:
-        case .Some(.Some(x)):
+        case .some(.some(x)):
             print("nested", x)
-        case .Some(.None()):
+        case .some(.none):
             print("inner none")
-        case .None():
+        case .none:
             print("outer none")
     var text = Optional(String("ab"))
     match text:
-        case .Some("ab"):
+        case .some("ab"):
             print("literal payload")
         case _:
             pass
 
     var n = Optional[Int](3)
     match n:
-        case .Some(_):
+        case .some(_):
             print("bare tag")
         case _:
             print("other")
     match n:
-        case Optional.Some(_):
+        case Optional.some(_):
             print("qualified bare tag")
         case _:
             print("other")
     match n:
-        case Optional[String].Some(q):
+        case Optional[String].some(q):
             print("nominal owner", q)
         case _:
             pass
-    if case .None() = Optional[Int]():
+    if case .none = Optional[Int]():
         print("if-case none")
     var t = (Optional(1), Optional[Int]())
     match t:
-        case (.Some(a), .None()):
+        case (.some(a), .none):
             print("tuple", a)
         case _:
             print("nope")
     var h = Holder(Optional(4))
     match h:
-        case Holder(o=.Some(ref x)):
+        case Holder(o=.some(ref x)):
             print("field", x)
         case _:
             print("other")
