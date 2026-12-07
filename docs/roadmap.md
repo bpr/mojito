@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2943**.
+Next free ID: **R2944**.
 
 ## Ordered Work
 
@@ -1414,20 +1414,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2905 A reference to a `match` payload survives the subject's
-  reassignment**
-
-  Since upstream's interior origins (`3bf997c948`, 2026-11-05), a payload
-  bound by `match` or `if case`, `Optional`'s included, is invalidated when
-  the subject is reassigned. Mojito runs the use.
-  - Probe: `if case .Some(ref s) = opt: opt = None; print(s)` prints `a`.
-    The pin rejects it with "use of invalidated interior reference
-    'opt["value"]'".
-  - Mojito already invalidates `List.unsafe_ptr()` across `append`, with
-    the pin's text.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2906 A `var` case binding cannot take a non-`Movable` payload out
   of an rvalue subject**
 
@@ -1535,7 +1521,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     ordinary folder.
   - Update `docs/non-goals.md` and `AGENTS.md` invariant 1, which name
     `Origin._subtree` as a kept extension.
-  - The other fifteen `_subtree` fixtures stay until the pin accepts them.
+  - The other `_subtree` fixtures stay until the pin accepts them.
+    `subtree_ref_clause_rejected.mojo` already moved to
+    `assets/ok/subtree_ref_clause_result.mojo` with R2905, since the pin
+    accepts a `ref[origin_of(self)._subtree]` result.
   - The `conformance/cases.tsv` case `subtree-origin-cast` is now a
     `run` row: both compilers print the same output.
   - Depends on nothing.
@@ -3343,6 +3332,28 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     beside `Func`; the selection itself is `record_implicit_conversion`'s,
     which the declaration and assignment paths already use (R2934).
   - Found while planning R1707 (2026-11-12).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2943 A `for` loop over a `ref`-returning call reads the result
+  as a value**
+
+  `for x in b.peek()` over `def peek(ref self) -> ref[self.items]
+  List[Int]` is rejected with "value of type 'List[Int]' cannot be
+  implicitly copied ... (ordinary value read through a reference
+  result)", where the pin iterates the referent in place and prints `1`
+  and `2`.
+  - Upstream's `emitForStmt` calls `__iter__` on the source as an
+    ordinary receiver, so a reference result is borrowed, not copied.
+  - The iteration source records no `reference_value_use` fact, so
+    `Checker::check_reference_result_reads` (`checker.rs`) judges it an
+    ordinary value read (`iteration_protocol` in `checker/iteration.rs`).
+  - Probe: the loop above prints `1` and `2` at the pin.
+  - Probe: the same loop over `-> ref[origin_of(self)._subtree]
+    List[Int]` is rejected at the pin with "use of invalidated interior
+    reference 'origin_of(b).subtree'" at the loop's `__iter__`, the
+    subtree's first-write rule; Mojito reports the copy error instead.
+  - Found while landing R2905 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

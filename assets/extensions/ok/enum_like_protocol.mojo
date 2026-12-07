@@ -96,7 +96,9 @@ def payloads[T: UnionLike](ref x: T) -> Int:
 
 def payload1[
     T: UnionLike
-](ref x: T) -> ref[x] TypeList[Trait=AnyType, T._union_case_types]()[1]:
+](ref x: T) -> ref[origin_of(x)._subtree] TypeList[
+    Trait=AnyType, T._union_case_types
+]()[1]:
     return x._unsafe_get_union_payload[1]()
 
 

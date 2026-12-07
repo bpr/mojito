@@ -52,7 +52,7 @@
 # and `print`'s `file` argument (R2926). The three `guard` fixtures named a
 # function `guard`, now a keyword, and were respelled. The pin runs the
 # 2026-11-01 re-pin's three `upstream-regression` rows again, and they left.
-# swept-count	2043
+# swept-count	2046
 fixture	family	first-error
 assets/ok/access_beside_live_ref_binding.mojo	ledgered	error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
 assets/ok/comptime_application_named_result.mojo	ledgered	error: no matching method in call to 'shuffle'
@@ -122,3 +122,4 @@ assets/ok/template_method_string_literal_argument.mojo	ledgered	error: cannot im
 assets/ok/template_print_call_keywords.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
 assets/ok/tuple_reverse_concat.mojo	upstream-regression	error: cannot implicitly convert 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]' value to 'Tuple[*#kgen.param_list.tabulate(len(Ts.values), [idx: __mlir_type.index] Ts.values[(add (mul idx, -1), len(Ts.values), -1)])]'
 assets/ok/variadic_pack_pointer_maps.mojo	upstream-regression	error: invalid MLIR type: !kgen.struct<:param_list<type> #kgen.param.expr<variadic_ptr_map, #kgen.param.expr<rebind, #kgen.param.decl.ref<"Ts.values`"> : !kgen.param_list<trait<@std::@traits::@anytype::@AnyType>>> : !kgen.param_list<type>, 0 : index> : !kgen.param_list<type> isParamPack>
+assets/ownership_ok/match_payload_ref_before_subject_reassignment.mojo	ledgered	error: 'Some' is not a case of 'Optional[String]'; did you mean 'some'?

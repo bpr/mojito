@@ -433,9 +433,9 @@ prints the element it read out of it.
 ### A store over an element stales an iterator taken from it
 
 `var it = ys[0].codepoints()`, then `ys[0] = String("zz")`, then a loop over
-`it` is rejected with "use of invalidated interior reference 'it' to
-'ys["element"]~'". The pinned Mojo compiles it and prints the replaced
-element's codepoints.
+`it` is rejected with "use of invalidated interior reference
+'origin_of(ys["element"]).subtree'". The pinned Mojo compiles it and prints
+the replaced element's codepoints.
 
 - The pin's program reads bytes the store destroyed: with a heap-sized string
   as the element it prints the freed string (2026-10-02). It is an upstream

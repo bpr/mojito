@@ -624,7 +624,10 @@ pub(super) fn interior_origin_display(f: &MirFunction, origin: &MirInteriorOrigi
                 display.push_str(&index.subscript());
                 display.push(']');
             }
-            mojito_types::origin::OriginSeg::Subtree => display.push('~'),
+            // Upstream names a subtree origin `origin_of(base).subtree`.
+            mojito_types::origin::OriginSeg::Subtree => {
+                display = format!("origin_of({display}).subtree");
+            }
         }
     }
     display

@@ -323,6 +323,42 @@ pub(super) fn same_ref_return(a: &MethodSig, b: &MethodSig) -> bool {
     a.ref_return == b.ref_return || canonical(a) == canonical(b)
 }
 
+/// Whether `got` returns a `ref` within the subtree `required`'s result
+/// names (`ref[origin_of(self)._subtree]`): that origin itself or any
+/// projection below it, at the requirement's capability and address space,
+/// as upstream's `EnumLike` lets a witness choose any origin within the
+/// subject's subtree.
+pub(super) fn ref_return_within_subtree(got: &MethodSig, required: &MethodSig) -> bool {
+    use mojito_types::origin::{OriginSeg, SigOrigin};
+    fn flatten(origin: &SigOrigin) -> (&SigOrigin, Vec<OriginSeg>) {
+        match origin {
+            SigOrigin::Projected(base, path) => {
+                let (root, mut segments) = flatten(base);
+                segments.extend(path.iter().cloned());
+                (root, segments)
+            }
+            other => (other, Vec::new()),
+        }
+    }
+    let canonical = |method: &MethodSig| {
+        let mut shape = method.clone();
+        canonicalize_ref_sigs(method, &mut shape);
+        shape.ref_return
+    };
+    let (Some(got), Some(required)) = (canonical(got), canonical(required)) else {
+        return false;
+    };
+    let (required_root, required_path) = flatten(&required.origin);
+    let Some((OriginSeg::Subtree, prefix)) = required_path.split_last() else {
+        return false;
+    };
+    let (got_root, got_path) = flatten(&got.origin);
+    got_root == required_root
+        && got_path.starts_with(prefix)
+        && got.mutability == required.mutability
+        && got.address_space == required.address_space
+}
+
 /// A method's availability clauses with its own binders named by their
 /// position, as [`canonical_method_shape`] names them in its signature: a
 /// binder an operand's expression reads (`d.is_floating_point()`) as well

@@ -1875,10 +1875,13 @@ impl<'a> Flatten<'a> {
         places
             .into_iter()
             .filter(|place| {
-                place
-                    .path
-                    .iter()
-                    .any(|segment| matches!(segment, mojito_types::origin::OriginSeg::Interior(_)))
+                place.path.iter().any(|segment| {
+                    matches!(
+                        segment,
+                        mojito_types::origin::OriginSeg::Interior(_)
+                            | mojito_types::origin::OriginSeg::Subtree
+                    )
+                })
             })
             .filter_map(|place| self.mir_interior_origin(&place, receiver))
             .collect::<Vec<_>>()

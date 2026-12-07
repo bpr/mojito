@@ -188,7 +188,7 @@ struct Optional[T: AnyType](
     def __getitem__(
         ref self
     ) raises EmptyOptionalError[Self.T] -> ref[
-        origin_of(self)._get_owned_interior["element"]
+        origin_of(self)._get_owned_interior["value"]
     ] Self.T:
         if self._size == 0:
             raise EmptyOptionalError[Self.T]()
@@ -253,7 +253,7 @@ struct Optional[T: AnyType](
         return default^
 
     @inline(.always)
-    def value(ref self) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
+    def value(ref self) -> ref[origin_of(self)._get_owned_interior["value"]] Self.T:
         if self._size == 0:
             abort("Optional.value on an empty Optional")
         return self.data[0]
@@ -261,13 +261,13 @@ struct Optional[T: AnyType](
     # Unchecked read: an empty Optional is a deterministic abort on the VM
     # rather than upstream's undefined behavior.
     @inline(.always)
-    def unsafe_value(ref self) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
+    def unsafe_value(ref self) -> ref[origin_of(self)._get_owned_interior["value"]] Self.T:
         return self._unsafe_unchecked_value()
 
     @inline(.always)
     def _unsafe_unchecked_value(
         ref self,
-    ) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
+    ) -> ref[origin_of(self)._get_owned_interior["value"]] Self.T:
         return self.data[0]
 
     # ===-------------------------------------------------------------------===#
@@ -289,9 +289,9 @@ struct Optional[T: AnyType](
     @inline(.always)
     def _unsafe_get_union_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._union_case_types]()[
-        id
-    ]:
+    ](ref self) -> ref[
+        origin_of(self)._get_owned_interior["value"]
+    ] TypeList[Trait=AnyType, Self._union_case_types]()[id]:
         """Return a reference to the active case's payload: the empty tuple
         for `None` and the value for `Some`.
 
@@ -299,13 +299,13 @@ struct Optional[T: AnyType](
         """
         comptime if id == 0:
             return rebind[TypeList[Trait=AnyType, Self._union_case_types]()[id]](
-                self._none
+                Pointer(to=self._none).unsafe_origin_cast[
+                    origin_of(self)._get_owned_interior["value"]
+                ]()[]
             )
         else:
             return rebind[TypeList[Trait=AnyType, Self._union_case_types]()[id]](
-                Pointer(to=self._unsafe_unchecked_value()).unsafe_origin_cast[
-                    origin_of(self)
-                ]()[]
+                self._unsafe_unchecked_value()
             )
 
     def take(mut self) -> Self.T where conforms_to(Self.T, Movable):
@@ -441,9 +441,9 @@ struct OptionalReg[T: TrivialRegisterPassable](
     @inline(.always)
     def _unsafe_get_union_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._union_case_types]()[
-        id
-    ]:
+    ](ref self) -> ref[
+        origin_of(self)._get_owned_interior["value"]
+    ] TypeList[Trait=AnyType, Self._union_case_types]()[id]:
         """Return a reference to the active case's payload: the empty tuple
         for `None` and the value for `Some`.
 
@@ -454,14 +454,14 @@ struct OptionalReg[T: TrivialRegisterPassable](
         comptime if id == 0:
             return rebind[TypeList[Trait=AnyType, Self._union_case_types]()[id]](
                 Pointer(to=self._value._none).unsafe_origin_cast[
-                    origin_of(self)
+                    origin_of(self)._get_owned_interior["value"]
                 ]()[]
             )
         else:
             return rebind[TypeList[Trait=AnyType, Self._union_case_types]()[id]](
                 Pointer(
                     to=self._value._unsafe_unchecked_value()
-                ).unsafe_origin_cast[origin_of(self)]()[]
+                ).unsafe_origin_cast[origin_of(self)._get_owned_interior["value"]]()[]
             )
 
     def or_else(var self, var default: Self.T) -> Self.T:

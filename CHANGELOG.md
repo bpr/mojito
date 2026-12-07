@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A reference to a `match` or `if case` payload is invalidated when the
+  subject is reassigned, as at the pin: `if case .Some(ref s) = opt:
+  opt = None; print(s)` is rejected with "use of invalidated interior
+  reference 'opt["value"]'" instead of printing `a`. `Optional`'s and
+  `OptionalReg`'s payload getters return the `"value"` owned interior and
+  a `union`'s the `"untagged_union"` one, as upstream's do, and
+  `UnionLike` requires upstream's `ref[origin_of(self)._subtree]`, which
+  a `ref[...]` result clause now accepts with the pin's subtree
+  invalidation. The diagnostic names the invalidated origin rather than
+  the reference that carries it, as the pin's does, and `ref a = t.start`
+  over an interior reference `t` no longer fails MIR verification (R2905).
 - Two distinct elements of one tuple may be passed `mut` at once, as at
   the pin: `swap_add(t[0], t[1])`, `t[0] += t[1]`, and `self.p[0]` beside
   `self.p[1]` run instead of failing with "'t' is borrowed mutably and

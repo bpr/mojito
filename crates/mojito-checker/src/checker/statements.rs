@@ -1327,7 +1327,11 @@ impl Checker {
                 // to an untracked ordinary place loan.
                 if let mojito_types::origin::Origin::Place(origin) = &reference.origin
                     && origin.path.iter().any(|segment| {
-                        matches!(segment, mojito_types::origin::OriginSeg::Interior(_))
+                        matches!(
+                            segment,
+                            mojito_types::origin::OriginSeg::Interior(_)
+                                | mojito_types::origin::OriginSeg::Subtree
+                        )
                     })
                 {
                     self.record_at(value.source_span()).interior_reference = Some(origin.clone());

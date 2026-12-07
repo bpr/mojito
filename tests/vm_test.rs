@@ -1512,7 +1512,7 @@ fn string_view_stales_at_source_mutation() {
     let src = "def main():\n    var s = String(\"hello\")\n    var v = s[byte=1:3]\n    s += \"!\"\n    print(v)\n";
     let err = run_compiled(src).expect_err("a use of the stale view rejects");
     assert!(
-        err.contains("use of invalidated interior reference 'v' to 's[\"bytes\"]'"),
+        err.contains("use of invalidated interior reference 's[\"bytes\"]'"),
         "unexpected error: {err}"
     );
 }

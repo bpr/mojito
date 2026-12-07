@@ -1,4 +1,4 @@
-# expect: use of invalidated interior reference 'view' to 'self.name["bytes"]'
+# expect: use of invalidated interior reference 'self.name["bytes"]'
 # A view of a field's owned interior (`self.name.strip()`) borrows
 # `self.name["bytes"]`, so a store over the field in the same `mut self`
 # method invalidates it and the view's next use is rejected, as it is through

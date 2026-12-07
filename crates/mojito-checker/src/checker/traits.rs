@@ -2443,7 +2443,9 @@ impl Checker {
                 .map(|(witness, requirement)| Self::bind_unbound_tails(witness, requirement))
                 .collect();
         }
-        if !same_ref_return(&normalized, required) {
+        if ref_return_within_subtree(&normalized, required) {
+            normalized.ref_return.clone_from(&required.ref_return);
+        } else if !same_ref_return(&normalized, required) {
             let copyable_reference_refinement = allow_copyable_iterator_reference
                 && normalized.ref_return.is_some()
                 && required.ref_return.is_none()

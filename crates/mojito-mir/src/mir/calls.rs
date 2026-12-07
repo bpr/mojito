@@ -1842,7 +1842,13 @@ impl<'a> Flatten<'a> {
             let interior = canonical
                 .path
                 .iter()
-                .any(|segment| matches!(segment, mojito_types::origin::OriginSeg::Interior(_)))
+                .any(|segment| {
+                    matches!(
+                        segment,
+                        mojito_types::origin::OriginSeg::Interior(_)
+                            | mojito_types::origin::OriginSeg::Subtree
+                    )
+                })
                 .then_some(canonical.clone());
             loans.push(MirLoan {
                 place: MirPlace::root(canonical.root, self.var_types.get(&canonical.root).cloned()),

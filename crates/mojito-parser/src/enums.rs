@@ -383,7 +383,7 @@ fn generated_members(
         let _ = writeln!(
             text,
             "    comptime _union_case_types = TypeList.of[{types}].values\n\
-             \x20   def _unsafe_get_union_payload[id: Int](ref self) -> ref[self] TypeList[Trait=AnyType, Self._union_case_types]()[id]:\n\
+             \x20   def _unsafe_get_union_payload[id: Int](ref self) -> ref[origin_of(self)._get_owned_interior[\"untagged_union\"]] TypeList[Trait=AnyType, Self._union_case_types]()[id]:\n\
              \x20       return rebind[TypeList[Trait=AnyType, Self._union_case_types]()[id]](self.__enum_storage[id])"
         );
     }

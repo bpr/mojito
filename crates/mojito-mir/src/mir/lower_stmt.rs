@@ -2655,7 +2655,11 @@ impl<'a> Flatten<'a> {
                             .path
                             .iter()
                             .any(|segment| {
-                                matches!(segment, mojito_types::origin::OriginSeg::Interior(_))
+                                matches!(
+                                    segment,
+                                    mojito_types::origin::OriginSeg::Interior(_)
+                                        | mojito_types::origin::OriginSeg::Subtree
+                                )
                             })
                             .then_some(canonical);
                         loans.push(MirLoan {
@@ -2706,11 +2710,25 @@ impl<'a> Flatten<'a> {
                         .path
                         .iter()
                         .any(|segment| {
-                            matches!(segment, mojito_types::origin::OriginSeg::Interior(_))
+                            matches!(
+                                segment,
+                                mojito_types::origin::OriginSeg::Interior(_)
+                                    | mojito_types::origin::OriginSeg::Subtree
+                            )
                         })
                         .then_some(canonical);
+                    // A place below a reference binding (`t.start` over
+                    // `ref t = xs[0]`) roots at that binding's slot, not
+                    // the interior's owner: the loan reads through it.
+                    let mut loan_place = place.clone();
+                    if let Some(interior) = &interior
+                        && interior.root != loan_place.root
+                        && loan_place.through.is_none()
+                    {
+                        loan_place.through = Some(loan_place.root);
+                    }
                     loans.push(MirLoan {
-                        place: place.clone(),
+                        place: loan_place,
                         mutable,
                         interior,
                         shared: false,

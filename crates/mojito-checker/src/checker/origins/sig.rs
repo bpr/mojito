@@ -246,8 +246,7 @@ pub(in crate::checker) fn lower_sig_element_index(
     }
 }
 
-/// The one path segment a `ref[...]` contract's projection lowers to; a
-/// `_subtree` is no reference origin.
+/// The one path segment a `ref[...]` contract's projection lowers to.
 pub(in crate::checker) fn lower_sig_projection(
     kind: ProjectionKind<'_>,
     decls: &[ParamDecl],
@@ -260,7 +259,7 @@ pub(in crate::checker) fn lower_sig_projection(
         ProjectionKind::Element(index) => {
             lower_sig_element_index(index, decls).map(OriginSeg::Element)
         }
-        ProjectionKind::Subtree => Err(reject_subtree_origin_here("a reference origin clause")),
+        ProjectionKind::Subtree => Ok(OriginSeg::Subtree),
     }
 }
 
@@ -358,15 +357,6 @@ pub(in crate::checker) fn view_return_interior_tags(
         .unwrap_or_default()
 }
 
-/// The uniform rejection for `._subtree` in origin positions outside the
-/// accepted first-pass surface.
-pub(in crate::checker) fn reject_subtree_origin_here(context: &str) -> TypeError {
-    TypeError::Unsupported(format!(
-        "'_subtree' origins are supported only as Pointer origin arguments and \
-         unsafe_origin_cast targets, not in {context}"
-    ))
-}
-
 /// The rejection of a projection below `._subtree`: subtree is terminal, as
 /// it already designates its base and every descendant.
 pub(in crate::checker) fn subtree_is_terminal_error() -> TypeError {
@@ -435,9 +425,6 @@ pub(in crate::checker) fn validate_origin_expr(
         return validate_origin_expr(receiver, origin_params, value_params, values);
     }
     if let Some(projection) = values.projection(expr) {
-        if matches!(projection.kind, ProjectionKind::Subtree) {
-            return Err(reject_subtree_origin_here("a reference origin clause"));
-        }
         return validate_origin_expr(projection.base, origin_params, value_params, values);
     }
     if let Some(application) = values.application(expr) {

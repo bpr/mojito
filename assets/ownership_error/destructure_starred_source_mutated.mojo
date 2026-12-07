@@ -1,4 +1,4 @@
-# expect: use of invalidated interior reference 'rest' to 'values["element"]'
+# expect: use of invalidated interior reference 'values["element"]'
 # A starred remainder is a `Span` over its list's owned elements: appending
 # to the list stales that interior, and the remainder's next use is
 # rejected, as at the pin.

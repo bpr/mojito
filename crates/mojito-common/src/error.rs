@@ -1501,7 +1501,7 @@ pub enum OwnershipError {
     /// A reference into container-owned storage was used after an operation
     /// that may have replaced or reallocated that storage generation. An
     /// unnamed reference (a call operand awaiting its setup read) is named
-    /// by its origin, as `reference`.
+    /// by its origin, as `reference`; the diagnostic names the origin.
     InvalidatedInteriorReference {
         reference: String,
         origin: String,
@@ -1537,20 +1537,18 @@ impl fmt::Display for OwnershipError {
                 f,
                 "access to '{place}' conflicts with live reference '{loan}'"
             ),
+            // Upstream names the invalidated origin, not the reference
+            // that carries it.
             Self::InvalidatedInteriorReference {
-                reference,
                 origin,
                 invalidated_at,
                 ..
             } => {
                 let (start, end) = invalidated_at.span;
-                write!(f, "use of invalidated interior reference '{reference}'")?;
-                if reference != origin {
-                    write!(f, " to '{origin}'")?;
-                }
                 write!(
                     f,
-                    "\nnote: origin was invalidated here (bytes {start}..{end})"
+                    "use of invalidated interior reference '{origin}'\n\
+                     note: origin was invalidated here (bytes {start}..{end})"
                 )
             }
         }

@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1422
+# swept-count	1425
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -179,6 +179,7 @@ assets/ownership_error/double_move_in_try.mojo	compile-reject	agree	error: use o
 assets/ownership_error/element_call_after_container_move.mojo	compile-reject	agree	error: use of uninitialized value 'objs'
 assets/ownership_error/element_reference_under_projected_binder_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/for_target_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'pairs'
+assets/ownership_error/if_case_payload_stale_after_subject_reassignment.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[String]'; did you mean 'some'?
 assets/ownership_error/interior_pointer_offset_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'b["items"]'
 assets/ownership_error/interior_pointer_stale_after_mutation.mojo	compile-reject	agree	error: use of invalidated interior reference 'b["items"]'
 assets/ownership_error/interior_tag_binder_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
@@ -196,6 +197,7 @@ assets/ownership_error/list_slice_used_after_clear.mojo	compile-reject	agree	err
 assets/ownership_error/list_view_stale_after_move_and_reassignment.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a reassigned interior view is used after its list grew (R2930)
 assets/ownership_error/list_view_stale_after_reassignment.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a reassigned interior view is used after its list grew (R2930)
 assets/ownership_error/local_view_stale_after_store.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
+assets/ownership_error/match_payload_stale_after_subject_reassignment.mojo	compile-reject	ledgered	error: 'Some' is not a case of 'Optional[String]'; did you mean 'some'?
 assets/ownership_error/match_sequence_star_source_mutated.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
 assets/ownership_error/method_on_moved.mojo	compile-reject	agree	error: use of uninitialized value 'p'
 assets/ownership_error/move_in_loop.mojo	compile-reject	agree	error: use of uninitialized value 'a'
@@ -230,6 +232,7 @@ assets/ownership_error/reference_argument_read_after_move.mojo	compile-reject	ag
 assets/ownership_error/reference_loop_element_held_across_append.mojo	runs	subset	the pin runs it; Mojito rejects: invalidated interior reference
 assets/ownership_error/reference_row_iteration_invalidated_by_row_append.mojo	runs	subset	the pin runs it; Mojito rejects: invalidated interior reference
 assets/ownership_error/self_field_store_under_live_view.mojo	compile-reject	agree	error: use of invalidated interior reference 'self.name["bytes"]'
+assets/ownership_error/subtree_ref_result_stale_after_sibling_write.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
 assets/ownership_error/template_method_reference_local_invalidated.mojo	compile-reject	agree	error: use of invalidated interior reference 'self.items["element"]'
 assets/ownership_error/transfer_into_var_parameter.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/try_break_move_then_use_after_loop.mojo	compile-reject	agree	error: use of uninitialized value 'x'
