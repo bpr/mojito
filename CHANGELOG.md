@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A function value whose bracket binds an origin binder
+  (`borrow[origin_of(value)]`, `borrow[Int, origin_of(value)]`) binds that
+  binder's implicit `_mlir_origin` binder from it again, so a call through
+  the value no longer fails to infer `origin_of(_mlir_origin)`, and a nested
+  `def` whose only binders are origins makes the closure of that instance
+  (R2933).
 - A `for` or `while` loop's `else` block can name `print`, `String`, and
   every other prelude or imported declaration again: the link renames
   names inside a loop's `else` as it does in the loop's body, as do the

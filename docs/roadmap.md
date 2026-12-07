@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2938**.
+Next free ID: **R2939**.
 
 ## Ordered Work
 
@@ -1480,6 +1480,27 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2938 A struct type over an origin binder prints its implicit
+  `_mlir_origin` binder's origin as a second argument**
+
+  `cannot implicitly convert 'P[origin_of(ys), origin_of(ys)]' value to
+  'P[origin_of(xs), origin_of(xs)]'` is the right verdict, but the pin
+  prints `P[origin_of(ys)]`: a type's spelling omits an inferred binder.
+  - Since R2816 declared the implicit raw binder for every `Origin`-typed
+    binder, a struct instance's arguments hold that binder's origin beside
+    its sibling's, and `TyKind`'s `Display` (`mojito-types/src/types.rs`)
+    prints every origin argument, where it already omits the `mut=` binder.
+  - Probe: the six `assets/type_error` fixtures whose `# expect:` line it
+    now misses: `origin_of_read_parameter_view_mismatch.mojo`,
+    `rebound_view_origin_identity.mojo`,
+    `return_origin_widening_field_view.mojo`,
+    `return_origin_widening_parameter_field.mojo`,
+    `return_origin_widening_wrapper_adapter.mojo`, and
+    `struct_binder_origin_store_mismatch.mojo`.
+  - Found while landing R2933 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2094 A loan named only inside a type argument does not follow a
   move or copy of its holder**
 
@@ -2793,19 +2814,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
-
-- [ ] **R2933 A function value or callable selected by an origin no longer
-  infers its origin parameter**
-
-  Three `conformance/cases.tsv` `run` cases now stop in Mojito with
-  "failed to infer parameter 'origin_of(_mlir_origin)'", where both pins
-  run them: `origin-specialized-function-value`,
-  `nested-origin-specialized-function-value`, and
-  `explicit-origin-callable-selection`.
-  - A regression since the 2026-11-15 re-pin, when the differential run
-    passed them. Find the commit with `git bisect`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2934 An overloaded function value reaches the VM as a constant it
   cannot materialize**

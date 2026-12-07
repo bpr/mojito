@@ -3163,6 +3163,24 @@ impl<'a> Specializer<'a> {
                         k: Const::Function(generator),
                     };
                 }
+                // A bracket binding a generic nested body's own parameters
+                // (`inner[1]`, or only its origin binders as in
+                // `borrow[origin_of(x)]`) makes the closure of that instance.
+                MirInstr::MakeClosure {
+                    function: target,
+                    arguments,
+                    ..
+                } if !arguments.is_empty()
+                    && self
+                        .declarations
+                        .get(target.as_str())
+                        .is_some_and(|declaration| {
+                            declaration.enclosing.as_deref() == Some(owner)
+                        }) =>
+                {
+                    *target = SymbolRef::new(self.nested_value_instance(owner, target, arguments)?);
+                    arguments.clear();
+                }
                 MirInstr::MakeClosure {
                     function: target, ..
                 }
@@ -3180,23 +3198,6 @@ impl<'a> Specializer<'a> {
                     let (bindings, arguments) =
                         self.nested_bindings(target, &self.enclosing, false)?;
                     *target = SymbolRef::new(self.enqueue(target, bindings, arguments)?);
-                }
-                // A bracket binding a generic nested body's own parameters
-                // (`inner[1]`) makes the closure of that instance.
-                MirInstr::MakeClosure {
-                    function: target,
-                    arguments,
-                    ..
-                } if !arguments.is_empty()
-                    && self
-                        .declarations
-                        .get(target.as_str())
-                        .is_some_and(|declaration| {
-                            declaration.enclosing.as_deref() == Some(owner)
-                        }) =>
-                {
-                    *target = SymbolRef::new(self.nested_value_instance(owner, target, arguments)?);
-                    arguments.clear();
                 }
                 MirInstr::MakeClosure {
                     function: target, ..

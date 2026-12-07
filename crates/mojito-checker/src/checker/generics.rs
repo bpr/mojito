@@ -1571,9 +1571,10 @@ impl Checker {
         let BoundParameters {
             subst,
             arguments: tyargs,
-            origins,
+            mut origins,
             ..
         } = self.resolve_use_params(name, &generic.decls, arguments, &[], &[])?;
+        origins.extend(raw_origin_bindings(&generic.decls, &origins));
         let open = generic
             .decls
             .iter()
@@ -3283,6 +3284,35 @@ struct BoundCallableValue {
     declared: Vec<TyArg>,
     /// The origin binders the bracket left open.
     open: Vec<ParamDecl>,
+}
+
+/// The binding of each raw `_mlir_origin` binder of `decls` (the implicit
+/// `$_mlir_origin_o` ahead of `o: Origin[mut=True]`) whose sibling
+/// `origins` binds and itself does not: it holds that sibling's origin, as
+/// upstream infers `o._mlir_origin` from the `o` a symbol reference binds.
+fn raw_origin_bindings(decls: &[ParamDecl], origins: &[BoundOrigin]) -> Vec<BoundOrigin> {
+    decls
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, decl)| {
+            let ParamDecl::Origin { origin: id, .. } = decl else {
+                return None;
+            };
+            if !decl.is_raw_origin_binder(decls) || origins.iter().any(|bound| bound.id == *id) {
+                return None;
+            }
+            let source = ParamDecl::raw_origin_source(decls, *id)?;
+            origins
+                .iter()
+                .find(|bound| bound.id == source)
+                .map(|bound| BoundOrigin {
+                    slot,
+                    id: *id,
+                    attribute: None,
+                    ..bound.clone()
+                })
+        })
+        .collect()
 }
 
 /// Reject a function value's bracket `arguments` over `decls` that left an
