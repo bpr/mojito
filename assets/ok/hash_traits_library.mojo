@@ -1,7 +1,7 @@
 # `Hashable` and `Hasher` are upstream's library traits in the bundled
 # `std/hash`: the prelude exports `Hashable`, `Hasher` needs its import, and
 # each conformance records the witness a call through the bound reaches.
-from std.hash import Hasher, default_comp_time_hasher
+from std.hash import Hasher, DefaultComptimeHasher
 
 
 @fieldwise_init
@@ -33,7 +33,7 @@ def same[T: Hashable](a: T, b: T) -> Bool:
 
 
 def main():
-    comptime Fnv = default_comp_time_hasher
+    comptime Fnv = DefaultComptimeHasher
     print(digest[Fnv](Point(2, 5)) == hash[HasherType=Fnv](Point(2, 5)))
     print(digest[Fnv](Tag(4)) == hash[HasherType=Fnv](12))
     print(digest[Fnv](7), hash[HasherType=Fnv](Tag(1)))

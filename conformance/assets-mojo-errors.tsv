@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1454
+# swept-count	1455
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -702,6 +702,7 @@ assets/type_error/hasher_missing_finish.mojo	compile-reject	agree	error: invalid
 assets/type_error/hasher_uint64_leaf.mojo	compile-reject	agree	error: 'SumHasher' does not implement all requirements for 'Hasher'
 assets/type_error/hasher_without_import.mojo	compile-reject	agree	error: use of unknown declaration 'Hasher'; did you mean to import it from 'std.hash'? Add 'from std.hash import Hasher'
 assets/type_error/hasher_wrong_finish_type.mojo	compile-reject	agree	error: invalid call to 'hash': 'hash' parameter 'HasherType' has 'Defaultable & Hasher & Deinitable' type, but value has type 'AnyStruct[NarrowHasher]'
+assets/type_error/hash_package_old_default_hasher.mojo	compile-reject	agree	error: package 'hash' does not contain 'default_hasher'
 assets/type_error/if_case_binding_not_after.mojo	compile-reject	agree	error: use of unknown declaration 'y'
 assets/type_error/if_case_binding_not_in_else.mojo	compile-reject	agree	error: use of unknown declaration 'y'
 assets/type_error/imm_capture_transfer.mojo	compile-reject	agree	error: cannot transfer out of immutable reference

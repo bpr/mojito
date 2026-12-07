@@ -3,7 +3,8 @@
 # `hash()` and `hash_bytes()`, the `HasherBuilder` protocol hash
 # collections build hashers through, and the default hashers
 # (`DefaultHasher` for runtime hashing, `DefaultComptimeHasher` for
-# compile-time hashing, each also under its old snake_case name).
+# compile-time hashing). The old snake_case aliases stay in `hasher.mojo`
+# only, as at the pin.
 
 from .hash import Hashable, hash, hash_bytes
 from .hasher import (
@@ -12,6 +13,4 @@ from .hasher import (
     DefaultHashBuilder,
     DefaultComptimeHasher,
     DefaultHasher,
-    default_comp_time_hasher,
-    default_hasher,
 )

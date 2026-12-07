@@ -119,7 +119,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
             folded >> ((UInt64(64) - rotation) & UInt64(63))
         )
 
-# The zero-keyed hasher (`default_hasher`'s type); spelled once so the seeded
+# The zero-keyed hasher (`DefaultHasher`'s type); spelled once so the seeded
 # entry points below name it without an applied-type expression in a generic
 # body.
 comptime _ZeroKeyAHasher = AHasher[U256(0)]

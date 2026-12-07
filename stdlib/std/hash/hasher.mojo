@@ -49,6 +49,8 @@ trait HasherBuilder:
         return hasher.finish()
 
 
+# Upstream's deprecated aliases, without their `@deprecated(use=...)`
+# (R1925); the package does not re-export them.
 comptime default_hasher = DefaultHasher
 comptime default_comp_time_hasher = DefaultComptimeHasher
 

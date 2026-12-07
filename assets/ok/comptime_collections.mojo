@@ -1,16 +1,16 @@
 # Compile-time collections: `comptime` dictionary and set displays fold at
 # elaboration (with the default hasher, as upstream), their reads (`len`, `in`,
 # `get`, `comptime for`) evaluate at compile time, the explicit literal
-# constructors carry `DefaultHashBuilder[default_comp_time_hasher]`, and a runtime use crosses
+# constructors carry `DefaultHashBuilder[DefaultComptimeHasher]`, and a runtime use crosses
 # explicitly through `materialize[...]()` or `comptime(...)`.
 from std.collections import Set
-from std.hash import DefaultHashBuilder, default_comp_time_hasher
+from std.hash import DefaultHashBuilder, DefaultComptimeHasher
 
 comptime M = {"a": 1, "b": 2}
 comptime S = {1, 2, 3}
 comptime E: Dict[String, Int] = {}
-comptime CT = Dict[String, Int, DefaultHashBuilder[default_comp_time_hasher]](["a", "b"], [1, 2], None)
-comptime CS = Set[Int, DefaultHashBuilder[default_comp_time_hasher]](1, 2, 2)
+comptime CT = Dict[String, Int, DefaultHashBuilder[DefaultComptimeHasher]](["a", "b"], [1, 2], None)
+comptime CS = Set[Int, DefaultHashBuilder[DefaultComptimeHasher]](1, 2, 2)
 
 
 def main() raises:

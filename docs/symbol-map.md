@@ -3523,7 +3523,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `AddressSpace` parameter) defers the same way
   (`Checker::reads_unregistered_struct_member`). A module alias
   constructing a struct of the program whose `__init__` has yet to
-  register (`comptime default_hasher = AHasher[SIMD[DType.uint64, 4](0)]`)
+  register (`comptime DefaultHasher = AHasher[SIMD[DType.uint64, 4](0)]`)
   demands the initializers where its body is typed, and a module value
   constant whose body neither builds nor types as a value reports its
   typing's rejection (`Checker::register_module_alias`,

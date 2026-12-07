@@ -3,7 +3,7 @@
 # whole by a lifted call or a `comptime(e)` operand as well as by a loop,
 # a condition, or `materialize`.
 from std.collections import Set
-from std.hash.hasher import DefaultHashBuilder, default_hasher
+from std.hash.hasher import DefaultHashBuilder, DefaultHasher
 
 
 def total[n: Int](xs: Array[Int, n]) -> Int:
@@ -27,11 +27,11 @@ struct P:
     var y: Int
 
 
-comptime D = Dict[String, Int, DefaultHashBuilder[default_hasher]](["a", "b"], [1, 2], None)
+comptime D = Dict[String, Int, DefaultHashBuilder[DefaultHasher]](["a", "b"], [1, 2], None)
 comptime DN = size(D)
 comptime E = Dict[String, Int](["a", "b", "c"], [1, 2, 3], None)
 comptime EN = size(E)
-comptime S = Set[Int, DefaultHashBuilder[default_hasher]](1, 2, 3)
+comptime S = Set[Int, DefaultHashBuilder[DefaultHasher]](1, 2, 3)
 comptime SN = count(S)
 comptime NAMES = reflect[P].field_names()
 comptime SECOND = NAMES[1]
@@ -77,7 +77,7 @@ def main():
         print("has a")
     print(len(materialize[d]()))
 
-    comptime LD = Dict[String, Int, DefaultHashBuilder[default_hasher]](["a", "b"], [1, 2], None)
+    comptime LD = Dict[String, Int, DefaultHashBuilder[DefaultHasher]](["a", "b"], [1, 2], None)
     comptime ln = size(LD)
     print(ln)
     comptime if "b" in LD:

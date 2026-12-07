@@ -2,13 +2,13 @@
 # `K: Hashable`, and `key.__hash__(hasher)` contributes a key to a caller-owned
 # hasher, so a helper can bucket keys. The default hasher is deterministic, so
 # equal keys land in the same bucket every run.
-from std.hash import default_hasher
+from std.hash import DefaultHasher
 
 def bucket_index[K: Hashable](key: K, bucket_count: Int) -> Int:
     return Int(hash(key)) & (bucket_count - 1)
 
 def contributed_bucket[K: Hashable](key: K, bucket_count: Int) -> Int:
-    var hasher = default_hasher()
+    var hasher = DefaultHasher()
     key.__hash__(hasher)
     return Int(hasher^.finish()) & (bucket_count - 1)
 

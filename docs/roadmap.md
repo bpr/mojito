@@ -12648,25 +12648,6 @@ residue found inside a task moves to the task that owns its fix.
   - Depends on R2093.
   - Model: Opus, Planned.
 
-- [ ] **R2925 The `hash` package exports `default_hasher`, where the pin's
-  exports `DefaultHasher`**
-
-  Since upstream's `PascalCase` alias rename (2026-11), `std.hash` exports
-  `DefaultHasher` and `DefaultComptimeHasher`, and an import of the old
-  `default_hasher` or `default_comp_time_hasher` from the package fails
-  ("package 'hash' does not contain 'default_comp_time_hasher'").
-  - Since R2913 the bundled package exports the new names too; what
-    remains is respelling the fixtures and dropping the old names from
-    `stdlib/std/hash/__init__.mojo` (`hasher.mojo` keeps them, as
-    upstream's deprecated aliases).
-  - Nine `assets/ok` fixtures the pin rejects for it, among them
-    `comptime_hash.mojo`, `hashlib_values.mojo`, and
-    `hasher_upstream_spellings.mojo`.
-  - The `conformance/cases.tsv` cases `set-repr-keyed-hasher` and
-    `nested-type-name-spellings` are `mojito-only` until then.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2926 `print`'s `file` argument takes a raw descriptor, where the
   pin's takes a `BorrowedFileDescriptor`**
 
@@ -13207,6 +13188,8 @@ residue found inside a task moves to the task that owns its fix.
     `Hasher=DefaultHashBuilder[AHasher[...]]`, where the pin prints
     `Hasher=DefaultHashBuilder[std.hash._ahash.AHasher[...]]`, and a
     nested `Set` names `std.hash.hasher.DefaultHashBuilder`.
+  - Probe: the `conformance/cases.tsv` case `set-repr-keyed-hasher` is
+    `output-diff` for it; it becomes a `run` row when this lands.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

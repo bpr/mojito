@@ -68,25 +68,18 @@
 # Taking an `Array[SIMDLength, n]` `shuffle` mask (R2915) cleared its two
 # `ledgered` rows.
 # Removing the APIs the pin removed (R2920) cleared its five `ledgered` rows.
+# Respelling the hash aliases as `DefaultHasher` and `DefaultComptimeHasher`
+# (R2925) cleared its nine `ledgered` rows.
 # swept-count	2065
 fixture	family	first-error
-assets/ok/comptime_collections.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
-assets/ok/comptime_hash.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
-assets/ok/container_hashable.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'
 assets/ok/dtype_value_member_argument.mojo	ledgered	error: parameter 'op' has '_BinaryMathOp' type, but value has type 'StringLiteral["pow"]'
 assets/ok/file_descriptor_stdout_order.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
 assets/ok/file_handle_roundtrip.mojo	ledgered	error: value of type 'FileHandle' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/ok/for_destructuring_lifetimes.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/for_destructuring_targets.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
-assets/ok/hash_traits_library.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
-assets/ok/hashable_bucketing.mojo	ledgered	error: package 'hash' does not contain 'default_hasher'
-assets/ok/hasher_upstream_spellings.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/hasher_user_conformer.mojo	hasher-protocol	error: 'SumHasher' does not implement all requirements for 'Hasher'
-assets/ok/hashlib_explicit_hasher_containers.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
-assets/ok/hashlib_values.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
-assets/ok/imported_alias_in_generic_method.mojo	ledgered	error: package 'hash' does not contain 'default_hasher'
 assets/ok/initializer_list_keyword_entries.mojo	ledgered	error: no matching function in initialization
 assets/ok/int_literal_struct.mojo	ledgered	error: 'FloatLiteral[-3.7000000000000002]' value has no attribute '_is_normal'
 assets/ok/kgen_string_runtime.mojo	ledgered	error: no matching function in initialization

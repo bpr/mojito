@@ -6,7 +6,7 @@
 # be Hashable. The compiler synthesizes that body until the trait's own,
 # which reads each field through `field_ref`, replaces it (R1481).
 
-from .hasher import Hasher, default_hasher
+from .hasher import DefaultHasher, Hasher
 from std.span import ImmSpan
 
 
@@ -15,7 +15,7 @@ trait Hashable:
         ...
 
 
-def hash[T: Hashable, //, HasherType: Hasher & Defaultable & Deinitable = default_hasher](
+def hash[T: Hashable, //, HasherType: Hasher & Defaultable & Deinitable = DefaultHasher](
     hashable: T
 ) -> UInt64:
     var hasher = HasherType()
@@ -26,7 +26,7 @@ def hash[T: Hashable, //, HasherType: Hasher & Defaultable & Deinitable = defaul
 # Hashes `bytes` as a flat byte sequence, distinct from `hash()` over a
 # `Span`, which hashes it element by element. Upstream's body calls
 # `update(bytes)`, Mojito's `Hasher` the byte requirement (R25).
-def hash_bytes[HasherType: Hasher & Defaultable & Deinitable = default_hasher](
+def hash_bytes[HasherType: Hasher & Defaultable & Deinitable = DefaultHasher](
     bytes: ImmSpan[Byte, _]
 ) -> UInt64:
     var hasher = HasherType()

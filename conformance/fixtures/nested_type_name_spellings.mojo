@@ -3,7 +3,7 @@
 # `value : Type` while a `Bool` argument spells bare, at the top level and
 # nested in another application.
 from std.reflection.type_info import _unqualified_type_name
-from std.hash import default_hasher
+from std.hash import DefaultHasher
 
 struct Box[T: Copyable, n: Int](Copyable, Movable):
     var v: Int
@@ -18,7 +18,7 @@ struct Flag[b: Bool](Copyable, Movable):
         self.v = 0
 
 def main():
-    print(_unqualified_type_name[default_hasher]())
+    print(_unqualified_type_name[DefaultHasher]())
     print(_unqualified_type_name[Box[Int, 3]]())
     print(_unqualified_type_name[Flag[True]]())
     print(_unqualified_type_name[Optional[List[Int]]]())

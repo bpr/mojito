@@ -4,7 +4,7 @@
 # caller's hasher type, and Optional/Variant/Tuple tag then delegate. Every
 # value is current Mojo's for the same program.
 from std.collections import Set
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher
 from std.utils import Variant
 
 def main():
@@ -14,7 +14,7 @@ def main():
     var ss: List[String] = ["a", "b"]
     print("list_ab", hash(ss))
     var ys: List[Int] = [1, 2]
-    print("fnv_list12", hash[default_comp_time_hasher](ys))
+    print("fnv_list12", hash[DefaultComptimeHasher](ys))
     var arr: Array[Int, 3] = [1, 2, 3]
     print("array123", hash(arr))
     print("list_eq_array", hash(xs) == hash(arr))

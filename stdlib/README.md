@@ -246,12 +246,13 @@ point, as upstream's toolchain does.
   `C.Element` through an opaque iterable bound.
 - `std/hash/` — current Mojo's hashing package: `hash.mojo` is the
   `Hashable` home and defines `hash[T: Hashable, //, HasherType: Hasher & Defaultable &
-  Deinitable = default_hasher](x) -> UInt64` and `hash_bytes[HasherType](bytes:
+  Deinitable = DefaultHasher](x) -> UInt64` and `hash_bytes[HasherType](bytes:
   ImmSpan[Byte, _])`; `hasher.mojo` is the `Hasher` home and
   defines upstream's `HasherBuilder` trait and `DefaultHashBuilder`,
   `DefaultHasher` (the zero-keyed `AHasher[SIMD[DType.uint64, 4](0)]`), and
-  `DefaultComptimeHasher` (`Fnv1a`), with the old names `default_hasher`
-  and `default_comp_time_hasher` beside them; `_ahash.mojo` (the
+  `DefaultComptimeHasher` (`Fnv1a`), with upstream's deprecated aliases
+  `default_hasher` and `default_comp_time_hasher` beside them (the package
+  re-exports only the new names, as at the pin); `_ahash.mojo` (the
   keyed `AHasher[key: U256]`, `hash_seeded`, `hash_seeded_bytes`) and
   `_fnv1a.mojo` port the two algorithms in upstream's `_update_with_simd(mut
   self, value: SIMD[_, _])` spelling over `to_bits`/`.length` (a 32-bit-limb

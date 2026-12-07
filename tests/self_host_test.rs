@@ -179,8 +179,8 @@ fn self_hosted_hash_bounded_set() {
 
 #[test]
 fn hashlib_values_match_the_audited_head() {
-    // `hash` runs the stdlib's AHasher (`default_hasher`) and Fnv1a
-    // (`default_comp_time_hasher`); the printed values are current Mojo's.
+    // `hash` runs the stdlib's AHasher (`DefaultHasher`) and Fnv1a
+    // (`DefaultComptimeHasher`); the printed values are current Mojo's.
     // The multi-lane leaves need the discovery loop (their hasher clones
     // are minted on demand), so this runs the authoritative pipeline.
     let directory = TempDir::new();
@@ -212,7 +212,7 @@ fn container_hashes_match_the_audited_head() {
 
 #[test]
 fn keyed_ahasher_matches_the_audited_head() {
-    // Upstream's `AHasher[key: U256]`: `default_hasher` is the zero-keyed
+    // Upstream's `AHasher[key: U256]`: `DefaultHasher` is the zero-keyed
     // specialization and `hash_seeded` folds a seed into the key; `repr(set)`
     // spells the keyed hasher inside its `DefaultHashBuilder`.
     let directory = TempDir::new();
@@ -265,7 +265,7 @@ fn compile_time_hash_matches_the_runtime_values() {
 fn compile_time_collections_match_upstream() {
     // `comptime` dictionary and set displays fold at elaboration, their
     // reads evaluate at compile time (structural folds and VM entries), the
-    // explicit literal constructors carry `default_comp_time_hasher`, and
+    // explicit literal constructors carry `DefaultComptimeHasher`, and
     // `materialize[...]()`/`comptime(...)` cross to runtime; the output is
     // the pinned upstream's.
     let directory = TempDir::new();

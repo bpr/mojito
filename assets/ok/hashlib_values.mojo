@@ -1,7 +1,7 @@
-# `hash` runs the stdlib hashers: `default_hasher` (AHasher) and
-# `default_comp_time_hasher` (Fnv1a). Every printed value is current Mojo's
+# `hash` runs the stdlib hashers: `DefaultHasher` (AHasher) and
+# `DefaultComptimeHasher` (Fnv1a). Every printed value is current Mojo's
 # for the same program; the reflective `Point` feeds its fields in order.
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher
 
 @fieldwise_init
 struct Point(Hashable, Copyable, Movable):
@@ -27,11 +27,11 @@ def main():
     print("fox", hash(String("the quick brown fox jumps over the lazy dog")))
     print("point12", hash(Point(1, 2)))
     print("point00", hash(Point(0, 0)))
-    print("fnv_int1", hash[default_comp_time_hasher](Int(1)))
-    print("fnv_int42", hash[default_comp_time_hasher](Int(42)))
-    print("fnv_f1.5", hash[default_comp_time_hasher](Float64(1.5)))
-    print("fnv_hello", hash[default_comp_time_hasher](String("hello")))
-    print("fnv_point12", hash[default_comp_time_hasher](Point(1, 2)))
+    print("fnv_int1", hash[DefaultComptimeHasher](Int(1)))
+    print("fnv_int42", hash[DefaultComptimeHasher](Int(42)))
+    print("fnv_f1.5", hash[DefaultComptimeHasher](Float64(1.5)))
+    print("fnv_hello", hash[DefaultComptimeHasher](String("hello")))
+    print("fnv_point12", hash[DefaultComptimeHasher](Point(1, 2)))
     # Every leaf reaches `_update_with_simd` as its own vector type: a
     # multi-lane vector hashes lane pairs, narrow integers hash their
     # zero-extended bits, and `Float32` its own IEEE pattern.

@@ -37,7 +37,7 @@ Mojito's:
    folds to the parser's value-type spelling; the struct monomorphizes per
    application like a DType-keyed one, with a compile-time SIMD value
    (`CtValue::Simd`, lane-wise `^ & |`) baking `Self.key` into clone bodies.
-   A concrete application (`comptime default_hasher = AHasher[SIMD[DType.
+   A concrete application (`comptime DefaultHasher = AHasher[SIMD[DType.
    uint64, 4](0)]`, an `Index` parse shape) resolves to one canonical
    identity — the mangled clone — for the checker's default fill,
    `ConstructTypeParam`, monomorphization, and the specialization oracle
@@ -61,11 +61,11 @@ Mojito's:
    function with a constructible parameter routes through a synthesized
    checked entry (folded type arguments, typed literal arguments), the effect
    walk admits every deterministic body (the hasher protocol needs no
-   allowlist), and the VM-CTFE subprogram carries the keyed `default_hasher`
+   allowlist), and the VM-CTFE subprogram carries the keyed `DefaultHasher`
    clone at its template's position. Scalar, Bool, Float64, and string
    arguments fold. A compile-time dictionary or set display folds with the
    default hasher, as upstream; the explicit literal constructor
-   (`Dict[K, V, default_comp_time_hasher](keys, values, None)`) is the one
+   (`Dict[K, V, DefaultComptimeHasher](keys, values, None)`) is the one
    spelling that carries `Fnv1a`, and the value materializes back as that
    constructor.
 

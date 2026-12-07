@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `std.hash` exports only the pin's `DefaultHasher` and
+  `DefaultComptimeHasher`: an import of the old `default_hasher` or
+  `default_comp_time_hasher` from the package now fails as at the pin, while
+  `std.hash.hasher` keeps both as upstream's deprecated aliases. Nine
+  fixtures the pin rejected for the old names compile there again, and seven
+  conformance cases now run on both sides (R2925).
 - The bundled library drops the APIs upstream `924d81e04c` and
   `5913af2376` removed, and gains their replacements: `CStringSpan`, ported
   with upstream's `c_char` view, `unsafe_from_ptr=` and raising span

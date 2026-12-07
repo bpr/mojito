@@ -3,7 +3,7 @@
 # `Float64`, a `Scalar[DType.bool]`, and a two-lane vector — each reaches the
 # hasher as its own vector type (`SIMD[_, _]` infers per call), and the
 # values are current Mojo's under both bundled hashers.
-from std.hash import Hasher, default_comp_time_hasher
+from std.hash import Hasher, DefaultComptimeHasher
 
 @fieldwise_init
 struct Pair(Copyable, Hashable, Movable):
@@ -24,5 +24,5 @@ struct Tag(Copyable, Hashable, Movable):
         hasher._update_with_simd(SIMD[DType.int32, 2](1, 2))
 
 def main():
-    print(hash(Pair(1, 1.5)), hash[default_comp_time_hasher](Pair(1, 1.5)))
-    print(hash(Tag(-1)), hash[default_comp_time_hasher](Tag(-1)))
+    print(hash(Pair(1, 1.5)), hash[DefaultComptimeHasher](Pair(1, 1.5)))
+    print(hash(Tag(-1)), hash[DefaultComptimeHasher](Tag(-1)))

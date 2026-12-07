@@ -8,7 +8,7 @@
 # sibling method all derive for an `Int`, a `String`, and a user-struct
 # instance.
 from std.hash import Hasher
-from std.hash.hasher import default_hasher
+from std.hash.hasher import DefaultHasher
 
 
 @fieldwise_init
@@ -52,7 +52,7 @@ struct Tagged[T: Copyable & Deinitable & Hashable & Writable](Hashable, Movable)
 
 
 def lanes_hash[T: Copyable & Deinitable & Hashable & Writable](value: Tagged[T]) -> UInt64:
-    var hasher = default_hasher()
+    var hasher = DefaultHasher()
     value.lanes(hasher)
     return hasher^.finish()
 

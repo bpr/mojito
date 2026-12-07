@@ -2658,7 +2658,7 @@ fn vector_alias_constructor_in_a_value_keyed_struct_runs() {
 fn template_method_struct_binder_construction_runs() {
     // A struct binder's construction (`Self.H()`) builds another type under
     // each instance: the elaborator constructs the substituted type.
-    let source = "from std.hash import Hasher\nfrom std.hash.hasher import default_hasher\n\n\nstruct Mixer[H: Hasher](Movable):\n    var seed: Int\n\n    def __init__(out self, seed: Int):\n        self.seed = seed\n\n    def mix(self) -> UInt64:\n        var inner = Self.H()\n        inner.update(self.seed)\n        return inner^.finish()\n\n\ndef main():\n    var a = Mixer[default_hasher](3)\n    var b = Mixer[default_hasher](3)\n    print(a.mix() == b.mix())\n";
+    let source = "from std.hash import Hasher\nfrom std.hash.hasher import DefaultHasher\n\n\nstruct Mixer[H: Hasher](Movable):\n    var seed: Int\n\n    def __init__(out self, seed: Int):\n        self.seed = seed\n\n    def mix(self) -> UInt64:\n        var inner = Self.H()\n        inner.update(self.seed)\n        return inner^.finish()\n\n\ndef main():\n    var a = Mixer[DefaultHasher](3)\n    var b = Mixer[DefaultHasher](3)\n    print(a.mix() == b.mix())\n";
     let compiler = Compiler::default();
     let program = compile_entry(&compiler, source);
     assert_eq!(
