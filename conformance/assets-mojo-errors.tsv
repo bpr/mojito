@@ -56,6 +56,7 @@ assets/type_error/call_raw_origin_binder_uninferred.mojo	compile-reject	ledgered
 assets/type_error/call_refined_conversion_origin_mutability.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 's' cannot be converted from 'StringLiteral["xy"]' to 'StringSpan[origin_of(origin_of(o))]', it depends on an unresolved parameter 'origin_of(o)'
 assets/type_error/call_sibling_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/call_view_conversion_origins_conflict.mojo	compile-reject	agree	error: invalid call to 'both': value passed to 'b' cannot be converted from 'List[UInt8]' to 'Span[UInt8, origin_of(xs)]'
+assets/type_error/codepoint_literal_two_characters.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/comptime_guard_else_falls_through.mojo	compile-reject	agree	error: guard 'else' block must not fall through
 assets/type_error/construction_bracket_fixed_mutability_rejects_immutable.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/construction_field_pointer_not_owner_origin.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
@@ -1402,7 +1403,6 @@ assets/type_error/tuple_unhashable_element_key.mojo	compile-reject	agree	error: 
 assets/type_error/tuple_unpack_place_element_not_implicitly_copyable.mojo	compile-reject	agree	error: value of type 'List[Int]' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/type_error/type_annotation_is_a_construction.mojo	compile-reject	agree	error: expected a type, not a value
 assets/type_error/type_argument_origin_function_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'items' argument and passed mutably to 'default' argument in 'pick' call
-assets/type_error/type_argument_origin_method_alias.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
 assets/type_error/type_argument_origin_pointer_write_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed mutably to 'value' argument in 'unsafe_write' call
 assets/type_error/type_comparison_value_with_value.mojo	compile-reject	agree	error: 'Movable' does not implement the '__le__' method
 assets/type_error/type_member_unknown.mojo	compile-reject	agree	error: 'Int32' value has no attribute 'size'

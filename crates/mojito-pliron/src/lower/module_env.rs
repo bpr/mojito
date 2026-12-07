@@ -237,7 +237,7 @@ pub fn declare_function(
         location: None,
     })?;
     let (result, returns_value, ret, sret, outcome) = if func.returns_reference {
-        if func.raises {
+        if func.can_raise() {
             let outcome = reference_outcome(layout, ret_ty).map_err(|error| PlironError {
                 function: Some(name.to_string()),
                 kind: PlironErrorKind::Unsupported {
@@ -263,7 +263,7 @@ pub fn declare_function(
                 None,
             )
         }
-    } else if func.raises {
+    } else if func.can_raise() {
         // A raising function returns `void` through a prepended outcome
         // out-pointer; its ok payload (any kind) lives inline in the outcome.
         // A `raises -> Never` function's ok arm is never taken: it has the

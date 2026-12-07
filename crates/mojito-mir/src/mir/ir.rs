@@ -4294,6 +4294,13 @@ impl LoweredCall {
 }
 
 impl MirFunction {
+    /// Whether a call of this function can leave by a raise: it raises,
+    /// and its error type is not `Never`, which elaborating a `raises E`
+    /// at `E = Never` leaves and which no raise produces.
+    pub fn can_raise(&self) -> bool {
+        self.raises && self.error_ty.as_ref().is_none_or(|ty| *ty != TyKind::Never)
+    }
+
     /// Whether this body is lowered MIR, which `lower-memory` made: it
     /// keeps no variable slot and binds one entry register per parameter.
     /// A body with neither parameters nor slots is both forms at once.

@@ -2184,6 +2184,12 @@ impl FuncTy {
         )
     }
 
+    /// The error type a call through this signature raises, when it
+    /// raises: its declared error, or `Error` for a bare `raises`.
+    pub fn raised_error(&self) -> Option<Ty> {
+        self.error.clone().or_else(|| self.raises.then(Ty::error))
+    }
+
     /// Every parameter, result, variadic, and error type, in that order.
     pub fn types(&self) -> impl Iterator<Item = &Ty> {
         self.params

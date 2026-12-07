@@ -643,6 +643,66 @@ def fma[
 
 
 # ===----------------------------------------------------------------------=== #
+# align_down
+# ===----------------------------------------------------------------------=== #
+
+
+@inline(.always)
+def align_down[
+    dtype: DType, width: SIMDLength, //
+](value: SIMD[dtype, width], alignment: SIMD[dtype, width]) -> SIMD[
+    dtype, width
+] where dtype.is_integral():
+    """Returns the closest multiple of alignment that is less than or equal to
+    value, elementwise.
+
+    Parameters:
+        dtype: The `dtype` of the input SIMD vector.
+        width: The width of the input and output SIMD vector.
+
+    Args:
+        value: The value to align.
+        alignment: Value to align to.
+
+    Returns:
+        Closest multiple of the alignment that is less than or equal to the
+        input value. In other words, floor(value / alignment) * alignment.
+    """
+    assert alignment != 0, "zero alignment"
+    return (value // alignment) * alignment
+
+
+# ===----------------------------------------------------------------------=== #
+# align_up
+# ===----------------------------------------------------------------------=== #
+
+
+@inline(.always)
+def align_up[
+    dtype: DType, width: SIMDLength, //
+](value: SIMD[dtype, width], alignment: SIMD[dtype, width]) -> SIMD[
+    dtype, width
+] where dtype.is_integral():
+    """Returns the closest multiple of alignment that is greater than or equal
+    to value, elementwise.
+
+    Parameters:
+        dtype: The `dtype` of the input SIMD vector.
+        width: The width of the input and output SIMD vector.
+
+    Args:
+        value: The value to align.
+        alignment: Value to align to.
+
+    Returns:
+        Closest multiple of the alignment that is greater than or equal to the
+        input value. In other words, ceiling(value / alignment) * alignment.
+    """
+    assert alignment != 0, "zero alignment"
+    return ceildiv(value, alignment) * alignment
+
+
+# ===----------------------------------------------------------------------=== #
 # modf
 # ===----------------------------------------------------------------------=== #
 

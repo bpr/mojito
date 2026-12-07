@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2962**.
+Next free ID: **R2965**.
 
 ## Ordered Work
 
@@ -1449,6 +1449,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - The pin's library spells the clause 51 times, in `none`, `imm`, and
     multi-origin forms (`__accesses(none Self.origin, none rhs.origin)`),
     mostly on `Pointer` and `Span` members (R2919).
+  - Probe: the pin's `StringSpan.__eq__` and `__ne__` declare
+    `__accesses(imm Self.origin)` where they carried the decorator, which
+    the bundled `StringSpan` (`stdlib/std/string.mojo`) lacks.
   - Lever: a signature-level access set the parser reads, honored where
     `origins/exclusivity.rs` reads `is_nested_origins_read_only`.
   - Found while landing R2917 (2026-12-07).
@@ -1499,16 +1502,15 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 - [ ] **R2928 A field's origin returned or stored as its holder's is
   rejected, where the pin now accepts it**
 
-  In this window the pin started running nine `assets/type_error`
+  In this window the pin started running eight `assets/type_error`
   fixtures that return or store a view over `self.items` at
   `origin_of(self)`, which Mojito rejects as the previous pin did (commit
   `621bc69d0`).
   - Fixtures: `construction_field_pointer_not_owner_origin.mojo`,
     `construction_struct_tail_field_not_owner_origin.mojo`,
     `function_bracket_ref_field_not_owner_origin.mojo`,
-    `ref_clause_binder_field_pointer_return.mojo`, the four
-    `return_origin_widening_*.mojo` the errors ledger marks `divergence`,
-    and `type_argument_origin_method_alias.mojo`.
+    `ref_clause_binder_field_pointer_return.mojo`, and the four
+    `return_origin_widening_*.mojo` the errors ledger marks `divergence`.
   - The pin now names a field's origin by its interior path
     (`origin_of(self.items["element"])`), which likely makes the field's
     origin a sub-origin of its holder's. Find the rule in upstream's
@@ -2911,6 +2913,22 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: the shape above; with no `ref` binding the case takes the
     subject apart (R2906) and the order already matches.
   - Found while landing R2906 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2964 An augmented assignment to a reference a `mut self` call
+  returns is rejected as a use of an invalidated interior reference**
+
+  `d.get_or_insert("b", 0) += 1` over a `Dict[String, Int]` is rejected
+  with "use of invalidated interior reference 'd["value"]'", where the pin
+  runs it and `d` holds `{b: 1}`.
+  - `ref r = d.get_or_insert("b", 0); r += 1` runs on both sides, so the
+    gap is the augmented assignment's own reading of its target.
+  - The call's `mut self` access of `d` appears to invalidate the
+    interior reference it returns before `__iadd__` reads it.
+  - Probe: the line above, and the same over the deprecated
+    `setdefault`.
+  - Found while landing R2918 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -4949,6 +4967,21 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     read with `comptime if case .Some(v) = D.f["SCRATCH"]: print(v)`.
   - Found while landing R2408 (2026-11-21).
   - Depends on R2454.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2963 An `out` argument cannot name an address space**
+
+  The pin's `Array.__init__[address_space: AddressSpace, //](out[address_space]
+  self, *, uninitialized: Bool)` builds an array in any address space.
+  Mojito's parser rejects the bracket after `out`, so the bundled
+  initializer takes a plain `out self`.
+  - Probe: `stdlib/std/collections/array.mojo`'s `uninitialized=`
+    initializer, spelled as at the pin.
+  - The lever is an address-space binder on the `out` convention, as `ref`
+    already carries (`ref[origin, address_space] self`); update
+    `docs/grammar.md` first.
+  - Found while landing R2918 (2026-12-07).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 ### Catch Up To Current Mojo: Compile-Time Parameters, Packs, And Reflection
@@ -7410,6 +7443,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `Ordering.RELAXED`, `AddressSpace.GENERIC`) omit upstream's
     `@deprecated(use=…)`, and `String`'s their `@doc_hidden`, so a use
     does not warn as at the pin.
+  - Probe: `String`'s representation constants (`INLINE_CAPACITY`,
+    `FLAG_IS_INLINE`, `REF_COUNT_SIZE`, and the rest) are aliases of the
+    private `_inline_capacity` family without the pin's `@doc_hidden
+    @deprecated("… is an implementation detail and will be removed.")`.
   - Probe: the bundled `ParameterList` and `VariadicList` omit the pin's
     `@doc_hidden @deprecated(use=T) comptime type = Self.T` and `comptime
     element_type = Self.T`, the old names of their element type
@@ -7569,6 +7606,23 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on R2864 (Pliron materializes through the shared
     materializer, so the String arm changes in one place).
   - Model: Fable, Not Planned.
+
+- [ ] **R2962 A literal divided by an alias of a `max` call does not
+  fold**
+
+  `comptime a = max(1, 8); comptime b = 256 // a` stops elaboration with
+  "in `SIMD.__floordiv__`: unsupported monomorphization cannot resolve
+  parameter `value`", where the pin folds `b` to `32`.
+  - `comptime a = Int(8)` folds, as do `Int(256) // a`, `a // 2`,
+    `256 * a`, and `a.__rfloordiv__(256)`, so the gap is the literal
+    left operand of `//` over a value `max` returned (its result type is
+    `type_of(x)` over `x: SIMD[dtype, _]`).
+  - Probe: `Array.__init__(fill_with=)` in
+    `stdlib/std/collections/array.mojo` annotates `comptime UNROLL_BYTES:
+    Int = 256` for it; the pin spells `comptime UNROLL_BYTES = 256`.
+  - Found while landing R2918 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Behavioral Divergences From The Pinned Mojo *(recurring — reopens at every nightly re-pin)*
 
@@ -12764,18 +12818,6 @@ residue found inside a task moves to the task that owns its fix.
     raise e`.
   - Depends on R2093.
   - Model: Opus, Planned.
-
-- [ ] **R2918 The bundled `collections` and string modules are not diffed
-  against the `ef5ce7a4dd` pin**
-
-  The same review as R2917, over `Mojo/stdlib/std/collections`.
-  - `dict.mojo`, `optional.mojo`, `string/string_span.mojo`,
-    `list.mojo`, `set.mojo`, and `array.mojo` moved the most.
-  - `Array(fill_with=…)` writes one element per iteration where upstream
-    unrolls batches of stores over `std.math`'s `align_down`, which the
-    bundle does not port.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2919 The bundled `memory`, `ffi`, `io`, `os`, `sys`, and remaining
   modules are not diffed against the `ef5ce7a4dd` pin**

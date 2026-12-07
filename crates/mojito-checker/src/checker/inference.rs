@@ -354,6 +354,14 @@ impl Checker {
                     self.register_named_bindings(&argument.value)?;
                 }
             }
+            ExprKind::InitializerList { args, kwargs } => {
+                for argument in args {
+                    self.register_named_bindings(argument)?;
+                }
+                for argument in kwargs {
+                    self.register_named_bindings(&argument.value)?;
+                }
+            }
             ExprKind::Invoke {
                 callee,
                 args,

@@ -150,20 +150,22 @@ pub(super) fn unify_through_callable_bounds(
                 error: bound_error,
                 ..
             }),
-            Some(FuncTy {
-                params: actual_params,
-                ret: actual_ret,
-                error: actual_error,
-                ..
-            }),
+            Some(
+                actual_func @ FuncTy {
+                    params: actual_params,
+                    ret: actual_ret,
+                    ..
+                },
+            ),
         ) = (bound.as_func(), actual.as_func())
         {
             for (pattern, actual) in bound_params.iter().zip(actual_params) {
                 unify(pattern, actual, subst, &default_literal)?;
             }
             unify(bound_ret, actual_ret, subst, &default_literal)?;
-            if let (Some(pattern), Some(actual)) = (bound_error, actual_error) {
-                unify(pattern, actual, subst, &default_literal)?;
+            if let Some(pattern) = bound_error {
+                let raised = actual_func.raised_error().unwrap_or_else(Ty::never);
+                unify(pattern, &raised, subst, &default_literal)?;
             }
         }
     }
@@ -3258,8 +3260,10 @@ impl Checker {
         if let Some(constructed) = constructed {
             self.record_construction_contract(span, binding, &effective, constructed, args);
         }
-        if binding.raises {
-            let error = binding.error.cloned().unwrap_or_else(Ty::error);
+        if binding.raises
+            && let error = binding.error.cloned().unwrap_or_else(Ty::error)
+            && *error != TyKind::Never
+        {
             self.require_call_error(
                 span.clone(),
                 format!("call to raising constructor '{name}'"),
@@ -3847,6 +3851,34 @@ impl Checker {
         }
     }
 
+    /// The `(contract, callable)` pair each callable-bounded parameter
+    /// pattern among `patterns` solves through: the `def(...)` its bound
+    /// declares, against the contract the callable `actuals` binds it to
+    /// declares (a closure's storage declares its closure trait) or the
+    /// function type it is.
+    pub(super) fn callable_bound_solve_pairs<'p>(
+        &'p self,
+        patterns: &'p [Ty],
+        actuals: &'p [Ty],
+    ) -> impl Iterator<Item = (Ty, Ty)> + 'p {
+        patterns
+            .iter()
+            .zip(actuals)
+            .filter_map(|(pattern, actual)| {
+                let TyKind::Param {
+                    callable_bound: Some(bound),
+                    ..
+                } = pattern.kind()
+                else {
+                    return None;
+                };
+                let callable = self
+                    .declared_callable_contract(actual)
+                    .unwrap_or_else(|| actual.clone());
+                Some(((**bound).clone().into(), callable))
+            })
+    }
+
     /// What a construction's one solve reads for each bound argument
     /// ([`Self::reference_solve_pair`]): a `ref` argument whose clause
     /// names an `AddressSpace` binder (`ref[Self.origin,
@@ -4273,6 +4305,18 @@ impl Checker {
                             continue;
                         }
                     };
+                    // The error an initializer generic over it (`raises E`)
+                    // raises at this construction.
+                    let Ok(error) = sig
+                        .error
+                        .as_ref()
+                        .map(|error| {
+                            self.instantiated_ty(sig, (&method_arguments, &subst, &values), error)
+                        })
+                        .transpose()
+                    else {
+                        continue;
+                    };
                     let instantiation = method_instantiation_arguments(sig, &method_arguments);
                     let declared_instantiation =
                         method_declared_arguments(sig, &method_arguments, &declared_arguments);
@@ -4323,7 +4367,7 @@ impl Checker {
                             return_type,
                             result_adapter: None,
                             raises: sig.raises,
-                            error: sig.error.clone(),
+                            error,
                             mutates_receiver: false,
                             consumes_receiver: false,
                             lowered_name: Some(selected_method_symbol(
@@ -4764,12 +4808,20 @@ impl Checker {
                     &patterns,
                     &arg_tys,
                 );
-                let (instance_patterns, instance_actuals) = self.constructed_unification(
+                let (mut instance_patterns, mut instance_actuals) = self.constructed_unification(
                     name,
                     constructed,
                     &solve_patterns,
                     &solve_actuals,
                 );
+                // A struct binder named only in a callable-bounded
+                // parameter's contract (`fill_with: Some[def(Int) ->
+                // Self.T]`) solves from the callable bound to it.
+                let (contracts, callables): (Vec<_>, Vec<_>) = self
+                    .callable_bound_solve_pairs(&solve_patterns, &solve_actuals)
+                    .unzip();
+                instance_patterns.extend(contracts);
+                instance_actuals.extend(callables);
                 let mut refined_own = None;
                 let resolved_use = Self::reject_unconstrained_pack(
                     name,
@@ -5178,11 +5230,17 @@ impl Checker {
                     nested_origins: sig.nested_origins,
                     gathered: self.signature_collected_arguments(&sig, &gathered, args, resolve),
                 };
+                // The error an initializer generic over it (`raises E`)
+                // raises at this construction.
+                let error = sig.error.as_ref().map(|error| substitute(error, &subst));
                 self.record_constructor_call(
                     span,
                     name,
                     (
-                        &ConstructorBinding::of_signature(&sig, &slots, &overflow, exclusivity),
+                        &ConstructorBinding {
+                            error: error.as_ref(),
+                            ..ConstructorBinding::of_signature(&sig, &slots, &overflow, exclusivity)
+                        },
                         Some(ConstructedInstance {
                             instance: &constructed,
                             own: &sig.declared,

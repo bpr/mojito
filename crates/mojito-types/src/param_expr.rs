@@ -7050,12 +7050,22 @@ fn write_operator_application(
                 .as_decl_ref()
                 .is_some_and(|binder| mojito_ast::ast::ref_binder_display(&binder.name).is_some())
     };
-    let subscript = match (method, values) {
-        ("__getitem__" | "__getitem_param__", [first, _, _, ..]) if implicit_mutability(first) => {
-            &values[1..]
-        }
-        _ => values,
+    // A `ref[origin, address_space] self` accessor's leads with its
+    // implicit `address_space` too, which the pin leaves out as well.
+    let implicit_address_space = |value: &&ParamExpr| {
+        value
+            .as_constant()
+            .and_then(crate::types::address_space_of_value)
+            .is_some()
     };
+    let mut subscript = values;
+    if matches!(method, "__getitem__" | "__getitem_param__") {
+        while let [first, _, _, ..] = subscript
+            && (implicit_mutability(first) || implicit_address_space(first))
+        {
+            subscript = &subscript[1..];
+        }
+    }
     match (method, subscript) {
         ("__getitem__", [receiver, indices @ ..]) if !indices.is_empty() => {
             write_expr(f, receiver, postfix)?;

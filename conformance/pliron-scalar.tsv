@@ -132,6 +132,7 @@ assets/ok/callable_bound_overload_pair.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_contract_forwarded_pack_element.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_contract_names_other_parameters.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_element_call_dispatch.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/callable_error_type_inference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_pack_cases.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_param_binder_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_param_specialized_function.mojo	-	ineligible	no-scalar-entry-shape
@@ -158,7 +159,9 @@ assets/ok/closure_storage_origin_arguments.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/closure_storage_values.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_witness_forwards_owned_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closures.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/codepoint_from_string.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collection_display_default.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/collection_fill_with_raising.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collection_handler_closure_traits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collection_truthiness.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collector_runtime_index.mojo	-	ineligible	no-scalar-entry-shape
@@ -435,6 +438,7 @@ assets/ok/destructure_two_getter_targets.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_display_literal_constructor.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_hasher_forwarding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_insert_linear_capable.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/dict_keep_if_get_or_insert.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_methods_growth.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_movable_only_elements.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_take_items.mojo	-	ineligible	no-scalar-entry-shape
@@ -778,6 +782,7 @@ assets/ok/match_sequence_fixed_length.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_struct_and_initializer_patterns.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_tuple_patterns.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/materialize_scalar_member_operand.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/math_align_down_up.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/math_divmod_pow_library.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/math_exp.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/math_ldexp.mojo	-	ineligible	no-scalar-entry-shape
@@ -1889,6 +1894,7 @@ assets/ok/tuple_unpack.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tuple_unpack_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tuple_unpack_place_copies.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_and_trait_read_as_value.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/type_argument_origin_method_alias.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_comparison_values.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_member_read_lowercase_root.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_member_string_materialized.mojo	-	ineligible	no-scalar-entry-shape

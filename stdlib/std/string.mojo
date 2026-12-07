@@ -1,11 +1,11 @@
 # A self-hosted UTF-8 String in upstream's declared form and its three
-# representations: inline (up to `INLINE_CAPACITY` bytes held in the three
+# representations: inline (up to `_inline_capacity` bytes held in the three
 # words themselves, the length in the capacity word's top byte beside
-# `FLAG_IS_INLINE`), static (`_ptr_or_data` points at a literal's
+# `_flag_is_inline`), static (`_ptr_or_data` points at a literal's
 # `_len_or_data` bytes, never freed or written), or a heap buffer the String
 # owns, whose capacity `_capacity_or_data` carries beside
-# `FLAG_IS_REF_COUNTED`. An owned buffer starts with an `Atomic[Int]`
-# reference count `REF_COUNT_SIZE` bytes before the data, and a copy shares
+# `_flag_is_ref_counted`. An owned buffer starts with an `Atomic[Int]`
+# reference count `_ref_count_size` bytes before the data, and a copy shares
 # the buffer. Every mutation goes through `unsafe_ptr_mut`, which inlines a
 # short static string and copies a longer or shared one out first.  Slicing and the result APIs (`find`/`rfind`/
 # `startswith`/`endswith`/`split`) work in byte offsets, like `byte_length`.
@@ -39,6 +39,7 @@ from std.range import range
 from std.hash.hasher import Hasher
 from std._string_tables import _lower_table, _pow5_table, _upper_table, _upper2_table, _upper3_table
 from std.builtin.len import len
+from std.builtin.debug_assert import _assert_enabled
 
 # Shared strict contiguous-slice bounds checking with the audited head's
 # abort messages (upstream std/collections/check_bounds.mojo): start
@@ -56,12 +57,18 @@ struct _BoundsMessage(Movable, Writer):
         self.text.write_string(string)
 
 
-# Upstream's element bounds check: an index outside `0..size` aborts with
-# the index and the last valid index interpolated.
+# Upstream's element bounds check: an index outside `0..length` aborts with
+# the index and the last valid index interpolated. It is on by default for
+# CPU; with `cpu_default=False` it runs only under `-D ASSERT=all`.
 @inline(.always)
-def check_bounds(idx: Int, size: Int):
-    if idx < 0 or idx >= size:
-        _bounds_abort(idx, size)
+def check_bounds[cpu_default: Bool = True](idx: Int, *, length: Int):
+    if UInt(idx) < UInt(length):
+        return
+    comptime if cpu_default:
+        comptime if _assert_enabled["safe", cpu_only=False]():
+            _bounds_abort(idx, length)
+    elif _assert_enabled["none", cpu_only=False]():
+        _bounds_abort(idx, length)
 
 
 # The failure path stays out of line so each inlined check is one compare
@@ -699,11 +706,11 @@ struct String(
     Writable,
     Writer,
 ):
-    # Fields: the declared form of upstream's `String`. With `FLAG_IS_INLINE`
+    # Fields: the declared form of upstream's `String`. With `_flag_is_inline`
     # set in `_capacity_or_data` the String is inline: the fields' first
-    # `INLINE_CAPACITY` bytes are its data, read through a byte view of the
+    # `_inline_capacity` bytes are its data, read through a byte view of the
     # struct. A buffer this String owns, shared with its copies under the
-    # count before its data, has `FLAG_IS_REF_COUNTED` set, the low bits
+    # count before its data, has `_flag_is_ref_counted` set, the low bits
     # holding its capacity in 8-byte units; with neither flag the
     # String is static, pointing at a literal's bytes it never frees or
     # writes.
@@ -764,20 +771,30 @@ struct String(
     # `std.sys.info`, which imports this module, stops packaging (R592).
     # The bytes an inline String holds: three words less the capacity
     # word's top byte, which holds the flags and the 5-bit length.
-    comptime INLINE_CAPACITY = 8 * 3 - 1
-    # When FLAG_HAS_NUL_TERMINATOR is set, the byte past the end of the
+    comptime _inline_capacity = 8 * 3 - 1
+    # When _flag_has_nul_terminator is set, the byte past the end of the
     # string is known to be an accessible NUL terminator.
-    comptime FLAG_HAS_NUL_TERMINATOR = 1 << (64 - 3)
-    # When FLAG_IS_REF_COUNTED is set, the string owns a mutable heap buffer.
-    comptime FLAG_IS_REF_COUNTED = 1 << (64 - 2)
-    # When FLAG_IS_INLINE is set, the fields hold the string's bytes.
-    comptime FLAG_IS_INLINE = 1 << (64 - 1)
-    comptime INLINE_LENGTH_START = 64 - 8
-    comptime INLINE_LENGTH_MASK = 0b1_1111 << Self.INLINE_LENGTH_START
+    comptime _flag_has_nul_terminator = 1 << (64 - 3)
+    # When _flag_is_ref_counted is set, the string owns a mutable heap buffer.
+    comptime _flag_is_ref_counted = 1 << (64 - 2)
+    # When _flag_is_inline is set, the fields hold the string's bytes.
+    comptime _flag_is_inline = 1 << (64 - 1)
+    comptime _inline_length_start = 64 - 8
+    comptime _inline_length_mask = 0b1_1111 << Self._inline_length_start
     # The bytes of an owned buffer's `Atomic[Int]` count, stored before the
     # data. Upstream spells it `size_of[Atomic[Int]]()`; `size_of` lives in
     # `std.sys.info`, which imports this module (R592).
-    comptime REF_COUNT_SIZE = 8
+    comptime _ref_count_size = 8
+
+    # Upstream's deprecated public names for the representation constants,
+    # without their `@deprecated` (R1925).
+    comptime INLINE_CAPACITY = Self._inline_capacity
+    comptime FLAG_HAS_NUL_TERMINATOR = Self._flag_has_nul_terminator
+    comptime FLAG_IS_REF_COUNTED = Self._flag_is_ref_counted
+    comptime FLAG_IS_INLINE = Self._flag_is_inline
+    comptime INLINE_LENGTH_START = Self._inline_length_start
+    comptime INLINE_LENGTH_MASK = Self._inline_length_mask
+    comptime REF_COUNT_SIZE = Self._ref_count_size
 
     @inline(.nodebug)
     def __deinit__(deinit self):
@@ -788,11 +805,11 @@ struct String(
     def __init__(out self):
         self._ptr_or_data = {unsafe_from_address = Int(0)}
         self._len_or_data = 0
-        self._capacity_or_data = Self.FLAG_IS_INLINE
+        self._capacity_or_data = Self._flag_is_inline
 
     @inline(.nodebug)
     def __init__(out self, *, capacity_bytes: Int):
-        if capacity_bytes <= Self.INLINE_CAPACITY:
+        if capacity_bytes <= Self._inline_capacity:
             self = Self()
         else:
             self._capacity_or_data = (capacity_bytes + 7) >> 3
@@ -820,7 +837,7 @@ struct String(
         self._ptr_or_data = data.ptr().unsafe_mut_cast[True]().unsafe_origin_cast[
             MutUntrackedOrigin
         ]()
-        self._capacity_or_data = Self.FLAG_HAS_NUL_TERMINATOR
+        self._capacity_or_data = Self._flag_has_nul_terminator
 
     # Upstream's sequence of `Writable` arguments. Its body sizes the buffer
     # first; this writes through `VariadicPack._write_to` alone.
@@ -881,26 +898,26 @@ struct String(
     @inline(.nodebug)
     def capacity_bytes(self) -> Int:
         if self._is_inline():
-            return Self.INLINE_CAPACITY
+            return Self._inline_capacity
         if not self._is_ref_counted():
             return self._len_or_data
         return self._capacity_or_data << 3
 
     @inline(.nodebug)
     def _set_nul_terminated(mut self):
-        self._capacity_or_data |= Self.FLAG_HAS_NUL_TERMINATOR
+        self._capacity_or_data |= Self._flag_has_nul_terminator
 
     @inline(.nodebug)
     def _has_nul_terminator(self) -> Bool:
-        return Bool(UInt64(self._capacity_or_data) & UInt64(Self.FLAG_HAS_NUL_TERMINATOR))
+        return Bool(UInt64(self._capacity_or_data) & UInt64(Self._flag_has_nul_terminator))
 
     @inline(.nodebug)
     def _clear_nul_terminator(mut self):
-        self._capacity_or_data &= ~Self.FLAG_HAS_NUL_TERMINATOR
+        self._capacity_or_data &= ~Self._flag_has_nul_terminator
 
     @inline(.nodebug)
     def _is_inline(self) -> Bool:
-        return Bool(UInt64(self._capacity_or_data) & UInt64(Self.FLAG_IS_INLINE))
+        return Bool(UInt64(self._capacity_or_data) & UInt64(Self._flag_is_inline))
 
     def _inline_string(mut self):
         var length = self.byte_length()
@@ -914,11 +931,11 @@ struct String(
 
     @inline(.nodebug)
     def _set_ref_counted(mut self):
-        self._capacity_or_data |= Self.FLAG_IS_REF_COUNTED
+        self._capacity_or_data |= Self._flag_is_ref_counted
 
     @inline(.nodebug)
     def _is_ref_counted(self) -> Bool:
-        return Bool(UInt64(self._capacity_or_data) & UInt64(Self.FLAG_IS_REF_COUNTED))
+        return Bool(UInt64(self._capacity_or_data) & UInt64(Self._flag_is_ref_counted))
 
     # The count's helpers view it in place, where upstream's `_is_unique`
     # and `_add_ref` read it through `_refcount()`, a
@@ -927,9 +944,9 @@ struct String(
     # rejects that return (R2616).
     @inline(.nodebug)
     def _is_unique(mut self) -> Bool:
-        if UInt64(self._capacity_or_data) & UInt64(Self.FLAG_IS_REF_COUNTED):
+        if UInt64(self._capacity_or_data) & UInt64(Self._flag_is_ref_counted):
             var refcount = self._ptr_or_data.unsafe_offset(
-                -Self.REF_COUNT_SIZE
+                -Self._ref_count_size
             ).unsafe_bitcast[Atomic[Int]]()
             return refcount[].load[ordering=Ordering.relaxed]() == 1
         else:
@@ -941,9 +958,9 @@ struct String(
             # No-op where the refcount's atomics don't lower (64-bit on
             # Metal), as upstream's.
             return
-        if self._capacity_or_data & Self.FLAG_IS_REF_COUNTED:
+        if self._capacity_or_data & Self._flag_is_ref_counted:
             var refcount = self._ptr_or_data.unsafe_offset(
-                -Self.REF_COUNT_SIZE
+                -Self._ref_count_size
             ).unsafe_bitcast[Atomic[Int]]()
             _ = refcount[].fetch_add[ordering=Ordering.relaxed](1)
 
@@ -951,24 +968,24 @@ struct String(
     def _drop_ref(mut self):
         comptime if not CurrentPlugin.supports_atomic_rmw[DType.int]:
             return
-        if self._capacity_or_data & Self.FLAG_IS_REF_COUNTED:
-            var ptr = self._ptr_or_data.unsafe_offset(-Self.REF_COUNT_SIZE)
+        if self._capacity_or_data & Self._flag_is_ref_counted:
+            var ptr = self._ptr_or_data.unsafe_offset(-Self._ref_count_size)
             var refcount = ptr.unsafe_bitcast[Atomic[Int]]()
             if refcount[].fetch_sub[ordering=.release](1) == 1:
                 fence[ordering=.acquire]()
                 dealloc(
                     ThinAllocation(unsafe_owned_ptr=ptr).unsafe_with_layout(
-                        Layout[Byte](count=self.capacity_bytes() + Self.REF_COUNT_SIZE)
+                        Layout[Byte](count=self.capacity_bytes() + Self._ref_count_size)
                     )
                 )
 
     @staticmethod
     def _alloc(capacity: Int) -> Pointer[Byte, MutUntrackedOrigin]:
-        var ptr = alloc(Layout[Byte](count=capacity + Self.REF_COUNT_SIZE)).unsafe_leak()
+        var ptr = alloc(Layout[Byte](count=capacity + Self._ref_count_size)).unsafe_leak()
         # Upstream writes it `init_with=lambda () -> Atomic[Int]:
         # Atomic[Int](1)`, whose annotation names no import yet (R210).
         ptr.unsafe_bitcast[Atomic[Int]]().unsafe_write(Atomic[Int](1))
-        return ptr.unsafe_offset(Self.REF_COUNT_SIZE)
+        return ptr.unsafe_offset(Self._ref_count_size)
 
     # 2026-08 stabilization: reserve at least the requested capacity; a
     # current capacity at or above it is a no-op.
@@ -1016,8 +1033,8 @@ struct String(
     def byte_length(self) -> Int:
         if self._is_inline():
             return Int(
-                UInt64(self._capacity_or_data & Self.INLINE_LENGTH_MASK)
-                >> UInt64(Self.INLINE_LENGTH_START)
+                UInt64(self._capacity_or_data & Self._inline_length_mask)
+                >> UInt64(Self._inline_length_start)
             )
         return self._len_or_data
 
@@ -1025,8 +1042,8 @@ struct String(
     def _set_byte_length(mut self, new_len: Int):
         if self._is_inline():
             self._capacity_or_data = (
-                self._capacity_or_data & ~Self.INLINE_LENGTH_MASK
-            ) | (new_len << Self.INLINE_LENGTH_START)
+                self._capacity_or_data & ~Self._inline_length_mask
+            ) | (new_len << Self._inline_length_start)
         else:
             self._len_or_data = new_len
 
@@ -1242,7 +1259,6 @@ struct String(
     # Byte access: a borrowed `Span[Byte]` over the buffer and the raw
     # pointer into the string's owned bytes (current Mojo's `as_bytes`/
     # `unsafe_ptr`, whose `Pointer[Byte, origin_of(self)]` R1155 stages).
-    @__unsafe_nested_origins_read_only
     def as_bytes(ref self) -> Span[Byte, origin_of(self)]:
         return Span[Byte, origin_of(self)](unsafe_ptr=self.unsafe_ptr(), length=self.byte_length())
 
@@ -1267,7 +1283,7 @@ struct String(
         var new_cap = self.capacity_bytes()
         if capacity > new_cap:
             new_cap = capacity
-        if new_cap <= Self.INLINE_CAPACITY:
+        if new_cap <= Self._inline_capacity:
             if not self._is_inline():
                 self._inline_string()
         elif not self._is_unique() or new_cap > self.capacity_bytes():
@@ -1275,7 +1291,7 @@ struct String(
         return self.unsafe_ptr().unsafe_origin_cast[origin_of(self)._get_owned_interior["bytes"]]()
 
     # Upstream's C-string view: writes a NUL terminator past the text unless
-    # `FLAG_HAS_NUL_TERMINATOR` records one (the byte is not part of the
+    # `_flag_has_nul_terminator` records one (the byte is not part of the
     # string and every mutation may overwrite it, so the view is taken fresh
     # at each call site) and views the buffer as `c_char` bytes.
     @inline(.always)
@@ -1410,10 +1426,10 @@ struct String(
     def _is_posix_space_byte(self, b: Int) -> Bool:
         return StringSpan(self)._is_posix_space_byte(b)
 
+    @stable(since="1.3")
     def __hash__[H: Hasher](self, mut hasher: H):
         hasher.update(StringSpan(self))
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(self, *, byte: Int) raises -> Byte:
         if byte < 0:
@@ -1424,7 +1440,6 @@ struct String(
 
     # Codepoint and grapheme indexing and counting live on the view;
     # counting never raises (upstream), indexing raises on a bad index.
-    @__unsafe_nested_origins_read_only
     def __getitem__(self, *, codepoint: Int) raises -> Codepoint:
         var view = StringSpan(self)
         return view[codepoint=codepoint]
@@ -1433,7 +1448,6 @@ struct String(
     def count_codepoints(self) -> Int:
         return StringSpan(self).count_codepoints()
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(self, *, grapheme: Int) raises -> Self:
         var view = StringSpan(self)
@@ -1477,7 +1491,6 @@ struct String(
     # explicitly and violations abort. Byte endpoints must fall on UTF-8
     # codepoint boundaries; the result is a borrowed `StringSpan` view of
     # this String's buffer.
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(ref self, *, byte: ContiguousSlice) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
         var start = byte.start.or_else(0)
@@ -1496,7 +1509,6 @@ struct String(
         view._size = end - start
         return view^
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(ref self, *, codepoint: ContiguousSlice) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
         var view = StringSpan[origin_of(self)._get_owned_interior["bytes"]](
@@ -1587,6 +1599,36 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
     def __init__(out self, codepoint: UInt8):
         self._scalar = Int(codepoint)
         self._text = Codepoint._encode_utf8(self._scalar)
+
+    # A single-codepoint literal, checked when the program is compiled.
+    @inline(.nodebug)
+    def __init__(out self, lit: StringLiteral):
+        comptime sl: StringLiteral[lit.value] = {}
+        comptime if sl.byte_length() > 0:
+            comptime span = StaticString(sl)
+            comptime num_bytes = span._lead_width(Int(span._data[0]))
+            comptime assert sl.byte_length() == Int(
+                num_bytes
+            ), "input string must be one character"
+            self = Codepoint(span._scalar_at(0, num_bytes), text=String(sl))
+        else:
+            comptime assert False, "Cannot construct an empty codepoint"
+
+    # A string holding exactly one codepoint.
+    def __init__(out self, string: StringSpan) raises:
+        var byte_length = string.byte_length()
+        if byte_length == 0:
+            raise Error(
+                "ord() expected a single codepoint, but got an empty string"
+            )
+        var span = StringSpan[ImmOrigin(string.origin)](string)
+        var num_bytes = span._lead_width(Int(span._data[0]))
+        if num_bytes != byte_length:
+            raise Error(
+                t"ord() expected a single codepoint, but got a string of"
+                t" {string.count_codepoints()} codepoints: '{string}'"
+            )
+        self = Codepoint(span._scalar_at(0, num_bytes), text=String(string))
 
     # The public scalar constructor: absent for negatives, the surrogate
     # range, and values beyond U+10FFFF.

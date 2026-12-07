@@ -217,6 +217,7 @@ struct Optional[T: AnyType](
         return not (self == rhs)
 
     # Upstream feeds a `UInt8` presence tag before the payload.
+    @stable(since="1.3")
     def __hash__[H: Hasher](self, mut hasher: H) where conforms_to(Self.T, Hashable):
         if self._size == 1:
             hasher.update(UInt8(1))

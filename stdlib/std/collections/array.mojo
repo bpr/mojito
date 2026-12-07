@@ -13,6 +13,7 @@ from std.memory.memory import (
     unsafe_uninit_copy_n,
     unsafe_uninit_move_n,
 )
+from std.math import align_down, max, min
 from std.range import range
 from std.iter import Iterable, IterableOwned, Iterator, StopIteration
 from std.collections.optional import Optional
@@ -185,8 +186,6 @@ struct Array[T: AnyType, length: Int](
                 init_with=lambda () {ref} -> Self.T: fill_with_unrolled[i]()
             )
 
-    # Upstream's body unrolls batches of stores, which the bundle does not
-    # carry; this writes one element per iteration.
     @inline(.always)
     def __init__(out self, *, fill_with: Some[def(Int) -> Self.T]):
         """Constructs an array by calling `fill_with(i)` for each index `i`.
@@ -195,12 +194,86 @@ struct Array[T: AnyType, length: Int](
             fill_with: A function called with each index in `[0, length)`,
                 whose result is written to that position.
         """
+        comptime elem_bytes = max(1, size_of[Self.T]())
+
+        # Unrolled stores stop buying throughput past ~256 bytes per batch.
+        # Sizing in bytes stops a fixed element count from over-unrolling
+        # wide elements; the element cap bounds compile time, which scales
+        # with count rather than bytes.
+        # Upstream's `comptime UNROLL_BYTES = 256`: a literal divided by an
+        # alias of a `max` call does not fold (R2962).
+        comptime UNROLL_BYTES: Int = 256
+        comptime MAX_UNROLL_ELEMENTS = 64
+        comptime batch_size = min(
+            MAX_UNROLL_ELEMENTS, max(1, UNROLL_BYTES // elem_bytes)
+        )
+        # A 1 or 2 iteration loop does not earn its setup.
+        comptime full_unroll_max = min(MAX_UNROLL_ELEMENTS, 2 * batch_size)
+
+        comptime if Self.length <= full_unroll_max:
+            self = {
+                fill_with_unrolled = lambda [i: Int]() {
+                    ref
+                } -> Self.T: fill_with(i)
+            }
+        else:
+            comptime unroll_end = align_down(Self.length, batch_size)
+
+            self = {uninitialized = True}
+            var ptr = self.unsafe_ptr()
+
+            comptime if unroll_end > 0:
+                for batch_start in range(0, unroll_end, batch_size):
+                    comptime for i in range(batch_size):
+                        var idx = batch_start + i
+                        ptr.unsafe_write(
+                            init_with=lambda () {ref} -> Self.T: fill_with(idx)
+                        )
+                        ptr = ptr.unsafe_offset(1)
+
+            # Fill the remainder
+            comptime for i in range(unroll_end, Self.length):
+                ptr.unsafe_write(
+                    init_with=lambda () {ref} -> Self.T: fill_with(i)
+                )
+                ptr = ptr.unsafe_offset(1)
+
+    # Upstream keeps this beside the non-raising overload until a
+    # non-raising closure can be called as `raises E` with `E` bound to
+    # `Never` (MOCO-4470).
+    @inline(.always)
+    def __init__[
+        E: Movable, //
+    ](
+        out self, *, fill_with: Some[def(Int) raises E -> Self.T]
+    ) raises E where conforms_to(Self.T, Movable & Deinitable):
+        """Constructs an array by calling `fill_with(i)` for each index `i`,
+        where `fill_with` can raise.
+
+        If `fill_with` raises, the array destroys the elements it already
+        holds and propagates the error.
+
+        Parameters:
+            E: The type of error that `fill_with` raises.
+
+        Args:
+            fill_with: A function called with each index in `[0, length)`,
+                whose result is written to that position.
+
+        Raises:
+            E: If `fill_with` raises for any index.
+        """
         self = {uninitialized = True}
         var ptr = self.unsafe_ptr()
-        for i in range(Self.length):
-            ptr.unsafe_offset(i).unsafe_write(
-                init_with=lambda () {ref} -> Self.T: fill_with(i)
-            )
+        var initialized = 0
+        try:
+            for i in range(Self.length):
+                ptr.unsafe_offset(i).unsafe_write(fill_with(i))
+                initialized += 1
+        except e:
+            unsafe_destroy_n(ptr, initialized)
+            forget_deinit(self^)
+            raise e^
 
     def __init__[
         *, __literal_size__: Int
@@ -272,22 +345,36 @@ struct Array[T: AnyType, length: Int](
             )
 
     @inline(.always)
-    def __getitem__(ref self, idx: Int, /) -> ref[self] Self.T:
-        check_bounds(idx, Self.length)
+    def __getitem__[
+        origin: Origin, address_space: AddressSpace, //
+    ](ref[origin, address_space] self, idx: Int, /) -> ref[
+        origin, address_space
+    ] Self.T:
+        check_bounds(idx, length=Self.length)
         return self._unchecked_get(idx)
 
     @inline(.always)
-    def __getitem__(ref self, idx: Some[Indexer]) -> ref[self] Self.T:
-        check_bounds(index(idx), Self.length)
+    def __getitem__[
+        origin: Origin, address_space: AddressSpace, //
+    ](ref[origin, address_space] self, idx: Some[Indexer]) -> ref[
+        origin, address_space
+    ] Self.T:
+        check_bounds(index(idx), length=Self.length)
         return self._unchecked_get(idx)
 
     @inline(.always)
-    def _unchecked_get(ref self, idx: Some[Indexer]) -> ref[self] Self.T:
+    def _unchecked_get[
+        origin: Origin, address_space: AddressSpace, //
+    ](ref[origin, address_space] self, idx: Some[Indexer]) -> ref[
+        origin, address_space
+    ] Self.T:
         var ptr = __mlir_op.`pop.array.gep`(
             Pointer(to=self._array)._get_kgen_pointer(),
             index(idx)._mlir_value,
         )
-        return Pointer[_, origin_of(self)](_mlir_value=ptr)[]
+        return Pointer[_, origin, address_space=address_space](
+            _mlir_value=ptr
+        )[]
 
     @inline(.always)
     def __len__(self) -> Int:
@@ -336,12 +423,18 @@ struct Array[T: AnyType, length: Int](
 
     # Each element feeds the caller's hasher through its own `__hash__`, no
     # length prefix, read where it lies, as upstream's body does.
+    @stable(since="1.3")
     def __hash__[H: Hasher](self, mut hasher: H) where conforms_to(Self.T, Hashable):
         for i in range(Self.length):
             self.unsafe_get(i).__hash__(hasher)
 
     @inline(.always)
-    def unsafe_get(ref self, idx: Some[Indexer]) -> ref[self] Self.T:
+    def unsafe_get[
+        origin: Origin, address_space: AddressSpace, //
+    ](ref[origin, address_space] self, idx: Some[Indexer]) -> ref[
+        origin, address_space
+    ] Self.T:
+        check_bounds[cpu_default=False](index(idx), length=Self.length)
         return self._unchecked_get(idx)
 
     @inline(.always)

@@ -5,6 +5,7 @@ from std.collections.list import List
 from std.collections.string.string_span import _unsafe_strlen
 from std.ffi import c_char, external_call, get_errno
 from std.string import String
+from std.format.tstring import TString
 from std.sys import CompilationTarget
 from .path import exists, isdir, split
 from .pathlike import PathLike as stdPathLike
@@ -149,10 +150,10 @@ def abort() -> Never:
     _abort_base()
 
 
-# Upstream's, except that it lacks the `prefix` and `location` parameters
-# and the `TString` overload, and that it reports the message and traps in
-# one call of the runtime's `mjrt_abort`, where upstream's `_abort_impl`
-# prints the report and then calls `_abort_base()`.
+# Upstream's, except that it lacks the `prefix` and `location` parameters,
+# and that it reports the message and traps in one call of the runtime's
+# `mjrt_abort`, where upstream's `_abort_impl` prints the report and then
+# calls `_abort_base()`.
 @inline(.always)
 def abort(message: String) -> Never:
     external_call["mjrt_abort", NoneType](
@@ -162,6 +163,13 @@ def abort(message: String) -> Never:
     # We need to satisfy the noreturn checker.
     while True:
         pass
+
+
+# Upstream's `TString` overload, under the same exceptions as the `String`
+# one above.
+@inline(.always)
+def abort(message: TString) -> Never:
+    abort(String(message))
 
 
 def remove[PathLike: stdPathLike](path: PathLike) raises:

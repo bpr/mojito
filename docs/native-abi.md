@@ -352,7 +352,9 @@ Rules:
 - A `raises` function compiles as `void f(outcome*, params...)`: one
   prepended **outcome out-pointer** (caller-allocated, replacing the plain
   sret slot when the return type is an aggregate — a function never receives
-  both). The outcome is laid out by the ordinary aggregate rules:
+  both). A function whose error type is `Never` — a `raises E` body
+  elaborated at `E = Never` — cannot raise and has the nonraising ABI
+  (`MirFunction::can_raise`). The outcome is laid out by the ordinary aggregate rules:
   `{ tag: u32, ok: T, err: MjError }` (`native::layout::outcome_layout`) with
   `tag` 0 (`MJ_TAG_OK`) or 1 (`MJ_TAG_ERR`); exactly one payload is
   initialized, selected by the tag. Success, error, return, and

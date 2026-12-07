@@ -133,6 +133,7 @@ assets/ok/callable_bound_overload_pair.mojo	main	exe-differential	sanitized
 assets/ok/callable_contract_forwarded_pack_element.mojo	main	exe-differential	sanitized
 assets/ok/callable_contract_names_other_parameters.mojo	main	exe-differential	sanitized
 assets/ok/callable_element_call_dispatch.mojo	main	exe-differential	sanitized
+assets/ok/callable_error_type_inference.mojo	main	exe-differential	sanitized
 assets/ok/callable_pack_cases.mojo	main	exe-differential	sanitized
 assets/ok/callable_param_binder_application.mojo	main	exe-differential	sanitized
 assets/ok/callable_param_specialized_function.mojo	main	exe-differential	sanitized
@@ -159,7 +160,9 @@ assets/ok/closure_storage_origin_arguments.mojo	main	exe-differential	sanitized
 assets/ok/closure_storage_values.mojo	main	exe-differential	sanitized
 assets/ok/closure_witness_forwards_owned_argument.mojo	main	exe-differential	sanitized
 assets/ok/closures.mojo	main	exe-differential	sanitized
+assets/ok/codepoint_from_string.mojo	main	exe-differential	sanitized
 assets/ok/collection_display_default.mojo	main	exe-differential	sanitized
+assets/ok/collection_fill_with_raising.mojo	main	exe-differential	sanitized
 assets/ok/collection_handler_closure_traits.mojo	main	exe-differential	sanitized
 assets/ok/collection_truthiness.mojo	main	exe-differential	sanitized
 assets/ok/collector_runtime_index.mojo	main	exe-differential	sanitized
@@ -436,6 +439,7 @@ assets/ok/destructure_two_getter_targets.mojo	main	exe-differential	sanitized
 assets/ok/dict_display_literal_constructor.mojo	main	exe-differential	sanitized
 assets/ok/dict_hasher_forwarding.mojo	main	exe-differential	sanitized
 assets/ok/dict_insert_linear_capable.mojo	main	exe-differential	sanitized
+assets/ok/dict_keep_if_get_or_insert.mojo	main	exe-differential	sanitized
 assets/ok/dict_methods_growth.mojo	main	exe-differential	sanitized
 assets/ok/dict_movable_only_elements.mojo	main	exe-differential	sanitized
 assets/ok/dict_take_items.mojo	main	exe-differential	sanitized
@@ -779,6 +783,7 @@ assets/ok/match_sequence_fixed_length.mojo	main	exe-differential	sanitized
 assets/ok/match_struct_and_initializer_patterns.mojo	main	exe-differential	sanitized
 assets/ok/match_tuple_patterns.mojo	main	exe-differential	sanitized
 assets/ok/materialize_scalar_member_operand.mojo	main	exe-differential	sanitized
+assets/ok/math_align_down_up.mojo	main	exe-differential	sanitized
 assets/ok/math_divmod_pow_library.mojo	main	exe-differential	sanitized
 assets/ok/math_exp.mojo	main	exe-differential	sanitized
 assets/ok/math_ldexp.mojo	main	exe-differential	sanitized
@@ -1890,6 +1895,7 @@ assets/ok/tuple_unpack.mojo	main	exe-differential	sanitized
 assets/ok/tuple_unpack_call.mojo	main	exe-differential	sanitized
 assets/ok/tuple_unpack_place_copies.mojo	main	exe-differential	sanitized
 assets/ok/type_and_trait_read_as_value.mojo	main	exe-differential	sanitized
+assets/ok/type_argument_origin_method_alias.mojo	main	exe-differential	sanitized
 assets/ok/type_comparison_values.mojo	main	exe-differential	sanitized
 assets/ok/type_member_read_lowercase_root.mojo	main	exe-differential	sanitized
 assets/ok/type_member_string_materialized.mojo	main	exe-differential	sanitized

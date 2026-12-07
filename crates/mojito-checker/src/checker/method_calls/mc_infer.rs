@@ -198,7 +198,8 @@ impl Checker {
         self.record_selected_method_conversions(method, &resolved, args, kwargs)?;
         let call_error = resolved
             .raises
-            .then(|| resolved.error.clone().unwrap_or_else(Ty::error));
+            .then(|| resolved.error.clone().unwrap_or_else(Ty::error))
+            .filter(|error| *error != TyKind::Never);
         if let Some(error) = &call_error {
             self.require_call_error(
                 span.clone(),

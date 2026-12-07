@@ -25,8 +25,9 @@ point, as upstream's toolchain does.
   backed by a `Pointer[T, MutUntrackedOrigin]`, with conditional
   `Copyable`/`Movable`/`Deinitable`/`Equatable`/`Iterable`/`IterableOwned`/
   `Writable` conformances. Construction is the checker-driven variadic literal
-  constructor (`[a, b, c]` displays), keyword `fill`, `copy:`, and
-  `deinit move:`; it is neither `ImplicitlyCopyable` nor `Defaultable`.
+  constructor (`[a, b, c]` displays), keyword `fill`, upstream's batched
+  `fill_with` (and its overload over a `raises E` filler, which destroys the
+  elements it built before re-raising), `copy:`, and `deinit move:`; it is neither `ImplicitlyCopyable` nor `Defaultable`.
   Indexing is by-reference `__getitem__` only (no `__setitem__`, matching
   upstream Array); `__len__` returns the comptime `length`, while the private
   `_size` field exists so the owned iterator can neutralize the source's
@@ -233,7 +234,9 @@ point, as upstream's toolchain does.
   `List[List[Int]]` buckets index them by the hash's low bits, doubling when
   the load factor reaches one. It supports subscripts, overloaded `get`,
   membership, key iteration, self-iterable non-indexable `keys`/`values`/`items`
-  borrowing views, lazily draining `take_items`, public
+  borrowing views, lazily draining `take_items`, `keep_if` (which compacts the
+  entries and reindexes), `get_or_insert` (with `setdefault` its deprecated
+  spelling, as at the pin), public
   `DictEntry`, and value-semantic copying. A missing subscript raises
   `Error("missing key")`.
 - `std/collections/string_dict.mojo` — the insertion-ordered owning

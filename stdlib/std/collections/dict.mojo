@@ -18,6 +18,7 @@ from std.hash import Hasher, HasherBuilder, DefaultHashBuilder, DefaultHasher
 from std.iter import Iterable, Iterator, StopIteration
 from std.collections.optional import Optional
 from std.builtin.len import len
+from std.range import range
 from std.format.repr import repr
 
 struct DictEntry[
@@ -348,7 +349,6 @@ struct Dict[
     def __contains__(self, key: Self.K) -> Bool:
         return self.find_index(key) >= 0
 
-    @__unsafe_nested_origins_read_only
     def __getitem__(
         ref self, key: Self.K
     ) raises -> ref[origin_of(self)._get_owned_interior["value"]] Self.V:
@@ -357,6 +357,7 @@ struct Dict[
             return self.entries[i].value
         raise Error("missing key")
 
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __setitem__(mut self, var key: Self.K, var value: Self.V) where conforms_to(
         Self.K, Deinitable
@@ -376,6 +377,7 @@ struct Dict[
     # previous entry (key and value) out and returns it; a fresh key returns
     # an empty Optional. Nothing is destroyed in place, so no `Deinitable`
     # bound is required.
+    @__unsafe_nested_origins_read_only
     def insert(mut self, var key: Self.K, var value: Self.V) -> Optional[
         DictEntry[Self.K, Self.V]
     ]:
@@ -436,10 +438,35 @@ struct Dict[
         self._reindex()
         return entry^
 
+    # The hasher state the dictionary builds each key's hasher from.
+    def hasher(self) -> ref[self._hash_builder] Self.S:
+        return self._hash_builder
+
+    # Keep the entries `predicate` accepts, in their order, destroying the
+    # rest in place. The predicate may update the values it keeps.
+    def keep_if(
+        mut self, predicate: Some[def(Self.K, mut Self.V) -> Bool], /
+    ) where conforms_to(Self.K, Deinitable) and conforms_to(Self.V, Deinitable):
+        var kept = 0
+        var data = self.entries._storage._alloc._ptr
+        for i in range(len(self.entries)):
+            var slot = data.unsafe_offset(i)
+            if predicate(slot[].key, slot[].value):
+                if kept != i:
+                    data.unsafe_offset(kept).unsafe_write(
+                        slot.unsafe_take_pointee()
+                    )
+                kept += 1
+            else:
+                slot.unsafe_deinit_pointee()
+        self.entries._len = kept
+        self._reindex()
+
     # Return a reference to the value for `key`, inserting `default` first
     # when the key is absent.
+    @__unsafe_nested_origins_read_only
     @inline(.always)
-    def setdefault(
+    def get_or_insert(
         mut self, var key: Self.K, var default: Self.V
     ) -> ref[
         origin_of(self)._get_owned_interior["value"]
@@ -454,6 +481,18 @@ struct Dict[
                 DictEntry[Self.K, Self.V](key^, default^, unsafe_hash=key_hash)
             )
         return self.entries[i].value
+
+    @deprecated(use=get_or_insert)
+    @__unsafe_nested_origins_read_only
+    @inline(.always)
+    def setdefault(
+        mut self, var key: Self.K, var default: Self.V
+    ) -> ref[
+        origin_of(self)._get_owned_interior["value"]
+    ] Self.V where conforms_to(Self.K, Deinitable) and conforms_to(
+        Self.V, Deinitable
+    ):
+        return self.get_or_insert(key^, default^)
 
     # Copy every entry of `other` into self, overwriting existing keys.
     def update(mut self, other: Self, /) where conforms_to(
@@ -509,10 +548,6 @@ struct Dict[
 
     def __len__(self) -> Int:
         return len(self.entries)
-
-    # The hasher state the dictionary builds each key's hasher from.
-    def hasher(self) -> ref[self._hash_builder] Self.S:
-        return self._hash_builder
 
     # Borrowing views: each returns a self-iterable, non-indexable iterator
     # that borrows the entries list, so source mutation while a view lives

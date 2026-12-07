@@ -63,7 +63,8 @@ impl FnLowering<'_> {
     /// The per-function propagate block of a raising function: move the
     /// staged error into the outcome's error slot, tag the outcome, and
     /// return. Each raise edge's own drops destroyed what it held before
-    /// reaching it.
+    /// reaching it. A `raises Never` function has the nonraising ABI, and
+    /// its propagate block, which no raise reaches, is unreachable.
     pub(super) fn ensure_propagate_block(
         &mut self,
         ctx: &mut Context,
@@ -71,21 +72,29 @@ impl FnLowering<'_> {
         if let Some(block) = self.propagate_block {
             return Ok(block);
         }
-        let Some(outcome) = self.signatures[self.name].outcome.clone() else {
+        let outcome = self.signatures[self.name].outcome.clone();
+        if outcome.is_none() && !self.func.raises {
             return Err(self.unsupported(
                 "raise propagation out of a nonraising function".into(),
                 None,
             ));
-        };
-        let outcome_ptr = self
-            .outcome_ptr
-            .expect("raising functions receive an outcome pointer");
-        let err_slot = self.ensure_err_slot(ctx);
+        }
         let region = self.region.expect("lowering is inside a function");
         let block = BasicBlock::new(ctx, None, vec![]);
         block.insert_at_back(region, ctx);
         let saved = self.current;
         self.current = Some(block);
+        let Some(outcome) = outcome else {
+            let unreachable = UnreachableOp::new(ctx);
+            self.append(ctx, unreachable.get_operation(), None);
+            self.current = saved;
+            self.propagate_block = Some(block);
+            return Ok(block);
+        };
+        let outcome_ptr = self
+            .outcome_ptr
+            .expect("raising functions receive an outcome pointer");
+        let err_slot = self.ensure_err_slot(ctx);
         let err_address = self.offset_address(ctx, outcome_ptr, outcome.err_offset);
         self.mem_copy(ctx, err_address, err_slot, 24, Reg(u32::MAX));
         let tag = self.tag_constant(ctx, mojito_native::native::rt_abi::MJ_TAG_ERR);

@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The bundled `collections` and string modules follow the `ef5ce7a4dd`
+  pin's library diff: `Array(fill_with=…)` unrolls batches of stores over
+  the new `std.math.align_down`/`align_up`, and it and
+  `List(length=, fill_with=)` gain overloads over a `raises E` filler;
+  `Dict` gains `keep_if` and `get_or_insert`, with `setdefault`
+  deprecated; `Codepoint` constructs from a one-character literal or a
+  `StringSpan`; `check_bounds` takes upstream's `length=` and
+  `cpu_default`; `abort` takes a `TString`; and the `@stable` markers,
+  `String` representation constant names, and `List.shrink` messages
+  match. A callable at a `raises E` contract now binds `E` as the pin
+  does (`Error` for a bare `raises`, `Never` for a nonraising callable,
+  which natively has the nonraising ABI), and one pin-accepted fixture
+  graduates from `type_error` (R2918).
 - The bundled `builtin`, `simd`, and `math` modules follow the
   `ef5ce7a4dd` pin's library diff: `SIMD.try_cast` with its typed
   `TryCastSIMDError`, `std.bit.log2_floor`, and `VariadicPack`'s `Writable`

@@ -4,11 +4,12 @@
 # collectors as a general-purpose hash dictionary. Keeping the key type out of the
 # parameter list also makes the call ABI explicit: `StringDict[V]` owns the
 # homogeneous values collected at a call boundary. Keys are owned `String`s, as
-# upstream's `OwnedKwargsDict.key_type`.
+# upstream's `OwnedKwargsDict.key_type`, hashed under upstream's
+# `DefaultComptimeHasher`.
 
 from std.collections.dict import DictEntry, _DictEntryIter, _DictKeyIter
 from std.collections.list import List
-from std.hash import DefaultHashBuilder, DefaultHasher, hash
+from std.hash import DefaultHashBuilder, DefaultComptimeHasher, hash
 from std.iter import Iterable
 from std.collections.optional import Optional
 from std.builtin.len import len
@@ -25,7 +26,7 @@ struct StringDict[V: Movable](
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ] = _DictKeyIter[
-        String, Self.V, DefaultHashBuilder[DefaultHasher], iterable_origin
+        String, Self.V, DefaultHashBuilder[DefaultComptimeHasher], iterable_origin
     ]
 
     var entries: List[DictEntry[String, Self.V]]
@@ -53,7 +54,7 @@ struct StringDict[V: Movable](
         return StringDict[Self.V](copy: self)
 
     def find_index(self, key: String) -> Int:
-        var bucket: Int = Int(hash(key)) & (self.nbuckets - 1)
+        var bucket: Int = Int(hash[DefaultComptimeHasher](key)) & (self.nbuckets - 1)
         for entry_index in self.index._get_copy(bucket):
             ref entry = self.entries[entry_index]
             if entry.key == key:
@@ -74,18 +75,19 @@ struct StringDict[V: Movable](
             return self.entries[i].value.copy()
         raise Error("missing key")
 
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __setitem__(mut self, key: String, var value: Self.V) where conforms_to(
         Self.V, Deinitable
     ):
         var existing: Int = self.find_index(key)
         if existing >= 0:
-            self.entries[existing] = DictEntry[String, Self.V](key, value^, unsafe_hash=hash(key))
+            self.entries[existing] = DictEntry[String, Self.V](key, value^, unsafe_hash=hash[DefaultComptimeHasher](key))
             return
 
         var entry_index: Int = len(self.entries)
-        self.entries.append(DictEntry[String, Self.V](key, value^, unsafe_hash=hash(key)))
-        var bucket: Int = Int(hash(key)) & (self.nbuckets - 1)
+        self.entries.append(DictEntry[String, Self.V](key, value^, unsafe_hash=hash[DefaultComptimeHasher](key)))
+        var bucket: Int = Int(hash[DefaultComptimeHasher](key)) & (self.nbuckets - 1)
         var bucket_entries: List[Int] = self.index._get_copy(bucket)
         bucket_entries.append(entry_index)
         self.index[bucket] = bucket_entries^
@@ -130,6 +132,7 @@ struct StringDict[V: Movable](
     # previous entry (key and value) out and returns it; a fresh key returns
     # an empty Optional. Nothing is destroyed in place, so no `Deinitable`
     # bound is required.
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def insert(mut self, key: String, var value: Self.V) -> Optional[
         DictEntry[String, Self.V]
@@ -141,14 +144,14 @@ struct StringDict[V: Movable](
                 data.unsafe_offset(existing).unsafe_take_pointee()
             )
             data.unsafe_offset(existing).unsafe_write(
-                DictEntry[String, Self.V](key, value^, unsafe_hash=hash(key))
+                DictEntry[String, Self.V](key, value^, unsafe_hash=hash[DefaultComptimeHasher](key))
             )
             return displaced^
         # Fresh-key path: append and index directly (like `__setitem__`'s
         # fresh branch) — delegating would demand its `Deinitable` bound.
         var entry_index: Int = len(self.entries)
-        self.entries.append(DictEntry[String, Self.V](key, value^, unsafe_hash=hash(key)))
-        var bucket: Int = Int(hash(key)) & (self.nbuckets - 1)
+        self.entries.append(DictEntry[String, Self.V](key, value^, unsafe_hash=hash[DefaultComptimeHasher](key)))
+        var bucket: Int = Int(hash[DefaultComptimeHasher](key)) & (self.nbuckets - 1)
         var bucket_entries: List[Int] = self.index._get_copy(bucket)
         bucket_entries.append(entry_index)
         self.index[bucket] = bucket_entries^
@@ -212,7 +215,7 @@ struct StringDict[V: Movable](
         Self.V, Copyable
     ):
         return _DictKeyIter(
-            _DictEntryIter[String, Self.V, DefaultHashBuilder[DefaultHasher]](
+            _DictEntryIter[String, Self.V, DefaultHashBuilder[DefaultComptimeHasher]](
                 Pointer(to=self.entries).unsafe_origin_cast[origin_of(self)](), 0
             )
         )

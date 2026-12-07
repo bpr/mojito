@@ -106,13 +106,14 @@ pub(super) fn unify(
                 ..
             } = &**func;
 
-            if let Some(FuncTy {
-                environment: actual_environment,
-                params: actual_params,
-                ret: actual_ret,
-                error: actual_error,
-                ..
-            }) = actual.as_func()
+            if let Some(
+                actual_func @ FuncTy {
+                    environment: actual_environment,
+                    params: actual_params,
+                    ret: actual_ret,
+                    ..
+                },
+            ) = actual.as_func()
             {
                 if !callable_environment_coerces(actual_environment, pattern_environment) {
                     return Ok(());
@@ -121,10 +122,9 @@ pub(super) fn unify(
                     unify(pattern, actual, subst, deduce)?;
                 }
                 unify(pattern_ret, actual_ret, subst, deduce)?;
-                if let (Some(pattern), Some(actual)) = (pattern_error, actual_error) {
-                    unify(pattern, actual, subst, deduce)?;
-                } else if let Some(pattern) = pattern_error {
-                    unify(pattern, &Ty::never(), subst, deduce)?;
+                if let Some(pattern) = pattern_error {
+                    let raised = actual_func.raised_error().unwrap_or_else(Ty::never);
+                    unify(pattern, &raised, subst, deduce)?;
                 }
             }
             Ok(())

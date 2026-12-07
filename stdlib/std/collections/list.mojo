@@ -209,6 +209,50 @@ struct List[T: AnyType](
             i += 1
 
     @inline(.always)
+    def __init__(out self, *, length: Int, fill_with: Some[def(Int) -> Self.T]):
+        """Constructs a list by calling `fill_with(i)` for each index `i`.
+
+        Args:
+            length: The requested length of the list.
+            fill_with: A function called with each index in `[0, length)`,
+                whose result is written to that position.
+        """
+        self._storage = alloc(Layout[Self.T](count=length))
+        self._len = length
+        var data = self._storage._alloc._ptr
+        for i in range(length):
+            data.unsafe_offset(i).unsafe_write(
+                init_with=lambda () {ref} -> Self.T: fill_with(i)
+            )
+
+    @inline(.always)
+    def __init__[
+        E: AnyType, //
+    ](
+        out self, *, length: Int, fill_with: Some[def(Int) raises E -> Self.T]
+    ) raises E where conforms_to(Self.T, Movable & Deinitable):
+        """Constructs a list by calling `fill_with(i)` for each index `i`,
+        where `fill_with` can raise.
+
+        If `fill_with` raises, the list destroys the elements it already
+        holds, frees its memory, and propagates the error.
+
+        Parameters:
+            E: The type of error that `fill_with` raises.
+
+        Args:
+            length: The requested length of the list.
+            fill_with: A function called with each index in `[0, length)`,
+                whose result is written to that position.
+
+        Raises:
+            E: If `fill_with` raises for any index.
+        """
+        self = Self(capacity=length)
+        for i in range(length):
+            self.append(fill_with(i))
+
+    @inline(.always)
     def __init__(
         out self, var *values: Self.T, __list_literal__: NoneType
     ) where conforms_to(Self.T, Movable):
@@ -281,6 +325,7 @@ struct List[T: AnyType](
         self._storage._alloc._ptr.unsafe_offset(self._len).unsafe_write(value^)
         self._len += 1
 
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def insert(
         mut self, index: Int, var value: Self.T
@@ -336,7 +381,19 @@ struct List[T: AnyType](
     # current length.
     def shrink(mut self, new_length: Int) where conforms_to(Self.T, Deinitable):
         if self._len < new_length:
-            abort("shrink: new size is bigger than current")
+            abort(
+                "You are calling List.shrink with a new_size bigger than the"
+                " current size. If you want to make the List bigger, provide a"
+                " value to fill the new slots with. If not, make sure the new"
+                " size is smaller than the current size."
+            )
+
+        if new_length < 0:
+            abort(
+                t"You are calling List.shrink with a negative value:"
+                t" {new_length}. The new size must be in the range [0,"
+                t" {len(self)}]."
+            )
         var i = new_length
         while i < self._len:
             self._storage._alloc._ptr.unsafe_offset(i).unsafe_deinit_pointee()
@@ -369,21 +426,19 @@ struct List[T: AnyType](
     # with an `Assert Error` at every optimization level, and the VM's arena
     # catches the raw read, but the native backend has no arena: unchecked,
     # `xs[10]` on a three-element list read out of bounds and returned a value.
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         ref self, index: Int
     ) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
-        check_bounds(index, self._len)
+        check_bounds(index, length=self._len)
         return self._storage._alloc._ptr[index]
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         ref self, idx: Some[Indexer]
     ) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
         var i = index(idx)
-        check_bounds(i, self._len)
+        check_bounds(i, length=self._len)
         return self._storage._alloc._ptr[i]
 
     # Internal value accessor for generic library code that needs an owned copy.
@@ -418,7 +473,6 @@ struct List[T: AnyType](
     # slicing (and a `Slice` value, which converts to `StridedSlice` through
     # its `@implicit` constructor) keeps `indices()` normalization and copies
     # through the overload above; omitted bounds default to the full extent.
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         ref self, slice: ContiguousSlice
@@ -433,11 +487,11 @@ struct List[T: AnyType](
 
     # Unchecked element access: out-of-range indices are undefined behavior
     # (the VM still diagnoses them deterministically).
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def unsafe_get(
         ref self, idx: Int
     ) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
+        check_bounds[cpu_default=False](idx, length=self._len)
         return self._storage._alloc._ptr[idx]
 
     @inline(.always)
@@ -453,6 +507,7 @@ struct List[T: AnyType](
     # element in self` loop would need `Copyable` (`_ListIter` is `Iterator
     # where conforms_to(T, Copyable)`), while the conformance is
     # Hashable-only as upstream's.
+    @stable(since="1.3")
     def __hash__[H: Hasher](self, mut hasher: H) where conforms_to(Self.T, Hashable):
         for i in range(len(self)):
             self.unsafe_get(i).__hash__(hasher)
