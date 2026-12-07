@@ -1421,6 +1421,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     argument and passed mutably to 'c' argument in 'f1' call".
   - Probe: `f2(s, s)` over `def f2[o: MutOrigin](ref[o] b: String, c:
     String)` stays a mutable access, as at the pin.
+  - Probe: `s.bumpr(s.n)` over `def bumpr(self, ref hits: Int)` runs at
+    the pin. Mojito rejects it: a read receiver is judged beside a `ref`
+    argument's own place, which `own_place` makes mutable (R2923).
   - The pin also runs `assets/type_error/ref_argument_aliases_pack_element.mojo`
     for this reason (a `divergence` row in
     `conformance/assets-mojo-errors.tsv`). Move it to `assets/ok` when
@@ -1490,18 +1493,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Found while landing R2922 (2026-12-07).
   - Depends on R2959.
   - Model: Fable, Planned.
-
-- [ ] **R2923 A method receiver read beside one of its elements passed
-  `mut` is accepted**
-
-  Since upstream `85fe4dd6fb` (2026-11-23), passing a container immutably
-  with one of its elements mutably is an aliasing error ("aliasing values
-  passed immutably to 'self' argument and passed mutably to 'hits'
-  argument in 'bump' call"). Mojito rejects the free-function form
-  `f(items, items[0])` but accepts it when the container is the receiver.
-  - Fixture the pin now rejects: `assets/ok/template_method_reference_argument.mojo`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2928 A field's origin returned or stored as its holder's is
   rejected, where the pin now accepts it**
@@ -2373,25 +2364,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     body records no transfer, and the caller's aggregate path does not see a
     copied pointer.
   - Probe: `conformance/probes/pointer_copied_into_struct_keeps_loan.mojo`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2332 A read receiver aliasing a `mut` argument of the same call
-  is accepted**
-
-  Upstream's argument exclusivity judges the receiver with the
-  arguments, so a place passed immutably as `self` and mutably as an
-  argument is rejected. Mojito's `check_call_aliasing`
-  (`checker/places.rs`) judges a method call's arguments, and an
-  operator's operands, without its receiver.
-  - Probe: `c.m(c)` over `def m(self, mut o: Self)`: Mojito runs it; the
-    pin rejects it ("aliasing values passed immutably to 'self' argument
-    and passed mutably to 'o' argument in 'm' call").
-  - Probe: `c < c` over `__lt__(self, mut o: Self)`: accepted likewise;
-    the pin rejects it in the same words, naming `'__lt__'`.
-  - Probe: the chain `a < b <= c < c` over the same `__lt__` and a read
-    `__le__`: Mojito runs it; the pin rejects the last link.
-  - Found while landing R2322 (2026-11-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

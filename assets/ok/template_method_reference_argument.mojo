@@ -5,6 +5,8 @@
 # read where it lies by a read parameter, copied into a `var` one, kept by a
 # `mut` one, or lent to a hand-written constructor's `ref` parameter. What the
 # call records there is decided by what the argument is, never by its type.
+# The `mut` callee is static: a method reading `self` beside a `mut` element
+# of it is an aliasing error, as at the pin.
 struct Entry[V: ImplicitlyCopyable & Deinitable](ImplicitlyCopyable):
     var value: Self.V
     var hits: Int
@@ -45,7 +47,8 @@ struct Shelf[T: ImplicitlyCopyable & Deinitable]:
     def take(self, var value: Self.T) -> Int:
         return len(self.sizes)
 
-    def bump(self, mut hits: Int):
+    @staticmethod
+    def bump(mut hits: Int):
         hits += 1
 
     def local_entry(self, i: Int) -> Int:
@@ -70,9 +73,9 @@ struct Shelf[T: ImplicitlyCopyable & Deinitable]:
 
     def kept(mut self, i: Int):
         ref entry = self.entries[i]
-        self.bump(entry.hits)
-        self.bump(self.entries[i].hits)
-        self.bump(self.sizes[i])
+        Self.bump(entry.hits)
+        Self.bump(self.entries[i].hits)
+        Self.bump(self.sizes[i])
 
     def counted(self) -> Int:
         ref sizes = self.sizes

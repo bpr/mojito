@@ -82,6 +82,9 @@
 # moved to `assets/ownership_error`, and the rest were respelled to shapes the
 # pin runs. `kgen_string_runtime`'s stale `ledgered` row left with them: the
 # pin runs it.
+# Judging a read receiver beside a `mut` argument (R2923) cleared
+# `template_method_reference_argument`'s `ledgered` row: its `mut` callee is
+# now static.
 # swept-count	2074
 fixture	family	first-error
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
@@ -95,7 +98,6 @@ assets/ok/mlir_pop_array_gep.mojo	ledgered	error: 'pop.array.gep' op operand #1 
 assets/ok/mlir_pop_array_operand_bits.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/mlir_simd_lane_ops.mojo	ledgered	error: 'pop.simd.extractelement' op operand #1 must be !kgen.scalar<index>, but got 'index'
 assets/ok/std_plugin_hooks.mojo	ledgered	error: parameter 'op' has '_UnaryMathOp' type, but value has type 'StringLiteral["sqrt"]'
-assets/ok/template_method_reference_argument.mojo	ledgered	error: aliasing values passed immutably to 'self' argument and passed mutably to 'hits' argument in 'bump' call
 assets/ok/template_method_simd_leaf.mojo	hasher-protocol	error: 'FoldHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits.mojo	hasher-protocol	error: 'BitsHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits_lanes.mojo	hasher-protocol	error: 'LaneBitsHasher' does not implement all requirements for 'Hasher'

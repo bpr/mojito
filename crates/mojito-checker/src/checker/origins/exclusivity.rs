@@ -12,7 +12,9 @@
 //! its argument types carry immutably, so two such paths do not conflict.
 //! Two arguments' *own* places are the syntactic place rule's business
 //! (`check_call_aliasing`); this rule judges every pair with a carried origin
-//! on at least one side. Each argument a positional collector (`*args`)
+//! on at least one side, and a read receiver's own place against every
+//! argument's: the pin rejects `self.bump(self.sizes[0])` over `def
+//! bump(self, mut hits: Int)`, as it rejects `f(items, items[0])`. Each argument a positional collector (`*args`)
 //! gathers is an argument of its own under the collector's name, and a
 //! tuple literal is its `Tuple` initializer's call over `var *args`: the pin
 //! rejects `show(Span(xs), Span(xs))` and `(Span(xs), Span(xs))` over a
@@ -360,6 +362,11 @@ impl Checker {
                 callee.nested_origins.read_only(),
                 false,
             );
+            // A read receiver's own place is judged here: the syntactic
+            // receiver rule (`check_receiver_aliasing`) judges only an
+            // exclusive one, and the pin rejects `self.bump(self.n)` over
+            // `def bump(self, mut hits: Int)`.
+            access.own_judged = matches!(receiver.convention, None | Some(ArgConvention::Imm));
             self.record_carried_places(&mut access, receiver.declared, CarriedSlots::Declared);
             self.record_carried_places(&mut access, receiver.bound, CarriedSlots::Declared);
             self.record_held_sets(&mut access, receiver.object);
@@ -423,15 +430,11 @@ impl Checker {
                 if !first_mutable && !second_mutable {
                     continue;
                 }
-                let (mutable, other, other_mutable) = if first_mutable {
-                    (first, second, second_mutable)
-                } else {
-                    (second, first, true)
-                };
                 return Err(TypeError::AliasingArguments {
-                    mutable: mutable.name.clone(),
-                    other: other.name.clone(),
-                    other_mutable,
+                    first: first.name.clone(),
+                    first_mutable,
+                    second: second.name.clone(),
+                    second_mutable,
                     callee: callee.name.to_string(),
                     initializer: callee.initializer,
                 });

@@ -8181,8 +8181,8 @@ fn argument_exclusivity_judges_carried_origins() {
         "{boxed}def stash[o: Origin[mut=True]](mut sink: List[RefBox[o]], var box: RefBox[o]):\n    sink.append(box^)\n\ndef main():\n    var local = List[Int]()\n    ref view = local\n    var sink = List[RefBox[origin_of(view)]]()\n    stash(sink, RefBox(Pointer(to=view)))\n"
     );
     assert!(
-        matches!(err(&stash), TypeError::AliasingArguments { mutable, other, other_mutable: true, callee, .. }
-            if mutable == "sink" && other == "box" && callee == "stash"),
+        matches!(err(&stash), TypeError::AliasingArguments { first, first_mutable: true, second, second_mutable: true, callee, .. }
+            if first == "sink" && second == "box" && callee == "stash"),
         "got {:?}",
         err(&stash)
     );
@@ -8190,8 +8190,8 @@ fn argument_exclusivity_judges_carried_origins() {
         "{boxed}def f[o: Origin[mut=True]](mut xs: List[Int], b: RefBox[o]):\n    xs.append(b.value[][0])\n\ndef main():\n    var xs = List[Int]()\n    f(xs, RefBox(Pointer(to=xs)))\n"
     );
     assert!(
-        matches!(err(&own_place), TypeError::AliasingArguments { mutable, other, .. }
-            if mutable == "xs" && other == "b"),
+        matches!(err(&own_place), TypeError::AliasingArguments { first, first_mutable: true, second, .. }
+            if first == "xs" && second == "b"),
         "got {:?}",
         err(&own_place)
     );
@@ -8199,14 +8199,54 @@ fn argument_exclusivity_judges_carried_origins() {
         "{boxed}@fieldwise_init\nstruct Stasher[o: Origin[mut=True]]:\n    var count: Int\n\n    def stash(mut self, mut sink: List[RefBox[Self.o]], var box: RefBox[Self.o]):\n        sink.append(box^)\n\ndef main():\n    var local = List[Int]()\n    ref view = local\n    var s = Stasher[origin_of(view)](0)\n    var sink = List[RefBox[origin_of(view)]]()\n    s.stash(sink, RefBox(Pointer(to=view)))\n"
     );
     assert!(
-        matches!(err(&receiver), TypeError::AliasingArguments { mutable, other, .. }
-            if mutable == "self" && other == "sink"),
+        matches!(err(&receiver), TypeError::AliasingArguments { first, first_mutable: true, second, .. }
+            if first == "self" && second == "sink"),
         "got {:?}",
         err(&receiver)
     );
     ok(&format!(
         "{boxed}def main():\n    var local = List[Int]()\n    ref view = local\n    var sink = List[RefBox[origin_of(view)]]()\n    sink.append(RefBox(Pointer(to=view)))\n    print(len(sink))\n"
     ));
+}
+
+#[test]
+fn read_receiver_aliasing_mut_argument_is_rejected() {
+    // A receiver read beside a `mut` argument reaching its storage (a field,
+    // a list element, or through a `ref` binding of the receiver) rejects in
+    // the pin's words, naming the read `self` first; a trivially copied
+    // receiver and a receiver over other storage do not.
+    let shelf = "struct Shelf:\n    var xs: List[Int]\n    var n: Int\n\n    def __init__(out self):\n        self.xs = List[Int]()\n        self.xs.append(1)\n        self.n = 0\n\n    def bump(self, mut hits: Int):\n        hits += 1\n\n";
+    for call in [
+        "s.bump(s.n)",
+        "s.bump(s.xs[0])",
+        "ref r = s\n    r.bump(s.n)",
+    ] {
+        let src = format!("{shelf}def main():\n    var s = Shelf()\n    {call}\n");
+        let error = err_std(&src);
+        assert!(
+            matches!(&error, TypeError::AliasingArguments { first, first_mutable: false, second, second_mutable: true, callee, .. }
+                if first == "self" && second == "hits" && callee == "bump"),
+            "{call}: got {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "aliasing values passed immutably to 'self' argument and passed mutably to 'hits' argument in 'bump' call"
+        );
+    }
+    ok_std(&format!(
+        "{shelf}def main():\n    var s = Shelf()\n    var t = Shelf()\n    s.bump(t.n)\n"
+    ));
+    // An operator's receiver is judged the same way, naming its dunder.
+    let operator = "@fieldwise_init\nstruct C(Copyable):\n    var v: List[Int]\n\n    def __lt__(self, mut o: Self) -> Bool:\n        return True\n\ndef main():\n    var c = C(List[Int]())\n    print(c < c)\n";
+    assert!(
+        matches!(err_std(operator), TypeError::AliasingArguments { first, second, callee, .. }
+            if first == "self" && second == "o" && callee == "__lt__"),
+        "got {:?}",
+        err_std(operator)
+    );
+    ok_std(
+        "@fieldwise_init\nstruct P(TrivialRegisterPassable):\n    var v: Int\n\n    def bump(self, mut hits: Int):\n        hits += 1\n\ndef main():\n    var p = P(1)\n    p.bump(p.v)\n",
+    );
 }
 
 #[test]

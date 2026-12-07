@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A method receiver read beside a `mut` argument reaching its storage is
+  an aliasing error, as at the pin: `self.bump(self.sizes[0])` over
+  `bump(self, mut hits: Int)`, a receiver reached through a `ref`
+  binding, and an operator's left operand (`c < c` over
+  `__lt__(self, mut o: Self)`). The diagnostic names the two arguments in
+  argument order, as the pin does (R2923, R2332).
 - The library's pointers, spans, and iterators carry the pin's interior
   origins: `String`'s `as_bytes`, iterators, and `split_at_grapheme`
   (`s["bytes"]`), `OwnedPointer.ptr` (`o["value"]`),

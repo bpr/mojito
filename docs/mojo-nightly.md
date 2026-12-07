@@ -63,7 +63,7 @@ The window's language work, in the order to land it:
   (R2930), and a comprehension that transfers a consumed list's elements
   (R2931).
 - A container passed immutably beside its element passed `mut` is an
-  aliasing error, which Mojito misses for a receiver (R2923).
+  aliasing error, the receiver included (landed with R2923).
 - The triviality flags are `__unsafe_is_trivially_*` (R2910), and MLIR
   index operands are `!kgen.scalar<index>` (R2924).
 - Sequence patterns over elements that are tuples, structs, or sequences

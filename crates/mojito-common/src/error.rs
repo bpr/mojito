@@ -284,11 +284,14 @@ pub enum TypeError {
     },
     /// Two arguments of one call (the receiver included) reach overlapping
     /// caller storage with a mutable path on at least one side, through an
-    /// argument's own place or an origin its declared type carries.
+    /// argument's own place or an origin its declared type carries. The
+    /// two are named in argument order, each with whether it reaches the
+    /// overlap mutably.
     AliasingArguments {
-        mutable: String,
-        other: String,
-        other_mutable: bool,
+        first: String,
+        first_mutable: bool,
+        second: String,
+        second_mutable: bool,
         callee: String,
         /// The call is a type's initializer (a tuple literal's).
         initializer: bool,
@@ -990,26 +993,27 @@ impl fmt::Display for TypeError {
                  to '{parameter}' argument in '{callee}' call"
             ),
             Self::AliasingArguments {
-                mutable,
-                other,
-                other_mutable,
+                first,
+                first_mutable,
+                second,
+                second_mutable,
                 callee,
                 initializer,
-            } => write!(
-                f,
-                "aliasing values passed mutably to '{mutable}' argument and passed {} \
-                 to '{other}' argument in '{callee}' {}",
-                if *other_mutable {
-                    "mutably"
-                } else {
-                    "immutably"
-                },
-                if *initializer {
-                    "initializer call"
-                } else {
-                    "call"
-                }
-            ),
+            } => {
+                let access = |mutable: bool| if mutable { "mutably" } else { "immutably" };
+                write!(
+                    f,
+                    "aliasing values passed {} to '{first}' argument and passed {} \
+                     to '{second}' argument in '{callee}' {}",
+                    access(*first_mutable),
+                    access(*second_mutable),
+                    if *initializer {
+                        "initializer call"
+                    } else {
+                        "call"
+                    }
+                )
+            }
             Self::AssignToUndeclared(name) => {
                 write!(
                     f,
