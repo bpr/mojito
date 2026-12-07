@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2946**.
+Next free ID: **R2947**.
 
 ## Ordered Work
 
@@ -2900,20 +2900,51 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
+- [ ] **R2946 A MIR `try` holds one handler region, where upstream's
+  `lit.try` holds one per `except` clause**
+
+  `MirInstr::Try` has one `handler` and one error slot, where `lit.try`
+  has a variadic `exceptRegions` group and `lit.try.raise "L" handler N`
+  names one of them (`LITOps.td` `TryOp`/`TryRaiseOp`).
+  - Fix: `MirInstr::Try` holds `handlers: Vec<MirHandler>`, each with its
+    own `error` slot, `args`, and `block`, and `MirTerm::TryRaise` gains
+    upstream's `handler` index.
+  - No behavior change: every producer emits one handler and index 0.
+  - MIR text keeps today's fields as handler 0's, adds `extra_handlers`
+    and a `try.raise` `handler` field written only when non-empty or
+    non-zero, and bumps the text version and `PACKAGE_FORMAT`.
+  - New verifier rule: a `try.raise`'s handler index is below its `try`'s
+    handler count.
+  - Every consumer (about 40 files in mojito-mir, mojito-analysis,
+    mojito-vm, and mojito-pliron) iterates `handlers` and keys per-handler
+    state by `(label, handler)`.
+  - Plan: §Part I of `R2899-a-try-block-takes-only-one-plan.md` (repo root)
+    lists every site and the stop fixtures.
+  - Probe: the try fixtures that plan lists print today's output on both
+    backends, and their emitted MIR differs only in the version header.
+  - Found while planning R2899 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
 - [ ] **R2899 A `try` block takes only one `except` clause, not several
   typed ones**
 
   Since upstream `68718f4f63` (2026-11-21), `except IOError as error:`
   clauses select the first handler whose type accepts the raised error, a
   final untyped `except` catches the rest, and an unhandled error type is a
-  compile-time error. Mojito does not parse `except T as e`.
+  compile-time error. Mojito does not parse `except T as e` or `except as
+  e`, and it reads `except StructName:` as a binding, not a type filter.
   - Probe: a `try` calling `fa() raises AErr` and `fb() raises BErr`, with
     `except AErr as e:` and `except BErr as e:`, prints the handler that
     matches.
   - Update `docs/grammar.md` first.
-  - The pin warns about an unreachable `except`. Mojito has no warning
-    channel, so the warning is not followed.
-  - Depends on R2898 (the untyped clause catches the unified type).
+  - The pin warns `unreachable 'except' clause`. Mojito's checked warning
+    channel (`NodeFacts::match_warnings`, `CheckedProgram::warnings`)
+    carries it.
+  - Plan: §Part II of `R2899-a-try-block-takes-only-one-plan.md` (repo
+    root), with the pin probes q1–q22.
+  - Depends on R2898 (the untyped clause catches the unified type) and
+    R2946 (one MIR handler region per `except` clause).
   - Model: Opus, Planned.
 
 - [ ] **R2900 Mojito has no `guard` statement**
