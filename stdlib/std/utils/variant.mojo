@@ -149,7 +149,9 @@ struct Variant[*Ts: AnyType](
         Self._check[T]()
         return self._storage.isa[T]()
 
-    def unsafe_get[T: AnyType](ref self) -> ref[origin_of(self)] T:
+    def unsafe_get[
+        T: AnyType
+    ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] T:
         Self._check[T]()
         return self._storage[T]
 

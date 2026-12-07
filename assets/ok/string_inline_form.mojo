@@ -10,7 +10,7 @@ def raises_short() raises:
 
 def main() raises:
     var s = String("ab") + "c"
-    for g in s:
+    for g in s.copy():
         s += "!!!"
         print(g)
     print(s, s.byte_length(), s.capacity_bytes())

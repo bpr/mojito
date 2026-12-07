@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The library's pointers, spans, and iterators carry the pin's interior
+  origins: `String`'s `as_bytes`, iterators, and `split_at_grapheme`
+  (`s["bytes"]`), `OwnedPointer.ptr` (`o["value"]`),
+  `Variant.unsafe_get` (`v["value"]`, which could read the wrong payload
+  after a reassignment), and `ThinAllocation.unsafe_ptr` (`["element"]`),
+  each spelled through `Self._InteriorOrigin` as at the pin. A mutation of
+  the owner stales them, through an `ImmOrigin(...)` cast
+  (`as_c_string_span`) and a by-value loop target included, and an
+  interior pointer no longer binds an explicit application at its owner's
+  origin (`Span[Int, origin_of(xs)](unsafe_ptr=xs.unsafe_ptr(), …)`).
+  The nine fixtures the pin rejected for it are respelled or, for
+  `string_view_survives_append`, moved to `assets/ownership_error` (R2922).
 - Every remaining bundled module follows the `ef5ce7a4dd` pin's library
   diff: `Span` is conditionally `Equatable` with `unsafe_origin_cast`,
   `StaticTuple` is conditionally `Writable`, `Path.devnull()` and

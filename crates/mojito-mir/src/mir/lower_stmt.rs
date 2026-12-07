@@ -356,6 +356,12 @@ impl<'a> Flatten<'a> {
                     binding_ty: Some(plan.binding_ty.clone()),
                     in_place: false,
                 });
+                // A yielded value whose type names an owner's interior
+                // (`StringSpan[s["bytes"]]`) carries it, as upstream's value
+                // carries every origin its type names: a mutation of the
+                // owner stales the binding's next use.
+                let loans = self.view_type_interior_loans(&plan.binding_ty, None);
+                self.establish_copied_loans(dest, loans);
             }
             // `var` target over a reference result: read through the handle and
             // lifecycle-copy the referent into owned storage. `MakeRef` forwards

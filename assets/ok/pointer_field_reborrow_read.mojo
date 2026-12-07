@@ -24,4 +24,5 @@ def main():
     var v = View(r)
     print(v.first())
     print(v.last())
-    print(v.src[][0] + v.first())
+    var head = v.src[][0]
+    print(head + v.first())

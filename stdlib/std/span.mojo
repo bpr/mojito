@@ -116,10 +116,11 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     # Current Mojo's pointer-backed construction (`Span(unsafe_ptr=p,
     # length=n)`): the pointer carries the span's own origin. A tracked
     # pointer (`xs.unsafe_ptr()`) binds — and loans — that origin, an explicit
-    # application (`Span[Byte, origin_of(self)](...)`) is checked against the
-    # pointer's provenance, and an untracked or unsafe-any pointer binds the
-    # slot untracked: the caller vouches that `length` elements stay live
-    # behind it for the origin's lifetime.
+    # application (`Span[Int, origin_of(xs)](...)`) is checked against the
+    # pointer's provenance, so a pointer at an owner's interior
+    # (`xs["element"]`) does not bind the owner's origin, and an untracked or
+    # unsafe-any pointer binds the slot untracked: the caller vouches that
+    # `length` elements stay live behind it for the origin's lifetime.
     @always_inline("builtin")
     def __init__(out self, *, unsafe_ptr: Pointer[Self.T, Self.origin], length: Int):
         self._data = unsafe_ptr.unsafe_origin_cast[

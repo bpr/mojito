@@ -893,6 +893,17 @@ impl Checker {
                 (origin, mutability)
             });
         }
+        // An application of an `Origin`-valued alias or member
+        // (`Self._InteriorOrigin[origin_of(self)]`) is its operand's origin
+        // with the value's path below it, as upstream substitutes the operand
+        // into the alias body; the value's `mut` is the operand's when it
+        // follows it.
+        if let Some(application) = self.applied_origin_projection(expression) {
+            let (operand, mutability) =
+                self.resolve_origin_param_arg(&ParamArg::Value(application.operand.clone()))?;
+            let origin = operand.project_path(&application.path).unwrap_or(operand);
+            return Ok((origin, mutability.filter(|_| application.follows_operand)));
+        }
         let named_param_mutability = |name: &str| match self.enclosing_origin_type_param(name) {
             Some((index, decl)) => {
                 self.declared_origin_mutability(&decl, mojito_types::origin::OriginParamId(index))

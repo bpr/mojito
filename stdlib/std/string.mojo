@@ -706,6 +706,10 @@ struct String(
     Writable,
     Writer,
 ):
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "bytes"
+    ]
+
     # Fields: the declared form of upstream's `String`. With `_flag_is_inline`
     # set in `_capacity_or_data` the String is inline: the fields' first
     # `_inline_capacity` bytes are its data, read through a byte view of the
@@ -1257,19 +1261,27 @@ struct String(
         return StringSpan(self).ascii_center(width, fillchar)
 
     # Byte access: a borrowed `Span[Byte]` over the buffer and the raw
-    # pointer into the string's owned bytes (current Mojo's `as_bytes`/
-    # `unsafe_ptr`, whose `Pointer[Byte, origin_of(self)]` R1155 stages).
-    def as_bytes(ref self) -> Span[Byte, origin_of(self)]:
-        return Span[Byte, origin_of(self)](unsafe_ptr=self.unsafe_ptr(), length=self.byte_length())
+    # pointer into the string's owned bytes, both at the `self["bytes"]`
+    # interior, so any mutation of the string invalidates them.
+    def as_bytes(ref self) -> Span[Byte, Self._InteriorOrigin[origin_of(self)]]:
+        return Span[Byte, Self._InteriorOrigin[origin_of(self)]](
+            unsafe_ptr=self.unsafe_ptr(), length=self.byte_length()
+        )
+
+    # The whole string as an interior-origin view: every view-returning
+    # accessor derives from it, so its views are invalidated when the string
+    # is mutated.
+    def _interior_slice(ref self) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
+        return StringSpan(unsafe_from_utf8=self.as_bytes())
 
     @inline(.nodebug)
-    def unsafe_ptr(ref self) -> Pointer[Byte, origin_of(self)._get_owned_interior["bytes"]]:
+    def unsafe_ptr(ref self) -> Pointer[Byte, Self._InteriorOrigin[origin_of(self)]]:
         if self._is_inline():
             # The string itself holds the data.
             return Pointer(to=self).unsafe_bitcast[Byte]().unsafe_origin_cast[
-                origin_of(self)._get_owned_interior["bytes"]
+                Self._InteriorOrigin[origin_of(self)]
             ]()
-        return Pointer[Byte, origin_of(self)._get_owned_interior["bytes"]](
+        return Pointer[Byte, Self._InteriorOrigin[origin_of(self)]](
             _mlir_value=self._ptr_or_data._mlir_value
         )
 
@@ -1279,7 +1291,7 @@ struct String(
     # and a larger one copies it out first.
     def unsafe_ptr_mut(
         mut self, capacity: Int = 0
-    ) -> Pointer[Byte, origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> Pointer[Byte, Self._InteriorOrigin[origin_of(self)]]:
         var new_cap = self.capacity_bytes()
         if capacity > new_cap:
             new_cap = capacity
@@ -1288,7 +1300,7 @@ struct String(
                 self._inline_string()
         elif not self._is_unique() or new_cap > self.capacity_bytes():
             self._realloc_mutable(new_cap)
-        return self.unsafe_ptr().unsafe_origin_cast[origin_of(self)._get_owned_interior["bytes"]]()
+        return self.unsafe_ptr().unsafe_origin_cast[Self._InteriorOrigin[origin_of(self)]]()
 
     # Upstream's C-string view: writes a NUL terminator past the text unless
     # `_flag_has_nul_terminator` records one (the byte is not part of the
@@ -1297,7 +1309,7 @@ struct String(
     @inline(.always)
     def as_c_string_span(
         mut self,
-    ) -> CStringSpan[ImmOrigin(origin_of(self)._get_owned_interior["bytes"])]:
+    ) -> CStringSpan[ImmOrigin(Self._InteriorOrigin[origin_of(self)])]:
         if not self._has_nul_terminator():
             var length = self.byte_length()
             var ptr = self.unsafe_ptr_mut(capacity=length + 1)
@@ -1362,41 +1374,41 @@ struct String(
     # Codepoint-level iteration: decoded `Codepoint` values, borrowed
     # single-codepoint sub-views, and the grapheme-cluster views ordinary
     # iteration yields.
-    def codepoints(self) -> CodepointsIter[ImmOrigin(origin_of(self))]:
-        return CodepointsIter[ImmOrigin(origin_of(self))](StringSpan(self))
+    def codepoints(self) -> CodepointsIter[Self._InteriorOrigin[origin_of(self)]]:
+        return CodepointsIter[Self._InteriorOrigin[origin_of(self)]](self._interior_slice())
 
-    def codepoint_slices(self) -> CodepointSliceIter[ImmOrigin(origin_of(self))]:
-        return CodepointSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))
+    def codepoint_slices(self) -> CodepointSliceIter[Self._InteriorOrigin[origin_of(self)]]:
+        return CodepointSliceIter[Self._InteriorOrigin[origin_of(self)]](self._interior_slice())
 
-    def graphemes(self) -> GraphemeSliceIter[ImmOrigin(origin_of(self))]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))
+    def graphemes(self) -> GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)]]:
+        return GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)]](self._interior_slice())
 
     # The strip family returns views borrowing this String's owned bytes
     # (`_get_owned_interior["bytes"]`, upstream's origin), so a call assigned
     # straight back over the String is rejected while a plain `StringSpan(s)`
     # view of it is not.
-    def strip(self) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def strip(self) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         return StringSpan(self).strip()
 
-    def strip(self, chars: StringSpan) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def strip(self, chars: StringSpan) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         return StringSpan(self).strip(chars)
 
-    def lstrip(self) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def lstrip(self) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         return StringSpan(self).lstrip()
 
-    def lstrip(self, chars: StringSpan) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def lstrip(self, chars: StringSpan) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         return StringSpan(self).lstrip(chars)
 
-    def rstrip(self) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def rstrip(self) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         return StringSpan(self).rstrip()
 
-    def rstrip(self, chars: StringSpan) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def rstrip(self, chars: StringSpan) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         return StringSpan(self).rstrip(chars)
 
-    def removeprefix(self, prefix: StringSpan, /) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def removeprefix(self, prefix: StringSpan, /) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         return StringSpan(self).removeprefix(prefix)
 
-    def removesuffix(self, suffix: StringSpan, /) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def removesuffix(self, suffix: StringSpan, /) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         return StringSpan(self).removesuffix(suffix)
 
     # Append `count` bytes of `src` from byte offset `start` through
@@ -1409,7 +1421,7 @@ struct String(
         self._iadd(view.as_bytes())
 
     # A borrowed view over bytes `[start, end)` of this buffer.
-    def _byte_view(self, start: Int, end: Int) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def _byte_view(self, start: Int, end: Int) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         var view = StringSpan(self)
         view._data = view._data.unsafe_offset(start)
         view._size = end - start
@@ -1458,33 +1470,40 @@ struct String(
 
     # Ordinary String iteration yields borrowed grapheme-cluster StringSpan
     # views (current Mojo); `__reversed__` walks the clusters back to front.
-    def __iter__(ref self) -> GraphemeSliceIter[ImmOrigin(origin_of(self))]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))
+    def __iter__(self) -> GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)]]:
+        return GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)]](self._interior_slice())
 
-    def __reversed__(self) -> GraphemeSliceIter[ImmOrigin(origin_of(self)), False]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan(self))
+    def __reversed__(self) -> GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)], False]:
+        return GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)], False](
+            self._interior_slice()
+        )
 
     def codepoint_slices_reversed(
         self,
-    ) -> CodepointSliceIter[ImmOrigin(origin_of(self)), False]:
-        return CodepointSliceIter[ImmOrigin(origin_of(self)), False](StringSpan(self))
+    ) -> CodepointSliceIter[Self._InteriorOrigin[origin_of(self)], False]:
+        return CodepointSliceIter[Self._InteriorOrigin[origin_of(self)], False](
+            self._interior_slice()
+        )
 
-    def graphemes_reversed(self) -> GraphemeSliceIter[ImmOrigin(origin_of(self)), False]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan(self))
+    def graphemes_reversed(
+        self,
+    ) -> GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)], False]:
+        return GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)], False](
+            self._interior_slice()
+        )
 
-    def bytes(self) -> _BytesIter[origin_of(self)]:
-        return _BytesIter(StringSpan(self), 0)
+    def bytes(self) -> _BytesIter[Self._InteriorOrigin[origin_of(self)]]:
+        return _BytesIter(self._interior_slice(), 0)
 
     # The views before and after the `n`-th grapheme-cluster boundary, as
-    # immutable views that keep this String's provenance (upstream's
-    # `ImmOrigin(origin_of(self))`).
+    # immutable views of this String's `self["bytes"]` interior.
     def split_at_grapheme(
         self, n: Int
     ) -> Tuple[
-        StringSpan[ImmOrigin(origin_of(self))],
-        StringSpan[ImmOrigin(origin_of(self))],
+        StringSpan[ImmOrigin(Self._InteriorOrigin[origin_of(self)])],
+        StringSpan[ImmOrigin(Self._InteriorOrigin[origin_of(self)])],
     ]:
-        return StringSpan(self).split_at_grapheme(n)
+        return self._interior_slice().split_at_grapheme(n)
 
     # Strict keyword slices (current Mojo bounds): positional String slicing
     # was removed upstream, so byte and codepoint ranges are spelled
@@ -1492,7 +1511,7 @@ struct String(
     # codepoint boundaries; the result is a borrowed `StringSpan` view of
     # this String's buffer.
     @inline(.always)
-    def __getitem__(ref self, *, byte: ContiguousSlice) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
+    def __getitem__(ref self, *, byte: ContiguousSlice) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         var start = byte.start.or_else(0)
         var end = byte.end.or_else(self.byte_length())
         check_slice_bounds(start, end, self.byte_length())
@@ -1500,8 +1519,8 @@ struct String(
             abort("String byte slice endpoint is not a codepoint boundary")
         if not self._is_codepoint_boundary(end):
             abort("String byte slice endpoint is not a codepoint boundary")
-        var view = StringSpan[origin_of(self)._get_owned_interior["bytes"]](
-            unsafe_from_utf8=Span[Byte, origin_of(self)._get_owned_interior["bytes"]](
+        var view = StringSpan[Self._InteriorOrigin[origin_of(self)]](
+            unsafe_from_utf8=Span[Byte, Self._InteriorOrigin[origin_of(self)]](
                 unsafe_ptr=self.unsafe_ptr(), length=self.byte_length()
             )
         )
@@ -1510,9 +1529,9 @@ struct String(
         return view^
 
     @inline(.always)
-    def __getitem__(ref self, *, codepoint: ContiguousSlice) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
-        var view = StringSpan[origin_of(self)._get_owned_interior["bytes"]](
-            unsafe_from_utf8=Span[Byte, origin_of(self)._get_owned_interior["bytes"]](
+    def __getitem__(ref self, *, codepoint: ContiguousSlice) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
+        var view = StringSpan[Self._InteriorOrigin[origin_of(self)]](
+            unsafe_from_utf8=Span[Byte, Self._InteriorOrigin[origin_of(self)]](
                 unsafe_ptr=self.unsafe_ptr(), length=self.byte_length()
             )
         )

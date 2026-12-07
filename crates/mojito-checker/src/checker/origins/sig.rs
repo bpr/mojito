@@ -287,7 +287,8 @@ pub(in crate::checker) fn value_result<'a>(
 /// receiver origin, innermost first:
 /// `StringSpan[origin_of(self)._get_owned_interior["bytes"]]` gives
 /// `["bytes"]`, as does an `Origin`-valued application projecting it
-/// (`Span[Self.T, Self._InteriorOrigin[origin_of(self)]]`). A base under
+/// (`Span[Self.T, Self._InteriorOrigin[origin_of(self)]]`), read through a
+/// mutability conversion (`ImmOrigin(...)`) around either. A base under
 /// `self` (`origin_of(self.items)`) widens to the receiver, as an abstract
 /// signature's `origin_of` does. Any other return, or a projection over a
 /// non-receiver base, gives no tags.
@@ -334,6 +335,8 @@ pub(in crate::checker) fn view_return_interior_tags(
                         tags.push(tag.clone());
                     }
                     expression = application.operand;
+                } else if let Some(Ok((operand, _))) = values.conversion(expression) {
+                    expression = operand;
                 } else {
                     break;
                 }

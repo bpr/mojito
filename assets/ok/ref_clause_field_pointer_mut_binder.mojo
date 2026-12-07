@@ -16,10 +16,10 @@ struct S(Copyable, Movable):
 
     def view[
         ms: Bool, //, os: Origin[mut=ms]
-    ](ref[os] self) -> Span[Int, origin_of(self.items)]:
+    ](ref[os] self) -> Span[Int, origin_of(self.items)._get_owned_interior["element"]]:
         var p = self.items.unsafe_ptr()
         print(p.mut)
-        return Span[Int, origin_of(self.items)](
+        return Span[Int, origin_of(self.items)._get_owned_interior["element"]](
             unsafe_ptr=p, length=len(self.items)
         )
 

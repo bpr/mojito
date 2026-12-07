@@ -77,7 +77,12 @@
 # Diffing `builtin`, `simd`, and `math` against the pin (R2917) cleared its
 # two `ledgered` rows, and dropping `isParamPack` moved
 # `variadic_pack_pointer_maps` past its MLIR type to the `llvm.ctpop` call.
-# swept-count	2075
+# Carrying interior origins on the library's pointers, spans, and iterators
+# (R2922) cleared its nine `ledgered` rows: `string_view_survives_append`
+# moved to `assets/ownership_error`, and the rest were respelled to shapes the
+# pin runs. `kgen_string_runtime`'s stale `ledgered` row left with them: the
+# pin runs it.
+# swept-count	2074
 fixture	family	first-error
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'
@@ -85,21 +90,11 @@ assets/ok/dtype_value_member_argument.mojo	ledgered	error: parameter 'op' has '_
 assets/ok/for_destructuring_lifetimes.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/for_destructuring_targets.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/hasher_user_conformer.mojo	hasher-protocol	error: 'SumHasher' does not implement all requirements for 'Hasher'
-assets/ok/initializer_list_keyword_entries.mojo	ledgered	error: no matching function in initialization
-assets/ok/kgen_string_runtime.mojo	ledgered	error: no matching function in initialization
 assets/ok/layout_allocation.mojo	layout-alignment	error: no matching function in initialization
-assets/ok/loan_beside_owner_access.mojo	ledgered	error: use of invalidated interior reference 'l["element"]'
 assets/ok/mlir_pop_array_gep.mojo	ledgered	error: 'pop.array.gep' op operand #1 must be !kgen.scalar<index>, but got 'index'
 assets/ok/mlir_pop_array_operand_bits.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/mlir_simd_lane_ops.mojo	ledgered	error: 'pop.simd.extractelement' op operand #1 must be !kgen.scalar<index>, but got 'index'
-assets/ok/pointer_field_reborrow_read.mojo	ledgered	error: use of invalidated interior reference 'data["element"]'
-assets/ok/pointer_to_owner_twice.mojo	ledgered	error: use of invalidated interior reference 'xs["element"]'
-assets/ok/ref_clause_field_pointer_mut_binder.mojo	ledgered	error: no matching function in initialization
-assets/ok/span_pointer_construction.mojo	ledgered	error: no matching function in initialization
 assets/ok/std_plugin_hooks.mojo	ledgered	error: parameter 'op' has '_UnaryMathOp' type, but value has type 'StringLiteral["sqrt"]'
-assets/ok/string_inline_form.mojo	ledgered	error: use of invalidated interior reference 's["bytes"]'
-assets/ok/string_iterators_upstream.mojo	ledgered	error: cannot implicitly convert 'CodepointSliceIter[origin_of(s["bytes"])]' value to 'CodepointSliceIter[origin_of(s)]'
-assets/ok/string_view_survives_append.mojo	ledgered	error: use of invalidated interior reference 's["bytes"]'
 assets/ok/template_method_reference_argument.mojo	ledgered	error: aliasing values passed immutably to 'self' argument and passed mutably to 'hits' argument in 'bump' call
 assets/ok/template_method_simd_leaf.mojo	hasher-protocol	error: 'FoldHasher' does not implement all requirements for 'Hasher'
 assets/ok/template_method_simd_leaf_default_bits.mojo	hasher-protocol	error: 'BitsHasher' does not implement all requirements for 'Hasher'

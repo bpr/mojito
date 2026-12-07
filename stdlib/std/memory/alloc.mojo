@@ -9,13 +9,10 @@
 # `Pointer.unsafe_free()`, never `dealloc()`. Upstream's `unsafe_alloc`
 # aborts on a null result; `_malloc` here never returns one.
 #
-# Upstream's `Allocation.unsafe_ptr` reaches its interior origin through
-# `_get_ref_with_unsafe_interior_origin`; here it rebuilds the pointer from
-# the owning pointer's `_mlir_value`, and its result spells the interior
-# where upstream's reads `Self._InteriorOrigin`, an alias over an `Origin` of
-# unknown mutability, which a pointer's origin cannot be here (R2922). `ThinAllocation.unsafe_ptr` still returns the
-# untracked owning pointer, where upstream's carries `self`'s interior
-# origin and address space (R2922).
+# `Allocation.unsafe_ptr` and `ThinAllocation.unsafe_ptr` carry the owner's
+# `["element"]` interior origin, as upstream's do. Upstream's reach it through
+# `_get_ref_with_unsafe_interior_origin`; here they rebuild the pointer from
+# the owning pointer's `_mlir_value`.
 #
 # Both allocate through `std.memory.memory._malloc`, as upstream's do. A
 # `Layout`'s alignment 0 means the element's natural alignment; the
@@ -45,13 +42,19 @@ struct Layout[T: AnyType](ImplicitlyCopyable, Movable):
 
 @explicit_destroy("a ThinAllocation owns heap storage; free it through dealloc/unsafe_free or leak it explicitly")
 struct ThinAllocation[T: AnyType](Movable, not Deinitable):
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "element"
+    ]
+
     var _ptr: Pointer[Self.T, MutUntrackedOrigin]
 
     def __init__(out self, *, unsafe_owned_ptr: Pointer[Self.T, MutUntrackedOrigin]):
         self._ptr = unsafe_owned_ptr
 
-    def unsafe_ptr(self) -> Pointer[Self.T, MutUntrackedOrigin]:
-        return self._ptr
+    def unsafe_ptr[
+        origin: Origin, //
+    ](ref[origin] self) -> Pointer[Self.T, Self._InteriorOrigin[origin]]:
+        return Pointer[Self.T, Self._InteriorOrigin[origin]](_mlir_value=self._ptr._mlir_value)
 
     def unsafe_leak(deinit self) -> Pointer[Self.T, MutUntrackedOrigin]:
         return self._ptr
@@ -62,6 +65,10 @@ struct ThinAllocation[T: AnyType](Movable, not Deinitable):
 
 @explicit_destroy("an Allocation owns heap storage; release it with dealloc(allocation^) or leak it explicitly")
 struct Allocation[T: AnyType](Movable, Sized, not Deinitable):
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "element"
+    ]
+
     var _alloc: ThinAllocation[Self.T]
     var _layout: Layout[Self.T]
 
@@ -72,12 +79,11 @@ struct Allocation[T: AnyType](Movable, Sized, not Deinitable):
     # The tracked accessor: the interior-generation origin keeps the owning
     # Allocation alive while the pointer is used and stales the pointer when
     # the Allocation is consumed (dealloc/into_thin/unsafe_leak), so
-    # use-after-free rejects statically. `ThinAllocation.unsafe_ptr` remains
-    # the raw untracked escape hatch.
-    def unsafe_ptr(ref self) -> Pointer[
-        Self.T, origin_of(self)._get_owned_interior["element"]
-    ]:
-        return Pointer[Self.T, origin_of(self)._get_owned_interior["element"]](
+    # use-after-free rejects statically.
+    def unsafe_ptr(
+        ref self,
+    ) -> Pointer[Self.T, Self._InteriorOrigin[origin_of(self)]]:
+        return Pointer[Self.T, Self._InteriorOrigin[origin_of(self)]](
             _mlir_value=self._alloc._ptr._mlir_value
         )
 

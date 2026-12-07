@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2969**.
+Next free ID: **R2971**.
 
 ## Ordered Work
 
@@ -1459,39 +1459,36 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Fable, Planned.
 
-- [ ] **R2922 The library's pointers, spans, and iterators carry their
-  owner's origin, where the pin's carry an interior origin**
+- [ ] **R2969 A call that takes a value whose type names a mutable origin
+  does not invalidate that origin's interiors**
 
-  Since upstream `3bf997c948` (2026-11-05) and the `__accesses` changes
-  after it, `List.unsafe_ptr()`, `String`'s pointers and iterators,
-  `Optional.value()`, `OwnedPointer.ptr()`, `Variant.unsafe_get()`, and
-  the `Allocation` family return an interior origin (`list["element"]`,
-  `s["bytes"]`). A mutation of the owner invalidates them, and a
-  `Span[Int, origin_of(self.items)]` no longer takes such a pointer.
-  - Nine `assets/ok` fixtures the pin now rejects for it, among them
-    `loan_beside_owner_access.mojo`, `pointer_to_owner_twice.mojo`,
-    `string_view_survives_append.mojo`, `string_iterators_upstream.mojo`,
-    and `span_pointer_construction.mojo`
-    (`conformance/assets-mojo-rejects.tsv`).
-  - Mojito already invalidates `List.unsafe_ptr()` across `append` with
-    the pin's text, so the analysis exists and the library's signatures
-    are the lever.
-  - Probe: `var c = s.as_c_string_span(); s += "x"; print(c)` prints
-    `hello`, where the pin reports "use of invalidated interior reference
-    's["bytes"]'". The bundled signature already names the interior
-    (`CStringSpan[ImmOrigin(origin_of(self)._get_owned_interior["bytes"])]`),
-    so a struct value whose origin parameter is an interior is not
-    invalidated, where a pointer is. The same holds for
-    `c == s.as_c_string_span()`, which the pin rejects.
-  - A fixture whose program the pin now refuses moves to
-    `assets/ownership_error`.
-  - Probe: `Allocation.unsafe_ptr` (`stdlib/std/memory/alloc.mojo`)
-    spells its result `origin_of(self)._get_owned_interior["element"]`,
-    where the pin's reads `Self._InteriorOrigin[origin_of(self)]` over
-    `comptime _InteriorOrigin[origin: Origin]`. Through that alias the
-    pointer's origin has unknown mutability, which the library does not
-    package with (found while landing R2919, 2026-12-07).
-  - Depends on nothing.
+  At the pin, passing a value whose type names a mutable origin `o` (a
+  `Span(l)`, a struct holding `Pointer[_, o]`) by `read` is a mutable
+  access of `o`, so it invalidates `o`'s interiors unless the callee
+  declares `__accesses(none o)` or `imm o`. Mojito treats the call as a
+  read and keeps the interior references live.
+  - Probe: `var s = Span(l); ref r = l[0]; print(len(s)); print(r)` runs,
+    where the pin reports "use of invalidated interior reference
+    'l["element"]'" at `len(s)`. The same holds for a user `def f(s:
+    Span[Int, _])` and for `print(s)`.
+  - Probe: `a.get()` over a user `P[o]` holding `Pointer(to=xs)`, between
+    `ref r = xs[1]` and `print(r)`, runs, where the pin rejects it.
+  - Probe: `s.__len__()` (the pin's `__accesses(none Self.origin)`) and a
+    `Span[Int, ImmOrigin(origin_of(l))]` argument run at the pin and must
+    keep running.
+  - Negative fixtures: the three original shapes R2922 respelled,
+    `print(l[0], len(s))` (`assets/ok/loan_beside_owner_access.mojo`),
+    `v.src[][0] + v.first()` (`pointer_field_reborrow_read.mojo`), and
+    `p[][1] + a.get()` (`pointer_to_owner_twice.mojo`), as
+    `assets/ownership_error` fixtures.
+  - Lever: feed the per-argument carried-origin access
+    `checker/origins/exclusivity.rs` already computes (`NestedOrigins`)
+    into `record_aggregate_origin_invalidation` at the call, with R2959's
+    clause as the exemption.
+  - It reaches every call that passes an origin-carrying value: enforce
+    it sites-first with `scripts/smoke --suites` and `scripts/focused`.
+  - Found while landing R2922 (2026-12-07).
+  - Depends on R2959.
   - Model: Fable, Planned.
 
 - [ ] **R2923 A method receiver read beside one of its elements passed
@@ -10022,6 +10019,28 @@ Track: `divergences`.
   - Found while landing R2408 (2026-11-21).
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R2970 A view whose struct type names an interior origin but holds
+  no reference is not invalidated**
+
+  Upstream keeps every origin a value's type names, so a `V[o]` returned at
+  an owner's interior is invalidated by a mutation of the owner even when
+  `V` stores no pointer. Mojito gates a view result's loans on the type
+  holding a reference, so such a value outlives the mutation.
+  - Probe: `struct V[o: ImmOrigin]` holding only `n: Int`, returned by
+    `H.view(self) -> V[origin_of(self)._get_owned_interior["x"]]`; then
+    `var v = h.view(); h.bump(); print(v.get())` prints `3`, where the pin
+    rejects it as a use of the invalidated interior `h["x"]`.
+  - Probe: reading the origin-free field `v.n` instead runs at the pin and
+    must keep running: a projection to an origin-free type is no use of the
+    origin.
+  - Sites: `record_view_result_borrow` (`checker/call_inference.rs`) and
+    the method path in `method_calls/call_contract.rs`, which gate a view
+    result on `type_carries_loans`.
+  - No fixture or library type spells it.
+  - Found while landing R2922 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape
 

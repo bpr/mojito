@@ -20,4 +20,5 @@ def main():
     var a = P(Pointer(to=xs), 0)
     var b = P(Pointer(to=xs), 1)
     print(a.get() + b.get())
-    print(p[][1] + a.get())
+    var second = p[][1]
+    print(second + a.get())

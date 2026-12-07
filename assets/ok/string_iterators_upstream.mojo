@@ -12,7 +12,7 @@ def backwards() -> GraphemeSliceIter[ImmStaticOrigin, False]:
 
 
 def slices(s: String) -> Int:
-    var it: CodepointSliceIter[origin_of(s)] = s.codepoint_slices()
+    var it: CodepointSliceIter[String._InteriorOrigin[origin_of(s)]] = s.codepoint_slices()
     var n = 0
     for _ in it:
         n += 1
@@ -35,7 +35,7 @@ def main():
     print(cs.next().value(), cs.next_back().value(), len(cs))
     print(cs.peek_next().value(), cs.peek_back().value())
 
-    var cps: CodepointsIter[origin_of(s)] = s.codepoints()
+    var cps: CodepointsIter[String._InteriorOrigin[origin_of(s)]] = s.codepoints()
     print(cps.next().value(), len(cps))
     for cp in cps:
         print(Int(cp))

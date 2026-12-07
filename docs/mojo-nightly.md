@@ -33,8 +33,8 @@ worktree are no longer used.
 The window covers the unaudited `e6e596ce2c` pin and everything after it,
 about 2,550 upstream commits. Its evidence is the 747 lines the 1.3.0
 nightly changelog gained. The stdlib diff of every bundled module is
-read (2026-12-07): what needs compiler work is filed (R189, R2033, R2922,
-R2965, R2966, R2967, R2968). Every language item below was probed on
+read (2026-12-07): what needs compiler work is filed (R189, R2033,
+R2965, R2966, R2967, R2968); R2922 has landed. Every language item below was probed on
 both compilers; the probes are under `target/probes/repin/` of the re-pin
 session and are restated in each entry.
 
@@ -56,7 +56,9 @@ The window's language work, in the order to land it:
   `comptime if c` (R2904).
 - Interior origins: a reference into a `match` payload dies with the
   subject's reassignment (R2905), the library's pointers, spans, and
-  iterators carry interior origins (R2922), and the pin now accepts a
+  iterators carry interior origins (landed with R2922), a call passing a
+  value whose type names a mutable origin invalidates that origin's
+  interiors (R2969, after R2959's `__accesses`), and the pin now accepts a
   field's origin returned as its holder's (R2928), a reassigned stale view
   (R2930), and a comprehension that transfers a consumed list's elements
   (R2931).

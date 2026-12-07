@@ -1,6 +1,7 @@
-# A grapheme view over a String stays valid across an append that fits: a
-# String built from a literal refers to the literal's static bytes, which
-# no String frees, and an append within spare capacity writes in place.
+# expect: use of invalidated interior reference 's["bytes"]'
+# A grapheme view over a String carries the string's `s["bytes"]` interior,
+# so any append stales it, even one that fits the spare capacity or one over
+# a literal's static bytes: the pin refuses a view used across an append.
 def main():
     var s = String("abc")
     for g in s:

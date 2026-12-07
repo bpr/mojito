@@ -780,7 +780,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `Origin::canonical_pointer_parts` gives the `origin` and `mut` arguments
   it is spelled with; a body place rooted at
   the receiver compares against `origin_of(self)` at the receiver's place
-  (`origins/construct.rs::SuppliedOrigins`, `origins/subst.rs::{rebase_self_origin, origin_converts_to}`, the latter reading an interior generation as its owner's origin through `Origin::interior_owner` and a `ref` binding's subtree as its base). Upstream's `Pointer` aliases (`MutPointer`,
+  (`origins/construct.rs::SuppliedOrigins`, `origins/subst.rs::{rebase_self_origin, origin_converts_to}`, the latter keeping an owner's interior distinct from the owner's origin and reading a `ref` binding's subtree as its base). Upstream's `Pointer` aliases (`MutPointer`,
   `ImmPointer`, `OpaquePointer`, …) and `StringSlice` (`comptime
   StringSlice = StringSpan`) are declared `comptime` aliases of the bundled
   library (`std/memory/pointer.mojo`, `std.string`).

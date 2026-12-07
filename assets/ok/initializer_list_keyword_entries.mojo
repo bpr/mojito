@@ -27,7 +27,7 @@ struct Pair[T: ImplicitlyCopyable & Deinitable & Writable](Copyable, Movable):
 struct Holder(Movable):
     var xs: List[Int]
 
-    def view(ref self) -> Span[Int, origin_of(self.xs)]:
+    def view(ref self) -> Span[Int, List[Int]._InteriorOrigin[origin_of(self.xs)]]:
         return {unsafe_ptr = self.xs.unsafe_ptr(), length = 2}
 
 

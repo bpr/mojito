@@ -1572,8 +1572,8 @@ impl<'a> Flatten<'a> {
                         .map(|argument| self.place(argument))
                         .collect();
                     let mut loans = match places.as_slice() {
-                        [sole] => self.view_type_interior_loans(node, Some(sole.root)),
-                        _ => self.view_type_interior_loans(node, None),
+                        [sole] => self.node_interior_loans(node, Some(sole.root)),
+                        _ => self.node_interior_loans(node, None),
                     };
                     for place in places {
                         if loans.iter().all(|loan| loan.place.root != place.root) {
@@ -1650,7 +1650,7 @@ impl<'a> Flatten<'a> {
                     // mutation of the receiver stales it, as at the pin.
                     if object.names_place() {
                         let place = self.place(object);
-                        let interiors = self.view_type_interior_loans(node, Some(place.root));
+                        let interiors = self.node_interior_loans(node, Some(place.root));
                         if !interiors.is_empty() {
                             return interiors;
                         }
@@ -1854,22 +1854,18 @@ impl<'a> Flatten<'a> {
         loans
     }
 
-    /// The interior loans a view-typed result `node` takes on the owned
-    /// interiors its type's origins name, an origin whose owner this body
-    /// has not seen resolving to `receiver` (and taking no loan without
-    /// one).
-    fn view_type_interior_loans(
+    /// The interior loans a value of type `ty` takes on the owned interiors
+    /// its type's origins name, as upstream's value carries every origin its
+    /// type names: an origin whose owner this body has not seen resolves to
+    /// `receiver` (and takes no loan without one), and each interior is lent
+    /// once.
+    pub(super) fn view_type_interior_loans(
         &mut self,
-        node: Node<'a>,
+        ty: &Ty,
         receiver: Option<VarId>,
     ) -> Vec<MirLoan> {
         let mut places = Vec::new();
-        for origin in node
-            .ty()
-            .as_ref()
-            .map(mojito_types::types::named_origins)
-            .unwrap_or_default()
-        {
+        for origin in mojito_types::types::named_origins(ty) {
             collect_origin_places(&origin, &mut places);
         }
         places
@@ -1884,7 +1880,12 @@ impl<'a> Flatten<'a> {
                 })
             })
             .filter_map(|place| self.mir_interior_origin(&place, receiver))
-            .collect::<Vec<_>>()
+            .fold(Vec::new(), |mut interiors, interior| {
+                if !interiors.contains(&interior) {
+                    interiors.push(interior);
+                }
+                interiors
+            })
             .into_iter()
             .map(|interior| MirLoan {
                 place: MirPlace::root(interior.root, self.var_types.get(&interior.root).cloned()),
@@ -1894,6 +1895,14 @@ impl<'a> Flatten<'a> {
                 setup: false,
             })
             .collect()
+    }
+
+    /// The interior loans the view-typed result `node` takes
+    /// ([`Self::view_type_interior_loans`] over its type).
+    fn node_interior_loans(&mut self, node: Node<'a>, receiver: Option<VarId>) -> Vec<MirLoan> {
+        node.ty()
+            .map(|ty| self.view_type_interior_loans(&ty, receiver))
+            .unwrap_or_default()
     }
 }
 

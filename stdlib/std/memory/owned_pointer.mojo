@@ -67,9 +67,12 @@ struct OwnedPointer[T: AnyType](
     ] Self.T:
         return self._ptr[0]
 
-    # Upstream's result carries `Self._InteriorOrigin[origin]` (R2922).
-    def ptr[origin: Origin, //](ref[origin] self) -> Pointer[Self.T, origin]:
-        return Pointer[Self.T, origin](_mlir_value=self._ptr._mlir_value)
+    # A pointer at the pointee carries the `self["value"]` interior, so a
+    # reassignment or consumption of the OwnedPointer stales it.
+    def ptr[
+        origin: Origin, //
+    ](ref[origin] self) -> Pointer[Self.T, Self._InteriorOrigin[origin]]:
+        return Pointer[Self.T, Self._InteriorOrigin[origin]](_mlir_value=self._ptr._mlir_value)
 
     def into_inner(deinit self) -> Self.T where conforms_to(Self.T, Movable):
         var result = self._ptr.unsafe_take_pointee()

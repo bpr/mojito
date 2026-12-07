@@ -20,7 +20,8 @@ def span_element_store():
     var l: List[Int] = [1, 2, 3]
     var s = Span(l)
     s[0] = 7
-    print(l[0], len(s))
+    print(l[0])
+    print(len(s))
 
 
 def owner_store_beside_pointer():
