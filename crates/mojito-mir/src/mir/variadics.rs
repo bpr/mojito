@@ -6,7 +6,7 @@
 //! it lies, gathers the element references in a `!pop.array` in the
 //! caller's frame, and passes the `VariadicList` its `@implicit`
 //! constructor builds from that array's `!lit.ref`, a `Span[Pointer[
-//! element_type, origin], ImmUntrackedOrigin]` over the array. The call
+//! T, origin], ImmUntrackedOrigin]` over the array. The call
 //! here does the same: a `!lit.ref` per element, their `!pop.array`
 //! (`array.create`) stored in a slot of the caller's
 //! (`__passed_varargs__`), and a `call` of the constructor on the slot's
@@ -123,7 +123,7 @@ pub struct VariadicListConstruction {
 ///
 /// A list gathers it in its `!pop.array`, a pack in its
 /// `lit.ref.pack.create`: upstream's
-/// `Pointer[element_type, origin]._mlir_lit_ref`, its origin untracked,
+/// `Pointer[T, origin]._mlir_lit_ref`, its origin untracked,
 /// mutable for an owned list. That origin is the list's or pack's own
 /// `origin`, so the list's `_EltPointerType._mlir_lit_ref` is the array's
 /// element type, as upstream's constructor argument check fixes it.
@@ -235,7 +235,7 @@ pub fn build_variadic_list(
             &[
                 ("elt_is_mutable", TyArg::value(CtValue::Bool(owned))),
                 ("origin", TyArg::origin(origin)),
-                ("element_type", TyArg::Ty(element.clone())),
+                ("T", TyArg::Ty(element.clone())),
                 ("is_owned", TyArg::value(CtValue::Bool(owned))),
                 (
                     "size",

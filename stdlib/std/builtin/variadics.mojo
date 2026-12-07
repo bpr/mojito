@@ -16,7 +16,7 @@
 # spelling. `TypeList.of` and `ParameterList.of`/`empty_of` are upstream's
 # aliases.
 #
-# `ParameterList`'s `values` is upstream's one raw `KGENParamListType[type]`
+# `ParameterList`'s `values` is upstream's one raw `KGENParamListType[T]`
 # parameter, and a pack's `vs.values` is that list.
 #
 # `VariadicList`, the run-time homogeneous collector a `*xs: T` parameter is
@@ -62,8 +62,8 @@ struct _MLIR:
     comptime KGENTypeType = __mlir_type.`!kgen.type`
 
     comptime POPArrayType[
-        size: __mlir_type.index, elt_type: AnyType
-    ] = __mlir_type[`!pop.array<`, size, `, `, elt_type, `>`]
+        size: __mlir_type.index, T: AnyType
+    ] = __mlir_type[`!pop.array<`, size, `, `, T, `>`]
 
     comptime KGENParamListType[elt_type: Self.KGENTypeType] = __mlir_type[
         `!kgen.param_list<`, elt_type, `>`
@@ -163,17 +163,17 @@ struct TypeList[
 
 
 @fieldwise_init
-struct _ParameterListIter[type: Copyable, //, *values: type](
+struct _ParameterListIter[T: Copyable, //, *values: T](
     ImplicitlyCopyable, Iterable, Iterator, TrivialRegisterPassable
 ):
     """Const Iterator for ParameterList.
 
     Parameters:
-        type: The type of the elements in the list.
+        T: The type of the elements in the list.
         values: The values in the list.
     """
 
-    comptime Element = Self.type
+    comptime Element = Self.T
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
@@ -183,7 +183,7 @@ struct _ParameterListIter[type: Copyable, //, *values: type](
     @inline(.always)
     def __next__(
         mut self,
-    ) raises StopIteration -> ref[ImmStaticOrigin] Self.type:
+    ) raises StopIteration -> ref[ImmStaticOrigin] Self.T:
         var index = self.index
 
         if index >= Self.values.length:
@@ -200,10 +200,10 @@ struct _ParameterListIter[type: Copyable, //, *values: type](
         return (len, {len})
 
 
-struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
+struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
     Sized,
     TrivialRegisterPassable,
-    Writable where conforms_to(type, Writable),
+    Writable where conforms_to(T, Writable),
 ):
     """A utility class to access homogeneous variadic parameters.
 
@@ -212,11 +212,11 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
     elements to have the same type.
 
     Parameters:
-        type: The type of the elements in the list.
+        T: The type of the elements in the list.
         values: The values in the list.
     """
 
-    comptime _mlir_type = _MLIR.KGENParamListType[Self.type]
+    comptime _mlir_type = _MLIR.KGENParamListType[Self.T]
     """The low-level MLIR type of the parameter list."""
 
     comptime length: Int = Int(
@@ -244,7 +244,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         return Self.length
 
     @staticmethod
-    def get_span() -> Span[Self.type, ImmStaticOrigin]:
+    def get_span() -> Span[Self.T, ImmStaticOrigin]:
         """Gets a span of the elements on the variadic list.
 
         Returns:
@@ -254,7 +254,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         return Span(unsafe_ptr=first_elt, length=Self.length)
 
     @inline(.always)
-    def __getitem__(self, idx: Int) -> ref[ImmStaticOrigin] Self.type:
+    def __getitem__(self, idx: Int) -> ref[ImmStaticOrigin] Self.T:
         """Gets a single element on the variadic list.
 
         Args:
@@ -274,20 +274,20 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
         """Constructs a ParameterList."""
         pass
 
-    comptime empty_of[type: AnyType] = Self.of[type=type]
+    comptime empty_of[T: AnyType] = Self.of[T=T]
     """Form an empty compile-time list of values some element type.
 
     Parameters:
-        type: The type of the elements in the list.
+        T: The type of the elements in the list.
     """
 
-    comptime of[type: AnyType, //, *values: type] = ParameterList[
-        type=type, values.values
+    comptime of[T: AnyType, //, *values: T] = ParameterList[
+        T=T, values.values
     ]
     """Form a compile-time list of values with some elements, uninstantiated.
 
     Parameters:
-        type: The type of the elements in the list.
+        T: The type of the elements in the list.
         values: The values in the list.
     """
 
@@ -297,7 +297,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
 
     def _write_elements[
         is_repr: Bool = False
-    ](self, mut writer: Some[Writer]) where conforms_to(Self.type, Writable):
+    ](self, mut writer: Some[Writer]) where conforms_to(Self.T, Writable):
         writer.write_string("(")
         for i in range(len(self)):
             if i > 0:
@@ -312,11 +312,11 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
     @inline(.never)
     def write_to(
         self, mut writer: Some[Writer]
-    ) where conforms_to(Self.type, Writable):
+    ) where conforms_to(Self.T, Writable):
         """Writes the elements of this variadic list to a writer.
 
         Constraints:
-            `type` must conform to `Writable`.
+            `T` must conform to `Writable`.
 
         Args:
             writer: The object to write to.
@@ -326,19 +326,19 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
     @inline(.never)
     def write_repr_to(
         self, mut writer: Some[Writer]
-    ) where conforms_to(Self.type, Writable):
+    ) where conforms_to(Self.T, Writable):
         """Writes the repr of this variadic list to a writer.
 
         Constraints:
-            `type` must conform to `Writable`.
+            `T` must conform to `Writable`.
 
         Args:
             writer: The object to write to.
         """
         # Upstream's text: `FormatStruct(writer, "ParameterList").params(
-        # TypeNames[Self.type]()).fields(write_fields)`.
+        # TypeNames[Self.T]()).fields(write_fields)`.
         writer.write(
-            "ParameterList[", _unqualified_type_name[Self.type](), "]"
+            "ParameterList[", _unqualified_type_name[Self.T](), "]"
         )
         writer.write_string("(")
         self._write_elements[is_repr=True](writer)
@@ -347,12 +347,12 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
     # We can only support iteration when the elements are Copyable, because
     # iterators currently need to return the elements by value.
     # Upstream launders the list through `rebind[_MLIR.KGENParamListType[
-    # downcast[Self.type, Copyable]]](Self.values)` and returns `{0}`.
+    # downcast[Self.T, Copyable]]](Self.values)` and returns `{0}`.
     @inline(.always)
     def __iter__(
         ref self,
     ) -> _ParameterListIter[*ParameterList[Self.values]()] where conforms_to(
-        Self.type, Copyable
+        Self.T, Copyable
     ):
         """Iterate over the list.
 
@@ -370,7 +370,7 @@ struct ParameterList[type: AnyType, //, values: _MLIR.KGENParamListType[type]](
 struct _VariadicListIter[
     elt_is_mutable: Bool,
     //,
-    elt_type: AnyType,
+    T: AnyType,
     elt_origin: Origin[mut=elt_is_mutable],
     list_origin: ImmOrigin,
     is_owned: Bool,
@@ -379,7 +379,7 @@ struct _VariadicListIter[
 
     Parameters:
         elt_is_mutable: Whether the elements in the list are mutable.
-        elt_type: The type of the elements in the list.
+        T: The type of the elements in the list.
         elt_origin: The origin of the elements.
         list_origin: The origin of the VariadicList.
         is_owned: Whether the elements are owned by the list because they are
@@ -387,10 +387,10 @@ struct _VariadicListIter[
     """
 
     comptime variadic_list_type = VariadicList[
-        origin=Self.elt_origin, Self.elt_type, Self.is_owned
+        origin=Self.elt_origin, Self.T, Self.is_owned
     ]
 
-    comptime Element = Self.elt_type
+    comptime Element = Self.T
 
     var index: Int
     var src: Pointer[Self.variadic_list_type, Self.list_origin]
@@ -406,7 +406,7 @@ struct _VariadicListIter[
     @inline(.always)
     def __next__(
         mut self,
-    ) raises StopIteration -> ref[self.src[][0]] Self.elt_type:
+    ) raises StopIteration -> ref[self.src[][0]] Self.T:
         var index = self.index
         if index == len(self.src[]):
             raise StopIteration()
@@ -418,12 +418,12 @@ struct VariadicList[
     elt_is_mutable: Bool,
     origin: Origin[mut=elt_is_mutable],
     //,
-    element_type: AnyType,
+    T: AnyType,
     is_owned: Bool,
 ](
     RegisterPassable,
     Sized,
-    Writable where conforms_to(element_type, Writable),
+    Writable where conforms_to(T, Writable),
 ):
     """A utility class to access variadic function arguments of memory-only
     types that may have ownership. It exposes references to the elements in a
@@ -433,12 +433,12 @@ struct VariadicList[
         elt_is_mutable: True if the elements of the list are mutable for an
                         mut or owned argument.
         origin: The origin of the underlying elements.
-        element_type: The type of the elements in the list.
+        T: The type of the elements in the list.
         is_owned: Whether the elements are owned by the list because they are
                   passed as an 'var' argument.
     """
 
-    comptime _EltPointerType = Pointer[Self.element_type, Self.origin]
+    comptime _EltPointerType = Pointer[Self.T, Self.origin]
     # FIXME: This should be the origin of the container, not UntrackedOrigin.
     var _value: Span[Self._EltPointerType, ImmUntrackedOrigin]
 
@@ -491,12 +491,12 @@ struct VariadicList[
         # normally torn down when CheckLifetimes is left to its own devices.
         comptime if Self.is_owned:
             _constrained_conforms_to[
-                conforms_to(Self.element_type, Deinitable),
+                conforms_to(Self.T, Deinitable),
                 Parent=Self,
-                Element=Self.element_type,
-                ParentConformsTo="Deinitable",
+                Element=Self.T,
+                parent_conforms_to="Deinitable",
             ]()
-            comptime assert conforms_to(Self.element_type, Deinitable)
+            comptime assert conforms_to(Self.T, Deinitable)
 
             for i in reversed(range(len(self))):
                 # Safety: We own the elements in this list.
@@ -505,7 +505,7 @@ struct VariadicList[
                 ]().unsafe_deinit_pointee()
 
     def consume_elements[
-        F: def(idx: Int, var elt: Self.element_type)
+        F: def(idx: Int, var elt: Self.T)
     ](deinit self, elt_handler: F) where (
         Self.is_owned,
         "consume_elements may only be called on owned variadic lists",
@@ -549,7 +549,7 @@ struct VariadicList[
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def __getitem__(ref self, idx: Int) -> ref[origin_of(self)] Self.element_type:
+    def __getitem__(ref self, idx: Int) -> ref[origin_of(self)] Self.T:
         """Gets a single element on the variadic list.
 
         Args:
@@ -565,7 +565,7 @@ struct VariadicList[
     def _write_elements[
         is_repr: Bool = False
     ](self, mut writer: Some[Writer]) where conforms_to(
-        Self.element_type, Writable
+        Self.T, Writable
     ):
         writer.write_string("(")
         for i in range(len(self)):
@@ -581,11 +581,11 @@ struct VariadicList[
     @inline(.never)
     def write_to(
         self, mut writer: Some[Writer]
-    ) where conforms_to(Self.element_type, Writable):
+    ) where conforms_to(Self.T, Writable):
         """Writes the elements of this variadic list to a writer.
 
         Constraints:
-            `element_type` must conform to `Writable`.
+            `T` must conform to `Writable`.
 
         Args:
             writer: The object to write to.
@@ -595,19 +595,19 @@ struct VariadicList[
     @inline(.never)
     def write_repr_to(
         self, mut writer: Some[Writer]
-    ) where conforms_to(Self.element_type, Writable):
+    ) where conforms_to(Self.T, Writable):
         """Writes the repr of this variadic list to a writer.
 
         Constraints:
-            `element_type` must conform to `Writable`.
+            `T` must conform to `Writable`.
 
         Args:
             writer: The object to write to.
         """
         # Upstream's text: `FormatStruct(writer, "VariadicList").params(
-        # TypeNames[Self.element_type]()).fields(write_fields)`.
+        # TypeNames[Self.T]()).fields(write_fields)`.
         writer.write(
-            "VariadicList[", _unqualified_type_name[Self.element_type](), "]"
+            "VariadicList[", _unqualified_type_name[Self.T](), "]"
         )
         writer.write_string("(")
         self._write_elements[is_repr=True](writer)
@@ -618,7 +618,7 @@ struct VariadicList[
     ](
         ref[self_origin] self,
     ) -> _VariadicListIter[
-        Self.element_type, Self.origin, self_origin, Self.is_owned
+        Self.T, Self.origin, self_origin, Self.is_owned
     ]:
         """Iterate over the list.
 
@@ -726,7 +726,7 @@ struct VariadicPack[
                     conforms_to(element_type, Deinitable),
                     Parent=Self,
                     Element=element_type,
-                    ParentConformsTo="Deinitable",
+                    parent_conforms_to="Deinitable",
                 ]()
                 comptime assert conforms_to(element_type, Deinitable)
 
@@ -868,17 +868,17 @@ struct VariadicPack[
         return __mlir_op.`kgen.struct.load_indirect`(self.get_as_kgen_pack())
 
     def _write_to[
-        O1: ImmOrigin,
-        O2: ImmOrigin,
-        O3: ImmOrigin,
+        start_origin: ImmOrigin,
+        end_origin: ImmOrigin,
+        sep_origin: ImmOrigin,
         *,
         is_repr: Bool = False,
     ](
         self,
         mut writer: Some[Writer],
-        start: StringSpan[O1] = StaticString(""),
-        end: StringSpan[O2] = StaticString(""),
-        sep: StringSpan[O3] = StaticString(", "),
+        start: StringSpan[start_origin] = StaticString(""),
+        end: StringSpan[end_origin] = StaticString(""),
+        sep: StringSpan[sep_origin] = StaticString(", "),
     ) where Self.Ts.all_conforms_to[Writable]():
         """Writes a sequence of writable values from a pack to a writer with
         delimiters.
@@ -888,9 +888,9 @@ struct VariadicPack[
         enclosed by start and end delimiters.
 
         Parameters:
-            O1: The origin of the open `StringSpan`.
-            O2: The origin of the close `StringSpan`.
-            O3: The origin of the separator `StringSpan`.
+            start_origin: The origin of the open `StringSpan`.
+            end_origin: The origin of the close `StringSpan`.
+            sep_origin: The origin of the separator `StringSpan`.
             is_repr: Whether to use repr formatting for elements.
 
         Args:

@@ -10337,6 +10337,23 @@ fn parameter_list_rejects_explicit_elements() {
 }
 
 #[test]
+fn library_type_parameters_take_their_pascal_case_keywords() {
+    // Since upstream `58a4fb708b` the library's type parameters are
+    // `PascalCase`: `rebind[DestType=Int](x)`, `ParameterList.of[T=Int]`.
+    ok_std(
+        "def main():\n    var x = 3\n    print(rebind[DestType=Int](x))\n    print(ParameterList.of[T=Int8, 1, 2]())\n",
+    );
+    let error = err_std("def main():\n    var x = 3\n    print(rebind[dest_type=Int](x))\n");
+    assert!(
+        matches!(&error, TypeError::BadCall { func, reason }
+            if func == "rebind" && reason.contains("unexpected keyword parameter 'dest_type'")),
+        "{error}"
+    );
+    let error = err_std("def main():\n    print(ParameterList.of[type=Int8, 1, 2]())\n");
+    assert!(error.to_string().contains("'type'"), "{error}");
+}
+
+#[test]
 fn parameter_list_rejects_a_spread_pack() {
     // A pack spread is no raw list, as the pin's "cannot be converted from
     // 'ParameterList[values]' to 'KGENParamList[$0]'" says.
@@ -10346,7 +10363,7 @@ fn parameter_list_rejects_a_spread_pack() {
     assert!(
         error
             .to_string()
-            .contains("cannot infer type parameter 'type' of 'ParameterList'"),
+            .contains("cannot infer type parameter 'T' of 'ParameterList'"),
         "{error}"
     );
 }

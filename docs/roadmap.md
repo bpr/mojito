@@ -6467,8 +6467,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The checker's generic call binding has no empty list for an unsupplied
     variadic value parameter.
   - A clone of such a `def` would spell its runtime reads as
-    `ParameterList()`, whose infer-only `type` then has no value to solve
-    from; the keyword form `ParameterList[type=Int]()` binds it.
+    `ParameterList()`, whose infer-only `T` then has no value to solve
+    from; the keyword form `ParameterList[T=Int]()` binds it.
   - Found while landing R325 (2026-10-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7894,6 +7894,9 @@ Track: `divergences`.
     reject a positional argument past the `*` and a keyword before the `/`.
   - Probe: `v.slice[2, 1]()` over a `SIMD[DType.int32, 4]`, whose `offset`
     is keyword-only, runs here and is rejected at the pin.
+  - Probe: `p.unsafe_bitcast[U=Byte]()` over a `Pointer`, whose `U` is
+    positional-only, runs here; the pin reports "unexpected keyword
+    parameter 'U'".
   - The `*` half is recorded already: the parser sets
     `TypeParam::keyword_only` after a bare `*` or a pack,
     `CompileTimeParam::keyword_only` enforces it for `BuiltinParam`
@@ -10705,16 +10708,17 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   their bracket attributes by a `BuiltinParam` table spelling upstream's
   list.
   - Upstream declares `external_call[callee, return_type, *types,
-    num_fixed_args=]` and `_unqualified_type_name[type]` as library
+    num_fixed_args=]` and `_unqualified_type_name[T]` as library
     `def`s and `IsTriviallyMovable[T]` as a `comptime` alias, bound by the
     ordinary binder.
   - Probe: `infer_external_call` (`checker/ffi_calls.rs`) reads its
     bracket by position, with no declaration at all.
-  - Probe: `TYPE_PARAMS` for `_unqualified_type_name`
-    (`checker/call_inference.rs`) and `TypeList.contains`
-    (`checker/constraints.rs`).
-  - Probe: `T_PARAMS` for the `IsTrivially*` tests
-    (`checker/constraints.rs`).
+  - Probe: `T_PARAMS` for `_unqualified_type_name`
+    (`checker/call_inference.rs`), `TypeList.contains`, and the
+    `IsTrivially*` tests (`checker/constraints.rs`).
+  - Probe: `type_param_argument` (`checker/type_resolution.rs`) rejects a
+    keyword, so `_unqualified_type_name[T=Int]()`, which the pin accepts,
+    is "named arguments are not supported".
   - Probe: upstream's alias body reads
     `downcast[T, Copyable].__unsafe_is_trivially_copyable`, a requirement
     the bundled `Copyable`, `Movable`, and `Deinitable` do not declare and
@@ -12621,19 +12625,6 @@ residue found inside a task moves to the task that owns its fix.
     raise e`.
   - Depends on R2093.
   - Model: Opus, Planned.
-
-- [ ] **R2916 The library's type and value parameters keep their old
-  keyword names**
-
-  Since upstream `58a4fb708b` (2026-12-03), the library's type parameters
-  are `PascalCase` (`rebind[DestType=Int](x)`, was `dest_type`), and its
-  value parameters `snake_case` (`TypeList.reduce`'s `initial` and
-  `reducer`, was `BaseVal` and `Reducer`).
-  - Only a caller passing one by keyword sees it. Rename the parameters
-    of every bundled declaration the changelog names, and the fixtures
-    passing them by keyword.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2920 The bundled library still declares APIs the pin removed**
 

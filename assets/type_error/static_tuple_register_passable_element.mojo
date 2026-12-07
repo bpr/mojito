@@ -1,6 +1,6 @@
 # A `String` element is not `RegisterPassable`, so it does not bind the
 # element parameter.
-# expect: type 'String' for parameter 'element_type' does not conform to trait 'RegisterPassable'
+# expect: type 'String' for parameter 'T' does not conform to trait 'RegisterPassable'
 from std.utils import StaticTuple
 
 

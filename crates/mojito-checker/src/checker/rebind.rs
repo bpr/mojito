@@ -1,5 +1,5 @@
-//! The `rebind[Dest](value)` builtin: upstream's static assertion that a
-//! parametric operand type resolves to `Dest` once instantiated, yielding the
+//! The `rebind[DestType](value)` builtin: upstream's static assertion that a
+//! parametric operand type resolves to `DestType` once instantiated, yielding the
 //! operand itself at that type. Extracted from `checker.rs`; see
 //! `docs/symbol-map.md`.
 //!
@@ -7,12 +7,12 @@
 //! keeps its own node, so every place, origin, and transfer rule reads it as
 //! the value it is, and lowering never sees a call. What remains is a
 //! retyping recorded at the operand's span: where either side is still
-//! symbolic — source validation, or a generator's executable check — `Dest`
-//! is taken on faith (the operand's bounds prove nothing about `Dest`, as
+//! symbolic — source validation, or a generator's executable check — `DestType`
+//! is taken on faith (the operand's bounds prove nothing about `DestType`, as
 //! upstream), and the recorded assertion reaches MIR as a rebind the
 //! elaborator judges per instance; where both sides are closed, the check
 //! demands that they agree. An assignment to a rebound variable
-//! (`rebind[Dest](x) = value`) becomes the plain assignment `x = value`, its
+//! (`rebind[DestType](x) = value`) becomes the plain assignment `x = value`, its
 //! retyping recorded at the statement's span and, reversed, at the value's.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -35,7 +35,7 @@ pub(super) struct RebindTargets {
 
 impl RebindTargets {}
 
-/// Replace every well-formed `rebind[Dest](value)` call by its operand and
+/// Replace every well-formed `rebind[DestType](value)` call by its operand and
 /// return the retypings the erasure leaves behind. A malformed call (arity, a
 /// transferred operand) is left for the checker to reject.
 pub(super) fn erase_rebinds(statements: &mut [Stmt]) -> RebindTargets {
@@ -208,8 +208,8 @@ impl Checker {
     }
 
     /// The type a reassignment of `name` writes when the statement was
-    /// `rebind[Dest](name) = value`: the variable's own type retyped to
-    /// `Dest`, behind the handle when `name` is a `ref` binding of
+    /// `rebind[DestType](name) = value`: the variable's own type retyped to
+    /// `DestType`, behind the handle when `name` is a `ref` binding of
     /// `reference`. A by-value rebind is not a place and is rejected as the
     /// target.
     pub(super) fn rebind_assignment_target(
@@ -244,8 +244,8 @@ impl Checker {
         }
     }
 
-    /// A rebound whole-variable assignment (`rebind[Dest](x) = value`)
-    /// stores `value`, typed `Dest`, into `x`'s own storage: the value is
+    /// A rebound whole-variable assignment (`rebind[DestType](x) = value`)
+    /// stores `value`, typed `DestType`, into `x`'s own storage: the value is
     /// rebound back to the variable's type where the store reads it, so a
     /// generator's MIR carries the equality for the elaborator to judge.
     pub(super) fn record_assignment_rebind(&self, statement: &Stmt, value: &Expr) {
@@ -329,7 +329,7 @@ impl Checker {
         translated
     }
 
-    /// `Dest` for an operand of type `ty`. Under source validation, or where
+    /// `DestType` for an operand of type `ty`. Under source validation, or where
     /// either side is still symbolic, the target stands in for the operand
     /// type and the elaborator asserts the equality per instance; between
     /// two closed types the check requires the two to be the same type as
@@ -397,21 +397,23 @@ impl Checker {
 
     fn rebind_target_ty(&self, target: &ParamArg) -> Result<Ty, TypeError> {
         match target {
-            // `Dest` is a type parameter, so a value argument (`List[T]`,
+            // `DestType` is a type parameter, so a value argument (`List[T]`,
             // `type_of(x)`) is the type its expression denotes, folded into
             // the call's attribute: what its denotation spells is typed only
-            // to evaluate it.
+            // to evaluate it. It may be passed by its keyword.
             ParamArg::Value(expr) => {
-                self.evaluating(|| self.denoted_type(expr, "rebind's type parameter 'dest_type'"))
+                self.evaluating(|| self.denoted_type(expr, "rebind's type parameter 'DestType'"))
             }
-            ParamArg::Named { .. } => Err(TypeError::Unsupported(
-                "rebind takes one type argument (`rebind[Dest](value)`)".to_string(),
-            )),
+            ParamArg::Named { name, value } if name == "DestType" => self.rebind_target_ty(value),
+            ParamArg::Named { name, .. } => Err(TypeError::BadCall {
+                func: "rebind".to_string(),
+                reason: format!("unexpected keyword parameter '{name}'"),
+            }),
         }
     }
 }
 
-/// The target and operand of a `rebind[Dest](value)` call the eraser removes:
+/// The target and operand of a `rebind[DestType](value)` call the eraser removes:
 /// one type argument, one borrowed operand, no keywords.
 fn erasable_rebind(expr: &Expr) -> Option<(&ParamArg, &ExprKind)> {
     let ExprKind::Call {

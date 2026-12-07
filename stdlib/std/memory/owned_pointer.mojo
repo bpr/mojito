@@ -42,7 +42,7 @@ struct OwnedPointer[T: AnyType](
         " in-place initializers."
     )
     def __init__[
-        _T: Copyable, U: NoneType = None
+        _T: Copyable, _low_priority: NoneType = None
     ](out self: OwnedPointer[_T], value: _T) where not conforms_to(
         _T, ImplicitlyCopyable
     ):

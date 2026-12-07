@@ -189,8 +189,8 @@ point, as upstream's toolchain does.
   two kinds.
 - `std/builtin/variadics.mojo` — upstream's `_MLIR.KGENTypeType`
   (`!kgen.type`) and `_MLIR.KGENParamListType[elt_type: Self.KGENTypeType]`
-  raw-list alias, `ParameterList[type: AnyType, //, values:
-  _MLIR.KGENParamListType[type]]`, the zero-sized value a homogeneous value
+  raw-list alias, `ParameterList[T: AnyType, //, values:
+  _MLIR.KGENParamListType[T]]`, the zero-sized value a homogeneous value
   pack is when read at run time (`ParameterList[vs.values]()`), and its
   `_ParameterListIter`. Its elements live in a constant array laid out once
   per program; `get_span` addresses it through the compiler-private

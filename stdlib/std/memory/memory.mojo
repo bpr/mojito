@@ -84,12 +84,12 @@ def unsafe_memset_zero(ptr: MutPointer[...], count: Int):
 
 @inline(.always)
 def _malloc[
-    type: AnyType,
+    T: AnyType,
     /,
-](size: Int, /, *, alignment: Int = align_of[type]()) -> Pointer[
-    type, MutUntrackedOrigin
+](size: Int, /, *, alignment: Int = align_of[T]()) -> Pointer[
+    T, MutUntrackedOrigin
 ]:
-    return external_call["mjrt_alloc", Pointer[type, MutUntrackedOrigin]](
+    return external_call["mjrt_alloc", Pointer[T, MutUntrackedOrigin]](
         size, alignment
     )
 

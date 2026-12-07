@@ -1,4 +1,4 @@
-# expect: cannot infer type parameter 'type' of 'ParameterList'
+# expect: cannot infer type parameter 'T' of 'ParameterList'
 # A spread pack is no raw list: `ParameterList` takes `vs.values`.
 def f[*vs: Int]() -> Int:
     var p = ParameterList[*vs]()

@@ -13,12 +13,12 @@ from std.memory.memory import forget_deinit
 
 @inline(.nodebug)
 def rebind_var[
-    src_type: AnyType,
+    SrcType: AnyType,
     //,
-    dest_type: Movable,
-](var src: src_type, out dest: dest_type):
-    """Statically assert that a parameter input type `src_type` resolves to the
-    same type as a parameter result type `dest_type` after function
+    DestType: Movable,
+](var src: SrcType, out dest: DestType):
+    """Statically assert that a parameter input type `SrcType` resolves to the
+    same type as a parameter result type `DestType` after function
     instantiation and "rebind" the input to the result type, returning a
     owned variable with an adjusted type.
 
@@ -26,15 +26,15 @@ def rebind_var[
     variable via moving the value from the input to the output.
 
     Parameters:
-        src_type: The original type.
-        dest_type: The type to rebind to.
+        SrcType: The original type.
+        DestType: The type to rebind to.
 
     Args:
         src: The value to rebind.
 
     Returns:
-        An owned value rebound as `dest_type`.
+        An owned value rebound as `DestType`.
     """
-    ref dest_ref = rebind[dest_type](src)
+    ref dest_ref = rebind[DestType](src)
     dest = Pointer(to=dest_ref).unsafe_take_pointee()
     forget_deinit(src^)

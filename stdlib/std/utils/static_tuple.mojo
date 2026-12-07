@@ -60,18 +60,18 @@ def _static_tuple_construction_checks[T: _StaticTupleTraits, size: Int]():
     ), "number of elements in `StaticTuple` must be >= 0"
 
 
-struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
+struct StaticTuple[T: _StaticTupleTraits, size: Int](
     Defaultable, Sized, TrivialRegisterPassable
 ):
     """A statically sized tuple type which contains elements of homogeneous types.
 
     Parameters:
-        element_type: The type of the elements in the tuple.
+        T: The type of the elements in the tuple.
         size: The size of the tuple.
     """
 
     comptime _mlir_type = __mlir_type[
-        `!pop.array<`, Self.size.__mlir_index__(), `, `, Self.element_type, `>`
+        `!pop.array<`, Self.size.__mlir_index__(), `, `, Self.T, `>`
     ]
 
     var _mlir_value: Self._mlir_type
@@ -80,7 +80,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
     @inline(.always)
     def __init__(out self):
         """Constructs an empty (undefined) tuple."""
-        _static_tuple_construction_checks[Self.element_type, Self.size]()
+        _static_tuple_construction_checks[Self.T, Self.size]()
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
 
     @inline(.always)
@@ -90,35 +90,35 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
         Args:
             mlir_value: Underlying MLIR array type.
         """
-        _static_tuple_construction_checks[Self.element_type, Self.size]()
+        _static_tuple_construction_checks[Self.T, Self.size]()
         self._mlir_value = mlir_value
 
     @inline(.always)
-    def __init__(out self, *, fill: Self.element_type):
+    def __init__(out self, *, fill: Self.T):
         """Constructs a static tuple given a fill value.
 
         Args:
             fill: The value to fill the tuple with.
         """
-        _static_tuple_construction_checks[Self.element_type, Self.size]()
+        _static_tuple_construction_checks[Self.T, Self.size]()
         self._mlir_value = __mlir_op.`pop.array.repeat`[
             _type=__mlir_type[
                 `!pop.array<`,
                 Self.size.__mlir_index__(),
                 `, `,
-                Self.element_type,
+                Self.T,
                 `>`,
             ]
         ](fill)
 
     @inline(.always)
-    def __init__(out self, *elems: Self.element_type):
+    def __init__(out self, *elems: Self.T):
         """Constructs a static tuple given a set of arguments.
 
         Args:
             elems: The element types.
         """
-        _static_tuple_construction_checks[Self.element_type, Self.size]()
+        _static_tuple_construction_checks[Self.T, Self.size]()
         if len(elems) == 1:
             return Self(fill=elems[0])
 
@@ -128,13 +128,13 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
             self[idx] = elems[idx]
 
     @inline(.always)
-    def __init__[*values: Self.element_type](out self):
+    def __init__[*values: Self.T](out self):
         """Creates a tuple constant using the specified values.
 
         Parameters:
             values: The list of values.
         """
-        _static_tuple_construction_checks[Self.element_type, Self.size]()
+        _static_tuple_construction_checks[Self.T, Self.size]()
 
         comptime num_values = values.length
         if num_values == 1:
@@ -157,7 +157,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
         return Self.size
 
     @inline(.nodebug)
-    def __getitem__[I: Indexer, //](self, idx: I) -> Self.element_type:
+    def __getitem__[I: Indexer, //](self, idx: I) -> Self.T:
         """Returns the value of the tuple at the given dynamic index.
 
         Parameters:
@@ -173,7 +173,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
         return self._unsafe_ref(index(idx))
 
     @inline(.nodebug)
-    def __setitem__[I: Indexer, //](mut self, idx: I, val: Self.element_type):
+    def __setitem__[I: Indexer, //](mut self, idx: I, val: Self.T):
         """Stores a single value into the tuple at the specified dynamic index.
 
         Parameters:
@@ -187,7 +187,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
         self._unsafe_ref(index(idx)) = val
 
     @inline(.nodebug)
-    def get[index: Int](self) -> Self.element_type:
+    def get[index: Int](self) -> Self.T:
         """Returns the value of the tuple at the given index.
 
         Parameters:
@@ -198,13 +198,13 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
         """
         comptime assert index < Self.size
         var val = __mlir_op.`pop.array.get`[
-            _type=Self.element_type,
+            _type=Self.T,
             index=index.__mlir_index__(),
         ](self._mlir_value)
         return val
 
     @inline(.nodebug)
-    def _unsafe_ref(ref self, idx: Int) -> ref[self] Self.element_type:
+    def _unsafe_ref(ref self, idx: Int) -> ref[self] Self.T:
         var ptr = __mlir_op.`pop.array.gep`(
             Pointer(to=self._mlir_value)._get_kgen_pointer(),
             idx._mlir_value,
@@ -212,7 +212,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
         return Pointer[origin=origin_of(self)](_mlir_value=ptr)[]
 
     @inline(.nodebug)
-    def _replace[idx: Int](self, val: Self.element_type) -> Self:
+    def _replace[idx: Int](self, val: Self.T) -> Self:
         """Replaces the value at the specified index.
 
         Parameters:
@@ -231,7 +231,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
                 `!pop.array<`,
                 Self.size.__mlir_index__(),
                 `, `,
-                Self.element_type,
+                Self.T,
                 `>`,
             ],
             index=idx.__mlir_index__(),
@@ -243,7 +243,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
     def __eq__(
         self, other: Self
     ) -> Bool where conforms_to(
-        Self.element_type, Equatable & TrivialRegisterPassable
+        Self.T, Equatable & TrivialRegisterPassable
     ):
         """Returns `True` if all elements are equal.
 
@@ -266,7 +266,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
     def __ne__(
         self, other: Self
     ) -> Bool where conforms_to(
-        Self.element_type, Equatable & TrivialRegisterPassable
+        Self.T, Equatable & TrivialRegisterPassable
     ):
         """Returns `True` if any element differs.
 
@@ -282,7 +282,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
     def __lt__(
         self, other: Self
     ) -> Bool where conforms_to(
-        Self.element_type, Comparable & TrivialRegisterPassable
+        Self.T, Comparable & TrivialRegisterPassable
     ):
         """Returns `True` if `self` is lexicographically less than `other`.
 
@@ -307,7 +307,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
     def __le__(
         self, other: Self
     ) -> Bool where conforms_to(
-        Self.element_type, Comparable & TrivialRegisterPassable
+        Self.T, Comparable & TrivialRegisterPassable
     ):
         """Returns `True` if `self` is lexicographically less than or equal to
         `other`.
@@ -324,7 +324,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
     def __gt__(
         self, other: Self
     ) -> Bool where conforms_to(
-        Self.element_type, Comparable & TrivialRegisterPassable
+        Self.T, Comparable & TrivialRegisterPassable
     ):
         """Returns `True` if `self` is lexicographically greater than `other`.
 
@@ -340,7 +340,7 @@ struct StaticTuple[element_type: _StaticTupleTraits, size: Int](
     def __ge__(
         self, other: Self
     ) -> Bool where conforms_to(
-        Self.element_type, Comparable & TrivialRegisterPassable
+        Self.T, Comparable & TrivialRegisterPassable
     ):
         """Returns `True` if `self` is lexicographically greater than or equal
         to `other`.

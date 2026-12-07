@@ -499,12 +499,10 @@ pub(super) struct PointerBracket {
     pub(super) attributes: DeclaredAttributes,
 }
 
-/// A one-type list: `reflect[T: AnyType]`, `Variant.isa[T: AnyType]`, and
-/// a one-type-argument trait test (`IsTriviallyMovable[T: AnyType]`).
+/// A one-type list: `reflect[T: AnyType]`, `Variant.isa[T: AnyType]`,
+/// `_unqualified_type_name[T: AnyType]`, `TypeList.contains[T: AnyType]`,
+/// and a one-type-argument trait test (`IsTriviallyMovable[T: AnyType]`).
 pub(super) const T_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("T")];
-/// A one-type list spelled `type`: `_unqualified_type_name[type:
-/// AnyType]`, `TypeList.contains[type: AnyType]`.
-pub(super) const TYPE_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("type")];
 /// A value pack: the compiler-private `__param_list_address[*values]`.
 pub(super) const VALUE_PACK_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("*values")];
 

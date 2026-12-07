@@ -14,7 +14,7 @@ def check[T: AnyType, P: StaticString]():
     comptime q = P
     comptime assert True, StaticString(_get_kgen_string["(", q, ")"]())
     _constrained_conforms_to[
-        conforms_to(T, Copyable), Parent=Foo, Element=T, ParentConformsTo=P
+        conforms_to(T, Copyable), Parent=Foo, Element=T, parent_conforms_to=P
     ]()
     comptime m = StaticString(_get_kgen_string["a", P, q]())
     print(m)

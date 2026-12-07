@@ -1,7 +1,7 @@
 # `ParameterList.of` and `empty_of` are the bundled struct's upstream
-# aliases: `of[type: AnyType, //, *values: type]` names
-# `ParameterList[type=type, values.values]`, its `type` inferred from the
-# values or given by keyword, and `empty_of[type]` is `Self.of[type=type]`,
+# aliases: `of[T: AnyType, //, *values: T]` names
+# `ParameterList[T=T, values.values]`, its `T` inferred from the values or
+# given by keyword, and `empty_of[T]` is `Self.of[T=T]`,
 # declared above it. A read through either is a type (`Ints.length`), a
 # construction through either is a `ParameterList` value, and a closed
 # list's `.values` is a raw list a module or local `comptime` binds and a
@@ -24,8 +24,8 @@ def main():
     comptime E = ParameterList.empty_of[Int]
     print(E.length, len(E()))
     print(ParameterList.empty_of[Int]())
-    print(ParameterList.of[type=Int8, 1, 2]())
-    print(ParameterList.of[type=Float32, 1.5, 2.25](), ParameterList.of[type=UInt16, 300, 7]())
+    print(ParameterList.of[T=Int8, 1, 2]())
+    print(ParameterList.of[T=Float32, 1.5, 2.25](), ParameterList.of[T=UInt16, 300, 7]())
     print(ParameterList[pair](), ParameterList[pair].length)
     comptime raw: _MLIR.KGENParamListType[Int] = ParameterList.of[7, 8].values
     print(ParameterList[raw].length, ParameterList[raw]())

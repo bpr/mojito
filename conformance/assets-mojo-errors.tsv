@@ -565,7 +565,7 @@ assets/type_error/conditional_type_converts_unguarded.mojo	compile-reject	agree	
 assets/type_error/conditional_type_refines_wrong_arm.mojo	compile-reject	agree	error: 'Foo' value has no attribute 'bar'
 assets/type_error/conditional_type_short_circuit_condition.mojo	compile-reject	agree	error: 'Int if a and b else String' does not implement the '__add__' method
 assets/type_error/conditional_type_unrelated_condition.mojo	compile-reject	agree	error: 'Foo if c else Bar' value has no attribute 'foo'
-assets/type_error/constrained_conforms_to_message.mojo	compile-reject	ledgered	error: invalid call to '_constrained_conforms_to': unexpected keyword parameter 'ParentConformsTo'
+assets/type_error/constrained_conforms_to_message.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/constrained_constant_read_unproven.mojo	compile-reject	agree	error: cannot implicitly convert '__generator_type Int where False' value to 'Int'
 assets/type_error/construction_bracket_on_nonparametric_struct.mojo	compile-reject	agree	error: 'Q' has no free parameters; remove the extra binding
 assets/type_error/construction_unbound_int_slot_through_simd_length.mojo	compile-reject	agree	error: no matching function in initialization

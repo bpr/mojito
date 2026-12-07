@@ -1116,16 +1116,16 @@ def stdlib_plugin[target: _TargetType = _current_target()]() -> StaticString:
 
 @inline(.nodebug)
 def size_of[
-    type: AnyType, target: CompilationTarget = CompilationTarget.current()
+    T: AnyType, target: CompilationTarget = CompilationTarget.current()
 ]() -> Int:
     """Returns the size of (in bytes) of the type.
 
     The size includes any padding required by the type's alignment, so it is
-    always a multiple of `align_of[type]()` and always matches the stride
+    always a multiple of `align_of[T]()` and always matches the stride
     between adjacent elements of an array of the type.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
@@ -1149,7 +1149,7 @@ def size_of[
     """
     comptime mlir_type = __mlir_attr[
         `#kgen.param.expr<rebind, #kgen.type<!kgen.param<`,
-        type,
+        T,
         `>> : `,
         AnyType,
         `> : !kgen.type`,
@@ -1193,12 +1193,12 @@ def size_of[
 
 @always_inline("builtin")
 def align_of[
-    type: AnyType, target: CompilationTarget = CompilationTarget.current()
+    T: AnyType, target: CompilationTarget = CompilationTarget.current()
 ]() -> Int:
     """Returns the align of (in bytes) of the type.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
@@ -1206,7 +1206,7 @@ def align_of[
     """
     comptime mlir_type = __mlir_attr[
         `#kgen.param.expr<rebind, #kgen.type<!kgen.param<`,
-        type,
+        T,
         `>> : `,
         AnyType,
         `> : !kgen.type`,
@@ -1252,20 +1252,20 @@ def align_of[
 
 @inline(.nodebug)
 def bit_width_of[
-    type: RegisterPassable,
+    T: RegisterPassable,
     target: CompilationTarget = CompilationTarget.current(),
 ]() -> Int:
     """Returns the size of (in bits) of the type.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
         The size of the type in bits.
     """
     comptime CHAR_BIT = 8
-    return CHAR_BIT * size_of[type, target=target]()
+    return CHAR_BIT * size_of[T, target=target]()
 
 
 @inline(.nodebug)
@@ -1286,19 +1286,19 @@ def bit_width_of[
 
 @inline(.nodebug)
 def simd_width_of[
-    type: RegisterPassable,
+    T: RegisterPassable,
     target: CompilationTarget = CompilationTarget.current(),
 ]() -> Int:
     """Returns the vector size of the type on the host system.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
         The vector size of the type on the host system.
     """
-    return simd_bit_width[target]() // bit_width_of[type, target]()
+    return simd_bit_width[target]() // bit_width_of[T, target]()
 
 
 @inline(.nodebug)

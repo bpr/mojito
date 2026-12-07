@@ -680,7 +680,7 @@ pub struct Checker {
     /// operations when it ends ([`Self::record_lifted_applications`]), after
     /// every inference of the expression has recorded its own.
     lifted_expressions: RefCell<FactMap<SourceSpan, ParamExpr>>,
-    /// The retypings the erased `rebind[Dest](value)` calls left behind (see
+    /// The retypings the erased `rebind[DestType](value)` calls left behind (see
     /// `rebind.rs`).
     rebind_targets: RebindTargets,
     /// The bodies a `rebind` keys, scanned before the erasure removed the
@@ -4993,7 +4993,7 @@ mod iteration;
 mod type_resolution;
 use type_resolution::{
     BoundMutability, BoundOrigin, BoundParameters, BracketOrigins, BracketUse, DeclaredAttributes,
-    DependentValues, ExplicitTypes, T_PARAMS, TYPE_PARAMS, VALUE_PACK_PARAMS, bracket_attribute,
+    DependentValues, ExplicitTypes, T_PARAMS, VALUE_PACK_PARAMS, bracket_attribute,
     tyarg_is_symbolic, types_attributes,
 };
 

@@ -24,7 +24,7 @@ def main():
     var q = p.unsafe_bitcast[Byte]()
     print(q[])
     q[] = 7
-    var r = q.unsafe_bitcast[U=Scalar[DType.uint8]]()
+    var r = q.unsafe_bitcast[Scalar[DType.uint8]]()
     print(r[])
     show(r)
 

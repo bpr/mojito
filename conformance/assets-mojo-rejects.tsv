@@ -58,6 +58,9 @@
 # rejects.
 # Returning `Optional[Int]` from `find()` and `rfind()` (R2908) cleared
 # its three `ledgered` rows.
+# Renaming the library's parameter keywords to the pin's (R2916) cleared its
+# three `ledgered` rows; `pointer_unsafe_bitcast` passes the positional-only
+# `U` positionally now (R1735).
 # The `HasherBuilder` parameter (R2913) cleared its `ledgered` row and
 # unmasked three `hasher-protocol` rows' `Hasher` requirements (R25); the
 # 2026-10-17 row left when `template_method_binder_construction` bound its
@@ -66,7 +69,6 @@
 # `ledgered` rows.
 # swept-count	2064
 fixture	family	first-error
-assets/ok/comptime_assert_static_string_message.mojo	ledgered	error: invalid call to '_constrained_conforms_to': unexpected keyword parameter 'ParentConformsTo'
 assets/ok/comptime_collections.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/comptime_hash.mojo	ledgered	error: package 'hash' does not contain 'default_comp_time_hasher'
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
@@ -103,10 +105,8 @@ assets/ok/origin_parameterized_member_application.mojo	ledgered	error: 'Pointer[
 assets/ok/origin_raw_binder_hole_parameter.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/os_dir_operations.mojo	ledgered	error: 'String' value has no attribute 'as_c_string_slice'
 assets/ok/owned_pointer_api.mojo	ledgered	error: 'OwnedPointer[Int]' value has no attribute 'unsafe_ptr'
-assets/ok/parameter_list_of_alias.mojo	ledgered	error: unexpected keyword parameter 'type'
 assets/ok/pointer_field_reborrow_read.mojo	ledgered	error: use of invalidated interior reference 'data["element"]'
 assets/ok/pointer_to_owner_twice.mojo	ledgered	error: use of invalidated interior reference 'xs["element"]'
-assets/ok/pointer_unsafe_bitcast.mojo	ledgered	error: invalid call to 'unsafe_bitcast': unexpected keyword parameter 'U'
 assets/ok/print_keywords_file.mojo	ledgered	error: invalid call to 'print': value passed to 'file' cannot be converted from 'RawFileDescriptor' to 'BorrowedFileDescriptor[file.origin]', it depends on an unresolved parameter 'origin_of(file.origin)'
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	ledgered	error: no matching function in initialization
 assets/ok/refined_out_self_origin_binder_first.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'

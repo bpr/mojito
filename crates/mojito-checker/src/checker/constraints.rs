@@ -5513,7 +5513,7 @@ impl Checker {
                 let (element, attribute) = self.predicate_operand(single("contains")?)?;
                 let attributes = DeclaredAttributes::of_builtin(
                     &format!("{}.contains", LangItem::TypeList.name()),
-                    TYPE_PARAMS,
+                    T_PARAMS,
                     param_args,
                     vec![attribute],
                 )?;

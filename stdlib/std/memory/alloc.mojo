@@ -102,9 +102,9 @@ def dealloc[T: AnyType](var allocation: Allocation[T], /):
 
 @inline(.always)
 def unsafe_alloc[
-    type: AnyType, /
-](count: Int, *, alignment: Int = align_of[type]()) -> Pointer[
-    type, MutUntrackedOrigin
+    T: AnyType, /
+](count: Int, *, alignment: Int = align_of[T]()) -> Pointer[
+    T, MutUntrackedOrigin
 ]:
-    comptime size_of_t = size_of[type]()
-    return _malloc[type](size_of_t * count, alignment=alignment)
+    comptime size_of_t = size_of[T]()
+    return _malloc[T](size_of_t * count, alignment=alignment)

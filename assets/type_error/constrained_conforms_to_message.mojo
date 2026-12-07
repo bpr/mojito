@@ -14,7 +14,7 @@ def check[T: AnyType]():
         conforms_to(T, Copyable),
         Parent=Foo,
         Element=T,
-        ParentConformsTo="Copyable",
+        parent_conforms_to="Copyable",
     ]()
     print("checked")
 

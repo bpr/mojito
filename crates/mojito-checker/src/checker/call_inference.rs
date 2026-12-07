@@ -149,7 +149,7 @@ impl Checker {
                 let ty = self.type_param_argument(&param_args[0], "_unqualified_type_name")?;
                 let attributes = DeclaredAttributes::of_builtin(
                     "_unqualified_type_name",
-                    TYPE_PARAMS,
+                    T_PARAMS,
                     param_args,
                     types_attributes(param_args, std::slice::from_ref(&ty)),
                 )?;

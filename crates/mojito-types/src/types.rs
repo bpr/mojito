@@ -2757,7 +2757,7 @@ pub struct CollectorDecls<'a> {
     pub pack: &'a [ParamDecl],
 }
 
-/// `VariadicList[elt_is_mutable, origin, element_type, is_owned]` over
+/// `VariadicList[elt_is_mutable, origin, T, is_owned]` over
 /// `decls`, the struct's declared list, a `*xs: element` collector's type
 /// in its callee's body.
 ///
@@ -2779,7 +2779,7 @@ pub fn variadic_list_type(
             &[
                 ("elt_is_mutable", TyArg::value(CtValue::Bool(mutable))),
                 ("origin", TyArg::origin(origin)),
-                ("element_type", TyArg::Ty(element)),
+                ("T", TyArg::Ty(element)),
                 ("is_owned", TyArg::value(CtValue::Bool(is_owned))),
             ],
         ),

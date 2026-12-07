@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The bundled library's type parameters take the pin's `PascalCase`
+  keywords and its value and origin parameters `snake_case` ones, as since
+  upstream `58a4fb708b` and `c2967fbee3`: `rebind[DestType=Int](x)` and
+  `rebind_var[DestType=…]`, `ParameterList.of[T=Int8, …]`, `T` for
+  `VariadicList`, `StaticTuple`, `size_of`, `align_of`, `bit_width_of`,
+  `simd_width_of`, `unsafe_alloc`, and the `S_IS*` predicates,
+  `llvm_intrinsic[…, ReturnType=…, *Ts]`, and `parent_conforms_to=` and
+  `field_index=` for the conformance-message helpers. The old keywords are
+  unexpected keyword parameters, as at the pin (R2916).
 - `SIMD.shuffle[mask=…]()` and `shuffle[mask=…](other)` take a compile-time
   `Array[SIMDLength, Self.length]` mask, as since upstream `d0a2992ebb`, which
   removed the `IndexList` overloads; `_rotate_mask`, `_shift_mask`,
