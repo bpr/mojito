@@ -1,7 +1,7 @@
-# The experimental conservative origin form (current Mojo's
-# `Origin._subtree`): a method can widen its returned pointer's provenance
-# to "the receiver or anything beneath it" with origin_cast, and the
-# runtime handle still designates the exact place it was minted from.
+# The conservative origin form `Origin._subtree`: a method can widen its
+# returned pointer's provenance to "the receiver or anything beneath it"
+# with `unsafe_origin_cast`, and the runtime handle still designates the
+# exact place it was minted from.
 @fieldwise_init
 struct Buf:
     var value: Int

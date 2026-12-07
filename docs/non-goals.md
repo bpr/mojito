@@ -72,17 +72,6 @@ lists them under *Implementation status* as not yet implemented.
 
 ## Kept On Purpose
 
-### `Origin._subtree` casts stay under `assets/extensions/`
-
-Not to be removed: `origin_of(self)._subtree` is upstream's own experimental
-conservative origin form, and the pinned build parses it but rejects every use
-("use of a never-initialized interior reference
-'origin_of(self_is_origin).subtree'"). Mojito implements it, so a program that
-casts to a subtree origin is accepted here and rejected there — the
-`subtree-origin-cast` divergence below. The 2026-09-12 assets sweep moved its
-fifteen fixtures to `assets/extensions/<folder>/`, because the ordinary folders
-hold only programs the pinned Mojo compiles.
-
 ### `enum` and `union` follow upstream's enum proposal
 
 Not to be removed: Mojito declares payload-free cases with `enum` and
@@ -183,11 +172,9 @@ the opposite case and stay on `docs/roadmap.md` as `divergence` rows.
 ### Divergences retained across re-pins
 
 The behavioral-divergences track in `docs/roadmap.md` (`divergences`) burns divergences to
-zero. These four are exempt and are re-probed at every nightly re-pin rather
+zero. These three are exempt and are re-probed at every nightly re-pin rather
 than fixed.
 
-- `subtree-origin-cast`: a cited bridge to upstream's `#lit.origin.subtree`
-  experiment; its fixtures live under `assets/extensions/` (above).
 - `deinit-body-field-loop-read` (`output-diff`): the pinned Mojo destroys a
   `deinit self` field that is read only inside a loop body at the
   destructor's entry and then reads the destroyed value. That is an upstream
@@ -347,6 +334,19 @@ spelling that runs, given beside it.
   //, o: Origin[mut=m]](ref[o] x: Int)`.
 - Reopen a shape when a library or user program the corpus needs
   spells it, and only then. Its fix must not reach any other shape.
+
+### A projection below `._subtree` is rejected
+
+`origin_of(self)._subtree._subtree` and
+`origin_of(self)._subtree._get_owned_interior["x"]` are rejected as "'_subtree'
+is a terminal origin projection", where the pin accepts and runs both
+(`assets/type_error/subtree_double_projection_rejected.mojo`,
+`subtree_projection_below_rejected.mojo`).
+
+- A subtree origin already designates its base and every descendant, so a
+  projection below it names no smaller set of places Mojito tracks.
+- No corpus fixture or bundled library function spells one.
+- Spell `origin_of(self)._subtree`, which runs and covers the same places.
 
 ### Native SIMD: signed-zero min/max is unspecified
 

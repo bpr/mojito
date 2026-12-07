@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1454
+# swept-count	1463
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -154,6 +154,8 @@ assets/type_error/struct_origin_binder_subtree_to_base.mojo	compile-reject	agree
 assets/type_error/struct_origin_mutability_binder_bare_read.mojo	compile-reject	agree	error: unqualified access to struct parameter 'mut'; use 'Self.mut' instead
 assets/type_error/struct_origin_mutability_binder_unknown_self_param.mojo	compile-reject	agree	error: 'Q[origin]' value has no attribute 'nope'
 assets/type_error/struct_shell_parameter_cycle.mojo	compile-reject	agree	error: attempt to resolve a recursive reference to declaration 'A'
+assets/type_error/subtree_double_projection_rejected.mojo	runs	subset	the pin runs it; Mojito rejects: '_subtree' is a terminal origin projection
+assets/type_error/subtree_projection_below_rejected.mojo	runs	subset	the pin runs it; Mojito rejects: '_subtree' is a terminal origin projection
 assets/type_error/temporary_ref_argument_result_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/trait_default_beside_same_shape_method_call_ambiguous.mojo	compile-reject	agree	error: ambiguous call to 'name'
 assets/type_error/trait_requirement_own_mut_binder_fixed.mojo	compile-reject	agree	error: 'C' does not implement all requirements for 'Reads'
@@ -250,7 +252,14 @@ assets/ownership_error/self_field_store_under_live_view.mojo	compile-reject	agre
 assets/ownership_error/string_c_string_span_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/string_codepoints_iter_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/string_view_survives_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
+assets/ownership_error/subtree_branch_join_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
+assets/ownership_error/subtree_loop_backedge_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
 assets/ownership_error/subtree_ref_result_stale_after_sibling_write.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
+assets/ownership_error/subtree_second_augmented_write_rejected.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
+assets/ownership_error/subtree_second_write_rejected.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
+assets/ownership_error/subtree_stale_after_base_mutation.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
+assets/ownership_error/subtree_stale_after_subfield_mutation.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
+assets/ownership_error/subtree_stale_after_try_mutation.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
 assets/ownership_error/template_method_reference_local_invalidated.mojo	compile-reject	agree	error: use of invalidated interior reference 'self.items["element"]'
 assets/ownership_error/transfer_into_var_parameter.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/try_break_move_then_use_after_loop.mojo	compile-reject	agree	error: use of uninitialized value 'x'

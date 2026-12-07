@@ -94,10 +94,9 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    extensions. Accepted programs use valid Mojo syntax and semantics; Mojito
    may reject valid Mojo but must not invent a different language. An
    extension is *kept* only when it tracks an announced upstream direction
-   (today: `Origin._subtree` origin casts —
-   upstream's own experimental spelling, which the pinned build parses but
-   rejects at the use; and the `enum` and `union` declarations of
-   upstream's enum proposal, which the pin declares as `__enum` and `__union`) and is listed in `docs/non-goals.md`; every other
+   (today: the `enum` and `union` declarations of upstream's enum
+   proposal, which the pin declares as `__enum` and `__union`) and is
+   listed in `docs/non-goals.md`; every other
    Mojito-only acceptance is a divergence on `docs/roadmap.md`'s `divergences` track,
    waiting to be withdrawn. Both kinds keep their fixtures under
    `assets/extensions/`, where `scripts/sweep-assets-mojo --extensions`

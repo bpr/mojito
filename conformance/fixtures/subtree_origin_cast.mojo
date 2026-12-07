@@ -1,8 +1,6 @@
-# Mojito accepts the experimental `._subtree` origin projection in Pointer
-# origin arguments and `unsafe_origin_cast` targets (a deliberate bridge to
-# upstream's #lit.origin.subtree experiment); the audited head fails this
-# shape in its pass manager ("use of a never-initialized interior
-# reference").
+# A `._subtree` origin projection in a Pointer origin argument and an
+# `unsafe_origin_cast` target: the first write through the pointer is legal,
+# and the owner reads its updated storage afterwards.
 @fieldwise_init
 struct Buf:
     var value: Int

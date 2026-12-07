@@ -1632,6 +1632,7 @@ assets/ok/subscript_store_setter_by_element_type.mojo	-	ineligible	no-scalar-ent
 assets/ok/subscript_store_value_before_keyword_index.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/subscript_write_back.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/subscript_write_back_lifecycle.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/subtree_pointer_read.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/subtree_ref_clause_result.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/symbolic_instance_construction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/sys_defines_mojo_version.mojo	-	ineligible	no-scalar-entry-shape
@@ -2074,7 +2075,6 @@ assets/extensions/ok/pointer_field_reference_yielding_iteration_parametric_mut.m
 assets/extensions/ok/self_hosted_algorithms.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/subtree_pointer_generic_field.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/subtree_pointer_generic_return_deref.mojo	-	ineligible	no-scalar-entry-shape
-assets/extensions/ok/subtree_pointer_read.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/template_served_iterable_def.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/union_case_map.mojo	-	ineligible	no-scalar-entry-shape
 assets/extensions/ok/union_construction.mojo	-	ineligible	no-scalar-entry-shape

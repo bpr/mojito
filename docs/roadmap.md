@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2973**.
+Next free ID: **R2975**.
 
 ## Ordered Work
 
@@ -1493,27 +1493,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Found while landing R2922 (2026-12-07).
   - Depends on R2959.
   - Model: Fable, Planned.
-
-- [ ] **R2932 The `Origin._subtree` fixtures are extensions, but the pin
-  now accepts them**
-
-  The `--extensions` sweep found the pin accepting four fixtures:
-  `assets/extensions/ok/subtree_pointer_read.mojo` and
-  `assets/extensions/ownership_ok/subtree_reads_coexist.mojo`,
-  `subtree_sibling_root_mutation.mojo`, and `subtree_single_write_ok.mojo`.
-  - Upstream has adopted the spelling, so it stops being an extension:
-    compare each fixture's output on both compilers and move it to the
-    ordinary folder.
-  - Update `docs/non-goals.md` and `AGENTS.md` invariant 1, which name
-    `Origin._subtree` as a kept extension.
-  - The other `_subtree` fixtures stay until the pin accepts them.
-    `subtree_ref_clause_rejected.mojo` already moved to
-    `assets/ok/subtree_ref_clause_result.mojo` with R2905, since the pin
-    accepts a `ref[origin_of(self)._subtree]` result.
-  - The `conformance/cases.tsv` case `subtree-origin-cast` is now a
-    `run` row: both compilers print the same output.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2938 A struct type over an origin binder prints its implicit
   `_mlir_origin` binder's origin as a second argument**
@@ -7622,8 +7601,8 @@ Track: `divergences`.
   down the divergences (`parity.tsv` notes, and the `mojito-only` /
   `mojo-only` rows of `conformance/cases.tsv`).
 - Rule: Mojito matches or subsets Mojo. An extension is *kept* only when it
-  tracks an announced upstream direction (today: direct `ref` struct
-  fields), is listed in [`docs/non-goals.md`](non-goals.md), and is
+  tracks an announced upstream direction (today: the `enum` and `union`
+  declarations of upstream's enum proposal), is listed in [`docs/non-goals.md`](non-goals.md), and is
   re-probed at every re-pin; every other Mojito-only acceptance is a
   divergence on the ledger below, waiting to be withdrawn. Both keep their
   fixtures under `assets/extensions/`.
@@ -7635,6 +7614,58 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R2973 A mutable subtree pointer stays live after a call takes it**
+
+  The pin counts passing a value that carries a mutable `._subtree` origin
+  to a call as a write through it, so the call stales the subtree and the
+  next use is "use of invalidated interior reference
+  'origin_of(a).subtree'". Mojito invalidates only on a store through the
+  pointer, so it accepts every probe below.
+  - Over `def view(ref self) -> Pointer[Int, origin_of(self)._subtree]`
+    and `var p = a.view()`.
+  - Probe: `print(peek(p))` then `print(p[])`, over `def peek(p:
+    Pointer[Int, _]) -> Int`, is rejected at `p[]` with the invalidation
+    at the call. So is `def peek[o: MutOrigin](p: Pointer[Int, o])`.
+  - Probe: `print(p.copy()[])` then `print(p[])`, and `var q =
+    p.copy()` then `print(p[])`, are rejected alike.
+  - Probe: `print(ident(p)[])` then `print(p[])`, over `def
+    ident[T: Copyable](t: T) -> T`, is rejected alike.
+  - Probe: `assets/extensions/ok/subtree_pointer_generic_return_deref.mojo`
+    is rejected at `first(h)[]`, the invalidation at `h.get()[]`. On
+    landing it moves to `assets/ownership_error` with an `agree` row.
+  - Not invalidating at the pin: `p[]` read twice, `var q = p`, two
+    `a.view()` calls, and `peek(p)` with no later use of `p`. A pointer
+    over an immutable receiver (`def view(self)`) stays live after
+    `peek(p)`.
+  - Sites: the first-write rule is `interior_origin_invalidated_by` and
+    the excepted-handle carve-out in
+    `crates/mojito-analysis/src/analysis/interior.rs`; a call argument
+    carrying a mutable subtree origin records no invalidation there.
+  - Found while landing R2932 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2974 An origin binder is solved through a `._subtree` projection**
+
+  Mojito solves `Watch`'s `origin` binder from an argument of type
+  `Pointer[Int, origin_of(a)._subtree]` passed to a `Pointer[Int,
+  Self.origin._subtree]` field, where the pin leaves it unsolved and
+  rejects the construction: "value passed to 'data' cannot be converted
+  from 'Pointer[Int, origin_of(origin_of(a).subtree)]' to 'Pointer[Int,
+  origin_of(origin_of(origin_of(origin)).subtree)]', it depends on an
+  unresolved parameter 'origin_of(origin)'".
+  - Probe: `assets/extensions/ok/subtree_pointer_generic_field.mojo`.
+    On landing it moves to `assets/type_error` with an `agree` row.
+  - The pin does not solve an origin binder through a projection or a
+    conversion of it; R1916's `StringSpan[o]` probe is the same rule for
+    `ImmOrigin(o)`.
+  - Sites: the origin solving that matches a parameter's
+    `SigOrigin::Projected` against the argument's projected origin
+    (`crates/mojito-checker/src/checker/origins/solve.rs`).
+  - Found while landing R2932 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2957 `@__transparent_wrapper` is an unknown decorator**
 

@@ -1,3 +1,6 @@
+# Divergence (R2973): the pin counts passing a mutable subtree pointer to
+# a call as a write through it, so `h.get()[]` stales the subtree and the
+# next read is "use of invalidated interior reference 'origin_of(a).subtree'".
 # A subtree pointer (`origin_of(self)._subtree`) held in a generic struct's
 # parameter-typed field dereferences in place when a generic `def` returns
 # it: `first(h)[]` binds the returned pointer to a hidden slot that keeps

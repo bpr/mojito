@@ -1831,6 +1831,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `Origin._subtree` is no longer a kept extension: the pin implements its
+  casts, reads, and first-write rule, and prints what Mojito prints. Its
+  four runnable fixtures move to `assets/ok` and `assets/ownership_ok`,
+  and the seven staleness fixtures to `assets/ownership_error`, where the
+  pin rejects each with Mojito's message. A projection below `._subtree`
+  stays rejected (`docs/non-goals.md`); the two fixtures the pin still
+  rejects are divergences (R2973, R2974) (R2932).
 - A MIR `try` holds upstream's variadic `except` regions
   (`MirInstr::Try::handlers`, each a `MirHandler` with its own error
   slot, arguments, and region), and a `try.raise` names the handler it

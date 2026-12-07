@@ -1,3 +1,6 @@
+# Divergence (R2974): the pin does not solve `Watch`'s origin binder
+# through the `._subtree` projection ("it depends on an unresolved
+# parameter 'origin_of(origin)'"), so it rejects both constructions.
 # A generic struct field may carry a subtree pointer origin
 # (`Self.origin._subtree`), and the origin parameter solves per
 # construction: two owners monomorphize independently and each handle
