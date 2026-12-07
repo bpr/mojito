@@ -10130,7 +10130,7 @@ fn pop_simd_lane_ops_type_as_their_verifiers_do() {
     // give one lane (`!kgen.scalar<dt>`), which `Bool(mlir_value=)` takes
     // for `bool` lanes, and `insertelement` keeps the vector's type.
     ok_std(
-        "def main():\n    var a = SIMD[DType.int32, 4](1, 2, 3, 4)\n    var m = a.gt(2)\n    var s = SIMD[DType.int32, 4](mlir_value=__mlir_op.`pop.simd.select`(m._mlir_value, a._mlir_value, a._mlir_value))\n    var e = Int32(mlir_value=__mlir_op.`pop.simd.extractelement`(a._mlir_value, Int(1).__mlir_index__()))\n    var w = SIMD[DType.int32, 4](mlir_value=__mlir_op.`pop.simd.insertelement`(a._mlir_value, e._mlir_value, Int(0).__mlir_index__()))\n    var all = Bool(mlir_value=__mlir_op.`pop.simd.reduce_and`(m._mlir_value))\n    var bits = Int32(mlir_value=__mlir_op.`pop.simd.reduce_or`(a._mlir_value))\n    print(s, e, w, all, bits)\n",
+        "def main():\n    var a = SIMD[DType.int32, 4](1, 2, 3, 4)\n    var m = a.gt(2)\n    var s = SIMD[DType.int32, 4](mlir_value=__mlir_op.`pop.simd.select`(m._mlir_value, a._mlir_value, a._mlir_value))\n    var e = Int32(mlir_value=__mlir_op.`pop.simd.extractelement`(a._mlir_value, Int(1)._mlir_value))\n    var w = SIMD[DType.int32, 4](mlir_value=__mlir_op.`pop.simd.insertelement`(a._mlir_value, e._mlir_value, Int(0)._mlir_value))\n    var all = Bool(mlir_value=__mlir_op.`pop.simd.reduce_and`(m._mlir_value))\n    var bits = Int32(mlir_value=__mlir_op.`pop.simd.reduce_or`(a._mlir_value))\n    print(s, e, w, all, bits)\n",
     );
     for (source, message) in [
         (
@@ -10143,10 +10143,14 @@ fn pop_simd_lane_ops_type_as_their_verifiers_do() {
         ),
         (
             "def main():\n    var a = SIMD[DType.int32, 2](1, 2)\n    print(Int32(mlir_value=__mlir_op.`pop.simd.extractelement`(a._mlir_value, Int32(1)._mlir_value)))\n",
-            "op operand #1 must be index",
+            "op operand #1 must be !kgen.scalar<index>, but got '!kgen.scalar<si32>'",
         ),
         (
-            "def main():\n    var a = SIMD[DType.int32, 2](1, 2)\n    print(SIMD[DType.int32, 2](mlir_value=__mlir_op.`pop.simd.insertelement`(a._mlir_value, Int64(9)._mlir_value, Int(1).__mlir_index__())))\n",
+            "def main():\n    var a = SIMD[DType.int32, 2](1, 2)\n    print(Int32(mlir_value=__mlir_op.`pop.simd.extractelement`(a._mlir_value, Int(1).__mlir_index__())))\n",
+            "op operand #1 must be !kgen.scalar<index>, but got 'index'",
+        ),
+        (
+            "def main():\n    var a = SIMD[DType.int32, 2](1, 2)\n    print(SIMD[DType.int32, 2](mlir_value=__mlir_op.`pop.simd.insertelement`(a._mlir_value, Int64(9)._mlir_value, Int(1)._mlir_value)))\n",
             "value type matches dtype of the vector operand",
         ),
         (

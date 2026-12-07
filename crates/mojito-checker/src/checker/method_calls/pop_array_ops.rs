@@ -132,8 +132,9 @@ impl Checker {
     /// Type ``__mlir_op.`pop.array.gep`(p, i)`` as upstream's verifier
     /// does, recording `MlirOpKind::ArrayGep`: the
     /// `!kgen.pointer<T>` to element `i` of the `!pop.array<n, T>` that the
-    /// `!kgen.pointer` `p` addresses. The index is a run-time `index`
-    /// operand, which the pin does not bound-check; an optional `_type`
+    /// `!kgen.pointer` `p` addresses. The index is a run-time
+    /// `!kgen.scalar<index>` operand (`i._mlir_value`), which the pin does
+    /// not bound-check; an optional `_type`
     /// attribute must name the result the operand infers.
     pub(super) fn infer_pop_array_gep(
         &self,
@@ -203,11 +204,7 @@ impl Checker {
                 "op operand #0 must be a '!kgen.pointer' to a '!pop.array', but got '{pointer}'"
             )));
         }
-        if !matches!(index.kind(), TyKind::Index) {
-            return Err(invalid(format!(
-                "op operand #1 must be index, but got '{index}'"
-            )));
-        }
+        super::pop_ops::index_scalar_operand(1, index).map_err(invalid)?;
         if result_type.is_some_and(|expected| expected != result) {
             return Err(invalid(
                 "op failed to verify that pointer to array element type".to_string(),

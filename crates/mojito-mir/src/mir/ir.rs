@@ -2789,8 +2789,8 @@ pub enum MirInstr {
         value: Reg,
         index: Const,
     },
-    /// The `!kgen.pointer` to element `index` (a run-time `index`
-    /// register) of the `!pop.array` the `!kgen.pointer` `array`
+    /// The `!kgen.pointer` to element `index` (a run-time
+    /// `!kgen.scalar<index>` register) of the `!pop.array` the `!kgen.pointer` `array`
     /// addresses: upstream's `pop.array.gep`, which reads nothing and
     /// bound-checks nothing.
     ArrayGep {
@@ -2989,7 +2989,7 @@ pub enum MirInstr {
     },
     /// `pop.simd.extractelement`: lane `index` of `value`, a width-one
     /// vector of its dtype (`v[i]`). The index is an `Int`, a `UInt`, or an
-    /// `index`, never an unconverted literal; one outside the lanes traps,
+    /// `Int`'s `!kgen.scalar<index>` storage, never an unconverted literal; one outside the lanes traps,
     /// where upstream's lane is poison.
     SimdExtract {
         dest: Reg,

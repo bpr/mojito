@@ -1100,8 +1100,9 @@ fn verify_simd_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mu
 /// takes a `bool` mask and cases of its result type at the mask's width; a
 /// `simd.extract` and a `simd.reduce` give one lane of the vector's dtype,
 /// a `simd.insert` takes one (a `Bool` for `bool` lanes) and gives the
-/// vector's type; and a lane index
-/// is an `Int`, a `UInt`, or an `index`, a literal one converted first.
+/// vector's type; and a lane index is an `Int`'s `!kgen.scalar<index>`
+/// storage, as upstream's `pop.simd.extractelement` and
+/// `pop.simd.insertelement` take it.
 fn verify_simd_lane_instruction(
     cx: &InstrCx<'_>,
     instruction: &MirInstr,
@@ -1127,11 +1128,8 @@ fn verify_simd_lane_instruction(
             ));
         }
     };
-    let index_ok = |register: Reg| {
-        cx.reg_ty(register).is_none_or(|ty| {
-            types_compatible(ty, &Ty::int()) || ty.is_uint() || matches!(ty.kind(), TyKind::Index)
-        })
-    };
+    let index_storage = mojito_types::types::storage_ty(&Ty::int());
+    let index_ok = |register: Reg| cx.reg_ty(register).is_none_or(|ty| *ty == index_storage);
     match *instruction {
         MirInstr::SimdSelect {
             dest,
@@ -1168,7 +1166,9 @@ fn verify_simd_lane_instruction(
             let lane = expect_vector(value, "vector").and_then(|(dtype, _)| lane_of(&dtype));
             expect_type(dest, lane, "result");
             if !index_ok(index) {
-                errors.push(format!("{prefix}: {mnemonic} index is not an Int"));
+                errors.push(format!(
+                    "{prefix}: {mnemonic} index is not a !kgen.scalar<index>"
+                ));
             }
         }
         MirInstr::SimdInsert {
@@ -1181,7 +1181,9 @@ fn verify_simd_lane_instruction(
             expect_type(element, lane, "element");
             expect_type(dest, cx.reg_ty(value).cloned(), "result");
             if !index_ok(index) {
-                errors.push(format!("{prefix}: {mnemonic} index is not an Int"));
+                errors.push(format!(
+                    "{prefix}: {mnemonic} index is not a !kgen.scalar<index>"
+                ));
             }
         }
         MirInstr::SimdReduce { dest, value, .. } => {
@@ -1282,7 +1284,7 @@ fn verify_pop(
     };
     if op.is_string_read() {
         let expected = if op == mojito_types::mlir::PopOp::StringSize {
-            Ty::index()
+            mojito_types::types::storage_ty(&Ty::int())
         } else {
             mojito_types::types::static_string_address_ty()
         };
@@ -1975,11 +1977,12 @@ fn verify_array_gep(cx: &InstrCx<'_>, dest: Reg, array: Reg, index: Reg, errors:
         ));
         return;
     };
+    let expected = mojito_types::types::storage_ty(&Ty::int());
     if let Some(found) = cx.reg_ty(index)
-        && !matches!(found.kind(), TyKind::Index)
+        && *found != expected
     {
         errors.push(format!(
-            "{prefix}: array.gep index has type {found}, not index"
+            "{prefix}: array.gep index has type {found}, not {expected}"
         ));
     }
     if let Some(result) = cx.reg_ty(dest)

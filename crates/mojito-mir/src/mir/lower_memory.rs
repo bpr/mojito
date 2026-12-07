@@ -1084,7 +1084,7 @@ impl Lowering<'_> {
                     return Err(format!(" of the element {index} of `{ty}`"));
                 }
                 let element = element.clone();
-                let constant = self.fresh(Ty::index());
+                let constant = self.fresh(mojito_types::types::storage_ty(&Ty::int()));
                 out.push(MirInstr::Const {
                     dest: constant,
                     k: Const::Int(i64::try_from(index).unwrap_or(i64::MAX)),

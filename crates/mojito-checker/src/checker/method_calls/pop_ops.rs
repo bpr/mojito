@@ -392,6 +392,22 @@ pub(in crate::checker) fn mlir_attribute(value: &mojito_ast::ast::ParamArg) -> O
         .then_some(field.as_str())
 }
 
+/// Check operand `position` of a `pop` op that takes an element index, as
+/// upstream's verifier does: `pop.array.gep`, `pop.simd.extractelement`,
+/// and `pop.simd.insertelement` take an `Int`'s `!kgen.scalar<index>`
+/// storage (`i._mlir_value`), not the builtin `index` that
+/// `i.__mlir_index__()` gives.
+pub(super) fn index_scalar_operand(position: usize, operand: &Ty) -> Result<(), String> {
+    (*operand == mojito_types::types::kgen_simd_ty(Dtype::Int, 1))
+        .then_some(())
+        .ok_or_else(|| {
+            format!(
+                "op operand #{position} must be !kgen.scalar<index>, but got '{}'",
+                mlir_spelling(operand)
+            )
+        })
+}
+
 /// Why a `pop` op's operands do not type: upstream's verifier rejects them,
 /// or the pin accepts them and Mojito does not compute them.
 enum PopTypeError {
@@ -606,10 +622,10 @@ fn builtin_cast_result(op: MlirOp, operands: &[Ty], target: Ty) -> Result<Ty, Po
 
 /// The result of a `pop.simd` lane op, as upstream's verifier types it:
 /// `select` takes a `bool` mask and two cases of one vector type at the
-/// mask's width and gives that type; `extractelement` takes a vector and an
-/// `index` and gives the lane, a width-one vector of its dtype
+/// mask's width and gives that type; `extractelement` takes a vector and a
+/// `!kgen.scalar<index>` and gives the lane, a width-one vector of its dtype
 /// (`!kgen.scalar<dt>`); `insertelement` takes a vector, a lane of its
-/// dtype, and an `index` and gives the vector's type; and `reduce_and` and
+/// dtype, and a `!kgen.scalar<index>` and gives the vector's type; and `reduce_and` and
 /// `reduce_or` take integer or `bool` lanes and give one lane of them.
 fn lane_op_result(op: MlirOp, operands: &[Ty]) -> Result<Ty, String> {
     let vector = |position: usize| {
@@ -620,16 +636,7 @@ fn lane_op_result(op: MlirOp, operands: &[Ty]) -> Result<Ty, String> {
             )
         })
     };
-    let index = |position: usize| {
-        (operands[position] == Ty::index())
-            .then_some(())
-            .ok_or_else(|| {
-                format!(
-                    "op operand #{position} must be index, but got '{}'",
-                    mlir_spelling(&operands[position])
-                )
-            })
-    };
+    let index = |position: usize| index_scalar_operand(position, &operands[position]);
     let lane = |dtype: SimdDtype| storage_of(dtype, SimdWidth::Known(1));
     match op.lowering() {
         MlirLowering::SimdSelect => {

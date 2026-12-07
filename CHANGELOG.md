@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `pop.array.gep`, `pop.simd.extractelement`, and `pop.simd.insertelement`
+  take their element index as an `Int`'s `!kgen.scalar<index>` storage
+  (`i._mlir_value`), and `pop.string.size` gives one, as at the pin, so
+  `idx.__mlir_index__()` there is the pin's "operand #1 must be
+  !kgen.scalar<index>, but got 'index'" and `Int(mlir_value=)` reads a
+  string's size. The bundled library and the three fixtures the pin
+  rejected follow the pin's spelling (R2924).
 - A value of a conditional type `A if c else B` is its selected arm under
   `comptime if c`, its `else`, `comptime assert c`, `comptime guard c`,
   and a parameter-valued ternary, as upstream refines it since

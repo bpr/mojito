@@ -102,7 +102,7 @@ artifact {
               const { dest: %r1, value: int_literal(0) },
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r5, fields: [%r4] },
-              simd.extract { dest: %r2, value: %r0, index: %r5 },
+              simd.extract { dest: %r2, value: %r0, index: %r4 },
               scalar.cast { dest: %r3, value: %r2, target: Int }
             ],
             terminator: return { value: present(%r3) }

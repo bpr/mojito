@@ -1302,7 +1302,7 @@ pub enum MlirOpKind {
         index: mojito_types::param_expr::ParamExpr,
     },
     /// ``__mlir_op.`pop.array.gep`(p, i)``: the `!kgen.pointer` to element
-    /// `i` (a run-time `index` operand) of the `!pop.array` the
+    /// `i` (a run-time `!kgen.scalar<index>` operand) of the `!pop.array` the
     /// `!kgen.pointer` `p` addresses. MIR keeps it as `MirInstr::ArrayGep`.
     ArrayGep,
     /// `external_call[callee, return_type, ...](args)`: upstream's

@@ -7,7 +7,7 @@ from std.collections.string.string_span import get_static_string
 
 
 def size(x: KGENString) -> Int:
-    return Int(SIMDLength(mlir_value=__mlir_op.`pop.string.size`(x)))
+    return Int(mlir_value=__mlir_op.`pop.string.size`(x))
 
 
 def view[s: KGENString]() -> StaticString:

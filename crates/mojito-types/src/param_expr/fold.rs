@@ -590,13 +590,13 @@ pub fn fold_literal_attribute(op: ParamOp, literal: &CtValue) -> Result<CtValue,
     }
 }
 
-/// `pop.string.size` over a concrete `!kgen.string`: its byte length as an
-/// `index`.
+/// `pop.string.size` over a concrete `!kgen.string`: its byte length as
+/// the `!kgen.scalar<index>` storage of an `Int`.
 pub fn fold_string_size(string: &CtValue) -> Result<CtValue, ParamError> {
     match string {
         CtValue::KgenString(text) => i64::try_from(text.len())
-            .map(CtValue::Index)
-            .map_err(|_| unsupported("'pop.string.size' reads a string too long for an 'index'")),
+            .map(CtValue::Int)
+            .map_err(|_| unsupported("'pop.string.size' reads a string too long for an 'Int'")),
         _ => Err(unsupported(&format!(
             "'pop.string.size' expects a compile-time '{}'",
             crate::types::KGEN_STRING_TYPE_SPELLING

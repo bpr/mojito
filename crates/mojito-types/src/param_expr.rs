@@ -3006,22 +3006,23 @@ impl ParamContext {
     }
 
     /// `pop.string.size` or `pop.string.address` over a `!kgen.string`:
-    /// its byte length or the address of its bytes once the string is
-    /// constant, and otherwise the node.
+    /// its byte length, a `!kgen.scalar<index>` as at the pin, or the
+    /// address of its bytes once the string is constant, and otherwise the
+    /// node.
     fn build_string_read(
         &self,
         op: ParamOp,
         operands: Vec<ParamExpr>,
     ) -> Result<ParamExpr, ParamError> {
-        if let Some(string) = operands[0].as_constant() {
-            self.count_fold();
-            return self.constant(fold_primitive(op, &[string])?);
-        }
         let result = if op == ParamOp::StringSize {
-            TyKind::Index.into()
+            crate::types::storage_ty(&Ty::int())
         } else {
             crate::types::static_string_address_ty()
         };
+        if let Some(string) = operands[0].as_constant() {
+            self.count_fold();
+            return self.typed_constant(fold_primitive(op, &[string])?, &result);
+        }
         Ok(self.make(MetaTy::value(result), ParamKind::Op { op, operands }))
     }
 
@@ -4948,7 +4949,8 @@ pub enum ParamOp {
     /// texts, the left's first (upstream's `StringLiteral.__add__`).
     StringConcat,
     /// `pop.string.size`: the byte length of a `!kgen.string`, as an
-    /// `index` (upstream's `StringLiteral.byte_length`).
+    /// `Int`'s `!kgen.scalar<index>` storage (upstream's
+    /// `StringLiteral.byte_length`).
     StringSize,
     /// `pop.string.address`: the address of a `!kgen.string`'s
     /// nul-terminated bytes, which live for the whole program (upstream's

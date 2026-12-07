@@ -1,7 +1,7 @@
 # `pop.array.gep` addresses one element of a `!pop.array` through a
 # `!kgen.pointer` to it, as upstream's `StaticTuple._unsafe_ref` and
-# `VariadicList`'s constructor take it; an `index` parameter reads back
-# with `Int(mlir_value=)`.
+# `VariadicList`'s constructor take it, at an `Int`'s `!kgen.scalar<index>`
+# storage; an `index` parameter reads back with `Int(mlir_value=)`.
 
 
 struct Row[n: Int](ImplicitlyCopyable):
@@ -19,7 +19,7 @@ struct Row[n: Int](ImplicitlyCopyable):
     def _unsafe_ref(ref self, idx: Int) -> ref[self] Int:
         var ptr = __mlir_op.`pop.array.gep`(
             Pointer(to=self._mlir_value)._get_kgen_pointer(),
-            idx.__mlir_index__(),
+            idx._mlir_value,
         )
         return Pointer[origin=origin_of(self)](_mlir_value=ptr)[]
 
@@ -56,7 +56,7 @@ def main():
     var first = Pointer[_, ImmUntrackedOrigin](
         _mlir_value=__mlir_op.`pop.array.gep`(
             Pointer(to=r._mlir_value)._get_kgen_pointer(),
-            Int(0).__mlir_index__(),
+            Int(0)._mlir_value,
         )
     )
     print(first[], r._unsafe_ref(2))

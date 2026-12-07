@@ -1732,9 +1732,7 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
     def __init__(out self: StaticString, _kgen: __mlir_type.`!kgen.string`):
         # FIXME(MSTDL-160): !kgen.string's are not guaranteed to be UTF-8
         # encoded, they can be arbitrary binary data.
-        var length: Int = Int(
-            SIMDLength(mlir_value=__mlir_op.`pop.string.size`(_kgen))
-        )
+        var length: Int = Int(mlir_value=__mlir_op.`pop.string.size`(_kgen))
         self._data = __mlir_op.`pop.string.address`(_kgen)
         self._size = length
 

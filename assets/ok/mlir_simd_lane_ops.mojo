@@ -24,13 +24,13 @@ struct Lanes[dtype: DType, length: SIMDLength](Copyable):
     def __getitem__(self, idx: Int) -> Scalar[Self.dtype]:
         return Scalar[Self.dtype](
             mlir_value=__mlir_op.`pop.simd.extractelement`(
-                self._mlir_value, idx.__mlir_index__()
+                self._mlir_value, idx._mlir_value
             )
         )
 
     def __setitem__(mut self, idx: Int, val: Scalar[Self.dtype]):
         self._mlir_value = __mlir_op.`pop.simd.insertelement`(
-            self._mlir_value, val._mlir_value, idx.__mlir_index__()
+            self._mlir_value, val._mlir_value, idx._mlir_value
         )
 
     def bits_and(self) -> Scalar[Self.dtype]:

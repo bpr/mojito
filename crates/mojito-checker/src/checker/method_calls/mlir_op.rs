@@ -522,7 +522,8 @@ impl Checker {
 
     /// Type ``__mlir_op.`pop.string.size`(s)`` or
     /// ``__mlir_op.`pop.string.address`(s)`` over a `!kgen.string`: the
-    /// string's byte length, an `index`, or the address of its static
+    /// string's byte length, a `!kgen.scalar<index>` (an `Int`'s storage,
+    /// as at the pin), or the address of its static
     /// bytes. A compile-time operand (`Self.value` in
     /// `StringLiteral.byte_length`) records the parameter value `op` folds
     /// once the string is bound; a run-time one (`StaticString(_kgen)`)
@@ -596,7 +597,7 @@ impl Checker {
             ),
         }
         Ok(if op == ParamOp::StringSize {
-            TyKind::Index.into()
+            mojito_types::types::storage_ty(&Ty::int())
         } else {
             mojito_types::types::static_string_address_ty()
         })

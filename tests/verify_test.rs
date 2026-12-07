@@ -1561,7 +1561,7 @@ fn verifier_rejects_missing_conflicting_and_mistyped_intrinsic_subscripts() {
     // vector is rejected.
     let lane_read_as = |intrinsic: MirIntrinsicSubscript| {
         let mut mir = lower_linked_source(
-            "def main():\n    var lanes = SIMD[DType.int, 2](1, 2)\n    print(Int(mlir_value=__mlir_op.`pop.simd.extractelement`(lanes._mlir_value, Int(0).__mlir_index__())))\n",
+            "def main():\n    var lanes = SIMD[DType.int, 2](1, 2)\n    print(Int(mlir_value=__mlir_op.`pop.simd.extractelement`(lanes._mlir_value, Int(0)._mlir_value)))\n",
         );
         let instruction = mir
             .functions
@@ -1623,13 +1623,34 @@ fn verifier_types_simd_lane_instructions() {
 
 #[test]
 fn verifier_reads_simd_lane_operands_as_storage() {
-    let source = "def main():\n    var v = SIMD[DType.int32, 4](1, 2, 3, 4)\n    print(Int32(mlir_value=__mlir_op.`pop.simd.extractelement`(v._mlir_value, Int(1).__mlir_index__())))\n";
+    let source = "def main():\n    var v = SIMD[DType.int32, 4](1, 2, 3, 4)\n    print(Int32(mlir_value=__mlir_op.`pop.simd.extractelement`(v._mlir_value, Int(1)._mlir_value)))\n";
     let mir = lower_linked_source(source);
     let main_errors: Vec<String> = verify(&mir)
         .into_iter()
         .filter(|error| error.contains("'main'"))
         .collect();
     assert!(main_errors.is_empty(), "{main_errors:?}");
+
+    // Its index is an `Int`'s `!kgen.scalar<index>` storage, never the
+    // builtin `index`.
+    let mut builtin_index = mir.clone();
+    let (_, main) = builtin_index
+        .functions
+        .iter_mut()
+        .find(|(name, _)| name == "main")
+        .expect("main lowered");
+    let index = leaf_instructions_mut(&mut main.body)
+        .into_iter()
+        .find_map(|instruction| match instruction {
+            MirInstr::SimdExtract { index, .. } => Some(*index),
+            _ => None,
+        })
+        .expect("SIMD lane read lowered");
+    main.reg_types.insert(index.0, mojito::types::Ty::index());
+    expect_finding(
+        &builtin_index,
+        "simd.extract index is not a !kgen.scalar<index>",
+    );
 
     // Upstream's `pop.simd.extractelement` verifies a `!pop.simd` operand,
     // never the `SIMD` struct around it.

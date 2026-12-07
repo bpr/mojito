@@ -2918,22 +2918,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2924 An MLIR op's index operand is `index`, where the pin's is
-  `!kgen.scalar<index>`**
-
-  At the pin, `pop.array.gep`, `pop.simd.extractelement`, and their kin
-  take `!kgen.scalar<index>`, and `SIMDLength(mlir_value=)` takes a
-  `__mlir_type.index`. A program passing one where the other is expected
-  fails verification ("operand #1 must be !kgen.scalar<index>, but got
-  'index'").
-  - Fixtures the pin rejects for it: `assets/ok/kgen_string_runtime.mojo`,
-    `mlir_pop_array_gep.mojo`, and `mlir_simd_lane_ops.mojo`.
-  - Follow the pin's operand types in Mojito's MLIR op table
-    (`mojito-types/src/mlir.rs`) and the bundled modules that spell them,
-    then respell the fixtures.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2929 A sequence pattern over a list of tuples, structs, or
   sequences is rejected, where the pin runs it**
 
