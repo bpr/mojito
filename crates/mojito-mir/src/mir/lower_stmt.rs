@@ -3076,6 +3076,13 @@ impl<'a> Flatten<'a> {
             value,
         };
         self.lower_destructure_elements(items, plan, &tuple, &mut frame);
+        // Every element was taken out of the temporary, so its own
+        // destructor must not run: upstream marks the aggregate destroyed.
+        if plan.iter().any(|element| element.consumed)
+            && let Some(place) = frame.root_place
+        {
+            self.emit(MirInstr::MarkDestroyed { place });
+        }
     }
 
     /// The tuple operand one element's extraction from `place` passes: the
@@ -3122,8 +3129,9 @@ impl<'a> Flatten<'a> {
         );
         let location = frame.value.location();
         for (i, (item, extraction)) in items.iter().zip(plan).enumerate() {
-            // `_` discards its element without reading it.
-            if matches!(item.kind, CheckedTargetKind::Discard) {
+            // `_` discards its element without reading it, unless the
+            // element is taken, which destroys it.
+            if matches!(item.kind, CheckedTargetKind::Discard) && !extraction.consumed {
                 continue;
             }
             let idx = self.fresh_typed(location.clone(), None, Ty::int());
@@ -3190,6 +3198,37 @@ impl<'a> Flatten<'a> {
             // A nested tuple's elements are read through this element's
             // reference; a `ref` leaf keeps the reference itself.
             match &item.kind {
+                // A taken element whose own level binds a reference is held
+                // in the hidden slot the checker minted its owner for, and
+                // read through that, with its leaves' loans on the slot.
+                CheckedTargetKind::Tuple(inner)
+                    if extraction.consumed
+                        && let Some(owner) = extraction
+                            .elements
+                            .first()
+                            .and_then(|element| element.temporary) =>
+                {
+                    let taken = self.take_destructured_element(raw, extraction, location.clone());
+                    let hidden = self.var(&format!("$mat_r{}", taken.0));
+                    self.var_types.insert(hidden, extraction.ty.clone());
+                    self.emit(MirInstr::DefVar {
+                        var: hidden,
+                        src: taken,
+                        binding_ty: Some(extraction.ty.clone()),
+                        in_place: false,
+                    });
+                    self.owner_vars.insert(owner, hidden);
+                    let slot = MirPlace::root(hidden, Some(extraction.ty.clone()));
+                    let root = frame.root_place.replace(slot.clone());
+                    self.lower_destructure_elements(
+                        inner,
+                        &extraction.elements,
+                        &TupleSource::Place(slot),
+                        frame,
+                    );
+                    frame.root_place = root;
+                    continue;
+                }
                 CheckedTargetKind::Tuple(inner) => {
                     let inner_tuple = match &extraction.reference {
                         Some(reference) => TupleSource::Place(
@@ -3225,7 +3264,9 @@ impl<'a> Flatten<'a> {
                 }
                 _ => {}
             }
-            let elem = if extraction.reference.is_some() {
+            let elem = if extraction.consumed {
+                self.take_destructured_element(raw, extraction, location.clone())
+            } else if extraction.reference.is_some() {
                 let element_ty = extraction.ty.clone();
                 let value = self.fresh_typed(
                     location.clone(),
@@ -3335,6 +3376,47 @@ impl<'a> Flatten<'a> {
     /// place is materialized. The slot lives within the statement, whose
     /// reads it serves and whose `ref` leaves borrow the source themselves,
     /// so it holds no loan of its own.
+    /// Take the element `raw` refers to out of its tuple's storage, as
+    /// upstream's `getConsumedElements` round-trips the element's reference
+    /// through a pointer into an owning one: the owned value, which its
+    /// target takes over and a discard leaves for drop elaboration to
+    /// destroy.
+    fn take_destructured_element(
+        &mut self,
+        raw: Reg,
+        extraction: &CheckedTupleUnpackElement,
+        location: SourceSpan,
+    ) -> Reg {
+        let address_space = extraction.reference.as_ref().map_or(
+            mojito_types::types::AddressSpaceSlot::GENERIC,
+            |reference| reference.address_space.clone(),
+        );
+        let pointer_ty = Ty::pointer(
+            extraction.ty.clone(),
+            mojito_types::origin::Origin::Untracked { mutable: true },
+            &mojito_types::origin::Mutability::Mutable,
+            address_space,
+        );
+        let pointer = self.fresh_typed(location.clone(), None, pointer_ty);
+        self.emit(MirInstr::PointerConvert {
+            dest: pointer,
+            value: raw,
+        });
+        let index = self.fresh_typed(location.clone(), None, Ty::int());
+        self.emit(MirInstr::Const {
+            dest: index,
+            k: Const::Int(0),
+        });
+        let taken = self.fresh_typed(location, None, extraction.ty.clone());
+        self.emit(MirInstr::PointerStorageTake {
+            dest: taken,
+            pointer,
+            index,
+            element: extraction.ty.clone(),
+        });
+        taken
+    }
+
     fn destructured_reference_place(
         &mut self,
         handle: Reg,

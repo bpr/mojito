@@ -1527,6 +1527,13 @@ pub struct CheckedTupleUnpackElement {
     /// origin-bearing value), so its binding inherits the unpacked value's
     /// loans the way an ordinary binding of the whole value does.
     pub carries_loans: bool,
+    /// The element is taken out of the owned tuple rather than copied
+    /// through its reference, as upstream's `TupleNode::getConsumedElements`
+    /// steals each element of an rvalue tuple whose target level binds no
+    /// reference: the element's owner becomes its target, a discard
+    /// destroys it, and the tuple's own storage is then marked destroyed.
+    #[serde(default)]
+    pub consumed: bool,
     /// The plan for the element's own elements when the target nests a
     /// tuple there; empty for a leaf target.
     #[serde(default)]

@@ -7,7 +7,10 @@
 //! typed against the leaves' types, and a nominal subscript leaf with a
 //! setter is upstream's `SubscriptDLValue`: its element is passed to
 //! `__setitem__` after the value, its receiver and indices evaluated with
-//! the other destinations before it.
+//! the other destinations before it. An owned rvalue tuple gives its
+//! elements up, as upstream's `TupleDLValue::emitStore` steals them, at
+//! each level whose target binds no reference: each element is taken
+//! into its target, a `_` destroys its own, and nothing is copied.
 //!
 //! A sequence target is upstream's list-pattern store, a straight line of
 //! ordinary calls and stores, so it is a checked desugar (`desugar.rs`)
@@ -93,27 +96,22 @@ impl Checker {
         // A temporary `Tuple` lives in a hidden slot for the statement, and
         // its elements are read through references into it, as a place's
         // are. The slot's owner is the root of each element reference the
-        // plan records.
+        // plan records. An owned one whose target binds no reference at its
+        // level gives its elements up instead (see `temporary_source`).
         let mut temporary = None;
+        let mut consumed = false;
         let source = match source {
             None if served && !place => {
                 let owner = self.fresh_owner()?;
                 temporary = Some(owner);
-                Some(RefTy {
-                    referent: vt.clone(),
-                    origin: Origin::Place(OriginPlace {
-                        root: owner,
-                        path: Vec::new(),
-                    }),
-                    mutability: Mutability::Immutable,
-                    address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                })
+                consumed = self.infer_reference_value(value).is_none() && !binds_reference(items);
+                Some(temporary_source(owner, &vt, consumed))
             }
             source => source,
         };
         let mut leaves = Vec::new();
         let mut plan =
-            self.destructure_elements(items, &vt, source.as_ref(), value, &mut leaves)?;
+            self.destructure_elements(items, &vt, source.as_ref(), consumed, value, &mut leaves)?;
         if let Some(owner) = temporary {
             for element in &mut plan {
                 element.temporary = Some(owner);
@@ -513,13 +511,16 @@ impl Checker {
     /// The plan for the elements of a tuple-typed value `vt`, read through
     /// `source` when it has storage, with each of `items` applied to its
     /// element and each declared leaf's binding appended to `leaves` in the
-    /// target's pre-order. `value` is the expression the tuple came from,
-    /// for the outward-store check.
+    /// target's pre-order. `consumed` when the tuple is owned and `items`
+    /// bind no reference, so each element is taken out of it rather than
+    /// copied. `value` is the expression the tuple came from, for the
+    /// outward-store check.
     fn destructure_elements(
         &mut self,
         items: &[DestructureTarget],
         vt: &Ty,
         source: Option<&RefTy>,
+        consumed: bool,
         value: &Expr,
         leaves: &mut Vec<DeclaredLeaf>,
     ) -> Result<Vec<CheckedTupleUnpackElement>, TypeError> {
@@ -539,6 +540,11 @@ impl Checker {
         }
         let elems = elems.into_iter().cloned().collect::<Vec<_>>();
         let mut plan = self.tuple_unpack_plan(vt, source)?;
+        // A reference-valued element forwards its own handle, which owns
+        // nothing to take.
+        for (element, elem) in plan.iter_mut().zip(&elems) {
+            element.consumed = consumed && !matches!(elem.kind(), TyKind::Ref(_));
+        }
         for (index, (item, (element, elem))) in
             items.iter().zip(plan.iter_mut().zip(&elems)).enumerate()
         {
@@ -551,13 +557,35 @@ impl Checker {
             match &item.kind {
                 // `_` discards its element (no binding, no read).
                 DestructureTargetKind::Discard => {}
+                // A nested tuple is read through the element's reference (a
+                // place's or the temporary's) when it has one. A taken
+                // element is owned, so its own elements are taken in turn,
+                // unless its level binds a reference: then it is held in a
+                // temporary of its own, as upstream decays the stolen
+                // element to a borrowed value, and read through that.
+                DestructureTargetKind::Tuple(inner)
+                    if element.consumed && binds_reference(inner) =>
+                {
+                    let owner = self.fresh_owner()?;
+                    let source = temporary_source(owner, &element.ty, false);
+                    element.elements = self.destructure_elements(
+                        inner,
+                        &element.ty,
+                        Some(&source),
+                        false,
+                        element_value,
+                        leaves,
+                    )?;
+                    for inner in &mut element.elements {
+                        inner.temporary = Some(owner);
+                    }
+                }
                 DestructureTargetKind::Tuple(inner) => {
-                    // A nested tuple is read through the element's reference
-                    // (a place's or the temporary's) when it has one.
                     element.elements = self.destructure_elements(
                         inner,
                         &element.ty,
                         element.reference.as_ref(),
+                        element.consumed,
                         element_value,
                         leaves,
                     )?;
@@ -603,9 +631,9 @@ impl Checker {
     }
 
     /// A named target owns a copy of the element a place keeps, so the
-    /// element must copy implicitly.
+    /// element must copy implicitly; a taken element is its own.
     fn require_element_copy(&self, element: &CheckedTupleUnpackElement) -> Result<(), TypeError> {
-        if element.reference.is_none() {
+        if element.reference.is_none() || element.consumed {
             return Ok(());
         }
         let context = "unpacking a Tuple place copies each element".to_string();
@@ -750,6 +778,40 @@ impl Checker {
             self.record_at(place.source_span()).binding_ty = Some(existing);
         }
         Ok(())
+    }
+}
+
+/// Whether one of `items` binds a reference to its element (`ref r`, or a
+/// loop target's bare name), which keeps the tuple's storage alive, so
+/// upstream's `TupleDLValue::emitStore` takes no element out of it.
+fn binds_reference(items: &[DestructureTarget]) -> bool {
+    items.iter().any(|item| {
+        matches!(
+            item.kind,
+            DestructureTargetKind::Declare {
+                mode: BindingMode::Ref | BindingMode::Immutable,
+                ..
+            }
+        )
+    })
+}
+
+/// The reference a temporary tuple of type `vt` held under `owner` is read
+/// through: mutable when its elements are `consumed`, taken out of the
+/// owned value as upstream's subscript of an owned rvalue is.
+fn temporary_source(owner: mojito_types::origin::OwnerId, vt: &Ty, consumed: bool) -> RefTy {
+    RefTy {
+        referent: vt.clone(),
+        origin: Origin::Place(OriginPlace {
+            root: owner,
+            path: Vec::new(),
+        }),
+        mutability: if consumed {
+            Mutability::Mutable
+        } else {
+            Mutability::Immutable
+        },
+        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
     }
 }
 

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2940**.
+Next free ID: **R2941**.
 
 ## Ordered Work
 
@@ -1347,15 +1347,19 @@ Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2902 `var (x, y) = (a^, b^)` copies the transferred elements
-  instead of moving them**
+- [ ] **R2940 A temporary a `ref` keeps alive is destroyed out of the
+  pin's order beside a local that dies at the same point**
 
-  Since upstream `12e1b5a37c` (2026-11-07), a tuple of transferred values
-  destructures into a `var` pattern without copies, including `Movable`
-  types that are not `Copyable`. Mojito rejects it with "cannot copy
-  non-Copyable type 'N' (unpacking a Tuple place copies each element)".
-  - Probe: a `Movable` struct `N`, then `var (x, y) = (a^, b^)` and
-    `print(x.v, y.v)`.
+  Drop elaboration orders the deaths at one point differently from
+  upstream's destructor insertion when one of them is a materialized
+  temporary a `ref` binding extends. The order is reversed in both
+  directions, so the rule is not simply reverse declaration order.
+  - Probe: `ref a = make(1)` then `var b = D(2)` and `print(a.v, b.v)`,
+    where `D.__deinit__` prints. The pin prints `del 2` then `del 1`;
+    Mojito prints `del 1` then `del 2`.
+  - Probe: `(ref c, var d) = (D(3), D(4))` with `D` `ImplicitlyCopyable`,
+    then `print(c.v, d.v)`. The pin destroys the hidden tuple (`del 3`,
+    `del 4`) before the copied `d`; Mojito destroys `d` first.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

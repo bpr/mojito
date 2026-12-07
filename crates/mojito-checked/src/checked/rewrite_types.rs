@@ -500,6 +500,7 @@ impl RewriteTypes for CheckedTupleUnpackElement {
             temporary: _,
             reference,
             carries_loans: _,
+            consumed: _,
             elements: _,
         } = self;
         ty.rewrite_types(rewrite);

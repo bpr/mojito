@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Destructuring an owned rvalue tuple moves its elements into the
+  targets instead of copying them, as at the pin: `var (x, y) = (a^, b^)`
+  accepts a `Movable` type that is not `Copyable`, `var (a, b) = make()`
+  and `x, y = t^` copy nothing, and a `_` element is destroyed at the
+  statement. A target level that binds a `ref` still copies its other
+  elements, as upstream does (R2902).
 - A struct parameter or `comptime` member read through a call result
   runs the call again, as at the pin: `make().n` and
   `Int(make_vector().length)` print what `make` and `make_vector` print,

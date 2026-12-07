@@ -5064,8 +5064,8 @@ def main():
 
 #[test]
 fn copy_of_reference_read_passes_the_reference() {
-    // A copy of a value read through a reference (a tuple element's `ref`
-    // accessor under destructuring) and a copy of a slot both call
+    // A copy of a value read through a reference (a tuple place's element
+    // `ref` accessor under destructuring) and a copy of a slot both call
     // `__copyinit__` with a reference, as upstream's `copy: Self` takes the
     // source's `!lit.ref`.
     let source = r#"
@@ -5074,7 +5074,8 @@ def pair() -> Tuple[String, String]:
     return (String("left"), String("right"))
 
 def main():
-    var a, b = pair()
+    var p = pair()
+    var a, b = p
     var c = a
     print(a, b, c)
 "#;

@@ -422,6 +422,7 @@ assets/ok/dependent_struct_value_parameter.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/destructure_evaluation_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_list_wrong_length_raises.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_nested_targets.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/destructure_rvalue_tuple_moves.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_sequence_targets.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_starred_slice.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_subscript_targets.mojo	-	ineligible	no-scalar-entry-shape

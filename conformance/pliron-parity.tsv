@@ -423,6 +423,7 @@ assets/ok/dependent_struct_value_parameter.mojo	main	exe-differential	sanitized
 assets/ok/destructure_evaluation_order.mojo	main	exe-differential	sanitized
 assets/ok/destructure_list_wrong_length_raises.mojo	main	exe-differential	sanitized
 assets/ok/destructure_nested_targets.mojo	main	exe-differential	sanitized
+assets/ok/destructure_rvalue_tuple_moves.mojo	main	exe-differential	sanitized
 assets/ok/destructure_sequence_targets.mojo	main	exe-differential	sanitized
 assets/ok/destructure_starred_slice.mojo	main	exe-differential	sanitized
 assets/ok/destructure_subscript_targets.mojo	main	exe-differential	sanitized

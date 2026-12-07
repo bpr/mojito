@@ -1208,6 +1208,7 @@ impl Checker {
                 temporary: None,
                 reference: None,
                 carries_loans: false,
+                consumed: false,
                 elements: Vec::new(),
             })
             .collect::<Vec<_>>();

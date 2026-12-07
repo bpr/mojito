@@ -200,18 +200,15 @@ fn whole_replacement_through_reference_invalidates_nested_interiors() {
 }
 
 #[test]
-fn unpack_replacement_of_a_collection_is_an_implicit_copy() {
-    // Unpacking copies each element out of the tuple, so a `List` element
-    // cannot replace a collection through a tuple target, as at the pin;
-    // `replacing_a_collection_invalidates_its_old_interiors` covers the
-    // whole replacement itself.
+fn unpack_replacement_of_a_collection_invalidates_its_old_interiors() {
+    // An rvalue tuple gives its elements up, so a `List` element replaces a
+    // collection through a tuple target without a copy, and a reference
+    // into the old collection expires there, as at the pin.
     let src = "def main():\n    var values: List[Int] = [10, 20, 30]\n    var count = 0\n    var fresh: List[Int] = [40, 50]\n    ref first = values[0]\n    values, count = (fresh^, 2)\n    print(first, count)\n";
-    let program = elaborate(parse(src).expect("parse error")).expect("comptime error");
-    let result = check(&program);
-    assert!(
-        matches!(&result, Err(mojito::TypeError::ImplicitCopy { ty, .. }) if ty == "List[Int]"),
-        "got {result:?}"
-    );
+    assert!(matches!(
+        own(src),
+        Err(OwnershipError::InvalidatedInteriorReference { .. })
+    ));
 }
 
 #[test]
