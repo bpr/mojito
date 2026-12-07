@@ -3,7 +3,8 @@
 # the payload's too, because `MaybeUninit` conforms to `Deinitable` only where
 # the payload is trivially deinitable. (Negative conforms_to shapes over
 # struct payloads hit the pre-existing comptime Index-vs-TypeApply gap and are
-# pinned by the type_error fixtures instead.)
+# pinned by the type_error fixtures instead.) `Tuple`'s triviality is its
+# elements', decided by the same kind of member over its element pack.
 from std.memory import MaybeUninit
 from std.traits import (
     IsTriviallyCopyable,
@@ -24,3 +25,7 @@ def main():
         print("string deinit nontrivial")
     comptime if conforms_to(MaybeUninit[Int], RegisterPassable):
         print("int register passable")
+    comptime if IsTriviallyCopyable[Tuple[Int, Int]]:
+        print("int tuple copy trivial")
+    comptime if not IsTriviallyCopyable[Tuple[Int, String]]:
+        print("string tuple copy nontrivial")

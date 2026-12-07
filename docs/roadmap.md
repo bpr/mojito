@@ -2815,18 +2815,6 @@ Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2936 `MaybeUninit[Int]` is no longer trivially copyable or
-  movable**
-
-  `assets/ok/maybe_uninit_predicates.mojo` prints `int copy trivial` and
-  `int move trivial` at both pins, and Mojito now skips both lines: its
-  `IsTriviallyCopyable[MaybeUninit[Int]]` and
-  `IsTriviallyMovable[MaybeUninit[Int]]` are `False`.
-  - A regression since the 2026-11-15 re-pin, when the `run` case
-    `maybe-uninit-predicates` passed.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2937 A call whose result only feeds a `SIMD`'s `length` is no
   longer run**
 

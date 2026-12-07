@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `IsTriviallyCopyable[MaybeUninit[Int]]` and
+  `IsTriviallyMovable[MaybeUninit[Int]]` are `True` again, as at the pin:
+  a struct member read at closed arguments now answers each
+  `conforms_to`, `IsTrivially*`, or pack proposition those arguments
+  close (`IsTriviallyMovable[Self.T]` at `T = Int`), and binds a pack
+  spelled element by element, so `Tuple[Int, Int]` and `Array[Int8, 4]`
+  are trivially copyable too and `Tuple[Int, Int].__copy_ctor_is_trivial`
+  no longer stops MIR with an unbound `Ts` (R2936).
 - An augmented assignment through a subscript whose accessor takes its
   index `mut` or `ref` (`box[index] += 2` with `def __getitem__(self, mut
   index: Int)`) passes MIR verification again: every subscript accessor

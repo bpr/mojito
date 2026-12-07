@@ -7156,7 +7156,12 @@ impl Checker {
     }
 
     /// A struct's value member at the application's arguments: its binders
-    /// replaced, so a closed application folds (`Self.n + 1` at `n = 4`).
+    /// replaced, a pack spelled element by element (`Tuple[Int, Bool]`)
+    /// binding its list, so a closed application folds (`Self.n + 1` at
+    /// `n = 4`). Each `conforms_to`, `IsTrivially*`, or pack proposition the
+    /// arguments close is answered, as upstream's elaborator folds the
+    /// queries over a concrete type (`IsTriviallyMovable[Self.T]` at
+    /// `T = Int`).
     pub(super) fn struct_member_at(
         &self,
         info: &StructInfo,
@@ -7165,19 +7170,68 @@ impl Checker {
     ) -> Result<ParamExpr, TypeError> {
         let context = &self.param_context;
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
-        self.bind_declared(
-            &mut bindings,
-            &info.decls(),
-            &info.view_arguments(arguments),
-        )?;
+        let decls = info.decls();
+        let view = info.view_arguments(arguments);
+        let declared = mojito_types::types::lone_pack_arguments(&decls, &view);
+        self.bind_declared(&mut bindings, &decls, declared.as_deref().unwrap_or(&view))?;
         let value = context.intern(value);
         context
             .replace(&value, &bindings)
             .and_then(|replaced| context.fold(&replaced))
+            .and_then(|folded| {
+                context.answer_propositions(&folded, &mut |node| self.closed_proposition(node))
+            })
             .map(|folded| {
                 context.bind_value_origins(folded, &struct_origin_bindings(info, arguments))
             })
             .map_err(param_error)
+    }
+
+    /// The answer to a `conforms_to`, `IsTrivially*`, or pack proposition
+    /// whose subject is a closed type or a list of closed types, decided as
+    /// the checker decides the spelled query; `None` for an open subject or
+    /// any other node.
+    fn closed_proposition(&self, node: &ParamExpr) -> Option<bool> {
+        use mojito_types::param_expr::PackQuery;
+        let is_closed = |ty: &Ty| self.conformance_subject(ty).is_none();
+        let closed = |subject: &ParamExpr| subject.as_type().filter(|ty| is_closed(ty)).cloned();
+        match node.kind() {
+            ParamKind::Trivial { lifecycle, subject } => {
+                closed(subject).map(|ty| self.is_trivially(*lifecycle, &ty))
+            }
+            ParamKind::Conforms {
+                subject,
+                trait_name,
+            } => match self.conformance(&closed(subject)?, trait_name) {
+                Conformance::Unknown => None,
+                answer => Some(answer.is_proven()),
+            },
+            ParamKind::PackQuery { pack, query } => {
+                let types = pack
+                    .type_list_elements()
+                    .filter(|types| types.iter().all(is_closed))?;
+                match query {
+                    PackQuery::Conforms(trait_name) => {
+                        Some(types.iter().all(|ty| self.conforms_to(ty, trait_name)))
+                    }
+                    PackQuery::Predicate { predicate, all } => {
+                        let mut holds = types
+                            .iter()
+                            .map(|ty| self.eval_pack_predicate(predicate, ty));
+                        Some(if *all {
+                            holds.all(|held| held)
+                        } else {
+                            holds.any(|held| held)
+                        })
+                    }
+                    PackQuery::Contains(element) => {
+                        closed(element).map(|needle| types.contains(&needle))
+                    }
+                    PackQuery::Length | PackQuery::IndexOf(_) => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The argument a struct application `arguments` holds at its value or
