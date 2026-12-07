@@ -337,8 +337,10 @@ pub(super) fn loan_accesses(
         |access: &mojito_mir::mir::MirCaptureAccess, marker: Reg, through: Option<VarId>| {
             let mut place = MirPlace::root(access.root, None);
             place.through = through;
-            // A concrete field prefix improves precision. Abstract indices and
-            // interior-storage markers collapse to their owner prefix, which is the
+            // A concrete field prefix improves precision. Abstract indices,
+            // element projections (an access to the whole base, as
+            // upstream's `CheckLifetimes` treats one), and interior-storage
+            // markers collapse to their owner prefix, which is the
             // conservative overlap relation required for call-side effects.
             for segment in &access.path {
                 match segment {
@@ -346,6 +348,7 @@ pub(super) fn loan_accesses(
                         place.proj.push(Proj::Field(field.clone()));
                     }
                     mojito_types::origin::OriginSeg::AnyIndex
+                    | mojito_types::origin::OriginSeg::Element(_)
                     | mojito_types::origin::OriginSeg::Interior(_)
                     | mojito_types::origin::OriginSeg::Subtree => break,
                 }

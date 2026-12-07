@@ -4317,7 +4317,7 @@ fn list_element_references_lower_with_interior_generation_metadata() {
                     .path
                     .iter()
                     .any(
-                        |segment| matches!(segment, OriginSeg::Interior(name) if name.known() == Some("element")),
+                        |segment| matches!(segment, OriginSeg::Interior(name) if name.known().map(String::as_str) == Some("element")),
                     )
                     .then_some((index, *reference, origin.root))
             }),
@@ -5448,7 +5448,7 @@ fn borrowed_list_iteration_lowers_a_reference_bind_and_interior_loan() {
                                 && loan.interior.as_ref().is_some_and(|origin| {
                                     origin.path.iter().any(|segment| matches!(
                                         segment,
-                                        OriginSeg::Interior(name) if name.known() == Some("element")
+                                        OriginSeg::Interior(name) if name.known().map(String::as_str) == Some("element")
                                     ))
                                 })
                         })
@@ -5596,7 +5596,7 @@ fn borrowed_comprehension_sources_lower_like_statement_loops() {
                                 && loan.interior.as_ref().is_some_and(|origin| {
                                     origin.path.iter().any(|segment| matches!(
                                         segment,
-                                        OriginSeg::Interior(name) if name.known() == Some("element")
+                                        OriginSeg::Interior(name) if name.known().map(String::as_str) == Some("element")
                                     ))
                                 })
                         })
@@ -5711,7 +5711,7 @@ fn reference_row_iteration_loans_keep_the_invalidation_owner_domain() {
                     .path
                     .iter()
                     .filter(
-                        |segment| matches!(segment, OriginSeg::Interior(name) if name.known() == Some("element")),
+                        |segment| matches!(segment, OriginSeg::Interior(name) if name.known().map(String::as_str) == Some("element")),
                     )
                     .count()
                     == 2
@@ -5800,7 +5800,7 @@ fn reference_list_iteration_lowers_through_the_generic_protocol() {
                 && loans.iter().any(|loan| loan.interior.as_ref().is_some_and(|origin| {
                     origin.path.iter().any(|segment| matches!(
                         segment,
-                        OriginSeg::Interior(name) if name.known() == Some("element")
+                        OriginSeg::Interior(name) if name.known().map(String::as_str) == Some("element")
                     ))
                 }))
     )));
@@ -6462,7 +6462,7 @@ fn union_interior_return_keeps_every_possible_generation() {
             origin
                 .path
                 .iter()
-                .any(|segment| matches!(segment, OriginSeg::Interior(name) if name.known() == Some("element")))
+                .any(|segment| matches!(segment, OriginSeg::Interior(name) if name.known().map(String::as_str) == Some("element")))
                 .then_some(origin.root)
         })
         .collect();

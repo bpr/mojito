@@ -4639,8 +4639,8 @@ impl MethodInstantiation {
         reference: mojito_types::origin::RefSig,
     ) -> mojito_types::origin::RefSig {
         let offset = enclosing.iter().filter(|decl| !decl.is_pack_list()).count();
-        origins::bind_ref_sig_tags(reference, &|index| {
-            origins::declared_interior_tag(
+        origins::bind_ref_sig_operands(reference, &|index| {
+            origins::declared_projection_operand(
                 &sig.declared,
                 &self.declared,
                 index.checked_sub(offset)?,

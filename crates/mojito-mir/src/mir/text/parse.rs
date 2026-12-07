@@ -15,9 +15,9 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::SourceSpan;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{
-    CallableEnvironment, CaptureAccess, CaptureOrigin, CaptureOriginSet, InteriorTag, Mutability,
-    Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId, RefSig, RefTy, SigMutability,
-    SigOrigin,
+    CallableEnvironment, CaptureAccess, CaptureOrigin, CaptureOriginSet, ElementIndex, InteriorTag,
+    Mutability, Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId, RefSig, RefTy,
+    SigMutability, SigOrigin,
 };
 use mojito_types::param_expr::{
     MetaTy, PackQuery, ParamContext, ParamExpr, ParamId, ParamOp, ParamRef,

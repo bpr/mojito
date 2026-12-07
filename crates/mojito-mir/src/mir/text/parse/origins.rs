@@ -29,6 +29,20 @@ impl Decoder {
                 "interior_binder" => self
                     .uint(inner)
                     .map(|index| OriginSeg::Interior(InteriorTag::Binder(index))),
+                // Schema 1.266: upstream's `#lit.origin.element` projection.
+                "element" => self
+                    .int64(inner)
+                    .map(|index| OriginSeg::Element(ElementIndex::Known(index))),
+                "element_expr" => {
+                    let index = self.param_expr(inner)?;
+                    ElementIndex::of(index)
+                        .map(OriginSeg::Element)
+                        .map_err(|error| self.error(value.span, format!("element index: {error}")))
+                        .ok()
+                }
+                "element_binder" => self
+                    .uint(inner)
+                    .map(|index| OriginSeg::Element(ElementIndex::Binder(index))),
                 other => {
                     self.error(value.span, format!("unknown origin segment `{other}`"));
                     None

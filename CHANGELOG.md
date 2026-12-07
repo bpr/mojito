@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Two distinct elements of one tuple may be passed `mut` at once, as at
+  the pin: `swap_add(t[0], t[1])`, `t[0] += t[1]`, and `self.p[0]` beside
+  `self.p[1]` run instead of failing with "'t' is borrowed mutably and
+  also used at the same call". `Tuple.__getitem_param__` and
+  `VariadicPack.__getitem_param__` now return upstream's element origin
+  (`Origin._get_element`, `#lit.origin.element`), and the call-site
+  exclusivity check reads the element off the accessor's result. The
+  same element twice stays an error, and parametric indices compare as
+  the pin compares them (R2903).
 - Destructuring an owned rvalue tuple moves its elements into the
   targets instead of copying them, as at the pin: `var (x, y) = (a^, b^)`
   accepts a `Movable` type that is not `Copyable`, `var (a, b) = make()`

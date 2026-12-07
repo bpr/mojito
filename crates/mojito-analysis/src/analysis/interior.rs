@@ -336,16 +336,20 @@ pub(super) fn interior_origin_invalidated_by(
     if !subtree && base.path.len() > origin.path.len() {
         return false;
     }
+    // An element projection is an access to its whole base, as upstream's
+    // `CheckLifetimes` treats one, so it matches any segment.
     let prefix_matches = base.path.iter().zip(&origin.path).all(|(left, right)| {
         left == right
             || matches!(
                 left,
                 mojito_types::origin::OriginSeg::AnyIndex
+                    | mojito_types::origin::OriginSeg::Element(_)
                     | mojito_types::origin::OriginSeg::Subtree
             )
             || matches!(
                 right,
                 mojito_types::origin::OriginSeg::AnyIndex
+                    | mojito_types::origin::OriginSeg::Element(_)
                     | mojito_types::origin::OriginSeg::Subtree
             )
     });
@@ -613,6 +617,11 @@ pub(super) fn interior_origin_display(f: &MirFunction, origin: &MirInteriorOrigi
             mojito_types::origin::OriginSeg::Interior(tag) => {
                 display.push('[');
                 display.push_str(&tag.subscript());
+                display.push(']');
+            }
+            mojito_types::origin::OriginSeg::Element(index) => {
+                display.push_str(".[");
+                display.push_str(&index.subscript());
                 display.push(']');
             }
             mojito_types::origin::OriginSeg::Subtree => display.push('~'),

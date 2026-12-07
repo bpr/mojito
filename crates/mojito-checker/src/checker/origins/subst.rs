@@ -282,9 +282,8 @@ pub(in crate::checker) fn lower_sig_origin_expression(
     if let Some((receiver, _)) = origin_mut_cast_syntax(expression) {
         return lower_sig_origin_expression(receiver, decls, params, struct_params, values);
     }
-    if let Some(OriginProjection { base, tag }) = values.projection(expression) {
-        let tag = tag.ok_or_else(|| reject_subtree_origin_here("a reference origin clause"))?;
-        let tag = lower_sig_interior_tag(tag, decls)?;
+    if let Some(OriginProjection { base, kind }) = values.projection(expression) {
+        let segment = lower_sig_projection(kind, decls)?;
         return Ok(SigOrigin::Projected(
             Box::new(lower_sig_origin_expression(
                 base,
@@ -293,7 +292,7 @@ pub(in crate::checker) fn lower_sig_origin_expression(
                 struct_params,
                 values,
             )?),
-            vec![mojito_types::origin::OriginSeg::Interior(tag)],
+            vec![segment],
         ));
     }
     if let Some(application) = values.application(expression) {
@@ -391,13 +390,14 @@ pub(in crate::checker) fn project_sig_origin(
             .map(|segment| match segment {
                 PlaceSeg::Field(name) => mojito_types::origin::OriginSeg::Field(name.clone()),
                 PlaceSeg::Index => mojito_types::origin::OriginSeg::AnyIndex,
+                PlaceSeg::Element(index) => mojito_types::origin::OriginSeg::Element(index.clone()),
             })
             .collect(),
     )
 }
 
 /// `origin` with a signature projection's `path` applied: a place takes the
-/// path, and a binder or the receiver keeps an interior or subtree
+/// path, and a binder or the receiver keeps an interior, element, or subtree
 /// projection (`Self.o._get_owned_interior["element"]`), as upstream's
 /// `#lit.interior.origin` over a binder names storage distinct from the
 /// binder. A field path over a binder (`origin_of(o_ref.field)`) stays the
@@ -418,9 +418,12 @@ pub(in crate::checker) fn project_origin(
                 .map(|member| project_origin(member, path)),
         ),
         other
-            if path
-                .iter()
-                .all(|segment| matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree)) =>
+            if path.iter().all(|segment| {
+                matches!(
+                    segment,
+                    OriginSeg::Interior(_) | OriginSeg::Element(_) | OriginSeg::Subtree
+                )
+            }) =>
         {
             other.reprojected(path)
         }
@@ -714,26 +717,36 @@ pub(in crate::checker) fn bind_sig_origin(
     }
 }
 
-/// `signature` with each interior tag naming a declared binder
-/// ([`InteriorTag::Binder`](mojito_types::origin::InteriorTag::Binder))
-/// replaced by the tag `bound` binds it to, as upstream's call substitutes
-/// `name` in `#lit.interior.origin<o, name.value>`; a binder `bound`
-/// leaves open keeps its index.
-pub(in crate::checker) fn bind_ref_sig_tags(
+/// `signature` with each interior tag and element index naming a declared
+/// binder ([`ProjectionOperand::Binder`](mojito_types::origin::ProjectionOperand::Binder))
+/// replaced by the operand `bound` binds it to, as upstream's call
+/// substitutes `name` in `#lit.interior.origin<o, name.value>` and `index`
+/// in `#lit.origin.element<o, index>`; a binder `bound` leaves open, or
+/// binds to a value of another type, keeps its index.
+pub(in crate::checker) fn bind_ref_sig_operands(
     mut signature: mojito_types::origin::RefSig,
-    bound: &dyn Fn(usize) -> Option<mojito_types::origin::InteriorTag>,
+    bound: &dyn Fn(usize) -> Option<ParamExpr>,
 ) -> mojito_types::origin::RefSig {
-    use mojito_types::origin::{InteriorTag, OriginSeg, SigOrigin};
-    fn bind(origin: &mut SigOrigin, bound: &dyn Fn(usize) -> Option<InteriorTag>) {
+    use mojito_types::origin::{OriginSeg, ProjectionKey, ProjectionOperand, SigOrigin};
+    fn close<K: ProjectionKey>(
+        operand: &mut ProjectionOperand<K>,
+        bound: &dyn Fn(usize) -> Option<ParamExpr>,
+    ) {
+        if let ProjectionOperand::Binder(index) = *operand
+            && let Some(closed) = bound(index).and_then(|value| ProjectionOperand::of(value).ok())
+        {
+            *operand = closed;
+        }
+    }
+    fn bind(origin: &mut SigOrigin, bound: &dyn Fn(usize) -> Option<ParamExpr>) {
         match origin {
             SigOrigin::Projected(base, path) => {
                 bind(base, bound);
                 for segment in path {
-                    if let OriginSeg::Interior(tag @ InteriorTag::Binder(_)) = segment
-                        && let InteriorTag::Binder(index) = *tag
-                        && let Some(closed) = bound(index)
-                    {
-                        *tag = closed;
+                    match segment {
+                        OriginSeg::Interior(tag) => close::<String>(tag, bound),
+                        OriginSeg::Element(index) => close::<i64>(index, bound),
+                        _ => {}
                     }
                 }
             }
@@ -749,21 +762,21 @@ pub(in crate::checker) fn bind_ref_sig_tags(
     signature
 }
 
-/// The interior tag a call's declared argument binds the binder a
-/// contract's [`InteriorTag::Binder`](mojito_types::origin::InteriorTag::Binder)
+/// The value a call's declared argument binds the binder a contract's
+/// [`ProjectionOperand::Binder`](mojito_types::origin::ProjectionOperand::Binder)
 /// `index` names: `declared` holds one argument per binder of `decls`.
-/// `None` for an argument that is no `StringLiteral` value.
-pub(in crate::checker) fn declared_interior_tag(
+/// `None` for an argument that is no value.
+pub(in crate::checker) fn declared_projection_operand(
     decls: &[ParamDecl],
     declared: &[TyArg],
     index: usize,
-) -> Option<mojito_types::origin::InteriorTag> {
+) -> Option<ParamExpr> {
     let binder = sig_interior_tag_decl(decls, index)?;
     let position = decls.iter().position(|decl| decl.id() == binder.id())?;
     let TyArg::Val(value) = declared.get(position)? else {
         return None;
     };
-    mojito_types::origin::InteriorTag::of(value.clone()).ok()
+    Some(value.clone())
 }
 
 pub(in crate::checker) fn sig_origin_has_bound(
@@ -1212,14 +1225,21 @@ pub(in crate::checker) fn origin_converts_to(
 /// element segment at its position, a declared `_subtree` covers the places
 /// beneath its base, an untracked declared origin accepts any reference, and
 /// a mutability cast (`ImmOrigin(o)`) names the storage of the origin it casts.
+/// An origin covers the element projections derived from it (upstream's
+/// `OriginType::covers` through `isSpecializedOriginWithin`): `t[0]` returns
+/// at `ref[t]`.
 pub(in crate::checker) fn origin_is_declared(
     actual: &mojito_types::origin::Origin,
     declared: &mojito_types::origin::Origin,
 ) -> bool {
     use mojito_types::origin::{Origin, OriginSeg};
     let same_segment = |actual: &OriginSeg, declared: &OriginSeg| {
-        let element =
-            |segment: &OriginSeg| matches!(segment, OriginSeg::AnyIndex | OriginSeg::Interior(_));
+        let element = |segment: &OriginSeg| {
+            matches!(
+                segment,
+                OriginSeg::AnyIndex | OriginSeg::Element(_) | OriginSeg::Interior(_)
+            )
+        };
         actual == declared
             || (matches!(actual, OriginSeg::AnyIndex) && element(declared))
             || (matches!(declared, OriginSeg::AnyIndex) && element(actual))
@@ -1242,14 +1262,31 @@ pub(in crate::checker) fn origin_is_declared(
             .any(|member| origin_is_declared(actual, member)),
         (_, declared) if declared.is_untracked() => true,
         (Origin::Place(actual), Origin::Place(declared)) => {
-            actual.root == declared.root
-                && match declared.path.split_last() {
-                    Some((OriginSeg::Subtree, base)) => actual
-                        .path
-                        .get(..base.len())
-                        .is_some_and(|prefix| same_path(prefix, base)),
-                    _ => same_path(&actual.path, &declared.path),
-                }
+            if actual.root != declared.root {
+                return false;
+            }
+            if let Some((OriginSeg::Subtree, base)) = declared.path.split_last() {
+                return actual
+                    .path
+                    .get(..base.len())
+                    .is_some_and(|prefix| same_path(prefix, base));
+            }
+            let elements = actual
+                .path
+                .iter()
+                .rev()
+                .take_while(|segment| matches!(segment, OriginSeg::Element(_)))
+                .count();
+            (0..=elements).any(|dropped| {
+                same_path(&actual.path[..actual.path.len() - dropped], &declared.path)
+            })
+        }
+        (Origin::Projected(base, path), _)
+            if path
+                .iter()
+                .all(|segment| matches!(segment, OriginSeg::Element(_))) =>
+        {
+            actual == declared || origin_is_declared(base, declared)
         }
         _ => actual == declared,
     }

@@ -28,7 +28,7 @@ pub(super) const fn parameter_is_writable(convention: &Option<ArgConvention>) ->
 impl Checker {
     /// Record how a selected call's read parameters bind their arguments:
     /// the place arguments it may borrow instead of copying
-    /// ([`borrowable_read_arguments`]) and the owned temporaries it borrows,
+    /// ([`Self::borrowable_read_arguments`]) and the owned temporaries it borrows,
     /// which the caller destroys once the call returns
     /// ([`read_temporary_arguments`]). The arguments a read `*args`
     /// collector gathers bind the same way, and so does a temporary
@@ -53,15 +53,6 @@ impl Checker {
                     facts.implicit_conversion.is_some() || facts.index_normalization.is_some()
                 })
         };
-        let read_place = |arg: &Expr| {
-            if self.infer_reference_value(arg).is_some() {
-                ReadPlace::ReferenceResult
-            } else if self.designates_place(arg) {
-                ReadPlace::Place
-            } else {
-                ReadPlace::Value
-            }
-        };
         let collected = gathered.read();
         // A slice literal is no place or temporary read: the initializer
         // it calls builds the argument ([`ExprKind::SliceLiteral`]).
@@ -82,17 +73,10 @@ impl Checker {
         {
             self.borrowed_reference_receivers.borrow_mut().insert(span);
         }
-        for span in borrowable_read_arguments(
-            slots,
-            conventions,
-            collected,
-            args,
-            kwargs,
-            receiver,
-            read_place,
-        )
-        .into_iter()
-        .filter(occurs)
+        for span in self
+            .borrowable_read_arguments(slots, conventions, collected, args, kwargs, receiver)
+            .into_iter()
+            .filter(occurs)
         {
             self.record_at(span).borrowed_read_call_place = true;
         }
@@ -588,119 +572,252 @@ pub(super) fn walrus_destination(e: &Expr) -> Option<&Expr> {
     }
 }
 
-/// The root variable of a place expression (`p` for `p`, `p.a.b`, `p.items[i]`),
-/// or `None` if the expression isn't rooted at a variable. A `mut`/shared borrow of
-/// a place borrows its root, so the borrow checker keys on this.
-/// Mojo's within-call mutable-XOR-shared rule is **place-sensitive**
-/// (field-aware). An argument accesses its place either **exclusively** (a
-/// `mut`/effectively mutable `ref` borrow, or a `^` move) or **shared** (an
-/// immutable/default borrow).
-/// Any number of shared accesses to overlapping places is fine, but an exclusive
-/// access requires no *overlapping* place elsewhere in the call — so `f(mut a, a)`,
-/// `f(mut a, mut a)`, `f(a, a^)`, and `f(mut p, p.a)` are rejected, while
-/// `f(mut p.a, mut p.b)` (disjoint fields) is allowed. mojito's borrows are
-/// also checked by persistent cross-block loan dataflow; this routine handles
-/// conflicts among actuals evaluated at one call site.
-pub(super) fn check_call_aliasing(
-    slots: &[ArgSlot],
-    conventions: &[Option<ArgConvention>],
-    copied_reads: &[bool],
-    args: &[Expr],
-    kwargs: &[mojito_ast::ast::KwArg],
-) -> Result<(), TypeError> {
-    // Each place argument's access: its full place (root + projection path) and
-    // whether it is *exclusive* (a `mut`/`ref` borrow, or a `^` move).
-    let mut accesses: Vec<(&str, Vec<PlaceSeg>, bool, bool)> = Vec::new();
-    for (i, slot) in slots.iter().enumerate() {
-        let arg = match slot {
-            ArgSlot::Positional(p) => &args[*p],
-            ArgSlot::Keyword(k) => &kwargs[*k].value,
-            ArgSlot::Default => continue,
-        };
-        let (place, exclusive) = match &arg.kind {
-            ExprKind::Transfer(inner) => (place_path(inner), true),
-            _ => (
-                place_path(arg),
-                matches!(
-                    conventions.get(i),
-                    Some(Some(ArgConvention::Mut | ArgConvention::Ref))
-                ),
-            ),
-        };
-        if let Some((root, path)) = place {
-            accesses.push((
-                root,
-                path,
-                exclusive,
-                copied_reads.get(i).copied().unwrap_or(false),
-            ));
-        }
+impl Checker {
+    /// The place an argument expression names for the within-call
+    /// exclusivity rules: [`place_path`], with each subscript whose checked
+    /// accessor returns a reference at an element of its object's own
+    /// origin (`Tuple.__getitem_param__`'s
+    /// `ref[origin_of(self)._get_element[idx]]`) taking that element's
+    /// index, as upstream's exclusivity check reads the element origin off
+    /// the accessor's result. Any other subscript stays a dynamic index.
+    pub(super) fn argument_place<'e>(&self, e: &'e Expr) -> Option<(&'e str, Vec<PlaceSeg>)> {
+        place_path_with(e, &|subscript| self.subscript_element(subscript))
     }
-    // Mutable-XOR-shared, **place-sensitive**: two accesses to the *same variable*
-    // conflict only if their places overlap (a prefix relationship) and at least one
-    // is exclusive. So `f(mut p.a, mut p.b)` is fine (disjoint fields), while
-    // `f(mut p.a, p.a)` and `f(mut p, p.a)` are rejected.
-    for i in 0..accesses.len() {
-        for j in (i + 1)..accesses.len() {
-            let (ra, pa, ea, ca) = &accesses[i];
-            let (rb, pb, eb, cb) = &accesses[j];
-            let live_alias_conflict = (*ea && !*cb) || (*eb && !*ca);
-            if ra == rb && live_alias_conflict && places_overlap(pa, pb) {
+
+    /// The element of its object's own origin the subscript `e`'s checked
+    /// accessor returns a reference at, `None` for any other subscript.
+    pub(super) fn subscript_element(&self, e: &Expr) -> Option<mojito_types::origin::ElementIndex> {
+        use mojito_types::origin::{Origin, OriginSeg};
+        let ExprKind::Index { object, .. } = &e.kind else {
+            return None;
+        };
+        let reference = self.fact(&e.source_span(), |facts| facts.reference_result.as_ref())?;
+        let Origin::Place(place) = reference.origin.uncast() else {
+            return None;
+        };
+        let (OriginSeg::Element(index), base) = place.path.split_last()? else {
+            return None;
+        };
+        let object = self.origin_place(object).ok()?;
+        (object.root == place.root && object.path == base).then(|| index.clone())
+    }
+
+    /// Mojo's within-call mutable-XOR-shared rule is **place-sensitive**
+    /// (field-aware). An argument accesses its place either **exclusively** (a
+    /// `mut`/effectively mutable `ref` borrow, or a `^` move) or **shared** (an
+    /// immutable/default borrow).
+    /// Any number of shared accesses to overlapping places is fine, but an exclusive
+    /// access requires no *overlapping* place elsewhere in the call — so `f(mut a, a)`,
+    /// `f(mut a, mut a)`, `f(a, a^)`, and `f(mut p, p.a)` are rejected, while
+    /// `f(mut p.a, mut p.b)` (disjoint fields) is allowed. mojito's borrows are
+    /// also checked by persistent cross-block loan dataflow; this routine handles
+    /// conflicts among actuals evaluated at one call site.
+    pub(super) fn check_call_aliasing(
+        &self,
+        slots: &[ArgSlot],
+        conventions: &[Option<ArgConvention>],
+        copied_reads: &[bool],
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+    ) -> Result<(), TypeError> {
+        // Each place argument's access: its full place (root + projection path) and
+        // whether it is *exclusive* (a `mut`/`ref` borrow, or a `^` move).
+        let mut accesses: Vec<(&str, Vec<PlaceSeg>, bool, bool)> = Vec::new();
+        for (i, slot) in slots.iter().enumerate() {
+            let arg = match slot {
+                ArgSlot::Positional(p) => &args[*p],
+                ArgSlot::Keyword(k) => &kwargs[*k].value,
+                ArgSlot::Default => continue,
+            };
+            let (place, exclusive) = match &arg.kind {
+                ExprKind::Transfer(inner) => (self.argument_place(inner), true),
+                _ => (
+                    self.argument_place(arg),
+                    matches!(
+                        conventions.get(i),
+                        Some(Some(ArgConvention::Mut | ArgConvention::Ref))
+                    ),
+                ),
+            };
+            if let Some((root, path)) = place {
+                accesses.push((
+                    root,
+                    path,
+                    exclusive,
+                    copied_reads.get(i).copied().unwrap_or(false),
+                ));
+            }
+        }
+        // Mutable-XOR-shared, **place-sensitive**: two accesses to the *same variable*
+        // conflict only if their places overlap (a prefix relationship) and at least one
+        // is exclusive. So `f(mut p.a, mut p.b)` is fine (disjoint fields), while
+        // `f(mut p.a, p.a)` and `f(mut p, p.a)` are rejected.
+        for i in 0..accesses.len() {
+            for j in (i + 1)..accesses.len() {
+                let (ra, pa, ea, ca) = &accesses[i];
+                let (rb, pb, eb, cb) = &accesses[j];
+                let live_alias_conflict = (*ea && !*cb) || (*eb && !*ca);
+                if ra == rb && live_alias_conflict && places_overlap(pa, pb) {
+                    return Err(TypeError::AliasingViolation {
+                        var: ra.to_string(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Extend the within-call alias check to a method receiver. A mutable or
+    /// mutability-preserving reference receiver participates in the same exclusive
+    /// access set as `mut`/`ref` arguments; otherwise `value[value.field]` could
+    /// smuggle an overlapping mutable argument through subscript syntax even though
+    /// the equivalent ordinary method call is exclusive on `self`.
+    pub(super) fn check_receiver_aliasing(
+        &self,
+        receiver: &Expr,
+        receiver_convention: Option<ArgConvention>,
+        slots: &[ArgSlot],
+        copied_reads: &[bool],
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+    ) -> Result<(), TypeError> {
+        if !matches!(
+            receiver_convention,
+            Some(ArgConvention::Mut | ArgConvention::Ref)
+        ) {
+            return Ok(());
+        }
+        let Some((receiver_root, receiver_path)) = self.argument_place(receiver) else {
+            return Ok(());
+        };
+        for (index, slot) in slots.iter().enumerate() {
+            let argument = match slot {
+                ArgSlot::Positional(position) => &args[*position],
+                ArgSlot::Keyword(position) => &kwargs[*position].value,
+                ArgSlot::Default => continue,
+            };
+            let place = match &argument.kind {
+                ExprKind::Transfer(inner) => self.argument_place(inner),
+                _ => self.argument_place(argument),
+            };
+            let Some((argument_root, argument_path)) = place else {
+                continue;
+            };
+            let argument_is_copied = copied_reads.get(index).copied().unwrap_or(false);
+            if receiver_root == argument_root
+                && !argument_is_copied
+                && places_overlap(&receiver_path, &argument_path)
+            {
                 return Err(TypeError::AliasingViolation {
-                    var: ra.to_string(),
+                    var: receiver_root.to_string(),
                 });
             }
         }
+        Ok(())
     }
-    Ok(())
-}
 
-/// Extend the within-call alias check to a method receiver. A mutable or
-/// mutability-preserving reference receiver participates in the same exclusive
-/// access set as `mut`/`ref` arguments; otherwise `value[value.field]` could
-/// smuggle an overlapping mutable argument through subscript syntax even though
-/// the equivalent ordinary method call is exclusive on `self`.
-pub(super) fn check_receiver_aliasing(
-    receiver: &Expr,
-    receiver_convention: Option<ArgConvention>,
-    slots: &[ArgSlot],
-    copied_reads: &[bool],
-    args: &[Expr],
-    kwargs: &[mojito_ast::ast::KwArg],
-) -> Result<(), TypeError> {
-    if !matches!(
-        receiver_convention,
-        Some(ArgConvention::Mut | ArgConvention::Ref)
-    ) {
-        return Ok(());
-    }
-    let Some((receiver_root, receiver_path)) = place_path(receiver) else {
-        return Ok(());
-    };
-    for (index, slot) in slots.iter().enumerate() {
-        let argument = match slot {
-            ArgSlot::Positional(position) => &args[*position],
-            ArgSlot::Keyword(position) => &kwargs[*position].value,
-            ArgSlot::Default => continue,
+    /// Read-convention place arguments a call may bind by borrow instead of the
+    /// implicit `__copyinit__` read. An argument qualifies when its effective
+    /// convention is a shared read, it names a place, and no exclusive access
+    /// (a `mut`/`ref` slot, a `^` transfer, or a `mut`/`ref` receiver) overlaps
+    /// that place in the same call — the overlap case must keep the implicit copy
+    /// that lets `check_call_aliasing` accept it, never a shallow alias of storage
+    /// the callee mutates.
+    pub(super) fn borrowable_read_arguments(
+        &self,
+        slots: &[ArgSlot],
+        conventions: &[Option<ArgConvention>],
+        collected: &[usize],
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+        receiver: Option<(&Expr, Option<ArgConvention>)>,
+    ) -> Vec<SourceSpan> {
+        let argument = |slot: &ArgSlot| match slot {
+            ArgSlot::Positional(position) => Some(&args[*position]),
+            ArgSlot::Keyword(position) => Some(&kwargs[*position].value),
+            ArgSlot::Default => None,
         };
-        let place = match &argument.kind {
-            ExprKind::Transfer(inner) => place_path(inner),
-            _ => place_path(argument),
+        let read_slot = |index: usize| {
+            matches!(
+                conventions.get(index),
+                Some(None | Some(ArgConvention::Imm))
+            )
         };
-        let Some((argument_root, argument_path)) = place else {
-            continue;
-        };
-        let argument_is_copied = copied_reads.get(index).copied().unwrap_or(false);
-        if receiver_root == argument_root
-            && !argument_is_copied
-            && places_overlap(&receiver_path, &argument_path)
-        {
-            return Err(TypeError::AliasingViolation {
-                var: receiver_root.to_string(),
-            });
+        let mut exclusive: Vec<(&str, Vec<PlaceSeg>)> = Vec::new();
+        for (index, slot) in slots.iter().enumerate() {
+            let Some(arg) = argument(slot) else { continue };
+            let place = match &arg.kind {
+                // A `^` into a read slot lends its place rather than moving it.
+                ExprKind::Transfer(_) if read_slot(index) => None,
+                ExprKind::Transfer(inner) => self.argument_place(inner),
+                _ if matches!(
+                    conventions.get(index),
+                    Some(Some(ArgConvention::Mut | ArgConvention::Ref))
+                ) =>
+                {
+                    self.argument_place(arg)
+                }
+                _ => None,
+            };
+            if let Some(place) = place {
+                exclusive.push(place);
+            }
         }
+        if let Some((object, convention)) = receiver
+            && matches!(convention, Some(ArgConvention::Mut | ArgConvention::Ref))
+            && let Some(place) = self.argument_place(object)
+        {
+            exclusive.push(place);
+        }
+        let mut borrowable = Vec::new();
+        let reads = slots
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| read_slot(*index))
+            .filter_map(|(_, slot)| argument(slot))
+            .chain(collected_read_arguments(collected, args));
+        for arg in reads {
+            // A `^` into a read slot does not consume its source, as in current
+            // Mojo: the transfer node itself is recorded, and its place borrows
+            // like a plain read argument.
+            let arg = match &arg.kind {
+                ExprKind::Transfer(inner) => {
+                    borrowable.push(arg.source_span());
+                    inner.as_ref()
+                }
+                _ => arg,
+            };
+            let kind = if self.infer_reference_value(arg).is_some() {
+                ReadPlace::ReferenceResult
+            } else if self.designates_place(arg) {
+                ReadPlace::Place
+            } else {
+                ReadPlace::Value
+            };
+            if kind == ReadPlace::Value {
+                continue;
+            }
+            // A reference-returning call (`o.value()`), or an accessor's
+            // reference result over a temporary key (`d[String("k")]`), names
+            // no place path, yet the parameter reads its referent through the
+            // handle rather than copying it out; the origin exclusivity rule
+            // judges its overlap with a `mut` argument.
+            let Some((root, path)) = self.argument_place(arg) else {
+                if kind == ReadPlace::ReferenceResult {
+                    borrowable.push(arg.source_span());
+                }
+                continue;
+            };
+            if exclusive
+                .iter()
+                .any(|(er, ep)| *er == root && places_overlap(ep, &path))
+            {
+                continue;
+            }
+            borrowable.push(arg.source_span());
+        }
+        borrowable
     }
-    Ok(())
 }
 
 /// Owned temporaries a call binds to read parameters: a non-place argument
@@ -776,7 +893,7 @@ pub(super) fn argument_conventions(
         .collect()
 }
 
-/// How a read argument names storage ([`borrowable_read_arguments`]).
+/// How a read argument names storage ([`Checker::borrowable_read_arguments`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadPlace {
     /// A value: a temporary, a literal, an operator result.
@@ -787,103 +904,6 @@ pub(super) enum ReadPlace {
     /// reference-returning call's (`o.value()`), which the parameter binds
     /// as upstream binds a `read` argument to the returned reference.
     ReferenceResult,
-}
-
-/// Read-convention place arguments a call may bind by borrow instead of the
-/// implicit `__copyinit__` read. An argument qualifies when its effective
-/// convention is a shared read, it names a place, and no exclusive access
-/// (a `mut`/`ref` slot, a `^` transfer, or a `mut`/`ref` receiver) overlaps
-/// that place in the same call — the overlap case must keep the implicit copy
-/// that lets `check_call_aliasing` accept it, never a shallow alias of storage
-/// the callee mutates.
-pub(super) fn borrowable_read_arguments(
-    slots: &[ArgSlot],
-    conventions: &[Option<ArgConvention>],
-    collected: &[usize],
-    args: &[Expr],
-    kwargs: &[mojito_ast::ast::KwArg],
-    receiver: Option<(&Expr, Option<ArgConvention>)>,
-    read_place: impl Fn(&Expr) -> ReadPlace,
-) -> Vec<SourceSpan> {
-    let argument = |slot: &ArgSlot| match slot {
-        ArgSlot::Positional(position) => Some(&args[*position]),
-        ArgSlot::Keyword(position) => Some(&kwargs[*position].value),
-        ArgSlot::Default => None,
-    };
-    let read_slot = |index: usize| {
-        matches!(
-            conventions.get(index),
-            Some(None | Some(ArgConvention::Imm))
-        )
-    };
-    let mut exclusive: Vec<(&str, Vec<PlaceSeg>)> = Vec::new();
-    for (index, slot) in slots.iter().enumerate() {
-        let Some(arg) = argument(slot) else { continue };
-        let place = match &arg.kind {
-            // A `^` into a read slot lends its place rather than moving it.
-            ExprKind::Transfer(_) if read_slot(index) => None,
-            ExprKind::Transfer(inner) => place_path(inner),
-            _ if matches!(
-                conventions.get(index),
-                Some(Some(ArgConvention::Mut | ArgConvention::Ref))
-            ) =>
-            {
-                place_path(arg)
-            }
-            _ => None,
-        };
-        if let Some(place) = place {
-            exclusive.push(place);
-        }
-    }
-    if let Some((object, convention)) = receiver
-        && matches!(convention, Some(ArgConvention::Mut | ArgConvention::Ref))
-        && let Some(place) = place_path(object)
-    {
-        exclusive.push(place);
-    }
-    let mut borrowable = Vec::new();
-    let reads = slots
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| read_slot(*index))
-        .filter_map(|(_, slot)| argument(slot))
-        .chain(collected_read_arguments(collected, args));
-    for arg in reads {
-        // A `^` into a read slot does not consume its source, as in current
-        // Mojo: the transfer node itself is recorded, and its place borrows
-        // like a plain read argument.
-        let arg = match &arg.kind {
-            ExprKind::Transfer(inner) => {
-                borrowable.push(arg.source_span());
-                inner.as_ref()
-            }
-            _ => arg,
-        };
-        let kind = read_place(arg);
-        if kind == ReadPlace::Value {
-            continue;
-        }
-        // A reference-returning call (`o.value()`), or an accessor's
-        // reference result over a temporary key (`d[String("k")]`), names
-        // no place path, yet the parameter reads its referent through the
-        // handle rather than copying it out; the origin exclusivity rule
-        // judges its overlap with a `mut` argument.
-        let Some((root, path)) = place_path(arg) else {
-            if kind == ReadPlace::ReferenceResult {
-                borrowable.push(arg.source_span());
-            }
-            continue;
-        };
-        if exclusive
-            .iter()
-            .any(|(er, ep)| *er == root && places_overlap(ep, &path))
-        {
-            continue;
-        }
-        borrowable.push(arg.source_span());
-    }
-    borrowable
 }
 
 /// A `^` transfer produces a value, not a place, so it binds no `mut` or
@@ -924,47 +944,63 @@ pub(super) fn reject_transfer_into_mutable(
 pub(super) enum PlaceSeg {
     Field(String),
     Index,
+    /// A subscript whose accessor returns an element of its object's own
+    /// origin ([`Checker::argument_place`]).
+    Element(mojito_types::origin::ElementIndex),
 }
 
 /// A place expression's root variable and projection path (root → leaf), or `None`
 /// if it isn't rooted at a variable.
 pub(super) fn place_path(e: &Expr) -> Option<(&str, Vec<PlaceSeg>)> {
-    fn go<'a>(e: &'a Expr, path: &mut Vec<PlaceSeg>) -> Option<&'a str> {
+    place_path_with(e, &|_| None)
+}
+
+/// [`place_path`], with each subscript step the element `element` names
+/// for it, or a dynamic index where it names none.
+fn place_path_with<'e>(
+    e: &'e Expr,
+    element: &dyn Fn(&Expr) -> Option<mojito_types::origin::ElementIndex>,
+) -> Option<(&'e str, Vec<PlaceSeg>)> {
+    fn go<'a>(
+        e: &'a Expr,
+        path: &mut Vec<PlaceSeg>,
+        element: &dyn Fn(&Expr) -> Option<mojito_types::origin::ElementIndex>,
+    ) -> Option<&'a str> {
         if let Some(target) = walrus_destination(e) {
-            return go(target, path);
+            return go(target, path, element);
         }
         match &e.kind {
             ExprKind::Identifier(n) => Some(n),
             ExprKind::Member { object, field } => {
-                let r = go(object, path)?;
+                let r = go(object, path, element)?;
                 path.push(PlaceSeg::Field(field.clone()));
                 Some(r)
             }
             ExprKind::Index { object, .. } => {
-                let r = go(object, path)?;
-                path.push(PlaceSeg::Index);
+                let r = go(object, path, element)?;
+                path.push(element(e).map_or(PlaceSeg::Index, PlaceSeg::Element));
                 Some(r)
             }
             _ => None,
         }
     }
     let mut path = Vec::new();
-    let root = go(e, &mut path)?;
+    let root = go(e, &mut path, element)?;
     Some((root, path))
 }
 
 /// Whether two projection paths (of the same root) may refer to overlapping
-/// memory: they overlap unless a `Field` step names distinct fields. A dynamic
-/// `Index` conservatively may alias, so it never proves disjointness.
+/// memory: they overlap unless a `Field` step names distinct fields or an
+/// `Element` step distinct elements. Element indices compare structurally,
+/// as the pin compares them: a binder and a closed index, or two distinct
+/// binders, are distinct elements. A dynamic `Index` conservatively may
+/// alias, so it never proves disjointness.
 fn places_overlap(a: &[PlaceSeg], b: &[PlaceSeg]) -> bool {
-    for (x, y) in a.iter().zip(b) {
-        if let (PlaceSeg::Field(fa), PlaceSeg::Field(fb)) = (x, y)
-            && fa != fb
-        {
-            return false;
-        }
-    }
-    true
+    !a.iter().zip(b).any(|steps| match steps {
+        (PlaceSeg::Field(fa), PlaceSeg::Field(fb)) => fa != fb,
+        (PlaceSeg::Element(ea), PlaceSeg::Element(eb)) => ea != eb,
+        _ => false,
+    })
 }
 
 /// The arguments a read `*args` collector gathers one element each from. A

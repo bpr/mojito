@@ -1095,7 +1095,7 @@ impl Checker {
         let copied = contract.arguments.first().is_some_and(|argument| {
             self.argument_is_independent_copy(argument.convention, value, &argument.parameter_ty)
         });
-        crate::checker::places::check_receiver_aliasing(
+        self.check_receiver_aliasing(
             place,
             contract.receiver_convention,
             &[ArgSlot::Positional(0)],
@@ -1236,9 +1236,15 @@ impl Checker {
                 let reference = match element.ty.kind() {
                     // A reference-valued element forwards its own handle.
                     TyKind::Ref(reference) => reference.clone(),
+                    // Any other is at the element the accessor's result
+                    // names (`origin_of(self)._get_element[idx]`); an
+                    // untracked origin stands whole.
                     _ => mojito_types::origin::RefTy {
                         referent: element.ty.clone(),
-                        origin: source.origin.clone(),
+                        origin: source
+                            .origin
+                            .element(mojito_types::origin::ElementIndex::Known(index))
+                            .unwrap_or_else(|| source.origin.clone()),
                         mutability: source.mutability.clone(),
                         address_space: source.address_space.clone(),
                     },
@@ -1254,8 +1260,8 @@ impl Checker {
     }
 
     /// The nominal `Tuple` `vt` names, with its compile-time-index accessor
-    /// (`__getitem_param__[sm: Bool, so: Origin[mut=sm], //, index:
-    /// Int](ref[so] self)`).
+    /// (`__getitem_param__[idx: Int](ref self) ->
+    /// ref[origin_of(self)._get_element[idx]] Self.Ts[idx]`).
     pub(super) fn tuple_index_accessor<'s>(
         &'s self,
         vt: &'s Ty,

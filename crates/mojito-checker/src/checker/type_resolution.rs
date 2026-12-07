@@ -4982,6 +4982,11 @@ impl Checker {
                             text.push_str(&tag.subscript());
                             text.push(']');
                         }
+                        OriginSeg::Element(index) => {
+                            text.push_str("._get_element[");
+                            text.push_str(&index.subscript());
+                            text.push(']');
+                        }
                         OriginSeg::Subtree => {}
                     }
                 }

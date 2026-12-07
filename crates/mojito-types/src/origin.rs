@@ -92,6 +92,14 @@ pub enum OriginSeg {
     Field(String),
     /// An index whose value is not part of the static origin identity.
     AnyIndex,
+    /// A direct element of an inline aggregate (a tuple, a variadic pack),
+    /// upstream's `#lit.origin.element<base, index>`
+    /// (`o._get_element[index]`). Like a field it is part of the base value
+    /// itself: two elements conflict only when their indices are the same
+    /// structurally, as the pin compares them (a binder and a closed index
+    /// are distinct elements), while liveness and initialization treat an
+    /// element access as one of the whole base.
+    Element(ElementIndex),
     /// Storage owned behind a container, identified by a compile-time tag.
     ///
     /// Unlike `AnyIndex`, an interior segment denotes an invalidation domain:
@@ -107,19 +115,19 @@ pub enum OriginSeg {
     Subtree,
 }
 
-/// The tag of an interior projection, upstream's `#lit.interior.origin`
-/// tag operand.
+/// The compile-time operand of an origin projection: upstream's
+/// `#lit.interior.origin` tag ([`InteriorTag`]) or `#lit.origin.element`
+/// index ([`ElementIndex`]).
 ///
-/// `o._get_owned_interior[name]` reads `name.value`: a closed string, or a
-/// `StringLiteral` parameter only an instantiation decides.
+/// The operand reads a closed value, or a parameter only an instantiation
+/// decides.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
-pub enum InteriorTag {
-    Known(String),
-    /// The `StringLiteral`-valued parameter expression the tag reads (a
-    /// binder `name`), never a closed one: [`InteriorTag::of`] makes one
-    /// `Known`.
+pub enum ProjectionOperand<K> {
+    Known(K),
+    /// The parameter expression the operand reads (a binder `name`), never
+    /// a closed one: [`ProjectionOperand::of`] makes one `Known`.
     Expr(crate::param_expr::ParamExpr),
     /// In a callable contract ([`SigOrigin`]): the declared binder at this
     /// index, counted as [`SigMutability::BoolParam`] counts, which a call
@@ -128,33 +136,91 @@ pub enum InteriorTag {
     Binder(usize),
 }
 
-impl InteriorTag {
-    /// The tag a `StringLiteral`-valued parameter expression is: `Known`
-    /// once it folds to a string.
-    pub fn of(tag: crate::param_expr::ParamExpr) -> Result<Self, crate::param_expr::ParamError> {
-        if let Some(constant) = tag.as_constant() {
-            return match constant {
-                crate::ct::CtValue::Str(text) => Ok(Self::Known(text.clone())),
-                other => Err(crate::param_expr::ParamError::TypeMismatch {
-                    operation: "'_get_owned_interior' tag".to_string(),
-                    expected: LangItem::StringLiteral.name().to_string(),
-                    found: other.to_string(),
-                }),
-            };
+/// The tag of an interior projection, upstream's `#lit.interior.origin`
+/// tag operand: `o._get_owned_interior[name]` reads `name.value`, a closed
+/// string or a `StringLiteral` parameter.
+pub type InteriorTag = ProjectionOperand<String>;
+
+/// The index of an element projection, upstream's `#lit.origin.element`
+/// index operand: `o._get_element[index]` reads `index.__mlir_index__()`,
+/// a closed `Int` or an `Int` parameter.
+pub type ElementIndex = ProjectionOperand<i64>;
+
+/// The closed value a [`ProjectionOperand`] holds.
+pub trait ProjectionKey: Clone + std::fmt::Display {
+    /// The member whose operand this is, for diagnostics.
+    const MEMBER: &'static str;
+    /// The operand's declared type.
+    const TYPE: LangItem;
+
+    /// The closed operand `constant` is, `None` for a value of another type.
+    fn of_constant(constant: &crate::ct::CtValue) -> Option<Self>;
+
+    /// The operand as its member's subscript spells it.
+    fn subscript(&self) -> String;
+}
+
+impl ProjectionKey for String {
+    const MEMBER: &'static str = "_get_owned_interior";
+    const TYPE: LangItem = LangItem::StringLiteral;
+
+    fn of_constant(constant: &crate::ct::CtValue) -> Option<Self> {
+        match constant {
+            crate::ct::CtValue::Str(text) => Some(text.clone()),
+            _ => None,
         }
-        Ok(Self::Expr(tag))
     }
 
-    /// The closed tag, `None` while it is symbolic.
+    fn subscript(&self) -> String {
+        format!("\"{self}\"")
+    }
+}
+
+impl ProjectionKey for i64 {
+    const MEMBER: &'static str = "_get_element";
+    const TYPE: LangItem = LangItem::Int;
+
+    fn of_constant(constant: &crate::ct::CtValue) -> Option<Self> {
+        match constant {
+            crate::ct::CtValue::Int(index) | crate::ct::CtValue::Index(index) => Some(*index),
+            crate::ct::CtValue::IntLiteral(literal) => literal.to_i64(),
+            _ => None,
+        }
+    }
+
+    fn subscript(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl<K: ProjectionKey> ProjectionOperand<K> {
+    /// The operand a parameter expression is: `Known` once it folds to a
+    /// value of the operand's type.
+    pub fn of(
+        operand: crate::param_expr::ParamExpr,
+    ) -> Result<Self, crate::param_expr::ParamError> {
+        if let Some(constant) = operand.as_constant() {
+            return K::of_constant(constant).map(Self::Known).ok_or_else(|| {
+                crate::param_expr::ParamError::TypeMismatch {
+                    operation: format!("'{}' operand", K::MEMBER),
+                    expected: K::TYPE.name().to_string(),
+                    found: constant.to_string(),
+                }
+            });
+        }
+        Ok(Self::Expr(operand))
+    }
+
+    /// The closed operand, `None` while it is symbolic.
     #[must_use]
-    pub fn known(&self) -> Option<&str> {
+    pub const fn known(&self) -> Option<&K> {
         match self {
-            Self::Known(text) => Some(text),
+            Self::Known(value) => Some(value),
             Self::Expr(_) | Self::Binder(_) => None,
         }
     }
 
-    /// This tag after `rewrite` rewrote its expression.
+    /// This operand after `rewrite` rewrote its expression.
     pub fn try_map(
         &self,
         rewrite: &mut dyn FnMut(
@@ -165,17 +231,17 @@ impl InteriorTag {
         >,
     ) -> Result<Self, crate::param_expr::ParamError> {
         match self {
-            Self::Expr(tag) => Self::of(rewrite(tag)?),
+            Self::Expr(operand) => Self::of(rewrite(operand)?),
             Self::Known(_) | Self::Binder(_) => Ok(self.clone()),
         }
     }
 
-    /// The tag as `_get_owned_interior`'s subscript spells it: a closed
-    /// tag quoted, a symbolic one as its expression.
+    /// The operand as its member's subscript spells it: a closed operand
+    /// as its literal, a symbolic one as its expression.
     #[must_use]
     pub fn subscript(&self) -> String {
         match self {
-            Self::Known(text) => format!("\"{text}\""),
+            Self::Known(value) => value.subscript(),
             other => other.to_string(),
         }
     }
@@ -193,11 +259,11 @@ impl From<String> for InteriorTag {
     }
 }
 
-impl std::fmt::Display for InteriorTag {
+impl<K: std::fmt::Display> std::fmt::Display for ProjectionOperand<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Known(text) => f.write_str(text),
-            Self::Expr(tag) => write!(f, "{tag}"),
+            Self::Known(value) => write!(f, "{value}"),
+            Self::Expr(operand) => write!(f, "{operand}"),
             Self::Binder(index) => write!(f, "param#{index}"),
         }
     }
@@ -257,11 +323,12 @@ pub enum Origin {
     /// names it at `m`. Built only through [`Origin::mut_cast`], so never
     /// nested and never a cast to the mutability its base already has.
     MutCast(Box<Self>, LitOriginMut),
-    /// Upstream's `#lit.interior.origin<…>` / `#lit.origin.subtree<…>` over
-    /// an origin binder or the receiver (`o._get_owned_interior["tag"]`,
-    /// `o._subtree`): `base` is `Param` or `SelfParam`, and the path is one
-    /// or more `Interior` tags, then an optional terminal `Subtree`, or a
-    /// lone `Subtree`. A place-rooted projection stays in
+    /// Upstream's `#lit.interior.origin<…>` / `#lit.origin.element<…>` /
+    /// `#lit.origin.subtree<…>` over an origin binder or the receiver
+    /// (`o._get_owned_interior["tag"]`, `o._get_element[i]`, `o._subtree`):
+    /// `base` is `Param` or `SelfParam`, and the path is one or more
+    /// `Interior` tags or `Element` indices, then an optional terminal
+    /// `Subtree`, or a lone `Subtree`. A place-rooted projection stays in
     /// [`OriginPlace::path`].
     Projected(Box<Self>, Vec<OriginSeg>),
     /// Upstream's `#lit.any.origin` (`ImmUnsafeAnyOrigin`,
@@ -386,6 +453,14 @@ impl Origin {
         self.project(&OriginSeg::Interior(tag.into()))
     }
 
+    /// Upstream's `_get_element[index]`: the element projection `index`
+    /// below this origin, under the same rules as
+    /// [`Origin::owned_interior`].
+    #[must_use]
+    pub fn element(&self, index: ElementIndex) -> Option<Self> {
+        self.project(&OriginSeg::Element(index))
+    }
+
     /// Upstream's `_subtree`: the conservative subtree projection of this
     /// origin, under the same rules as [`Origin::owned_interior`].
     #[must_use]
@@ -479,15 +554,18 @@ impl Origin {
 
     /// Whether a symbolic parameter expression within this origin, through
     /// unions and projections, satisfies `predicate`: a cast's mutability
-    /// (`o.unsafe_mut_cast[m]()`) or an interior projection's tag
-    /// (`o._get_owned_interior[name]`).
+    /// (`o.unsafe_mut_cast[m]()`), an interior projection's tag
+    /// (`o._get_owned_interior[name]`), or an element projection's index
+    /// (`o._get_element[i]`).
     pub fn any_symbolic_expr(
         &self,
         predicate: &mut dyn FnMut(&crate::param_expr::ParamExpr) -> bool,
     ) -> bool {
         let mut path_reads = |path: &[OriginSeg]| {
-            path.iter().any(|segment| {
-                matches!(segment, OriginSeg::Interior(InteriorTag::Expr(tag)) if predicate(tag))
+            path.iter().any(|segment| match segment {
+                OriginSeg::Interior(InteriorTag::Expr(read))
+                | OriginSeg::Element(ElementIndex::Expr(read)) => predicate(read),
+                _ => false,
             })
         };
         match self {
@@ -524,6 +602,9 @@ impl Origin {
             path.iter()
                 .map(|segment| match segment {
                     OriginSeg::Interior(tag) => tag.try_map(&mut *rewrite).map(OriginSeg::Interior),
+                    OriginSeg::Element(index) => {
+                        index.try_map(&mut *rewrite).map(OriginSeg::Element)
+                    }
                     other => Ok(other.clone()),
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -749,13 +830,14 @@ impl Origin {
     /// over storage other than the static origin is that storage at the
     /// cast's mutability, and a symbolic cast is its storage at
     /// `mutability`. `None` for an origin no pointer holds (an unbound
-    /// slot, a projection other than interior tags and a trailing
-    /// `._subtree` below a binder or the receiver, a union with a binder or
-    /// receiver member) and for a mutability its origin contradicts: the
-    /// static origin under any but immutable, an untracked or unsafe-any
-    /// origin under any but its own. A place holds any mutability: below a
-    /// `ref` parameter it is the parameter's binder's (`origin_of(x.a)` in
-    /// `def g[m: Bool, //, o: Origin[mut=m]](ref[o] x: S)` is at `m`).
+    /// slot, a projection other than interior tags, element indices, and a
+    /// trailing `._subtree` below a binder or the receiver, a union with a
+    /// binder or receiver member) and for a mutability its origin
+    /// contradicts: the static origin under any but immutable, an
+    /// untracked or unsafe-any origin under any but its own. A place holds
+    /// any mutability: below a `ref` parameter it is the parameter's
+    /// binder's (`origin_of(x.a)` in `def g[m: Bool, //, o:
+    /// Origin[mut=m]](ref[o] x: S)` is at `m`).
     #[must_use]
     pub fn canonical_pointer_parts(&self, mutability: &Mutability) -> Option<(Self, Mutability)> {
         let held = || (self.clone(), mutability.clone());
@@ -780,7 +862,9 @@ impl Origin {
                     .strip_suffix(&[OriginSeg::Subtree])
                     .unwrap_or(path)
                     .iter()
-                    .all(|segment| matches!(segment, OriginSeg::Interior(_)));
+                    .all(|segment| {
+                        matches!(segment, OriginSeg::Interior(_) | OriginSeg::Element(_))
+                    });
                 (projection
                     && !path.is_empty()
                     && matches!(**base, Self::Param(_) | Self::SelfParam))
@@ -809,7 +893,12 @@ impl Origin {
         let base = place
             .path
             .iter()
-            .take_while(|segment| matches!(segment, OriginSeg::Field(_) | OriginSeg::AnyIndex))
+            .take_while(|segment| {
+                matches!(
+                    segment,
+                    OriginSeg::Field(_) | OriginSeg::AnyIndex | OriginSeg::Element(_)
+                )
+            })
             .count();
         let tail = &place.path[base..];
         tail.strip_suffix(&[OriginSeg::Subtree])
@@ -946,6 +1035,7 @@ impl std::fmt::Display for Origin {
                         OriginSeg::Field(name) => write!(f, ".{name}")?,
                         OriginSeg::AnyIndex => write!(f, "[_]")?,
                         OriginSeg::Interior(tag) => write!(f, ".<{tag}>")?,
+                        OriginSeg::Element(index) => write!(f, ".[{index}]")?,
                         OriginSeg::Subtree => write!(f, "~")?,
                     }
                 }
@@ -980,6 +1070,9 @@ impl std::fmt::Display for Origin {
                     match segment {
                         OriginSeg::Interior(tag) => {
                             write!(f, "._get_owned_interior[{}]", tag.subscript())?;
+                        }
+                        OriginSeg::Element(index) => {
+                            write!(f, "._get_element[{}]", index.subscript())?;
                         }
                         OriginSeg::Subtree => write!(f, "._subtree")?,
                         OriginSeg::Field(name) => write!(f, ".{name}")?,
@@ -1323,6 +1416,17 @@ impl Origin {
         }
         members.sort_by(cmp_origin);
         members.dedup();
+        // An element is part of its base value, so a base member absorbs
+        // the elements projected from it, as upstream's
+        // `OriginUnionAttr::get` folds `union(x, x[elem 0])` to `x`.
+        let mut members: Vec<Self> = members
+            .iter()
+            .filter(|member| {
+                !std::iter::successors(member.element_base(), Self::element_base)
+                    .any(|base| members.contains(&base))
+            })
+            .cloned()
+            .collect();
         match members.len() {
             0 => Self::Union(Vec::new()),
             1 => members.pop().expect("one union member"),
@@ -1424,7 +1528,30 @@ pub fn provenance_coerces(
 }
 
 impl Origin {
-    /// One interior or subtree projection step below this origin: a place
+    /// The origin a trailing element projection is taken from, `None` when
+    /// this origin ends in no element projection.
+    fn element_base(&self) -> Option<Self> {
+        match self {
+            Self::Place(place) => match place.path.split_last() {
+                Some((OriginSeg::Element(_), path)) => Some(Self::Place(OriginPlace {
+                    root: place.root,
+                    path: path.to_vec(),
+                })),
+                _ => None,
+            },
+            Self::Projected(base, path) => match path.split_last() {
+                Some((OriginSeg::Element(_), [])) => Some((**base).clone()),
+                Some((OriginSeg::Element(_), path)) => {
+                    Some(Self::Projected(base.clone(), path.to_vec()))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// One interior, element, or subtree projection step below this
+    /// origin: a place
     /// extends its path, an origin binder or the receiver becomes
     /// [`Origin::Projected`], and nothing projects below a `_subtree` or an
     /// origin naming no tracked storage.
@@ -1999,5 +2126,69 @@ mod tests {
             &Mutability::Mutable,
         ));
         assert!(!coerces(&place(1, &[]), &Mutability::Immutable));
+    }
+
+    /// An element at the `Int` binder `i` of `f`, an index only an
+    /// instantiation decides.
+    fn binder_element() -> OriginSeg {
+        OriginSeg::Element(ElementIndex::Expr(
+            crate::param_expr::ParamContext::detached().decl_ref(
+                crate::param_expr::ParamId::new("f", 0),
+                "i",
+                crate::param_expr::MetaTy::value(crate::types::Ty::int()),
+            ),
+        ))
+    }
+
+    #[test]
+    fn elements_overlap_only_at_the_same_index() {
+        let first = OriginSeg::Element(ElementIndex::Known(0));
+        let second = OriginSeg::Element(ElementIndex::Known(1));
+        assert!(!place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[second])));
+        assert!(place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[first.clone()])));
+        // An element is part of its base, and a dynamic index may be any.
+        assert!(place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[])));
+        assert!(place(1, std::slice::from_ref(&first)).overlaps(&place(1, &[OriginSeg::AnyIndex])));
+        // Indices compare structurally, as the pin compares them: a binder
+        // and a closed index are distinct elements, the same binder is not.
+        assert!(!place(1, &[binder_element()]).overlaps(&place(1, &[first])));
+        assert!(place(1, &[binder_element()]).overlaps(&place(1, &[binder_element()])));
+    }
+
+    #[test]
+    fn a_union_absorbs_the_elements_of_its_base_member() {
+        let element = |index| OriginSeg::Element(ElementIndex::Known(index));
+        assert_eq!(
+            Origin::union([place(1, &[element(0)]), place(1, &[])]),
+            place(1, &[])
+        );
+        assert_eq!(
+            Origin::union([place(1, &[element(0), element(1)]), place(1, &[])]),
+            place(1, &[])
+        );
+        let siblings = Origin::union([place(1, &[element(0)]), place(1, &[element(1)])]);
+        assert!(matches!(siblings, Origin::Union(ref members) if members.len() == 2));
+        let binder = Origin::Param(OriginParamId(2));
+        assert_eq!(
+            Origin::union([
+                binder.element(ElementIndex::Known(0)).unwrap(),
+                binder.clone()
+            ]),
+            binder
+        );
+    }
+
+    #[test]
+    fn an_element_index_folds_from_an_int_constant() {
+        let context = crate::param_expr::ParamContext::detached();
+        assert_eq!(
+            ElementIndex::of(context.value_argument(crate::ct::CtValue::Int(2))),
+            Ok(ElementIndex::Known(2))
+        );
+        assert!(ElementIndex::of(context.value_argument(crate::ct::CtValue::Bool(true))).is_err());
+        assert_eq!(
+            place(1, &[OriginSeg::Element(ElementIndex::Known(3))]).to_string(),
+            "origin_of(#1.[3])"
+        );
     }
 }

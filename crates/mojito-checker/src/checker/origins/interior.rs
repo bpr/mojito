@@ -58,7 +58,7 @@ impl Checker {
             facts.interior_reference.as_ref().is_some_and(|origin| {
                 matches!(
                     origin.path.last(),
-                    Some(mojito_types::origin::OriginSeg::Interior(tag)) if tag.known() == Some(name)
+                    Some(mojito_types::origin::OriginSeg::Interior(tag)) if tag.known().map(String::as_str) == Some(name)
                 )
             })
         }) {

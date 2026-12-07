@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1418
+# swept-count	1422
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -1116,7 +1116,7 @@ assets/type_error/receiver_aliases_alias_spelled_view.mojo	compile-reject	agree	
 assets/type_error/receiver_carried_origin_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed mutably to 'sink' argument in 'stash' call
 assets/type_error/ref_address_space_duplicate.mojo	compile-reject	agree	error: address space must be specified once; remove duplicate address space specifications
 assets/type_error/ref_address_space_mismatch.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'Int' to ref 'Int'
-assets/type_error/ref_argument_aliases_pack_element.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: distinct pack elements passed as `mut` arguments (R2903)
+assets/type_error/ref_argument_aliases_pack_element.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a plain `ref` parameter is an immutable access at the call (R2942)
 assets/type_error/ref_bare_rejects_other_address_space.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'Int' to ref 'Int'
 assets/type_error/ref_binding_parameter_member_call_result.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in 'ref' binding
 assets/type_error/ref_clause_binder_field_pointer_return.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a field's origin returned or stored as its holder's (R2928)
@@ -1356,9 +1356,13 @@ assets/type_error/tuple_default_element_not_defaultable.mojo	compile-reject	agre
 assets/type_error/tuple_deinit_with_abandoned_element.mojo	compile-reject	agree	error: 'element' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/type_error/tuple_display_argument_deduces_before_conversion.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 't' cannot be converted from 'Tuple[Int, Float64]' to 'Tuple[Int8, Float32]'
 assets/type_error/tuple_display_materializes_before_implicit_conversion.mojo	compile-reject	agree	error: cannot implicitly convert 'Tuple[Int, Int]' value to 'Optional[Tuple[Int8, Int8]]'
+assets/type_error/tuple_element_passed_mut_beside_tuple.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'take' call
+assets/type_error/tuple_folded_alias_element_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 assets/type_error/tuple_literal_elements_share_mutable_origin.mojo	compile-reject	agree	error: aliasing values passed mutably to 'args' argument and passed mutably to 'args' argument in 'Tuple[Span[Int, origin_of(xs)], Span[Int, origin_of(xs)]]' initializer call
 assets/type_error/tuple_reverse_explicit_parameter.mojo	compile-reject	agree	error: invalid call to 'reverse': unexpected parameter
 assets/type_error/tuple_reverse_requires_transfer.mojo	compile-reject	agree	error: value of type 'Tuple[Token, Token]' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
+assets/type_error/tuple_same_element_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
+assets/type_error/tuple_same_parametric_element_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 assets/type_error/tuple_unhashable_element_key.mojo	compile-reject	agree	error: 'Dict' parameter 'K' has 'KeyElement' type, but value has type 'AnyStruct[Tuple[Int, Opaque]]'
 assets/type_error/tuple_unpack_place_element_not_implicitly_copyable.mojo	compile-reject	agree	error: value of type 'List[Int]' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
 assets/type_error/type_annotation_is_a_construction.mojo	compile-reject	agree	error: expected a type, not a value

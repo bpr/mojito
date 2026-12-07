@@ -370,14 +370,14 @@ impl Checker {
             args,
             kwargs,
         )?;
-        check_call_aliasing(
+        self.check_call_aliasing(
             &resolved.slots,
             &effective_conventions,
             &copied_reads,
             args,
             kwargs,
         )?;
-        check_receiver_aliasing(
+        self.check_receiver_aliasing(
             object,
             resolved.self_convention,
             &resolved.slots,

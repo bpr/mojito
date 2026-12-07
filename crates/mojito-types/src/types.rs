@@ -10697,6 +10697,7 @@ fn fmt_origin_parts(
     for segment in path {
         match segment {
             OriginSeg::Interior(tag) => write!(f, "._get_owned_interior[{tag}]")?,
+            OriginSeg::Element(index) => write!(f, "._get_element[{index}]")?,
             OriginSeg::Subtree => write!(f, "._subtree")?,
             OriginSeg::Field(name) => write!(f, ".{name}")?,
             OriginSeg::AnyIndex => write!(f, "[_]")?,

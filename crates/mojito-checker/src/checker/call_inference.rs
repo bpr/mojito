@@ -2111,7 +2111,7 @@ impl Checker {
         let (ref_params, ref_return) = closed_call_ref_sigs(
             (ref_params, ref_return.as_deref()),
             &|ty: &Ty| resolve(ty).unwrap_or_else(|_| ty.clone()),
-            &|index| super::origins::declared_interior_tag(binders, &declared, index),
+            &|index| super::origins::declared_projection_operand(binders, &declared, index),
         );
         let (effective_conventions, return_ref, bool_bindings) = self
             .solve_call_origins_with_bool_bindings(
@@ -3533,19 +3533,19 @@ pub(super) fn lent_reference_solve_pair(
 /// solved binders: a clause's `AddressSpace` binder closes to the space the
 /// call bound (`close`, [`close_ref_space`]), and an interior tag naming a
 /// binder takes the tag the call bound (`tag`,
-/// [`bind_ref_sig_tags`](super::origins::bind_ref_sig_tags)).
+/// [`bind_ref_sig_operands`](super::origins::bind_ref_sig_operands)).
 fn closed_call_ref_sigs(
     (ref_params, ref_return): (
         &[Option<mojito_types::origin::RefSig>],
         Option<&mojito_types::origin::RefSig>,
     ),
     close: &dyn Fn(&Ty) -> Ty,
-    tag: &dyn Fn(usize) -> Option<mojito_types::origin::InteriorTag>,
+    tag: &dyn Fn(usize) -> Option<ParamExpr>,
 ) -> (
     Vec<Option<mojito_types::origin::RefSig>>,
     Option<mojito_types::origin::RefSig>,
 ) {
-    let bind = |signature| super::origins::bind_ref_sig_tags(signature, tag);
+    let bind = |signature| super::origins::bind_ref_sig_operands(signature, tag);
     (
         close_ref_sigs(ref_params, close)
             .into_iter()

@@ -96,9 +96,14 @@ impl Checker {
                     path: Vec::new(),
                 })
             }
+            // An element accessor's subscript names its element
+            // ([`Self::subscript_element`]); any other a dynamic index.
             ExprKind::Index { object, .. } => {
                 let mut place = self.origin_place(object)?;
-                place.path.push(OriginSeg::AnyIndex);
+                place.path.push(
+                    self.subscript_element(expr)
+                        .map_or(OriginSeg::AnyIndex, OriginSeg::Element),
+                );
                 Ok(place)
             }
             // A reference-returning call is a place: the one its result

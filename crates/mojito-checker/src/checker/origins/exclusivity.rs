@@ -207,13 +207,7 @@ impl Checker {
             kwargs,
         )?;
         self.bind_mutable_subscript_arguments(callee.name, slots, conventions, args, kwargs)?;
-        crate::checker::places::check_call_aliasing(
-            slots,
-            conventions,
-            copied_reads,
-            args,
-            kwargs,
-        )?;
+        self.check_call_aliasing(slots, conventions, copied_reads, args, kwargs)?;
         self.check_argument_origin_exclusivity(callee, None, conventions, slots, args, kwargs)
     }
 

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2941**.
+Next free ID: **R2943**.
 
 ## Ordered Work
 
@@ -1363,21 +1363,56 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2903 Two elements of one tuple cannot be passed as two `mut`
-  arguments**
+- [ ] **R2941 A `ref` binding passed beside the place it borrows is not
+  an aliasing error**
 
-  Since upstream `5077e1e965` (2026-12-01), tuple and variadic pack
-  indexing give each element its own origin, so distinct elements may be
-  passed mutably at once. Mojito rejects the call with "'t' is borrowed
-  mutably and also used at the same call".
-  - Probe: `def swap_add(mut a: Int, mut b: Int)` called as
-    `swap_add(t[0], t[1])` on `var t = (1, 2)` prints `3 3`.
-  - The same index twice stays an aliasing error.
-  - The pin now runs `assets/type_error/ref_argument_aliases_pack_element.mojo`
-    for the same reason (a `divergence` row in
-    `conformance/assets-mojo-errors.tsv`).
+  The syntactic exclusivity rule (`Checker::check_call_aliasing`,
+  `checker/places.rs`) compares binding names, so a `ref` binding and the
+  place it names count as different roots. The pin judges a `ref`
+  binding's argument as the place its origin names and rejects the call
+  with "aliasing values passed mutably to 'a' argument and passed mutably
+  to 'b' argument in 'swap_add' call".
+  - Probe: `ref r0 = t[0]; swap_add(r0, t[0])` over `var t = (1, 2)` and
+    `def swap_add(mut a: Int, mut b: Int)` runs in Mojito. `swap_add(r0,
+    t[1])` stays accepted, as at the pin.
+  - Probe: `var l = [1, 2]; ref r = l[0]; swap_add(r, l[1])` runs in
+    Mojito.
+  - `Checker::origin_place` (`origins/actuals.rs`) already resolves a
+    `ref` binding through `lookup_ref_binding`. `Checker::argument_place`
+    should resolve it the same way, and `own_judged` in
+    `origins/exclusivity.rs` judges only arguments with no syntactic
+    place.
+  - Found while landing R2903 (2026-12-06).
   - Depends on nothing.
-  - Model: Opus, Planned.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2942 A plain `ref` argument is judged a mutable access where the
+  pin judges it immutable**
+
+  Since the 1.3.0.dev2026120405 pin, a `ref` parameter whose origin's
+  mutability is inferred is an immutable access at the call, so it may
+  alias a read argument. The previous pin, and Mojito, judge it mutable
+  and reject `a1(s, s)`.
+  - Probe: `a1(s, s)` over `def a1(ref b: String, c: String) -> Int` and
+    `f3(s, s)` over `def f3(ref b: String, ref c: String) -> Int` print
+    `4 4` at the pin. Mojito rejects both with "'s' is borrowed mutably
+    and also used at the same call".
+  - Probe: `f1(s, s)` over `def f1(ref b: String, mut c: String)` stays
+    rejected, in the pin's words "aliasing values passed immutably to 'b'
+    argument and passed mutably to 'c' argument in 'f1' call".
+  - Probe: `f2(s, s)` over `def f2[o: MutOrigin](ref[o] b: String, c:
+    String)` stays a mutable access, as at the pin.
+  - The pin also runs `assets/type_error/ref_argument_aliases_pack_element.mojo`
+    for this reason (a `divergence` row in
+    `conformance/assets-mojo-errors.tsv`). Move it to `assets/ok` when
+    this lands.
+  - Sites: `ArgConvention::Ref` in `Checker::check_call_aliasing`,
+    `Checker::borrowable_read_arguments` (`checker/places.rs`), and
+    `own_place` (`origins/exclusivity.rs`).
+  - The likely upstream change is `8f78a59e0c` ("Honor access refinements
+    in exclusivity checking", 2026-11-27).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2905 A reference to a `match` payload survives the subject's
   reassignment**
@@ -1456,6 +1491,11 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     (`origin_of(self.items["element"])`), which likely makes the field's
     origin a sub-origin of its holder's. Find the rule in upstream's
     `OriginTrackable.cpp` before changing the checker.
+  - A lead: upstream `5077e1e965` gave `OriginType::covers` the rule that
+    an enclosing origin covers the projections derived from it
+    (`isSpecializedOriginWithin`, which walks field and element
+    projections). R2903 staged it for element projections in
+    `origins/subst.rs::origin_is_declared`; fields remain.
   - Move each fixture the pin runs to `assets/ok`.
   - Depends on R2922 (the same interior-origin model).
   - Model: Fable, Planned.
@@ -6948,6 +6988,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - `Checker::bound_origin_mutability` answers the pack origin
     (`OriginParamId::pack_binder`) `Immutable`, a `read` collector's
     `elt_is_mutable`; a `mut` collector's must answer `Mutable`.
+  - Probe: `both(args[0], args[1])` over `def both[A: AnyType, B:
+    AnyType](mut a: A, mut b: B)` inside `def g2[*Ts: AnyType](mut *args:
+    *Ts)` is accepted at the pin, and `both(args[0], args[0])` rejected.
+    `VariadicPack.__getitem_param__` already returns the element origin
+    (`Self.origin._get_element[index]`, R2903).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

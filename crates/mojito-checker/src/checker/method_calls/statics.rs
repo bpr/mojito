@@ -688,7 +688,7 @@ impl Checker {
                 Ok(self.argument_is_independent_copy(convention, expression, &ty))
             })
             .collect::<Result<Vec<_>, TypeError>>()?;
-        crate::checker::places::check_call_aliasing(
+        self.check_call_aliasing(
             &selected.slots,
             &effective_conventions,
             &copied_reads,

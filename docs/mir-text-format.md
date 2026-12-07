@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.265
+mojito-mir 1.266
 ```
 
-The writer emits 1.265. The reader accepts 1.0 through 1.265; *Schema 1.0*
+The writer emits 1.266. The reader accepts 1.0 through 1.266; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,14 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.266 adds the element path segments `element(N)`,
+`element_expr(param-expr)` and `element_binder(N)`: upstream's
+`#lit.origin.element` projection (`o._get_element[index]`), a direct
+element of a tuple or variadic pack, at a closed index, at an `Int`
+parameter only an instantiation decides, and at a `ref` contract's
+binder index (R2903). The package format moves to
+`mojito-package 339`.
 
 Schema 1.265 adds `value.move { dest, value, constructor? }`, a move
 of the owned register `value` into `dest` through the `__moveinit__`
@@ -3284,15 +3292,19 @@ in a 1.0 reference chooses between them, and the reader does not guess.
 Origin path segments are `field(symbol)`, `any_index`, `interior(symbol)`,
 `interior_expr(param-expr)` and `interior_binder(N)` (schema 1.249: a tag
 only an instantiation decides, a template's `StringLiteral` parameter
-expression or a contract's binder index), and `subtree`. Origins are `origin_param(id)`, `origin_of_param(id)` (schema 1.259:
+expression or a contract's binder index), `element(N)`,
+`element_expr(param-expr)` and `element_binder(N)` (schema 1.266:
+upstream's `_get_element[index]`, the same three operand forms over an
+`Int` index), and `subtree`. Origins are `origin_param(id)`, `origin_of_param(id)` (schema 1.259:
 upstream's `origin_of(o)` of a binder), `origin_self`,
 `origin_place { root: $vN, path }`, `origin_union`, `origin_static`,
 `origin_untracked { mutable }`, `origin_unbound`, `origin_immutable(origin)`
 (a cast to `False`), `origin_mut_cast { base, mutable }` (schema 1.211: any
 other mutability cast, `mutable` a boolean or `ct_expr`),
-`origin_projected { base, path }` (schema 1.207: an interior or subtree
-projection over an `origin_param` or `origin_self` base, upstream's
-`_get_owned_interior`/`_subtree` over a binder), and
+`origin_projected { base, path }` (schema 1.207: an interior, element,
+or subtree projection over an `origin_param` or `origin_self` base,
+upstream's `_get_owned_interior`/`_get_element`/`_subtree` over a binder),
+and
 `origin_unsafe_any { mutable }` (schema 1.207: upstream's
 `Imm/MutUnsafeAnyOrigin`, distinct from the untracked origin). A `pointer`
 record spells its `origin` argument as one of these and its `mut` argument

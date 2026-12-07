@@ -10,9 +10,9 @@ their `Imm`/`Mut` aliases) are `Origin` values built from a raw
 as upstream declares them. `Origin`'s `@implicit` initializer converts an
 origin to an immutable one (`ImmOrigin(o)`), `Origin.unsafe_mut_cast`
 builds the `#lit.origin.mutcast` of an origin, the same storage at another
-mutability, and the `comptime` members `_get_owned_interior[name]` and
-`_subtree` are the `#lit.interior.origin` and `#lit.origin.subtree`
-projections of an origin.
+mutability, and the `comptime` members `_get_element[index]`,
+`_get_owned_interior[name]`, and `_subtree` are the `#lit.origin.element`,
+`#lit.interior.origin`, and `#lit.origin.subtree` projections of an origin.
 """
 
 comptime ImmOrigin = Origin[mut=False]
@@ -143,6 +143,25 @@ struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
         """
         return {}
 
+    comptime _get_element[index: Int] = Origin[
+        _mlir_origin=__mlir_attr[
+            `#lit.origin.element<`,
+            Self._mlir_origin,
+            `, `,
+            index.__mlir_index__(),
+            `> : `,
+            type_of(Self._mlir_origin),
+        ]
+    ]()
+    """Returns an indexed element sub-origin of this origin.
+
+    Element origins distinguish direct elements of inline aggregates such as
+    tuples and variadic packs.
+
+    Parameters:
+        index: The compile-time element index.
+    """
+
     comptime _get_owned_interior[name: StringLiteral] = Origin[
         _mlir_origin=__mlir_attr[
             `#lit.interior.origin<`,
@@ -178,7 +197,7 @@ struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
     A subtree origin is an experimental feature that does not name one
     specific storage location. Instead, it represents a reference that could
     point to storage governed by this origin itself, or by any origin formed
-    by applying field or interior origin projections beneath it. This lets an
-    API abstract over the precise interior region being referenced while
-    still preserving ownership and invalidation semantics.
+    by applying field, element, or interior origin projections beneath it.
+    This lets an API abstract over the precise interior region being referenced
+    while still preserving ownership and invalidation semantics.
     """

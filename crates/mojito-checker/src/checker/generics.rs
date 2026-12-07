@@ -1600,7 +1600,7 @@ impl Checker {
             &tyargs,
         );
         // An interior tag naming a binder takes the tag the bracket bound.
-        let tag = |index| super::origins::declared_interior_tag(decls, &declared, index);
+        let tag = |index| super::origins::declared_projection_operand(decls, &declared, index);
         let decls = ParamDecl::argument_view(decls);
         let resolve = |ty: &Ty| {
             let expanded = expand_solved_packs(ty, &decls, &tyargs);
@@ -1614,7 +1614,7 @@ impl Checker {
             .flatten()
             .chain(func.ref_return.as_deref_mut())
         {
-            *signature = super::origins::bind_ref_sig_tags(signature.clone(), &tag);
+            *signature = super::origins::bind_ref_sig_operands(signature.clone(), &tag);
         }
         let contract = TyKind::Func(Box::new(func));
         Ok(BoundCallableValue {

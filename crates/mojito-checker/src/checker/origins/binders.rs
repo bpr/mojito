@@ -287,8 +287,10 @@ impl Checker {
     /// declared `Origin` comptime members whose value projects the
     /// receiver's own origin: `base._get_owned_interior[tag]`, whose
     /// declared value's origin is `#lit.interior.origin` over
-    /// `Self._mlir_origin` at the member's `StringLiteral` binder, and
-    /// `base._subtree`, whose is `#lit.origin.subtree` over it. The
+    /// `Self._mlir_origin` at the member's `StringLiteral` binder,
+    /// `base._get_element[index]`, whose is `#lit.origin.element` over it
+    /// at the member's `Int` binder, and `base._subtree`, whose is
+    /// `#lit.origin.subtree` over it. The
     /// member's kind and tag binder are read from that declared origin, as
     /// [`Self::origin_method_cast`] reads `unsafe_mut_cast`'s. `None` when
     /// `expr` reads no such member, or the program links no `std.origin`.
@@ -296,7 +298,8 @@ impl Checker {
         &self,
         expr: &'e Expr,
     ) -> Option<super::OriginProjection<'e>> {
-        use mojito_types::origin::{InteriorTag, Origin, OriginSeg};
+        use super::ProjectionKind;
+        use mojito_types::origin::{ElementIndex, InteriorTag, Origin, OriginSeg};
         let (member, operand) = match &expr.kind {
             ExprKind::Index { object, index } => (object.as_ref(), Some(index.as_ref())),
             ExprKind::Member { .. } => (expr, None),
@@ -348,20 +351,24 @@ impl Checker {
         if **projected != Origin::Param(own) {
             return None;
         }
-        match (path.as_slice(), operand, binders.as_slice()) {
-            ([OriginSeg::Subtree], None, []) => Some(super::OriginProjection { base, tag: None }),
+        let reads = |read: &ParamExpr, binder: &str| {
+            read.as_decl_ref().is_some_and(|read| *read.name == *binder)
+        };
+        let kind = match (path.as_slice(), operand, binders.as_slice()) {
+            ([OriginSeg::Subtree], None, []) => ProjectionKind::Subtree,
             ([OriginSeg::Interior(InteriorTag::Expr(read))], Some(tag), [binder])
-                if read
-                    .as_decl_ref()
-                    .is_some_and(|read| *read.name == binder.name) =>
+                if reads(read, &binder.name) =>
             {
-                Some(super::OriginProjection {
-                    base,
-                    tag: Some(tag),
-                })
+                ProjectionKind::Interior(tag)
             }
-            _ => None,
-        }
+            ([OriginSeg::Element(ElementIndex::Expr(read))], Some(index), [binder])
+                if reads(read, &binder.name) =>
+            {
+                ProjectionKind::Element(index)
+            }
+            _ => return None,
+        };
+        Some(super::OriginProjection { base, kind })
     }
 
     /// Whether `argument` applies a value-bodied comptime alias or struct
@@ -681,8 +688,9 @@ impl Checker {
         {
             return read.map(|(origin, _)| origin.uncast().clone());
         }
-        // `base._get_owned_interior["tag"]` and `base._subtree` name a
-        // projection of `base`'s origin, a binder's or the receiver's
+        // `base._get_owned_interior["tag"]`, `base._get_element[i]`, and
+        // `base._subtree` name a projection of `base`'s origin, a binder's
+        // or the receiver's
         // included, as upstream's comptime members do. An origin naming no
         // tracked storage has no region to project, so it stands whole.
         // Nothing projects below a `._subtree`.
@@ -693,15 +701,20 @@ impl Checker {
             }
             Ok(origin)
         };
-        if let Some(super::OriginProjection { base, tag }) = self.origin_projection(expression) {
+        if let Some(super::OriginProjection { base, kind }) = self.origin_projection(expression) {
             let origin = below(base)?;
-            return Ok(match tag {
-                Some(tag) => {
+            return Ok(match kind {
+                super::ProjectionKind::Interior(tag) => {
                     let tag = mojito_types::origin::InteriorTag::of(self.fold_ct_expr(tag)?)
                         .map_err(crate::checker::annotations::param_error)?;
                     origin.owned_interior(tag)
                 }
-                None => origin.subtree(),
+                super::ProjectionKind::Element(index) => {
+                    let index = mojito_types::origin::ElementIndex::of(self.fold_ct_expr(index)?)
+                        .map_err(crate::checker::annotations::param_error)?;
+                    origin.element(index)
+                }
+                super::ProjectionKind::Subtree => origin.subtree(),
             }
             .unwrap_or(origin));
         }
@@ -1450,7 +1463,7 @@ impl Checker {
                 "the origin attribute '{shape}' is outside the subset; only \
                  '#lit.any.origin', '#lit.origin.union<>', the static \
                  constants' origin, '#lit.origin.mutcast', '#lit.interior.origin', \
-                 and '#lit.origin.subtree' are supported"
+                 '#lit.origin.element', and '#lit.origin.subtree' are supported"
             ))
         };
         Some((|| {
@@ -1464,13 +1477,29 @@ impl Checker {
                 let [base, tag, ty] = operands.as_slice() else {
                     return Err(unsupported());
                 };
-                return self.origin_projection_in(base, Some(tag), ty, bindings);
+                return self.origin_projection_in(
+                    base,
+                    AttributeProjection::Interior(tag),
+                    ty,
+                    bindings,
+                );
+            }
+            if shape == ELEMENT_ATTRIBUTE {
+                let [base, index, ty] = operands.as_slice() else {
+                    return Err(unsupported());
+                };
+                return self.origin_projection_in(
+                    base,
+                    AttributeProjection::Element(index),
+                    ty,
+                    bindings,
+                );
             }
             if shape == SUBTREE_ATTRIBUTE {
                 let [base, ty] = operands.as_slice() else {
                     return Err(unsupported());
                 };
-                return self.origin_projection_in(base, None, ty, bindings);
+                return self.origin_projection_in(base, AttributeProjection::Subtree, ty, bindings);
             }
             let operand = match operands.as_slice() {
                 [] => None,
@@ -1511,25 +1540,26 @@ impl Checker {
         Ok((cast, mutability))
     }
 
-    /// Upstream's `#lit.interior.origin<base, tag.value> : type_of(base)`
-    /// (`tag` given) and `#lit.origin.subtree<base> : type_of(base)` under
-    /// `bindings`: the interior or subtree projection of the raw origin
-    /// `base`, at `base`'s own mutability, as `Origin._get_owned_interior`
-    /// and `Origin._subtree` declare them. A base naming no tracked storage
+    /// Upstream's `#lit.interior.origin<base, tag.value> : type_of(base)`,
+    /// `#lit.origin.element<base, index.__mlir_index__()> : type_of(base)`,
+    /// and `#lit.origin.subtree<base> : type_of(base)` under `bindings`: the
+    /// interior, element, or subtree projection of the raw origin `base`,
+    /// at `base`'s own mutability, as `Origin._get_owned_interior`,
+    /// `Origin._get_element`, and `Origin._subtree` declare them. A base naming no tracked storage
     /// has no region to project, so it stands whole; nothing projects below
     /// a subtree.
     fn origin_projection_in(
         &self,
         base: &mojito_ast::ast::ParamArg,
-        tag: Option<&mojito_ast::ast::ParamArg>,
+        projection: AttributeProjection<'_>,
         ty: &mojito_ast::ast::ParamArg,
         bindings: &[(String, mojito_ast::ast::ParamArg)],
     ) -> Result<(mojito_types::origin::Origin, LitOriginMut), TypeError> {
         use mojito_ast::ast::ParamArg;
-        let context = if tag.is_some() {
-            "#lit.interior.origin"
-        } else {
-            "#lit.origin.subtree"
+        let context = match projection {
+            AttributeProjection::Interior(_) => "#lit.interior.origin",
+            AttributeProjection::Element(_) => "#lit.origin.element",
+            AttributeProjection::Subtree => "#lit.origin.subtree",
         };
         let types_base = matches!(ty, ParamArg::Value(Expr {
                 kind: ExprKind::Call { name, args, kwargs, param_args },
@@ -1582,8 +1612,8 @@ impl Checker {
         if super::ends_in_subtree(&origin) {
             return Err(super::subtree_is_terminal_error());
         }
-        let projected = match tag {
-            Some(tag) => {
+        let projected = match projection {
+            AttributeProjection::Interior(tag) => {
                 let tag = match tag {
                     ParamArg::Value(Expr {
                         kind: ExprKind::Member { object, field },
@@ -1606,7 +1636,38 @@ impl Checker {
                     .map_err(crate::checker::annotations::param_error)?;
                 origin.owned_interior(tag)
             }
-            None => origin.subtree(),
+            AttributeProjection::Element(index) => {
+                // The index operand is the `Int`'s `__mlir_index__()`.
+                let index = match index {
+                    ParamArg::Value(Expr {
+                        kind:
+                            ExprKind::MethodCall {
+                                object,
+                                method,
+                                args,
+                                kwargs,
+                                ..
+                            },
+                        ..
+                    }) if method == "__mlir_index__" && args.is_empty() && kwargs.is_empty() => {
+                        substitute_binding(ParamArg::Value((**object).clone()), bindings)
+                    }
+                    _ => {
+                        return Err(TypeError::TypeMismatch {
+                            expected: "an 'Int' index's '__mlir_index__()'".to_string(),
+                            found: "another operand".to_string(),
+                            context: format!("'{context}' attribute"),
+                        });
+                    }
+                };
+                let ParamArg::Value(index) = index else {
+                    return Err(raw_origin_operand_mismatch(context));
+                };
+                let index = mojito_types::origin::ElementIndex::of(self.fold_ct_expr(&index)?)
+                    .map_err(crate::checker::annotations::param_error)?;
+                origin.element(index)
+            }
+            AttributeProjection::Subtree => origin.subtree(),
         };
         Ok((projected.unwrap_or(origin), mutability))
     }
@@ -1724,6 +1785,19 @@ const MUTCAST_ATTRIBUTE: &str = "#lit.origin.mutcast<{}>:!lit.origin<{}>";
 /// The shape of upstream's `#lit.interior.origin<base, tag> : type`
 /// attribute (`Origin._get_owned_interior`), as [`MUTCAST_ATTRIBUTE`].
 const INTERIOR_ATTRIBUTE: &str = "#lit.interior.origin<{},{}>:{}";
+
+/// The shape of upstream's `#lit.origin.element<base, index> : type`
+/// attribute (`Origin._get_element`), as [`MUTCAST_ATTRIBUTE`].
+const ELEMENT_ATTRIBUTE: &str = "#lit.origin.element<{},{}>:{}";
+
+/// The projection an origin attribute takes, with its operand
+/// ([`Checker::origin_projection_in`]).
+#[derive(Clone, Copy)]
+enum AttributeProjection<'a> {
+    Interior(&'a mojito_ast::ast::ParamArg),
+    Element(&'a mojito_ast::ast::ParamArg),
+    Subtree,
+}
 
 /// The shape of upstream's `#lit.origin.subtree<base> : type` attribute
 /// (`Origin._subtree`), as [`MUTCAST_ATTRIBUTE`].

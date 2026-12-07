@@ -7036,13 +7036,22 @@ fn write_operator_application(
     // A `ref self` accessor's application leads with its implicit
     // `self_is_mut`, which the pin's subscript spelling leaves out.
     let implicit_mutability = |value: &&ParamExpr| {
-        matches!(value.kind(), ParamKind::Constant(CtValue::Bool(_)))
+        let constant = match value.as_constant() {
+            Some(CtValue::Bool(_)) => true,
+            Some(CtValue::Simd { lanes, .. }) => {
+                matches!(lanes.as_slice(), [crate::ct::CtLane::Bool(_)])
+            }
+            _ => false,
+        };
+        constant
             || value
                 .as_decl_ref()
                 .is_some_and(|binder| mojito_ast::ast::ref_binder_display(&binder.name).is_some())
     };
     let subscript = match (method, values) {
-        ("__getitem__", [first, _, _, ..]) if implicit_mutability(first) => &values[1..],
+        ("__getitem__" | "__getitem_param__", [first, _, _, ..]) if implicit_mutability(first) => {
+            &values[1..]
+        }
         _ => values,
     };
     match (method, subscript) {

@@ -58,15 +58,28 @@ pub(in crate::checker) trait OriginDecls {
 
 /// A use of one of `std.origin`'s declared `Origin` comptime members whose
 /// value projects the receiver's origin: `base._get_owned_interior[tag]`
-/// (`#lit.interior.origin`) or `base._subtree` (`#lit.origin.subtree`),
+/// (`#lit.interior.origin`), `base._get_element[index]`
+/// (`#lit.origin.element`), or `base._subtree` (`#lit.origin.subtree`),
 /// read through the declaration ([`Checker::origin_projection`]).
 #[derive(Clone, Copy)]
 pub(in crate::checker) struct OriginProjection<'e> {
     /// The origin the member is read on.
     pub(in crate::checker) base: &'e Expr,
-    /// The interior projection's `StringLiteral` tag operand (`"element"`,
-    /// or a binder `name`); `None` for the subtree projection.
-    pub(in crate::checker) tag: Option<&'e Expr>,
+    /// The projection the member takes.
+    pub(in crate::checker) kind: ProjectionKind<'e>,
+}
+
+/// The projection an [`OriginProjection`] takes, with its bracket operand.
+#[derive(Clone, Copy)]
+pub(in crate::checker) enum ProjectionKind<'e> {
+    /// `_get_owned_interior[tag]`: the `StringLiteral` tag operand
+    /// (`"element"`, or a binder `name`).
+    Interior(&'e Expr),
+    /// `_get_element[index]`: the `Int` index operand (`0`, or a binder
+    /// `idx`).
+    Element(&'e Expr),
+    /// `_subtree`.
+    Subtree,
 }
 
 /// An application of an `Origin`-valued comptime alias or member
@@ -203,6 +216,54 @@ pub(in crate::checker) fn lower_sig_interior_tag(
     }
 }
 
+/// The element index a `ref[...]` contract's element projection names: an
+/// integer literal closed, and an `Int` binder of `decls` by its index
+/// ([`ElementIndex::Binder`](mojito_types::origin::ElementIndex::Binder)),
+/// counted as [`lower_sig_interior_tag`] counts.
+pub(in crate::checker) fn lower_sig_element_index(
+    index: &Expr,
+    decls: &[ParamDecl],
+) -> Result<mojito_types::origin::ElementIndex, TypeError> {
+    use mojito_types::origin::ElementIndex;
+    match &index.kind {
+        ExprKind::Int(literal) => literal
+            .to_i64()
+            .map(ElementIndex::Known)
+            .ok_or_else(|| TypeError::Unsupported("an element index out of 'Int' range".into())),
+        ExprKind::Identifier(name) => decls
+            .iter()
+            .filter(|decl| !decl.is_pack_list())
+            .position(|decl| {
+                matches!(decl, ParamDecl::Value { name: declared, ty, .. }
+                    if declared == name && ty.is_int())
+            })
+            .map(ElementIndex::Binder)
+            .ok_or_else(|| TypeError::UndefinedVariable(name.clone())),
+        _ => Err(TypeError::Unsupported(
+            "an element origin's index must be an integer literal or an 'Int' parameter"
+                .to_string(),
+        )),
+    }
+}
+
+/// The one path segment a `ref[...]` contract's projection lowers to; a
+/// `_subtree` is no reference origin.
+pub(in crate::checker) fn lower_sig_projection(
+    kind: ProjectionKind<'_>,
+    decls: &[ParamDecl],
+) -> Result<mojito_types::origin::OriginSeg, TypeError> {
+    use mojito_types::origin::OriginSeg;
+    match kind {
+        ProjectionKind::Interior(tag) => {
+            lower_sig_interior_tag(tag, decls).map(OriginSeg::Interior)
+        }
+        ProjectionKind::Element(index) => {
+            lower_sig_element_index(index, decls).map(OriginSeg::Element)
+        }
+        ProjectionKind::Subtree => Err(reject_subtree_origin_here("a reference origin clause")),
+    }
+}
+
 /// The declared binder a contract's [`InteriorTag::Binder`]
 /// (`mojito_types::origin::InteriorTag::Binder`) index names among
 /// `decls`, counted as [`lower_sig_interior_tag`] counts.
@@ -255,7 +316,7 @@ pub(in crate::checker) fn view_return_interior_tags(
             loop {
                 if let Some(OriginProjection {
                     base,
-                    tag: Some(tag),
+                    kind: ProjectionKind::Interior(tag),
                 }) = values.projection(expression)
                 {
                     let ExprKind::Str(tag) = &tag.kind else {
@@ -374,7 +435,7 @@ pub(in crate::checker) fn validate_origin_expr(
         return validate_origin_expr(receiver, origin_params, value_params, values);
     }
     if let Some(projection) = values.projection(expr) {
-        if projection.tag.is_none() {
+        if matches!(projection.kind, ProjectionKind::Subtree) {
             return Err(reject_subtree_origin_here("a reference origin clause"));
         }
         return validate_origin_expr(projection.base, origin_params, value_params, values);
@@ -554,15 +615,13 @@ impl Checker {
         signature: mojito_types::origin::RefSig,
         decls: &[ParamDecl],
     ) -> mojito_types::origin::RefSig {
-        super::bind_ref_sig_tags(signature, &|index| {
+        super::bind_ref_sig_operands(signature, &|index| {
             let binder = sig_interior_tag_decl(decls, index)?;
             let read = Expr::new(
                 ExprKind::Identifier(binder.name().to_string()),
                 mojito_common::token::DUMMY_SPAN,
             );
-            self.fold_ct_expr(&read)
-                .ok()
-                .and_then(|tag| mojito_types::origin::InteriorTag::of(tag).ok())
+            self.fold_ct_expr(&read).ok()
         })
     }
 
@@ -946,11 +1005,10 @@ pub(in crate::checker) fn lower_ref_sig(
         }
         if let Some(OriginProjection {
             base: base_expression,
-            tag,
+            kind,
         }) = values.projection(expression)
         {
-            let tag = tag.ok_or_else(|| reject_subtree_origin_here("a reference origin clause"))?;
-            let tag = lower_sig_interior_tag(tag, decls)?;
+            let segment = lower_sig_projection(kind, decls)?;
             let base =
                 lower_sig_origin_expression(base_expression, decls, params, struct_params, values)?;
             // A projection off a named origin parameter carries that
@@ -961,10 +1019,7 @@ pub(in crate::checker) fn lower_ref_sig(
             {
                 mutability = origin_decl_mutability(decl, decls);
             }
-            members.push(SigOrigin::Projected(
-                Box::new(base),
-                vec![mojito_types::origin::OriginSeg::Interior(tag)],
-            ));
+            members.push(SigOrigin::Projected(Box::new(base), vec![segment]));
             continue;
         }
         // An `Origin`-valued application lowers as the origin its value

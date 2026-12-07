@@ -222,6 +222,7 @@ fn type_families_reprint_byte_identically() {
                 vec![
                     OriginSeg::Interior("element".into()),
                     OriginSeg::Interior(InteriorTag::Binder(2)),
+                    OriginSeg::Element(ElementIndex::Binder(3)),
                 ],
             ),
             mutability: SigMutability::BoolParam(1),
@@ -321,6 +322,20 @@ fn type_families_reprint_byte_identically() {
                         vec![OriginSeg::Interior(InteriorTag::Expr(int_parameter(
                             "tagged", 0, "name",
                         )))],
+                    ),
+                    &binder_mutability("m3"),
+                    mojito_types::types::AddressSpaceSlot::GENERIC,
+                ),
+                Ty::pointer(
+                    Ty::int(),
+                    Origin::Projected(
+                        Box::new(Origin::Param(OriginParamId(2))),
+                        vec![
+                            OriginSeg::Element(ElementIndex::Known(1)),
+                            OriginSeg::Element(ElementIndex::Expr(int_parameter(
+                                "indexed", 0, "index",
+                            ))),
+                        ],
                     ),
                     &binder_mutability("m3"),
                     mojito_types::types::AddressSpaceSlot::GENERIC,

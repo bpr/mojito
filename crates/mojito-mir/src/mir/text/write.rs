@@ -3183,7 +3183,18 @@ fn origin_seg(value: &OriginSeg) -> String {
         OriginSeg::Field(v) => positional("field", &symbol(v)),
         OriginSeg::AnyIndex => "any_index".into(),
         OriginSeg::Interior(tag) => interior_tag(tag),
+        OriginSeg::Element(index) => element_index(index),
         OriginSeg::Subtree => "subtree".into(),
+    }
+}
+/// A closed index is `element(n)`, a template's `element_expr(...)`, and a
+/// contract's binder `element_binder(index)` (schema 1.266).
+fn element_index(index: &mojito_types::origin::ElementIndex) -> String {
+    use mojito_types::origin::ElementIndex;
+    match index {
+        ElementIndex::Known(value) => positional("element", &value.to_string()),
+        ElementIndex::Expr(expr) => positional("element_expr", &param_expr(expr)),
+        ElementIndex::Binder(binder) => positional("element_binder", &binder.to_string()),
     }
 }
 /// A closed tag is `interior(symbol)`, a template's `interior_expr(...)`,
