@@ -35,4 +35,4 @@ from std.string import CStringSlice
 
 # `errno` access lives with the libc vocabulary in `std.sys._libc_errno` and
 # is re-exported here as upstream does.
-from std.sys._libc_errno import get_errno
+from std.sys._libc_errno import ErrNo, get_errno, set_errno

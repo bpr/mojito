@@ -3,12 +3,11 @@
 # unqualified names, `FormatStruct` writes `Name[params](fields)` through
 # upstream's fluent chain (`FormatStruct(writer, "Name").params(...)
 # .fields(...)`), `Named` writes `name=value`, and `Repr` writes a value's
-# `write_repr_to`. Not ported: the `fields[FieldsFn]` callback overload
-# (nested `@parameter def`) and the free `write_to`/`write_repr_to`. The bundled collections'
-# `write_repr_to` bodies write their text directly through
-# `_unqualified_type_name` rather than the builder, so an instance mints no
-# builder or `TypeNames` specialization of its own. `_FlushingWriteBuffer`
-# is the buffer the library `print` writes through.
+# `write_repr_to`. Not ported: the free `write_to`/`write_repr_to`. The
+# bundled collections' `write_repr_to` bodies write their text directly
+# through `_unqualified_type_name` rather than the builder, so an instance
+# mints no builder or `TypeNames` specialization of its own.
+# `_FlushingWriteBuffer` is the buffer the library `print` writes through.
 
 from std.collections.array import Array
 from std.reflection.type_info import _unqualified_type_name
@@ -43,7 +42,8 @@ struct TypeNames[*Ts: AnyType](ImplicitlyCopyable, Writable):
 # Upstream's builder for `Name[param, ...](field, ...)` representations. The
 # constructor writes the name; `params` writes the bracketed parameter list
 # and returns the builder for chaining; `fields` writes the parenthesized
-# field list. Each element is written through `Writer.write`.
+# field list, either from its arguments, each written through
+# `Writer.write`, or through a callback that writes the list's content.
 struct FormatStruct[T: Writer, o: Origin[mut=True]](Movable):
     var _writer: Pointer[Self.T, Self.o]
 
@@ -70,6 +70,12 @@ struct FormatStruct[T: Writer, o: Origin[mut=True]](Movable):
                 self._writer[].write(", ")
             self._writer[].write(args[i])
         self._writer[].write(")")
+
+    @inline(.always)
+    def fields(self, fields_fn: Some[def[T: Writer](mut T)]):
+        self._writer[].write_string("(")
+        fields_fn(self._writer[])
+        self._writer[].write_string(")")
 
 
 # Upstream's wrapper writing the referenced value's `write_repr_to`, so a

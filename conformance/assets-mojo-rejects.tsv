@@ -62,7 +62,7 @@
 # unmasked three `hasher-protocol` rows' `Hasher` requirements (R25); the
 # 2026-10-17 row left when `template_method_binder_construction` bound its
 # hasher binder `Hasher & Defaultable & Deinitable`, as upstream does.
-# swept-count	2062
+# swept-count	2063
 fixture	family	first-error
 assets/ok/comptime_application_named_result.mojo	ledgered	error: no matching method in call to 'shuffle'
 assets/ok/comptime_assert_static_string_message.mojo	ledgered	error: invalid call to '_constrained_conforms_to': unexpected keyword parameter 'ParentConformsTo'

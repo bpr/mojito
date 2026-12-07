@@ -416,6 +416,7 @@ os-path-functions	run	assets/ok/os_path_functions.mojo
 os-dir-operations	mojito-only	assets/ok/os_dir_operations.mojo
 env-roundtrip	run	assets/ok/env_roundtrip.mojo
 errno-strerror	mojito-only	assets/ok/errno_strerror.mojo
+io-error-kind	run	assets/ok/io_error_kind.mojo
 external-call-write-stdout	mojito-only	assets/ok/external_call_write_stdout.mojo
 with-enter-only	run	assets/ok/with_enter_only.mojo
 with-exit-error-swallow	run	assets/ok/with_exit_error_swallow.mojo

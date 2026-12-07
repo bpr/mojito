@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `std.io` exports upstream's `IOError` and `IOErrorKind`, ported from
+  `std/io/error.mojo` with its `enum` and `union`s: `last_os_error`, a
+  custom error, `kind()`, a path subject, and the pin's `write` and `repr`
+  texts. `ErrNo` takes upstream's named constants (`ErrNo.ENOENT`) at their
+  Linux values and is `TrivialRegisterPassable`, `std.ffi` exports `ErrNo`
+  and `set_errno`, and `FormatStruct` takes upstream's callback `fields`.
+  Natively, a `union` case now holds a one-field register-passable struct.
+  The library's file and `os` functions still raise `Error` until a typed
+  error with fields raises natively (R2954, R2093) (R2914).
 - `Dict` and `Set` take a hasher state, `S: HasherBuilder =
   DefaultHashBuilder[DefaultHasher]`, as since upstream `f4a36d7adb`, where
   they took a `Hasher`. `std.hash` ports upstream's `HasherBuilder` trait

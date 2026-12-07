@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2954**.
+Next free ID: **R2955**.
 
 ## Ordered Work
 
@@ -985,8 +985,8 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2093 Natively, a caught typed error with fields stops the
-  backend**
+- [ ] **R2093 Natively, a raised or caught typed error with fields stops
+  the backend**
 
   Problem: `def m() raises V: raise V(3)` caught by `try: m() except e:
   print(e.code)` stops natively with "unsupported a caught error of type
@@ -994,8 +994,16 @@ change that needs a new `MJRT_ABI_VERSION`.
   - `store_raised`'s caller in `crates/mojito-pliron/src/lower/errors.rs`
     stores only an `Error` or a zero-sized error into a `try`'s error slot;
     any other layout is refused.
-  - A typed error converted to `Error` on the way out (R1152) runs
-    natively; only a handler binding the typed value needs its layout.
+  - `store_raised` refuses the raise itself too: its outcome's `MjError`
+    takes only an `Error`, a `String`, or a zero-sized struct, so the
+    error payload must become the function's error type, as upstream's
+    by-reference error argument is (`native::layout::outcome_layout`,
+    `docs/native-abi.md` §Errors).
+  - Probe: `def f(x: Int) raises IOError: raise IOError(.not_found,
+    "nope", operation="open")` stops natively in `f` with "unsupported
+    raised value in register", even when its caller `def g(x: Int)
+    raises: f(x)` converts the error to `Error`, where the VM and the pin
+    print `open: nope`.
   - Probe: the same over `struct V(Movable)` with one `Int` field and an
     `@implicit` constructor from another typed error `W`, raised through
     `def m() raises V: k()` for `def k() raises W`.
@@ -1016,7 +1024,7 @@ change that needs a new `MJRT_ABI_VERSION`.
     `assets/ok/try_typed_except_clauses.mojo` once they run.
   - Found while landing R1152 (2026-11-10).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R2080 Concrete MIR reads a register in a region its definition
   does not dominate, which only Pliron's verifier catches**
@@ -12584,19 +12592,34 @@ recorded limit, listed in impact order: soundness of the executable oracle
 first, then everyday spellings that reject today, then parity details. A
 residue found inside a task moves to the task that owns its fix.
 
-- [ ] **R2914 The `std.os`, file, and `Path` functions raise `Error`, where
-  the pin's raise `IOError`**
+- [ ] **R2954 The `std.os`, file, and `Path` functions raise `Error`, and
+  `String(from_utf8=)` raises `Error`, where the pin's raise `IOError` and
+  `UTF8Error`**
 
-  Since upstream `5d88b2747e` (2026-11-17), `mkdir()`, `remove()`,
-  `listdir()`, `open()`, `FileHandle`, and the `Path` methods raise
-  `IOError`, whose `kind()` a handler can test (`.not_found`).
-  `String(from_utf8=)` and `StringSpan(from_utf8=)` raise `UTF8Error`.
+  Since upstream `5d88b2747e` and `13ad34196c` (2026-11), `listdir()`,
+  `remove()`/`unlink()`, `mkdir()`/`makedirs()`, `rmdir()`/`removedirs()`,
+  `open()`, the `FileHandle` methods, and `Path.read_bytes`/`write_text`/
+  `write_bytes`/`listdir` raise the bundled `std.io` `IOError`.
+  - Each raise is `IOError.last_os_error("<syscall>")._with_subject(.path(p))`.
+    `_DirHandle` drops its `isdir` pre-check, and `makedirs` and
+    `_open_file` re-raise the error unwrapped.
   - `FileHandle.read()` and `Path.read_text()` still raise `Error`.
-  - Upstream's `std/io/error.mojo` declares `IOErrorKind` as an `__enum`
-    and its causes as `__union`s, which Mojito spells `enum` and `union`.
+  - `RawFileDescriptor.read_bytes` raises `IOError` too: port it and drop
+    that bullet from R1824.
+  - Since `906a2647b8`, `String(from_utf8=)` and upstream's
+    `StringSpan(from_utf8=)`, which is not bundled, raise
+    `std.collections.string`'s `UTF8Error` (`valid_up_to()`).
+  - It waits on R2093: natively, every caller of a library function
+    raising `IOError` stops, including the `exe-differential` fixtures
+    `os_dir_operations.mojo`, `path_operations.mojo`,
+    `tempfile_mkdtemp.mojo`, `file_handle_roundtrip.mojo`, and
+    `errno_strerror.mojo`.
+  - Update `os_dir_operations.mojo`'s message tests to `kind()` tests,
+    `assets/runtime_error/file_open_invalid_mode.mojo`'s `# expect:`, and
+    `tests/compiler_test.rs` `template_def_slice_stringify_runs`.
   - Probe: `try: os.remove(path) except e: if e.kind() != .not_found:
     raise e`.
-  - Depends on R2898 (a `try` over calls raising `IOError` and `Error`).
+  - Depends on R2093.
   - Model: Opus, Planned.
 
 - [ ] **R2915 `SIMD.shuffle()` takes its mask as an `IndexList`, which the
@@ -13002,14 +13025,14 @@ residue found inside a task moves to the task that owns its fix.
     type position).
   - Model: Opus, Not Planned.
 
-- [ ] **R813 `FormatStruct` lacks upstream's callback `fields` overload**
+- [ ] **R813 `ParameterList` and the collections write their `repr` by
+  hand, where upstream's build it through `FormatStruct`**
 
   Problem: `ParameterList.write_repr_to` writes its text by hand, where
   upstream calls `FormatStruct(...).params(TypeNames[Self.type]())
   .fields(write_fields)` with a capturing `def write_fields`.
-  - The bundled `FormatStruct` (`std/format/_utils.mojo`) has no
-    `fields(fields_fn: Some[def[T: Writer](mut T)])` overload, though the
-    checker accepts its parameter type.
+  - `FormatStruct`'s callback `fields` overload is bundled, and
+    `IOError.write_repr_to` uses it (R2914).
   - The bundled collections' `write_repr_to` bodies write by hand too.
   - `IndexList.write_repr_to` is omitted (`stdlib/std/utils/index.mojo`):
     restore it with its `import std.format._utils as fmt`.

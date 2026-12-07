@@ -71,8 +71,9 @@ The window's language work, in the order to land it:
 The library's breaking changes: `Optional`'s cases are `some` and `none`
 (R2907), `find()` returns `Optional[Int]` (R2908), constants and
 enum-like members are `snake_case` (R2909), `Dict` and `Set` take a
-`HasherBuilder` (R2913), file and `os` functions raise `IOError` (R2914),
-`SIMD.shuffle()` takes lane parameters (R2915), parameter keywords are
+`HasherBuilder` (R2913), file and `os` functions raise `IOError` (R2914
+ported the type, R2954 moves the raises), `SIMD.shuffle()` takes lane
+parameters (R2915), parameter keywords are
 renamed (R2916), deprecated APIs are removed (R2920), the `hash` aliases
 are `DefaultHasher` and `DefaultComptimeHasher` (R2925), and `print`'s
 `file` is a `BorrowedFileDescriptor` (R2926). Two numeric fixes make

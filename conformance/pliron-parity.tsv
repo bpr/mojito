@@ -657,6 +657,7 @@ assets/ok/int_literal_value_type.mojo	main	exe-differential	sanitized
 assets/ok/int_mod_zero_divisor.mojo	main	exe-differential	sanitized
 assets/ok/interior_dest_rebind_releases_loans.mojo	main	exe-differential	sanitized
 assets/ok/invert_operator.mojo	main	exe-differential	sanitized
+assets/ok/io_error_kind.mojo	main	exe-differential	sanitized
 assets/ok/is_run_in_comptime_interpreter.mojo	main	exe-differential	sanitized
 assets/ok/iterator_bounds.mojo	main	exe-differential	sanitized
 assets/ok/joint_map.mojo	main	exe-differential	sanitized

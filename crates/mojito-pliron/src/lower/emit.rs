@@ -346,13 +346,25 @@ impl FnLowering<'_> {
     }
 
     /// `reg`'s scalar type, or `None` when it is a numeric literal, whose
-    /// consumer decides the scalar it converts at.
+    /// consumer decides the scalar it converts at. A held struct's scalar
+    /// is its field's, as `lower_ty` classifies it.
     pub(super) fn concrete_scalar_ty(&self, reg: Reg) -> Result<Option<ScalarTy>, PlironError> {
         let Some(ty) = self.func.reg_types.get(&reg.0) else {
             return Err(self.unsupported(format!("untyped register %r{}", reg.0), None));
         };
         if ty.kind().is_numeric_literal() {
             return Ok(None);
+        }
+        if self.holds_struct_value(reg)
+            && let LowerTy::Scalar(scalar) = lower_ty(
+                self.name,
+                ty,
+                &self.layout,
+                self.mir_declarations,
+                self.reg_span(reg),
+            )?
+        {
+            return Ok(Some(scalar));
         }
         scalar_type(self.name, ty, self.reg_span(reg)).map(Some)
     }

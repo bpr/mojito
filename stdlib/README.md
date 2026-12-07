@@ -319,7 +319,9 @@ point, as upstream's toolchain does.
   `basename`, `dirname`, `split_extension`, `splitroot`, `expandvars`,
   `expanduser`). Every host call is upstream's `external_call` over the closed
   libc table (`std/ffi`).
-- `std/io/` — `file.mojo` (`FileHandle` over a raw descriptor and `open`;
+- `std/io/` — `error.mojo` (upstream's `IOError` and `IOErrorKind`, the
+  enum and unions spelled `enum`/`union`, without the `_Subject.addr` case),
+  `file.mojo` (`FileHandle` over a raw descriptor and `open`;
   both prelude names) and `file_descriptor.mojo` (`RawFileDescriptor`, a
   `Writer` over a descriptor; `print(file=)` writes through it). `std/sys/`
   adds `_io.mojo` (`stdin`/`stdout`/`stderr` as compile-time
@@ -354,7 +356,8 @@ point, as upstream's toolchain does.
   `-D NAME[=VALUE]` defines a name; the package is built with none and
   folds a program's defines when the program elaborates it.
 - `std/sys/_libc_errno.mojo` — `ErrNo` (`String(err)` renders glibc's
-  `strerror` text), `get_errno`, `set_errno`. `std/stat/` — the `S_IF*`
+  `strerror` text; the named constants take their Linux values), `get_errno`,
+  `set_errno`. `std/stat/` — the `S_IF*`
   mode constants and `S_ISDIR`/`S_ISREG`/`S_ISLNK`. `std/time/time.mojo` —
   the C `timespec` record `_CTimeSpec`.
 - `std/string.mojo` also hosts `StringSpan[mut: Bool, //, origin]` (the
