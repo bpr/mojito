@@ -230,9 +230,9 @@ def main():
 /// The vector lowering must survive the release pipeline *as vector code*:
 /// legal vector IR proves nothing if LLVM scalarizes it. Release IR keeps
 /// the `<8 x i32>` arithmetic and the `<8 x i1>` select; the library's
-/// `reduce_add` split tree folds to `llvm.vector.reduce.add` over integer
-/// lanes and stays a tree of narrowing vector `fadd`s over float lanes
-/// (float addition does not reassociate). The emitted object selects
+/// `reduce_add` rotate tree folds to `llvm.vector.reduce.add` over integer
+/// lanes and stays a chain of whole-vector `fadd`s, each over the vector and
+/// its rotation, over float lanes (float addition does not reassociate). The emitted object selects
 /// packed SSE instructions for them (checked when the pinned toolchain's
 /// `llvm-objdump` is present; the baseline x86-64 target has no SSE4.1, so
 /// the i32 multiply is `pmuludq` pairs rather than `pmulld`).
@@ -273,7 +273,7 @@ fn simd_lowering_emits_vector_code() {
             "a whole-vector move still emits `{needle}`:\n{mover}"
         );
     }
-    // `reduce_add` and the split tree it calls are `@inline(.always)`, so
+    // `reduce_add` and the rotate tree it calls are `@inline(.always)`, so
     // `total` holds the tree itself even at `O0`, as at the pin.
     let reducer = llvm_function(&unoptimized, "total");
     assert!(
@@ -301,11 +301,11 @@ fn simd_lowering_emits_vector_code() {
     for needle in [
         "mul <8 x i32>",
         "shl <8 x i32>",
-        // `reduce_add` is the pin's shuffle tree over its halves.
+        // `reduce_add` is the pin's tree over the vector's rotations.
         "shufflevector <8 x i32>",
         "fcmp ogt <8 x float>",
         "select <8 x i1>",
-        "fadd <4 x float>",
+        "fadd <8 x float>",
     ] {
         assert!(ir.contains(needle), "release IR lacks `{needle}`:\n{ir}");
     }
