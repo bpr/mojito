@@ -2642,7 +2642,7 @@ impl Checker {
             }
             if bound.is_none_or(|reflected| reflected)
                 && (bound.is_some() || dunder_operand(&right_built))
-                && let Some(dunder) = op.reflected_dunder()
+                && let Some(dunder) = op.right_operand_dunder()
             {
                 candidates.push((right, dunder, Some(left)));
             }

@@ -1641,6 +1641,12 @@ operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
 
+A chained comparison's link records whether its right operand's
+mirrored comparison answers it (`CheckedCompareLink::reflected`, `0 < v`
+calling `v.__gt__(0)`), as a lone operator's `CheckedOp::Reflected` does.
+The text is unchanged; the package format moves to `mojito-package 341`
+(R2901).
+
 Schema 1.267 gives a `try` upstream's variadic `exceptRegions`: a
 `try` holds at least one handler (`TryOp::verify`), each with its own
 error slot, arguments, and region, and a `try.raise` names the handler

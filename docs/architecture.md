@@ -3313,7 +3313,9 @@ storage by ops rather than method calls, or an operator its right
 operand's reflected dunder answers, `CheckedOp::Reflected`, over an
 `Infix`'s fields, recorded by `Checker::record_reflected_operator`
 for `1 + m`, the call `m.__radd__(1)` with its left operand evaluated
-first, or a compile-time value read at run time,
+first, and for a comparison its mirrored dunder, `0 < v` the call
+`v.__gt__(0)` (`InfixOp::right_operand_dunder`, upstream's
+`getReflectedComparisonSpecialFunction`), or a compile-time value read at run time,
 `CheckedOp::ParamConstant { value, literal_target, applications }`,
 recorded by `Checker::record_param_read` (and by `infer_string_op` and
 `record_element_index`), as upstream's `IREmitter` emits
@@ -4252,7 +4254,11 @@ record holds one `CheckedCompareLink` per link (the selected dunder and,
 for a struct's, that method call's contract, which the check moves off the
 chain's occurrence after each link), and MIR emits each link as that
 dunder's call, with the contract's receiver convention
-(`Flatten::emit_comparison`, `struct_operator_method`). A middle operand is
+(`Flatten::emit_comparison`, `struct_operator_method`). A `reflected`
+link is its right operand's mirrored comparison (`0 < v < 9` links
+`v.__gt__(0)`), so MIR swaps the two operands' roles: the right one is
+the receiver, bound, addressed, or lent as one, and the left one the
+argument, both still evaluated in source order. A middle operand is
 evaluated once, unconverted: the conversion each link's check records at it
 moves onto that link (`left_adjustments`, `right_adjustments`), and MIR
 applies it to the link's own read (`Flatten::apply_call_value_adjustments`),

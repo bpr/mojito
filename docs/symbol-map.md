@@ -1278,9 +1278,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   projection is a place (`Node::{variant_projection,
   variant_payload_place}`, `hir.rs`'s `checked_place`), and
   `CheckedOp::Reflected`, an operator its right operand's reflected dunder
-  answers (`Checker::record_reflected_operator`, read back by
-  `Checker::is_reflected_operator`), which MIR's `Flatten::infix_op`
-  lowers with its left operand first, and `CheckedOp::ParamConstant {
+  answers, a comparison's being its mirrored one
+  (`InfixOp::right_operand_dunder`; `Checker::record_reflected_operator`,
+  read back by `Checker::is_reflected_operator`; per chain link
+  `CheckedCompareLink::reflected`), which MIR's `Flatten::infix_op` and
+  `Flatten::compare_chain` lower with the left operand first, and `CheckedOp::ParamConstant {
   value, literal_target, applications }`, upstream's
   `kgen.param.constant`: a compile-time value read at run time
   (`Checker::record_param_read`, `origins/actuals.rs`, read back through

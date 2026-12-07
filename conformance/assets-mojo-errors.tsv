@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1442
+# swept-count	1441
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -805,7 +805,6 @@ assets/type_error/list_display_literal_constructor_mismatch.mojo	compile-reject	
 assets/type_error/list_element_not_hashable.mojo	compile-reject	agree	error: invalid call to 'hash': value passed to 'hashable' cannot be converted from 'List[Foo]' to 'T', argument type 'List[Foo]' does not conform to trait 'Hashable'
 assets/type_error/list_explicit_params_with_elements.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/list_slice_assigned_over_source.mojo	compile-reject	agree	error: aliasing values passed mutably to 'v' argument and constructed as a result in 'rebuild' call
-assets/type_error/literal_left_comparison_uint.mojo	runs	divergence	the pin runs it since 1.3.0.dev2026120405; Mojito rejects: a literal left operand compares through the right operand's reflected method (R2901)
 assets/type_error/literal_pow_simd_exponent.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/literal_type_not_equatable.mojo	compile-reject	agree	error: invalid call to 'f': 'f' parameter 'T' has 'Equatable' type, but value has type 'AnyStruct[IntLiteral[3]]'
 assets/type_error/literal_undeclared_dunder.mojo	compile-reject	agree	error: 'IntLiteral[2]' value has no attribute '__abs__'

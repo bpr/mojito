@@ -2897,8 +2897,10 @@ impl InfixOp {
 
     /// The reflected dunder the *right* operand answers when the left
     /// operand has no operator method for the pair (`1 + m` →
-    /// `m.__radd__(1)`), or `None` for operators without a reflected form
-    /// (comparisons, identity, membership, and the short-circuit operators).
+    /// `m.__radd__(1)`), or `None` for operators without a separately named
+    /// reflected form (comparisons, whose right operand answers through
+    /// [`Self::reflected_comparison_dunder`], identity, membership, and the
+    /// short-circuit operators).
     pub const fn reflected_dunder(self) -> Option<&'static str> {
         Some(match self {
             Self::Add => "__radd__",
@@ -2927,6 +2929,45 @@ impl InfixOp {
             | Self::In
             | Self::NotIn => return None,
         })
+    }
+
+    /// The method the *right* operand of a comparison answers when the
+    /// left operand cannot perform it, as upstream's
+    /// `getReflectedComparisonSpecialFunction` names it: the mirrored
+    /// ordering (`0 < v` → `v.__gt__(0)`), or the same equality (`0 == v`
+    /// → `v.__eq__(0)`). `None` for any other operator, whose reflected
+    /// form, if any, is [`Self::reflected_dunder`].
+    pub const fn reflected_comparison_dunder(self) -> Option<&'static str> {
+        match self.mirrored_comparison() {
+            Some(op) => op.dunder(),
+            None => None,
+        }
+    }
+
+    /// The comparison `b op' a` that answers `a op b` with its operands
+    /// swapped: `>` for `<`, `>=` for `<=`, and the same `==` or `!=`.
+    /// `None` for any operator that is not a comparison.
+    pub const fn mirrored_comparison(self) -> Option<Self> {
+        Some(match self {
+            Self::Lt => Self::Gt,
+            Self::Le => Self::Ge,
+            Self::Gt => Self::Lt,
+            Self::Ge => Self::Le,
+            Self::Eq | Self::Ne => self,
+            _ => return None,
+        })
+    }
+
+    /// The method a reflected operator calls on its right operand: the
+    /// [`Self::reflected_dunder`] of an arithmetic or bitwise operator,
+    /// else the [`Self::reflected_comparison_dunder`] of a comparison.
+    /// Upstream's `emitBinOpCall` tries the two in that order, and no
+    /// operator has both.
+    pub const fn right_operand_dunder(self) -> Option<&'static str> {
+        match self.reflected_dunder() {
+            Some(dunder) => Some(dunder),
+            None => self.reflected_comparison_dunder(),
+        }
     }
 
     /// The in-place dunder an augmented assignment dispatches to on a user

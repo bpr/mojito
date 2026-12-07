@@ -637,12 +637,16 @@ impl std::fmt::Display for ComptimeSequence {
 /// `right_adjustments` where the link binds it as its argument. The
 /// interior references the link's own call invalidates, through a `mut`
 /// receiver or argument, are its `interior_invalidations`, which the link
-/// carries as upstream's call carries its own effects.
+/// carries as upstream's call carries its own effects. A `reflected` link
+/// is answered by its right operand's mirrored comparison
+/// (`0 < v` is `v.__gt__(0)`, [`InfixOp::reflected_comparison_dunder`]):
+/// its call's receiver is the right operand and its argument the left.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCompareLink {
     pub target: Option<String>,
     pub call: Option<Box<CheckedCallContract>>,
     pub instantiated_args: Vec<mojito_types::types::TyArg>,
+    pub reflected: bool,
     pub left_adjustments: Vec<CheckedCallValueAdjustment>,
     pub right_adjustments: Vec<CheckedCallValueAdjustment>,
     pub interior_invalidations: Vec<InteriorInvalidation>,

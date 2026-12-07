@@ -1749,7 +1749,7 @@ fn call_spellings(body: &[Stmt]) -> Vec<String> {
                 ExprKind::Infix(op, ..) => self.0.extend(
                     op.dunder()
                         .into_iter()
-                        .chain(op.reflected_dunder())
+                        .chain(op.right_operand_dunder())
                         .map(str::to_string),
                 ),
                 _ => {}

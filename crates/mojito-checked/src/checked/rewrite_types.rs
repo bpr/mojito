@@ -424,6 +424,7 @@ impl RewriteTypes for CheckedCompareLink {
             target: _,
             call,
             instantiated_args,
+            reflected: _,
             left_adjustments,
             right_adjustments,
             interior_invalidations: _,

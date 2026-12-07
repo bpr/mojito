@@ -3360,6 +3360,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- A comparison whose left operand has no method taking the right one
+  tries the right operand's mirrored method, as the pin does since
+  upstream `d3e6f18fd2`: `0 < value` calls `value.__gt__(0)`, `0 == value`
+  calls `value.__eq__(0)`, and `3 < UInt(4)` and `0 < x` over a `Float64`
+  run instead of failing with "operator '<' is not defined". Operands
+  still evaluate left to right, and a chained comparison's link reflects
+  the same way, `mut` operands included (R2901).
+
 - The `guard` statement, stable upstream since `4e3c928b6e`: `guard cond
   else: …` and `guard case pattern = value else: …` run the rest of their
   block when the condition holds and the `else` block, which must not fall

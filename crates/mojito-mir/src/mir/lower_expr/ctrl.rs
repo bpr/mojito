@@ -6,8 +6,8 @@ use super::expr::OperatorDispatch;
 use super::*;
 use crate::mir::call_results::OperandBinding;
 use mojito_checked::checked::{
-    CheckedCallArgumentSource, CheckedComprehensionClause, CheckedConstruction, CheckedExpr,
-    CheckedOp, DictLiteral, ImplicitOp,
+    CheckedCallArgumentSource, CheckedCompareLink, CheckedComprehensionClause, CheckedConstruction,
+    CheckedExpr, CheckedOp, DictLiteral, ImplicitOp,
 };
 use mojito_types::origin::Mutability;
 
@@ -506,7 +506,7 @@ impl<'a> Flatten<'a> {
     pub(in crate::mir) fn compare_chain(
         &mut self,
         chain: Node<'a>,
-        links: &[mojito_checked::checked::CheckedCompareLink],
+        links: &[CheckedCompareLink],
         first: Node<'a>,
         rest: &[(InfixOp, Node<'a>)],
     ) -> Reg {
@@ -1236,39 +1236,52 @@ impl<'a> Flatten<'a> {
 
     /// Record how link `index` of a chain binds its fresh operands, as
     /// each link's selected dunder `links` declares: the first operand as
-    /// the first link's receiver, and the last as the last link's argument.
-    /// A middle operand, held for the next link, is never read in its
-    /// call-result slot; one an owned parameter or receiver of either of
-    /// its links takes is taken. An operand a `mut` or `ref` parameter or
-    /// receiver lends takes no binding: it is lowered as its place.
+    /// the first link's receiver, and the last as the last link's argument,
+    /// the two roles swapped for a reflected link
+    /// ([`CheckedCompareLink::reflected`]). A middle operand, held for the
+    /// next link, is never read in its call-result slot; one an owned
+    /// parameter or receiver of either of its links takes is taken. An
+    /// operand a `mut` or `ref` parameter or receiver lends takes no
+    /// binding: it is lowered as its place.
     fn bind_chain_operands(
         &mut self,
-        links: &[mojito_checked::checked::CheckedCompareLink],
+        links: &[CheckedCompareLink],
         first: Node<'a>,
         rest: &[(InfixOp, Node<'a>)],
         index: usize,
     ) {
         let call = |index: usize| links.get(index).and_then(|link| link.call.as_ref());
-        let argument = |index: usize| {
+        // The binding link `index`'s call gives its right operand when
+        // `right`, else its left one.
+        let binding = |index: usize, right: bool| {
+            let reflected = links.get(index).is_some_and(|link| link.reflected);
             call(index).and_then(|contract| {
-                OperandBinding::of_argument(contract, CheckedCallArgumentSource::Positional(0))
+                if right == reflected {
+                    OperandBinding::of_receiver(contract)
+                } else {
+                    OperandBinding::of_argument(contract, CheckedCallArgumentSource::Positional(0))
+                }
             })
         };
         if index == 0 {
-            let binding = call(0).and_then(|contract| OperandBinding::of_receiver(contract));
-            self.bind_operand(first, binding);
+            self.bind_operand(first, binding(0, false));
         }
-        let lent = call(index).is_some_and(|contract| lends_argument(contract));
-        let binding = if index + 1 == rest.len() || lent {
-            argument(index)
+        let reflected = links.get(index).is_some_and(|link| link.reflected);
+        let lent = call(index).is_some_and(|contract| {
+            if reflected {
+                lends_receiver(contract)
+            } else {
+                lends_argument(contract)
+            }
+        });
+        let operand = if index + 1 == rest.len() || lent {
+            binding(index, true)
         } else {
-            let receiver =
-                call(index + 1).and_then(|contract| OperandBinding::of_receiver(contract));
-            [argument(index), receiver]
+            [binding(index, true), binding(index + 1, false)]
                 .contains(&Some(OperandBinding::Owned))
                 .then_some(OperandBinding::Owned)
         };
-        self.bind_operand(rest[index].1, binding);
+        self.bind_operand(rest[index].1, operand);
     }
 
     /// Lower link `index` of chain `chain` and every link after it, the
@@ -1278,7 +1291,7 @@ impl<'a> Flatten<'a> {
     fn chain_link(
         &mut self,
         chain: Node<'a>,
-        links: &[mojito_checked::checked::CheckedCompareLink],
+        links: &[CheckedCompareLink],
         first: Node<'a>,
         rest: &[(InfixOp, Node<'a>)],
         index: usize,
@@ -1288,21 +1301,28 @@ impl<'a> Flatten<'a> {
         let (op, operand) = rest[index];
         let link = links.get(index);
         let contract = link.and_then(|link| link.call.as_deref());
-        let receiver_lent = contract.is_some_and(|contract| {
-            matches!(
-                contract.receiver_convention,
-                Some(mojito_ast::ast::ArgConvention::Mut | mojito_ast::ast::ArgConvention::Ref)
-            )
-        });
+        let reflected = link.is_some_and(|link| link.reflected);
+        let receiver_lent = contract.is_some_and(lends_receiver);
         let argument_lent = contract.is_some_and(lends_argument);
+        // The operands the link's call lends: a reflected link's receiver
+        // is its right operand and its argument its left one.
+        let (left_lends, right_lends) = if reflected {
+            (argument_lent, receiver_lent)
+        } else {
+            (receiver_lent, argument_lent)
+        };
         self.bind_chain_operands(links, first, rest, index);
         self.open_call_setup();
         let mut left_place = None;
         let mut left_lent = false;
         let left = match prev {
-            None if receiver_lent => {
+            None if left_lends => {
                 left_lent = true;
-                self.mutable_receiver_operand(first).0
+                if reflected {
+                    self.lower_call_argument(first).0
+                } else {
+                    self.mutable_receiver_operand(first).0
+                }
             }
             None => self.lower_operator_operand(chain, first),
             Some(ChainMiddle::Read(value, place)) => {
@@ -1318,71 +1338,89 @@ impl<'a> Flatten<'a> {
                 self.load_chain_middle(&sp, place)
             }
         };
-        let (cur, cur_place) = if argument_lent {
-            self.lower_call_argument(operand)
+        let (cur, cur_place) = if right_lends {
+            if reflected {
+                self.mutable_receiver_operand(operand)
+            } else {
+                self.lower_call_argument(operand)
+            }
         } else {
             (self.lower_operator_operand(chain, operand), None)
         };
         self.close_call_setup(None);
         let mut materialized_middle = None;
-        let receiver = index
+        let left_operand = index
             .checked_sub(1)
             .map_or(first, |previous| rest[previous].1);
-        let (left, argument) = match link {
+        let (left, right) = match link {
             Some(link) => {
                 let parameter_ty = link
                     .call
                     .as_ref()
                     .and_then(|call| call.arguments.first())
                     .map(|argument| argument.parameter_ty.clone());
+                let (left_parameter_ty, right_parameter_ty) = if reflected {
+                    (parameter_ty, None)
+                } else {
+                    (None, parameter_ty)
+                };
                 let read = left;
-                let left = self.chain_link_operand(&link.left_adjustments, None, left, &sp);
+                let left =
+                    self.chain_link_operand(&link.left_adjustments, left_parameter_ty, left, &sp);
                 // The link's dunder takes a memory-only `read self` by
                 // address, as upstream's `lit.call` takes a `!lit.ref` of
-                // the receiver; a hidden slot holding a temporary first
-                // operand dies after this link.
-                let by_address = if receiver_lent {
+                // the receiver, and a memory-only read argument likewise; a
+                // hidden slot holding a temporary first operand dies after
+                // this link, and one holding a middle is the next link's.
+                let receiver_by_address = if receiver_lent {
                     Some(Mutability::Mutable)
                 } else {
+                    let receiver = if reflected { operand } else { left_operand };
                     contract.and_then(|contract| {
                         crate::mir::calls::receiver_by_address(contract, receiver.reads_by_value())
                     })
                 };
-                let left = match by_address.filter(|_| !left_lent) {
-                    Some(mutability) => {
-                        let place = left_place.filter(|_| left == read);
-                        self.chain_link_address(receiver, (left, place), &sp, mutability)
-                            .0
-                    }
-                    None => left,
-                };
-                let argument = if argument_lent {
-                    cur
+                let argument_by_address = if argument_lent {
+                    Some(Mutability::Mutable)
                 } else {
-                    self.chain_link_operand(&link.right_adjustments, parameter_ty, cur, &sp)
-                };
-                let by_address = !argument_lent
-                    && contract.and_then(|contract| {
+                    (contract.and_then(|contract| {
                         OperandBinding::of_argument(
                             contract,
                             CheckedCallArgumentSource::Positional(0),
                         )
-                    }) == Some(OperandBinding::Read { by_address: true });
-                let argument = if by_address {
-                    let (address, slot) = self.chain_link_address(
-                        operand,
-                        (argument, None),
-                        &sp,
-                        Mutability::Immutable,
-                    );
-                    if argument == cur {
-                        materialized_middle = slot;
-                    }
-                    address
-                } else {
-                    argument
+                    }) == Some(OperandBinding::Read { by_address: true }))
+                    .then_some(Mutability::Immutable)
                 };
-                (left, argument)
+                let (left_by_address, right_by_address) = if reflected {
+                    (argument_by_address, receiver_by_address)
+                } else {
+                    (receiver_by_address, argument_by_address)
+                };
+                let left = match left_by_address.filter(|_| !left_lent) {
+                    Some(mutability) => {
+                        let place = left_place.filter(|_| left == read);
+                        self.chain_link_address(left_operand, (left, place), &sp, mutability)
+                            .0
+                    }
+                    None => left,
+                };
+                let argument = if right_lends {
+                    cur
+                } else {
+                    self.chain_link_operand(&link.right_adjustments, right_parameter_ty, cur, &sp)
+                };
+                let right = match right_by_address.filter(|_| !right_lends) {
+                    Some(mutability) => {
+                        let (address, slot) =
+                            self.chain_link_address(operand, (argument, None), &sp, mutability);
+                        if argument == cur {
+                            materialized_middle = slot;
+                        }
+                        address
+                    }
+                    None => argument,
+                };
+                (left, right)
             }
             None => (left, cur),
         };
@@ -1390,8 +1428,16 @@ impl<'a> Flatten<'a> {
             self.emit_interior_invalidation_facts(&link.interior_invalidations, &sp, None);
         }
         if argument_lent {
-            self.emit_interior_invalidations(operand, None);
+            let argument = if reflected { left_operand } else { operand };
+            self.emit_interior_invalidations(argument, None);
         }
+        // A reflected link calls its right operand's mirrored comparison,
+        // its left operand the argument: `0 < v` is `v.__gt__(0)`.
+        let (compared, receiver, (receiver_value, argument_value)) =
+            match op.mirrored_comparison().filter(|_| reflected) {
+                Some(mirrored) => (mirrored, operand, (right, left)),
+                None => (op, left_operand, (left, right)),
+            };
         let resolved = link.and_then(|link| link.target.as_deref().map(SymbolRef::new));
         // A link raises what the chain does; its own effects are its
         // operands' bindings and its interior invalidations.
@@ -1399,7 +1445,7 @@ impl<'a> Flatten<'a> {
             raises: resolved.as_ref().and_then(|_| chain.raises()),
             raise_conversion: resolved.as_ref().and_then(|_| chain.raise_conversion()),
             resolved,
-            method: super::expr::struct_operator_method(op, receiver),
+            method: super::expr::struct_operator_method(compared, receiver),
             contract: link.and_then(|link| {
                 let call = link.call.as_ref()?;
                 Some(super::expr::OperatorContract {
@@ -1419,7 +1465,13 @@ impl<'a> Flatten<'a> {
                 })
             }),
         };
-        let cmp = self.emit_comparison(sp.clone(), op, left, argument, dispatch);
+        let cmp = self.emit_comparison(
+            sp.clone(),
+            compared,
+            receiver_value,
+            argument_value,
+            dispatch,
+        );
         if index + 1 == rest.len() {
             return cmp;
         }
@@ -1501,6 +1553,15 @@ enum ChainMiddle<'a> {
     /// The place a later middle lies at, which its link lent by address
     /// and the next link reads again at its setup.
     Lent(MirPlace),
+}
+
+/// Whether the dunder `contract` selected lends its receiver a `mut` or
+/// `ref` place.
+const fn lends_receiver(contract: &mojito_checked::checked::CheckedCallContract) -> bool {
+    matches!(
+        contract.receiver_convention,
+        Some(mojito_ast::ast::ArgConvention::Mut | mojito_ast::ast::ArgConvention::Ref)
+    )
 }
 
 /// Whether the dunder `contract` selected lends its argument a `mut` or

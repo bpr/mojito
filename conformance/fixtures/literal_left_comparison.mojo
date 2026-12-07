@@ -1,5 +1,6 @@
-# A comparison has no reflected dunder: a literal left operand materializes
-# to `Int`, whose `__lt__` and `__eq__` take no `UInt`, so Mojito and the pin
-# both reject `3 < UInt(4)` ("no matching method in call to '__lt__'").
+# A literal left operand that `Int`'s comparison does not take compares
+# through the right operand's mirrored method, as upstream's
+# `emitBinOpCall` reflects it: `3 < UInt(4)` is `UInt(4).__gt__(3)`, and
+# `3 == UInt(3)` is `UInt(3).__eq__(3)`.
 def main():
     print(3 < UInt(4), 3 == UInt(3))

@@ -4,7 +4,9 @@
 use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::{AddressOp, CheckedCompareLink};
+use mojito_checked::checked::{
+    AddressOp, CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink, DecidedOp,
+};
 use mojito_types::types::TyKind;
 
 /// The type two merging values share, as upstream's `findCommonType`
@@ -168,9 +170,12 @@ impl Checker {
         // and the comparisons beside a `SIMD` operand, a scalar's included, are
         // `SIMD`'s declared dunders, `a.__add__(b)` else the reflected
         // `b.__radd__(a)`, as upstream's `emitBinOpCall` resolves them. A
-        // comparison has no reflected dunder, so a literal left operand
-        // materializes to its default type (`Int`, `Float64`), whose dunder
-        // takes the right one. In a compile-time position the comparison's
+        // comparison's literal left operand materializes to its default type
+        // (`Int`, `Float64`), whose dunder takes the right one; when it takes
+        // none, the literal itself is the argument of the right operand's
+        // mirrored comparison (`0 < x` is `x.__gt__(0)`, as upstream's
+        // `getReflectedComparisonSpecialFunction` names it). In a
+        // compile-time position the comparison's
         // value is that dunder folded (`infix_value`), which asserts nothing.
         // An unlinked program (a phase test's) declares no `SIMD`, so its
         // scalar comparisons stay the built-in ones below.
@@ -190,11 +195,27 @@ impl Checker {
             } else {
                 lt.clone()
             };
-            if receiver != lt {
-                self.record_literal_materializations(left, &lt, &receiver)?;
+            if receiver == lt {
+                return self
+                    .infer_operator_call(span, op, left, right, &receiver, Some(&rt))?
+                    .ok_or_else(|| bad_infix_operator(op, &receiver, &rt));
             }
+            let before = self.record_at(left.source_span()).operation.clone();
+            self.record_literal_materializations(left, &lt, &receiver)?;
+            if let Some(dunder) = op.dunder()
+                && let Some(ty) = self.infer_operator_method_call(
+                    span,
+                    left,
+                    &receiver,
+                    dunder,
+                    std::slice::from_ref(right),
+                )?
+            {
+                return Ok(ty);
+            }
+            self.record_at(left.source_span()).operation = before;
             return self
-                .infer_operator_call(span, op, left, right, &receiver, Some(&rt))?
+                .infer_reflected_operator_call(span, op, left, right, &rt)?
                 .ok_or_else(|| bad_infix_operator(op, &receiver, &rt));
         }
         // An operator beside a `Bool` is `Bool`'s declared dunder,
@@ -295,8 +316,9 @@ impl Checker {
         }
         // A literal pair no dunder takes (`2 < 2.5`, `7 // 2.5`) materializes
         // its left operand to its default type and calls that type's dunder,
-        // as upstream's `emitBinOpCall` does once neither the left dunder nor
-        // the reflected one (a comparison has none) applies.
+        // which the pin selects before the right literal's reflected one
+        // (`2 < 2.5` fails `Int(2.5)`'s assert rather than calling
+        // `FloatLiteral.__gt__`).
         if let Some(span) = &span
             && numeric_literals(&lt, &rt)
             && self.declares_lang_struct(LangItem::Simd)
@@ -617,11 +639,22 @@ impl Checker {
             let interior_invalidations = self
                 .clear_fact(&span, |facts| facts.interior_invalidations.take())
                 .unwrap_or_default();
+            let reflected = self
+                .clear_fact(&span, |facts| {
+                    facts
+                        .operation
+                        .take_if(|op| matches!(**op, DecidedOp::Reflected(_)))
+                })
+                .is_some();
             if index == 1
-                && let Some(dunder) = op.dunder()
-                && call
-                    .as_ref()
-                    .is_some_and(|call| call.receiver_convention == Some(ArgConvention::Mut))
+                && let Some(dunder) = if reflected {
+                    op.right_operand_dunder()
+                } else {
+                    op.dunder()
+                }
+                && call.as_deref().is_some_and(|call| {
+                    left_convention(call, reflected) == Some(ArgConvention::Mut)
+                })
             {
                 return Err(TypeError::BadCall {
                     func: dunder.to_string(),
@@ -631,18 +664,21 @@ impl Checker {
                         .to_string(),
                 });
             }
-            // The method call reads its receiver where it lies through its
-            // retained place; a link reads it as an operator operand.
+            // The method call reads its receiver, the right operand of a
+            // reflected link, where it lies through its retained place; a
+            // link reads it as an operator operand.
             if call
                 .as_ref()
                 .is_some_and(|call| reads(call.receiver_convention))
             {
-                self.borrow_operator_operand(left, &self.chain_operand_ty(left)?);
+                let receiver = if reflected { right } else { left };
+                self.borrow_operator_operand(receiver, &self.chain_operand_ty(receiver)?);
             }
             links.push(CheckedCompareLink {
                 target,
                 call,
                 instantiated_args,
+                reflected,
                 left_adjustments,
                 right_adjustments,
                 interior_invalidations,
@@ -734,7 +770,29 @@ impl Checker {
             }
             self.record_at(left.source_span()).operation = before;
         }
-        let (Some(reflected), Some(rt)) = (op.reflected_dunder(), rt) else {
+        match rt {
+            Some(rt) => self.infer_reflected_operator_call(span, op, left, right, rt),
+            None => Ok(None),
+        }
+    }
+
+    /// Type `left op right` as its right operand's reflected method call,
+    /// as upstream's `emitBinOpCall` tries it once the left operand's
+    /// dunder takes no right one: `right.__radd__(left)` for an arithmetic
+    /// or bitwise operator, and for a comparison the mirrored one,
+    /// `right.__gt__(left)` for `left < right`
+    /// ([`InfixOp::right_operand_dunder`]). The call is marked reflected
+    /// so MIR still evaluates the operands in source order. `None` when no
+    /// candidate takes `left`.
+    fn infer_reflected_operator_call(
+        &self,
+        span: &SourceSpan,
+        op: InfixOp,
+        left: &Expr,
+        right: &Expr,
+        rt: &Ty,
+    ) -> Result<Option<Ty>, TypeError> {
+        let Some(reflected) = op.right_operand_dunder() else {
             return Ok(None);
         };
         if !self.has_operator_methods(rt) && self.declared_receiver_member(rt, reflected).is_none()
@@ -1436,6 +1494,19 @@ fn bad_infix_operator(op: InfixOp, lt: &Ty, rt: &Ty) -> TypeError {
 /// Whether a dunder's convention for one operand reads it.
 const fn reads(convention: Option<ArgConvention>) -> bool {
     matches!(convention, None | Some(ArgConvention::Imm))
+}
+
+/// The convention a comparison link's dunder call `call` binds its left
+/// operand by: its receiver's, or its argument's for a `reflected` link.
+fn left_convention(call: &CheckedCallContract, reflected: bool) -> Option<ArgConvention> {
+    if reflected {
+        call.arguments
+            .iter()
+            .find(|argument| argument.source == CheckedCallArgumentSource::Positional(0))
+            .and_then(|argument| argument.convention)
+    } else {
+        call.receiver_convention
+    }
 }
 
 /// The subtree of the deepest common base of a union of places that share one

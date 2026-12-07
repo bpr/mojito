@@ -1321,6 +1321,7 @@ assets/ok/reference_return_forwarded_accessor.mojo	main	exe-differential	sanitiz
 assets/ok/refined_out_self_initializer.mojo	main	exe-differential	sanitized
 assets/ok/refined_out_self_origin_binder_first.mojo	main	exe-differential	sanitized
 assets/ok/reflect_self_generic_struct_method.mojo	main	exe-differential	sanitized
+assets/ok/reflected_comparisons.mojo	main	exe-differential	sanitized
 assets/ok/reflected_names_static_string.mojo	main	exe-differential	sanitized
 assets/ok/reflected_operators.mojo	main	exe-differential	sanitized
 assets/ok/reflection_comptime_for_served.mojo	main	exe-differential	sanitized

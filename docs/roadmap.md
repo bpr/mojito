@@ -2918,23 +2918,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2901 A comparison does not try the right operand's reflected
-  method**
-
-  Since upstream `d3e6f18fd2` (2026-11-07), when the left operand has no
-  comparison method for the right, `0 < value` calls `value.__gt__(0)`.
-  Mojito rejects it with "operator '<' is not defined for IntLiteral[0]
-  and V".
-  - Probe: a struct `V` declaring only `__gt__(self, other: Int)`, and
-    `print(0 < V(3))`, prints `True`.
-  - The pin now runs `assets/type_error/literal_left_comparison_uint.mojo`
-    for the same reason (a `divergence` row in
-    `conformance/assets-mojo-errors.tsv`).
-  - The `conformance/cases.tsv` case `literal-left-comparison` is
-    `mojo-only` until then.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2924 An MLIR op's index operand is `index`, where the pin's is
   `!kgen.scalar<index>`**
 
@@ -4799,6 +4782,12 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The pin names the left operand's type and the dunder it lacks; which
     wording it uses when only the reflected dunder exists is unprobed.
   - Probe: an `enum E(Copyable)` with `case a(Int)` and `E.a(1) == E.a(2)`.
+  - Probe: `0 < c < b`, where `c`'s struct declares only `__gt__(self,
+    other: Int)` and `b`'s `__gt__(self, mut other: C)`, so the second
+    link's reflected call cannot take the first middle temporary: the pin
+    reports the forward "'C' does not implement the '__lt__' method",
+    Mojito "invalid call to '__gt__': value passed to a mutable argument
+    must be mutable".
   - Probe: `Int + 1` reports "'AnyStruct[Int]' does not implement the
     '__add__' method", where the pin looks `__add__` up on `Int` and
     rejects the type as its `self`: "invalid call to '__add__': value

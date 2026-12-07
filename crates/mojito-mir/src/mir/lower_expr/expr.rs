@@ -335,7 +335,7 @@ impl<'a> Flatten<'a> {
 
     /// Operator `node`, `a op b`, its dunder the right operand's reflected
     /// one when `reflected` ([`CheckedOp::Reflected`]): `1 + m` calls
-    /// `m.__radd__(1)`.
+    /// `m.__radd__(1)`, and `0 < v` calls `v.__gt__(0)`.
     pub(super) fn infix_op(
         &mut self,
         node: Node<'a>,
@@ -348,7 +348,7 @@ impl<'a> Flatten<'a> {
         if node.call_contract().is_some()
             && let Some(method) = crate::mir::operator_method(op)
         {
-            return match op.reflected_dunder().filter(|_| reflected) {
+            return match op.right_operand_dunder().filter(|_| reflected) {
                 Some(method) => self.reflected_operator_call(node, method, a, b),
                 None => self.ordinary_method_call(node, a, method, &[b], &[]),
             };
