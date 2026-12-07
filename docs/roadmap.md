@@ -2794,26 +2794,6 @@ Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2927 A prelude name is undefined inside a loop's `else` block**
-
-  A `for` or `while` loop's `else` block cannot name `print`, `String`, or
-  any other prelude declaration: Mojito stops with "Undefined variable
-  'print'". A function the module declares resolves there, and the same
-  loop without its `else` runs.
-  - Probe: `while n > 0: n -= 1` followed by `else: print("loop else")`,
-    and the same with `for i in range(2): pass`.
-  - Two corpus fixtures fail with it: `assets/ok/if_case_and_while_case.mojo`
-    and `assets/ok/if_case_elif_chains_and_while_case.mojo`. Both pass at
-    the pin.
-  - The `conformance/cases.tsv` cases `loop-else` and `loop-completion`
-    fail with it too.
-  - A regression: the fixtures passed when they landed. Find the commit
-    with `git bisect` over the recent checker and parser changes.
-  - When it is fixed, add `if-case-and-while-case` as a `run` row in
-    `conformance/cases.tsv`, since the pin runs that fixture again.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2933 A function value or callable selected by an origin no longer
   infers its origin parameter**
 

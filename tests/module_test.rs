@@ -439,6 +439,20 @@ fn a_declaration_is_qualified_by_the_module_path_that_links_it() {
 }
 
 #[test]
+fn a_loop_else_block_names_prelude_and_imported_declarations() {
+    let d = TempDir::new();
+    d.write(
+        "helper.mojo",
+        "def twice(x: Int) -> Int:\n    return x * 2\n",
+    );
+    let main = d.write(
+        "main.mojo",
+        "from helper import twice\n\ndef main():\n    var n = 2\n    while n > 0:\n        n -= 1\n    else:\n        print(String(\"while\"), twice(n + 1))\n    for i in range(2):\n        pass\n    else:\n        print(String(\"for\"), twice(n + 1))\n",
+    );
+    assert_eq!(run(&main).unwrap(), "while 2\nfor 2\n");
+}
+
+#[test]
 fn bundled_stdlib_root_supports_mojo_shaped_imports() {
     let d = TempDir::new();
     let main = d.write(

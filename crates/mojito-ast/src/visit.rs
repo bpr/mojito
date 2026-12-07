@@ -926,11 +926,17 @@ pub fn walk_stmt_mut<V: MutVisitor>(visitor: &mut V, statement: &mut Stmt) {
         }
         StmtKind::Scope(body) => walk_block_mut(visitor, body),
         StmtKind::For {
-            target, iter, body, ..
+            target,
+            iter,
+            body,
+            orelse,
         } => {
             walk_expr_mut(visitor, iter);
             walk_target_mut(visitor, target);
             walk_block_mut(visitor, body);
+            if let Some(block) = orelse {
+                walk_block_mut(visitor, block);
+            }
         }
         StmtKind::ComptimeFor { iter, body, .. } => {
             walk_expr_mut(visitor, iter);

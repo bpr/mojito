@@ -594,9 +594,17 @@ fn collect_bound_names<'a>(body: &'a [Stmt], names: &mut HashSet<&'a str>) {
             | StmtKind::Comptime { name, .. } => {
                 names.insert(name);
             }
-            StmtKind::For { target, body, .. } => {
+            StmtKind::For {
+                target,
+                body,
+                orelse,
+                ..
+            } => {
                 names.extend(target.declared_names());
                 collect_bound_names(body, names);
+                if let Some(block) = orelse {
+                    collect_bound_names(block, names);
+                }
             }
             StmtKind::ComptimeFor { var, body, .. } => {
                 names.insert(var);
@@ -622,11 +630,14 @@ fn collect_bound_names<'a>(body: &'a [Stmt], names: &mut HashSet<&'a str>) {
                     collect_bound_names(block, names);
                 }
             }
-            StmtKind::While { cond, body, .. } => {
+            StmtKind::While { cond, body, orelse } => {
                 if let Some(pattern) = cond.pattern() {
                     names.extend(pattern.bindings().into_iter().map(|(name, _)| name));
                 }
                 collect_bound_names(body, names);
+                if let Some(block) = orelse {
+                    collect_bound_names(block, names);
+                }
             }
             StmtKind::With { body, .. } => {
                 collect_bound_names(body, names);
@@ -666,11 +677,19 @@ fn remove_bound_names(body: &[Stmt], names: &mut HashMap<String, String>) {
             | StmtKind::Trait { name, .. } => {
                 names.remove(name);
             }
-            StmtKind::For { target, body, .. } => {
+            StmtKind::For {
+                target,
+                body,
+                orelse,
+                ..
+            } => {
                 for name in target.declared_names() {
                     names.remove(name);
                 }
                 remove_bound_names(body, names);
+                if let Some(block) = orelse {
+                    remove_bound_names(block, names);
+                }
             }
             StmtKind::ComptimeFor { var, body, .. } => {
                 names.remove(var);
@@ -704,11 +723,14 @@ fn remove_bound_names(body: &[Stmt], names: &mut HashMap<String, String>) {
                     remove_bound_names(block, names);
                 }
             }
-            StmtKind::While { cond, body, .. } => {
+            StmtKind::While { cond, body, orelse } => {
                 for (name, _) in cond.pattern().map(|p| p.bindings()).unwrap_or_default() {
                     names.remove(name);
                 }
                 remove_bound_names(body, names);
+                if let Some(block) = orelse {
+                    remove_bound_names(block, names);
+                }
             }
             StmtKind::With { body, .. } => {
                 remove_bound_names(body, names);
@@ -806,9 +828,10 @@ fn program_uses_kwargs(program: &[Stmt]) -> bool {
         StmtKind::Match { cases, .. } | StmtKind::ComptimeMatch { cases, .. } => {
             cases.iter().any(|case| program_uses_kwargs(&case.body))
         }
-        StmtKind::While { body, .. }
-        | StmtKind::For { body, .. }
-        | StmtKind::ComptimeFor { body, .. } => program_uses_kwargs(body),
+        StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => {
+            program_uses_kwargs(body) || orelse.as_deref().is_some_and(program_uses_kwargs)
+        }
+        StmtKind::ComptimeFor { body, .. } => program_uses_kwargs(body),
         _ => false,
     })
 }
@@ -1931,10 +1954,13 @@ impl<'p> Linker<'p> {
                     )?;
                 }
             }
-            StmtKind::While { body, .. }
-            | StmtKind::For { body, .. }
-            | StmtKind::ComptimeFor { body, .. }
-            | StmtKind::With { body, .. } => {
+            StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => {
+                self.resolve_scoped_imports(body, dir, importer, bindings, namespaces)?;
+                if let Some(block) = orelse {
+                    self.resolve_scoped_imports(block, dir, importer, bindings, namespaces)?;
+                }
+            }
+            StmtKind::ComptimeFor { body, .. } | StmtKind::With { body, .. } => {
                 self.resolve_scoped_imports(body, dir, importer, bindings, namespaces)?;
             }
             StmtKind::Try {
@@ -2661,13 +2687,12 @@ fn rewrite_stmt(
                 rewrite_condition(c, names, namespaces);
                 rewrite_program(b, names, namespaces);
             }
-            if let Some(b) = orelse {
-                rewrite_program(b, names, namespaces);
-            }
+            rewrite_program(orelse.as_deref_mut().unwrap_or_default(), names, namespaces);
         }
-        StmtKind::While { cond, body, .. } => {
+        StmtKind::While { cond, body, orelse } => {
             rewrite_condition(cond, names, namespaces);
             rewrite_program(body, names, namespaces);
+            rewrite_program(orelse.as_deref_mut().unwrap_or_default(), names, namespaces);
         }
         StmtKind::ComptimeAssert { cond, message } => {
             rewrite_expr(cond, names, namespaces);
@@ -2688,13 +2713,17 @@ fn rewrite_stmt(
             }
         }
         StmtKind::For {
-            target, iter, body, ..
+            target,
+            iter,
+            body,
+            orelse,
         } => {
             for place in target.places_mut() {
                 rewrite_expr(place, names, namespaces);
             }
             rewrite_expr(iter, names, namespaces);
             rewrite_program(body, names, namespaces);
+            rewrite_program(orelse.as_deref_mut().unwrap_or_default(), names, namespaces);
         }
         StmtKind::ComptimeFor { iter, body, .. } => {
             rewrite_expr(iter, names, namespaces);
@@ -2710,12 +2739,12 @@ fn rewrite_stmt(
             if let Some((_, b)) = except {
                 rewrite_program(b, names, namespaces);
             }
-            if let Some(b) = orelse {
-                rewrite_program(b, names, namespaces);
-            }
-            if let Some(b) = finalbody {
-                rewrite_program(b, names, namespaces);
-            }
+            rewrite_program(orelse.as_deref_mut().unwrap_or_default(), names, namespaces);
+            rewrite_program(
+                finalbody.as_deref_mut().unwrap_or_default(),
+                names,
+                namespaces,
+            );
         }
         StmtKind::With { items, body } => {
             for i in items {

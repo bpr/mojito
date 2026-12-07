@@ -204,11 +204,11 @@ fn reject_comptime_statement_outside_function(statement: &Stmt) -> Result<(), Pa
             }
             orelse.as_deref().map_or(Ok(()), block)
         }
-        StmtKind::While { body, orelse, .. } => {
+        StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => {
             block(body)?;
             orelse.as_deref().map_or(Ok(()), block)
         }
-        StmtKind::For { body, .. } | StmtKind::ComptimeFor { body, .. } => block(body),
+        StmtKind::ComptimeFor { body, .. } => block(body),
         StmtKind::With { body, .. } => block(body),
         StmtKind::Try {
             body,

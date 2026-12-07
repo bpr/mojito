@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `for` or `while` loop's `else` block can name `print`, `String`, and
+  every other prelude or imported declaration again: the link renames
+  names inside a loop's `else` as it does in the loop's body, as do the
+  linker's scoped-import, binding, and keyword-argument walks and the
+  AST's mutable walk (R2927).
 - The native backend now checks a raw pointer for a dangling or freed
   address where an access through the address a `pop.offset` computes
   from it happens, not at the offset, as the VM checks the access. So

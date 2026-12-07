@@ -716,11 +716,14 @@ fn init_field_flow(
                     }
                 };
             }
-            // A loop may execute zero times, so assignments in its body cannot
-            // establish initialization after the loop. Returns inside it still
-            // have to be safe.
-            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+            // A loop may execute zero times, and a `break` skips its `else`,
+            // so assignments in either cannot establish initialization after
+            // the loop. Returns inside them still have to be safe.
+            StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => {
                 valid &= init_field_flow(body, field, initialized, reach).valid;
+                if let Some(orelse) = orelse {
+                    valid &= init_field_flow(orelse, field, initialized, reach).valid;
+                }
             }
             // A `with` body, like a kept compile-time block, runs exactly
             // once, straight through.
