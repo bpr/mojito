@@ -525,6 +525,8 @@ impl FnLowering<'_> {
             | MirInstr::MultiSet { .. }
             | MirInstr::MakeTuple { .. }
             | MirInstr::MakeRefPack { .. }
+            | MirInstr::ConcatRefPack { .. }
+            | MirInstr::StructConcat { .. }
             | MirInstr::LoadIndirect { .. }
             | MirInstr::ComptimeIf { .. }
             | MirInstr::ComptimeFor { .. }

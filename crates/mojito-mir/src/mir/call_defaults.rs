@@ -29,8 +29,8 @@
 use crate::mir::call_addresses::requirement_by_address_parameter;
 use crate::mir::type_construction::storage_construction;
 use crate::mir::variadics::{
-    FrameTables, ListElement, build_variadic_list, build_variadic_pack, element_lit_ref_type,
-    element_origin,
+    FrameTables, ListElement, PackSegment, build_concatenated_pack, build_variadic_list,
+    build_variadic_pack, element_lit_ref_type, element_origin,
 };
 use crate::mir::verify::instruction_result_regs;
 use crate::mir::{
@@ -310,6 +310,7 @@ fn fill_blocks(
                 callee: Some(call.target.clone()),
                 leading: 0,
                 keywords: Vec::new(),
+                unpacked: Vec::new(),
             }),
             _ => result_register(&instruction).and_then(|dest| pending.remove(&dest.0)),
         };
@@ -485,11 +486,11 @@ fn fill_call(
     build_collector(
         &mut site,
         &shape,
+        &record.unpacked,
         caller.declarations,
         function,
         location.as_ref(),
-        prelude,
-        postlude,
+        (prelude, postlude),
     );
     if let Some(position) = site.spread
         && let Some(call) = crate::mir::instruction_subscript_call_mut(&mut instruction)
@@ -1105,31 +1106,19 @@ fn keyword_collector_type(
 fn build_collector(
     site: &mut Site,
     shape: &CallShape<'_>,
+    unpacked: &[usize],
     declarations: &MirDeclarations,
     function: &mut MirFunction,
     location: Option<&SourceSpan>,
-    prelude: &mut Vec<MirInstr>,
-    postlude: &mut Vec<MirInstr>,
+    (prelude, postlude): (&mut Vec<MirInstr>, &mut Vec<MirInstr>),
 ) {
-    // A call spreading the caller's own pack passes it as the collector.
-    let (Some(element), None) = (shape.variadic, site.spread) else {
-        if let (Some(element), Some(position)) = (shape.variadic, site.spread)
-            && shape.variadic_convention == Some(ArgConvention::Var)
-        {
-            convert_forwarded_pack(
-                &mut site.args[position],
-                element,
-                declarations,
-                &mut CallFrame { function, location },
-                prelude,
-            );
-        }
+    let Some(element) = shape.variadic else {
         return;
     };
     let skip = site.leading;
     let names = shape.param_names.get(skip..).unwrap_or_default();
     let keywords: Vec<&str> = site.kwargs.iter().map(|(name, _)| name.as_str()).collect();
-    let Ok(matched) = match_call_slots(
+    let matched = match_call_slots(
         names,
         shape.required.get(skip..).unwrap_or_default(),
         shape
@@ -1142,7 +1131,34 @@ fn build_collector(
             positional: true,
             keyword: shape.kw_variadic.is_some(),
         },
-    ) else {
+    )
+    .ok();
+    // An unpack among other operands of the collector concatenates, as
+    // upstream's `emitRemainingPosOperands` takes `emitConcatenatedPack`.
+    let concatenated = matched.as_ref().is_some_and(|matched| {
+        matched.positional_overflow.len() > 1
+            && matched
+                .positional_overflow
+                .iter()
+                .any(|position| unpacked.contains(position))
+    });
+    // A call spreading the caller's own pack alone passes it as the
+    // collector.
+    if let Some(position) = site.spread
+        && !concatenated
+    {
+        if shape.variadic_convention == Some(ArgConvention::Var) {
+            convert_forwarded_pack(
+                &mut site.args[position],
+                element,
+                declarations,
+                &mut CallFrame { function, location },
+                prelude,
+            );
+        }
+        return;
+    }
+    let Some(matched) = matched else {
         return;
     };
     let limit = shape
@@ -1169,6 +1185,27 @@ fn build_collector(
         .iter()
         .map(|&index| site.args[index])
         .collect();
+    if concatenated {
+        let operands: Vec<(Reg, bool)> = matched
+            .positional_overflow
+            .iter()
+            .map(|index| (site.args[*index], unpacked.contains(index)))
+            .collect();
+        let Some(built) = concatenated_collector(
+            (site, shape, element),
+            &operands,
+            declarations,
+            &mut CallFrame { function, location },
+            prelude,
+        ) else {
+            return;
+        };
+        prelude.extend(built.before);
+        prelude.extend(built.ended);
+        postlude.extend(built.after);
+        place_collector(site, args, &moved, built.list);
+        return;
+    }
     let Some(ty) = collector_type(
         &shape.param_decls,
         element,
@@ -1288,6 +1325,13 @@ fn build_collector(
         postlude.extend(built.after);
         built.list
     };
+    place_collector(site, args, &moved, collector);
+}
+
+/// Pass `collector` after the regular positional operands `args`, at the
+/// call's `spread`, the keyword operands `moved` among them gone from the
+/// call's keywords.
+fn place_collector(site: &mut Site, mut args: Vec<Reg>, moved: &HashSet<usize>, collector: Reg) {
     site.spread = Some(args.len());
     args.push(collector);
     site.args = args;
@@ -1296,6 +1340,159 @@ fn build_collector(
         index += 1;
         !moved.contains(&(index - 1))
     });
+}
+
+/// The `VariadicPack` a call concatenates for its callee's `*args: *Ts`
+/// from `operands`, the collector's operands in order, each a plain value
+/// or an unpacked pack (`true`), as upstream's `emitConcatenatedPack`
+/// builds it ([`build_concatenated_pack`]). The call binds the callee's
+/// pack to the spread of the lists' concatenation, whose lists give each
+/// segment's element types, as upstream reads them off the bound pack
+/// type. An unpacked operand is the caller's pack read whole; its read
+/// becomes the read of the pack's `_value`, its `!lit.ref.pack`. `None`
+/// when the binding is not such a concatenation.
+fn concatenated_collector(
+    (site, shape, element): (&Site, &CallShape<'_>, &Ty),
+    operands: &[(Reg, bool)],
+    declarations: &MirDeclarations,
+    frame: &mut CallFrame<'_, '_>,
+    prelude: &mut Vec<MirInstr>,
+) -> Option<crate::mir::variadics::VariadicListConstruction> {
+    let TyKind::Param { binder, .. } = element.kind() else {
+        return None;
+    };
+    let list_ty = site
+        .bound
+        .iter()
+        .find_map(|(decl, argument)| match argument {
+            TyArg::Ty(ty)
+                if decl.id() == &binder.id && mojito_types::types::list_spread(ty).is_some() =>
+            {
+                Some(ty.clone())
+            }
+            _ => None,
+        })?;
+    let ParamKind::ListConcat { lists } = mojito_types::types::list_spread(&list_ty)?.kind() else {
+        return None;
+    };
+    let mutable = shape.variadic_convention == Some(ArgConvention::Mut);
+    let mut segments = Vec::with_capacity(lists.len());
+    let mut kept = Vec::new();
+    let mut shallow = Vec::new();
+    let mut lists = lists.iter();
+    let mut operands = operands.iter().peekable();
+    while let Some(&(register, is_unpacked)) = operands.next() {
+        let list = lists.next()?;
+        if is_unpacked {
+            segments.push(PackSegment::Unpacked(unpacked_pack_value(
+                prelude,
+                register,
+                mutable,
+                frame.function,
+            )?));
+            continue;
+        }
+        let mut run = vec![register];
+        while let Some(&&(next, false)) = operands.peek() {
+            run.push(next);
+            operands.next();
+        }
+        let types = mojito_types::types::list_spread_elements(list).ok()?;
+        if types.len() != run.len() {
+            return None;
+        }
+        let mut elements = Vec::with_capacity(run.len());
+        for (register, ty) in run.into_iter().zip(types) {
+            let is_shallow = !owned_in(prelude, register);
+            let owners = if is_shallow {
+                shallow.push(register);
+                element_owners(prelude, register, &frame.function.var_tys)
+            } else {
+                Vec::new()
+            };
+            let element = pack_reference(
+                prelude,
+                register,
+                &ty,
+                mutable,
+                frame.function,
+                frame.location,
+            )
+            .unwrap_or(ListElement::Value(register));
+            match &element {
+                ListElement::Borrowed { pointer, .. } => {
+                    kept.extend(referenced_place(prelude, *pointer));
+                }
+                ListElement::Value(_) => kept.extend(owners),
+            }
+            elements.push((element, ty));
+        }
+        segments.push(PackSegment::Run(elements));
+    }
+    if lists.next().is_some() {
+        return None;
+    }
+    let origin = element_origin(mutable);
+    let pack_ty = mojito_types::types::spread_variadic_pack_type(
+        declarations.collector_decls().pack,
+        element,
+        &list_ty,
+        mutable,
+        origin.clone(),
+    );
+    let concatenated: Ty = TyKind::LitRefPack {
+        elements: vec![list_ty],
+        origin,
+        mutability: Mutability::of(mutable),
+    }
+    .into();
+    Some(build_concatenated_pack(
+        frame,
+        (pack_ty, concatenated),
+        mutable,
+        segments,
+        (kept, shallow),
+    ))
+}
+
+/// The `!lit.ref.pack` of the caller's pack an unpacked operand `register`
+/// reads whole: the read, a load of the pack's place in `prelude`, becomes
+/// the load of the pack's `_value`, as upstream's `emitUnpackedPackSegment`
+/// reads it, typed with the callee's mutability over the pack's own
+/// element list and origin.
+fn unpacked_pack_value(
+    prelude: &mut [MirInstr],
+    register: Reg,
+    mutable: bool,
+    function: &mut MirFunction,
+) -> Option<Reg> {
+    let place = prelude
+        .iter_mut()
+        .rev()
+        .find_map(|instruction| match instruction {
+            MirInstr::LoadPlace { dest, place } if *dest == register => Some(place),
+            _ => None,
+        })?;
+    let found = place.ty.clone()?;
+    let elements = mojito_types::types::variadic_pack_elements(found.kind()).or_else(|| {
+        mojito_types::types::collector_pack_spread(&found).map(|pack| vec![pack.clone()])
+    })?;
+    let TyKind::Struct(_, arguments) = found.kind() else {
+        return None;
+    };
+    let origin = arguments.iter().find_map(|argument| match argument {
+        TyArg::Origin(origin, ..) => Some(origin.clone()),
+        _ => None,
+    })?;
+    let value_ty: Ty = TyKind::LitRefPack {
+        elements,
+        origin,
+        mutability: Mutability::of(mutable),
+    }
+    .into();
+    place.project(Proj::Field("_value".to_string()), value_ty.clone());
+    function.reg_types.insert(register.0, value_ty);
+    Some(register)
 }
 
 /// Rebuild `forwarded`, an owned `VariadicPack` a call spreads whole
@@ -3183,6 +3380,7 @@ mod tests {
                 callee: Some(SymbolRef::new(callee.to_string())),
                 leading: 0,
                 keywords: keywords.iter().map(ToString::to_string).collect(),
+                unpacked: Vec::new(),
             }],
             ..MirFunction::default()
         }

@@ -2817,6 +2817,26 @@ pub fn bound_variadic_pack_type(
     )
 }
 
+/// [`variadic_pack_type`] with the pack `pack` bound to the spread of `list`.
+///
+/// The list is computed from packs still open: a call's concatenation of
+/// plain operands and unpacked packs, upstream's `#kgen.param_list.concat`.
+pub fn spread_variadic_pack_type(
+    decls: &[ParamDecl],
+    pack: &Ty,
+    list: &Ty,
+    mutable: bool,
+    origin: crate::origin::Origin,
+) -> Ty {
+    variadic_pack_over(
+        decls,
+        pack_traits(pack),
+        TyArg::Ty(list.clone()),
+        (mutable, false),
+        origin,
+    )
+}
+
 /// Whether `ty` is a `VariadicPack`, an elaborated instance included, and
 /// if so whether it is owned: its `is_owned` argument, the last `Bool` it
 /// holds, after its origin's `elt_is_mutable`.

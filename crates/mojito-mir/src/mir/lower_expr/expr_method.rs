@@ -140,6 +140,7 @@ impl<'a> Flatten<'a> {
             (Vec::new(), Vec::new())
         };
         self.record_keyword_call(dest, Some(SymbolRef::new(target.to_string())), 0, keywords);
+        self.record_unpacked(dest, args, 0);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
             dest,
@@ -340,6 +341,7 @@ impl<'a> Flatten<'a> {
             (Vec::new(), call.instantiated_args())
         };
         self.record_keyword_call(d, callable_target(&node.op), 0, keywords);
+        self.record_unpacked(d, args, 0);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::MethodCall {
             dest: d,

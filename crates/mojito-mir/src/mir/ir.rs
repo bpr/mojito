@@ -1046,6 +1046,11 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         }
         | MirInstr::MakeArray { dest, elems }
         | MirInstr::MakeRefPack { dest, elems }
+        | MirInstr::ConcatRefPack { dest, packs: elems }
+        | MirInstr::StructConcat {
+            dest,
+            structs: elems,
+        }
         | MirInstr::MakeStruct {
             dest,
             fields: elems,
@@ -2718,6 +2723,28 @@ pub enum MirInstr {
         dest: Reg,
         elems: Vec<Reg>,
     },
+    /// Concatenate the reference packs `packs` (each a `TyKind::LitRefPack`
+    /// of `dest`'s origin and mutability) into `dest`'s, whose element list
+    /// is the `param_list.concat` of theirs: upstream's
+    /// `lit.ref.pack.concat`, which a call emits for a collector `*args:
+    /// *Ts` it passes plain operands and unpacked packs together
+    /// ([`crate::mir::call_defaults`]). `lower-lit` makes it a
+    /// [`Self::StructConcat`].
+    ConcatRefPack {
+        dest: Reg,
+        packs: Vec<Reg>,
+    },
+    /// Concatenate the literal structs `structs` (`TyKind::Tuple`, or a
+    /// `TyKind::LitRefPack` as the struct of its element references) into
+    /// `dest`'s, every element of each in order: upstream's
+    /// `kgen.struct.concat`, which `LowerLIT` makes of a
+    /// `lit.ref.pack.concat`. The elaborator expands it into
+    /// [`Self::StructExtract`]s and a [`Self::MakeStruct`] once every
+    /// operand's length is bound.
+    StructConcat {
+        dest: Reg,
+        structs: Vec<Reg>,
+    },
     /// Load the value each `!kgen.pointer` of the literal struct `pack`
     /// addresses into `dest`'s literal struct (`TyKind::Tuple`) of those
     /// values: upstream's `kgen.struct.load_indirect`, which
@@ -3395,6 +3422,8 @@ impl MirInstr {
             | Self::MakeStruct { .. }
             | Self::MakeArray { .. }
             | Self::MakeRefPack { .. }
+            | Self::ConcatRefPack { .. }
+            | Self::StructConcat { .. }
             | Self::LoadIndirect { .. }
             | Self::StructExtract { .. }
             | Self::ArrayRepeat { .. }
@@ -4225,6 +4254,10 @@ pub type KeywordOperands = Vec<(String, Reg)>;
 /// [`super::fill_omitted_arguments`] places each one at its parameter's
 /// slot and clears the record. No instruction carries a keyword.
 ///
+/// `unpacked` lists the operands written as unpacks (`*args`), which
+/// the fill passes whole when one is the collector's only operand and
+/// concatenates with the collector's other operands otherwise.
+///
 /// `callee` is `None` for a call through a function value whose callee the
 /// check did not name; the fill resolves it from the function the callee
 /// register statically holds ([`super::callable_targets`]). `leading`
@@ -4236,6 +4269,10 @@ pub struct LoweredCall {
     pub callee: Option<SymbolRef>,
     pub leading: usize,
     pub keywords: Vec<String>,
+    /// The positions among the call's operands of its unpacked packs
+    /// (`*args`), upstream's operand `unpackStyle`: the fill concatenates
+    /// them with the collector's other operands.
+    pub unpacked: Vec<usize>,
 }
 
 impl LoweredCall {

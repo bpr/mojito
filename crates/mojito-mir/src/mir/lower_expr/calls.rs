@@ -54,6 +54,7 @@ impl<'a> Flatten<'a> {
             0,
             keywords,
         );
+        self.record_unpacked(dest, args, 0);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
             dest,
@@ -121,6 +122,7 @@ impl<'a> Flatten<'a> {
                     (Some(contract), arguments)
                 });
         self.record_keyword_call(dest, resolved.clone(), 0, keywords);
+        self.record_unpacked(dest, args, 0);
         let raises = self.call_raises(call, raises);
         let callee_ty = self.f.reg_types.get(&callee.0).or(callable_ty).cloned();
         let callee =
@@ -200,6 +202,7 @@ impl<'a> Flatten<'a> {
             info.captures.len(),
             keywords,
         );
+        self.record_unpacked(d, args, 0);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::CallIndirect {
             dest: d,
@@ -357,6 +360,7 @@ impl<'a> Flatten<'a> {
             && let [(recv, _)] = captured.as_slice()
         {
             self.record_keyword_call(d, Some(SymbolRef::new(info.mangled.clone())), 0, keywords);
+            self.record_unpacked(d, args, 0);
             self.emit_call(MirInstr::MethodCall {
                 dest: d,
                 recv: *recv,
@@ -394,6 +398,7 @@ impl<'a> Flatten<'a> {
         // The captured places fill the lifted body's leading parameters,
         // which its declaration lists.
         self.record_keyword_call(d, Some(SymbolRef::new(info.mangled.clone())), 0, keywords);
+        self.record_unpacked(d, args, captured_count);
         let mut all_args: Vec<Reg> = captured.iter().map(|(reg, _)| *reg).collect();
         all_args.extend(arg_regs);
         self.emit_call(MirInstr::Call {

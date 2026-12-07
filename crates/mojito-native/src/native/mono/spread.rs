@@ -3,7 +3,9 @@
 //! `Sink().take(*args)`, `count(*args^)`) passes that pack itself once the
 //! bindings close it, as upstream's call passes the `VariadicPack`; an LLVM
 //! intrinsic call (upstream's loaded `!kgen.pack` operand) takes the bound
-//! pack's elements instead. A value pack
+//! pack's elements instead. A `kgen.struct.concat` (a collector a call
+//! concatenates from plain operands and unpacked packs) is expanded into
+//! its operands' elements once their lengths are bound. A value pack
 //! spread into a bracket (`f[*vs]()`) retires once the call names its
 //! instance. The collector a call builds (a `VariadicPack`, or a
 //! homogeneous collector's `VariadicList`) stays the one operand it passes.
@@ -40,6 +42,7 @@ pub(super) fn expand_pack_spreads(
         reg_types,
         spans,
     };
+    expand_struct_concat(body, &mut tables);
     expand_load_indirect(body, &mut tables);
     expand_in_block(body, &mut tables)
 }
@@ -271,6 +274,70 @@ const fn spread_operands(instruction: &mut MirInstr) -> Option<SpreadOperands<'_
         | MirInstr::CallIndirect { spread, args, .. }
         | MirInstr::CallLlvmIntrinsic { spread, args, .. } => Some(SpreadOperands { spread, args }),
         _ => None,
+    }
+}
+
+/// Expand each `kgen.struct.concat` of `block` whose operands are closed
+/// literal structs into the `struct.extract` of every element of each, in
+/// order, and the `struct.create` of them, as upstream's
+/// `LowerCallingConventions` expands it once the lists are concrete.
+fn expand_struct_concat(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
+    let mut index = 0;
+    while index < block.instrs.len() {
+        for region in mojito_mir::mir::instruction_regions_mut(&mut block.instrs[index]) {
+            expand_struct_concat(region, tables);
+        }
+        let MirInstr::StructConcat { dest, structs } = &block.instrs[index] else {
+            index += 1;
+            continue;
+        };
+        let dest = *dest;
+        let operands: Option<Vec<(Reg, Vec<Ty>)>> = structs
+            .iter()
+            .map(|operand| {
+                let elements = tables
+                    .reg_types
+                    .get(&operand.0)
+                    .and_then(mojito_types::types::literal_struct_elements)?;
+                let open = elements.iter().any(|element| {
+                    let element = match element.kind() {
+                        TyKind::KgenPointer { element, .. } => element,
+                        TyKind::Ref(reference) => &reference.referent,
+                        _ => element,
+                    };
+                    mojito_types::types::pack_spread(std::slice::from_ref(element)).is_some()
+                        || mojito_types::types::list_spread(element).is_some()
+                });
+                (!open).then_some((*operand, elements))
+            })
+            .collect();
+        let Some(operands) = operands else {
+            index += 1;
+            continue;
+        };
+        let span = tables.spans.0.get(&dest.0).cloned();
+        let mut extracts = Vec::new();
+        let mut fields = Vec::new();
+        for (operand, elements) in operands {
+            for (element_index, element) in elements.into_iter().enumerate() {
+                let register = Reg(*tables.n_regs);
+                *tables.n_regs += 1;
+                tables.reg_types.insert(register.0, element);
+                if let Some(span) = &span {
+                    tables.spans.0.insert(register.0, span.clone());
+                }
+                extracts.push(MirInstr::StructExtract {
+                    dest: register,
+                    base: operand,
+                    index: element_constant(element_index),
+                });
+                fields.push(register);
+            }
+        }
+        extracts.push(MirInstr::MakeStruct { dest, fields });
+        let inserted = extracts.len();
+        block.instrs.splice(index..=index, extracts);
+        index += inserted;
     }
 }
 

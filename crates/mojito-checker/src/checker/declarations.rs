@@ -6,6 +6,7 @@ use super::patterns::StmtReach;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::DeclaredParam;
+use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
@@ -3600,6 +3601,9 @@ impl Checker {
     /// and solves the struct's pack to the caller's. `Ok(None)` when the
     /// call forwards no pack; an error when this candidate cannot take the
     /// spread, with the binding failure the miss reports when there is one.
+    /// An unpack among other operands of an owned collector is upstream's
+    /// error; of a read one, a concatenation no constructor takes yet
+    /// (`docs/non-goals.md`).
     fn constructor_forwarded_pack(
         &self,
         name: &str,
@@ -3607,22 +3611,34 @@ impl Checker {
         args: &[Expr],
         matched: &mojito_ast::call::CallSlots,
     ) -> Result<Option<Ty>, Option<TypeError>> {
-        let forwarded = self
-            .forwarded_pack_argument(name, args, sig.variadic.is_some())
+        let forwards = self
+            .forwarded_pack_arguments(name, args, sig.variadic.is_some())
             .map_err(|_| None)?;
-        let (Some((position, pack)), Some(collector)) = (forwarded, sig.variadic.as_ref()) else {
+        let Some(collector) = sig.variadic.as_ref() else {
             return Ok(None);
         };
-        mojito_ast::call::bind_spread(matched, position).map_err(|_| None)?;
-        self.bind_forwarded_pack(
-            name,
-            &args[position],
-            &pack,
-            collector,
-            Some(sig.variadic_convention == Some(ArgConvention::Var)),
-        )
-        .map(Some)
-        .map_err(Some)
+        let owned = sig.variadic_convention == Some(ArgConvention::Var);
+        match Self::bind_spreads(name, matched, &forwards).map_err(|_| None)? {
+            None => Ok(None),
+            Some(SpreadBinding::Whole(position)) => {
+                let (_, pack) = &forwards[0];
+                self.bind_forwarded_pack(name, &args[position], pack, collector, Some(owned))
+                    .map(Some)
+                    .map_err(Some)
+            }
+            Some(SpreadBinding::Concatenated) => {
+                let reason = if owned {
+                    "cannot concatenate an unpacked pack into an owned variadic pack"
+                } else {
+                    "concatenating an unpacked pack into a constructor's variadic pack is not \
+                     supported"
+                };
+                Err(Some(TypeError::BadCall {
+                    func: name.to_string(),
+                    reason: reason.to_string(),
+                }))
+            }
+        }
     }
 
     /// Record a construction's compile-time arguments as a generic `def`
@@ -5556,6 +5572,7 @@ impl Checker {
             solve_value_args(pat, act, &mut value_solutions);
         }
         solve_value_binders_from_defaults(decls, &mut value_solutions);
+        let concatenated = self.concatenated_packs(patterns, actuals)?;
         // The packs whose binding is the self-binding collected elements
         // leave, as distinct from an instance that forwards the pack's own
         // binder (`Self(copy=self)` in the pack's struct).
@@ -5580,9 +5597,12 @@ impl Checker {
                     }
                 }
                 // A pack forwarded whole binds the callee's pack to the
-                // caller's; elements bind the pack to itself and are
+                // caller's, and one concatenated with other operands to the
+                // concatenation; elements bind the pack to itself and are
                 // collected below.
-                if forwards_pack(act) {
+                if let Some(list) = concatenated.get(&binder.id) {
+                    subst.insert(binder.id.clone(), list.clone());
+                } else if forwards_pack(act) {
                     subst
                         .entry(binder.id.clone())
                         .or_insert_with(|| act.clone());
@@ -5738,6 +5758,9 @@ impl Checker {
                             Some(pack) if forwards_pack(pack) && !collected_packs.contains(id) => {
                                 TyArg::Ty(pack.clone())
                             }
+                            // A concatenation of unpacked packs and other
+                            // operands stands as the list it computes.
+                            Some(list) if concatenated.contains_key(id) => TyArg::Ty(list.clone()),
                             // A spread of the pack in a parameter type
                             // (`storage: Tuple[*Self.Ts]`) solved it whole
                             // against the argument's element list; its
@@ -7082,8 +7105,65 @@ impl Checker {
     /// argument (a literal binds `Int`, a string literal its declared
     /// `String`). A seam linking no `StringLiteral` declaration keeps the
     /// literal.
-    fn materialize_pack_element(&self, ty: &Ty) -> Ty {
+    pub(super) fn materialize_pack_element(&self, ty: &Ty) -> Ty {
         materialized_pack_element(&self.deduced_ty(ty))
+    }
+
+    /// The pack binders whose collector a call fills with a concatenation:
+    /// several operands, at least one of them an unpacked pack, as upstream's
+    /// `CallParamInf::inferForCall` binds such a pack. Each run of plain
+    /// operands is one segment, the list of their materialized types, and
+    /// each unpacked pack is the list it binds; the binder takes the spread
+    /// of their `param_list.concat`.
+    fn concatenated_packs(
+        &self,
+        patterns: &[Ty],
+        actuals: &[Ty],
+    ) -> Result<HashMap<mojito_types::param_expr::ParamId, Ty>, TypeError> {
+        let mut grouped: Vec<(&mojito_types::param_expr::ParamId, Vec<&Ty>)> = Vec::new();
+        for (pattern, actual) in patterns.iter().zip(actuals) {
+            let TyKind::Param { binder, .. } = pattern.kind() else {
+                continue;
+            };
+            if !binder.name.starts_with('*') {
+                continue;
+            }
+            match grouped.iter_mut().find(|(id, _)| **id == binder.id) {
+                Some((_, operands)) => operands.push(actual),
+                None => grouped.push((&binder.id, vec![actual])),
+            }
+        }
+        let mut concatenated = HashMap::new();
+        for (id, operands) in grouped {
+            let unpacked = |actual: &Ty| forwards_pack(actual) && !binds_pack_itself(actual, id);
+            if operands.len() < 2 || !operands.iter().any(|actual| unpacked(actual)) {
+                continue;
+            }
+            let mut segments = Vec::new();
+            let mut run = Vec::new();
+            for actual in operands {
+                if !unpacked(actual) {
+                    run.push(self.materialize_pack_element(actual));
+                    continue;
+                }
+                if !run.is_empty() {
+                    segments.push(self.param_context.type_list(std::mem::take(&mut run)));
+                }
+                segments.extend(self.pack_list_reference(actual));
+            }
+            if !run.is_empty() {
+                segments.push(self.param_context.type_list(run));
+            }
+            let list = self
+                .param_context
+                .list_concat(&segments)
+                .map_err(|error| TypeError::Unsupported(error.to_string()))?;
+            concatenated.insert(
+                id.clone(),
+                TyKind::Dependent(mojito_types::types::DependentType::Parameter(list)).into(),
+            );
+        }
+        Ok(concatenated)
     }
 
     /// The argument a type pack `id` takes from the runtime arguments its

@@ -1479,6 +1479,13 @@ fn instruction_value(instruction: &MirInstr) -> String {
         MirInstr::MakeArray { dest, elems } | MirInstr::MakeRefPack { dest, elems } => {
             record(tag, &[("dest", reg_value(*dest)), ("elems", regs(elems))])
         }
+        MirInstr::ConcatRefPack { dest, packs } => {
+            record(tag, &[("dest", reg_value(*dest)), ("packs", regs(packs))])
+        }
+        MirInstr::StructConcat { dest, structs } => record(
+            tag,
+            &[("dest", reg_value(*dest)), ("structs", regs(structs))],
+        ),
         MirInstr::ArrayRepeat { dest, value } => record(
             tag,
             &[("dest", reg_value(*dest)), ("value", reg_value(*value))],

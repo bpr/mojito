@@ -106,6 +106,11 @@ impl<'f> RegisterEnds<'f> {
             MirInstr::MakeTuple { dest, elems, .. }
             | MirInstr::MakeArray { dest, elems }
             | MirInstr::MakeRefPack { dest, elems }
+            | MirInstr::ConcatRefPack { dest, packs: elems }
+            | MirInstr::StructConcat {
+                dest,
+                structs: elems,
+            }
             | MirInstr::MakeStruct {
                 dest,
                 fields: elems,
@@ -321,6 +326,11 @@ impl<'f> RegisterEnds<'f> {
             if let MirInstr::MakeTuple { dest, elems, .. }
             | MirInstr::MakeArray { dest, elems }
             | MirInstr::MakeRefPack { dest, elems }
+            | MirInstr::ConcatRefPack { dest, packs: elems }
+            | MirInstr::StructConcat {
+                dest,
+                structs: elems,
+            }
             | MirInstr::MakeStruct {
                 dest,
                 fields: elems,
@@ -710,6 +720,8 @@ pub fn owned_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::MakeTuple { dest, .. }
         | MirInstr::MakeArray { dest, .. }
         | MirInstr::MakeRefPack { dest, .. }
+        | MirInstr::ConcatRefPack { dest, .. }
+        | MirInstr::StructConcat { dest, .. }
         | MirInstr::MakeStruct { dest, .. }
         | MirInstr::MakeVariant { dest, .. }
         | MirInstr::MakeClosure { dest, .. }

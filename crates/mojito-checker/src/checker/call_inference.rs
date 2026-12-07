@@ -6,6 +6,7 @@ use super::constraints::LACKING_EVIDENCE;
 use super::origins::CallValues;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
@@ -1684,7 +1685,7 @@ impl Checker {
                 reason: "`**kwargs^` requires a callee with a `**kwargs` collector".to_string(),
             });
         }
-        self.reject_forwarded_pack(name, args, variadic.as_ref())?;
+        let forwards = self.forwarded_pack_arguments(name, args, variadic.is_some())?;
         let matched = match_call_slots(
             &names,
             &required,
@@ -1698,6 +1699,7 @@ impl Checker {
             },
         )
         .map_err(|e| e.into_type_error(name))?;
+        self.reject_forwarded_pack(name, args, (&forwards, variadic.as_ref()), &matched)?;
         mojito_ast::call::bind_keyword_forward(&matched, forwarded_element.is_some())
             .map_err(|error| error.into_type_error(name))?;
         let (slots, overflow, kw_overflow) = (
@@ -1920,7 +1922,7 @@ impl Checker {
             .filter(|argument| !argument.is_forwarded())
             .map(|argument| argument.name.as_str())
             .collect();
-        let forwarded_pack = self.forwarded_pack_argument(name, args, variadic.is_some())?;
+        let forwards = self.forwarded_pack_arguments(name, args, variadic.is_some())?;
         let matched = match_call_slots(
             names,
             required,
@@ -1936,10 +1938,7 @@ impl Checker {
         .map_err(|e| e.into_type_error(name))?;
         mojito_ast::call::bind_keyword_forward(&matched, forwarded_element.is_some())
             .map_err(|error| error.into_type_error(name))?;
-        if let Some((position, _)) = &forwarded_pack {
-            mojito_ast::call::bind_spread(&matched, *position)
-                .map_err(|error| error.into_type_error(name))?;
-        }
+        let spread_binding = Self::bind_spreads(name, &matched, &forwards)?;
         let (slots, overflow, kw_overflow) = (
             matched.slots,
             matched.positional_overflow,
@@ -1984,15 +1983,15 @@ impl Checker {
             for &p in &overflow {
                 use_params.push(elem.clone());
                 use_names.push(collector());
-                let actual = match &forwarded_pack {
-                    Some((position, forwarded)) if *position == p => self.bind_forwarded_pack(
+                let actual = match Self::unpacked_at(&forwards, spread_binding, p) {
+                    Some(unpacked) => self.bind_unpacked_pack(
                         name,
                         &args[p],
-                        forwarded,
+                        unpacked,
                         elem,
                         self.owned_collectors.get(name).copied(),
                     )?,
-                    _ => self.solving_argument_ty(&args[p], elem, decls, &explicit.subst)?,
+                    None => self.solving_argument_ty(&args[p], elem, decls, &explicit.subst)?,
                 };
                 arg_tys.push(actual);
                 arg_exprs.push(&args[p]);
@@ -2035,6 +2034,9 @@ impl Checker {
             ),
             (&slots, names, &func.params, default_solves),
         )?;
+        if spread_binding == Some(SpreadBinding::Concatenated) {
+            Self::reject_concatenation_into_bracket(name, decls, &tyargs)?;
+        }
         let (use_params, params, variadic, ret, ref_return) =
             self.bound_generic_callee(func, origins.as_ref(), &use_params, binders);
         let params = &params;
@@ -2154,7 +2156,7 @@ impl Checker {
         self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);
         let ret = self.bind_member_result_origins(&ret, view_return, &slots, args, kwargs);
         let mut referent = resolve(&ret)?;
-        if forwarded_pack.is_some() {
+        if !forwards.is_empty() {
             // A result naming the callee's pack elements (`Us[i]`) closes
             // over the caller's own pack.
             referent = self.close_pack_elements(referent, &[(decls, &tyargs)]);
@@ -2938,17 +2940,32 @@ impl Checker {
         arg_tys: &[Ty],
         arg_exprs: &[&Expr],
     ) -> Result<(), TypeError> {
-        let solved =
-            ParamDecl::aligned_pairs(decls, tyargs).find_map(|(decl, argument)| match decl {
-                ParamDecl::Type { variadic: true, .. } => argument.type_list_elements(),
-                _ => None,
-            });
-        let Some(elements) = solved else {
-            return Ok(());
-        };
+        let mut solved = None;
+        let mut concatenated = false;
+        for (decl, argument) in ParamDecl::aligned_pairs(decls, tyargs) {
+            if let ParamDecl::Type { variadic: true, .. } = decl {
+                solved = solved.or_else(|| argument.type_list_elements());
+                concatenated |= matches!(argument,
+                    TyArg::Ty(ty) if mojito_types::types::list_spread(ty).is_some());
+            }
+        }
         let pack_arguments = use_params.iter().zip(arg_tys).zip(arg_exprs).filter(
             |((pty, _), _)| matches!(pty.kind(), TyKind::Param { binder, .. } if binder.name.starts_with('*')),
         );
+        // A plain operand concatenated with unpacked packs binds its
+        // materialized type, its segment's element.
+        if concatenated {
+            for ((_, found), expression) in pack_arguments {
+                if mojito_types::types::pack_spread(std::slice::from_ref(found)).is_none() {
+                    let element = self.materialize_pack_element(found);
+                    self.record_implicit_conversion(expression, found, &element)?;
+                }
+            }
+            return Ok(());
+        }
+        let Some(elements) = solved else {
+            return Ok(());
+        };
         for (((_, found), expression), element) in pack_arguments.zip(&elements) {
             self.record_implicit_conversion(expression, found, element)?;
         }

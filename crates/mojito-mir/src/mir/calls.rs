@@ -272,7 +272,32 @@ impl<'a> Flatten<'a> {
             callee,
             leading,
             keywords,
+            unpacked: Vec::new(),
         });
+    }
+
+    /// Record the operands of the call writing `dest` that unpack a pack,
+    /// at `offset` past the call's own positions (a nested body's captured
+    /// places lead them).
+    pub(super) fn record_unpacked(&mut self, dest: Reg, args: &[Node<'a>], offset: usize) {
+        let unpacked: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter(|(_, argument)| argument.spread_operand().is_some())
+            .map(|(position, _)| position + offset)
+            .collect();
+        if unpacked.is_empty() {
+            return;
+        }
+        if let Some(record) = self
+            .f
+            .lowered_calls
+            .iter_mut()
+            .rev()
+            .find(|record| record.dest == dest)
+        {
+            record.unpacked = unpacked;
+        }
     }
 
     /// Lower `display`'s elements in order. A display is its constructor's

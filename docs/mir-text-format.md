@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.267
+mojito-mir 1.268
 ```
 
-The writer emits 1.267. The reader accepts 1.0 through 1.267; *Schema 1.0*
+The writer emits 1.268. The reader accepts 1.0 through 1.268; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1646,6 +1646,17 @@ mirrored comparison answers it (`CheckedCompareLink::reflected`, `0 < v`
 calling `v.__gt__(0)`), as a lone operator's `CheckedOp::Reflected` does.
 The text is unchanged; the package format moves to `mojito-package 341`
 (R2901).
+
+Schema 1.268 adds `lit.ref.pack.concat { dest, packs: [%rA, …] }`
+(`MirInstr::ConcatRefPack`), upstream's `lit.ref.pack.concat`, the
+`lit_ref_pack` of the concatenation of its operand packs' elements, which
+a call builds when it mixes plain arguments and unpacked packs in one
+`*args: *Ts` collector, and `kgen.struct.concat { dest, structs: [%rA, …] }`
+(`MirInstr::StructConcat`), the literal struct `lower-lit` makes of it, as
+`LowerLIT` makes a `kgen.struct.concat`. The elaborator expands a
+`kgen.struct.concat` into `struct.extract`s and one `struct.create`, so
+concrete MIR holds neither; the reader rejects both before 1.268 (R2897).
+The package format moves to `mojito-package 342`.
 
 Schema 1.267 gives a `try` upstream's variadic `exceptRegions`: a
 `try` holds at least one handler (`TryOp::verify`), each with its own
@@ -3439,6 +3450,8 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `MakeStruct` | `struct.create { dest, fields: [%rA, …] }` (schema 1.87: upstream's `kgen.struct.create`, a struct value of `dest`'s register type built from one register per declared field, in declaration order, running no constructor; `sroa` emits it for a whole read of a split slot, and the verifier checks the result is a declared struct, the operand count, and, for a non-generic struct, each operand's type; schema 1.256: the result may be a literal struct, a `tuple` built from its elements or a `lit_ref_pack` from one reference per element, which is how `lower-lit` lowers `lit.ref.pack.create`) |
 | `MakeTuple` | `tuple.make` — the elements of a heterogeneous collector or of a typed `Tuple[T, ...]` construction (schema 1.95: every call builds its callee's collector so, not only an inlined one) |
 | `MakeRefPack` | `lit.ref.pack.create { dest, elems: [%rA, …] }` (schema 1.162: upstream's `lit.ref.pack.create`, the `lit_ref_pack` of `dest`'s register type built from one reference per element, in order; a call builds its callee's `read` `*args: *Ts` `VariadicPack` over it; schema 1.256: `lower-lit` makes it a `struct.create`, so concrete MIR holds none) |
+| `ConcatRefPack` | `lit.ref.pack.concat { dest, packs: [%rA, …] }` (schema 1.268: upstream's `lit.ref.pack.concat`, the `lit_ref_pack` of `dest`'s register type holding its operand packs' elements in order, each operand a `lit_ref_pack` of the same mutability; `lower-lit` makes it a `kgen.struct.concat`, so concrete MIR holds none) |
+| `StructConcat` | `kgen.struct.concat { dest, structs: [%rA, …] }` (schema 1.268: upstream's `kgen.struct.concat`, the literal struct of its operand literal structs' elements in order; the elaborator expands it into `struct.extract`s and a `struct.create`, so concrete MIR holds none) |
 | `StructExtract` | `struct.extract { dest, base: %rA, index: <constant> }` (schema 1.256: upstream's `kgen.struct.extract`, element `index` of the literal struct `base`, a `tuple`'s element or a `lit_ref_pack`'s element reference; the index is a closed `index` constant or a template's parameter constant the elaborator closes) |
 | `LoadIndirect` | `kgen.struct.load_indirect { dest, pack: %rA }` (schema 1.162: upstream's `kgen.struct.load_indirect`; schema 1.194: the `tuple` of the values the `tuple` of `kgen_pointer`s `pack` addresses, `VariadicPack.get_loaded_kgen_pack()` applying it to `get_as_kgen_pack()`, and the elaborator expands it) |
 | `MakeArray` | `array.create { dest, elems: [%rA, …] }` (schema 1.97: upstream's `pop.array.create`, the `!pop.array` of `dest`'s register type built from one register per element, in order; a call builds the element `!lit.ref`s of its callee's `*xs: T` so, stored in its `__passed_varargs__` slot, whose `!lit.ref` it passes `VariadicList`'s `@implicit` constructor; an empty call's array has no elements) |

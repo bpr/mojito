@@ -552,6 +552,8 @@ pub(super) fn interior_reference_uses(
         | MirInstr::MakeTuple { .. }
         | MirInstr::MakeStruct { .. }
         | MirInstr::MakeArray { .. }
+        | MirInstr::ConcatRefPack { .. }
+        | MirInstr::StructConcat { .. }
         | MirInstr::LoadIndirect { .. }
         | MirInstr::StructExtract { .. }
         | MirInstr::ArrayRepeat { .. }

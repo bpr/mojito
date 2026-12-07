@@ -1488,8 +1488,23 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   drop liveness counts as the part's end (`drops.rs`'s `effects`), and
   `analysis/lower_lit.rs` erases, so no backend sees it),
   `forwarded_pack`/`forwarded_pack_argument` recognize a spread of it as one
-  call argument (its placement through `call.rs:spread_position` and
-  `bind_spread`) and `bind_forwarded_pack` binds it whole to a callee's pack
+  call argument (its placement through `call.rs:bind_spreads`, a
+  `SpreadBinding::Whole` or `Concatenated`, and `bind_spread`;
+  `comptime_validation.rs`'s `forwarded_pack_arguments`, `unpacked_at`, and
+  `bind_unpacked_pack`, which sends a concatenated unpack to
+  `bind_unpacked_segment`, both checking through `check_unpacked_pack`, and
+  `concatenation_into_bound_pack` for an explicitly bound pack;
+  `declarations.rs`'s `concatenated_packs` binds the pack to the
+  `param_list.concat` of the segments, an unpack's list from
+  `constraints.rs`'s `pack_list_reference`; MIR records the unpacked
+  operands in `LoweredCall::unpacked`, `mir/calls.rs`'s `record_unpacked`,
+  and `call_defaults.rs`'s `concatenated_collector` builds the pack through
+  `variadics::build_concatenated_pack` over `PackSegment`s, each unpack's
+  `_value` from `unpacked_pack_value`, typed by
+  `types::spread_variadic_pack_type`; `MirInstr::ConcatRefPack`, verified by
+  `verify_ref_pack_concat`, which `lower_ref_packs` makes a
+  `MirInstr::StructConcat`, verified by `verify_struct_concat` and expanded by
+  `mono/spread.rs`'s `expand_struct_concat`) and `bind_forwarded_pack` binds it whole to a callee's pack
   collector (bounds, ownership, and the recorded `owned_packs`/
   `owned_collectors`), at the overflow loops of
   `call_inference.rs:infer_generic_call`, `generics.rs:instantiate_method_generics`,

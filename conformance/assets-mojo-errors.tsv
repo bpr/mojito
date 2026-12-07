@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1441
+# swept-count	1446
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -113,6 +113,11 @@ assets/type_error/origin_unsafe_mut_cast_conversion.mojo	compile-reject	agree	er
 assets/type_error/origin_unsafe_mut_cast_ref_result_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/origin_value_to_mlir_origin_slot.mojo	compile-reject	agree	error: value passed to '_mlir_origin' cannot be converted from 'MutOrigin' to 'LITOrigin[$0]', it depends on an unresolved parameter '$0'
 assets/type_error/overloaded_function_value_binding.mojo	compile-reject	agree	error: cannot form a reference to overloaded declaration of 'f'
+assets/type_error/pack_concat_into_explicit_pack.mojo	compile-reject	agree	error: invalid call to 'count': element types '#kgen.param_list.concat(Int, Ts.values)' of the concatenated pack do not match the specified element types 'Int, Int, String, Float64'; operands are not converted when a pack is unpacked
+assets/type_error/pack_concat_into_homogeneous_collector.mojo	compile-reject	agree	error: invalid call to 'h': cannot unpack a value into a variadic argument
+assets/type_error/pack_concat_into_owned_pack.mojo	compile-reject	agree	error: invalid call to 'take_owned': cannot concatenate an unpacked pack into an owned variadic pack
+assets/type_error/pack_concat_owned_into_read_pack.mojo	compile-reject	agree	error: invalid call to 'count': cannot unpack a variadic pack into a call that requires a different ownership. Expected 'False', got 'True'
+assets/type_error/pack_concat_wider_trait.mojo	compile-reject	agree	error: invalid call to 'total': cannot unpack a pack of 'AnyType' into a pack of 'Intable'
 assets/type_error/parametric_function_callable_default.mojo	compile-reject	agree	error: cannot implicitly convert 'def h[b: Int = Int(3)](y: Int) thin -> Int' value to 'def(Int) thin -> Int' in default parameter
 assets/type_error/parametric_function_callable_parameter.mojo	compile-reject	agree	error: invalid call to 'apply': 'apply' parameter 'f' has 'def(Int) thin -> Int' type, but value has type 'def h[b: Int = Int(3)](y: Int) thin -> Int'
 assets/type_error/parametric_function_empty_bracket_value.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure

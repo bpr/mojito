@@ -46,6 +46,8 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::MakeStruct { dest, .. }
         | MirInstr::MakeArray { dest, .. }
         | MirInstr::MakeRefPack { dest, .. }
+        | MirInstr::ConcatRefPack { dest, .. }
+        | MirInstr::StructConcat { dest, .. }
         | MirInstr::LoadIndirect { dest, .. }
         | MirInstr::ArrayRepeat { dest, .. }
         | MirInstr::ArrayGet { dest, .. }
@@ -290,6 +292,8 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::ExternalCall { args: elems, .. }
         | MirInstr::MakeArray { elems, .. }
         | MirInstr::MakeRefPack { elems, .. }
+        | MirInstr::ConcatRefPack { packs: elems, .. }
+        | MirInstr::StructConcat { structs: elems, .. }
         | MirInstr::MakeStruct { fields: elems, .. } => {
             out.extend(elems.iter().copied());
         }

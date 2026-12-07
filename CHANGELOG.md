@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call to a `*args: *Ts` collector may mix plain arguments and unpacked
+  packs, as upstream allows since `db3d553b04`: `show("[", *args, "]")` and
+  `show(*args, *args)` bind the callee's pack to the concatenation of their
+  element lists and pass a pack built by `lit.ref.pack.concat`, on the VM
+  and natively, where Mojito rejected a second spread or a positional
+  argument beside one. The pin's errors hold for a concatenation into an
+  owned pack, a wider-bounded unpack, an ownership mismatch, a homogeneous
+  collector, and an explicitly bound pack (R2897).
 - A `try`/`finally` without an `except` in a raising function no longer
   fails MIR verification when its body raises different error types: as at
   the pin, its body's raises unify, and the handler it gets re-raises the

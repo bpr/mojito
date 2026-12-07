@@ -46,7 +46,10 @@
 //! `lit.ref.pack.create` becomes the `struct.create` of its element
 //! references, as `LowerLIT` makes it a `kgen.struct.create` of the
 //! elements' `!kgen.pointer`s; the register keeps its `!lit.ref.pack` type,
-//! the literal struct of those references. A pack's element read is
+//! the literal struct of those references, and `lit.ref.pack.concat`
+//! becomes `kgen.struct.concat` of its operands, keeping its type too, which
+//! the elaborator expands once its operands' lengths are bound. A pack's
+//! element read is
 //! already `struct.extract`, upstream's `kgen.struct.extract`, which MIR
 //! lowering emits for `lit.ref.pack.extract` too.
 //!
@@ -187,16 +190,28 @@ fn erase_markers(block: &mut MirBlock, erased_markers: &mut HashSet<u32>) -> usi
 }
 
 /// Make each `lit.ref.pack.create` of `block` and its regions the
-/// `struct.create` of its element references, and return how many were.
+/// `struct.create` of its element references, and each
+/// `lit.ref.pack.concat` the `kgen.struct.concat` of its operands, and
+/// return how many were.
 fn lower_ref_packs(block: &mut MirBlock) -> usize {
     let mut lowered = 0;
     for instruction in &mut block.instrs {
-        if let MirInstr::MakeRefPack { dest, elems } = instruction {
-            *instruction = MirInstr::MakeStruct {
-                dest: *dest,
-                fields: std::mem::take(elems),
-            };
-            lowered += 1;
+        match instruction {
+            MirInstr::MakeRefPack { dest, elems } => {
+                *instruction = MirInstr::MakeStruct {
+                    dest: *dest,
+                    fields: std::mem::take(elems),
+                };
+                lowered += 1;
+            }
+            MirInstr::ConcatRefPack { dest, packs } => {
+                *instruction = MirInstr::StructConcat {
+                    dest: *dest,
+                    structs: std::mem::take(packs),
+                };
+                lowered += 1;
+            }
+            _ => {}
         }
         lowered += instruction_regions_mut(instruction)
             .into_iter()

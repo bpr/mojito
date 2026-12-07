@@ -5720,6 +5720,56 @@ fn a_bare_literal_register_type_reads_from_its_const_before_1_172() {
     );
 }
 
+/// `lit.ref.pack.concat` and `kgen.struct.concat` (schema 1.268) round-trip,
+/// and an older artifact holding one is refused.
+#[test]
+fn pack_concatenations_round_trip() {
+    let pack = |elements: Vec<Ty>| -> Ty {
+        TyKind::LitRefPack {
+            elements,
+            origin: mojito_types::origin::Origin::Untracked { mutable: false },
+            mutability: mojito_types::origin::Mutability::Immutable,
+        }
+        .into()
+    };
+    let concatenating = function_with(
+        vec![
+            pack(vec![Ty::int()]),
+            pack(vec![Ty::bool()]),
+            pack(vec![Ty::int(), Ty::bool()]),
+            TyKind::Tuple(vec![Ty::int(), Ty::bool()]).into(),
+        ],
+        vec![
+            MirInstr::ConcatRefPack {
+                dest: Reg(2),
+                packs: vec![Reg(0), Reg(1)],
+            },
+            MirInstr::StructConcat {
+                dest: Reg(3),
+                structs: vec![Reg(0), Reg(1)],
+            },
+        ],
+    );
+    let program = program_with(vec![("f".into(), concatenating)]);
+    let text = write::program(&program);
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    let (_, f) = &parsed.program.functions[0];
+    assert!(
+        matches!(
+            f.body.instrs.as_slice(),
+            [
+                MirInstr::ConcatRefPack { dest: Reg(2), packs },
+                MirInstr::StructConcat { dest: Reg(3), structs },
+            ] if packs == &[Reg(0), Reg(1)] && structs == &[Reg(0), Reg(1)]
+        ),
+        "{:?}",
+        f.body.instrs
+    );
+    let current = format!("mojito-mir 1.{}", crate::mir::text::VERSION_MINOR);
+    let older = text.replacen(&current, "mojito-mir 1.267", 1);
+    assert!(artifact(older.as_bytes(), "unit.mir".to_string()).is_err());
+}
+
 /// A `kgen.struct.load_indirect` older than schema 1.194 loads a reference
 /// pack; it reads as a load of the `!kgen.struct` of pointers a `rebind`
 /// gives the pack, as upstream's `VariadicPack.get_as_kgen_pack` does.

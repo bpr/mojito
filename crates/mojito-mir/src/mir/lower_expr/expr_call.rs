@@ -298,6 +298,7 @@ impl<'a> Flatten<'a> {
         // A callable-struct value is the receiver of its own
         // `__call__` transfer effects; its place is the callee's.
         self.record_keyword_call(dest, callable_target(&node.op), 0, keywords);
+        self.record_unpacked(dest, args, 0);
         let raises = self.call_raises(call, call.raises());
         let callee = self.address_bound_callee(
             call.location(),
@@ -386,6 +387,7 @@ impl<'a> Flatten<'a> {
         let instantiated_args = call.instantiated_args();
         let keywords = Self::append_keywords(&mut regs, kw);
         self.record_keyword_call(d, Some(target.clone()), 0, keywords);
+        self.record_unpacked(d, args, 0);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
             dest: d,
@@ -447,6 +449,7 @@ impl<'a> Flatten<'a> {
             self.emit_call_invalidations(call, args, kwargs);
             let receiver = Self::static_receiver(object);
             self.record_keyword_call(dest, Some(target.clone()), 0, keywords);
+            self.record_unpacked(dest, args, 0);
             let raises = self.call_raises(call, call.raises());
             self.emit_call(MirInstr::Call {
                 dest,
@@ -495,6 +498,7 @@ impl<'a> Flatten<'a> {
         self.emit_interior_invalidations(receiver_expr, None);
         self.emit_call_invalidations(call, args, kwargs);
         self.record_keyword_call(dest, callable_target(&node.op), 0, keywords);
+        self.record_unpacked(dest, args, 0);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::MethodCall {
             dest,

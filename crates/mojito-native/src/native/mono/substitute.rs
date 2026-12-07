@@ -487,6 +487,12 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             mutability: substitute_reference_mutability(origin, mutability, bindings),
         }
         .into(),
+        // A pack bound to a list computed from packs (a call's
+        // concatenation) is the pack of its elements once they close, as a
+        // pack parameter's binding is.
+        TyKind::Dependent(_) if let Some(list) = mojito_types::types::list_spread(ty) => {
+            concatenated_pack(list, bindings)?
+        }
         TyKind::Dependent(dependent) => {
             let Some((elements, index)) = dependent.selection() else {
                 // An element of a pack that is still a parameter (`Ts[i]`)
@@ -1635,4 +1641,24 @@ fn builtin_copy_receiver(ty: &Ty) -> Option<bool> {
     let addressed = mojito_mir::mir::addressed_receiver(ty);
     let value = addressed.map_or(ty, |reference| &reference.referent);
     mojito_types::types::builtin_copy_is_value_read(value.kind()).then_some(addressed.is_some())
+}
+
+/// The pack of the elements a computed list (a call's concatenation) closes
+/// to under `bindings`.
+fn concatenated_pack(list: &ParamExpr, bindings: &Bindings) -> Result<Ty, MonoError> {
+    let elements = ParamContext::detached()
+        .replace(list, &ct_bindings(bindings))
+        .and_then(|list| mojito_types::types::list_spread_elements(&list))
+        .map_err(|error| unsupported_param(&error))?;
+    if elements
+        .iter()
+        .any(|element| mojito_types::types::list_spread(element).is_some())
+    {
+        return Err(MonoError {
+            kind: MonoErrorKind::Unsupported,
+            function: None,
+            construct: format!("spread list `{list}` has no concrete elements"),
+        });
+    }
+    Ok(TyKind::RuntimePack(sub_types(&elements, bindings)?).into())
 }

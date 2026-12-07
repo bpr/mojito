@@ -457,10 +457,13 @@ impl ScopeCx<'_> {
                 }
             }
             // A literal struct of a list computed from packs still open
-            // (`VariadicPack._kgen_pack_with_pointer_type`) spreads it.
+            // (`VariadicPack._kgen_pack_with_pointer_type`) spreads it, as
+            // does the reference pack a call concatenates.
             TyKind::Tuple(types)
-                if let [spread] = types.as_slice()
-                    && let Some(list) = mojito_types::types::list_spread(spread) =>
+            | TyKind::LitRefPack {
+                elements: types, ..
+            } if let [spread] = types.as_slice()
+                && let Some(list) = mojito_types::types::list_spread(spread) =>
             {
                 self.expr(role, "spread list", list, &MetaTy::type_list(), nested);
             }
@@ -911,6 +914,17 @@ impl TypeVisitor for ScopeCx<'_> {
     fn visit_ty_arg(&mut self, arg: &TyArg) -> Result<(), Self::Error> {
         let role = self.family.argument_role();
         match arg {
+            // A pack bound to a list computed from packs still open (a
+            // concatenation a call's collector takes) is that list.
+            TyArg::Ty(ty) if let Some(list) = mojito_types::types::list_spread(ty) => {
+                self.expr(
+                    role,
+                    "spread list",
+                    list,
+                    &MetaTy::type_list(),
+                    &mut Vec::new(),
+                );
+            }
             TyArg::Ty(ty) => self.walk(role, ty),
             argument @ TyArg::Val(_) => self.argument(role, argument, None, &mut Vec::new()),
             TyArg::Origin(..) => {}

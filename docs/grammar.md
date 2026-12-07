@@ -1325,13 +1325,14 @@ Notes:
   `**kwargs^` consumes an owned `StringDict` into a compatible collector. Callee
   signatures may use defaults, `/`, bare `*`, homogeneous `*args`, and homogeneous
   `var **kwargs`; structural matching is shared by checking and VM frame binding.
-- A specialized heterogeneous runtime pack can be forwarded once as `*args^`.
-  The spread must follow every fixed positional argument; parameters after the
-  target's variadic collector are supplied by keyword. The complete Tuple-backed
-  collector moves as one value, so linear elements are never synthesized as
-  illegal `args[i]^` moves. Current Mojo and Mojito both reject a second spread,
-  an explicit positional argument after the spread, and forwarding to a
-  non-variadic target.
+- A specialized heterogeneous runtime pack can be unpacked as `*args` (or
+  transferred as `*args^`). An unpack must fall within the target's variadic
+  collector; parameters after the collector are supplied by keyword. A lone
+  unpack passes the collector whole, so linear elements are never synthesized
+  as illegal `args[i]^` moves. As in current Mojo, several unpacks and plain
+  positional arguments may share the collector (`show("[", *args, "]")`), which
+  then binds their concatenation; forwarding to a non-variadic target is
+  rejected.
 - **Collection displays and comprehensions** are homogeneous. Set/dictionary
   elements must be Hashable, dictionary keys evaluate before values, and
   generator/filter clauses evaluate left to right with normal nested-loop scope.

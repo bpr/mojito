@@ -106,6 +106,12 @@ pub(super) fn verify_instruction(
         } => verify_pop(&cx, *dest, *op, operands, errors),
         MirInstr::MakeRefPack { dest, elems } => verify_ref_pack_create(&cx, *dest, elems, errors),
         MirInstr::LoadIndirect { dest, pack } => verify_load_indirect(&cx, *dest, *pack, errors),
+        MirInstr::ConcatRefPack { dest, packs } => {
+            verify_ref_pack_concat(&cx, *dest, packs, errors);
+        }
+        MirInstr::StructConcat { dest, structs } => {
+            verify_struct_concat(&cx, *dest, structs, errors);
+        }
         MirInstr::StructExtract { dest, base, index } => {
             verify_struct_extract(&cx, *dest, *base, index, errors);
         }
@@ -1742,6 +1748,124 @@ fn check_pack_references(
             )),
             None => errors.push(format!("{prefix}: {op} operand {index} has no type")),
         }
+    }
+}
+
+/// Upstream's `lit.ref.pack.concat` verifier: at least one operand, each a
+/// reference pack of the result's mutability, and the result's elements
+/// the operands' in order. A list still open (an unpacked pack's) is
+/// judged by the instance that closes it.
+fn verify_ref_pack_concat(cx: &InstrCx<'_>, dest: Reg, packs: &[Reg], errors: &mut Vec<String>) {
+    let prefix = cx.prefix;
+    let Some(TyKind::LitRefPack {
+        elements,
+        mutability,
+        ..
+    }) = cx.reg_ty(dest).map(Ty::kind)
+    else {
+        errors.push(format!(
+            "{prefix}: lit.ref.pack.concat result is not a reference pack"
+        ));
+        return;
+    };
+    if packs.is_empty() {
+        errors.push(format!("{prefix}: lit.ref.pack.concat has no operand"));
+        return;
+    }
+    let mut concatenated = Vec::new();
+    for (index, pack) in packs.iter().enumerate() {
+        match cx.reg_ty(*pack).map(Ty::kind) {
+            Some(TyKind::LitRefPack {
+                elements: operand,
+                mutability: own,
+                ..
+            }) if own == mutability => concatenated.extend(operand.iter().cloned()),
+            Some(found) => errors.push(format!(
+                "{prefix}: lit.ref.pack.concat operand {index} has type {found}, not a reference \
+                 pack of the result's mutability"
+            )),
+            None => errors.push(format!(
+                "{prefix}: lit.ref.pack.concat operand {index} has no type"
+            )),
+        }
+    }
+    check_concatenated_elements("lit.ref.pack.concat", cx, elements, &concatenated, errors);
+}
+
+/// Upstream's `kgen.struct.concat` verifier: every operand and the result
+/// are literal structs, the result's elements the operands' in order.
+fn verify_struct_concat(cx: &InstrCx<'_>, dest: Reg, structs: &[Reg], errors: &mut Vec<String>) {
+    let prefix = cx.prefix;
+    let Some(elements) = cx
+        .reg_ty(dest)
+        .and_then(mojito_types::types::literal_struct_elements)
+    else {
+        errors.push(format!(
+            "{prefix}: kgen.struct.concat result is not a literal struct"
+        ));
+        return;
+    };
+    let mut concatenated = Vec::new();
+    for (index, operand) in structs.iter().enumerate() {
+        match cx
+            .reg_ty(*operand)
+            .map(|ty| (ty, mojito_types::types::literal_struct_elements(ty)))
+        {
+            Some((_, Some(operand))) => concatenated.extend(operand),
+            Some((found, None)) => errors.push(format!(
+                "{prefix}: kgen.struct.concat operand {index} has type {found}, not a literal \
+                 struct"
+            )),
+            None => errors.push(format!(
+                "{prefix}: kgen.struct.concat operand {index} has no type"
+            )),
+        }
+    }
+    check_concatenated_elements("kgen.struct.concat", cx, &elements, &concatenated, errors);
+}
+
+/// A closed concatenation's result elements are its operands' in order.
+fn check_concatenated_elements(
+    op: &str,
+    cx: &InstrCx<'_>,
+    elements: &[Ty],
+    concatenated: &[Ty],
+    errors: &mut Vec<String>,
+) {
+    // A spread stands for a list still open, whether as an element or as
+    // the pointee of a lowered reference pack's element pointer.
+    let open = |list: &[Ty]| {
+        list.iter().any(|element| {
+            let element = match element.kind() {
+                TyKind::KgenPointer { element, .. } => element,
+                TyKind::Ref(reference) => &reference.referent,
+                _ => element,
+            };
+            mojito_types::types::pack_spread(std::slice::from_ref(element)).is_some()
+                || mojito_types::types::list_spread(element).is_some()
+        })
+    };
+    if open(elements) || open(concatenated) {
+        return;
+    }
+    let compatible = |found: &Ty, expected: &Ty| match (found.kind(), expected.kind()) {
+        (TyKind::Ref(found), TyKind::Ref(expected)) => {
+            types_compatible(&found.referent, &expected.referent)
+        }
+        _ => types_compatible(found, expected),
+    };
+    if elements.len() != concatenated.len()
+        || !elements
+            .iter()
+            .zip(concatenated)
+            .all(|(element, operand)| compatible(element, operand))
+    {
+        errors.push(format!(
+            "{}: {op} result's {} elements are not its operands' {}",
+            cx.prefix,
+            elements.len(),
+            concatenated.len()
+        ));
     }
 }
 

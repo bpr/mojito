@@ -8,6 +8,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{CaptureList, ParamArg};
+use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::{LangItem, STUBS_MODULE};
 use mojito_types::conformance::Conformance;
 use mojito_types::ct::FuncSymbolRef;
@@ -6063,13 +6064,21 @@ impl Checker {
         &self,
         callee: &str,
         args: &[Expr],
-        collector: Option<&Ty>,
+        (forwards, collector): (&[(usize, ForwardedPack)], Option<&Ty>),
+        matched: &mojito_ast::call::CallSlots,
     ) -> Result<(), TypeError> {
-        if let Some((position, forwarded)) =
-            self.forwarded_pack_argument(callee, args, collector.is_some())?
-            && let Some(collector) = collector
-        {
-            self.bind_forwarded_pack(callee, &args[position], &forwarded, collector, None)?;
+        let Some(collector) = collector else {
+            return Ok(());
+        };
+        let binding = Self::bind_spreads(callee, matched, forwards)?;
+        for (position, forwarded) in forwards {
+            self.bind_unpacked_pack(
+                callee,
+                &args[*position],
+                (forwarded, binding),
+                collector,
+                None,
+            )?;
         }
         Ok(())
     }
@@ -6112,34 +6121,208 @@ impl Checker {
         })
     }
 
-    /// The pack a call forwards among its positional arguments, with its
-    /// place in the argument list checked: one spread, last, and only where
-    /// the callee has a positional collector. `None` when no argument
-    /// forwards a pack that is still a parameter.
-    pub(super) fn forwarded_pack_argument(
+    /// The packs a call unpacks among its positional arguments (`*args`,
+    /// `*args^`) that are still parameters, each with its position, checked
+    /// only to have a positional collector to go to: upstream's parser lets
+    /// an unpack sit anywhere among the operands and repeat, and the callee
+    /// decides whether it takes them ([`Self::bind_spreads`]).
+    pub(super) fn forwarded_pack_arguments(
         &self,
         callee: &str,
         args: &[Expr],
         has_collector: bool,
-    ) -> Result<Option<(usize, ForwardedPack)>, TypeError> {
-        let spreads: Vec<usize> = args
+    ) -> Result<Vec<(usize, ForwardedPack)>, TypeError> {
+        let forwards: Vec<(usize, ForwardedPack)> = args
             .iter()
             .enumerate()
-            .filter(|(_, argument)| self.forwarded_pack(argument).is_some())
-            .map(|(position, _)| position)
+            .filter_map(|(position, argument)| {
+                self.forwarded_pack(argument)
+                    .map(|forwarded| (position, forwarded))
+            })
             .collect();
-        let Some(position) = mojito_ast::call::spread_position(&spreads, args.len())
-            .map_err(|error| error.into_type_error(callee))?
-        else {
-            return Ok(None);
-        };
-        if !has_collector {
+        if !forwards.is_empty() && !has_collector {
             return Err(mojito_ast::call::MatchError::SpreadOutsideVariadic.into_type_error(callee));
         }
-        let forwarded = self
-            .forwarded_pack(&args[position])
-            .expect("selected among the forwarded arguments");
-        Ok(Some((position, forwarded)))
+        Ok(forwards)
+    }
+
+    /// How the unpacks `forwards` fill the callee's positional collector
+    /// once `matched` bound the call's operands
+    /// ([`mojito_ast::call::bind_spreads`]).
+    pub(super) fn bind_spreads(
+        callee: &str,
+        matched: &mojito_ast::call::CallSlots,
+        forwards: &[(usize, ForwardedPack)],
+    ) -> Result<Option<SpreadBinding>, TypeError> {
+        let positions: Vec<usize> = forwards.iter().map(|(position, _)| *position).collect();
+        mojito_ast::call::bind_spreads(matched, &positions)
+            .map_err(|error| error.into_type_error(callee))
+    }
+
+    /// The unpack among `forwards` at `position`, beside how the call's
+    /// unpacks fill the collector, or `None` for a plain operand.
+    pub(super) fn unpacked_at(
+        forwards: &[(usize, ForwardedPack)],
+        binding: Option<SpreadBinding>,
+        position: usize,
+    ) -> Option<(&ForwardedPack, Option<SpreadBinding>)> {
+        forwards
+            .iter()
+            .find(|(at, _)| *at == position)
+            .map(|(_, forwarded)| (forwarded, binding))
+    }
+
+    /// The error for a call concatenating an unpacked pack into a collector
+    /// whose pack it already binds, to `bound` (an explicit bracket list, or
+    /// a struct's pack its receiver binds): upstream converts no operand
+    /// then, and an unpacked pack's open list never equals a resolved one.
+    pub(super) fn concatenation_into_bound_pack(callee: &str, bound: &[Ty]) -> TypeError {
+        let specified = bound
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        TypeError::BadCall {
+            func: callee.to_string(),
+            reason: format!(
+                "element types of the concatenated pack do not match the specified element \
+                 types '{specified}'; operands are not converted when a pack is unpacked"
+            ),
+        }
+    }
+
+    /// Reject a call concatenating into a pack its bracket binds: the
+    /// explicit list stays in place of the concatenation's.
+    pub(super) fn reject_concatenation_into_bracket(
+        callee: &str,
+        decls: &[ParamDecl],
+        tyargs: &[TyArg],
+    ) -> Result<(), TypeError> {
+        ParamDecl::aligned_pairs(decls, tyargs)
+            .find_map(|(decl, argument)| match decl {
+                ParamDecl::Type { variadic: true, .. } => argument.type_list_elements(),
+                _ => None,
+            })
+            .map_or(Ok(()), |bound| {
+                Err(Self::concatenation_into_bound_pack(callee, &bound))
+            })
+    }
+
+    /// Bind one unpack of a call to the callee's positional `collector`: the
+    /// whole pack forwarded alone ([`Self::bind_forwarded_pack`]), or one
+    /// segment of a concatenation ([`Self::bind_unpacked_segment`]).
+    pub(super) fn bind_unpacked_pack(
+        &self,
+        callee: &str,
+        argument: &Expr,
+        (forwarded, binding): (&ForwardedPack, Option<SpreadBinding>),
+        collector: &Ty,
+        collector_owned: Option<bool>,
+    ) -> Result<Ty, TypeError> {
+        if binding == Some(SpreadBinding::Concatenated) {
+            self.bind_unpacked_segment(callee, argument, forwarded, collector, collector_owned)
+        } else {
+            self.bind_forwarded_pack(callee, argument, forwarded, collector, collector_owned)
+        }
+    }
+
+    /// Bind an unpack among other operands of a callee's collector, one
+    /// segment of the pack the callee gets, as upstream's
+    /// `CallParamInf::inferForCall` binds it: the collector must be a pack
+    /// (`*args: *Ts`) that is not owned, the unpack must agree with it in
+    /// ownership ([`Self::check_unpacked_pack`]), and every bound the
+    /// collector declares must hold of the unpacked pack, which then is
+    /// upcast to the collector's trait. The spread is typed as the pack, the
+    /// segment the callee's pack binding concatenates.
+    pub(super) fn bind_unpacked_segment(
+        &self,
+        callee: &str,
+        argument: &Expr,
+        forwarded: &ForwardedPack,
+        collector: &Ty,
+        collector_owned: Option<bool>,
+    ) -> Result<Ty, TypeError> {
+        let bad_call = |reason: String| TypeError::BadCall {
+            func: callee.to_string(),
+            reason,
+        };
+        let TyKind::Param {
+            bounds: expected, ..
+        } = collector.kind()
+        else {
+            return Err(bad_call(
+                "cannot unpack a value into a variadic argument".to_string(),
+            ));
+        };
+        if collector_owned == Some(true) {
+            return Err(bad_call(
+                "cannot concatenate an unpacked pack into an owned variadic pack".to_string(),
+            ));
+        }
+        Self::check_unpacked_pack(callee, forwarded, collector_owned)?;
+        if expected
+            .iter()
+            .any(|bound| !self.conforms_to(&forwarded.pack, bound))
+        {
+            let declared = match forwarded.pack.kind() {
+                TyKind::Param { bounds, .. } if !bounds.is_empty() => bounds.join(" & "),
+                _ => "AnyType".to_string(),
+            };
+            let expected = if expected.is_empty() {
+                "AnyType".to_string()
+            } else {
+                expected.join(" & ")
+            };
+            return Err(bad_call(format!(
+                "cannot unpack a pack of '{declared}' into a pack of '{expected}'"
+            )));
+        }
+        self.record_at(argument.source_span()).ty = Some(forwarded.pack.clone());
+        Ok(forwarded.pack.clone())
+    }
+
+    /// What an unpacked pack must share with the collector it goes to,
+    /// whether it is forwarded whole or concatenated, as upstream's
+    /// `CallParamInf::checkUnpackedPack` checks it: a read pack cannot be
+    /// transferred, a collector known to be `var` or read
+    /// (`collector_owned`) takes the same kind of pack, and an owned pack
+    /// needs the `^`.
+    fn check_unpacked_pack(
+        callee: &str,
+        forwarded: &ForwardedPack,
+        collector_owned: Option<bool>,
+    ) -> Result<(), TypeError> {
+        if !forwarded.owned && forwarded.transferred {
+            return Err(TypeError::BadCall {
+                func: callee.to_string(),
+                reason: format!(
+                    "cannot transfer out of the read pack '{}'",
+                    forwarded.binding
+                ),
+            });
+        }
+        // Upstream prints the ownership flags as the `Bool`s they are.
+        let spelled = |owned: bool| if owned { "True" } else { "False" };
+        if let Some(owned) = collector_owned.filter(|owned| *owned != forwarded.owned) {
+            return Err(TypeError::BadCall {
+                func: callee.to_string(),
+                reason: format!(
+                    "cannot unpack a variadic pack into a call that requires a different \
+                     ownership. Expected '{}', got '{}'",
+                    spelled(owned),
+                    spelled(forwarded.owned)
+                ),
+            });
+        }
+        if forwarded.owned && !forwarded.transferred {
+            return Err(TypeError::ImplicitCopy {
+                ty: format!("{}[{}]", LangItem::VariadicPack.name(), forwarded.pack),
+                context: format!("argument to '{callee}'"),
+                transferable: true,
+                copyable: false,
+            });
+        }
+        Ok(())
     }
 
     /// Bind a forwarded pack to a callee's positional collector: the
@@ -6168,31 +6351,7 @@ impl Checker {
                 context: format!("argument to '{callee}'"),
             });
         };
-        if !forwarded.owned && forwarded.transferred {
-            return Err(TypeError::BadCall {
-                func: callee.to_string(),
-                reason: format!(
-                    "cannot transfer out of the read pack '{}'",
-                    forwarded.binding
-                ),
-            });
-        }
-        if collector_owned.is_some_and(|owned| owned != forwarded.owned) {
-            return Err(TypeError::BadCall {
-                func: callee.to_string(),
-                reason: "cannot unpack a variadic pack into a call that requires a different \
-                         ownership"
-                    .to_string(),
-            });
-        }
-        if forwarded.owned && !forwarded.transferred {
-            return Err(TypeError::ImplicitCopy {
-                ty: format!("{}[{}]", LangItem::VariadicPack.name(), forwarded.pack),
-                context: format!("argument to '{callee}'"),
-                transferable: true,
-                copyable: false,
-            });
-        }
+        Self::check_unpacked_pack(callee, forwarded, collector_owned)?;
         // The collector is the forwarded pack itself retyped by a struct's
         // pack (`*b: *Self.Ts` on `V[*Ts]`): pack types are invariant in
         // their bounds.

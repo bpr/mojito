@@ -907,6 +907,21 @@ impl Decoder {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 elems: self.req(value, fields, "elems", |d, v| Some(d.regs(v)))?,
             }),
+            "lit.ref.pack.concat" | "kgen.struct.concat" if self.minor < 268 => {
+                self.error(
+                    value.span,
+                    "a concatenation of packs is MIR only since 1.268",
+                );
+                None
+            }
+            "lit.ref.pack.concat" => Some(MirInstr::ConcatRefPack {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                packs: self.req(value, fields, "packs", |d, v| Some(d.regs(v)))?,
+            }),
+            "kgen.struct.concat" => Some(MirInstr::StructConcat {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                structs: self.req(value, fields, "structs", |d, v| Some(d.regs(v)))?,
+            }),
             "array.repeat" => Some(MirInstr::ArrayRepeat {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 value: self.req(value, fields, "value", Self::reg)?,

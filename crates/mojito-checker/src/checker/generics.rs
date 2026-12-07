@@ -2084,7 +2084,7 @@ impl Checker {
             .filter(|argument| !argument.is_forwarded())
             .map(|arg| arg.name.as_str())
             .collect();
-        let forwarded_pack = self.forwarded_pack_argument(name, args, variadic.is_some())?;
+        let forwards = self.forwarded_pack_arguments(name, args, variadic.is_some())?;
         let matched = match_call_slots(
             &signature.names,
             &signature.required,
@@ -2100,10 +2100,7 @@ impl Checker {
         .map_err(|error| error.into_type_error(name))?;
         mojito_ast::call::bind_keyword_forward(&matched, forwarded_element.is_some())
             .map_err(|error| error.into_type_error(name))?;
-        if let Some((position, _)) = &forwarded_pack {
-            mojito_ast::call::bind_spread(&matched, *position)
-                .map_err(|error| error.into_type_error(name))?;
-        }
+        let spread_binding = Self::bind_spreads(name, &matched, &forwards)?;
         let collector = || {
             signature
                 .variadic_name
@@ -2186,18 +2183,18 @@ impl Checker {
                 patterns.push(element.clone());
                 pattern_arguments.push(Some(&args[position]));
                 pattern_names.push(collector());
-                let actual = match &forwarded_pack {
-                    Some((spread, forwarded)) if *spread == position => self.bind_forwarded_pack(
+                let actual = match Self::unpacked_at(&forwards, spread_binding, position) {
+                    Some(unpacked) => self.bind_unpacked_pack(
                         name,
                         &args[position],
-                        forwarded,
+                        unpacked,
                         element,
                         Some(matches!(
                             signature.variadic_convention,
                             Some(ArgConvention::Var)
                         )),
                     )?,
-                    _ => self.solving_argument_ty(
+                    None => self.solving_argument_ty(
                         &args[position],
                         element,
                         &signature.decls(),

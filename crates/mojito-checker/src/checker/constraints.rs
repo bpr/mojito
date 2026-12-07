@@ -1936,8 +1936,14 @@ impl Checker {
         if let Some(list) = mojito_types::types::list_spread(ty) {
             return Some(list.clone());
         }
+        self.pack_list_reference(ty)
+    }
+
+    /// The list a type pack still a parameter (`*Ts`) binds, the reference
+    /// to its list binder (`Ts.values`). `None` for any other type.
+    pub(super) fn pack_list_reference(&self, pack: &Ty) -> Option<ParamExpr> {
         let TyKind::Param { binder, .. } =
-            mojito_types::types::pack_spread(std::slice::from_ref(ty))?.kind()
+            mojito_types::types::pack_spread(std::slice::from_ref(pack))?.kind()
         else {
             return None;
         };

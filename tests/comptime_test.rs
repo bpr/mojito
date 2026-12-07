@@ -648,25 +648,19 @@ fn whole_pack_forwarding_reaches_mir_as_one_tuple_move() {
 }
 
 #[test]
-fn nested_pack_forwarding_rejects_multiple_or_mixed_segments() {
+fn nested_pack_concatenation_into_an_owned_pack_is_rejected() {
     let multiple = "def outer() -> Int:\n    def count[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n        return len(values)\n    def relay[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n        return count(*values^, *values^)\n    return relay(1, True)\n\ndef main():\n    print(outer())\n";
     let mixed = "def outer() -> Int:\n    def count[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n        return len(values)\n    def relay[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n        return count(*values^, 9)\n    return relay(1, True)\n\ndef main():\n    print(outer())\n";
     let top_level_multiple = "def count[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n    return len(values)\n\ndef relay[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n    return count(*values^, *values^)\n\ndef main():\n    print(relay(1, True))\n";
     let top_level_mixed = "def count[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n    return len(values)\n\ndef relay[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:\n    return count(*values^, 9)\n\ndef main():\n    print(relay(1, True))\n";
 
-    // The spread's placement is a structural call error wherever the pack
-    // body is declared, with the pin's wording.
-    for source in [multiple, top_level_multiple] {
+    // An unpack among other operands concatenates, which an owned pack
+    // cannot take, wherever the pack body is declared, with the pin's
+    // wording.
+    for source in [multiple, top_level_multiple, mixed, top_level_mixed] {
         let error = run(source).unwrap_err();
         assert!(
-            error.contains("unpack markers must not appear more than once in a call"),
-            "got: {error}"
-        );
-    }
-    for source in [mixed, top_level_mixed] {
-        let error = run(source).unwrap_err();
-        assert!(
-            error.contains("positional argument must not follow an unpack"),
+            error.contains("cannot concatenate an unpacked pack into an owned variadic pack"),
             "got: {error}"
         );
     }

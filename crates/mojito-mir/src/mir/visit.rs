@@ -478,6 +478,8 @@ macro_rules! type_visitor {
                 | I::MakeStruct { .. }
                 | I::MakeArray { .. }
                 | I::MakeRefPack { .. }
+                | I::ConcatRefPack { .. }
+                | I::StructConcat { .. }
                 | I::LoadIndirect { .. }
                 | I::ArrayRepeat { .. }
                 | I::InvalidateInteriors { .. }

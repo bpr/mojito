@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2949**.
+Next free ID: **R2952**.
 
 ## Ordered Work
 
@@ -4909,27 +4909,64 @@ Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2897 A call cannot splat a pack into a variadic pack beside other
-  arguments**
+- [ ] **R2949 A call concatenating an unpacked pack into a `mut` pack
+  checks neither its mutability nor its aliasing**
 
-  Since upstream `db3d553b04` (2026-11-10), a call to `*args: *Ts` may mix
-  plain arguments and unpacked packs, and the callee gets one pack holding
-  their concatenation. Mojito rejects it with "positional argument must not
-  follow an unpack".
-  - Probe: `show("[", *args, "]")` and `show(*args, *args)` inside
-    `def wrap[*Ts: Writable](*args: *Ts)` print `[ 1 two 3.5 ]` and the
-    pack twice at the pin.
-  - Upstream's rules: the unpacked pack is a `VariadicPack` whose trait
-    is the callee's or refines it, and is mutable for a `mut *args` callee.
-    An owned `var *args` callee still takes one unpacked pack alone.
-  - `update(*args, *args)` and `update(args[0], *args)` into a `mut` pack
-    are aliasing errors.
-  - Unpacking into a fixed parameter, a homogeneous `*args: T`, from a
-    `Tuple`, or in a parameter expression stays rejected, as at the pin.
-  - Upstream's sites: `ParamInf.cpp` concatenates the type lists,
-    `UncheckedCallEmission.cpp` builds the pack, and
-    `Mojo/test/mojo-integration/variadic_pack_concat.mojo` is its test.
-  - Depends on nothing.
+  Once `mut *args: *Ts` parses (R1303), a call concatenating a read pack
+  into it, or one aliasing the same pack twice, would be accepted, where
+  the pin rejects both.
+  - `take_mut(0, *read_pack)` is "cannot unpack a variadic pack into a
+    call that requires a stricter mutability. Expected 'True', got
+    'False'" at the pin: upstream's `CallParamInf::checkUnpackedPack`
+    compares the packs' `elt_is_mutable`, which
+    `Checker::check_unpacked_pack` (`checker/comptime_validation.rs`) does
+    not.
+  - `zero_pack(*pack, *pack)` and `zero_pack(pack[0], *pack)` inside a
+    `mut *pack` body are "aliasing values passed mutably to 'pack'
+    argument and passed mutably to 'pack' argument in 'zero_pack' call" at
+    the pin: upstream's `ExclusivityChecker::checkArgument` treats an
+    unpacked `!lit.ref.pack` segment as a `mut` access to the pack's
+    origin. Mojito's `gathered_elements` (`checker/origins/exclusivity.rs`)
+    gives an unpacked operand no access at all.
+  - Probe: upstream's `fwd_mut` over `bump_all[*Ts: Bumpable](mut *args:
+    *Ts)` in `Mojo/test/mojo-integration/variadic_pack_concat.mojo` prints
+    `mut ends: Counter(n=11) Counter(n=21)` and `mut pack: Counter(n=2)
+    Counter(n=3)` at the pin.
+  - The pack the call builds is already mutable for a `mut` collector
+    (`concatenated_collector`, `mir/call_defaults.rs`).
+  - Found while landing R2897 (2026-12-07).
+  - Depends on R1303.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2950 A call cannot unpack a pack that is not a collector
+  parameter**
+
+  `show(*first(seven))` over a temporary `VariadicPack` and `var copy =
+  args.copy(); show(*copy)` fail with "call spread outside a specialized
+  type pack", alone or among other operands, where the pin unpacks any
+  `VariadicPack` value.
+  - Cause: `Checker::forwarded_pack_operand`
+    (`checker/comptime_validation.rs`) takes only an identifier naming a
+    collector, and any other spread falls to `infer`'s `ExprKind::Spread`
+    arm. Upstream's `emitUnpackedPackSegment` reads any `VariadicPack`
+    operand's `_value` ("a temporary can be unpacked").
+  - Probe: upstream's `fwd` in
+    `Mojo/test/mojo-integration/variadic_pack_concat.mojo` prints
+    `temporary: 7 1 a 2.5`, `copy: 1 a 2.5`, and `copy concat: 1 a 2.5 0`
+    at the pin.
+  - Probe: `count_pack[Int, Int](0, *copy_of_pack(seven))` runs at the
+    pin, the temporary's closed list matching the bracket's. Mojito
+    rejects every concatenation into a bracket-bound pack, which is right
+    only for a collector parameter's open list.
+  - Probe: `takes(0, *s)` over a `MyStruct` is "cannot unpack value of
+    type 'MyStruct' into a variadic pack argument; expected a
+    VariadicPack" at the pin.
+  - Probe: `comptime n = count_pack(0, *copy_of_pack(1))` is
+    "concatenating variadic packs is not supported in a parameter
+    expression" at the pin.
+  - The local copy also needs its destruction to elaborate (R2015).
+  - Found while landing R2897 (2026-12-07).
+  - Depends on R2015.
   - Model: Opus, Planned.
 
 - [ ] **R2904 A conditional type `A if c else B` does not refine to its arm
@@ -9420,6 +9457,13 @@ Track: `divergences`.
     `assets/type_error/pointer_write_immutable_rejected.mojo` expects only
     "call to 'unsafe_write'" until this lands (found while landing R2467,
     2026-11-21).
+  - Probe: `s.total(0, *args)` over a single `def total[*Ts:
+    Intable](self, *args: *Ts)`, inside a `def fwd[*Ts: AnyType](*args:
+    *Ts)`, reports "no overload matches", where the pin reports "cannot
+    unpack a pack of 'AnyType' into a pack of 'Intable'"; `v.show(0,
+    *args)` over a struct's `*args: *Self.Ts` reports it where the pin
+    reports that the concatenated pack's element types do not match the
+    specified ones (found while landing R2897, 2026-12-07).
   - The `assets/type_error` fixtures that expect "no overload matches"
     move to the pin's words with the fix.
   - Found while landing R2115 (2026-11-12).
@@ -12482,6 +12526,26 @@ follow-ups the landed producer stages filed come last.
   - Found while landing R2306 (2026-11-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R2951 An unpacked pack's `!lit.ref.pack` keeps its own origin in
+  a concatenation**
+
+  A call concatenating plain operands and an unpacked pack loads the
+  pack's `_value` typed at the caller pack's origin, where upstream
+  rebinds each segment to the callee's element origin
+  (`emitRebindOpIfNeeded` in `emitUnpackedPackSegment`).
+  - MIR's `Rebind` is a generator's `kgen.rebind` only, so
+    `unpacked_pack_value` (`mir/call_defaults.rs`) types the load at the
+    pack's own origin.
+  - The `lit.ref.pack.concat` verifier (`verify_ref_pack_concat`,
+    `mir/verify/instr.rs`) therefore compares its operands' mutability
+    and elements but not their origins.
+  - The lever: a value-level origin rebind of a `!lit.ref.pack` (upstream's
+    `lit.ref.rebind` family), after which the verifier also requires every
+    operand's origin to be the result's.
+  - Found while landing R2897 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*
 

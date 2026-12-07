@@ -1797,9 +1797,10 @@ its identity is the element-by-element nominal spelling, not the template's
 bound pack. A call that forwards the pack whole
 (`inner(*a)`, `collect(30, *items^, tail=10)`, `self.take(*a)`, `print(*a)`)
 binds the callee's own pack to the caller's (`forwarded_pack_argument`,
-`bind_forwarded_pack`): the spread is the last positional argument and lands
-alone in a collector that is itself a pack (`call.rs:spread_position`,
-`bind_spread`), every bound the callee's pack declares must hold of the
+`bind_forwarded_pack`): the spread lands alone in a collector that is
+itself a pack (`call.rs:bind_spreads`' `SpreadBinding::Whole`, `bind_spread`;
+a spread beside other collected operands is `SpreadBinding::Concatenated`,
+bound per segment by `bind_unpacked_segment`), every bound the callee's pack declares must hold of the
 caller's, the two collectors' ownership must agree (`var` needs the `^`, a
 read pack cannot be transferred), and a result naming the callee's elements
 closes over the caller's pack. Where there is still no symbolic rule — a
@@ -3176,6 +3177,20 @@ element, which pointer arithmetic (`pop.offset`) moves along that array. A sprea
 binds a `read` collector to the caller's storage in place and an owning one
 to the moved pack (`call_operand_value`). A call spreading the caller's
 pack fills its omitted defaults as any call does (`fill_omitted_arguments`).
+
+A call that mixes plain arguments and unpacked packs in one collector
+(`show("[", *args, "]")`) binds the callee's pack to the checker's
+`param_list.concat` of the segments' element lists, as upstream's
+`ParamInf::inferForCall` does, and builds the pack as upstream's
+`CallEmitter::emitConcatenatedPack` does
+(`mir::variadics::build_concatenated_pack`, from the private
+`concatenated_collector`): a `!lit.ref.pack` per run of plain operands,
+each unpacked pack's `_value`, and their `lit.ref.pack.concat`
+(`MirInstr::ConcatRefPack`). `lower-lit` makes that a
+`kgen.struct.concat` (`MirInstr::StructConcat`), and the elaborator's
+`expand_pack_spreads` expands it, once the operands are closed, into
+`struct.extract`s and one `struct.create`, as
+`LowerCallingConventions` does.
 
 Current Mojo reflection enters through the zero-sized `reflect[T]` compile-time
 handle. Mojito implements `is_struct`, `field_count`, `field_names`,

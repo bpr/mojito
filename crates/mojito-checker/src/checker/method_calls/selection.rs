@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::call::SpreadBinding;
 use mojito_checked::checked::NodeFacts;
 use mojito_types::types::TyKind;
 
@@ -308,6 +309,14 @@ impl Checker {
                 if self.forwarded_pack(expression).is_some() {
                     continue;
                 }
+                // A plain operand concatenated with unpacked packs binds its
+                // materialized type, its segment's element.
+                if mojito_types::types::list_spread(element).is_some() {
+                    let actual = self.infer(expression)?;
+                    let materialized = self.materialize_pack_element(&actual);
+                    self.record_implicit_conversion(expression, &actual, &materialized)?;
+                    continue;
+                }
                 let actual = self.infer_with_expected(expression, expected, true)?;
                 if !self.record_implicit_conversion(expression, &actual, expected)? {
                     return Err(TypeError::TypeMismatch {
@@ -544,7 +553,7 @@ impl Checker {
             .filter(|argument| !argument.is_forwarded())
             .map(|arg| arg.name.as_str())
             .collect();
-        let forwarded_pack = self.forwarded_pack_argument("method", args, variadic.is_some())?;
+        let forwards = self.forwarded_pack_arguments("method", args, variadic.is_some())?;
         let matched = match_call_slots(
             &signature.names,
             &signature.required,
@@ -560,10 +569,7 @@ impl Checker {
         .map_err(|error| error.into_type_error("method"))?;
         mojito_ast::call::bind_keyword_forward(&matched, forwarded_element.is_some())
             .map_err(|error| error.into_type_error("method"))?;
-        if let Some((position, _)) = &forwarded_pack {
-            mojito_ast::call::bind_spread(&matched, *position)
-                .map_err(|error| error.into_type_error("method"))?;
-        }
+        let spread_binding = Self::bind_spreads("method", &matched, &forwards)?;
         let (slots, overflow) = (matched.slots, matched.positional_overflow);
         let mut score = 0;
         let mut simd_erasures = 0;
@@ -608,6 +614,11 @@ impl Checker {
             );
         }
         if let Some(element) = variadic {
+            if spread_binding == Some(SpreadBinding::Concatenated)
+                && let TyKind::RuntimePack(bound) = element.kind()
+            {
+                return Err(Self::concatenation_into_bound_pack("method", bound));
+            }
             // A specialized heterogeneous pack (`TyKind::RuntimePack`) checks each overflow
             // argument against its per-index element type with exact arity; an
             // ordinary variadic checks every argument against one element type.
@@ -624,15 +635,24 @@ impl Checker {
                     }
                     _ => element,
                 };
-                if let Some((spread, forwarded)) = &forwarded_pack
-                    && *spread == position
-                {
-                    // The whole pack is the collector's one argument; the
-                    // conventions and bounds are its whole conversion.
-                    self.bind_forwarded_pack(
+                // A concatenation the instantiation bound: each unpack was
+                // checked there, and each plain operand binds its
+                // materialized type.
+                if mojito_types::types::list_spread(element).is_some() {
+                    if Self::unpacked_at(&forwards, spread_binding, position).is_none() {
+                        let actual = self.infer(&args[position])?;
+                        score += conversion_count(&actual, &self.materialize_pack_element(&actual));
+                    }
+                    continue;
+                }
+                if let Some(unpacked) = Self::unpacked_at(&forwards, spread_binding, position) {
+                    // An unpack's conventions and bounds are its whole
+                    // conversion, a pack forwarded whole or a segment of
+                    // the concatenation.
+                    self.bind_unpacked_pack(
                         "method",
                         &args[position],
-                        forwarded,
+                        unpacked,
                         expected,
                         Some(matches!(
                             signature.variadic_convention,

@@ -152,6 +152,8 @@ stepped through only by a dereferencing segment.
 | `array.repeat` | `ArrayRepeat` | Build a `!pop.array` holding one value in every element |
 | `struct.create` | `MakeStruct` | Build a struct from one register per field, or a literal struct from one per element: upstream's `kgen.struct.create` |
 | `lit.ref.pack.create` | `MakeRefPack` | None in concrete MIR: `lower-lit` makes it the `struct.create` of its element references |
+| `lit.ref.pack.concat` | `ConcatRefPack` | None in concrete MIR: `lower-lit` makes it a `kgen.struct.concat` |
+| `kgen.struct.concat` | `StructConcat` | None in concrete MIR: the elaborator expands it into `struct.extract`s and one `struct.create` |
 | `variant.make` | `MakeVariant` | Construct a checked tagged-union alternative, moving its payload in |
 | `variant.is` | `VariantIs` | Test a checker-selected Variant tag |
 | `variant.get` | `VariantGet` | Project a checked Variant alternative |

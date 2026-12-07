@@ -29,13 +29,8 @@ pub enum MatchError {
     PositionalOnly(String),
     Duplicate(String),
     Missing(String),
-    /// More than one `*pack` among the positional arguments.
-    RepeatedSpread,
-    /// A positional argument after the `*pack`.
-    PositionalAfterSpread,
-    /// The `*pack` did not land alone in the callee's positional collector:
-    /// it filled a regular slot, or shares the collector with another
-    /// argument.
+    /// A `*pack` did not land in the callee's positional collector: it
+    /// filled a regular slot, or the callee has no collector.
     SpreadOutsideVariadic,
     /// A forwarded `**kwargs^` shares the callee's keyword collector with
     /// a keyword argument no named parameter claims.
@@ -74,14 +69,6 @@ impl MatchError {
             Self::Missing(m) => TypeError::BadCall {
                 func: func.to_string(),
                 reason: format!("missing required argument '{m}'"),
-            },
-            Self::RepeatedSpread => TypeError::BadCall {
-                func: func.to_string(),
-                reason: "unpack markers must not appear more than once in a call".to_string(),
-            },
-            Self::PositionalAfterSpread => TypeError::BadCall {
-                func: func.to_string(),
-                reason: "positional argument must not follow an unpack".to_string(),
             },
             Self::SpreadOutsideVariadic => TypeError::BadCall {
                 func: func.to_string(),
@@ -168,26 +155,50 @@ impl ParamMatchError {
     }
 }
 
-/// The one `*pack` among `npos` positional arguments, given the positions
-/// of every spread: it must be the last positional argument and the only
-/// spread. `None` when the call spreads nothing.
-pub fn spread_position(spreads: &[usize], npos: usize) -> Result<Option<usize>, MatchError> {
-    match spreads {
-        [] => Ok(None),
-        [spread] if *spread + 1 == npos => Ok(Some(*spread)),
-        [_] => Err(MatchError::PositionalAfterSpread),
-        _ => Err(MatchError::RepeatedSpread),
+/// How the `*pack` unpacks of a call fill the callee's positional collector.
+///
+/// One pack is forwarded whole, or the collector takes the concatenation of
+/// every overflow operand, plain and unpacked, as upstream's call emission
+/// splits them into segments (`emitConcatenatedPack`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpreadBinding {
+    /// The unpack at this position is the collector's one operand.
+    Whole(usize),
+    /// The collector takes several operands, at least one of them unpacked.
+    Concatenated,
+}
+
+/// Bind the unpacks at the positions `spreads` to the callee's collector.
+///
+/// Every one must land in it, never in a regular slot, as upstream's parser
+/// no longer limits where an unpack sits or how many a call holds (the
+/// callee decides). `None` when the call unpacks nothing.
+pub fn bind_spreads(
+    matched: &CallSlots,
+    spreads: &[usize],
+) -> Result<Option<SpreadBinding>, MatchError> {
+    if spreads.is_empty() {
+        return Ok(None);
     }
+    if !spreads
+        .iter()
+        .all(|spread| matched.positional_overflow.contains(spread))
+    {
+        return Err(MatchError::SpreadOutsideVariadic);
+    }
+    Ok(Some(match matched.positional_overflow.as_slice() {
+        [whole] => SpreadBinding::Whole(*whole),
+        _ => SpreadBinding::Concatenated,
+    }))
 }
 
 /// Whether the `*pack` at `spread` bound to the callee's positional
 /// collector by itself: the whole forwarded pack is that collector's one
 /// argument, never a regular slot's.
 pub fn bind_spread(matched: &CallSlots, spread: usize) -> Result<(), MatchError> {
-    if matched.positional_overflow == [spread] {
-        Ok(())
-    } else {
-        Err(MatchError::SpreadOutsideVariadic)
+    match bind_spreads(matched, &[spread])? {
+        Some(SpreadBinding::Whole(_)) => Ok(()),
+        _ => Err(MatchError::SpreadOutsideVariadic),
     }
 }
 
@@ -1009,14 +1020,32 @@ mod tests {
     }
 
     #[test]
-    fn a_spread_is_the_last_and_only_positional_unpack() {
-        assert_eq!(spread_position(&[], 2), Ok(None));
-        assert_eq!(spread_position(&[2], 3), Ok(Some(2)));
+    fn spreads_concatenate_in_the_positional_collector() {
+        let variadics = CallVariadics {
+            positional: true,
+            keyword: false,
+        };
+        let matched = match_call_slots(&[], &[], None, None, 3, &[], variadics)
+            .expect("every operand overflows into the collector");
+        assert_eq!(bind_spreads(&matched, &[]), Ok(None));
         assert_eq!(
-            spread_position(&[1], 3),
-            Err(MatchError::PositionalAfterSpread)
+            bind_spreads(&matched, &[1]),
+            Ok(Some(SpreadBinding::Concatenated))
         );
-        assert_eq!(spread_position(&[0, 1], 2), Err(MatchError::RepeatedSpread));
+        assert_eq!(
+            bind_spreads(&matched, &[0, 2]),
+            Ok(Some(SpreadBinding::Concatenated))
+        );
+        let alone = match_call_slots(&names()[..1], &[true], None, None, 2, &[], variadics)
+            .expect("one regular slot plus the spread");
+        assert_eq!(
+            bind_spreads(&alone, &[1]),
+            Ok(Some(SpreadBinding::Whole(1)))
+        );
+        assert_eq!(
+            bind_spreads(&alone, &[0, 1]),
+            Err(MatchError::SpreadOutsideVariadic)
+        );
     }
 
     #[test]

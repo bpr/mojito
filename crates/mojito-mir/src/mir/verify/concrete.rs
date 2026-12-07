@@ -405,6 +405,15 @@ fn concrete_instruction(
                 "{head} keeps a compile-time assertion of `{value:?}` in elaborated MIR"
             ));
         }
+        // The elaborator expands a concatenation once its operands' lengths
+        // are bound, as upstream's `LowerCallingConventions` expands
+        // `kgen.struct.concat`.
+        MirInstr::ConcatRefPack { .. } | MirInstr::StructConcat { .. } => {
+            errors.push(format!(
+                "{head} keeps the concatenation `{}` in elaborated MIR",
+                instruction_mnemonic(instruction)
+            ));
+        }
         MirInstr::KeepAlive { .. }
         | MirInstr::EstablishLoans { .. }
         | MirInstr::InvalidateInteriors { .. }
