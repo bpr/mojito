@@ -5443,9 +5443,15 @@ first stores its error there (`Flatten::raise_exit`); the slot holds
 nothing on entry, so drop elaboration demands it at each `error_return`
 alone (`ExitDemands::error`), as upstream's error argument is initialized
 on error, and destroys at its death an error a `finally`'s `return`
-replaced. A raised `String` or string literal reaches MIR already
-converted: the checker records `Error`'s `@implicit` initializer at the
-operand, as upstream converts a raise's operand to the error type.
+replaced. A raise reaches MIR already converted to its slot's type: the
+checker records the slot type's `@implicit` initializer at a `raise`'s
+operand, or as the `raise_conversion` a call's error region runs, as
+upstream converts a raise's value to its error slot's type. Inside a
+handling `try`, the checker collects the body's raise sites and unifies
+their types, as `RaiseContext::finalizeErrorSlots` does
+(`Checker::unify_try_errors`), and converts each site raising another
+type to the unified one; a `raise` there raises its operand's own
+materialized type, as `parseRaiseStmt` stores into an unresolved slot.
 `sroa` and `mem-2-reg` keep
 the slot whole, and `renumber_slots` renumbers it. Likewise
 upstream's `parseTryStmt` declares `__try_error__` before each `lit.try`,
@@ -5453,8 +5459,10 @@ which takes it as its `$err` operand, each `MirInstr::Try` names its error
 slot (`error`; the `except` binding's own slot when the clause binds one,
 else a `$try_error<N>` MIR lowering declares with a `var.declare` before
 the `try`, `Flatten::try_error_slot`), and a raise naming the `try` first
-stores its error there with a `var.store` (`Flatten::raise_exit`), the
-first raise typing the slot as upstream's first raise resolves its type.
+stores its error there with a `var.store` (`Flatten::raise_exit`). A
+handling `try`'s slot takes the type the check unified its body's raises
+to (`HirInstr::Try::error_ty`) before the body lowers; any other `try`'s
+slot is typed by its first raise.
 The handler reads the error from the slot, which dies as a variable: drop
 elaboration destroys it where it dies, right after the store when the
 handler never reads it. Both backends stage a store into an error slot as

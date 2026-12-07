@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2945**.
+Next free ID: **R2946**.
 
 ## Ordered Work
 
@@ -1003,6 +1003,12 @@ change that needs a new `MJRT_ABI_VERSION`.
     `struct Boom(Copyable, Writable)` with one `Int` field at exhaustion,
     which the loop catches and ends on (R2689), stops natively the same
     way, where the VM and the pin end the loop.
+  - Probe: `tests/evaluator_test.rs`
+    `try_binds_the_typed_common_type_its_raises_unify_to`: a `try` whose
+    raises unify to a typed `CErr`, one binding the `Int` that `raise 7`
+    raises, and an inner handler binding `AErr` all stop natively the same
+    way. Move them into `assets/ok/try_unifies_raised_error_types.mojo`
+    once they run.
   - Found while landing R1152 (2026-11-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -2869,18 +2875,28 @@ Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2898 A `try` block whose calls raise different error types does
-  not unify them**
+- [ ] **R2945 A `try`/`finally` without an `except` does not unify its
+  body's error types**
 
-  Since upstream `4153fef45c` (2026-11-15), a `try` block's raised type is
-  the common type of everything its body raises, or `Error` when there is
-  none, and the block is an error only when the types cannot be unified.
-  Mojito rejects the block with "multiple error types in one try block".
-  - Probe: `fa() raises AErr` and `fb() raises BErr` called in one `try`
-    with `except e: print("caught", e)` prints `caught AErr(code=1)`.
-  - Upstream's sites: `IREmitter.cpp` collects the thrown types and
-    `ExprConversions.cpp` converts each to the common one.
-    `Mojo/test/mojo-parser/statements/raise_and_try.mojo` is its test.
+  Upstream's `parseTryStmt` gives a `try` with no `except` in a raising
+  context its own lazy `RaiseContext`, finalized like a handling one, and
+  its synthesized handler re-raises the unified error into the outer
+  context, which converts it to its own type. Mojito pushes no frame for
+  it, so each raise converts straight to the function's type, and the
+  first raise types the MIR slot.
+  - Probe: `def run() raises:` running `try: fa(); fb()` with a `finally:
+    print("fin")`, where `fa` raises `AErr` and `fb` `BErr`, fails MIR
+    verification ("binding of Error to a slot of type AErr"), where the pin
+    prints `fin`, and the caller's handler `AErr(code=1)`.
+  - A chain such as `AErr` to `CErr` to `Error` converts directly instead
+    of through the unified `CErr`.
+  - Lever: a raise-site frame per handler-less `try` when raising is
+    allowed, kept apart from `handled_raise_depth` (its errors still escape
+    the observation frames), unified by `Checker::unify_try_errors`, then
+    re-raised with the `try` statement's span as a call-like site.
+  - The re-raise conversion needs a `CheckedStmt` field the checked codec
+    and `rewrite_types` carry, which `Flatten::reraising_handler` applies as
+    `Flatten::error_region` does.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -7935,31 +7951,6 @@ Track: `divergences`.
     the default `unhandled explicitly destroyed type '<Trait>'`; it would
     read a message `TraitInfo` records.
   - Probe: `def f[T: Baz](var x: T): pass` with the trait above.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R1439 A `try` whose first raise is a `String` catches an
-  `Error`**
-
-  `try: raise s` for a `String` `s`, then `except e: var t: String = e`, is
-  rejected ("expected String, found Error"), where the pin prints `dyn`:
-  upstream types a `try`'s error as its first raise's type, as
-  `parseRaiseStmt` resolves `__try_error__`, but Mojito's checker types
-  the `except` binding as `Error`.
-  - MIR lowering already types the slot from the first raise
-    (`Flatten::raise_exit`), so the checker and the slot disagree.
-  - Both backends stage a store into a `try`'s slot by converting a string
-    to an `Error` whatever the slot's type (`VmBackend::stage_error`,
-    Pliron's `FnLowering::stage_error`), where `raise_exit` converts only
-    into an `Error`-typed slot.
-  - Probe: in a raising function, `try: raise s`, `except e: print(e);
-    raise e` stops at elaboration ("unsupported monomorphizing
-    `String.__moveinit__`: expected `String`, found `Error`"), where the
-    pin prints `dyn` twice.
-  - Probe: the same with a bare `except: print("caught"); raise
-    Error("again")` fails in the VM ("field access on non-struct Error"),
-    where the pin prints `caught` and `again`.
-  - Found while landing R1437 (2026-10-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

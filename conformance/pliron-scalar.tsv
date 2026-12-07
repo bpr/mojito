@@ -1834,6 +1834,7 @@ assets/ok/try_nested_finally_break_destroys.mojo	-	ineligible	no-scalar-entry-sh
 assets/ok/try_nested_loop_exit_crosses_finally.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_outer_value_dies_on_raise_edge.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_raise_edge_drop_order.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/try_raise_infers_its_own_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_reassign_outer.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_region_drop_timing.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_region_local_drop_order.mojo	-	ineligible	no-scalar-entry-shape
@@ -1841,6 +1842,7 @@ assets/ok/try_region_shadowed_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_return.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_return_destroys_held_values.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_slot_carried_through_results.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/try_unifies_raised_error_types.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tstring_forms.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tstring_generic_interpolation.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tstring_lazy.mojo	-	ineligible	no-scalar-entry-shape

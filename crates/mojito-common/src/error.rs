@@ -149,6 +149,11 @@ pub enum TypeError {
         expected: String,
         found: String,
     },
+    /// A handling `try` body raises `types`, which have no common type and
+    /// do not all convert to `Error`; the text is upstream's diagnostic.
+    TryErrorUnification {
+        types: Vec<String>,
+    },
     /// A non-`Copyable` value is used where it would be copied (bound to a new
     /// variable, passed by value, returned, …). Mojo move-only semantics: transfer
     /// it with `^`, or make the type `Copyable`. `ty` is the type; `context` is the
@@ -834,6 +839,11 @@ impl fmt::Display for TypeError {
             Self::RaiseTypeMismatch { expected, found } => write!(
                 f,
                 "raising operation produces '{found}', but this context propagates '{expected}'"
+            ),
+            Self::TryErrorUnification { types } => write!(
+                f,
+                "cannot find a unified error type for the try body: {}",
+                types.join(", ")
             ),
             Self::NonCopyable { ty, context } => write!(
                 f,

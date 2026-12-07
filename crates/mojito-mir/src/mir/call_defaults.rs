@@ -1169,7 +1169,13 @@ fn build_collector(
         .iter()
         .map(|&index| site.args[index])
         .collect();
-    let Some(ty) = collector_type(&shape.param_decls, element, &elements, site, function) else {
+    let Some(ty) = collector_type(
+        &shape.param_decls,
+        element,
+        (&elements, prelude),
+        site,
+        function,
+    ) else {
         return;
     };
     let homogeneous = match ty.kind() {
@@ -1187,7 +1193,15 @@ fn build_collector(
             .into_iter()
             .map(|register| {
                 (!owned)
-                    .then(|| borrowed_element(prelude, register, &element, function, location))
+                    .then(|| {
+                        borrowed_element(prelude, register, &element, function, location).or_else(
+                            || {
+                                addressed_element(
+                                    prelude, register, &element, false, function, location,
+                                )
+                            },
+                        )
+                    })
                     .flatten()
                     .unwrap_or(ListElement::Value(register))
             })
@@ -1492,11 +1506,65 @@ fn pack_reference(
     location: Option<&SourceSpan>,
 ) -> Option<ListElement> {
     borrowed_element(prelude, register, element, function, location)
+        .or_else(|| addressed_element(prelude, register, element, mutable, function, location))
         .or_else(|| borrowed_field(prelude, register, element, mutable, function, location))
         .or_else(|| read_reference(prelude, register))
         .or_else(|| copied_variable(prelude, register, element, mutable, function, location))
         .or_else(|| copied_read(prelude, register, element, mutable, function, location))
         .or_else(|| shared_load(prelude, register, element, mutable, function, location))
+}
+
+/// An element `register` that is already a place's address (`ref.make`
+/// of an `element` place, as a conversion reading its source by address
+/// passes it), which nothing else in `prelude` reads: the pack takes that
+/// address, retyped as its element reference, rather than binding the
+/// address itself to a slot.
+fn addressed_element(
+    prelude: &mut [MirInstr],
+    register: Reg,
+    element: &Ty,
+    mutable: bool,
+    function: &mut MirFunction,
+    location: Option<&SourceSpan>,
+) -> Option<ListElement> {
+    let place = addressed_place(prelude, register)
+        .filter(|place| place.ty.as_ref() == Some(element))?
+        .clone();
+    let mut operands = Vec::new();
+    for instruction in prelude.iter() {
+        crate::mir::verify::instruction_operand_regs(instruction, &mut operands);
+    }
+    if operands.contains(&register) {
+        return None;
+    }
+    let at = prelude.iter().rposition(
+        |instruction| matches!(instruction, MirInstr::MakeRef { dest, .. } if *dest == register),
+    )?;
+    let roots = std::iter::once(place.root).chain(place.through).collect();
+    let pointer = element_pointer(
+        function,
+        register,
+        element_lit_ref_type(element, mutable),
+        location,
+    );
+    prelude[at] = MirInstr::MakeRef {
+        dest: pointer,
+        place,
+    };
+    orphan(function, register);
+    Some(ListElement::Borrowed { pointer, roots })
+}
+
+/// The place `register` is the address of, where `prelude` makes it
+/// (`ref.make`).
+fn addressed_place(prelude: &[MirInstr], register: Reg) -> Option<&MirPlace> {
+    prelude
+        .iter()
+        .rev()
+        .find_map(|instruction| match instruction {
+            MirInstr::MakeRef { dest, place } if *dest == register => Some(place),
+            _ => None,
+        })
 }
 
 /// An element `register` reads through a reference (`ref.read`, a `ref`
@@ -1812,11 +1880,13 @@ impl FrameTables for CallFrame<'_, '_> {
 /// `param_decls` the call binds no argument for, or one of the trait a
 /// requirement is spelled over, is read off the operands instead, as the
 /// elaborator infers it: a type pack is the tuple of their types, a
-/// homogeneous element the first one's, each literal materialized.
+/// homogeneous element the first one's, each literal materialized. An
+/// operand `prelude` addresses (`ref.make`, as a conversion reading its
+/// source by address passes it) is its place's type.
 fn collector_type(
     param_decls: &[ParamDecl],
     element: &Ty,
-    elements: &[Reg],
+    (elements, prelude): (&[Reg], &[MirInstr]),
     site: &Site,
     function: &MirFunction,
 ) -> Option<Ty> {
@@ -1835,7 +1905,11 @@ fn collector_type(
     }
     let types = elements
         .iter()
-        .map(|register| function.reg_types.get(&register.0).map(default_literal))
+        .map(|register| {
+            addressed_place(prelude, *register)
+                .and_then(|place| place.ty.clone())
+                .or_else(|| function.reg_types.get(&register.0).map(default_literal))
+        })
         .collect::<Option<Vec<_>>>()?;
     if mojito_types::types::pack_spread(std::slice::from_ref(element)).is_some() {
         Some(Ty::new(TyKind::Tuple(types)))

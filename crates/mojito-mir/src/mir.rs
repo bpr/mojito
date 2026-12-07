@@ -4356,13 +4356,26 @@ impl<'a> Flatten<'a> {
         });
         let term = match self.raise_conversions.remove(&error_slot) {
             Some((conversion, site)) => {
-                let raised = self.fresh_typed(site.clone(), None, raises.ty.clone());
-                self.emit(MirInstr::UseVar {
-                    dest: raised,
-                    var: error_slot,
-                    mode: UseMode::Move,
-                    constructor: None,
-                });
+                // A constructor reading a memory-only error takes the
+                // slot's address, and the slot keeps the error, which the
+                // raise destroys; any other one takes the moved error.
+                let raised = if conversion.by_address {
+                    let place = MirPlace::root(error_slot, Some(raises.ty.clone()));
+                    self.place_address(
+                        site.clone(),
+                        &place,
+                        mojito_types::origin::Mutability::Immutable,
+                    )
+                } else {
+                    let raised = self.fresh_typed(site.clone(), None, raises.ty.clone());
+                    self.emit(MirInstr::UseVar {
+                        dest: raised,
+                        var: error_slot,
+                        mode: UseMode::Move,
+                        constructor: None,
+                    });
+                    raised
+                };
                 let error = self.fresh_typed(site, None, conversion.ty.clone());
                 self.emit(MirInstr::Call {
                     dest: error,

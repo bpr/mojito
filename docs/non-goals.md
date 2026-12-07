@@ -512,3 +512,21 @@ infer type parameter ... from the arguments").
 - Spelling that runs: bind that parameter in the annotation, declaring
   its binder on the function yourself.
 - Revisit when a library struct declares such a parameter.
+
+### A raising implicit conversion or iteration does not join a `try`'s unification
+
+Inside a `try` with an `except`, a raise site with no conversion seam (an
+implicit conversion through a raising `@implicit` initializer, or a raising
+iteration) must raise the type the body unifies to. Mojito rejects one
+whose type differs ("raising operation produces 'AErr', but this context
+propagates 'Error'"), where upstream's `finalizeErrorSlots` converts it at
+its raise like any other site.
+
+- The same sites already take no conversion at function level, so the
+  rule is one rule in both contexts.
+- No corpus fixture or bundled library function spells such a site
+  (2026-12-06).
+- Spelling that runs: construct explicitly (`take(C(-2))` instead of
+  `take(-2)`), which is a call whose error converts in its error region,
+  or move the raising iteration into its own `try`.
+- Revisit when a library function spells one.

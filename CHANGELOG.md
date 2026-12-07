@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `try` whose body raises different error types binds their unified
+  type, as at the pin, instead of failing with "multiple error types in
+  one try block": the common type of the raised types in first-raise
+  order, else `Error` when each converts to it, and each raise of another
+  type converts to it where it raises. Types that do not unify are
+  rejected with the pin's "cannot find a unified error type for the try
+  body". Inside such a `try`, `raise "x"` raises a `String` and `raise 7`
+  an `Int`, which the handler binds when nothing else raises, where
+  Mojito bound an `Error` (R2898, R1439). Implicitly converting a
+  memory-only `Writable` struct to `Error` (`var e: Error = AErr(6)`, or a
+  `raise` of one in a plain `raises` function) no longer writes a stray
+  address into the error, and a call whose typed error converts through
+  an initializer reading it by address no longer fails MIR verification.
 - A `var` case binding takes its element out of an owned rvalue tuple
   subject instead of copying it, as at the pin: `match make(): case (var
   x, var y):` binds a `Movable` element that is not `Copyable` instead of

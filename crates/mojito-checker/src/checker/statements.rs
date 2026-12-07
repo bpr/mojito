@@ -2366,31 +2366,30 @@ impl Checker {
 
             // `raise` — its operand converts to the error type the
             // context propagates, as upstream's `emitRaise` converts the
-            // value to its error slot's type; inside a handling `try`, a
-            // `String` converts to `Error` through its `@implicit`
-            // initializer. The raises *effect* (that this must be in a
+            // value to its error slot's type. Inside a handling `try` it
+            // raises its own materialized type (`raise 7` an `Int`, `raise
+            // "x"` a `String`), as `parseRaiseStmt` stores into an
+            // unresolved slot, and the `try` unifies it with the body's
+            // other raises. The raises *effect* (that this must be in a
             // `raises` function or a `try`) is deliberately not analyzed.
             StmtKind::Raise(expr) => {
                 self.register_named_bindings(expr)?;
                 let ty = self.infer(expr)?;
-                let stringish = ty.is_string_literal()
-                    || ty
-                        .kind()
-                        .as_non_pointer_struct()
-                        .is_some_and(|(name, args)| {
-                            args.is_empty() && mojito_symbol::symbol::is_stdlib_string_struct(name)
-                        });
-                let target = self
-                    .propagated_error()
-                    .cloned()
-                    .or_else(|| stringish.then(Ty::error))
-                    .filter(|target| *target != ty);
-                let error = match target {
-                    Some(target) if self.record_implicit_conversion(expr, &ty, &target)? => target,
-                    _ => ty,
-                };
-                self.require_error("'raise'", error)?;
-                Ok(())
+                match self.propagated_error().cloned() {
+                    Some(target) if target != ty => {
+                        let error = if self.record_implicit_conversion(expr, &ty, &target)? {
+                            target
+                        } else {
+                            ty
+                        };
+                        self.require_error("'raise'", error)
+                    }
+                    Some(_) => self.require_error("'raise'", ty),
+                    None => {
+                        let error = self.merge_target(&ty).unwrap_or_else(|| ty.clone());
+                        self.require_raise_value(expr, ty, error)
+                    }
+                }
             }
 
             // Imports are parsed but not resolved (no module system yet), so
@@ -2404,44 +2403,24 @@ impl Checker {
                 finalbody,
             } => {
                 if except.is_some() {
-                    self.handled_raise_depth += 1;
-                    self.handled_raise_types.borrow_mut().push(Vec::new());
+                    self.open_try_raise_sites();
                 }
                 let body_result = self.check_scoped_block(body, ret, in_loop);
-                let handled_types = except.as_ref().map(|_| {
-                    self.handled_raise_types
-                        .borrow_mut()
-                        .pop()
-                        .unwrap_or_default()
-                });
-                if except.is_some() {
-                    self.handled_raise_depth -= 1;
-                }
+                let handled = except.as_ref().map(|_| self.close_try_raise_sites());
                 body_result?;
                 if let Some((name, ex_body)) = except {
+                    let error = handled.transpose()?.unwrap_or_else(Ty::error);
+                    // The error slot's type, which MIR types the `try`'s slot
+                    // by before its body raises into it.
+                    self.record_at(stmt.source_span()).binding_ty = Some(error.clone());
                     self.push_scope();
-                    let error = handled_types
-                        .as_ref()
-                        .and_then(|types| types.first().cloned())
-                        .unwrap_or_else(Ty::error);
-                    if handled_types
-                        .as_ref()
-                        .is_some_and(|types| types.iter().any(|candidate| *candidate != error))
-                    {
-                        self.pop_scope();
-                        return Err(TypeError::RaiseTypeMismatch {
-                            expected: error.to_string(),
-                            found: "multiple error types in one try block".to_string(),
-                        });
-                    }
                     let result = match name {
-                        Some(n) => self.declare(n, error.clone()).and_then(|()| {
+                        Some(n) => self.declare(n, error).and_then(|()| {
                             // The exception target is a real lexical binding. Its
                             // owner is attached to the containing `try` syntax
                             // because the AST stores the target as a name rather
                             // than as an expression node.
                             self.record_statement_binding(stmt, n);
-                            self.record_at(stmt.source_span()).binding_ty = Some(error.clone());
                             self.check_block(ex_body, ret, in_loop)
                         }),
                         None => self.check_block(ex_body, ret, in_loop),
@@ -3601,6 +3580,9 @@ impl Checker {
             self.capture_contexts.borrow_mut().push(policy);
         }
         self.raising_context.push(declared_error);
+        // A callable body raises into its own error, not into a `try` of
+        // the body enclosing it.
+        let enclosing_handled = std::mem::take(&mut self.handled_raise_depth);
         let mut result = Ok(());
         // A module-level body is a carry site: its parameter bindings, its
         // frames, and its inference are what the previous pass recorded for
@@ -3949,6 +3931,7 @@ impl Checker {
             self.capture_contexts.borrow_mut().pop();
         }
         self.raising_context.pop();
+        self.handled_raise_depth = enclosing_handled;
         self.pop_assumptions();
         self.pop_param_scope();
         result

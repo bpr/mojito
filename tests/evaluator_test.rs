@@ -1100,6 +1100,85 @@ fn typed_error_value_is_preserved_and_bound_by_except() {
     assert_eq!(actual, "name empty\n");
 }
 
+/// A `try` binds the common type its body's raises unify to, each other
+/// raise converting to it where it raises, as upstream's
+/// `finalizeErrorSlots` does; `raise 7` raises an `Int`. The pin prints the
+/// same lines. Natively a caught typed error with fields stops the backend
+/// (R2093), so these shapes are pinned here rather than in `assets/ok`.
+#[test]
+fn try_binds_the_typed_common_type_its_raises_unify_to() {
+    let actual = output(
+        r#"@fieldwise_init
+struct AErr(Writable):
+    var code: Int
+
+@fieldwise_init
+struct BErr(Writable):
+    var msg: String
+
+struct CErr(Writable):
+    var code: Int
+
+    @implicit
+    def __init__(out self, a: AErr):
+        self.code = a.code + 100
+
+    def __init__(out self, *, code: Int):
+        self.code = code
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("CErr(", self.code, ")")
+
+def fa() raises AErr:
+    raise AErr(1)
+
+def fb() raises BErr:
+    raise BErr("b")
+
+def fc() raises CErr:
+    raise CErr(code=5)
+
+def fi() raises Int:
+    raise 7
+
+def main():
+    try:
+        fa()
+        fc()
+    except e:
+        var c: CErr = e^
+        print(c.code)
+    try:
+        fc()
+        fa()
+    except e:
+        var c: CErr = e^
+        print(c.code)
+    try:
+        fi()
+        raise 3
+    except e:
+        var n: Int = e
+        print(n)
+    try:
+        raise 7
+    except e:
+        var n: Int = e
+        print(n + 1)
+    try:
+        try:
+            fa()
+        except e:
+            print("inner", e.code)
+            raise e^
+        fb()
+    except e:
+        print(e)
+"#,
+    );
+    assert_eq!(actual, "101\n5\n7\n8\ninner 1\nAErr(code=1)\n");
+}
+
 #[test]
 fn parametric_error_effect_erases_to_never_for_nonraising_callback() {
     let actual = output(

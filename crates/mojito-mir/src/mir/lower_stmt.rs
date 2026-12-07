@@ -173,8 +173,15 @@ impl<'a> Flatten<'a> {
                 except,
                 orelse,
                 finalbody,
+                error_ty,
             } => self.with_statement_loans(|this| {
-                this.emit_try(body, except.as_ref(), orelse.as_ref(), finalbody.as_ref());
+                this.emit_try(
+                    body,
+                    except.as_ref(),
+                    orelse.as_ref(),
+                    finalbody.as_ref(),
+                    error_ty.as_ref(),
+                );
             }),
             HirInstr::KeepAlive(var) => {
                 self.emit(MirInstr::KeepAlive { var: *var });
@@ -2031,10 +2038,6 @@ impl<'a> Flatten<'a> {
             .expect("a subscript argument's node is its operand")
     }
 
-    /// Like [`place`](Self::place), but returns `None` for a non-place expression
-    /// (a call result, a literal, …) instead of panicking — used at a method-call
-    /// receiver, which may be a temporary. Only evaluates subscript indices when
-    /// the whole chain is a place.
     /// Lower a `try`'s parts and emit the [`MirInstr::Try`], labelled
     /// with the function's next `try` number as `LowerSemanticCF` labels
     /// it, after the declaration of its error slot, as `parseTryStmt`
@@ -2042,8 +2045,11 @@ impl<'a> Flatten<'a> {
     /// `except` binding's slot when the clause binds one, which upstream
     /// renames the declaration to. The body lowers under that label, so a
     /// raise in it stores into the slot and names this `try`; the handler,
-    /// `else`, and `finally` lower in the enclosing context. The first
-    /// raise types the slot, or it is an `Error`. A `finally` is copied
+    /// `else`, and `finally` lower in the enclosing context. A handling
+    /// `try`'s slot has the type the check unified its body's errors to
+    /// (`error_ty`), as `finalizeErrorSlots` types the slot before each
+    /// raise site converts into it; elsewhere the first raise types the
+    /// slot, or it is an `Error`. A `finally` is copied
     /// before each exit of the parts ([`Self::lower_try_finally`]), after
     /// a raising body without an `except` gets the handler that re-raises
     /// its error.
@@ -2053,10 +2059,14 @@ impl<'a> Flatten<'a> {
         except: Option<&'a hir::HirExcept>,
         orelse: Option<&'a hir::HirRegion>,
         finalbody: Option<&'a hir::HirRegion>,
+        error_ty: Option<&Ty>,
     ) {
         let label = TryLabel(self.next_try);
         self.next_try += 1;
         let error = self.try_error_slot(label, except.and_then(|except| except.slot));
+        if let Some(ty) = error_ty {
+            self.var_types.insert(error, ty.clone());
+        }
         if let Some((binding, slot)) = except.and_then(|except| except.binding.zip(except.slot)) {
             self.owner_vars.insert(binding, slot);
         }

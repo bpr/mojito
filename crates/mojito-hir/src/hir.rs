@@ -166,12 +166,16 @@ pub enum HirInstr {
     /// `lit.try`: `body`, then the `except` handler when it raises, `orelse`
     /// when it completes, and `finalbody` on every exit. Every part that
     /// completes ends in [`Terminator::TryYield`]; a `break`/`continue` in a
-    /// part names the enclosing loop it leaves.
+    /// part names the enclosing loop it leaves. `error_ty` is the type of
+    /// the `try`'s error slot as the check unified the errors its body
+    /// raises, when it handles them; `None` leaves the slot to the first
+    /// raise into it.
     Try {
         body: HirRegion,
         except: Option<HirExcept>,
         orelse: Option<HirRegion>,
         finalbody: Option<HirRegion>,
+        error_ty: Option<Ty>,
     },
     /// `hlcf.if`: `then` when `cond` holds, else each of `elifs` in order,
     /// else `orelse`. Every arm that completes ends in [`Terminator::Yield`].
@@ -1119,7 +1123,10 @@ impl Lower {
                     .map(|(name, body)| (name.as_deref(), body.as_slice())),
                 orelse.as_deref(),
                 finalbody.as_deref(),
-                s.binding,
+                (
+                    s.binding,
+                    except.as_ref().and_then(|_| s.binding_ty.clone()),
+                ),
             ),
 
             // Everything else (member-write, aug-assign, declarations, imports, …)
@@ -1601,7 +1608,7 @@ impl Lower {
         except: Option<(Option<&str>, &[CheckedStmtId])>,
         orelse: Option<&[CheckedStmtId]>,
         finalbody: Option<&[CheckedStmtId]>,
-        binding: Option<OwnerId>,
+        (binding, error_ty): (Option<OwnerId>, Option<Ty>),
     ) {
         let body = self.try_part(body);
         let except = except.map(|(name, body)| {
@@ -1626,6 +1633,7 @@ impl Lower {
             except,
             orelse,
             finalbody,
+            error_ty,
         });
     }
 
@@ -1997,6 +2005,7 @@ impl Lower {
                 except: Some(except),
                 orelse: None,
                 finalbody: None,
+                error_ty: None,
             });
             this.scopes.extend(scope);
             this.push(HirInstr::BindIteration {

@@ -32,6 +32,7 @@ impl Checker {
             marks: self.open_probe_marks(),
             memo: self.argument_memo_mark(),
             objects: self.member_object_mark(),
+            raise_sites: self.raise_site_mark(),
         }
     }
 
@@ -40,15 +41,34 @@ impl Checker {
         self.roll_back_to(probe.marks);
         self.roll_back_argument_memo(probe.memo);
         self.roll_back_member_objects(probe.objects);
+        self.roll_back_raise_sites(probe.raise_sites);
+    }
+
+    /// The handling `try` frames' depth and the innermost frame's length.
+    fn raise_site_mark(&self) -> (usize, usize) {
+        let frames = self.handled_raise_sites.borrow();
+        (frames.len(), frames.last().map_or(0, Vec::len))
+    }
+
+    /// Drop the raise sites a probe added to the innermost handling `try`
+    /// frame, so a rejected candidate's raising call joins no unification.
+    fn roll_back_raise_sites(&self, (depth, len): (usize, usize)) {
+        let mut frames = self.handled_raise_sites.borrow_mut();
+        if frames.len() == depth
+            && let Some(frame) = frames.last_mut()
+        {
+            frame.truncate(len);
+        }
     }
 }
 
-/// A probe's positions: the stores', the argument memo's, and the member
-/// object memo's.
+/// A probe's positions: the stores', the argument memo's, the member
+/// object memo's, and the innermost handling `try` frame's.
 struct OpenProbe {
     marks: ProbeMarks,
     memo: usize,
     objects: usize,
+    raise_sites: (usize, usize),
 }
 
 macro_rules! define_probe {
