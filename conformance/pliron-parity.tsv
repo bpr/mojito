@@ -340,6 +340,8 @@ assets/ok/conditional_parameter_type_call.mojo	main	exe-differential	sanitized
 assets/ok/conditional_parameter_type_conformance.mojo	main	exe-differential	sanitized
 assets/ok/conditional_parameter_type_methods.mojo	main	exe-differential	sanitized
 assets/ok/conditional_register_passable_result_owned.mojo	main	exe-differential	sanitized
+assets/ok/conditional_type_comptime_if_refines.mojo	main	exe-differential	sanitized
+assets/ok/conditional_type_converts_to_arm.mojo	main	exe-differential	sanitized
 assets/ok/conformance_module_qualified.mojo	main	exe-differential	sanitized
 assets/ok/conforms_to_condition_generic_def.mojo	main	exe-differential	sanitized
 assets/ok/conforms_to_library_types_unasked_traits.mojo	main	exe-differential	sanitized

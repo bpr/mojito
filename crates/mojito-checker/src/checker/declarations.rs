@@ -6723,6 +6723,13 @@ impl Checker {
         actual: &Ty,
         expected: &Ty,
     ) -> Result<Option<usize>, TypeError> {
+        // A conditional type the scope's assumptions refine costs what its
+        // selected arm does, the rebind to it being free.
+        if !self.coerces_by_origins(actual, expected)
+            && let Some((actual, expected)) = self.refined_conversion(actual, expected)
+        {
+            return self.construction_argument_cost(&actual, &expected);
+        }
         if self.coerces_by_origins(actual, expected) {
             return Ok(Some(if actual == expected {
                 0

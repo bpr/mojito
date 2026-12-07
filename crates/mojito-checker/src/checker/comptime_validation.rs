@@ -120,6 +120,16 @@ impl ComptimeTest {
     }
 }
 
+/// A compile-time test as the checker compiled it: the constraint the
+/// conformance and residual assumptions read, and the `Bool` parameter
+/// value recorded for the MIR branch, which is also upstream's branch
+/// assumption ([`Checker::assume_arm`]).
+#[derive(Clone)]
+pub(super) struct CompiledCondition {
+    pub(super) constraint: GenericConstraint,
+    pub(super) value: ParamExpr,
+}
+
 /// A call argument that forwards a variadic pack whole (`*args`, `*args^`)
 /// while the pack is still a parameter.
 pub(super) struct ForwardedPack {
@@ -1357,15 +1367,14 @@ impl Checker {
     /// with `True` ([`Self::evaluated_condition`]). What is recorded is the
     /// condition's `Bool` parameter value, the one `i1` attribute upstream's
     /// `hlcf.comptime.if` takes, composed leaf by leaf
-    /// ([`Self::check_ct_bool`]). The constraint the condition compiles to
-    /// is returned for the assumptions it introduces, never recorded.
+    /// ([`Self::check_ct_bool`]). The compiled condition is returned for
+    /// the assumptions it introduces.
     pub(super) fn check_comptime_condition(
         &self,
         cond: &Expr,
         test: ComptimeTest,
-    ) -> Result<GenericConstraint, TypeError> {
+    ) -> Result<CompiledCondition, TypeError> {
         self.compile_comptime_condition(cond, test)
-            .map(|condition| condition.constraint)
     }
 
     /// A `comptime if` or `comptime assert` condition compiled to both its
@@ -1394,9 +1403,9 @@ impl Checker {
         &self,
         cond: &Expr,
         message: Option<&Expr>,
-    ) -> Result<GenericConstraint, TypeError> {
-        let CompiledCondition { constraint, value } =
-            self.compile_comptime_condition(cond, ComptimeTest::Assert)?;
+    ) -> Result<CompiledCondition, TypeError> {
+        let condition = self.compile_comptime_condition(cond, ComptimeTest::Assert)?;
+        let CompiledCondition { constraint, value } = &condition;
         if let Some(message) = message {
             self.check_assert_message(message)?;
         }
@@ -1408,7 +1417,7 @@ impl Checker {
         {
             self.record_at(cond.source_span()).failing_assertion = true;
         }
-        Ok(constraint)
+        Ok(condition)
     }
 
     /// A `comptime assert` message: a compile-time expression converting
@@ -7689,14 +7698,6 @@ fn written_string(message: &Expr) -> Expr {
         },
         message.span,
     )
-}
-
-/// A compile-time test as the checker compiled it: the constraint the
-/// assumptions read, and the `Bool` parameter value recorded for the MIR
-/// branch.
-struct CompiledCondition {
-    constraint: GenericConstraint,
-    value: ParamExpr,
 }
 
 /// What a run-time typing done only to evaluate an expression decided:

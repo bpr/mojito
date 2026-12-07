@@ -52,7 +52,7 @@
 # and `print`'s `file` argument (R2926). The three `guard` fixtures named a
 # function `guard`, now a keyword, and were respelled. The pin runs the
 # 2026-11-01 re-pin's three `upstream-regression` rows again, and they left.
-# swept-count	2054
+# swept-count	2056
 fixture	family	first-error
 assets/ok/access_beside_live_ref_binding.mojo	ledgered	error: 'Some' is not a case of 'Optional[Int]'; did you mean 'some'?
 assets/ok/comptime_application_named_result.mojo	ledgered	error: no matching method in call to 'shuffle'

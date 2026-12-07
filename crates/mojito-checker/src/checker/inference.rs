@@ -485,7 +485,15 @@ impl Checker {
         }
         let result = self
             .infer_impl(expr)
-            .and_then(|ty| self.apply_rebind_target(expr, ty))
+            .and_then(|ty| match expr.kind {
+                ExprKind::Identifier(_)
+                | ExprKind::Member { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::Invoke { .. }
+                | ExprKind::Index { .. } => self.use_ty(expr, ty),
+                _ => self.apply_rebind_target(expr, ty),
+            })
             .map(|ty| match expr.kind {
                 ExprKind::MethodCall { .. } | ExprKind::Invoke { .. } => {
                     self.settle_implicit_origin_of(self.settle_symbolic_cast_pointer(ty))
@@ -3139,13 +3147,13 @@ impl Checker {
         else_branch: &Expr,
     ) -> Result<Ty, TypeError> {
         let (tt, et) = if self.parameter_valued_condition(cond) {
-            let constraint = self.check_comptime_condition(cond, ComptimeTest::If)?;
+            let condition = self.check_comptime_condition(cond, ComptimeTest::If)?;
             self.record_at(expr.source_span()).comptime_conditional = true;
-            self.assume_condition(cond, Some(&constraint))?;
+            self.assume_condition(cond, &condition)?;
             let tt = self.infer(then_branch);
             self.pop_assumptions();
             let tt = tt?;
-            self.assume_arm(None, &[(cond.clone(), Some(constraint))])?;
+            self.assume_arm(None, &[(cond.clone(), condition)])?;
             let et = self.infer(else_branch);
             self.pop_assumptions();
             (tt, et?)

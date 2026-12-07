@@ -7989,7 +7989,9 @@ current Mojo:
   parameter a `where` clause or `comptime if` refines, an associated
   projection, or a conditional type whose condition is still open (`x: Int
   if n > 0 else Float64`), whose bound is every trait both arms conform to
-  (`Checker::refined_bound`). Upstream carries that refinement in the receiver's type
+  (`Checker::refined_bound`); under an assumption that decides its
+  condition, a conditional type is the arm itself, a rebind of the use
+  (`Checker::refined_use`). Upstream carries that refinement in the receiver's type
   (`downcast(T, Traits)`); Mojito carries it on the call across the MIR
   waist. A
   memory-only parameter takes the argument's address: a generic `T`, a

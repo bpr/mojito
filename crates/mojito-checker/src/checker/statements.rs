@@ -837,8 +837,8 @@ impl Checker {
             }
             if let StmtKind::ComptimeAssert { cond, message } = &stmt.kind {
                 self.emitter.get_mut().enter_statement(stmt);
-                let constraint = self.check_comptime_assert(cond, message.as_ref())?;
-                self.assume_condition(cond, Some(&constraint))?;
+                let condition = self.check_comptime_assert(cond, message.as_ref())?;
+                self.assume_condition(cond, &condition)?;
                 asserted += 1;
                 return Ok(());
             }
@@ -904,14 +904,14 @@ impl Checker {
             }
             let cond = Self::boolean_condition(cond, "if")?;
             if comptime {
-                let constraint = self.check_comptime_condition(cond, ComptimeTest::If)?;
+                let condition = self.check_comptime_condition(cond, ComptimeTest::If)?;
                 // What the condition proves holds in this arm alone, beside
                 // the failure of every earlier condition.
-                self.assume_arm(Some((cond, Some(&constraint))), &failed)?;
+                self.assume_arm(Some((cond, &condition)), &failed)?;
                 let checked = self.check_scoped_block(body, ret, in_loop);
                 self.pop_assumptions();
                 checked?;
-                failed.push((cond.clone(), Some(constraint)));
+                failed.push((cond.clone(), condition));
             } else {
                 self.register_named_bindings(cond)?;
                 self.expect_bool(cond, "if condition")?;

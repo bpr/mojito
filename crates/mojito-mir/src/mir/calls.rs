@@ -1950,6 +1950,9 @@ impl<'a> Flatten<'a> {
     /// stable hidden caller place without reading its referent. Projection
     /// chains reuse this handle, so the selected accessor is evaluated exactly
     /// once and the VM never has to reinterpret a nominal index as raw storage.
+    /// A rebound expression's place is the referent's retyped to the
+    /// rebind's target, as upstream's reference overload rebinds the
+    /// pointer the accessor returns.
     pub(super) fn materialize_reference_result_place(
         &mut self,
         expression: Node<'a>,
@@ -1976,7 +1979,7 @@ impl<'a> Flatten<'a> {
         if setup && let Some(pending) = self.setup_reference.as_mut() {
             pending.read_start = Some(self.f.body.instrs.len());
         }
-        Some(place)
+        Some(expression.rebound_place(place))
     }
 
     /// Lower ordinary field/intrinsic-index projections whose base is produced

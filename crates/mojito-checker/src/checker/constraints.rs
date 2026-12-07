@@ -2499,13 +2499,11 @@ impl Checker {
                         .map_err(param_error),
                 }
             }
-            // `a and b` / `a or b` over a non-`Bool` left operand: the
-            // operand `Bool(a)` selects ([`Self::short_circuit_value`]).
+            // `a and b` / `a or b`: the operand `Bool(a)` selects
+            // ([`Self::short_circuit_value`]).
             ExprKind::Infix(op @ (InfixOp::And | InfixOp::Or), left, right)
                 if let Ok(left_built) = build(left)
-                    && let Ok(right_built) = build(right)
-                    && (*left_built.meta() != MetaTy::bool()
-                        || *right_built.meta() != MetaTy::bool()) =>
+                    && let Ok(right_built) = build(right) =>
             {
                 self.short_circuit_value(*op, (left, &left_built), (right, &right_built))
             }
@@ -6298,48 +6296,90 @@ impl Checker {
     /// Open one assumption level holding what the compile-time condition
     /// `cond` makes known below it, as a `comptime if` arm and the rest of a
     /// `comptime assert`'s block both know it (the pin's "introducing
-    /// knowledge"): the conformances its `conforms_to` atoms under `and`
-    /// prove, and each conjunct of the residual proposition `constraint`
-    /// (the condition's bound reading, when it closes) states over the
-    /// binders in scope. The caller pops the level.
+    /// knowledge"): see [`Self::assume_arm`]. The caller pops the level.
     pub(super) fn assume_condition(
         &self,
         cond: &Expr,
-        constraint: Option<&GenericConstraint>,
+        condition: &CompiledCondition,
     ) -> Result<(), TypeError> {
-        self.assume_arm(Some((cond, constraint)), &[])
+        self.assume_arm(Some((cond, condition)), &[])
     }
 
     /// Open one assumption level for an arm of a compile-time chain, as
     /// upstream's `buildBranchAssumption` builds it: what the arm's own
-    /// condition makes known ([`Self::assume_condition`]), when it has one,
-    /// and what the failure of each earlier arm's condition in `failed`
-    /// makes known — the conformances its negation proves, and the
-    /// conjuncts of its residual proposition's negation — so an `else` arm
-    /// knows that every condition failed. The caller pops the level.
+    /// condition makes known, when it has one, and what the failure of each
+    /// earlier arm's condition in `failed` makes known, so an `else` arm
+    /// knows that every condition failed. A condition makes known its
+    /// `Bool` parameter value ([`branch_assumption`]), the conformances its
+    /// `conforms_to` atoms under `and` prove, and each conjunct of its
+    /// residual proposition (its bound reading, when it closes) over the
+    /// binders in scope; a failed one makes known the negation of each.
+    /// The caller pops the level.
     pub(super) fn assume_arm(
         &self,
-        own: Option<(&Expr, Option<&GenericConstraint>)>,
-        failed: &[(Expr, Option<GenericConstraint>)],
+        own: Option<(&Expr, &CompiledCondition)>,
+        failed: &[(Expr, CompiledCondition)],
     ) -> Result<(), TypeError> {
         let mut known = Vec::new();
-        if let Some((cond, constraint)) = own {
-            known.extend(self.conformance_arm_assumptions(cond, true)?);
-            if let Some(proposition) = constraint.and_then(|c| self.condition_residual(c)) {
+        let arms = own
+            .map(|(cond, condition)| (cond, condition, true))
+            .into_iter()
+            .chain(
+                failed
+                    .iter()
+                    .map(|(cond, condition)| (cond, condition, false)),
+            );
+        for (cond, condition, holds) in arms {
+            known.extend(self.branch_assumption(&condition.value, holds)?);
+            known.extend(self.conformance_arm_assumptions(cond, holds)?);
+            if let Some(proposition) = self.condition_residual(&condition.constraint) {
+                let proposition = if holds {
+                    proposition
+                } else {
+                    self.param_context.not(&proposition).map_err(param_error)?
+                };
                 known.extend(conjuncts(&proposition));
-            }
-        }
-        for (cond, constraint) in failed {
-            known.extend(self.conformance_arm_assumptions(cond, false)?);
-            if let Some(proposition) = constraint.as_ref().and_then(|c| self.condition_residual(c))
-            {
-                known.extend(conjuncts(
-                    &self.param_context.not(&proposition).map_err(param_error)?,
-                ));
             }
         }
         self.push_assumptions(known);
         Ok(())
+    }
+
+    /// Whether the scope's assumptions decide `proposition`, upstream's
+    /// `isPropositionImplied`: `Some(true)` when they prove it,
+    /// `Some(false)` when they prove its negation (upstream's
+    /// `isPropositionPrecluded`), `None` when they decide neither.
+    pub(super) fn implied(&self, proposition: &ParamExpr) -> Option<bool> {
+        if let Some(value) = proposition.as_bool() {
+            return Some(value);
+        }
+        if self.assumptions_prove(proposition) {
+            return Some(true);
+        }
+        let negated = self.param_context.not(proposition).ok()?;
+        self.assumptions_prove(&negated).then_some(false)
+    }
+
+    /// The arm the scope's assumptions select of the conditional type
+    /// `ty` (`A if c else B`), upstream's `selectCondTypeArm`: each
+    /// conditional whose condition they decide steps into its arm, through
+    /// nested conditionals, stopping at the first they do not decide.
+    /// `None` when they select nothing.
+    pub(super) fn select_conditional_arm(&self, ty: &Ty) -> Option<Ty> {
+        let mut selected = None;
+        let mut current = ty.clone();
+        while let TyKind::Dependent(dependent) = current.kind()
+            && let Some((condition, then_ty, else_ty)) = dependent.conditional_parts()
+        {
+            let arm = if self.implied(&condition)? {
+                then_ty
+            } else {
+                else_ty
+            };
+            selected = Some(arm.clone());
+            current = arm;
+        }
+        selected
     }
 
     /// Whether every conjunct of a residual proposition is one an enclosing
@@ -6396,6 +6436,58 @@ impl Checker {
             Ok(ConstraintVerdict::Residual(proposition)) => Some(proposition),
             _ => None,
         }
+    }
+
+    /// The propositions a compile-time condition whose `Bool` parameter
+    /// value is `value` makes known where it `holds` (or, where it does
+    /// not, its negation), upstream's `buildBranchAssumption`: a
+    /// short-circuit `x and y` (a `Cond` selecting `y` where `x` holds,
+    /// else `x`) is first its `&` (`deShortCircuitCond`), and a closed
+    /// value states nothing.
+    fn branch_assumption(
+        &self,
+        value: &ParamExpr,
+        holds: bool,
+    ) -> Result<Vec<ParamExpr>, TypeError> {
+        if value.as_bool().is_some() {
+            return Ok(Vec::new());
+        }
+        let value = self.de_short_circuit(value)?;
+        let value = if holds {
+            value
+        } else {
+            self.param_context.not(&value).map_err(param_error)?
+        };
+        Ok(conjuncts(&value))
+    }
+
+    /// A short-circuit condition as the connective it folded from, as
+    /// upstream's `deShortCircuitCond` reads it: `x and y` (`POC::Cond [x,
+    /// y, x]`) is `y & x` and `x or y` (`POC::Cond [x, x, y]`) is `x | y`,
+    /// each arm rewritten again. Any other value is unchanged.
+    fn de_short_circuit(&self, value: &ParamExpr) -> Result<ParamExpr, TypeError> {
+        let mojito_types::param_expr::ParamKind::Op {
+            op: ParamOp::Cond,
+            operands,
+        } = value.kind()
+        else {
+            return Ok(value.clone());
+        };
+        let [condition, then_value, else_value] = operands.as_slice() else {
+            return Ok(value.clone());
+        };
+        let connective = if condition == else_value {
+            InfixOp::And
+        } else if condition == then_value {
+            InfixOp::Or
+        } else {
+            return Ok(value.clone());
+        };
+        let then_value = self.de_short_circuit(then_value)?;
+        let else_value = self.de_short_circuit(else_value)?;
+        self.param_context
+            .infix(connective, &then_value, &else_value)
+            .map_err(param_error)
     }
 
     /// Require `constraint` at one application. Proven passes and Disproven

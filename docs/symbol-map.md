@@ -1400,9 +1400,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `conformance_arm_assumptions` collects what a condition's `conforms_to`
   atoms prove when it holds, or when it fails (under `not`, through `or`).
   `constraints.rs:assume_condition` opens the one assumption level a
-  condition's knowledge occupies — those atoms, and the conjuncts of its
-  residual proposition over the binders in scope (`condition_residual`)
-  — for the rest of a `comptime assert`'s block, which
+  condition's knowledge occupies — its `Bool` parameter value (the
+  `CompiledCondition` the condition check returns, `x and y` read as
+  `x & y` by `branch_assumption`, upstream's `deShortCircuitCond`), those
+  atoms, and the conjuncts of its residual proposition over the binders in
+  scope (`condition_residual`) — for the rest of a `comptime assert`'s block, which
   `statements.rs:check_block` pops at the block's end; `assume_arm` opens it
   for an arm of a chain (`statements.rs:check_conditional`, a
   parameter-valued `IfExpr`, a `comptime match` case), adding what each
@@ -1707,12 +1709,24 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   which the seal makes an `ImplicitOp::Rebind` node wrapping the operand's
   where the two types differ; `check_rebind_place`
   rejects writing through a by-value (`TrivialRegisterPassable`) rebind.
+  The same assertion carries upstream's refinement rebinds
+  (`maybeEmitRefinementRebind`): `use_ty` (from `infer` for a name, field,
+  call, method call, invoke, or subscript) retypes a use of a conditional
+  type to the arm the scope's assumptions select (`refined_use`), composed
+  with an erased `rebind` of the same use, and a conversion to a
+  conditional type through its selected arm (`checker.rs`'s
+  `record_refined_conversion`, from `record_implicit_conversion` and
+  `record_constructor_conversion`, with `value_coerces`'s
+  `refined_conversion` the predicate, upstream's `canZeroCostConvertImpl`)
+  records the rebind from the arm back (`record_conversion_rebind`).
   The eraser turns `rebind[Dest](x) = value`
   into the plain `Assign` of `x`, whose retyping `rebind_assignment_target`
   applies from the `Assign` arm and `record_assignment_rebind` records,
   reversed, on the assigned value. MIR lowering reads a rebound operand
   through `Flatten::rebind_value` (`MirInstr::Rebind`) or
-  `Flatten::rebound_place` (a `Proj::Rebind` step), both in
+  `Flatten::rebound_place` (a `Proj::Rebind` step, which a rebound
+  reference result's materialized place takes too,
+  `materialize_reference_result_place`), both in
   `lower_expr/entry.rs`; every pass above the elaborator reads a place
   through `MirPlace::storage`, `steps`, or `is_whole_root` (`mir/ir.rs`),
   which see through the step, and `native::mono`'s `discharge_rebinds`
@@ -1820,7 +1834,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   what enclosing scopes know (`push_assumptions`/`pop_assumptions`, filled
   by `declared_propositions`/`method_propositions` and the conformance
   atoms `guaranteed_facts` reads off a `where` clause), `assumptions_prove`
-  its canonical-identity proof, and `eval_generic_constraint` its
+  its canonical-identity proof, `implied` its three-valued reading
+  (upstream's `isPropositionImplied`, a disproof proving the negation),
+  `select_conditional_arm` the arm it selects of a conditional type
+  (upstream's `selectCondTypeArm`, through nested conditionals), and `eval_generic_constraint` its
   `is_proven()` projection. `compile_where_clause` retains an optional source
   diagnostic around the semantic constraint compiled by
   `compile_generic_constraint`, which rejects a type compared with a value

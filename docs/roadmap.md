@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2952**.
+Next free ID: **R2953**.
 
 ## Ordered Work
 
@@ -4969,20 +4969,27 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on R2015.
   - Model: Opus, Planned.
 
-- [ ] **R2904 A conditional type `A if c else B` does not refine to its arm
-  under `comptime if c`**
+- [ ] **R2952 A `where` clause over a `Bool` binder holds `True == c`
+  where upstream holds `c`**
 
-  Since upstream `030ad50438` (2026-11-11), inside `comptime if c:`, its
-  `else`, and after `comptime assert c`, a value of type `A if c else B`
-  is its selected arm, and a value of the arm converts to the conditional
-  type. Mojito rejects both.
-  - Probe: `def describe[present: Bool](value: Int if present else
-    NoneType)` with `comptime if present: print(value + 1)` fails with
-    "operator '+' is not defined for Int if present else NoneType".
-  - The conversion: `def make[present: Bool]() -> Int if present else
-    NoneType` returning `42` under `comptime if present:`.
+  A Bool leaf's residual is `True == c`, so a declaration's own `where c`
+  neither refines a conditional type `A if c else B` in its body nor
+  proves another declaration's `where c`, which the pin does.
+  - Probe: `def w[c: Bool](arg: Foo if c else Bar) where c: arg.foo()`
+    runs at the pin and fails in Mojito with "type 'Foo if c else Bar'
+    has no method 'foo'".
+  - Probe: `def g[d: Bool](): w[d]()` over `def w[c: Bool]() where c`
+    is "needs evidence for 'd'" at the pin and "cannot prove constraint
+    'c == true'" in Mojito; the pin accepts `where d == True` as evidence
+    for `where d`.
+  - The residual comes from `constraint_verdict`'s `Eq` arm
+    (`ParamContext::infix(Eq, …)`), where upstream folds `x == True` to
+    `x` and `x == False` to `not x` for a `Bool` operand.
+  - The fold reaches every residual `Eq` over a `Bool`, so it is a
+    sites-first change (diagnostics, MIR text, mangling).
+  - Relates to R1718.
   - Depends on nothing.
-  - Model: Opus, Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2022 A local `comptime` value does not shadow a module type of
   its name in a type annotation**

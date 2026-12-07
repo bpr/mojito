@@ -7109,6 +7109,32 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
         _ if let Some(length) = crate::types::simd_length_of_image(expr) => {
             write_expr(f, length, parent)
         }
+        // A short-circuit selection shows as the `and`/`or` it folded from
+        // (`Cond [x, y, x]` is `x and y`, `Cond [x, x, y]` is `x or y`), as
+        // the pin spells it.
+        ParamKind::Op {
+            op: ParamOp::Cond,
+            operands,
+        } if let [condition, then_value, else_value] = operands.as_slice()
+            && (condition == else_value || condition == then_value) =>
+        {
+            let (connective, right) = if condition == else_value {
+                (ParamOp::BoolAnd, then_value)
+            } else {
+                (ParamOp::BoolOr, else_value)
+            };
+            let level = precedence(connective);
+            if level < parent {
+                write!(f, "(")?;
+            }
+            write_expr(f, condition, level)?;
+            write!(f, " {} ", source_operator(connective))?;
+            write_expr(f, right, level + 1)?;
+            if level < parent {
+                write!(f, ")")?;
+            }
+            Ok(())
+        }
         ParamKind::Op { op, operands } => {
             let level = precedence(*op);
             if level < parent {

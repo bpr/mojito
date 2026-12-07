@@ -113,13 +113,21 @@ impl DependentType {
     /// The arms of a conditional type (`Int if n > 0 else Float64`) whose
     /// condition is still open, when this type is one.
     pub fn conditional_arms(&self) -> Option<(Ty, Ty)> {
+        self.conditional_parts()
+            .map(|(_, then_ty, else_ty)| (then_ty, else_ty))
+    }
+
+    /// The condition and arms of a conditional type (`Int if n > 0 else
+    /// Float64`) whose condition is still open, when this type is one.
+    pub fn conditional_parts(&self) -> Option<(ParamExpr, Ty, Ty)> {
         let Self::Parameter(expr) = self;
         match expr.kind() {
             ParamKind::Op {
                 op: crate::param_expr::ParamOp::Cond,
                 operands,
             } => match operands.as_slice() {
-                [_, then_ty, else_ty] => Some((
+                [condition, then_ty, else_ty] => Some((
+                    condition.clone(),
                     Self::resolve(then_ty.clone()),
                     Self::resolve(else_ty.clone()),
                 )),

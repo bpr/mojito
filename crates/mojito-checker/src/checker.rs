@@ -1930,7 +1930,75 @@ impl Checker {
         )
     }
 
+    /// Whether a value of type `from` coerces to `to` with no constructor:
+    /// as it is, or, as upstream's `canZeroCostConvertImpl` refines both
+    /// sides under the scope's assumptions, as the arms they select of a
+    /// conditional type ([`Self::refined_conversion`]).
     fn value_coerces(&self, from: &Ty, to: &Ty) -> bool {
+        self.unrefined_value_coerces(from, to)
+            || self
+                .refined_conversion(from, to)
+                .is_some_and(|(from, to)| self.unrefined_value_coerces(&from, &to))
+    }
+
+    /// The arms the scope's assumptions select of `from` and `to`, each the
+    /// type itself where it selects nothing, when either side refines.
+    fn refined_conversion(&self, from: &Ty, to: &Ty) -> Option<(Ty, Ty)> {
+        match (
+            self.select_conditional_arm(from),
+            self.select_conditional_arm(to),
+        ) {
+            (None, None) => None,
+            (from_arm, to_arm) => Some((
+                from_arm.unwrap_or_else(|| from.clone()),
+                to_arm.unwrap_or_else(|| to.clone()),
+            )),
+        }
+    }
+
+    /// Record the conversion of `expression` from `from` to `to` through
+    /// the arms the scope's assumptions select of them, as upstream's
+    /// `canZeroCostConvertImpl` converts the refined pair and
+    /// `emitZeroCostConvert` emits the `kgen.rebind`: arms that coerce
+    /// are one rebind from `from` (a literal materialized first), and an
+    /// unrefined `from` converts to the selected arm of `to` by `convert`,
+    /// then is rebound to `to`. `None` when neither side refines or the
+    /// pair already coerces unrefined, or a refined `from` would need a
+    /// conversion after its rebind.
+    fn record_refined_conversion(
+        &self,
+        expression: &Expr,
+        from: &Ty,
+        to: &Ty,
+        convert: impl FnOnce(&Expr, &Ty, &Ty) -> Result<bool, TypeError>,
+    ) -> Result<Option<bool>, TypeError> {
+        let Some((from_arm, to_arm)) = self.refined_conversion(from, to) else {
+            return Ok(None);
+        };
+        if self.unrefined_value_coerces(from, to) {
+            return Ok(None);
+        }
+        let refined_from = from_arm != *from;
+        if self.unrefined_value_coerces(&from_arm, &to_arm) {
+            if refined_from {
+                self.record_rebind(expression, from, to);
+            } else {
+                self.record_literal_materializations(expression, from, &to_arm)?;
+                self.record_conversion_rebind(expression, &to_arm, to);
+            }
+            return Ok(Some(true));
+        }
+        if refined_from {
+            return Ok(None);
+        }
+        let converted = convert(expression, from, &to_arm)?;
+        if converted {
+            self.record_conversion_rebind(expression, &to_arm, to);
+        }
+        Ok(Some(converted))
+    }
+
+    fn unrefined_value_coerces(&self, from: &Ty, to: &Ty) -> bool {
         if self.coerces_by_origins(from, to) || self.inflates_to(from, to) {
             return true;
         }
@@ -2693,6 +2761,13 @@ impl Checker {
         from: &Ty,
         to: &Ty,
     ) -> Result<bool, TypeError> {
+        if let Some(converted) =
+            self.record_refined_conversion(expression, from, to, |expression, from, to| {
+                self.record_constructor_conversion(expression, from, to)
+            })?
+        {
+            return Ok(converted);
+        }
         let Some(selected) = self.source_conversion_constructor((from, Some(expression)), to)?
         else {
             return Ok(false);
@@ -2851,7 +2926,14 @@ impl Checker {
             self.record_literal_materializations(expression, from, to)?;
             return Ok(true);
         }
-        if self.value_coerces(from, to) {
+        if let Some(converted) =
+            self.record_refined_conversion(expression, from, to, |expression, from, to| {
+                self.record_implicit_conversion(expression, from, to)
+            })?
+        {
+            return Ok(converted);
+        }
+        if self.unrefined_value_coerces(from, to) {
             self.record_literal_materializations(expression, from, to)?;
             return Ok(true);
         }

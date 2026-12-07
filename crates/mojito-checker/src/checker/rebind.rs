@@ -106,9 +106,68 @@ impl Checker {
     /// type when the span carries no retyping.
     pub(super) fn apply_rebind_target(&self, expr: &Expr, ty: Ty) -> Result<Ty, TypeError> {
         match self.rebind_targets.operands.get(&expr.source_span()) {
-            Some(target) => self.rebound_ty(target, &ty, &expr.source_span()),
+            Some(target) => self.rebound_ty(target, &ty, &ty, &expr.source_span()),
             None => Ok(ty),
         }
+    }
+
+    /// The type a use of `expr`, of type `ty`, reads at: `ty` refined under
+    /// the scope's assumptions ([`Self::refined_use`]), then retyped by an
+    /// erased `rebind` of the use. The two compose into one assertion from
+    /// `ty`, since each is an equality the elaborator judges per instance.
+    pub(super) fn use_ty(&self, expr: &Expr, ty: Ty) -> Result<Ty, TypeError> {
+        let refined = self.refined_use(expr, &ty);
+        match self.rebind_targets.operands.get(&expr.source_span()) {
+            Some(target) => self.rebound_ty(
+                target,
+                &ty,
+                refined.as_ref().unwrap_or(&ty),
+                &expr.source_span(),
+            ),
+            None => Ok(refined.unwrap_or(ty)),
+        }
+    }
+
+    /// The refinement of a use of `expr`, of type `ty`, under the scope's
+    /// assumptions, upstream's `maybeEmitRefinementRebind`: a conditional
+    /// type (`A if c else B`) whose condition the assumptions decide is its
+    /// selected arm ([`Self::select_conditional_arm`]), the use rebound from
+    /// `ty` to the arm. `None` when nothing refines.
+    pub(super) fn refined_use(&self, expr: &Expr, ty: &Ty) -> Option<Ty> {
+        let arm = self.select_conditional_arm(ty)?;
+        self.record_rebind(expr, ty, &arm);
+        Some(arm)
+    }
+
+    /// Record that the value of `expr` is rebound from `operand` to
+    /// `dest`, replacing any assertion the node held.
+    pub(super) fn record_rebind(&self, expr: &Expr, operand: &Ty, dest: &Ty) {
+        self.record_at(expr.source_span()).rebind_assertion =
+            Some(mojito_checked::checked::RebindAssertion {
+                operand: operand.clone(),
+                dest: dest.clone(),
+                by_value: self.rebinds_by_value(operand),
+            });
+    }
+
+    /// Record that the value of `expr`, converted to `refined` (the arm
+    /// the scope's assumptions select of the conditional type `to`), is
+    /// rebound to `to`, as upstream's `emitZeroCostConvert` emits the
+    /// `kgen.rebind`. An assertion already on the node keeps its operand,
+    /// the two composing into one; an identity records nothing.
+    pub(super) fn record_conversion_rebind(&self, expr: &Expr, refined: &Ty, to: &Ty) {
+        let mut facts = self.record_at(expr.source_span());
+        let operand = facts
+            .rebind_assertion
+            .as_ref()
+            .filter(|assertion| assertion.dest == *refined)
+            .map_or_else(|| refined.clone(), |assertion| assertion.operand.clone());
+        facts.rebind_assertion =
+            (operand != *to).then(|| mojito_checked::checked::RebindAssertion {
+                by_value: self.rebinds_by_value(&operand),
+                operand,
+                dest: to.clone(),
+            });
     }
 
     /// The referent a `ref` binding of `value` views: the target of the
@@ -174,7 +233,7 @@ impl Checker {
             if self.rebinds_by_value(operand) {
                 return Err(TypeError::ImmutableBinding(name.to_string()));
             }
-            self.rebound_ty(rebind, operand, &statement.source_span())
+            self.rebound_ty(rebind, operand, operand, &statement.source_span())
         };
         match reference {
             Some(mut reference) => {
@@ -276,13 +335,21 @@ impl Checker {
     /// two closed types the check requires the two to be the same type as
     /// LLVM translation sees them ([`Self::rebind_translated_ty`]), where
     /// origins erase.
-    fn rebound_ty(&self, target: &ParamArg, ty: &Ty, site: &SourceSpan) -> Result<Ty, TypeError> {
+    /// The assertion recorded is from `operand`, the type the use had
+    /// before a refinement retyped it to `ty` ([`Self::use_ty`]).
+    fn rebound_ty(
+        &self,
+        target: &ParamArg,
+        operand: &Ty,
+        ty: &Ty,
+        site: &SourceSpan,
+    ) -> Result<Ty, TypeError> {
         let dest = self.rebind_target_ty(target)?;
         self.record_at(site.clone()).rebind_assertion =
             Some(mojito_checked::checked::RebindAssertion {
-                operand: ty.clone(),
+                operand: operand.clone(),
                 dest: dest.clone(),
-                by_value: self.rebinds_by_value(ty),
+                by_value: self.rebinds_by_value(operand),
             });
         // A body over compile-time parameters is judged per instance, as
         // upstream reports a rebind mismatch only when it instantiates the

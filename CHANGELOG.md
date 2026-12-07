@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A value of a conditional type `A if c else B` is its selected arm under
+  `comptime if c`, its `else`, `comptime assert c`, `comptime guard c`,
+  and a parameter-valued ternary, as upstream refines it since
+  `030ad50438`, and a value of the arm converts to the conditional type,
+  each a rebind: `print(value + 1)` over `Int if present else NoneType`
+  and `return 42` from `-> Int if present else NoneType` run, where Mojito
+  rejected both. A compile-time `a and b` over `Bool` binders is now the
+  short-circuit selection upstream builds, so `Int if a and b else String`
+  stays unrefined under `comptime if a and b`, as at the pin, and an
+  explicit `rebind` over a tuple subscript no longer fails MIR
+  verification (R2904).
 - A call to a `*args: *Ts` collector may mix plain arguments and unpacked
   packs, as upstream allows since `db3d553b04`: `show("[", *args, "]")` and
   `show(*args, *args)` bind the callee's pack to the concatenation of their

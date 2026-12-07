@@ -521,7 +521,7 @@ impl Checker {
                 constraint,
                 cover,
             } = checked?;
-            failed.extend(condition.clone().map(|condition| (condition, constraint)));
+            failed.extend(condition.clone().zip(constraint));
             programs.push(declarations);
             conditions.push(condition);
             covers.push(CoverCase {
@@ -592,7 +592,7 @@ impl Checker {
         &mut self,
         case: &MatchCase,
         subject: &MatchSubject,
-        failed: &[(Expr, Option<GenericConstraint>)],
+        failed: &[(Expr, CompiledCondition)],
         ret: Option<&Ty>,
         in_loop: bool,
     ) -> Result<ComptimeCase, TypeError> {
@@ -628,12 +628,7 @@ impl Checker {
             .transpose()?;
         // What the condition proves holds in this case alone, beside the
         // failure of every earlier case's condition.
-        self.assume_arm(
-            condition
-                .as_ref()
-                .map(|condition| (condition, constraint.as_ref())),
-            failed,
-        )?;
+        self.assume_arm(condition.as_ref().zip(constraint.as_ref()), failed)?;
         let checked = self.check_block(&case.body, ret, in_loop);
         self.pop_assumptions();
         checked?;
@@ -2072,7 +2067,7 @@ impl PathTable {
 struct ComptimeCase {
     declarations: Vec<CheckedCommand>,
     condition: Option<Expr>,
-    constraint: Option<GenericConstraint>,
+    constraint: Option<CompiledCondition>,
     cover: Vec<CoverCommand>,
 }
 
