@@ -1580,7 +1580,7 @@ impl Checker {
             }
         };
         // An origin binder holds no default to bind it where a call infers
-        // none (`o: ImmOrigin = ImmutAnyOrigin`), as upstream's does.
+        // none (`o: ImmOrigin = ImmAnyOrigin`), as upstream's does.
         if tp.default.is_some() {
             return Err(TypeError::Unsupported(format!(
                 "a default for origin parameter '{}'",
@@ -1609,7 +1609,7 @@ impl Checker {
     /// `#kgen.bind_params` leaves it, with the raw binder its `_mlir_origin`
     /// argument names (`Origin[mut=m, _mlir_origin=r]`, an alias-typed
     /// binder's implicit `$_mlir_origin_o`), or the raw `!lit.origin<m>` attribute
-    /// (`_mlir_origin: _lit_origin_type_of_mut[mut]`); `None` when it
+    /// (`_mlir_origin: _LitOriginTypeOfMut[mut]`); `None` when it
     /// resolves to another type or to none. A `mut` argument of another
     /// type than `Bool` is the binding's type mismatch.
     fn origin_annotation_mutability(
@@ -8413,7 +8413,7 @@ fn canonical_arguments(name: &str, arguments: &[TyArg]) -> Vec<TyArg> {
 /// The error of infer-only parameter `tp` whose type reads a parameter of
 /// `later`, the rest of its list, that the caller binds explicitly: upstream
 /// infers every infer-only parameter ahead of the explicit ones, so its
-/// type cannot depend on one (`$_mlir_origin_o: _lit_origin_type_of_mut[m]`
+/// type cannot depend on one (`$_mlir_origin_o: _LitOriginTypeOfMut[m]`
 /// of `def f[m: Bool, o: Origin[mut=m]]`).
 fn inferred_dependency_error(
     tp: &mojito_ast::ast::TypeParam,
@@ -8497,7 +8497,7 @@ fn without_binder_arguments(
 
 /// An infer-only parameter's annotation as upstream prints its type in
 /// [`TypeError::InferredDependsOnExplicit`]: the raw origin type
-/// `_lit_origin_type_of_mut[m]` as `LITOrigin[m]`, any other application
+/// `_LitOriginTypeOfMut[m]` as `LITOrigin[m]`, any other application
 /// or name as spelled.
 fn inferred_type_spelling(annotation: &Expr) -> String {
     let operand = |argument: &mojito_ast::ast::ParamArg| match argument {
@@ -8512,7 +8512,7 @@ fn inferred_type_spelling(annotation: &Expr) -> String {
         _ => annotation.bracket_application().map_or_else(
             || "...".to_string(),
             |(name, args)| {
-                let name = if name.rsplit('$').next() == Some("_lit_origin_type_of_mut") {
+                let name = if name.rsplit('$').next() == Some("_LitOriginTypeOfMut") {
                     "LITOrigin"
                 } else {
                     name

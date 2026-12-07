@@ -2,7 +2,7 @@
 # - It imports the prelude names it uses, which the bundled library's
 #   modules do not see implicitly.
 # - `SourceLocation` does not conform to `UnsafeSingleNicheable` and omits
-#   its `_LineNiche`, `_LineByteOffset`, `write_niche`, and `isa_niche`,
+#   its `_line_niche`, `_line_byte_offset`, `write_niche`, and `isa_niche`,
 #   since `std.utils._nicheable` and `reflect[T].field_offset` are not
 #   bundled (R2055); an `Optional[SourceLocation]` keeps its own tag.
 """Implements utilities to capture and represent source code location.

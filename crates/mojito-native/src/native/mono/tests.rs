@@ -3713,7 +3713,7 @@ fn a_closed_origin_mutability_keys_its_struct_instance() {
          def main():\n\
          \x20   var x = 1\n\
          \x20   print(Q[origin_of(x)](4).h())\n\
-         \x20   print(Q[ImmutAnyOrigin](4).h())\n";
+         \x20   print(Q[ImmAnyOrigin](4).h())\n";
     let specialized = specialized_main(source);
     let instances = |slot: &str| {
         specialized

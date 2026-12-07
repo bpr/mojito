@@ -2132,7 +2132,7 @@ impl Checker {
 
     /// The `!kgen.scalar<bool>` mutability operand of a `!lit.origin`, a
     /// `Bool`'s `_mlir_value` (`mut._mlir_value`, `True._mlir_value`), as
-    /// upstream's `_lit_origin_type_of_mut` spells it, a closed storage, or
+    /// upstream's `_LitOriginTypeOfMut` spells it, a closed storage, or
     /// a `ref` argument's implicit raw `x_is_mut`, as its `x_is_origin`
     /// names it. The slot holds the `Bool` the storage creates.
     pub(in crate::checker) fn mlir_bool_operand(

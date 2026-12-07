@@ -25,12 +25,12 @@ struct C(Reads):
         return self.k + v.n
 
 
-def through[X: Reads](x: X, v: V[Int, ImmutAnyOrigin]) -> Int:
+def through[X: Reads](x: X, v: V[Int, ImmAnyOrigin]) -> Int:
     return x.read(v)
 
 
 def main():
     var c = C(1)
-    var v = V[Int, ImmutAnyOrigin](3)
+    var v = V[Int, ImmAnyOrigin](3)
     var w = V[Int, MutAnyOrigin](5)
     print(c.read(v), through(c, v), c.read(w))

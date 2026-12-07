@@ -1108,6 +1108,7 @@ assets/ok/partial_move_reinit_sibling_use.mojo	main	exe-differential	sanitized
 assets/ok/partially_bound_alias.mojo	main	exe-differential	sanitized
 assets/ok/path_operations.mojo	main	exe-differential	sanitized
 assets/ok/per_call_clone_loan_carrying_argument.mojo	main	exe-differential	sanitized
+assets/ok/pin_window_library_members.mojo	main	exe-differential	sanitized
 assets/ok/pliron_alloc_roundtrip.mojo	main	exe-differential	sanitized
 assets/ok/pliron_builtin_numeric_edges.mojo	main	exe-differential	sanitized
 assets/ok/pliron_callable_struct.mojo	main	exe-differential	sanitized
@@ -1801,6 +1802,7 @@ assets/ok/trait_default_overloads.mojo	main	exe-differential	sanitized
 assets/ok/trait_default_parameter_defaults.mojo	main	exe-differential	sanitized
 assets/ok/trait_default_refinement.mojo	main	exe-differential	sanitized
 assets/ok/trait_default_some_parameter.mojo	main	exe-differential	sanitized
+assets/ok/trait_default_typed_raises_parameter.mojo	main	exe-differential	sanitized
 assets/ok/trait_default_wrapper_conventions.mojo	main	exe-differential	sanitized
 assets/ok/trait_dispatch_inferred_ref_beside_view.mojo	main	exe-differential	sanitized
 assets/ok/trait_inheritance.mojo	main	exe-differential	sanitized

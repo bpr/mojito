@@ -1,6 +1,8 @@
+# Omitted: upstream's `_null`, whose `origin` binder has a default
+# (`docs/non-goals.md`).
 """C foreign-function interface over Mojito's closed libc callee table.
 
-`external_call[callee, return_type, num_fixed_args=](*args)` is a compiler
+`external_call[callee, ReturnType, num_fixed_args=](*args)` is a compiler
 builtin exported from this module: it accepts upstream's spelling for the
 allowlisted libc functions only (open, read, write, close, lseek, unlink,
 mkdir, rmdir, opendir, readdir, closedir, getcwd, getenv, setenv, unsetenv,
@@ -26,7 +28,7 @@ comptime c_size_t = UInt
 comptime c_ssize_t = Int
 comptime c_float = Float32
 comptime c_double = Float64
-comptime c_pid_t = Int
+comptime c_pid_t = c_int
 
 
 # `CStringSpan` is declared beside `StringSpan` in `std.string`, which

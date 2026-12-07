@@ -1,12 +1,16 @@
 # Upstream's `std/atomic/atomic.mojo`: `Ordering`, `fence`, `Atomic`, and
-# their helpers, verbatim but for one omission.
+# their helpers, verbatim but for one omission and the departures below.
 # Omitted: the `_check_not_poison` call in the static `load`, and its
 # import: `std.memory._poison` is not bundled (roadmap R2614).
+# `Ordering`'s former upper-case names carry no `@deprecated(use=...)`: a
+# decorator before a struct's `comptime` member is a parse error (R1925).
 # `StaticString` imports from `std.string`, and `ImmPointer` and
 # `MutPointer` from `std.memory`, as the bundled modules on the
 # `std.sys.info` import cycle spell prelude names (roadmap R894).
-# `Atomic`'s methods spell their ordering defaults as `Ordering.sequential`
-# in place of the module's `_DEFAULT_*_ORDERING` constants: a struct
+# `_DEFAULT_ARITHMETIC_ORDERING` is `Ordering.sequential` where upstream's
+# reads `CurrentPlugin.default_atomic_ordering`, and `Atomic`'s methods
+# spell their ordering defaults as `Ordering.sequential` in place of the
+# module's `_DEFAULT_*_ORDERING` constants: a struct
 # method's signature reads neither a module constant the check has not yet
 # reached nor `CurrentPlugin`'s members while `std._plugin` is still loading
 # (roadmap R592). `Ordering.sequential` is the bundled `DefaultPlugin`'s

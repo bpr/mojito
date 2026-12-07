@@ -35,6 +35,10 @@ struct Variant[*Ts: AnyType](
     Movable where Ts.all_conforms_to[Movable](),
     Writable where Ts.all_conforms_to[Writable](),
 ):
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "value"
+    ]
+
     var _storage: __VariantStorage[*Self.Ts]
 
     @staticmethod
@@ -53,11 +57,10 @@ struct Variant[*Ts: AnyType](
         Self._check[T]()
         self._storage = __VariantStorage[*Self.Ts](init_with=init_with)
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem_param__[
         T: AnyType
-    ](ref self) -> ref[origin_of(self)._get_owned_interior["value"]] T:
+    ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] T:
         Self._check[T]()
         return self._storage[T]
 

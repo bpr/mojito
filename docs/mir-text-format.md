@@ -1237,7 +1237,7 @@ unchanged (R2322).
 
 Schema 1.208 adds upstream's `!lit.origin<mut>` type, `lit_origin {
 mutable }`, the type of an origin's raw `_mlir_origin` attribute and of a
-value parameter an `_lit_origin_type_of_mut[mut]` alias annotates. `mutable`
+value parameter an `_LitOriginTypeOfMut[mut]` alias annotates. `mutable`
 is a boolean, or `ct_expr(<param-expr>)` for a `Bool` a template's
 parameter spells. The package format moves to `mojito-package 236` (R2369).
 

@@ -3,7 +3,7 @@
 # bare `Origin` its implicit `mut` too: `ImmOrigin`, `Origin`, and
 # `Origin[mut=m]` binders, a parameter's hole over an alias-typed binder,
 # and a parameter leaving a struct's own raw binder unbound.
-from std.origin import _lit_origin_type_of_mut
+from std.origin import _LitOriginTypeOfMut
 from std.reflection import reflect
 
 comptime O = Origin
@@ -41,7 +41,7 @@ def hole(b: B[Int, _]) -> Bool:
     return b.m()
 
 
-struct P[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //, n: Int]:
+struct P[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //, n: Int]:
     def __init__(out self):
         pass
 

@@ -1464,7 +1464,7 @@ to a typed `Const::Value` (`docs/architecture.md` §Pre-Elaboration
 Pipeline). In `collections_many`'s MIR (`emit-mir`, pipeline on)
 `literal.materialize` falls from 24 to 7: the 4 over a parameter dtype and
 the 3 over a `var.use`. The 17 folded sites sit in bundled-library bodies
-(14 in `_c_stat.__init__`), which are finished on the elaborator's thread,
+(14 in `_CStat.__init__`), which are finished on the elaborator's thread,
 so `pre_elaboration.sccp.folded_constants` stays 23; the per-instance
 `elaborate.post_elaboration.sccp.folded_constants` goes from 3 to 4, and
 `concrete_instructions` from 15 905 to 15 904 (debug binary, `--timings`).

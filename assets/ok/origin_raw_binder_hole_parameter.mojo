@@ -4,12 +4,12 @@
 # unbound (`MySpan[Int, _]`, or a compile-time parameter of that type)
 # binds `m`, then the raw binder, then the origin, and `m` is the one the
 # origin decides, never the raw binder's.
-from std.origin import _lit_origin_type_of_mut
+from std.origin import _LitOriginTypeOfMut
 
 
 struct MySpan[
     m: Bool,
-    r: _lit_origin_type_of_mut[m],
+    r: _LitOriginTypeOfMut[m],
     //,
     T: AnyType,
     o: Origin[mut=m, _mlir_origin=r],
@@ -46,5 +46,5 @@ def main():
     print(by_hole(s), by_hole_origin(s))
     var t = MySpan[Int, ImmOrigin(origin_of(x))](4)
     print(by_hole(t), by_hole_origin(t))
-    comptime c = MySpan[Float32, ImmutAnyOrigin](5)
+    comptime c = MySpan[Float32, ImmAnyOrigin](5)
     print(evaluate[c](Float32(1)), c.is_mut())

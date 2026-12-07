@@ -10107,7 +10107,7 @@ operand and result types against the table's prototype. The VM
 libc's observable contract — return value, an `errno` slot behind
 `__errno_location`, bytes written through pointer arguments at their
 native layout (`readdir` produces glibc `dirent` images, `__xstat` fills
-the caller's `_c_stat`) — over a descriptor table where fd 1 appends to the captured
+the caller's `_CStat`) — over a descriptor table where fd 1 appends to the captured
 stdout and `setenv`/`unsetenv` write a per-VM overlay; the native backend
 declares the C function on demand and calls it. No compiler-private
 `_mojito_*` crossing exists for I/O. `print(sep=, end=, flush=, file=)` is the

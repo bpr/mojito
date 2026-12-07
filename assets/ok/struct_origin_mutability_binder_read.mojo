@@ -34,12 +34,12 @@ def main():
     var x = 1
     print(Q[origin_of(x)](4).g())  # True
     print(show[origin_of(x)]())  # False
-    print(Q[ImmutAnyOrigin](4).g())  # False
+    print(Q[ImmAnyOrigin](4).g())  # False
     print(Q[MutAnyOrigin](4).g())  # True
     print(Q[origin_of(x)](4).h())  # True
-    print(Q[ImmutAnyOrigin](4).h())  # False
+    print(Q[ImmAnyOrigin](4).h())  # False
     print(Q[origin_of(x)](4).k())  # True
-    print(Q[ImmutAnyOrigin](4).k())  # False
+    print(Q[ImmAnyOrigin](4).k())  # False
     print(Q[origin_of(x)].mut)  # True
     print(generic[origin_of(x)]())  # True
-    print(generic[ImmutAnyOrigin]())  # False
+    print(generic[ImmAnyOrigin]())  # False

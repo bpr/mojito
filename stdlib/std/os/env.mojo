@@ -18,8 +18,9 @@ def unsetenv(var name: String) -> Bool:
 
 
 def getenv(var name: String, default: String = "") -> String:
-    # Upstream's `OptionalPointer[UInt8, ImmUntrackedOrigin]` result is a
-    # plain pointer here; null reads as address 0.
+    # Upstream's `guard case .some(ptr)` over an
+    # `Optional[Pointer[UInt8, ImmUntrackedOrigin]]` result: the result is a
+    # plain pointer here, and null reads as address 0 (R230).
     var ptr = external_call["getenv", Pointer[UInt8, ImmUntrackedOrigin]](
         name.as_c_string_span()
     )

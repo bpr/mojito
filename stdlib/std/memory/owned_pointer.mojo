@@ -20,6 +20,10 @@ struct OwnedPointer[T: AnyType](
 ):
     var _ptr: Pointer[Self.T, MutUntrackedOrigin]
 
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "value"
+    ]
+
     def __init__(out self, var value: Self.T, /) where conforms_to(Self.T, Movable):
         self._ptr = unsafe_alloc[Self.T](1)
         self._ptr.unsafe_write(value^)
@@ -34,9 +38,9 @@ struct OwnedPointer[T: AnyType](
         self._ptr = unsafe_alloc[Self.T](1)
         self._ptr.unsafe_write(copy=copy_value)
 
-    # The dummy `U` binder ranks this borrowing overload below the by-value
-    # one, and implicitly copyable lvalues are excluded so they take the
-    # by-value one instead of the deprecation.
+    # The dummy `_low_priority` binder ranks this borrowing overload below
+    # the by-value one, and implicitly copyable lvalues are excluded so they
+    # take the by-value one instead of the deprecation.
     @deprecated(
         "This `OwnedPointer` initializer is deprecated. Use the by value or"
         " in-place initializers."
@@ -59,10 +63,11 @@ struct OwnedPointer[T: AnyType](
     def __getitem__(
         ref[AddressSpace.generic] self,
     ) -> ref[
-        origin_of(self)._get_owned_interior["value"], AddressSpace.generic
+        Self._InteriorOrigin[origin_of(self)], AddressSpace.generic
     ] Self.T:
         return self._ptr[0]
 
+    # Upstream's result carries `Self._InteriorOrigin[origin]` (R2922).
     def ptr[origin: Origin, //](ref[origin] self) -> Pointer[Self.T, origin]:
         return Pointer[Self.T, origin](_mlir_value=self._ptr._mlir_value)
 

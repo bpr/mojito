@@ -16,8 +16,8 @@ comptime SEEK_SET: UInt8 = 0
 comptime SEEK_CUR: UInt8 = 1
 comptime SEEK_END: UInt8 = 2
 
-struct _dirent_linux(Copyable):
-    comptime MAX_NAME_SIZE = 256
+struct _DirentLinux(Copyable):
+    comptime max_name_size = 256
     var d_ino: Int64
     """File serial number."""
     var d_off: Int64
@@ -26,12 +26,12 @@ struct _dirent_linux(Copyable):
     """Length of the record."""
     var d_type: Int8
     """Type of file."""
-    var name: Array[c_char, Self.MAX_NAME_SIZE]
+    var name: Array[c_char, Self.max_name_size]
     """Name of entry."""
 
 
-struct _dirent_macos(Copyable):
-    comptime MAX_NAME_SIZE = 1024
+struct _DirentMacOS(Copyable):
+    comptime max_name_size = 1024
     var d_ino: Int64
     """File serial number."""
     var d_off: Int64
@@ -42,7 +42,7 @@ struct _dirent_macos(Copyable):
     """Length of the name."""
     var d_type: Int8
     """Type of file."""
-    var name: Array[c_char, Self.MAX_NAME_SIZE]
+    var name: Array[c_char, Self.max_name_size]
     """Name of entry."""
 
 
@@ -79,7 +79,7 @@ struct _DirHandle:
 
         while True:
             var ep = external_call[
-                "readdir", Pointer[_dirent_linux, MutUntrackedOrigin]
+                "readdir", Pointer[_DirentLinux, MutUntrackedOrigin]
             ](self._handle)
             if Int(ep) == 0:
                 break
@@ -89,7 +89,7 @@ struct _DirHandle:
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,
                     length=Int(
-                        _unsafe_strlen(name_ptr, _dirent_linux.MAX_NAME_SIZE)
+                        _unsafe_strlen(name_ptr, _DirentLinux.max_name_size)
                     ),
                 )
             )
@@ -104,7 +104,7 @@ struct _DirHandle:
 
         while True:
             var ep = external_call[
-                "readdir", Pointer[_dirent_macos, MutUntrackedOrigin]
+                "readdir", Pointer[_DirentMacOS, MutUntrackedOrigin]
             ](self._handle)
             if Int(ep) == 0:
                 break
@@ -114,7 +114,7 @@ struct _DirHandle:
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,
                     length=Int(
-                        _unsafe_strlen(name_ptr, _dirent_macos.MAX_NAME_SIZE)
+                        _unsafe_strlen(name_ptr, _DirentMacOS.max_name_size)
                     ),
                 )
             )
@@ -219,7 +219,7 @@ def _makedirs(path: String, mode: Int, exist_ok: Bool) raises:
 
 def makedirs[
     PathLike: stdPathLike
-](path: PathLike, mode: Int = 0o777, exist_ok: Bool = False) raises -> None:
+](path: PathLike, mode: Int = 0o777, exist_ok: Bool = False) raises:
     _makedirs(path.__fspath__(), mode, exist_ok)
 
 
@@ -231,7 +231,7 @@ def rmdir[PathLike: stdPathLike](path: PathLike) raises:
         raise Error(String("Can not remove directory: ") + fspath + " Err: " + String(err))
 
 
-def removedirs[PathLike: stdPathLike](path: PathLike) raises -> None:
+def removedirs[PathLike: stdPathLike](path: PathLike) raises:
     rmdir(path)
     var head, tail = split(path)
     if not Bool(tail):

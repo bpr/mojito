@@ -1883,7 +1883,7 @@ impl Checker {
         };
         let (from_deferred, to_deferred) = (deferred(from_args), deferred(to_args));
         // A raw `!lit.origin<m>` binder the struct declares itself
-        // (`_mlir_origin: _lit_origin_type_of_mut[mut]`, `Origin`'s own)
+        // (`_mlir_origin: _LitOriginTypeOfMut[mut]`, `Origin`'s own)
         // casts to its immutable form as an attribute, so its `mut=` still
         // follows it; a struct holding an `Origin` value converts by its
         // constructor, whatever raw binder its origin parameter implies

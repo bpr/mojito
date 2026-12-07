@@ -5,8 +5,17 @@
 # allocate it; `dealloc(allocation^)` releases it. Both owners are linear
 # (`not Deinitable`): implicit drop is a checker error, so every
 # allocation is explicitly deallocated or explicitly leaked. `unsafe_alloc`
-# is the raw-pointer migration spelling of the deprecated layout-less
-# `alloc[T](count)`.
+# is the layout-less raw-pointer allocation, released with
+# `Pointer.unsafe_free()`, never `dealloc()`. Upstream's `unsafe_alloc`
+# aborts on a null result; `_malloc` here never returns one.
+#
+# Upstream's `Allocation.unsafe_ptr` reaches its interior origin through
+# `_get_ref_with_unsafe_interior_origin`; here it rebuilds the pointer from
+# the owning pointer's `_mlir_value`, and its result spells the interior
+# where upstream's reads `Self._InteriorOrigin`, an alias over an `Origin` of
+# unknown mutability, which a pointer's origin cannot be here (R2922). `ThinAllocation.unsafe_ptr` still returns the
+# untracked owning pointer, where upstream's carries `self`'s interior
+# origin and address space (R2922).
 #
 # Both allocate through `std.memory.memory._malloc`, as upstream's do. A
 # `Layout`'s alignment 0 means the element's natural alignment; the

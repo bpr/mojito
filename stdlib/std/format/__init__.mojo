@@ -1,8 +1,12 @@
 """Formatted text output (subset of upstream's `format`): the `Writer` and
-`Writable` traits, with `Writable`'s reflective default bodies,
-`_reflection_write_to`, and `_enum_reflection_write_to` verbatim; its names
-are imported explicitly rather than taken from the prelude."""
+`Writable` traits, with `Writable`'s reflective default bodies and
+`_reflection_write_to` verbatim; its names are imported explicitly rather
+than taken from the prelude. `_enum_reflection_write_to` reads the enum
+proposal's `SumType` and `UnionLike` traits, which stand for the pin's one
+`EnumLike` (`docs/non-goals.md`), and writes a tuple payload as one value
+where upstream's writes its elements (R1409)."""
 
+from std.builtin._enum import __Union
 from std.builtin.constrained import _field_conforms_to_error
 from std.builtin.enum_like import SumType, UnionLike
 from std.builtin.variadics import ParameterList, TypeList
@@ -85,8 +89,9 @@ trait Writable:
         The default implementation uses reflection to format all fields as
         `TypeName(field1=value1, field2=value2, ...)`, calling `write_to()`
         on each field. All fields must conform to `Writable`. `SumType` types
-        are instead formatted as `TypeName.case`, followed by `(payload)` when
-        the type is `UnionLike`.
+        are instead formatted as `TypeName.case`, followed for a `UnionLike`
+        case with a payload by the payload in parentheses, as in
+        `Token.ident(x)`.
 
         Args:
             writer: The destination for formatted output.
@@ -123,8 +128,9 @@ trait Writable:
         The default implementation uses reflection to format all fields as
         `TypeName(field1=value1, field2=value2, ...)`, calling `write_repr_to()`
         on each field. All fields must conform to `Writable`. `SumType` types
-        are instead formatted as `TypeName.case`, followed by `(payload)` when
-        the type is `UnionLike`.
+        are instead formatted as `TypeName.case`, followed for a `UnionLike`
+        case with a payload by the payload in parentheses, written with
+        `write_repr_to()`.
 
         Args:
             writer: The destination for formatted output.
@@ -204,8 +210,7 @@ def _enum_reflection_write_to[
     //,
     f: def[FieldType: Writable](field: FieldType, mut writer: W) thin,
 ](this: T, mut writer: W):
-    """Writes `TypeName.case`, followed by `(payload)` for a `UnionLike`
-    type."""
+    """Writes `TypeName.case`, followed by the payload in parentheses."""
     comptime names = ParameterList[T._sum_case_names]()
     comptime type_name = _unqualified_type_name[T]()
     writer.write_string(type_name)
@@ -229,9 +234,12 @@ def _union_payload_reflection_write_to[
     id: Int,
     f: def[FieldType: Writable](field: FieldType, mut writer: W) thin,
 ](this: T, mut writer: W):
-    """Writes `(payload)` for case `id` of `this`, or `()` for an empty
-    tuple payload."""
+    """Writes `(payload)` for case `id` of `this`: `()` for a `union`'s empty
+    tuple payload, and nothing for a hand-written conformer's."""
     comptime PayloadType = TypeList[Trait=AnyType, T._union_case_types]()[id]
+    # Enum value cases omit the constructor's parentheses.
+    comptime if not conforms_to(T, __Union) and PayloadType == Tuple[]:
+        return
     writer.write_string("(")
     comptime if PayloadType != Tuple[]:
         comptime assert conforms_to(PayloadType, Writable), (

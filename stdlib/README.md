@@ -304,12 +304,13 @@ point, as upstream's toolchain does.
   lent while any copy of the view lives. Element access is a reference
   result with abort bounds; the strict `ContiguousSlice` overload returns a
   sub-view; there is no strided slicing. It is `Boolable`, `Sized`, and
-  conditionally `Writable`, with `==`/`!=` and `in` over `Equatable`
-  elements. `List`'s own `ContiguousSlice` overload returns a `Span` over
+  conditionally `Writable` and `Equatable`, with `==`/`!=` (upstream's
+  same-origin `rhs_same: Self` overloads beside the any-origin ones) and
+  `in` over `Equatable` elements, and `unsafe_origin_cast` as at the pin. `List`'s own `ContiguousSlice` overload returns a `Span` over
   the list's owned elements, as upstream's does.
 - `std/os/` — upstream's `os` package subset: `os.mojo` (`sep`, `SEEK_*`,
   `listdir` over a private `opendir`/`readdir` stream read through
-  upstream's `_dirent_linux` struct, `mkdir`/`makedirs`, `remove`/`unlink`, `rmdir`/`removedirs`, and
+  upstream's `_DirentLinux` struct, `mkdir`/`makedirs`, `remove`/`unlink`, `rmdir`/`removedirs`, and
   upstream's no-argument `abort() -> Never`, and
   `abort(message)` — an `external_call` of the runtime's `mjrt_abort`, which
   reports the message and traps, and which the library's own trap sites call
@@ -317,7 +318,7 @@ point, as upstream's toolchain does.
   over ``__mlir_op.`llvm.intr.trap`()``, which `abort()` and the `paramfor_*` stubs call),
   `env.mojo` (`getenv`/`setenv`/
   `unsetenv`), `pathlike.mojo` (re-exports the `PathLike` trait declared beside
-  `String`), `_linux_x86.mojo` (the scalar-only `_c_stat` record glibc's
+  `String`), `_linux_x86.mojo` (the scalar-only `_CStat` record glibc's
   `__xstat`/`__lxstat` fill), and `path/path.mojo` (`exists`, `lexists`,
   `isdir`, `isfile`, `islink`, `getsize`, `is_absolute`, `join`, `split`,
   `basename`, `dirname`, `split_extension`, `splitroot`, `expandvars`,
@@ -331,12 +332,15 @@ point, as upstream's toolchain does.
   `FileDescriptor`; and the `BorrowedFileDescriptor` view). `std/sys/`
   adds `_io.mojo` (`stdin`/`stdout`/`stderr` as compile-time
   `RawFileDescriptor` values) and `_libc.mojo` (`close`, `fcntl`, and
-  `FcntlCommands`; `fcntl` takes one argument where upstream's spreads a
-  pack, roadmap R2130). Because the prelude imports `std.io`, every
+  `FcntlCommands`, and the pin's `time_t`, `timespec`, `itimerspec`,
+  `clockid_t`, `off_t`, and `CLOCK_*`, `PROT_*`, `MAP_*`, `MS_*`, `EFD_*`,
+  and `TFD_*` constants at their Linux values; `fcntl` takes one argument
+  where upstream's spreads a pack, roadmap R2130). `FileHandle` reads and
+  writes through upstream's `_platform_read` and `_platform_write`. Because the prelude imports `std.io`, every
   module on its import graph (`std.os`, `std.sys`, `std.stat`, ...) loads
   while the prelude bootstraps and must import `String` explicitly (`from
   std.string import String`); `range` is not visible there either.
-- `std/pathlib/` — `path.mojo` (`Path`, `cwd`, `DIR_SEPARATOR`; `joinpath`
+- `std/pathlib/` — `path.mojo` (`Path`, `Path.devnull()`, `cwd`, `DIR_SEPARATOR`; `joinpath`
   iterates its pack and binds each view before `/=`, the shape both backends
   run). `std/tempfile/` — `tempfile.mojo` (`gettempdir`, `mkdtemp`,
   `TemporaryDirectory`, `NamedTemporaryFile`; `_get_random_name` reads `/dev/urandom` until

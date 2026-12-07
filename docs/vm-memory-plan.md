@@ -428,7 +428,7 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
 - `closure.make` builds `{invoke, env}`, and `call.indirect` calls through
   it.
 - `external_call` covers the full libc allowlist and `mjrt_*`. The
-  `_dirent_linux` and `stat` images are written at their library layouts.
+  `_DirentLinux` and `stat` images are written at their library layouts.
 - stdout and stderr are captured as `Backend::output()` and `stderr()`
   return them today.
 
@@ -468,7 +468,7 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
   size) or the allowlist row (arity). Descriptors 1 and 2 append to the
   captured output and error. `readdir` rewrites one 280-byte
   `struct dirent` record per stream, and `__xstat`/`__lxstat` write
-  glibc's `struct stat` fields, which `_c_stat` declares in order.
+  glibc's `struct stat` fields, which `_CStat` declares in order.
 - Running the corpus showed three rules of earlier slices too strict for
   native code, each now Pliron's:
   - An extraction (`field.get` of a value, `struct.extract`,

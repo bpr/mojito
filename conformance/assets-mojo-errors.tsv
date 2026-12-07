@@ -52,7 +52,7 @@ assets/type_error/call_mut_binder_uninferred.mojo	compile-reject	agree	error: in
 assets/type_error/call_origin_set_binder_origin_binder.mojo	compile-reject	agree	error: invalid call to 'f': 'f' parameter 'os' has 'OriginSet' type, but value has type 'ImmOrigin'
 assets/type_error/call_origin_set_binder_origin_value.mojo	compile-reject	agree	error: invalid call to 'f': 'f' parameter 'os' has 'OriginSet' type, but value has type 'MutOrigin'
 assets/type_error/call_origin_set_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'o'
-assets/type_error/call_raw_origin_binder_uninferred.mojo	compile-reject	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
+assets/type_error/call_raw_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'by_r': failed to infer parameter 'origin_of(r)'
 assets/type_error/call_refined_conversion_origin_mutability.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 's' cannot be converted from 'StringLiteral["xy"]' to 'StringSpan[origin_of(origin_of(o))]', it depends on an unresolved parameter 'origin_of(o)'
 assets/type_error/call_sibling_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/call_view_conversion_origins_conflict.mojo	compile-reject	agree	error: invalid call to 'both': value passed to 'b' cannot be converted from 'List[UInt8]' to 'Span[UInt8, origin_of(xs)]'

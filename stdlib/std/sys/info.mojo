@@ -12,14 +12,25 @@
 # `simd_width_of`, verbatim.
 # Omitted: `current_accelerator` (R1757), `_eq_triple_and_arch`
 # (R1755), the Nvidia architecture methods and the free `_SM_*X_ARCHS`
-# and `_is_sm_*` (R1756, R1754), `platform_map` and `platform_type_map`
-# (R1758), `Endian`, `is_little_endian`, and `is_big_endian` (R1759),
+# and `_is_sm_*` (R1756, R1754), `device_kind_label`, whose
+# `comptime if Self().is_cpu()` is R1756's lifted `comptime if`,
+# `platform_map` and `platform_type_map` (R1758), `Endian` (R1759),
 # `_accelerator_arch`, the core counts, `has_accelerator`, and
-# `_macos_version`, and `_first_conforming_plugin`, with the
-# `TargetPluginSelector` import (R1694).
+# `_macos_version`, and `_first_conforming_plugin` and `_std_plugin`, with
+# the `TargetPluginSelector` import (R1694).
+# `device_kind` is omitted with `std._plugin`'s `TargetDeviceKind`, and
+# `is_accelerator` and `is_gpu` read the target triple where upstream's
+# match the plugin hooks' `device_kind` (R2968).
+# `size_of` and `align_of` type their `get_sizeof` and `get_alignof`
+# attributes `index` where upstream's are `!kgen.scalar<index>`: the checker
+# reads the layout-query attribute only at `index` (R2967).
+# `unsupported_target_error`'s note lambda takes `var n`, where upstream's
+# takes `n: String`, which `Optional.map`'s `def(var Self.T)` bound does not
+# accept here (R2033).
 # The `stdlib_plugin` member is `DefaultPlugin.HookFor[Self()]`, where
-# upstream's is `Self._first_conforming_plugin[StdPlugin,
-# default=DefaultPlugin].HookFor[Self()]`. The two agree on every target
+# upstream's is `Self._std_plugin.HookFor[Self()]`, and `_std_plugin` is
+# `Self._first_conforming_plugin[StdPlugin,
+# Default=_default_std_plugin[Self()]]`. The two agree on every target
 # without an `opaque_plugin` payload, which is every target Mojito builds,
 # and R1694 replaces it.
 """Implements methods for querying the host target info.
@@ -133,7 +144,9 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             note: Optional additional note to print.
         """
 
-        comptime note_text = String(" Note: ", note.or_else(""))
+        comptime note_text = note.map(
+            lambda (var n: String) -> String: String(t" Note: {n}")
+        ).or_else("")
         comptime msg = "Current compilation target does not support"
         comptime op_text = String(
             " operation: ", operation.value(), "."
@@ -981,13 +994,6 @@ def _cdna_version() -> Int:
 
 
 @inline(.nodebug)
-def _cdna_3_or_newer() -> Bool:
-    comptime if _is_amd_cdna():
-        return _cdna_version() >= 3
-    return False
-
-
-@inline(.nodebug)
 def _cdna_4_or_newer() -> Bool:
     comptime if _is_amd_cdna():
         return _cdna_version() >= 4
@@ -1137,15 +1143,13 @@ def size_of[
         `> : !kgen.type`,
     ]
     return Int(
-        SIMDLength(
-            mlir_value=__mlir_attr[
-                `#kgen.param.expr<get_sizeof, #kgen.type<`,
-                mlir_type,
-                `> : !kgen.type,`,
-                target._mlir_value,
-                `> : index`,
-            ]
-        )
+        mlir_value=__mlir_attr[
+            `#kgen.param.expr<get_sizeof, #kgen.type<`,
+            mlir_type,
+            `> : !kgen.type,`,
+            target._mlir_value,
+            `> : index`,
+        ]
     )
 
 
@@ -1194,15 +1198,13 @@ def align_of[
         `> : !kgen.type`,
     ]
     return Int(
-        SIMDLength(
-            mlir_value=__mlir_attr[
-                `#kgen.param.expr<get_alignof, #kgen.type<`,
-                +mlir_type,
-                `> : !kgen.type,`,
-                target._mlir_value,
-                `> : index`,
-            ]
-        )
+        mlir_value=__mlir_attr[
+            `#kgen.param.expr<get_alignof, #kgen.type<`,
+            +mlir_type,
+            `> : !kgen.type,`,
+            target._mlir_value,
+            `> : index`,
+        ]
     )
 
 
@@ -1220,15 +1222,13 @@ def align_of[
         The alignment of the dtype in bytes.
     """
     return Int(
-        SIMDLength(
-            mlir_value=__mlir_attr[
-                `#kgen.param.expr<get_alignof, #kgen.type<`,
-                Scalar[dtype]._mlir_type,
-                `> : !kgen.type,`,
-                target._mlir_value,
-                `> : index`,
-            ]
-        )
+        mlir_value=__mlir_attr[
+            `#kgen.param.expr<get_alignof, #kgen.type<`,
+            Scalar[dtype]._mlir_type,
+            `> : !kgen.type,`,
+            target._mlir_value,
+            `> : index`,
+        ]
     )
 
 

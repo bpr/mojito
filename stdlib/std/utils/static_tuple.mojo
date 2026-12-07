@@ -5,8 +5,16 @@
 #   `std.builtin.device_passable` and `std.builtin.rebind` imports: a static
 #   trait requirement is rejected (R942) and `downcast` is not bundled
 #   (R223).
-# - `String` and `index` are imported, which upstream's prelude provides,
-#   since a module `std.simd` imports sees no prelude names (R894).
+# - `String`, `index`, and `repr` are imported, which upstream's prelude
+#   provides, since a module `std.simd` imports sees no prelude names (R894).
+# - The `@__transparent_wrapper` decorator is omitted, since the checker
+#   does not know it (R2957).
+# - The deprecated `element_type` alias omits its `@doc_hidden` and
+#   `@deprecated(use=T)` decorators (R1925).
+# - `write_to` and `write_repr_to` write their text directly, as the
+#   bundled `Array`'s do, rather than through `std.format._utils`'s
+#   `write_sequence_to` and `FormatStruct` (R813), so `_write_elements_to`
+#   and the `fmt` import are omitted.
 """Implements StaticTuple, a statically-sized uniform container.
 
 You can import these APIs from the `utils` package. For example:
@@ -17,7 +25,9 @@ from std.utils import StaticTuple
 """
 
 from std.builtin.int import index
+from std.format.repr import repr
 from std.reflection import reflect
+from std.reflection.type_info import _unqualified_type_name
 from std.string import String
 from std.traits import (
     IsTriviallyCopyable,
@@ -61,7 +71,10 @@ def _static_tuple_construction_checks[T: _StaticTupleTraits, size: Int]():
 
 
 struct StaticTuple[T: _StaticTupleTraits, size: Int](
-    Defaultable, Sized, TrivialRegisterPassable
+    Defaultable,
+    Sized,
+    TrivialRegisterPassable,
+    Writable where conforms_to(T, Writable),
 ):
     """A statically sized tuple type which contains elements of homogeneous types.
 
@@ -69,6 +82,9 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
         T: The type of the elements in the tuple.
         size: The size of the tuple.
     """
+
+    comptime element_type = Self.T
+    """Alias for `T`."""
 
     comptime _mlir_type = __mlir_type[
         `!pop.array<`, Self.size.__mlir_index__(), `, `, Self.T, `>`
@@ -242,9 +258,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
     @inline(.always)
     def __eq__(
         self, other: Self
-    ) -> Bool where conforms_to(
-        Self.T, Equatable & TrivialRegisterPassable
-    ):
+    ) -> Bool where conforms_to(Self.T, Equatable & TrivialRegisterPassable):
         """Returns `True` if all elements are equal.
 
         Args:
@@ -265,9 +279,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
     @inline(.always)
     def __ne__(
         self, other: Self
-    ) -> Bool where conforms_to(
-        Self.T, Equatable & TrivialRegisterPassable
-    ):
+    ) -> Bool where conforms_to(Self.T, Equatable & TrivialRegisterPassable):
         """Returns `True` if any element differs.
 
         Args:
@@ -281,9 +293,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
     @inline(.always)
     def __lt__(
         self, other: Self
-    ) -> Bool where conforms_to(
-        Self.T, Comparable & TrivialRegisterPassable
-    ):
+    ) -> Bool where conforms_to(Self.T, Comparable & TrivialRegisterPassable):
         """Returns `True` if `self` is lexicographically less than `other`.
 
         Args:
@@ -306,9 +316,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
     @inline(.always)
     def __le__(
         self, other: Self
-    ) -> Bool where conforms_to(
-        Self.T, Comparable & TrivialRegisterPassable
-    ):
+    ) -> Bool where conforms_to(Self.T, Comparable & TrivialRegisterPassable):
         """Returns `True` if `self` is lexicographically less than or equal to
         `other`.
 
@@ -323,9 +331,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
     @inline(.always)
     def __gt__(
         self, other: Self
-    ) -> Bool where conforms_to(
-        Self.T, Comparable & TrivialRegisterPassable
-    ):
+    ) -> Bool where conforms_to(Self.T, Comparable & TrivialRegisterPassable):
         """Returns `True` if `self` is lexicographically greater than `other`.
 
         Args:
@@ -339,9 +345,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
     @inline(.always)
     def __ge__(
         self, other: Self
-    ) -> Bool where conforms_to(
-        Self.T, Comparable & TrivialRegisterPassable
-    ):
+    ) -> Bool where conforms_to(Self.T, Comparable & TrivialRegisterPassable):
         """Returns `True` if `self` is lexicographically greater than or equal
         to `other`.
 
@@ -353,3 +357,36 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
             `other`.
         """
         return not (self < other)
+
+    def write_to(
+        self, mut writer: Some[Writer]
+    ) where conforms_to(Self.T, Writable):
+        """Writes the elements in parentheses, such as `(1, 2, 3)`.
+
+        Args:
+            writer: The writer to write to.
+        """
+        writer.write("(")
+        comptime for i in range(Self.size):
+            comptime if i > 0:
+                writer.write(", ")
+            writer.write(self.get[i]())
+        writer.write(")")
+
+    def write_repr_to(
+        self, mut writer: Some[Writer]
+    ) where conforms_to(Self.T, Writable):
+        """Writes the type and the elements' representations, such as
+        `StaticTuple[SIMD[DType.int, 1], 2](Int(1), Int(2))`.
+
+        Args:
+            writer: The writer to write to.
+        """
+        writer.write(
+            "StaticTuple[", _unqualified_type_name[Self.T](), ", ", Self.size, "]("
+        )
+        comptime for i in range(Self.size):
+            comptime if i > 0:
+                writer.write(", ")
+            writer.write(repr(self.get[i]()))
+        writer.write(")")

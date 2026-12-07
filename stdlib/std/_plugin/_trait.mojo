@@ -1,18 +1,28 @@
 # Upstream's `std/_plugin/_trait.mojo`, in part: `StdPlugin`,
 # `DefaultPlugin`, `DefaultPluginHooks`, and `PluginHooks` with the hooks
-# whose types are bundled (`unary_math_fn`, `binary_math_fn`,
-# `supports_float64`, `flushes_subnormals`, `lowers_subvector_intrinsics`,
+# whose types are bundled (`encode_device_types_with_host_layout`,
+# `unary_math_fn`, `binary_math_fn`, `supports_float64`,
+# `flushes_subnormals`, `lowers_subvector_intrinsics`,
 # `has_generic_address_space`, `default_atomic_ordering`,
 # `atomic_float_minmax_via_int`, `supports_atomic_rmw`, `address_space_fn`,
-# `_handles_debug_assert`, and `supports_assertions`), verbatim.
+# `_handles_debug_assert`, and `supports_assertions`), verbatim but for
+# `unary_math_fn` and `binary_math_fn`, which take the function's name as a
+# `StaticString` where upstream's take a `_UnaryMathOp` or `_BinaryMathOp`
+# (the bundled `std.math` declares neither), and keep that earlier upstream
+# revision's documentation.
 # `StaticString` imports from `std.string`, as the bundled modules on the
 # `std.sys.info` import cycle spell it.
+# `DefaultPlugin.HookFor` binds its `target` binder, where upstream's is the
+# partial application `DefaultPluginHooks[_]`, whose hole over a
+# `CompilationTarget` leaves that type's infer-only binder undefined (R2966).
 # Omitted, with the imports only they use:
+# - `TargetDeviceKind`, the `device_kind` hook, and `DefaultPluginHooks`'s
+#   `device_kind`: the bundled `CompilationTarget.is_gpu` and
+#   `is_accelerator` read the target triple, not the hook;
 # - `reduce_generator_fn`, with `_ReduceGeneratorPluginHookFnType`:
 #   `std.utils.coord.Coord` is not bundled (roadmap
 #   R1702);
-# - `stack_allocation_fn` and `unsafe_dangling_fn`: their hook types are
-#   not bundled;
+# - `stack_allocation_fn`: its hook type is not bundled;
 # - `print_emit_fn`: `std.io`'s `_PrintEmitPluginHookFnType` is not
 #   bundled;
 # - the `@staticmethod` hooks `abort_fn` and `debug_assert_emit_fn`
@@ -50,6 +60,16 @@ trait PluginHooks:
     their dispatch sites lie on `OptionalReg.value()`'s own instantiation
     path — an `OptionalReg` field would re-enter that template via its own
     `debug_assert` and deadlock comptime instantiation.
+    """
+
+    # TODO(DRIV-154): Remove once such a target has a `DeviceTypeEncoder` for
+    # its own layout.
+    comptime encode_device_types_with_host_layout: Bool = False
+    """Whether a `DeviceTypeEncoder` encodes this target's arguments with the
+    host's data layout instead of the target's own.
+
+    A stopgap for a target whose layout differs from the host's, such as a
+    device with narrower pointers, that has no encoder for its own layout yet.
     """
 
     # ===------------------------------------------------------------------=== #
@@ -141,7 +161,7 @@ trait PluginHooks:
     # ===------------------------------------------------------------------=== #
 
     comptime has_generic_address_space: Bool = True
-    """Whether a `GENERIC` pointer can reach memory in every address space.
+    """Whether a `generic` pointer can reach memory in every address space.
 
     NVIDIA and AMD GPUs resolve a generic pointer's address space at run time.
     A target without a generic address space, such as Metal, cannot: a pointer
@@ -184,7 +204,7 @@ trait PluginHooks:
     """Target-specific named address-space lookup.
 
     Resolves an address-space *name* that has no built-in constant on
-    `AddressSpace` (the GPU spaces `GENERIC`/`GLOBAL`/`SHARED`/...) to its
+    `AddressSpace` (the GPU spaces `generic`/`global`/`shared`/...) to its
     target-specific value — for example an accelerator-specific scratchpad
     space. `AddressSpace.<NAME>` consults this hook for any such name; leaving it
     `None` (the default) makes the name a compile-time error. This keeps the

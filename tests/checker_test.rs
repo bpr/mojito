@@ -11412,11 +11412,11 @@ fn struct_param_list_declares_origin_binders_in_place() {
 
 #[test]
 fn raw_origin_binders_classify_as_lit_origins() {
-    // A binder typed by upstream's `!lit.origin<m>` (`_lit_origin_type_of_mut`)
+    // A binder typed by upstream's `!lit.origin<m>` (`_LitOriginTypeOfMut`)
     // is an origin binder holding the raw attribute, its mutability the
     // `Bool` binder it names, as `Origin`'s `_mlir_origin` is; a non-`Bool`
     // mutability is the binding's mismatch, as at the pin.
-    let source = "from std.origin import _lit_origin_type_of_mut\n\nstruct R[mut: Bool, raw: _lit_origin_type_of_mut[mut], //]:\n    def __init__(out self):\n        pass\n\ndef main():\n    var x = 1\n    comptime T = R[raw=origin_of(x)._mlir_origin]\n    print(T.mut)\n";
+    let source = "from std.origin import _LitOriginTypeOfMut\n\nstruct R[mut: Bool, raw: _LitOriginTypeOfMut[mut], //]:\n    def __init__(out self):\n        pass\n\ndef main():\n    var x = 1\n    comptime T = R[raw=origin_of(x)._mlir_origin]\n    print(T.mut)\n";
     let checked = checked_source_with_std(source, "raw_origin_binders.mojo").expect("check");
     let module = checked
         .statements()
@@ -11448,7 +11448,7 @@ fn raw_origin_binders_classify_as_lit_origins() {
     };
     assert_eq!(binder.id, *mutability.id());
 
-    let rejected = "from std.origin import _lit_origin_type_of_mut\n\nstruct R[n: Int, raw: _lit_origin_type_of_mut[n], //]:\n    def __init__(out self):\n        pass\n\ndef main():\n    print(1)\n";
+    let rejected = "from std.origin import _LitOriginTypeOfMut\n\nstruct R[n: Int, raw: _LitOriginTypeOfMut[n], //]:\n    def __init__(out self):\n        pass\n\ndef main():\n    print(1)\n";
     let error = checked_source_with_std(rejected, "raw_origin_non_bool.mojo")
         .map(|_| ())
         .expect_err("a non-Bool raw origin mutability");
@@ -11595,7 +11595,7 @@ fn struct_origin_mutability_binder_reads_through_self() {
 def main():
     var x = 1
     print(Q[origin_of(x)](4).g())
-    print(Q[ImmutAnyOrigin](4).k())
+    print(Q[ImmAnyOrigin](4).k())
 "
     ))
     .expect("Self.mut reads the origin's mutability");

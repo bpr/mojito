@@ -3,7 +3,9 @@
 # `SumType` members (`_sum_case_names`, `_get_sum_discriminant`), as
 # `FastMathFlag`'s is; `_enum_case_types` and `_unsafe_get_enum_payload` are
 # omitted. `StaticString` imports from `std.string`, as the bundled modules
-# on the `std.sys.info` import cycle spell it.
+# on the `std.sys.info` import cycle spell it. The uppercase aliases
+# (`GENERIC`, ...) lack upstream's `@deprecated(use=…)`, which a `comptime`
+# member cannot carry yet (R1925).
 """Implements `AddressSpace`, the memory address space of a pointer.
 
 You can import this API from the `memory` package. For example:
@@ -46,6 +48,8 @@ struct AddressSpace(
     # GPU address spaces
     # See https://docs.nvidia.com/cuda/nvvm-ir-spec/#address-space
     # And https://llvm.org/docs/AMDGPUUsage.html#address-spaces
+    # `global` is a keyword, so this declaration needs backticks. Uses such
+    # as `AddressSpace.global` and `.global` do not.
     comptime `global` = AddressSpace(
         __mlir_attr[`#lit.struct<{_mlir_value = 1}> : `, SIMDLength]
     )

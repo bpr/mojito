@@ -5,7 +5,7 @@
 # A declared result naming the argument's origin (`-> S[v.o, v.n + 1]`)
 # binds that origin too, and an initializer's own origin binder solves from
 # the struct's brackets or its own explicit list.
-from std.origin import _lit_origin_type_of_mut
+from std.origin import _LitOriginTypeOfMut
 
 
 struct R3[o: ImmOrigin, n: Int]:
@@ -33,7 +33,7 @@ struct R[o: ImmOrigin, n: Int]:
         pass
 
 
-struct P[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //, n: Int]:
+struct P[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //, n: Int]:
     def __init__(out self):
         pass
 
@@ -60,7 +60,7 @@ struct S[o: Origin, n: Int]:
         return Self.o.mut
 
 
-struct PM[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //, n: Int]:
+struct PM[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //, n: Int]:
     def __init__(out self):
         pass
 

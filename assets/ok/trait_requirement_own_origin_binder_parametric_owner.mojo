@@ -37,14 +37,14 @@ struct B[so: ImmOrigin](Reads):
         return self.k * v.n
 
 
-def through[X: Reads](x: X, v: V[Int, ImmutAnyOrigin]):
+def through[X: Reads](x: X, v: V[Int, ImmAnyOrigin]):
     var y = 2
     print(x.read(Pointer(to=y)), x.pick(y), x.view(v))
 
 
 def main():
     var y = 3
-    var b = B[ImmutAnyOrigin](4)
-    var v = V[Int, ImmutAnyOrigin](5)
+    var b = B[ImmAnyOrigin](4)
+    var v = V[Int, ImmAnyOrigin](5)
     print(b.read(Pointer(to=y)), b.pick(y), b.view(v))
     through(b, v)

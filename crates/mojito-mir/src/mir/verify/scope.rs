@@ -1073,7 +1073,7 @@ impl TypeVisitor for ScopeCx<'_> {
 /// The origin binders of `decls` whose `_mlir_origin=` names a raw origin
 /// the list does not declare raw ([`ParamDecl::Origin::mlir_origin`]), as
 /// upstream's `Origin[_mlir_origin=r]` requires `r` to be a
-/// `_lit_origin_type_of_mut` binder.
+/// `_LitOriginTypeOfMut` binder.
 fn misnamed_raw_origins(decls: &[ParamDecl]) -> Vec<String> {
     decls
         .iter()
@@ -1226,7 +1226,7 @@ pub(super) mod tests {
         assert!(misplaced_instance_argument(&origin_first(), &[n]).is_some());
     }
 
-    /// `f[m: Bool, r: _lit_origin_type_of_mut[m], //, o: Origin[mut=m,
+    /// `f[m: Bool, r: _LitOriginTypeOfMut[m], //, o: Origin[mut=m,
     /// _mlir_origin=r]]`'s declared list, `o` naming the binder at
     /// `mlir_origin`, which is raw when `raw` holds.
     fn linked_origin(mlir_origin: u32, raw: bool) -> Vec<ParamDecl> {

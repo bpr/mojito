@@ -1,4 +1,4 @@
-# `Origin` declares upstream's `_mlir_origin: _lit_origin_type_of_mut[mut]`
+# `Origin` declares upstream's `_mlir_origin: _LitOriginTypeOfMut[mut]`
 # beside its `mut`, so the raw origin `X._mlir_origin` binds it and `mut`
 # infers from that origin's mutability, a mutable origin narrowing to an
 # explicit `mut=False`; an `Origin` type's `mut`, and a struct's `mut=`

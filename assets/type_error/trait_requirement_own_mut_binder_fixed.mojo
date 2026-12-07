@@ -22,5 +22,5 @@ struct C(Reads):
 
 
 def main():
-    var v = V[Int, ImmutAnyOrigin](3)
+    var v = V[Int, ImmAnyOrigin](3)
     print(C().read(v))

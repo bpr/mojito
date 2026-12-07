@@ -9,7 +9,7 @@ duplication raise `Error` where upstream's raise `IOError` (roadmap R2954).
 
 from std.ffi import c_int, c_ssize_t, external_call
 from std.os import abort
-from std.span import MutSpan, Span
+from std.span import ImmSpan, MutSpan, Span
 from std.string import String, StringSpan
 from std.sys._libc import FcntlCommands, close as libc_close, fcntl
 from std.sys._libc_errno import get_errno
@@ -175,6 +175,9 @@ struct FileDescriptor(
     def unsafe_into_raw(deinit self) -> RawFileDescriptor:
         """Releases ownership of the descriptor without closing it.
 
+        Use this to hand the descriptor to an API that takes ownership of it,
+        such as `fdopen`, which closes it on `fclose`.
+
         Returns:
             The raw descriptor.
 
@@ -220,6 +223,12 @@ struct BorrowedFileDescriptor[origin: ImmOrigin](TrivialRegisterPassable, Writer
     def __init__(out self, *, unsafe_from_raw: RawFileDescriptor):
         """Constructs a view of a descriptor that no owner tracks.
 
+        The standard streams are built with this: they stay open for the
+        whole program, so a view with a static origin is sound.
+
+        Args:
+            unsafe_from_raw: The descriptor to view.
+
         Safety:
             The descriptor must stay open for as long as `origin` lives.
         """
@@ -230,8 +239,11 @@ struct BorrowedFileDescriptor[origin: ImmOrigin](TrivialRegisterPassable, Writer
         return self._value._raw()
 
     @inline(.always)
-    def write_bytes(mut self, bytes: Span[Byte, _]):
+    def write_bytes(mut self, bytes: ImmSpan[Byte, _]):
         """Writes a span of bytes to the descriptor.
+
+        Writing through a view is sound because `write` needs no exclusive
+        access to the descriptor.
 
         Args:
             bytes: The bytes to write.
@@ -243,5 +255,11 @@ struct BorrowedFileDescriptor[origin: ImmOrigin](TrivialRegisterPassable, Writer
 
         Args:
             string: The string to write.
+
+        Examples:
+            ```mojo
+            var out = stdout
+            out.write("Hello, ", 42)
+            ```
         """
         self._value.write_string(string)

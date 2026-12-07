@@ -1,5 +1,12 @@
 """Path manipulation: `Path`, a filesystem path with composition, existence
-checks, file I/O, and directory listing over `std.os`; `cwd`."""
+checks, file I/O, and directory listing over `std.os`; `cwd`.
+
+`read_bytes`, `write_text`, `write_bytes`, `listdir`, and `devnull` raise
+`Error` where upstream's raise `IOError` (roadmap R2954), `parts()` returns
+`String`s where upstream's returns views of the path, since the bundled
+`String.split` returns `String`s, and `stat`, `lstat`, and
+`_dir_of_current_file` are not ported (roadmap R236).
+"""
 
 from std.collections.list import List
 from std.ffi import external_call
@@ -8,6 +15,7 @@ from std.os import PathLike, listdir as _listdir
 from std.os.path import basename as _basename, exists as _exists, expanduser as _expanduser
 from std.os.path import isdir as _isdir, isfile as _isfile
 from std.span import Span
+from std.sys import CompilationTarget
 from std.builtin.len import len
 from std.range import range
 
@@ -113,6 +121,36 @@ struct Path(
     @staticmethod
     def home() raises -> Path:
         return Path(_expanduser(String("~")))
+
+    @staticmethod
+    def devnull() raises -> Path:
+        """Returns the path to the platform's null device.
+
+        Constraints:
+            The target platform must be Linux or macOS.
+
+        Returns:
+            The path to the null device, `/dev/null` on Linux and macOS.
+
+        Raises:
+            Never on Linux or macOS. Other platforms may need to look up the
+            null device at runtime, which can fail.
+
+        Example:
+
+        ```mojo
+        from std.pathlib import Path
+
+        with open(Path.devnull(), "w") as f:
+            f.write("discarded")
+        ```
+        """
+        comptime if CompilationTarget.is_linux() or CompilationTarget.is_macos():
+            return Path("/dev/null")
+        else:
+            CompilationTarget.unsupported_target_error[
+                operation="Path.devnull"
+            ]()
 
     def is_dir(self) -> Bool:
         return _isdir(self)

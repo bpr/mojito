@@ -4,10 +4,10 @@
 # ImmOrigin[_mlir_origin=v._mlir_origin]` constructs an immutable origin
 # explicitly as it does by conversion, through every spelling of `Origin`
 # and a user struct declaring the same shape.
-from std.origin import _lit_origin_type_of_mut
+from std.origin import _LitOriginTypeOfMut
 
 
-struct O2[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //]:
+struct O2[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //]:
     def __init__(out self):
         pass
 

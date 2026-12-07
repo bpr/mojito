@@ -4,7 +4,7 @@ from std.builtin.len import len
 from std.collections.list import List
 from std.format._utils import _FlushingWriteBuffer
 from std.range import range
-from std.string import String, StringSlice
+from std.string import String, StringSpan
 from std.span import Span
 from std.sys import stdin, stdout
 from .file_descriptor import BorrowedFileDescriptor
@@ -15,8 +15,8 @@ def print[
     *Ts: Writable
 ](
     *values: *Ts,
-    sep: StringSlice = " ",
-    end: StringSlice = "\n",
+    sep: StringSpan = " ",
+    end: StringSpan = "\n",
     flush: Bool = False,
     var file: BorrowedFileDescriptor[_] = stdout,
 ):
@@ -43,10 +43,9 @@ def print[
     # `std._plugin` omits the hook (R1884); the CPU branch is the comptime
     # interpreter's too.
     var buffer = _FlushingWriteBuffer(file._value)
-    # Upstream's `values._write_to(buffer, sep=sep, end=end)`: a bare
-    # `StringSlice` parameter declares a `mut` binder beside its origin, so
-    # `sep` and `end` do not convert to `_write_to`'s `ImmOrigin` spans
-    # (R1916).
+    # Upstream's `values._write_to(buffer, sep=sep, end=end)`: the bundled
+    # `StringSpan` declares a `mut` binder beside its origin, so `sep` and
+    # `end` do not convert to `_write_to`'s `ImmOrigin` spans (R1916).
     comptime for i in range(values.__len__()):
         comptime if i > 0:
             buffer.write(sep)
@@ -75,8 +74,8 @@ def input(prompt: String = "") raises -> String:
     """
     if prompt != "":
         print(prompt, end="")
-    # Upstream reads the line through `_fdopen["r"](stdin).readline()`, an
-    # unbuffered C stream over libc's `fdopen`, `setvbuf`, and `getdelim`,
+    # Upstream reads the line through `_FDOpen["r"](stdin)`'s `readline()`,
+    # an unbuffered C stream over libc's `fdopen`, `setvbuf`, and `getdelim`,
     # which the callee table lacks. This reads standard input a byte at a
     # time through `read`, as that unbuffered stream does, and raises `EOF`
     # where `getdelim` fails, when the input ends before any byte.
@@ -94,4 +93,4 @@ def input(prompt: String = "") raises -> String:
         raise Error("EOF")
     if len(line) > 0 and line[len(line) - 1] == 13:
         _ = line.pop()
-    return String(StringSlice(unsafe_from_utf8=Span(line)))
+    return String(StringSpan(unsafe_from_utf8=Span(line)))

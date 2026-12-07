@@ -384,7 +384,7 @@ impl fmt::Display for ArraySize {
 
 /// The mutability slot of a `!lit.origin<mut>`, an `i1` that a `Bool`'s
 /// `_mlir_value` spells (`` `!lit.origin<`, mut._mlir_value, `>` ``), as
-/// upstream's `_lit_origin_type_of_mut` does.
+/// upstream's `_LitOriginTypeOfMut` does.
 ///
 /// `Expr` holds the `Bool`-valued parameter expression whose storage the
 /// slot reads (a binder `mut`), never a closed one: [`LitOriginMut::of`]
@@ -1237,7 +1237,7 @@ pub enum TyKind {
     /// a `*xs: T` callee's `VariadicList`, in a slot of its own
     /// (`__passed_varargs__`).
     PopArray { size: ArraySize, element: Ty },
-    /// Upstream's `!lit.origin<mut>` (`_lit_origin_type_of_mut[mut]`), the
+    /// Upstream's `!lit.origin<mut>` (`_LitOriginTypeOfMut[mut]`), the
     /// type of an origin's raw attribute (`Origin._mlir_origin`, `o.
     /// _mlir_origin`), displayed as the pin does (`LITImmOrigin`,
     /// `LITMutOrigin`, `LITOrigin[m]`). It is compile-time only: no
@@ -3642,7 +3642,7 @@ pub enum ParamDecl {
         /// only a keyword argument binds it.
         keyword_only: bool,
         /// Whether the binder holds the raw `!lit.origin<m>` attribute
-        /// (`_mlir_origin: _lit_origin_type_of_mut[mut]`) rather than the
+        /// (`_mlir_origin: _LitOriginTypeOfMut[mut]`) rather than the
         /// `Origin` struct value; both fill the slot with one
         /// [`TyArg::Origin`], and only the argument check and the binder's
         /// displayed type (`LITOrigin[m]`) tell them apart.

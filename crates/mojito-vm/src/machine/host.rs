@@ -533,7 +533,7 @@ impl VmBackend {
     }
 
     /// Fill glibc's x86-64 `struct stat` at `address`, which the library's
-    /// `_c_stat` declares field for field: every field glibc sets, the
+    /// `_CStat` declares field for field: every field glibc sets, the
     /// padding and reserved words left as they are.
     fn fill_stat(
         &mut self,
@@ -680,7 +680,7 @@ const DT_LNK: u8 = 10;
 const DT_SOCK: u8 = 12;
 
 /// glibc's `struct dirent`: `d_name` starts at byte 19 and holds at most
-/// 255 bytes and the NUL; the library's `_dirent_linux` is 280 bytes.
+/// 255 bytes and the NUL; the library's `_DirentLinux` is 280 bytes.
 const DIRENT_NAME_OFFSET: usize = 19;
 const DIRENT_SIZE: usize = 280;
 

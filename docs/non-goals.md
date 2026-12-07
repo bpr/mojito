@@ -288,8 +288,10 @@ spelling that runs, given beside it.
   sibling is "not a compile-time constant here". Spell the binders at the
   call. A local alias with an origin hole runs, through an indirect call
   where the pin calls directly (formerly R2641, R2642).
-- An origin binder with a default (`[o: ImmOrigin = ImmutAnyOrigin]`) is
-  refused at its declaration as unsupported (formerly R2648).
+- An origin binder with a default (`[o: ImmOrigin = ImmAnyOrigin]`) is
+  refused at its declaration as unsupported (formerly R2648). The pin's
+  `std.ffi._null`, whose `origin` defaults to `MutUntrackedOrigin`, is not
+  bundled for it.
 - A static method does not bind its struct's origin binders from its
   arguments: `V.mk(Pointer(to=y))` is "no overload matches". Spell
   `V[origin_of(y)].mk(…)` (formerly R2649).

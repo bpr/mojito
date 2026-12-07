@@ -23,12 +23,12 @@ def total(s: Span[Int, _]) -> Int:
 def main():
     var x = 1
     print(Q[origin_of(x)](4).mutable())
-    print(Q[ImmutAnyOrigin](5).mutable())
+    print(Q[ImmAnyOrigin](5).mutable())
     print(Q[MutAnyOrigin](6).mutable())
-    print(Q[origin_of(x)](4).get(), Q[ImmutAnyOrigin](5).get())
+    print(Q[origin_of(x)](4).get(), Q[ImmAnyOrigin](5).get())
     var xs = [1, 2, 3]
     var m = Span(xs)
-    var i = Span[Int, ImmutAnyOrigin](xs)
+    var i = Span[Int, ImmAnyOrigin](xs)
     print(len(m), len(i), m[0], i[2])
     print(total(m), total(i))
     _ = xs^

@@ -170,8 +170,8 @@ lang_item_table! {
         ImmUntrackedOrigin => "std.origin", "ImmUntrackedOrigin", Comptime;
         MutUntrackedOrigin => "std.origin", "MutUntrackedOrigin", Comptime;
         OriginSet => "std.origin", "OriginSet", Comptime;
-        LitOriginTypeOfMut => "std.origin", "_lit_origin_type_of_mut", Comptime,
-            "__module$std$origin$_lit_origin_type_of_mut";
+        LitOriginTypeOfMut => "std.origin", "_LitOriginTypeOfMut", Comptime,
+            "__module$std$origin$_LitOriginTypeOfMut";
         TString => "std.format.tstring", "TString", Struct;
         Span => "std.span", "Span", Struct;
         StringSpan => "std.string", "StringSpan", Struct;

@@ -23,13 +23,18 @@
 # - the `ref base` overload of `_get_ref_with_unsafe_interior_origin`: its
 #   body's `comptime res_origin = origin_of(base)...` reads `origin_of` as
 #   a compile-time value (R2392).
-# - `unsafe_as_noalias` and `_as_origin_superset`: `where O.contains[…]`
-#   (R2381).
-# - `unsafe_dangling`'s `CurrentPlugin.unsafe_dangling_fn` branch: the
-#   hook's type is not bundled.
+# - `_as_origin_superset`: `where target_origin.contains[…]` (R2381).
+# - `unsafe_as_noalias`: the compiler has no `pop.noalias_pointer_cast`.
+# - the free `unsafe_cast` and `pointer_to_int` helpers: they bitcast an
+#   `Optional[Pointer]` as a bare pointer, which assumes the null-address
+#   niche the absent `UnsafeSingleNicheable` conformance provides.
 # - `NicheStorage`, `write_niche`, `isa_niche`, the `DevicePassable`
 #   members, and the `PythonObject` downcast initializer: their traits and
 #   `PythonObject` are not bundled.
+# Upstream's `__accesses(none …)` result clauses are absent (R2959); the
+# subscripts, comparisons, `__sub__`, and `offset_from` keep
+# `@__unsafe_nested_origins_read_only` in their place.
+# `@__transparent_wrapper` on the struct is absent (R2957).
 # `@stable` and `@deprecated` on each alias are omitted, since a decorator
 # may not precede a `comptime` declaration yet (R1925), so the three
 # `Optional*Pointer` aliases do not warn as the pin does.
@@ -226,12 +231,6 @@ struct Pointer[
     ]
     """The underlying pointer type."""
 
-    comptime _with_origin[
-        with_mut: Bool, //, with_origin: Origin[mut=with_mut]
-    ] = Pointer[
-        mut=with_mut, Self.T, with_origin, address_space=Self.address_space
-    ]
-
     var _mlir_value: Self._mlir_type
     """The underlying pointer."""
 
@@ -389,7 +388,7 @@ struct Pointer[
             base_origin: The origin of the value that owns the interior storage.
         """
         comptime res_origin = base_origin._get_owned_interior[name]
-        comptime ref_type = __mlir_type[
+        comptime RefType = __mlir_type[
             `!lit.ref<`,
             Self.T,
             `, `,
@@ -400,7 +399,7 @@ struct Pointer[
         ]
         return __get_litref_as_mvalue(
             __mlir_op.`lit.ref.from_pointer`[
-                _type=ref_type, name="(pointer pointee)".value
+                _type=RefType, name="(pointer pointee)".value
             ](self._mlir_value)
         )
 
@@ -484,7 +483,7 @@ struct Pointer[
         Returns:
             True if the two pointer addresses are equal and False otherwise.
         """
-        return Int(self) == Int(rhs)
+        return self.__int__() == rhs.__int__()
 
     @__unsafe_nested_origins_read_only
     @inline(.nodebug)
@@ -498,7 +497,7 @@ struct Pointer[
         Returns:
             True if the two pointers are equal and False otherwise.
         """
-        return Int(self) == Int(rhs)
+        return self.__int__() == rhs.__int__()
 
     @__unsafe_nested_origins_read_only
     @inline(.nodebug)
@@ -545,7 +544,7 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) < Int(rhs)
+        return self.__int__() < rhs.__int__()
 
     @__unsafe_nested_origins_read_only
     @inline(.nodebug)
@@ -558,7 +557,7 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) < Int(rhs)
+        return self.__int__() < rhs.__int__()
 
     @__unsafe_nested_origins_read_only
     @inline(.nodebug)
@@ -575,7 +574,7 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) <= Int(rhs)
+        return self.__int__() <= rhs.__int__()
 
     @__unsafe_nested_origins_read_only
     @inline(.nodebug)
@@ -589,7 +588,7 @@ struct Pointer[
         Returns:
             True if this pointer represents a lower address and False otherwise.
         """
-        return Int(self) <= Int(rhs)
+        return self.__int__() <= rhs.__int__()
 
     @__unsafe_nested_origins_read_only
     @inline(.nodebug)
@@ -606,7 +605,7 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) > Int(rhs)
+        return self.__int__() > rhs.__int__()
 
     @__unsafe_nested_origins_read_only
     @inline(.nodebug)
@@ -620,7 +619,7 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) > Int(rhs)
+        return self.__int__() > rhs.__int__()
 
     @__unsafe_nested_origins_read_only
     @inline(.nodebug)
@@ -638,7 +637,7 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) >= Int(rhs)
+        return self.__int__() >= rhs.__int__()
 
     @__unsafe_nested_origins_read_only
     @inline(.nodebug)
@@ -653,7 +652,7 @@ struct Pointer[
             True if this pointer represents a higher than or equal address and
             False otherwise.
         """
-        return Int(self) >= Int(rhs)
+        return self.__int__() >= rhs.__int__()
 
     @inline(.always)
     def __int__(self) -> Int:
@@ -729,7 +728,7 @@ struct Pointer[
         comptime assert (
             size_of[Self.T]() > 0
         ), "offset_from() requires a non-zero-sized pointee type"
-        var byte_diff = Int(self) - Int(other)
+        var byte_diff = self.__int__() - other.__int__()
         debug_assert(
             byte_diff % size_of[Self.T]() == 0,
             "pointer difference is not a multiple of the element size",
@@ -769,13 +768,28 @@ struct Pointer[
         # initializing it first! The pointer is not null but isn't valid either!
         ```
         """
-        comptime alignment = align_of[Self.T]()
-        return Self(unsafe_from_address=alignment)
+        return Self(unsafe_from_address=align_of[Self.T]())
 
     @__allow_legacy_custom_self_type
     @inline(.always)
     def unsafe_free(self: MutPointer[Self.T, ...]):
-        """Frees the memory referenced by the pointer."""
+        """Frees memory allocated with `unsafe_alloc()`.
+
+        Do not use this method to free storage allocated with `alloc()`.
+        Release that storage with `dealloc()`: pass the `Allocation`, or
+        rebuild one from a leaked pointer with
+        `ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(layout)`.
+
+        Safety:
+
+        - The pointer must be the address that `unsafe_alloc()` returned, not
+          an offset into that allocation, and must not have been freed
+          already.
+        - This method frees unconditionally. For a zero-sized `Self.T`,
+          `alloc()` returns a dangling sentinel that `dealloc()` never frees,
+          so calling this method on it is an invalid free.
+        - The pointer must not be read or written after this call.
+        """
         _free(self)
 
     @always_inline("builtin")

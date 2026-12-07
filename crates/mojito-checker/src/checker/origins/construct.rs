@@ -160,7 +160,7 @@ pub(in crate::checker) fn bracket_mutable_binders<'a>(
 /// and their `mut=` binders, spelled as upstream spells it: a `mut=` binder
 /// `m` no bracket (`value_bound`), default, or bound sibling decides by its
 /// name; a bare `o: Origin`'s implicit one as `mut`; a raw binder `r` (`r:
-/// _lit_origin_type_of_mut[m]`) as `origin_of(r)`; and any other origin
+/// _LitOriginTypeOfMut[m]`) as `origin_of(r)`; and any other origin
 /// binder as its type's implicit `origin_of(_mlir_origin)`. An origin
 /// binder is bound when `origin_bound` holds of it, and a raw one also when
 /// the sibling naming it as its `_mlir_origin` is. An `OriginSet` binder

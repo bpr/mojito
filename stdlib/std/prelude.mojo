@@ -78,6 +78,7 @@ from std.builtin.int_literal import IntLiteral
 from std.builtin.float_literal import FloatLiteral
 from std.origin import (
     AnyOrigin,
+    ImmAnyOrigin,
     ImmutAnyOrigin,
     ImmOrigin,
     MutAnyOrigin,

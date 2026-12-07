@@ -12,7 +12,7 @@
 from std.collections.array import Array
 from std.reflection.type_info import _unqualified_type_name
 from std.span import Span
-from std.string import String, StringSlice
+from std.string import String, StringSpan
 from std.range import range
 
 comptime FLUSHING_WRITE_BUFFER_BYTES = 4096
@@ -132,7 +132,7 @@ struct _FlushingWriteBuffer[
 
     def flush(mut self):
         self.writer[].write_string(
-            StringSlice(
+            StringSpan(
                 unsafe_from_utf8=Span(
                     unsafe_ptr=self.data.unsafe_ptr(), length=self.pos
                 )
@@ -140,7 +140,7 @@ struct _FlushingWriteBuffer[
         )
         self.pos = 0
 
-    def write_string(mut self, string: StringSlice):
+    def write_string(mut self, string: StringSpan):
         var len_bytes = string.byte_length()
         # If span is too large to fit in buffer, write directly and return
         if len_bytes > Int(Self.capacity_bytes):

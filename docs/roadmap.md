@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2965**.
+Next free ID: **R2969**.
 
 ## Ordered Work
 
@@ -405,7 +405,7 @@ stores in R2866–R2874, one entry per slice of
   initializer applied to an explicit `AnyOrigin` gives a `ref.make` a
   `Pointer` register**
 
-  `Named[Int, ImmutAnyOrigin]("k", x)` over a local `x` fails MIR
+  `Named[Int, ImmAnyOrigin]("k", x)` over a local `x` fails MIR
   verification with "MakeRef destination has non-reference-capability type
   Pointer[Int, ImmUnsafeAnyOrigin]", where the pin prints `k=5` for
   `print(n)`.
@@ -1448,7 +1448,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     overloads are the `checker/rebind.rs` builtin.
   - The pin's library spells the clause 51 times, in `none`, `imm`, and
     multi-origin forms (`__accesses(none Self.origin, none rhs.origin)`),
-    mostly on `Pointer` and `Span` members (R2919).
+    mostly on `Pointer` and `Span` members, whose headers
+    (`stdlib/std/memory/pointer.mojo`, `stdlib/std/span.mojo`) list them.
   - Probe: the pin's `StringSpan.__eq__` and `__ne__` declare
     `__accesses(imm Self.origin)` where they carried the decorator, which
     the bundled `StringSpan` (`stdlib/std/string.mojo`) lacks.
@@ -1484,6 +1485,12 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `c == s.as_c_string_span()`, which the pin rejects.
   - A fixture whose program the pin now refuses moves to
     `assets/ownership_error`.
+  - Probe: `Allocation.unsafe_ptr` (`stdlib/std/memory/alloc.mojo`)
+    spells its result `origin_of(self)._get_owned_interior["element"]`,
+    where the pin's reads `Self._InteriorOrigin[origin_of(self)]` over
+    `comptime _InteriorOrigin[origin: Origin]`. Through that alias the
+    pointer's origin has unknown mutability, which the library does not
+    package with (found while landing R2919, 2026-12-07).
   - Depends on nothing.
   - Model: Fable, Planned.
 
@@ -2754,7 +2761,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: the struct slot above, inside `def f[o: MutOrigin](ref[o] x:
     Int)`.
   - Probe: `var a: Pointer[Int, Origin[_mlir_origin=r]()]` in `def g[r:
-    _lit_origin_type_of_mut[False]](x: Int)` is "type mismatch for
+    _LitOriginTypeOfMut[False]](x: Int)` is "type mismatch for
     Pointer origin … found a runtime value"; the pin runs it.
   - Found while landing R2386 (2026-11-19).
   - Depends on nothing.
@@ -4289,6 +4296,31 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     and `def(var x: Int) thin -> F[3] = F[3].__init__` over a parametric
     `@fieldwise_init struct F[n: Int]` does too, where the pin runs both
     (found while landing R1794, 2026-11-08).
+  - Probe: `CompilationTarget.unsupported_target_error`
+    (`stdlib/std/sys/info.mojo`) spells its lambda `lambda (var n: String)`
+    where the pin's takes `n: String`, which `Optional.map`'s `def(var
+    Self.T) -> To` bound rejects here (found while landing R2919,
+    2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2965 A trait default whose `Some[def(...)]` parameter names an
+  associated type cannot be called on a conformer**
+
+  A trait default taking `folder: Some[def(var A, var Self.Element) ->
+  A]` checks, but `K(4).go(0, add)` on a conformer whose `Element` is `Int`
+  is "no overload matches the supplied arguments", where the pin runs it.
+  - The same default over `Some[def(var A, var Int) -> A]` runs, and so
+    does a struct method naming `Self.Element` in the same bound.
+  - The conformer's wrapper forwards through its trait's member
+    (`forwarding_statement`, `checker/trait_defaults.rs`), and the
+    resolved signature (`requirement_at`, `checker/traits.rs`) copies the
+    requirement's `declared` binders without resolving the associated
+    type inside a hidden `Some` binder's callable bound.
+  - Probe: upstream's `Iterator.fold`, which `stdlib/std/iter.mojo` does
+    not declare for it. Declared, every bundled conformer's call is "no
+    overload matches", and the library does not package.
+  - Found while landing R2919 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -7624,6 +7656,24 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2966 A `_` hole over a binder whose type has its own infer-only
+  parameter leaves that parameter undefined**
+
+  `comptime HookFor = DefaultHooks[_]`, over `struct DefaultHooks[target:
+  Target]` where `struct Target[n: Int = 1, //]`, stops the program with
+  "Undefined variable '$n_target'" at `Default.HookFor[Target()]`, where
+  the pin prints the member.
+  - The same alias over a `Target` without parameters runs.
+  - The hole's binder takes `target`'s type, whose infer-only `n` binder
+    is renamed `$n_target` and never declared beside it.
+  - Probe: upstream's `DefaultPlugin.HookFor = DefaultPluginHooks[_]`
+    (`stdlib/std/_plugin/_trait.mojo`), over `CompilationTarget[_mlir_value:
+    _TargetType = _current_target(), //]`. The bundle spells
+    `HookFor[target: CompilationTarget] = DefaultPluginHooks[target]`.
+  - Found while landing R2919 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 ### Behavioral Divergences From The Pinned Mojo *(recurring — reopens at every nightly re-pin)*
 
 Track: `divergences`.
@@ -8908,6 +8958,9 @@ Track: `divergences`.
   - An API shape change with display and iteration fallout across every
     `split` caller.
   - Ledger name: `split-returns-owned-strings`.
+  - Probe: `Path.parts()` (`stdlib/std/pathlib/path.mojo`) returns
+    `String`s for it, where the pin's returns views of the path (found
+    while landing R2919, 2026-12-07).
   - Depends on nothing.
   - Model: Fable, Planned.
 
@@ -12772,6 +12825,23 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Planned.
 
+- [ ] **R2967 The checker reads two of the pin's MLIR spellings in the
+  bundled library only in their older form**
+
+  The checker matches the `__mlir_attr` and `__mlir_op` shapes the library
+  spells against fixed patterns, and two of the pin's no longer match.
+  - Probe: `size_of` and `align_of` (`stdlib/std/sys/info.mojo`) type their
+    `#kgen.param.expr<get_sizeof, …>` and `get_alignof` attributes `:
+    index`, where the pin's are `: !kgen.scalar<index>`. The layout-query
+    shape in `checker/constraints.rs` accepts only `index`.
+  - Probe: `_RegisterPackType`'s `pop.call_llvm_intrinsic`
+    (`stdlib/std/sys/intrinsics.mojo`) omits the pin's
+    `expandPackOperandIdx` attribute, which the attribute match in
+    `checker/method_calls/llvm_intrinsic.rs` rejects.
+  - Found while landing R2919 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 ### Grow The CPU Standard Library *(demand-first)*
 
 Track: `stdlib`.
@@ -12818,15 +12888,6 @@ residue found inside a task moves to the task that owns its fix.
     raise e`.
   - Depends on R2093.
   - Model: Opus, Planned.
-
-- [ ] **R2919 The bundled `memory`, `ffi`, `io`, `os`, `sys`, and remaining
-  modules are not diffed against the `ef5ce7a4dd` pin**
-
-  The same review as R2917, over every other bundled module.
-  - `memory/pointer.mojo`, `ffi/__init__.mojo`, `sys/info.mojo`,
-    `memory/memory.mojo`, `io/io.mojo`, and `io/file.mojo` moved the most.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2960 `std.math` lacks the pin's three-argument integral `pow`**
 
@@ -13655,6 +13716,21 @@ residue found inside a task moves to the task that owns its fix.
     `target_get_field`'s `endianness` field. Add it, read from the data
     layout's leading `e`/`E`, together with `reads_field`.
   - Restore the `std.sys` re-exports of all three.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2968 `CompilationTarget.is_gpu` and `is_accelerator` read the
+  target triple, where the pin's match the plugin's `device_kind`**
+
+  Upstream's plugin hooks declare `device_kind`, a `TargetDeviceKind`
+  union with `cpu()`, `gpu()`, and `other(StaticString, Bool)` cases, and
+  `CompilationTarget.device_kind()`, `is_gpu`, and `is_accelerator` match
+  on it. The bundle has none of these.
+  - Port `TargetDeviceKind` and the required hook into
+    `stdlib/std/_plugin/_trait.mojo`, `DefaultPluginHooks.device_kind`,
+    and the `comptime match` bodies in `stdlib/std/sys/info.mojo`.
+  - `device_kind_label` waits on R1756's lifted `comptime if`.
+  - Found while landing R2919 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

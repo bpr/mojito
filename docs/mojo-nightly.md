@@ -32,9 +32,9 @@ worktree are no longer used.
 
 The window covers the unaudited `e6e596ce2c` pin and everything after it,
 about 2,550 upstream commits. Its evidence is the 747 lines the 1.3.0
-nightly changelog gained. The stdlib diff of the bundled `builtin`,
-`simd`, `math`, `collections`, and string modules is read (2026-12-07);
-the rest are not yet (R2919). Every language item below was probed on
+nightly changelog gained. The stdlib diff of every bundled module is
+read (2026-12-07): what needs compiler work is filed (R189, R2033, R2922,
+R2965, R2966, R2967, R2968). Every language item below was probed on
 both compilers; the probes are under `target/probes/repin/` of the re-pin
 session and are restated in each entry.
 

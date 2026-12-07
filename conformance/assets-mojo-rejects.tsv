@@ -77,7 +77,7 @@
 # Diffing `builtin`, `simd`, and `math` against the pin (R2917) cleared its
 # two `ledgered` rows, and dropping `isParamPack` moved
 # `variadic_pack_pointer_maps` past its MLIR type to the `llvm.ctpop` call.
-# swept-count	2073
+# swept-count	2075
 fixture	family	first-error
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'
@@ -88,21 +88,13 @@ assets/ok/hasher_user_conformer.mojo	hasher-protocol	error: 'SumHasher' does not
 assets/ok/initializer_list_keyword_entries.mojo	ledgered	error: no matching function in initialization
 assets/ok/kgen_string_runtime.mojo	ledgered	error: no matching function in initialization
 assets/ok/layout_allocation.mojo	layout-alignment	error: no matching function in initialization
-assets/ok/lit_ref_mlir_origin_type.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/loan_beside_owner_access.mojo	ledgered	error: use of invalidated interior reference 'l["element"]'
 assets/ok/mlir_pop_array_gep.mojo	ledgered	error: 'pop.array.gep' op operand #1 must be !kgen.scalar<index>, but got 'index'
 assets/ok/mlir_pop_array_operand_bits.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/mlir_simd_lane_ops.mojo	ledgered	error: 'pop.simd.extractelement' op operand #1 must be !kgen.scalar<index>, but got 'index'
-assets/ok/origin_alias_binder_mutability.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
-assets/ok/origin_alias_binder_struct_instance.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
-assets/ok/origin_binder_implicit_raw_binder.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
-assets/ok/origin_parameterized_member_application.mojo	ledgered	error: 'Pointer[Int, origin_of(x)]' value has no attribute '_with_origin'
-assets/ok/origin_raw_binder_hole_parameter.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/pointer_field_reborrow_read.mojo	ledgered	error: use of invalidated interior reference 'data["element"]'
 assets/ok/pointer_to_owner_twice.mojo	ledgered	error: use of invalidated interior reference 'xs["element"]'
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	ledgered	error: no matching function in initialization
-assets/ok/refined_out_self_origin_binder_first.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
-assets/ok/result_initializer_origin_binder.mojo	ledgered	error: package 'origin' does not contain '_lit_origin_type_of_mut'
 assets/ok/span_pointer_construction.mojo	ledgered	error: no matching function in initialization
 assets/ok/std_plugin_hooks.mojo	ledgered	error: parameter 'op' has '_UnaryMathOp' type, but value has type 'StringLiteral["sqrt"]'
 assets/ok/string_inline_form.mojo	ledgered	error: use of invalidated interior reference 's["bytes"]'

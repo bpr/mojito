@@ -1,14 +1,17 @@
 """Provides APIs to read and write files: `FileHandle`, which owns a
 `FileDescriptor`, and `open`. Both are prelude names, as upstream. The
-methods raise `Error` where upstream's raise `IOError` (roadmap R2954)."""
+methods raise `Error` where upstream's raise `IOError` (roadmap R2954).
+`_platform_read` and `_platform_write` request the whole length, since
+upstream's `cap_io_length` caps it only on macOS."""
 
 from std.collections.list import List
 from std.ffi import c_int, c_size_t, c_ssize_t, external_call
+from std.sys import size_of
 from std.os import SEEK_SET, abort, makedirs
 from std.os.path import dirname
 from std.os.pathlike import PathLike as stdPathLike
-from std.span import Span
-from std.string import String, StringSlice, StringSpan
+from std.span import ImmSpan, MutSpan, Span
+from std.string import String, StringSpan
 from std.sys._libc_errno import get_errno
 from std.builtin.len import len
 from std.format import Writable
@@ -111,10 +114,7 @@ struct FileHandle(Movable, Writer):
         var num_read = 0
         while True:
             # A partial read is possible; EOF reads zero bytes.
-            var chunk_bytes_to_read = len(result) - num_read
-            var chunk_bytes_read = external_call["read", c_ssize_t](
-                fd._value, result.unsafe_ptr().unsafe_offset(num_read), chunk_bytes_to_read
-            )
+            var chunk_bytes_read = _platform_read(fd, Span(result)[num_read:])
             if chunk_bytes_read < 0:
                 var err = get_errno()
                 raise Error(String("Failed to read from file: ") + String(err))
@@ -139,9 +139,7 @@ struct FileHandle(Movable, Writer):
 
     def write_once(mut self, bytes: Span[Byte, _]) raises -> Int:
         var fd = self._get_raw_fd()
-        var bytes_written = external_call["write", c_ssize_t](
-            fd._value, bytes.unsafe_ptr(), len(bytes)
-        )
+        var bytes_written = _platform_write(fd, bytes)
         if bytes_written < 0:
             var err = get_errno()
             raise Error(String("Failed to write to file: ") + String(err))
@@ -161,9 +159,7 @@ struct FileHandle(Movable, Writer):
         var total_written = 0
         while total_written < len(bytes):
             var fd = self._get_raw_fd()
-            var bytes_written = external_call["write", c_ssize_t](
-                fd._value, bytes.unsafe_ptr().unsafe_offset(total_written), len(bytes) - total_written
-            )
+            var bytes_written = _platform_write(fd, bytes[total_written:])
             if bytes_written < 0:
                 abort("write() syscall failed")
             if bytes_written == 0:
@@ -185,8 +181,8 @@ struct FileHandle(Movable, Writer):
         var total_written = 0
         while total_written < len:
             var current_ptr = ptr.unsafe_offset(total_written)
-            var bytes_written = external_call["write", c_ssize_t](
-                fd._value, current_ptr, len - total_written
+            var bytes_written = _platform_write(
+                fd, Span(unsafe_ptr=current_ptr, length=len - total_written)
             )
             if bytes_written < 0:
                 var err = get_errno()
@@ -202,5 +198,42 @@ struct FileHandle(Movable, Writer):
         return self._fd._value
 
 
-def open[PathLike: stdPathLike](path: PathLike, mode: StringSlice) raises -> FileHandle:
+def open[PathLike: stdPathLike](path: PathLike, mode: StringSpan) raises -> FileHandle:
     return FileHandle(path.__fspath__(), mode)
+
+
+def _platform_write(fd: RawFileDescriptor, bytes: ImmSpan[Byte, _]) -> c_ssize_t:
+    """Writes up to `len(bytes)` bytes to `fd` with a single `write` call.
+
+    Args:
+        fd: The file descriptor to write to.
+        bytes: The bytes to write.
+
+    Returns:
+        The number of bytes written, or -1 on error with `errno` set.
+    """
+    return external_call["write", c_ssize_t](
+        fd._value, bytes.unsafe_ptr(), len(bytes)
+    )
+
+
+def _platform_read[
+    dtype: DType
+](fd: RawFileDescriptor, buffer: MutSpan[Scalar[dtype], _]) -> c_ssize_t:
+    """Reads up to `len(buffer) * size_of[dtype]()` bytes from `fd` into
+    `buffer` with a single `read` call.
+
+    Parameters:
+        dtype: The element type of the buffer.
+
+    Args:
+        fd: The file descriptor to read from.
+        buffer: The buffer to read into.
+
+    Returns:
+        The number of bytes read, 0 at end of file, or -1 on error with
+        `errno` set.
+    """
+    return external_call["read", c_ssize_t](
+        fd._value, buffer.unsafe_ptr(), len(buffer) * size_of[dtype]()
+    )

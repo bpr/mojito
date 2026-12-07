@@ -1,9 +1,9 @@
 # Upstream's `!lit.origin<mut>` and `!lit.ref<T, origin._mlir_origin[, 0]>`
-# spellings: `_lit_origin_type_of_mut[mut]` (std.origin's private alias, and
+# spellings: `_LitOriginTypeOfMut[mut]` (std.origin's private alias, and
 # a program's own copy) types a value parameter over a fixed or a symbolic
 # mutability, and a struct's `comptime` names the `!lit.ref` to `T` under its
 # origin parameter, read through a function binder or a place's origin.
-from std.origin import _lit_origin_type_of_mut
+from std.origin import _LitOriginTypeOfMut
 
 comptime _L[mut: Bool] = __mlir_type[`!lit.origin<`, mut._mlir_value, `>`]
 
@@ -12,7 +12,7 @@ struct Fixed[o: _L[True]]:
     pass
 
 
-struct Symbolic[m: Bool, o: _lit_origin_type_of_mut[m], //]:
+struct Symbolic[m: Bool, o: _LitOriginTypeOfMut[m], //]:
     pass
 
 

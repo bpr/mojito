@@ -20,5 +20,5 @@ struct B[so: ImmOrigin](Reads):
 
 def main():
     var y = 3
-    var b = B[ImmutAnyOrigin]()
+    var b = B[ImmAnyOrigin]()
     print(b.both(Pointer(to=y), Pointer(to=y)))

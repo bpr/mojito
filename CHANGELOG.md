@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Every remaining bundled module follows the `ef5ce7a4dd` pin's library
+  diff: `Span` is conditionally `Equatable` with `unsafe_origin_cast`,
+  `StaticTuple` is conditionally `Writable`, `Path.devnull()` and
+  `FileHandle`'s `_platform_read`/`_platform_write` are the pin's,
+  `ImmutAnyOrigin` is the deprecated spelling of `ImmAnyOrigin`, and
+  `_lit_origin_type_of_mut`, `_c_stat`, `_dirent_linux`, and
+  `Pointer._with_origin` take the pin's names or are gone. `std._libc`
+  gains the pin's time, memory-map, and descriptor constants, `c_pid_t` is
+  `c_int`, and `tempfile`'s `_rmtree` no longer follows a symbolic link. A
+  trait default whose `raises E` names its own parameter is now inherited.
+  Eight fixtures the pin rejected compile there again (R2919).
 - The bundled `collections` and string modules follow the `ef5ce7a4dd`
   pin's library diff: `Array(fill_with=…)` unrolls batches of stores over
   the new `std.math.align_down`/`align_up`, and it and

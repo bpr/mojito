@@ -801,7 +801,7 @@ fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings
             }
         }
         // A raw origin's symbolic mutability reads the bound `Bool`
-        // (`_lit_origin_type_of_mut[m]` is `!lit.origin<m>`).
+        // (`_LitOriginTypeOfMut[m]` is `!lit.origin<m>`).
         TyKind::LitOrigin(mutability) => TyKind::LitOrigin(
             mutability
                 .try_map(|mutability| context.replace(mutability, bindings))

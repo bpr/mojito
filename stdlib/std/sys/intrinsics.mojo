@@ -4,9 +4,13 @@
 # `mojito_types::llvm_intrinsic::LlvmIntrinsic`'s; a reached call of any
 # other is rejected when its instance is elaborated.
 #
-# The body is upstream's. `_RegisterPackType`, `expect`, `likely`, `unlikely`, and `assume` are
-# upstream's, verbatim: the first's `!kgen.struct` field is Mojito's
-# compiler-private tuple storage of the same elements.
+# The body is upstream's but for the `expandPackOperandIdx` attribute of
+# its `pop.call_llvm_intrinsic`, which the checker does not take (R2967):
+# the op expands the one loaded pack among its operands.
+# `_RegisterPackType`, `expect`, `likely`, `unlikely`, and `assume` are
+# upstream's, verbatim but for `_RegisterPackType`'s
+# `@__transparent_wrapper` (R2957): the first's `!kgen.struct` field is
+# Mojito's compiler-private tuple storage of the same elements.
 # Omitted: the gather, scatter, masked load and store, prefetch, and GPU
 # intrinsics.
 """Defines intrinsics.

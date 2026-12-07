@@ -16,6 +16,15 @@
 # mutation during iteration lazily invalidates the iteration generation, and
 # `keys`/`values`/`items` return self-iterable, non-indexable borrowing
 # views that hold a loan on their source while they live.
+#
+# `Iterator` declares upstream's `bounds` default. Its `nth`, `count`,
+# `reduce`, and `fold` defaults are not declared: `nth` and `count` assert
+# `conforms_to(Self.Element, Deinitable)` over a projection (R792, R2091),
+# `nth` and `reduce` return `Optional[Self.Element]` (R2090), and a
+# conformer cannot be called through `fold`, whose `Some[def(...)]` bound
+# names `Self.Element` (R2965). `filter` is not declared, since its
+# `_FilterIterator` and both overloads bound the element by `conforms_to`
+# over a projection (R792).
 
 from std.builtin.rebind import rebind_var
 from std.collections.optional import Optional

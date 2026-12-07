@@ -188,8 +188,8 @@ fn parameter_packs(sig: &MethodSig) -> impl Iterator<Item = bool> + '_ {
 /// witness `Comparable.__lt__(self, rhs: Self)`, and the reverse.
 pub(super) fn method_satisfies_requirement(got: &MethodSig, required: &MethodSig) -> bool {
     let mut got_shape = canonical_method_shape(got);
+    let got_error = got_shape.error.take();
     got_shape.raises = false;
-    got_shape.error = None;
     got_shape.overload = None;
     got_shape.required.clone_from(&required.required);
     got_shape.defaults.clone_from(&required.defaults);
@@ -212,8 +212,8 @@ pub(super) fn method_satisfies_requirement(got: &MethodSig, required: &MethodSig
         got_shape.names[..positional].clone_from_slice(&required.names[..positional]);
     }
     let mut required_shape = canonical_method_shape(required);
+    let required_error = required_shape.error.take();
     required_shape.raises = false;
-    required_shape.error = None;
     required_shape.overload = None;
     if got_shape != required_shape {
         return false;
@@ -224,7 +224,10 @@ pub(super) fn method_satisfies_requirement(got: &MethodSig, required: &MethodSig
     if !required.raises {
         return false;
     }
-    got.error == required.error
+    // A typed error naming the method's own type parameter (`raises E`)
+    // compares by that parameter's canonical slot, as the other signature
+    // types do.
+    got_error == required_error
 }
 
 /// `requirement`, a trait method's signature, with each of its own origin

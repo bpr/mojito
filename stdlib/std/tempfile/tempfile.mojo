@@ -8,6 +8,7 @@ from std.format import Writable
 from std.format._utils import _FlushingWriteBuffer
 from std.os import SEEK_SET, abort, getenv, listdir, mkdir, remove, rmdir, sep
 from std.span import Span
+from std.string import String, StringSpan
 from std.os.path import exists, isdir, isfile, islink, join
 from std.pathlib import cwd
 from std.range import range
@@ -65,10 +66,10 @@ def _candidate_tempdir_list() -> List[String]:
     return dirlist^
 
 
-def _try_to_create_file(dir: String) -> Bool:
+def _try_to_create_file(dir: StringSpan) -> Bool:
     for _ in range(TMP_MAX):
         var name = _get_random_name()
-        var filename = join(dir, name)
+        var filename = join(String(dir), name)
         # Never overwrite an existing file.
         if exists(filename):
             continue
@@ -110,9 +111,9 @@ def gettempdir() -> Optional[String]:
 def mkdtemp(
     suffix: String = "", prefix: String = "tmp", dir: Optional[String] = None
 ) raises -> String:
-    var final_dir = String("")
-    if dir:
-        final_dir = dir.value().copy()
+    var final_dir: String
+    if case .some(dir) = dir:
+        final_dir = dir
     else:
         final_dir = _get_default_tempdir()
     for _ in range(TMP_MAX):
@@ -134,13 +135,14 @@ def _rmtree(path: String, ignore_errors: Bool = False) raises:
         raise Error(String("`path`can not be a symbolic link: ") + path)
     for file_or_dir in listdir(path):
         var curr_path = join(path, file_or_dir)
-        if isfile(curr_path):
+        # A link or a file is unlinked; a directory is removed recursively.
+        if islink(curr_path) or isfile(curr_path):
             try:
                 remove(curr_path)
             except e:
                 if not ignore_errors:
                     raise e
-            continue
+                continue
         if isdir(curr_path):
             try:
                 _rmtree(curr_path, ignore_errors)
@@ -157,8 +159,15 @@ def _rmtree(path: String, ignore_errors: Bool = False) raises:
 
 struct TemporaryDirectory:
     """Temporary directory that cleans up automatically: created on
-    construction, removed with its contents when the context exits (even on
-    an error; `ignore_cleanup_errors=True` suppresses cleanup failures)."""
+    construction, removed with its contents when the context exits.
+
+    The directory and all its contents are removed on exit, even if an error
+    occurs inside the context. Such an error is discarded as long as cleanup
+    succeeds. Set `ignore_cleanup_errors=True` to suppress cleanup failures;
+    errors raised inside the context are then discarded even when the
+    directory can't be fully removed. Use `try` inside the context when you
+    need to handle or report an error.
+    """
 
     var name: String
     var _ignore_cleanup_errors: Bool

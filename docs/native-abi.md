@@ -490,7 +490,7 @@ the checked scalar width to the C width and results back to the destination
 register's width; a `CStringSpan` operand passes its single pointer field.
 None of this is part of the runtime contract table, so it does not move the
 ABI version; the `errno`, buffer, and return conventions the VM reproduces
-are libc's own. Structs a callee fills (`_c_stat`) rely on the declaration-
+are libc's own. Structs a callee fills (`_CStat`) rely on the declaration-
 order layout rule above matching glibc's x86-64 `struct stat`.
 
 ## Output

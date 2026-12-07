@@ -6,6 +6,9 @@
 # stays alive while any copy of the view does and structural mutation of
 # the source conflicts. Element access and the strict contiguous sub-slice
 # use current Mojo's strict bounds: violations abort.
+# Upstream's `__accesses(...)` result clauses on `Span` and `_SpanIter`
+# members are absent (R2959): the comparisons keep
+# `@__unsafe_nested_origins_read_only` in their place.
 
 from std.collections.array import Array
 from std.collections.list import List
@@ -94,6 +97,7 @@ Parameters:
 
 struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     Boolable,
+    Equatable where conforms_to(T, Equatable),
     ImplicitlyCopyable,
     Iterable where conforms_to(T, Copyable),
     Movable,
@@ -124,16 +128,18 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
         self._size = length
 
     @inline(.always)
+    @stable(since="1.3")
     @implicit
-    def __init__(out self, ref [Self.origin] list: List[Self.T]):
+    def __init__(out self, ref [Self.origin] list: List[Self.T], /):
         self._data = Pointer[Self.T, origin._get_owned_interior["element"]](
             _mlir_value=list._storage._alloc._ptr._mlir_value
         )
         self._size = len(list)
 
     @inline(.always)
+    @stable(since="1.3")
     @implicit
-    def __init__(out self, ref [Self.origin] array: Array[Self.T, _]):
+    def __init__(out self, ref [Self.origin] array: Array[Self.T, _], /):
         # Upstream's `self._data = array.unsafe_ptr()`: the bundled `_data`
         # names the origin's `element` interior (R1155).
         self._data = array.unsafe_ptr().unsafe_origin_cast[
@@ -155,6 +161,7 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
         self = rebind[Span[Self.T, ImmOrigin(other_origin)]](other)
 
     @always_inline("builtin")
+    @stable(since="1.3")
     def __len__(self) -> Int:
         return self._size
 
@@ -171,6 +178,22 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
 
     def __bool__(self) -> Bool:
         return self._size > 0
+
+    # The `Self` overloads are `Equatable`'s witnesses; the overloads over a
+    # span of any origin compare spans whose origins differ.
+    @__unsafe_nested_origins_read_only
+    @inline(.always)
+    def __eq__(self, rhs_same: Self) -> Bool where conforms_to(
+        Self.T, Equatable
+    ):
+        return self.__eq__(rhs=rhs_same)
+
+    @__unsafe_nested_origins_read_only
+    @inline(.always)
+    def __ne__(self, rhs_same: Self) -> Bool where conforms_to(
+        Self.T, Equatable
+    ):
+        return self.__ne__(rhs=rhs_same)
 
     # Element-wise equality over spans of any origin, reading neither span's
     # nested origins.
@@ -217,6 +240,22 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
             i += 1
         writer.write("]")
 
+    comptime _OriginCastType[target_origin: Origin[mut=Self.mut]] = Span[
+        Self.T, target_origin
+    ]
+
+    # Changes the origin of a span, keeping its element type, mutability, and
+    # length. Casting the origin is unsafe: the caller vouches that the
+    # elements stay live for `target_origin`'s lifetime.
+    @always_inline("builtin")
+    def unsafe_origin_cast[
+        target_origin: Origin[mut=Self.mut]
+    ](self) -> Self._OriginCastType[target_origin]:
+        return {
+            unsafe_ptr = self._data.unsafe_origin_cast[target_origin](),
+            length = self._size,
+        }
+
     # The span's data pointer, carrying the span's own origin (a libc
     # buffer argument).
     @always_inline("builtin")
@@ -228,7 +267,7 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     # keep the underlying List alive.
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return _SpanIter(self, 0)
+        return _SpanIter(0, self)
 
     @inline(.always)
     def __getitem__(ref self, index: Int) -> ref[
@@ -250,6 +289,7 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     # sub-view of the same storage, not a copy. Spans have no strided
     # slicing.
     @inline(.always)
+    @stable(since="1.3")
     def __getitem__(self, slice: ContiguousSlice) -> Self:
         var start = slice.start.or_else(0)
         var end = slice.end.or_else(self._size)
@@ -265,7 +305,6 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
 # interior-generation granularity, so structural mutation of the source
 # during iteration invalidates the yielded references. It iterates itself
 # (upstream's `IteratorType = Self`), so a stored iterator drives a loop.
-@fieldwise_init
 struct _SpanIter[
     mut: Bool, //, T: AnyType, origin: Origin[mut=mut]
 ](Copyable, Iterator where conforms_to(T, Copyable), Sized):
@@ -276,6 +315,11 @@ struct _SpanIter[
 
     var src: Span[Self.T, Self.origin]
     var index: Int
+
+    @inline(.always)
+    def __init__(out self, index: Int, src: Span[Self.T, Self.origin]):
+        self.index = index
+        self.src = src
 
     @inline(.always)
     def __len__(self) -> Int:

@@ -552,7 +552,7 @@ impl<'a> Declared<'a> {
                 }
                 Slot::Unbound => {
                     // An omitted infer-only sibling its type reads (`mut` of
-                    // `_mlir_origin: _lit_origin_type_of_mut[mut]`) is left
+                    // `_mlir_origin: _LitOriginTypeOfMut[mut]`) is left
                     // undetermined with it, so it takes its binder first.
                     for sibling in declared.iter().filter(|sibling| {
                         absent.contains(sibling.name()) && parameter.reads(sibling.name())

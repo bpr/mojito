@@ -2,7 +2,7 @@
 # (`[o: O]`), or spelled with its raw sibling (`o: Origin[mut=m,
 # _mlir_origin=r]`), declares the implicit `mut` and `_mlir_origin` binders
 # just ahead of it, which every instance binds from its origin argument.
-from std.origin import _lit_origin_type_of_mut
+from std.origin import _LitOriginTypeOfMut
 from std.reflection import reflect
 
 comptime O = Origin
@@ -26,7 +26,7 @@ struct B[o: O]:
 
 
 struct S[
-    m: Bool, r: _lit_origin_type_of_mut[m], //, o: Origin[mut=m, _mlir_origin=r]
+    m: Bool, r: _LitOriginTypeOfMut[m], //, o: Origin[mut=m, _mlir_origin=r]
 ]:
     var p: Int
 

@@ -1,8 +1,8 @@
 # A struct's origin-parameterized `comptime` member applied to an origin
 # binds the member's own origin binder: `S.W[origin_of(x)]` is
-# `Pointer[Int, origin_of(x)]`, and the bundled `Pointer._with_origin` and
-# `_OriginCastType` take the applied origin's mutability, in a type
-# annotation and in a `comptime` value alike.
+# `Pointer[Int, origin_of(x)]`, and the bundled `Pointer._OriginCastType`
+# takes the applied origin's mutability, in a type annotation and in a
+# `comptime` value alike.
 
 
 struct S:
@@ -20,10 +20,10 @@ def main():
     var w: type_of(s).W[origin_of(x)] = Pointer(to=x)
     print(w[])
     var p = Pointer(to=x)
-    var q: type_of(p)._with_origin[origin_of(y)] = Pointer(to=y)
+    var q: type_of(p)._OriginCastType[origin_of(y)] = Pointer(to=y)
     print(q[], q.mut)
     comptime Q = type_of(p)._OriginCastType[origin_of(y)]
     var r: Q = Pointer(to=y)
     print(r[], r.mut)
-    var i: type_of(p)._with_origin[ImmOrigin(origin_of(y))] = Pointer(to=y)
+    var i: type_of(p)._OriginCastType[ImmOrigin(origin_of(y))] = Pointer(to=y)
     print(i[], i.mut)

@@ -14,4 +14,4 @@ struct Q[mut: Bool, //, o: Origin[mut=mut]]:
 
 
 def main():
-    print(Q[ImmutAnyOrigin](4).get())
+    print(Q[ImmAnyOrigin](4).get())
