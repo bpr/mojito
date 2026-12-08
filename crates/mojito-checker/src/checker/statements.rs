@@ -5210,6 +5210,7 @@ impl Checker {
         self.borrowed_reference_receivers.borrow_mut().remove(span);
         self.unconsumed_temporaries.borrow_mut().remove(span);
         self.linear_temporaries.borrow_mut().remove(span);
+        self.abandoned_defaults.borrow_mut().remove(span);
         self.raising_iterations.borrow_mut().remove(span);
         self.explicit_destroy_deletability
             .borrow_mut()

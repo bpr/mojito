@@ -114,7 +114,8 @@ impl Checker {
     /// binds its arguments by: each bound slot's effective convention, and
     /// a gathering collector's for each element it gathers
     /// ([`mojito_checked::checked::CheckedCallee::conventions`]), with what each bound
-    /// slot's declaration says of it (`declared`).
+    /// slot's declaration says of it (`declared`), and the defaults it
+    /// abandons ([`Self::record_abandoned_defaults`]).
     pub(super) fn record_call_conventions(
         &self,
         site: &SourceSpan,
@@ -125,11 +126,12 @@ impl Checker {
     ) {
         self.record_at(site.clone()).call_conventions =
             Some(argument_conventions(slots, conventions, declared, gathered));
+        self.record_abandoned_defaults(site, slots, conventions, &declared.bound);
     }
 
     /// What a signature's declaration says of each of its parameters, by
     /// its declared `conventions` and parameter types (`declared`, else
-    /// `bound`).
+    /// `bound`), and the type the call binds it at (`bound`).
     pub(super) fn declared_slots(
         &self,
         conventions: &[Option<ArgConvention>],
@@ -138,6 +140,7 @@ impl Checker {
     ) -> DeclaredSlots {
         DeclaredSlots {
             by_address: self.declared_by_address_slots(conventions, declared, bound),
+            bound: bound.to_vec(),
         }
     }
 
@@ -300,6 +303,38 @@ impl Checker {
                 .borrow_mut()
                 .insert(expr.source_span(), linear);
         }
+    }
+
+    /// Record the call at `span` as abandoning a default it evaluates: an
+    /// omitted argument whose parameter does not own it (`effective`, not
+    /// `var` or `deinit`) and whose bound type (`bound`) the enclosing body
+    /// cannot destroy. Upstream binds the default as the caller's
+    /// temporary, which a borrowing parameter leaves for the caller to
+    /// destroy once the call returns.
+    pub(super) fn record_abandoned_defaults(
+        &self,
+        span: &SourceSpan,
+        slots: &[ArgSlot],
+        effective: &[Option<ArgConvention>],
+        bound: &[Ty],
+    ) {
+        let verdict = slots
+            .iter()
+            .zip(bound)
+            .enumerate()
+            .filter(|(index, (slot, _))| {
+                matches!(slot, ArgSlot::Default)
+                    && !matches!(
+                        effective.get(*index).copied().flatten(),
+                        Some(ArgConvention::Var | ArgConvention::Deinit)
+                    )
+            })
+            .find_map(|(_, (_, ty))| self.destruction_verdict(ty));
+        let mut abandoned = self.abandoned_defaults.borrow_mut();
+        match verdict {
+            Some(linear) => abandoned.insert(span.clone(), linear),
+            None => abandoned.remove(span),
+        };
     }
 
     /// Record the verdict of the binding introduced at `span` with type
@@ -547,6 +582,8 @@ impl<'a> Gathered<'a> {
 pub(super) struct DeclaredSlots {
     /// See [`mojito_checked::checked::CheckedArgumentConvention::by_address`].
     pub(super) by_address: Vec<bool>,
+    /// Each slot's parameter type, solved at the call.
+    pub(super) bound: Vec<Ty>,
 }
 
 pub(super) fn is_place_expr(e: &Expr) -> bool {

@@ -56,6 +56,10 @@ pub struct SpanFacts {
     /// is owned in flight from its evaluation until the operation that
     /// consumes it.
     pub owned_temporaries: HashMap<SourceSpan, Linear>,
+    /// Calls that evaluate a default the enclosing body cannot destroy for
+    /// a parameter that does not own it, each with its verdict: the call
+    /// abandons the temporary once it returns.
+    pub abandoned_defaults: HashMap<SourceSpan, Linear>,
     /// The linear binders of comprehension generators, keyed by their
     /// iterable, as [`CheckedDeletability::bindings`] records them.
     pub generators: HashMap<SourceSpan, Linear>,
@@ -78,6 +82,7 @@ pub(crate) fn check(
         && deletability.bindings.is_empty()
         && spans.linear_temporaries.is_empty()
         && spans.owned_temporaries.is_empty()
+        && spans.abandoned_defaults.is_empty()
     {
         return Ok(());
     }
@@ -182,6 +187,9 @@ fn check_expr(
     }
     let baseline = (env.in_flight.len(), env.pending.len());
     check_operands(expr, env, node_facts, types)?;
+    if let Some(linear) = env.spans.abandoned_defaults.get(&span) {
+        return Err(abandoned(TEMPORARY, linear));
+    }
     if consumes_operands(expr) {
         consume_operands(env, baseline, types)?;
     }

@@ -8282,7 +8282,8 @@ ancestor-closed composition in symbol-path order
 instance is linear unless its `Deinitable` condition holds under the
 scope's assumptions, with the struct's message. The checker records the
 verdict per parameter, binding, and temporary (`CheckedDeletability`,
-`linear_temporaries`), and the walk reads it rather than any type's shape or
+`linear_temporaries`, and `abandoned_defaults` for a default a call
+evaluates for a borrowing parameter), and the walk reads it rather than any type's shape or
 spelled name.
 The optional `@explicit_destroy("message")` decorator does not control
 linearity; it supplies the required user-facing diagnostic when an obligation

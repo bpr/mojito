@@ -417,6 +417,7 @@ assets/ok/def_callable_parameter_symbol.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/def_calls_later_def.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/def_interior_view_result.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/default_args.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/default_argument_owned_linear.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/default_converting_constructor.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/default_evaluated_at_compile_time.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/default_reads_binder.mojo	-	ineligible	no-scalar-entry-shape

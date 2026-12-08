@@ -7672,20 +7672,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2921 A temporary of a type whose bound is not `Deinitable` is
-  abandoned without an error**
-
-  The pin rejects `return x.plus()` when `plus`'s default argument
-  `Self()` builds a temporary of `T: Scaler`, and `Scaler` does not refine
-  `Deinitable`: "'(expression temporary)' abandoned without being
-  explicitly destroyed: unhandled explicitly destroyed type 'Defaultable'".
-  Mojito runs it.
-  - Probe: `assets/ok/trait_requirement_default_reads_self.mojo` with
-    `Deinitable` taken out of `Scaler`'s refinements, as it was before the
-    re-pin respelled it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2911 Floating-point `divmod` by zero returns `(0.0, 0.0)`, where
   the pin's returns `(inf, nan)`**
 

@@ -1678,7 +1678,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `SpanFacts::linear_temporaries` carries the call results the checker recorded as
   owned-but-unconsumed (`places.rs`'s `record_linear_temporary` and
   `record_unconsumed_temporary`, intersected in `run_explicit_destroy`),
-  reported as `'(expression temporary)'`. `SpanFacts::owned_temporaries`
+  reported as `'(expression temporary)'`, and `SpanFacts::abandoned_defaults`
+  the calls whose omitted argument a borrowing parameter takes at a type
+  the body cannot destroy (`places.rs`'s `record_abandoned_defaults`, from
+  `record_call_conventions` or a method call's `check_method_arguments`), reported the same way at the call.
+  `SpanFacts::owned_temporaries`
   (the rest of the recorded linear temporaries) and `SpanFacts::raise_points`
   (raising call effects, an implicit conversion's `raises`, and the checker's
   `raising_iterations`) give the walk its raise edges: `check_expr` consumes

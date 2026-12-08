@@ -1003,6 +1003,10 @@ pub struct Checker {
     /// whose bounds do not prove `Deinitable`: the caller owns each and cannot
     /// destroy it (`explicit_destroy`'s abandoned-temporary rule).
     linear_temporaries: RefCell<FactMap<SourceSpan, crate::explicit_destroy::Linear>>,
+    /// Calls that leave out an argument whose parameter does not own it and
+    /// whose type the enclosing body cannot destroy: the default the call
+    /// evaluates is a temporary it abandons, each with its verdict.
+    abandoned_defaults: RefCell<FactMap<SourceSpan, crate::explicit_destroy::Linear>>,
     /// Iterables whose selected `__iter__` raises: the loop header is a
     /// raise point (`explicit_destroy`'s raise edges).
     raising_iterations: RefCell<FactSet<SourceSpan>>,
@@ -1276,6 +1280,7 @@ impl Checker {
             consumed_parameter_reads: RefCell::new(FactSet::default()),
             unconsumed_temporaries: RefCell::new(FactSet::default()),
             linear_temporaries: RefCell::new(FactMap::default()),
+            abandoned_defaults: RefCell::new(FactMap::default()),
             raising_iterations: RefCell::new(FactSet::default()),
             return_ref_contracts: Vec::new(),
             return_annotations: Vec::new(),
@@ -3989,6 +3994,12 @@ fn run_explicit_destroy(
                 .collect(),
             linear_temporaries,
             owned_temporaries,
+            abandoned_defaults: checker
+                .abandoned_defaults
+                .borrow()
+                .iter()
+                .map(|(span, linear)| (span.clone(), linear.clone()))
+                .collect(),
             generators: checker
                 .comprehension_iterables
                 .borrow()

@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call that leaves out an argument abandons the default it evaluates
+  when the parameter only borrows it and its type is not `Deinitable`
+  there, as at the pin: `x.plus()` over `def plus(self, other: Self =
+  Self())` with `T` bound by a trait that does not refine `Deinitable`, or
+  a `Deinitable where False` struct's default, is rejected as an abandoned
+  `'(expression temporary)'`, while a `var` parameter still owns its
+  default (R2921).
 - A sequence pattern types each element and star slice by its subscript's
   result, as the pin does, so tuple, struct, field, nested sequence, and
   enum-case patterns run inside an element (`case [(u, v)]` over a

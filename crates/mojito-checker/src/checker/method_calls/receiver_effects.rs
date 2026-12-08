@@ -452,6 +452,12 @@ impl Checker {
             kwargs,
             Some((object, resolved.self_convention)),
         );
+        self.record_abandoned_defaults(
+            site.span,
+            &resolved.slots,
+            &effective_conventions,
+            &resolved.param_types,
+        );
         Ok((effective_conventions, solved_return))
     }
 
