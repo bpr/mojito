@@ -7672,25 +7672,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2911 Floating-point `divmod` by zero returns `(0.0, 0.0)`, where
-  the pin's returns `(inf, nan)`**
-
-  Since upstream's fix in this window, a float `divmod(x, 0.0)` returns
-  `(inf, nan)`, `(-inf, nan)`, or `(nan, nan)`, matching `x // 0.0` and
-  `x % 0.0`. Integer `divmod` by zero still returns `(0, 0)`.
-  - Probe: `divmod(Float64(1.0), Float64(0.0))` prints `inf nan` at the
-    pin and `0.0 0.0` on the VM.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2912 `**` with an integer exponent truncates it to 32 bits**
-
-  Since upstream's fix in this window, `Float64(2.0) ** Int64(4294967296)`
-  is `inf` and `Float64(2.0) ** Int32.min` is `0.0`. Mojito prints `1.0`
-  for both.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2433 A value that is not implicitly trivially copyable is copied or
   moved across a non-default address space**
 

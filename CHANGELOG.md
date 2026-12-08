@@ -8,6 +8,10 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A float `divmod` by zero returns `(inf, nan)`, `(-inf, nan)`, or
+  `(nan, nan)`, and a float raised to an integer exponent keeps all 64
+  bits of the exponent, as at the pin, now that upstream's bodies are
+  bundled. Fixtures pin both on the VM and natively (R2911, R2912).
 - A call that leaves out an argument abandons the default it evaluates
   when the parameter only borrows it and its type is not `Deinitable`
   there, as at the pin: `x.plus()` over `def plus(self, other: Self =

@@ -1,7 +1,8 @@
 # `divmod` and `pow` are upstream's library functions in `std.math`,
 # exported from the prelude: `divmod[T: DivModable]` binds `T` from its
 # first operand (a `UInt8` with a literal divisor) and reads its operands in
-# place, and `pow` is the two `SIMD` overloads over `__pow__`.
+# place, and `pow` is the two `SIMD` overloads over `__pow__`, whose integer
+# exponent keeps its 64 bits.
 from std.math import pow as mpow, divmod as mdivmod, DivModable
 
 
@@ -55,6 +56,7 @@ def main():
     print(pow(2.0, 3))
     print(pow(Float32(2), 2))
     print(pow(Int64(3), Int64(4)))
+    print(Float64(2.0) ** Int64(4294967296), Float64(2.0) ** Int32.min)
     print(mpow(3, 2), mdivmod(9, 4))
     var b = divmod(Bytes(10), Bytes(3))
     print(b[0].size, b[1].size)

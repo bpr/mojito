@@ -1,6 +1,7 @@
 # Upstream's `SIMD.__mod__`, `__divmod__`, `__imod__`, `__rmod__`, and
-# `__ceildiv__`: a zero integer divisor yields 0, `%` floors on float lanes,
-# and compile-time `%` by zero folds through `__mod__` to 0.
+# `__ceildiv__`: a zero integer divisor yields 0, a zero float divisor
+# yields `inf` or `nan` as `//` and `%` do, `%` floors on float lanes, and
+# compile-time `%` by zero folds through `__mod__` to 0.
 from std.math import ceildiv
 
 
@@ -22,6 +23,9 @@ def main():
     var g = SIMD[DType.float32, 2](7.5, -7.5)
     print(g % 2.0, Float32(7.5) % 2.0, ceildiv(Float64(7.5), 2.0))
     print(divmod(Int(-7), 2), divmod(UInt(7), 0), divmod(7, 0), divmod(7, 2), divmod(-7.5, 2.0))
+    var z = SIMD[DType.float64, 4](1.0, -1.0, 0.0, 7.5)
+    var zq, zm = divmod(z, SIMD[DType.float64, 4](0.0, 0.0, 0.0, -2.0))
+    print(divmod(Float64(1.0), Float64(0.0)), zq, zm, Float64(-1.0) // 0.0, Float64(1.0) % 0.0)
     var x = Int(10)
     x %= 0
     var y = UInt8(9)

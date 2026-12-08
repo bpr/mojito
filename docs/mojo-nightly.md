@@ -79,9 +79,9 @@ ported the type, R2954 moves the raises), `SIMD.shuffle()` takes lane
 parameters (R2915), parameter keywords are
 renamed (R2916), deprecated APIs are removed (R2920), the `hash` aliases
 are `DefaultHasher` and `DefaultComptimeHasher` (R2925), and `print`'s
-`file` is a `BorrowedFileDescriptor` (R2926). Two numeric fixes make
-Mojito diverge: a float `divmod` by zero (R2911) and an integer exponent
-past 32 bits (R2912). Float printing rounds a halfway `Float32` to even
+`file` is a `BorrowedFileDescriptor` (R2926). Two numeric fixes, a float `divmod`
+by zero (R2911) and an integer exponent past 32 bits (R2912), arrived with
+upstream's `__divmod__` and `_powi` bodies in R2917's library diff. Float printing rounds a halfway `Float32` to even
 (added to R159).
 
 **Close-out record (2026-12-06).** The three `assets/` sweeps ran against
