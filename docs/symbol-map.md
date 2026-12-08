@@ -291,9 +291,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   gates the subject on its declared `Sized` conformance, pushes one
   `CheckedCommand::ListLength` test (the call to
   `std.builtin._stubs.list_length_matches`, named by its `LangItem::ListLengthMatches` row), and
-  compiles each element's pattern over an unread element subject — a
-  `Step::SequenceElement`, `SequenceFromEnd`, or the star's
-  `SequenceSlice`, spelled by `spell` — which
+  compiles each element's pattern but `_` and `*_` over an unread element
+  subject (`sequence_path`) — a `Step::SequenceElement`, `SequenceFromEnd`,
+  or the star's `SequenceSlice`, spelled by `spell`, typed by speculatively
+  evaluating its subscript and marked `MatchSubject::valued`, upstream's
+  subject `CValue`, which gates the qualified-owner check and makes an `as`
+  over an owned read an immutable binding — which
   `materialize` declares at the first command that needs it as a hidden
   `$elem<id>` (a `CheckedPathRead` in `Commands::reads`, its path numbered by
   the statement's `PathTable`: `ref` over a reference result, keeping the
@@ -302,9 +305,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   lone `var` binding), remembered per path in `Commands::cached` (an
   alternative starts from a clone, so it re-reads what the commands before
   the `|` did not), and returns the chain of read indices each command
-  carries; an
-  unread element rejects typed patterns, as upstream's untyped list
-  element path does; over a subject declaring the bundled `SumType`
+  carries, recording in `Commands::reached` (`reach_read`) the step each
+  owned register-passable tuple element read is first reached by, to
+  reject a second, as the pin's consuming tuple-element projection does;
+  over a subject declaring the bundled `SumType`
   (`is_sum_type`, by `LangItem::SumType`'s linked identity) a
   case (a bare `MatchPatternKind::Head`, or `compile_enum_case` over a
   `UnionLike` subject, `is_union_like`; over a `union` declaration,

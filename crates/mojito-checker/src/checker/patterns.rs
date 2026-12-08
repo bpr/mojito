@@ -24,15 +24,19 @@
 //! A sequence pattern `[p0, p1, ...]` over a `Sized` subject first tests the
 //! length through upstream's library function
 //! (`list_length_matches($match<id>, arity, True)`), then compiles each
-//! element's pattern over `$match<id>[i]`. An element is read once per case
+//! element's pattern over `$match<id>[i]`, typed by that subscript's
+//! result, as upstream types its path value. An element is read once per case
 //! (and per `|` alternative), at the first command that needs it, into a
 //! hidden `$elem<id>`: `ref` over a reference result, `var` over an owned
-//! one, which a `var` binding then takes by transfer. `_` reads nothing.
+//! one, which a `var` binding then takes by transfer. `_` is neither typed
+//! nor read.
 //! A star `[p, *q, r]` makes the test a minimum
 //! (`list_length_matches($match<id>, 2, False)`), reads an element after it
 //! at `$match<id>[$match<id>.__len__() - k]`, and runs its pattern `q` over
 //! the slice `$match<id>[1:$match<id>.__len__() - k]`, read like an element,
-//! so `*_` slices nothing.
+//! so `*_` slices nothing. A register-passable tuple a getter returns by
+//! value is consumed by the first element projection upstream emits on it,
+//! so a case reaching two of its parts is rejected.
 //!
 //! A case `.Case` or `Owner.Case` over a subject that declares the bundled
 //! `SumType` tests the case's index, looked up by name in the subject's
@@ -762,7 +766,7 @@ impl Checker {
                 ty: bind.ty.clone(),
                 anchored: Anchored::Place,
                 rvalue: false,
-                root: false,
+                valued: false,
                 owned: whole.then_some(true),
                 reads: bind.reads.clone(),
                 path,
@@ -905,6 +909,7 @@ impl Checker {
         for alternative in alternatives {
             let mut program = Commands {
                 cached: commands.cached.clone(),
+                reached: commands.reached.clone(),
                 reads: std::mem::take(&mut commands.reads),
                 ..Commands::default()
             };
@@ -1068,11 +1073,6 @@ impl Checker {
         mut join: Join<'_>,
         commands: &mut Commands,
     ) -> Result<(), TypeError> {
-        if subject.untyped() {
-            return Err(TypeError::MatchPattern(format!(
-                "expected a tuple type to match against, got {UNTYPED_ELEMENT}"
-            )));
-        }
         let Some(elements) = tuple_elements(&subject.ty) else {
             return Err(TypeError::MatchPattern(format!(
                 "expected a tuple type to match against, got '{}'",
@@ -1111,17 +1111,6 @@ impl Checker {
         mut join: Join<'_>,
         commands: &mut Commands,
     ) -> Result<(), TypeError> {
-        if subject.untyped() {
-            return Err(TypeError::MatchPattern(format!(
-                "{UNTYPED_ELEMENT} does not conform to 'Sized'"
-            )));
-        }
-        if subject.ty.is_simd() {
-            return Err(TypeError::Unsupported(format!(
-                "a sequence pattern over '{}'",
-                subject.ty
-            )));
-        }
         self.require_sized(&subject.ty)?;
         let length_matches = LangItem::ListLengthMatches.linked();
         if self.lookup(length_matches).is_none() {
@@ -1168,17 +1157,40 @@ impl Checker {
                 _ => Step::SequenceElement(index),
             };
             let pattern = item.pattern();
-            let child = subject.read(
-                step,
-                Ty::error(),
-                ElementRead {
-                    by_reference: subject.paths.mutable_reads,
-                    moves: root_bindings(pattern) <= 1,
-                },
-            );
+            if matches!(pattern.kind, MatchPatternKind::Wildcard) {
+                continue;
+            }
+            let child = self.sequence_path(subject, step, pattern)?;
             self.compile_pattern(pattern, &child, join.reborrow(), commands)?;
         }
         Ok(())
+    }
+
+    /// The element, element from the end, or slice `step` of the sequence
+    /// `subject`, which `pattern` matches: typed by its subscript's result,
+    /// evaluated without being read (upstream's `EC_TypeOf` path value),
+    /// and a subject value of its own. The read itself is made by the
+    /// first command that needs it.
+    fn sequence_path<'s>(
+        &self,
+        subject: &MatchSubject<'s>,
+        step: Step,
+        pattern: &MatchPattern,
+    ) -> Result<MatchSubject<'s>, TypeError> {
+        let mut child = subject.read(
+            step,
+            Ty::error(),
+            ElementRead {
+                by_reference: subject.paths.mutable_reads,
+                moves: root_bindings(pattern) <= 1,
+            },
+        );
+        child.ty = self.evaluating(|| {
+            let _position = child.comptime().then(|| self.comptime_position());
+            self.infer(&child.value())
+        })?;
+        child.valued = true;
+        Ok(child)
     }
 
     /// The subject a test or binding reads: `subject` itself, or, below a
@@ -1223,9 +1235,10 @@ impl Checker {
                     path: subject.paths.id(&key),
                     declaration: self.emitted_statement(&declaration)?,
                 });
-                commands.cached.insert(key, (index, read.clone()));
+                commands.cached.insert(key.clone(), (index, read.clone()));
                 (index, read)
             };
+            self.reach_read(&key, &read, subject.path.get(depth), commands)?;
             chain.push(index);
             base = (read.name.clone(), depth);
             last = Some((read, element));
@@ -1242,13 +1255,55 @@ impl Checker {
             ty: if whole { read.ty } else { subject.ty.clone() },
             anchored: Anchored::Place,
             rvalue: subject.rvalue,
-            root: false,
+            valued: whole && subject.valued,
             owned: (whole && read.owned).then_some(element.moves),
             reading: Reading::Runtime,
             reads: Vec::new(),
             path,
         };
         Ok((subject, chain))
+    }
+
+    /// Record that a command reaches the path read `read`, made at `key`,
+    /// by `step` below it (or whole). An owned register-passable tuple a
+    /// sequence getter returns is consumed by the first element
+    /// projection upstream emits on it (`EC_TupleElement`), so a case (or
+    /// `|` alternative) reaching it a second way is rejected, as upstream's
+    /// "use of uninitialized value" is; an enum payload read is exempt, as
+    /// upstream's `emitEnumPayloadElement` is.
+    fn reach_read(
+        &self,
+        key: &[Step],
+        read: &Read,
+        step: Option<&Step>,
+        commands: &mut Commands,
+    ) -> Result<(), TypeError> {
+        let consumed = read.owned
+            && matches!(
+                key.last(),
+                Some(
+                    Step::SequenceElement(_)
+                        | Step::SequenceFromEnd(_)
+                        | Step::SequenceSlice { .. }
+                )
+            )
+            && tuple_elements(&read.ty).is_some()
+            && self.register_passability(&read.ty) == super::traits::RegisterPassability::Proven;
+        if !consumed {
+            return Ok(());
+        }
+        match commands.reached.get(key) {
+            Some(first) if first.as_ref() != step => Err(TypeError::Unsupported(
+                "a pattern reaching two parts of a register-passable tuple that a sequence \
+                 element's getter returns by value"
+                    .into(),
+            )),
+            Some(_) => Ok(()),
+            None => {
+                commands.reached.insert(key.to_vec(), step.cloned());
+                Ok(())
+            }
+        }
     }
 
     /// Declare the hidden `$elem<id>` over the path read `value`: a
@@ -1327,11 +1382,6 @@ impl Checker {
                 _ => "a pattern head must name a struct type or an enum case".to_string(),
             }));
         };
-        if subject.untyped() {
-            return Err(TypeError::MatchPattern(format!(
-                "cannot match {UNTYPED_ELEMENT} against pattern type '{name}'"
-            )));
-        }
         if !args.is_empty() {
             return Err(TypeError::MatchPattern(
                 "struct patterns do not support positional or unpacked arguments".into(),
@@ -1414,16 +1464,18 @@ impl Checker {
     }
 
     /// The case a head `.Case` or `Owner.Case` selects over the
-    /// `SumType` subject, and its name. A qualified head at the root
-    /// names the subject's own type, its parameters aside, as upstream
-    /// checks it; nested, the owner goes unchecked, as upstream's.
+    /// `SumType` subject, and its name. A qualified head names the
+    /// subject's own type, its parameters aside, where a subject value is
+    /// present (the whole subject or a sequence element), as upstream
+    /// checks it; under a tuple element, field, or payload the owner goes
+    /// unchecked, as upstream's.
     fn enum_case(&self, head: &Expr, subject: &MatchSubject) -> Result<(usize, String), TypeError> {
         let ExprKind::Member { object, field } = &head.kind else {
             return Err(TypeError::MatchPattern(
                 "enum case pattern must be written as 'Type.Case(...)' or '.Case(...)'".into(),
             ));
         };
-        if subject.root && !is_contextual(object) {
+        if subject.valued && !is_contextual(object) {
             self.check_enum_owner(object, &subject.ty)?;
         }
         Ok((self.enum_case_index(&subject.ty, field)?, field.clone()))
@@ -1466,20 +1518,20 @@ impl Checker {
     /// Whether `subject` is a typed value whose type declares the bundled
     /// `SumType`, which makes its patterns cases.
     fn is_sum_type(&self, subject: &MatchSubject) -> bool {
-        !subject.untyped() && self.conforms_to(&subject.ty, LangItem::SumType.linked())
+        self.conforms_to(&subject.ty, LangItem::SumType.linked())
     }
 
     /// Whether `subject` is a typed value whose type declares the bundled
     /// `UnionLike`, whose cases carry payloads a pattern can match.
     fn is_union_like(&self, subject: &MatchSubject) -> bool {
-        !subject.untyped() && self.conforms_to(&subject.ty, LangItem::UnionLike.linked())
+        self.conforms_to(&subject.ty, LangItem::UnionLike.linked())
     }
 
     /// Whether `subject` is a typed value of a `union` declaration, which
     /// declares `__Union` and whose case patterns always take parentheses:
     /// upstream's `isUnionType`, keyed on the declaration, not the trait.
     fn is_union_declaration(&self, subject: &MatchSubject) -> bool {
-        !subject.untyped() && self.conforms_to(&subject.ty, LangItem::Union.linked())
+        self.conforms_to(&subject.ty, LangItem::Union.linked())
     }
 
     /// The index of the case `name` in `ty`'s `_sum_case_names`, the first
@@ -1639,11 +1691,6 @@ impl Checker {
         mut join: Join<'_>,
         commands: &mut Commands,
     ) -> Result<(), TypeError> {
-        if subject.untyped() {
-            return Err(TypeError::MatchPattern(format!(
-                "cannot match field patterns against {UNTYPED_ELEMENT}"
-            )));
-        }
         let mut seen = HashSet::new();
         for (field, pattern) in fields {
             if !seen.insert(field.as_str()) {
@@ -1745,9 +1792,17 @@ impl Checker {
                 return Ok(());
             }
         }
-        // An owned element is an rvalue, which neither `ref` nor `as` may
-        // name when it is register-passable; a root temporary has its
-        // anchor's slot, which `as` may name.
+        // An `as` over an owned read with a subject value (a sequence
+        // element or slice) binds the rvalue immutably, as upstream's `kBind`;
+        // over a reference read it names the storage, as `kRef`. Any other
+        // owned read is an rvalue, which neither `ref` nor `as` may name when
+        // it is register-passable; a root temporary has its anchor's slot,
+        // which `as` may name.
+        let binding = if binding == Binding::As && subject.valued && subject.owned.is_some() {
+            Binding::Bare
+        } else {
+            binding
+        };
         let rvalue = match binding {
             Binding::Ref => subject.anchored != Anchored::Place || subject.owned.is_some(),
             Binding::As => subject.owned.is_some(),
@@ -1882,9 +1937,8 @@ struct MatchSubject<'a> {
     /// The statement's path ids and read mode, shared by its cases.
     paths: &'a PathTable,
     name: String,
-    /// The projection's type, any reference stripped; unknown for an
-    /// unread sequence element, as upstream's list element path is
-    /// untyped.
+    /// The projection's type, any reference stripped; a sequence path's is
+    /// its subscript's result type.
     ty: Ty,
     /// What the anchor holds the whole subject as; a projection is never
     /// a temporary.
@@ -1893,9 +1947,12 @@ struct MatchSubject<'a> {
     /// inherits: an enum payload read from it is immutable, as a `ref
     /// self` getter's result over an rvalue is.
     rvalue: bool,
-    /// Whether this is the whole subject, where a qualified enum case's
-    /// owner is checked.
-    root: bool,
+    /// Whether this path has a subject value, as upstream's subject
+    /// `CValue`: the whole subject and a sequence element or slice have
+    /// one, a tuple element, field, or enum payload has none. A qualified
+    /// enum case's owner is checked, and an `as` over an owned read binds
+    /// it immutably, only where one is present.
+    valued: bool,
     /// For an owned path read, an rvalue: whether a `var` binding takes it
     /// by transfer, being the only binding of it.
     owned: Option<bool>,
@@ -1924,7 +1981,7 @@ impl<'a> MatchSubject<'a> {
             ty,
             anchored,
             rvalue: anchored != Anchored::Place,
-            root: true,
+            valued: true,
             owned: None,
             reading: Reading::Runtime,
             reads: Vec::new(),
@@ -1946,15 +2003,6 @@ impl<'a> MatchSubject<'a> {
     /// mode.
     const fn comptime(&self) -> bool {
         matches!(self.reading, Reading::Comptime(_))
-    }
-
-    /// Whether this is an unread sequence element, whose type is unknown,
-    /// as upstream's list element path is untyped.
-    fn untyped(&self) -> bool {
-        matches!(
-            self.path.last(),
-            Some(Step::SequenceElement(_) | Step::SequenceFromEnd(_) | Step::SequenceSlice { .. })
-        )
     }
 
     /// The value a `var` binding or a later `|` alternative's assignment
@@ -1980,7 +2028,7 @@ impl<'a> MatchSubject<'a> {
             ty,
             anchored: Anchored::Place,
             rvalue: self.rvalue,
-            root: false,
+            valued: false,
             owned: None,
             reading: self.reading.clone(),
             reads: self.reads.clone(),
@@ -2035,7 +2083,8 @@ enum Reading {
 /// order, each command's shape at its path aligned with it (as coverage
 /// reads upstream's command list), the case's path reads, and the reads
 /// visible here by path, as upstream's per-path values — inside a `|`
-/// alternative, those made before it too.
+/// alternative, those made before it too — with the step each read was
+/// first reached by below it (`None` for the whole read).
 /// In compile-time mode the tests are `conditions` and the bindings
 /// `bindings` instead.
 /// In a consuming case the bindings are `deferred` until its tests are
@@ -2046,6 +2095,7 @@ struct Commands {
     cover: Vec<CoverCommand>,
     reads: Vec<CheckedPathRead>,
     cached: HashMap<Vec<Step>, (u32, Read)>,
+    reached: HashMap<Vec<Step>, Option<Step>>,
     conditions: Vec<Expr>,
     bindings: Vec<ComptimeBinding>,
     deferred: Option<Vec<DeferredBind>>,
@@ -2185,9 +2235,6 @@ struct Read {
     ty: Ty,
     owned: bool,
 }
-
-/// What an unread sequence element's type is spelled as in a rejection.
-const UNTYPED_ELEMENT: &str = "an untyped sequence element";
 
 /// The expression reading `name`, or the compile-time name `base` in its
 /// place, under `steps`, each sequence step spelled as upstream's path

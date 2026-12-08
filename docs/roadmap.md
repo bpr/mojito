@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2975**.
+Next free ID: **R2976**.
 
 ## Ordered Work
 
@@ -2905,24 +2905,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R2899 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R2929 A sequence pattern over a list of tuples, structs, or
-  sequences is rejected, where the pin runs it**
-
-  Since this window, the pin matches `case [(u, v)]:` over a
-  `List[Tuple[Int, Int]]`, and element struct and sequence patterns, which
-  it used to reject. Mojito still rejects them.
-  - Fixtures the pin now runs: `assets/type_error/match_sequence_as_register_element.mojo`,
-    `match_sequence_element_sequence_pattern.mojo`,
-    `match_sequence_element_struct_pattern.mojo`,
-    `match_sequence_element_tuple_pattern.mojo`, and
-    `match_sequence_star_sequence_pattern.mojo`. Their
-    `conformance/assets-mojo-errors.tsv` rows are `divergence`.
-  - Run each under the pin, move the ones Mojito should run to
-    `assets/ok`, and keep a `type_error` fixture for what the pin still
-    rejects.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R2518 Overload resolution ranks a `ref` candidate as concrete
   as a by-value one**

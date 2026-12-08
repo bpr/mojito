@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A sequence pattern types each element and star slice by its subscript's
+  result, as the pin does, so tuple, struct, field, nested sequence, and
+  enum-case patterns run inside an element (`case [(u, v)]` over a
+  `List[Tuple[Int, Int]]`, `[P(x=q)]`, `[[u]]`, `[.some(x), .none]`,
+  `[f, *[a, b, c, d]]`), with the pin's typed rejections otherwise. An `as`
+  over an element a getter returns by value binds it immutably, a
+  qualified case's owner is checked at an element as at the root, and a
+  sequence pattern over an `Int`, `UInt`, `Float64`, or `SIMD` subject
+  runs. A case reaching two parts of a register-passable tuple a getter
+  returns by value is rejected, as at the pin. The five fixtures move to
+  `assets/ok` (R2929).
 - A loop or comprehension binder neither `var` nor `ref` over an owning
   iteration owns each element, as the pin's bind pattern does: `[x^ for
   x in items^]` and `for s in moved^: out.append(s^)` move the elements

@@ -1,6 +1,6 @@
 # expect: doesn't have a memory origin in 'ref' binding
-# An owned element read is an rvalue: `as` cannot name a register-passable
-# one.
+# An element a getter returns by value is an rvalue, which a 'ref' binding
+# cannot name when it is register-passable.
 struct Trio(Sized, ImplicitlyCopyable):
     var base: Int
 
@@ -17,7 +17,7 @@ struct Trio(Sized, ImplicitlyCopyable):
 def main():
     var t = Trio(10)
     match t:
-        case [10 as y, _, _]:
+        case [ref y, _, _]:
             print(y)
         case _:
             print("other")
