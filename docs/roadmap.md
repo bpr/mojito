@@ -66,34 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R1429 An erased (`_REMOVED_ARG`) instance spells a capturing
-  callable type argument without its environment, so `automatic-inline`
-  splices a slot type its caller's disagrees with**
-
-  A display of a capturing lambda, `[lambda {var c^} -> Int: c.bump()]`,
-  stops at the post-elaboration verifier: the caller declares its slot
-  `Array[def() capturing[] -> Int, 1]`, and the inlined `Array`
-  constructor, an instance with its size argument removed, types it
-  `Array[def() -> Int, _REMOVED_ARG]`.
-  - Both print the pin's output with `AUTOMATIC_INLINE` removed from
-    `post_elaboration.rs`, on both backends; bisected to `dce3b374`
-    (R1271).
-  - Lever: keep the callable type argument's `capturing` environment in
-    the erased instance's types (`mono/substitute.rs`), so the splice
-    types the slot as its caller does.
-  - Probe: `assets/ok/function_value_array_display.mojo`,
-    `function_value_array_element_binding.mojo`, and
-    `shadowed_local_callable_call.mojo` stop at the same verifier, an erased
-    `Array[def(Int) -> Int, _REMOVED_ARG]` slot declared `Array[def(Int)
-    thin -> Int, 2]`, the `thin` marker lost as the environment is
-    (failing at 6831b3df and before R662).
-  - Probe: `assets/extensions/ok/template_served_iterable_def.mojo` stops
-    there too, a `_DictKeyIter` slot typed with `_REMOVED_ARG` arguments
-    its caller declares concretely.
-  - Found while landing R1427 (2026-10-25).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1343 `Conforms` and `ConformsPack` are one proposition upstream**
 
   Upstream's `#kgen.type_conforms_to_trait` takes a type or a type list,

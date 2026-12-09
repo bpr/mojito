@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A display of function values (`[double, triple]`) or of a capturing
+  lambda, and a `_DictKeyIter` built by an erased (`_REMOVED_ARG`)
+  instance, inline under `automatic-inline` and pass the
+  post-elaboration verifier on both backends. The splice's typing of an
+  erased instance as the caller's (R2893), and a lambda's display holding
+  its closure storage (R1378), had already closed it, and the probes now
+  confirm it (R1429).
 - With the pre-elaboration pipeline off, `max(1, 2, 3)` and the other
   calls that pass a variadic pack whole compile natively:
   `lower-arg-conventions` now loads such a call's register-passable
