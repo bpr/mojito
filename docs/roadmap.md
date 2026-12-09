@@ -175,7 +175,8 @@ stores in R2866–R2874, one entry per slice of
   - Lever: lower `copy()` as the call of the trait default the check
     selects, as upstream does, then find the nine operations.
   - Found while closing R2104 (2026-12-09).
-  - Depends on nothing.
+  - Depends on R1275 (`copy()` becomes upstream's `@inline(.always)`
+    `Copyable.copy` default first).
   - Model: Fable, Not Planned.
 
 - [ ] **R2436 `inline-parametric` splicing an `@inline(.always)`
@@ -195,95 +196,6 @@ stores in R2866–R2874, one entry per slice of
   - Found while landing R2424 (2026-11-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R2107 The pin's first `InlineParametric` does not splice a
-  callee whose body calls a plain callee it refuses for size, by a rule not
-  yet known**
-
-  At the pin, a `nodebug` `other(x)` holding `sink(d2s(x))` stays a call in
-  the first-run body of the `leaf` that calls it, and so does a plain `P2`
-  holding two such calls. Mojito splices both there.
-  - Harness: R2108's. `d2s(x)` is `e1(x) + e1(x + 1)`, with `e1(x)` `x +
-    1`. The pin's first run refuses `d2s` for size, its second admits it.
-  - Evidence: `other` + `other2` (`sink(d2s(x + 5))`) in `leaf` is KEPT,
-    yet `other3` (three `sink(d2s(..))`) is INLINED at any size. Only if
-    the first run leaves `other`, `other2`, and `other3` unspliced does
-    the second run splice two sites into `leaf` in the one case and one
-    in the other.
-  - `leaf` itself is such a callee: the pin decides it only in its second
-    run, while Mojito's first run splices it into `gen` though it still
-    calls the refused `W`.
-  - The rule is not "a body still holding a refused call stays a call". A
-    `leaf` holding `sink(BIG(x))`, with `BIG` forty `s += x` refused by
-    both runs, is inlined in the second run. Wrapping it in a `nodebug`
-    `ob(x)` never counts as a site.
-  - So the rule separates `d2s` (refused once) from `BIG` (refused twice).
-    Either the first run splices `ob` but not `other`, or neither, and a
-    second-run splice bringing in no newly admitted body is not counted.
-  - Pin probes to tell these apart: a plain `leaf` priced just under the
-    bound in the second run holding one `ob` versus one `other`, `other`
-    around a callee refused for a cycle rather than for size, and `d2s`
-    reached through a `nodebug` intermediary.
-  - Lever: `Admission::admits` or `Callees::body`
-    (`inline_parametric.rs`, `pre_elaboration.rs`), given a record of what
-    the callee's own run refused. At the package
-    seam a body is finished through both runs before any caller reads it,
-    so its first-run state is gone.
-  - Pin it with an `assets/type_error` fixture through R2108's trace.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
-- [ ] **R2108 The pin keeps a `nodebug` callee its second
-  `InlineParametric` spliced two plain callees into, when its caller
-  reaches a cycle, by a rule not yet known**
-
-  The pin keeps an instance of a `nodebug` `leaf[n]` that
-  `inline-parametric` inlines here. `leaf` reaches no cycle, so R924's
-  reach rule does not explain it. Only the pin's trace differs. No output
-  does.
-  - Skeleton: `@no_inline sink(a: Int)`. The `nodebug` `rec[t]` calls
-    `rec[1](x)` under `comptime if t == 0`. `leaf[k]` holds `comptime
-    assert k < 3`, then the body below. `gen[n]` holds `_ = rec[1](x)` and
-    `leaf[n](x)`, and `main` prints `gen[5](1)`. KEPT means the pin's trace
-    carries `("k": 5)`. Pin: `1.3.0.dev2026110105` (`docs/mojo-nightly.md`).
-  - Mojito's trace names `gen` in every probe because its first run
-    already splices `leaf` into `gen`, so its second run never decides
-    `leaf`. The pin decides it in its second run.
-  - Working rule, three conditions. (a) The second run splices at least
-    two call sites into `leaf`. (b) `leaf`'s price after those splices
-    reaches a threshold of about half `INLINE_SIZE_BOUND`. (c) `leaf`'s
-    caller reaches a cycle of followed calls and lies on none.
-  - Rows for (a) and (b), with `W(x)` `var s = 0; s += x + 1; return s`
-    and "+k" for k extra `sink(x)` in `leaf`. `sink(W(x + i))` ×3 is
-    KEPT, ×2 INLINED, ×2 +4 KEPT, ×2 +3 INLINED. `sink(W(x))` ×3 is
-    INLINED and ×3 +2 KEPT. `W` with `d2s` is INLINED at +0 and KEPT at
-    +1. `d2s` ×2 is KEPT. `W` ×1 is INLINED at +6, +10, +40.
-  - Fitting an additive size to those flips, in units of one `sink(x)`:
-    `sink(W(x + i))` costs 5, `sink(W(x))` 4, `sink(d2s(x + i))` 8, and
-    the threshold is about `leaf`'s base + 14.
-  - Rows for (c). `gen` reaching `rec` through a plain `@always_inline` or
-    `nodebug` intermediary, or holding it after `leaf[n]`, is KEPT, and so
-    is a `gen` itself `@always_inline` or `nodebug`. `rec` reached through
-    `@no_inline` or a self-recursive plain `def`, `gen` calling itself,
-    `rec` in `main`, or no `rec` is INLINED. A `gen` holding `_ = BIG(x)`,
-    refused for size, is INLINED: the condition is about cycles.
-  - R924's `print()` probe is this shape: `print`'s literal defaults are
-    plain `StaticString` conversions.
-  - Explain before matching. Only `-O3` shows the effect, and the pin's
-    IR is not observable. Its binary names `kgen.recursive_inlined_form`
-    and MLIR's `!inline_history`, which may carry condition (c). Its pass
-    timing shows `ApplyInliner` just before the second `InlineParametric`.
-  - Lever: `Callees::body`'s `Cycles::Reached` arm (`pre_elaboration.rs`).
-    It needs a caller-side reach set over every row, which
-    `bottom_up_order` lacks (its `reaching` holds followed rows only), and
-    a count of the sites spliced since the last `mem-2-reg`, the length of
-    `MirFunction::fresh_splices`.
-  - Fixture: an `assets/type_error` twin of
-    `always_inline_nodebug_reaches_cycle_kept.mojo` with `sink(W(x + i))`
-    ×2 +4, beside its INLINED counterpart at +3.
-  - Depends on R2107 (which sites the second run splices) and R2057
-    (second-run prices of cleaned bodies).
-  - Model: Fable, Not Planned.
 
 - [ ] **R1414 A display's elements are not bound as its literal
   constructor's arguments**
@@ -429,6 +341,95 @@ stores in R2866–R2874, one entry per slice of
   - Found while landing R1268 (2026-10-24).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R2107 The pin's first `InlineParametric` does not splice a
+  callee whose body calls a plain callee it refuses for size, by a rule not
+  yet known**
+
+  At the pin, a `nodebug` `other(x)` holding `sink(d2s(x))` stays a call in
+  the first-run body of the `leaf` that calls it, and so does a plain `P2`
+  holding two such calls. Mojito splices both there.
+  - Harness: R2108's. `d2s(x)` is `e1(x) + e1(x + 1)`, with `e1(x)` `x +
+    1`. The pin's first run refuses `d2s` for size, its second admits it.
+  - Evidence: `other` + `other2` (`sink(d2s(x + 5))`) in `leaf` is KEPT,
+    yet `other3` (three `sink(d2s(..))`) is INLINED at any size. Only if
+    the first run leaves `other`, `other2`, and `other3` unspliced does
+    the second run splice two sites into `leaf` in the one case and one
+    in the other.
+  - `leaf` itself is such a callee: the pin decides it only in its second
+    run, while Mojito's first run splices it into `gen` though it still
+    calls the refused `W`.
+  - The rule is not "a body still holding a refused call stays a call". A
+    `leaf` holding `sink(BIG(x))`, with `BIG` forty `s += x` refused by
+    both runs, is inlined in the second run. Wrapping it in a `nodebug`
+    `ob(x)` never counts as a site.
+  - So the rule separates `d2s` (refused once) from `BIG` (refused twice).
+    Either the first run splices `ob` but not `other`, or neither, and a
+    second-run splice bringing in no newly admitted body is not counted.
+  - Pin probes to tell these apart: a plain `leaf` priced just under the
+    bound in the second run holding one `ob` versus one `other`, `other`
+    around a callee refused for a cycle rather than for size, and `d2s`
+    reached through a `nodebug` intermediary.
+  - Lever: `Admission::admits` or `Callees::body`
+    (`inline_parametric.rs`, `pre_elaboration.rs`), given a record of what
+    the callee's own run refused. At the package
+    seam a body is finished through both runs before any caller reads it,
+    so its first-run state is gone.
+  - Pin it with an `assets/type_error` fixture through R2108's trace.
+  - Depends on R3011 (a package body's first-run state).
+  - Model: Fable, Not Planned.
+
+- [ ] **R2108 The pin keeps a `nodebug` callee its second
+  `InlineParametric` spliced two plain callees into, when its caller
+  reaches a cycle, by a rule not yet known**
+
+  The pin keeps an instance of a `nodebug` `leaf[n]` that
+  `inline-parametric` inlines here. `leaf` reaches no cycle, so R924's
+  reach rule does not explain it. Only the pin's trace differs. No output
+  does.
+  - Skeleton: `@no_inline sink(a: Int)`. The `nodebug` `rec[t]` calls
+    `rec[1](x)` under `comptime if t == 0`. `leaf[k]` holds `comptime
+    assert k < 3`, then the body below. `gen[n]` holds `_ = rec[1](x)` and
+    `leaf[n](x)`, and `main` prints `gen[5](1)`. KEPT means the pin's trace
+    carries `("k": 5)`. Pin: `1.3.0.dev2026110105` (`docs/mojo-nightly.md`).
+  - Mojito's trace names `gen` in every probe because its first run
+    already splices `leaf` into `gen`, so its second run never decides
+    `leaf`. The pin decides it in its second run.
+  - Working rule, three conditions. (a) The second run splices at least
+    two call sites into `leaf`. (b) `leaf`'s price after those splices
+    reaches a threshold of about half `INLINE_SIZE_BOUND`. (c) `leaf`'s
+    caller reaches a cycle of followed calls and lies on none.
+  - Rows for (a) and (b), with `W(x)` `var s = 0; s += x + 1; return s`
+    and "+k" for k extra `sink(x)` in `leaf`. `sink(W(x + i))` ×3 is
+    KEPT, ×2 INLINED, ×2 +4 KEPT, ×2 +3 INLINED. `sink(W(x))` ×3 is
+    INLINED and ×3 +2 KEPT. `W` with `d2s` is INLINED at +0 and KEPT at
+    +1. `d2s` ×2 is KEPT. `W` ×1 is INLINED at +6, +10, +40.
+  - Fitting an additive size to those flips, in units of one `sink(x)`:
+    `sink(W(x + i))` costs 5, `sink(W(x))` 4, `sink(d2s(x + i))` 8, and
+    the threshold is about `leaf`'s base + 14.
+  - Rows for (c). `gen` reaching `rec` through a plain `@always_inline` or
+    `nodebug` intermediary, or holding it after `leaf[n]`, is KEPT, and so
+    is a `gen` itself `@always_inline` or `nodebug`. `rec` reached through
+    `@no_inline` or a self-recursive plain `def`, `gen` calling itself,
+    `rec` in `main`, or no `rec` is INLINED. A `gen` holding `_ = BIG(x)`,
+    refused for size, is INLINED: the condition is about cycles.
+  - R924's `print()` probe is this shape: `print`'s literal defaults are
+    plain `StaticString` conversions.
+  - Explain before matching. Only `-O3` shows the effect, and the pin's
+    IR is not observable. Its binary names `kgen.recursive_inlined_form`
+    and MLIR's `!inline_history`, which may carry condition (c). Its pass
+    timing shows `ApplyInliner` just before the second `InlineParametric`.
+  - Lever: `Callees::body`'s `Cycles::Reached` arm (`pre_elaboration.rs`).
+    It needs a caller-side reach set over every row, which
+    `bottom_up_order` lacks (its `reaching` holds followed rows only), and
+    a count of the sites spliced since the last `mem-2-reg`, the length of
+    `MirFunction::fresh_splices`.
+  - Fixture: an `assets/type_error` twin of
+    `always_inline_nodebug_reaches_cycle_kept.mojo` with `sink(W(x + i))`
+    ×2 +4, beside its INLINED counterpart at +3.
+  - Depends on R2107 (which sites the second run splices) and R2057
+    (second-run prices of cleaned bodies).
+  - Model: Fable, Not Planned.
 
 ### Measure Instantiation And Test The Passes That Shrink It
 
