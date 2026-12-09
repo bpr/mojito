@@ -393,6 +393,8 @@ assets/type_error/always_inline_eq_condition_priced_inlined.mojo	compile-reject	
 assets/type_error/always_inline_eq_condition_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_equal_cases_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_equal_cases_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_generic_splice_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_generic_splice_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_lifted_parameter_assert.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_mask_condition_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_mask_condition_priced_kept.mojo	compile-reject	agree	error: function instantiation failed

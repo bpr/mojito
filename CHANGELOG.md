@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body splicing a `nodebug` callee generic over
+  a `DType`, through a `mut` parameter or as a result, prices as at the
+  pin once cleaned, as its concrete twin does: remeasured on the lowered
+  `inline_cost`, `inline-parametric` keeps and inlines it where the pin's
+  `InlineParametric` does, and two `assets/type_error` twins pin the
+  boundary. The first run's price of a body right after its own splices,
+  where the pin also charges a generic callee more, is filed as R3009, and
+  `copy()` at a built-in, which the pin prices as a call of
+  `Copyable.copy`, as R3010 (R2104).
+
 - A plain `@always_inline` body that reads an `Int`'s field in an `if`
   arm, or selects between two reads of one `Int`, is priced as at the pin:
   `canonicalize` makes the field reads of each `@__transparent_wrapper`

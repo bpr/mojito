@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3009**.
+Next free ID: **R3011**.
 
 ## Ordered Work
 
@@ -66,27 +66,69 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2104 `parametric_rebinds` misses part of the pin's cost of
-  splicing a callee generic over a type**
+- [ ] **R3009 `inline_cost` prices a body right after its own splices as
+  if cleaned, where the pin's first `InlineParametric` prices the splices
+  uncleaned**
 
-  The pin's first `InlineParametric` holds more operations for a
-  non-builtin callee generic over a type parameter than for its concrete
-  twin. The slot form's `parametric_rebinds`, deleted by R2874, counted one per
-  binder the signature names, one for a parametric result, and two per
-  parametric `mut` parameter. That matches `g6[dt](a: Scalar[dt]) ->
-  Scalar[dt]: return a`, its two-binder and two-argument variants,
-  `put5[dt](mut a, b): a = b`, `bump5[dt](mut a, b): a = a + b`, and
-  SIMD's in-place dunders. Prices below are as R2103 measures them, on
-  the slot form; remeasure on the lowered `inline_cost` first.
-  - `g5[dt](a: Scalar[dt]) -> Scalar[dt]: return a * a`, as `H`'s
-    result: pin 11, Mojito 10.
-  - `g11[dt](a: Scalar[dt]): pass`, called after `sink(x * x)`: pin 10,
-    Mojito 9.
-  - `g12[T: Copyable](a: T) -> T: return a.copy()` at `Int`: the pin
-    refuses `H` (32 or more), Mojito prices it 13.
-  - Two `nop(s)` over `nodebug nop(mut a: Int): pass`: pin 1, Mojito 0.
+  The pin's first `InlineParametric` decides a plain `@always_inline`
+  callee by its price right after its own splices, before any cleanup.
+  Mojito's `inline_cost` prices that lowered body as it stands, close to
+  its cleaned price, since R2874 deleted the slot form's fresh-splice
+  prices (`FreshSplices`).
+  - Harness: R2108's. A plain `@always_inline` `H(x)` is called as ten
+    `sink(H(x + i))` in the `nodebug` `leaf[k]`. The pin's first-run price
+    is 32 less the fewest padding `sink(x)` lines in `H` that make `leaf`
+    KEPT. Mojito's is `inline_cost` of `H` when the first run decides it.
+  - Concrete probes, pin then Mojito: `if x == 0: return x`, then `return
+    x`, 14 and 7. Over `Float64`, `var s = x; s += x` 22 and 14, `s = s +
+    x` 9 and 7, `sink(x * x)` 9 and 8.
+  - `return c5(x)` over a `nodebug` `c5(a: Float64)` returning `a * a`: 8
+    and 7. `cbump5(s, x)` over a `nodebug` `cbump5(mut a: Float64, b)`
+    holding `a = a + b`: 17 and 14. Two `nop(s)` over `nodebug nop(mut a:
+    Int): pass`: 1 and 5.
+  - Generic probes: a non-builtin callee generic over a `DType` costs
+    more there than its concrete twin, and Mojito prices both alike.
+    `return g6(x)` (`return a`) and its two-binder and two-argument
+    variants: 1 and 0. `return g5(x)` (`return a * a`): 11 and 7.
+  - `put5[dt](mut a, b): a = b` costs 9 against its twin's 6, Mojito 6.
+    `bump5[dt]` (`a = a + b`) costs 20 against 17, Mojito 14.
+    `g11[dt](a): pass` after `sink(x * x)` costs its twin's 10, Mojito 8.
+  - Once cleaned, every probe here prices as at the pin
+    (`always_inline_generic_splice_priced_kept`), so only the first run's
+    decisions differ.
+  - Lever: calibrate the price of a body spliced since its last
+    `mem-2-reg` in `inline_cost` (`inline_parametric/splice.rs`), with a
+    record of those splices on the body, which R2108 needs too.
+  - Found while closing R2104 (2026-12-09).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3010 A `copy()` at a built-in is no call of upstream's
+  `Copyable.copy`, so `inline_cost` prices it unlike the pin**
+
+  At the pin `x.copy()` at `Int` calls the trait default `Copyable.copy`
+  (`@inline(.always)`, `Self(copy=self)`, `std/traits/copyable.mojo`),
+  whether `x` is an `Int` or a binder bound to `Int`. A cleaned body still
+  holds nine operations for it there, by a rule not yet known.
+  - Mojito's check writes a concrete `x.copy()` at a built-in as a value
+    copy, which costs one.
+  - A dispatched `copy()` on a type binder the splice binds to `Int` stays
+    a `__trait_dispatch.copy` method call on the receiver's address until
+    elaboration rewrites it (`copy_builtin_receivers`,
+    `native/mono/substitute.rs`). So the receiver stays in memory.
+  - Harness: R3008's. Prices are pin then Mojito.
+  - Probe: `sink(x.copy())`: 10 and 2. `sink(Int(copy=x))` costs 1 at
+    both.
+  - Probe: `sink(g12(x))` over `nodebug g12[T: Copyable](a: T) -> T:
+    return a.copy()`: 10 and 19, as each padding `s += x` then reads `x`
+    through its slot.
+  - Probe: `var y = x.copy(); sink(y); sink(y)`: 12 and 3. Two
+    `sink(x.copy())` keep `f` at m = 0 at the pin, and price 4 in Mojito.
+  - Lever: lower `copy()` as the call of the trait default the check
+    selects, as upstream does, then find the nine operations.
+  - Found while closing R2104 (2026-12-09).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2105 A spliced closed `comptime assert` costs one in
   `inline_cost` and nothing at the pin**
