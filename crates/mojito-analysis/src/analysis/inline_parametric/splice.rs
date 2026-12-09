@@ -1502,20 +1502,16 @@ fn source_loc_values(block: &MirBlock, located: &mut BTreeSet<u32>) {
     }
 }
 
-/// Whether `reg` of `callee` holds a struct carrying
-/// `@__transparent_wrapper`, which upstream's `LowerLIT` replaces by its
-/// one field (`SingletonTypeHelper`), so its creation and field read are
-/// no operation there. Any other struct of one field, register-passable or
-/// not, stays a `!kgen.struct` whose creation and field read each cost
-/// one.
+/// Whether `reg` of `callee` holds a value upstream's `LowerLIT` replaces
+/// by its one field ([`MirDeclarations::flattened_singleton`]), so its
+/// creation and field read are no operation there. Any other struct of one
+/// field, register-passable or not, stays a `!kgen.struct` whose creation
+/// and field read each cost one.
 fn flattened_singleton((callee, declarations): (&MirFunction, &MirDeclarations), reg: Reg) -> bool {
-    callee.reg_types.get(&reg.0).is_some_and(|ty| {
-        declarations.transparent_wrapper(ty)
-            && declarations
-                .struct_gep_fields(ty)
-                .is_some_and(|fields| fields.len() == 1)
-            && declarations.register_passable(ty)
-    })
+    callee
+        .reg_types
+        .get(&reg.0)
+        .is_some_and(|ty| declarations.flattened_singleton(ty))
 }
 
 /// Add to `out` the label of every `try` of `block` and its regions.

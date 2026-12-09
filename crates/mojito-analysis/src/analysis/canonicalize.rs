@@ -36,7 +36,10 @@
 //! value of a recursively empty type, or of an uninitialized constant,
 //! goes (`StoreOp::canonicalize`); the function's error slot counts as
 //! read while a raise out of the function remains, as it is upstream's
-//! error argument.
+//! error argument. The field reads of a `@__transparent_wrapper` value
+//! (`Int`, `Bool`, `Pointer`) are one register, read where the value is
+//! defined, as upstream's `LowerLIT` makes such a value its one field, so
+//! two reads fold as one value and a read in an arm is none of the arm's.
 //!
 //! A structured body's region ops take upstream's `hlcf` canonicalization
 //! patterns (`hlcf`): an `if` on a constant keeps the arm it selects, exits
@@ -54,6 +57,7 @@ mod hlcf;
 
 pub(super) use hlcf::erased_results;
 
+use super::cse::{defined_results, region_arguments};
 use super::fold;
 use super::pre_elaboration::BodyPass;
 use mojito_ast::ast::InfixOp;
@@ -68,7 +72,7 @@ use mojito_mir::mir::{
 use mojito_types::origin::{CaptureAccess, Mutability, OriginSeg};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ArraySize, Ty, TyKind, has_host_scalar_value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The pass, under MLIR's flag spelling.
 pub const CANONICALIZE: BodyPass = BodyPass {
@@ -82,7 +86,8 @@ pub const CANONICALIZE: BodyPass = BodyPass {
 /// Each instruction over constant operands becomes a `const`, each
 /// constant moves to its region's entry, one per value, and each
 /// region op the `hlcf` patterns match is rewritten; identity copies are
-/// forwarded, as is a load right after a store through its pointer, a
+/// forwarded, as is a load right after a store through its pointer, the
+/// field reads of each `@__transparent_wrapper` value become one, a
 /// call through a known callee becomes a direct call, and dead
 /// instructions are erased.
 /// Constants fold first, so a comparison folded to a `const bool` decides
@@ -120,8 +125,9 @@ pub fn canonicalize(
             }
             let before = forwarded_copies;
             loop {
-                let forwarded =
-                    forward_copies(function, declarations) + forward_stored_loads(function);
+                let forwarded = forward_copies(function, declarations)
+                    + forward_stored_loads(function)
+                    + hoist_wrapper_fields(function, declarations);
                 if forwarded == 0 {
                     break;
                 }
@@ -690,6 +696,190 @@ fn forward_stored_loads(function: &mut MirFunction) -> usize {
     reg_types.retain(|reg, _| !roots.contains_key(reg));
     spans.0.retain(|reg, _| !roots.contains_key(reg));
     roots.len()
+}
+
+/// Make the reads of each `@__transparent_wrapper` value's field one
+/// register, read right where the value is defined; returns how many reads
+/// moved or went.
+///
+/// Upstream's `LowerLIT` replaces such a value by its one field
+/// ([`MirDeclarations::flattened_singleton`]), so a read of the field is
+/// the value itself, available wherever the value is: two reads are one
+/// value, and a read in an arm is no operation of the arm's, which the
+/// `hlcf` patterns never see. The reads gathered are each a result with
+/// one definition, of a register-passable trivial type, of a value with
+/// one definition: an entry register, read at the body's entry; a
+/// region's argument, read at that region's entry; or the result of an
+/// instruction that neither raises, since a raise leaves its result unset,
+/// nor is a constant, whose reads fold, read right after it. A value read
+/// once, in its own block, keeps that read where it is.
+fn hoist_wrapper_fields(function: &mut MirFunction, declarations: &MirDeclarations) -> usize {
+    let MirFunction {
+        body,
+        reg_types,
+        n_regs,
+        entry_regs,
+        spans,
+        ..
+    } = function;
+    let definitions = definition_counts(body, *n_regs, entry_regs);
+    let single = |reg: &Reg| definitions.get(reg.0 as usize) == Some(&1);
+    let field_read = |instruction: &MirInstr| match instruction {
+        MirInstr::GetField { dest, base, field }
+            if single(dest)
+                && single(base)
+                && reg_types
+                    .get(&base.0)
+                    .is_some_and(|ty| declarations.flattened_singleton(ty))
+                && reg_types
+                    .get(&dest.0)
+                    .is_some_and(|ty| declarations.copy_is_identity(ty)) =>
+        {
+            Some((*base, *dest, field.clone()))
+        }
+        _ => None,
+    };
+    let mut gathered = WrapperReads::default();
+    gathered.gather(body, entry_regs, &field_read, &single);
+    let WrapperReads { sites, reads, .. } = gathered;
+    let hoisted: HashMap<u32, (String, Vec<Reg>)> = reads
+        .into_iter()
+        .filter(|(base, (_, reads))| {
+            sites
+                .get(base)
+                .is_some_and(|site| reads.len() > 1 || reads[0].1 != *site)
+        })
+        .map(|(base, (field, reads))| {
+            (
+                base,
+                (field, reads.into_iter().map(|(dest, _)| dest).collect()),
+            )
+        })
+        .collect();
+    if hoisted.is_empty() {
+        return 0;
+    }
+    let moved: HashSet<u32> = hoisted
+        .values()
+        .flat_map(|(_, dests)| dests.iter().map(|dest| dest.0))
+        .collect();
+    // The read of `value`'s field, then of that field's when it is such a
+    // value in turn.
+    let reads_after = |value: Reg| {
+        let mut out = Vec::new();
+        let mut next = Some(value);
+        while let Some(base) = next.take() {
+            if let Some((field, dests)) = hoisted.get(&base.0) {
+                out.push(MirInstr::GetField {
+                    dest: dests[0],
+                    base,
+                    field: field.clone(),
+                });
+                next = Some(dests[0]);
+            }
+        }
+        out
+    };
+    place_wrapper_reads(body, entry_regs, &moved, &reads_after);
+    let roots: HashMap<u32, Reg> = hoisted
+        .values()
+        .flat_map(|(_, dests)| dests[1..].iter().map(|dest| (dest.0, dests[0])))
+        .collect();
+    forward(body, &roots);
+    reg_types.retain(|reg, _| !roots.contains_key(reg));
+    spans.0.retain(|reg, _| !roots.contains_key(reg));
+    moved.len()
+}
+
+/// The `@__transparent_wrapper` field reads of a body, gathered for
+/// [`hoist_wrapper_fields`].
+#[derive(Default)]
+struct WrapperReads {
+    /// The number the next block visited takes, in visit order.
+    next_block: usize,
+    /// The block each value whose reads may move is defined in.
+    sites: HashMap<u32, usize>,
+    /// Each value's field, and each read of it with the block it is in.
+    reads: BTreeMap<u32, (String, Vec<(Reg, usize)>)>,
+}
+
+impl WrapperReads {
+    /// Gather the definitions and field reads of `block`, whose entry
+    /// defines `arguments`, and of its regions; `field_read` answers a
+    /// read's value, result, and field.
+    fn gather(
+        &mut self,
+        block: &MirBlock,
+        arguments: &[Reg],
+        field_read: &impl Fn(&MirInstr) -> Option<(Reg, Reg, String)>,
+        single: &impl Fn(&Reg) -> bool,
+    ) {
+        let id = self.next_block;
+        self.next_block += 1;
+        self.sites.extend(
+            arguments
+                .iter()
+                .filter(|reg| single(reg))
+                .map(|reg| (reg.0, id)),
+        );
+        for instruction in &block.instrs {
+            if instruction.raise_edge().is_none() && !matches!(instruction, MirInstr::Const { .. })
+            {
+                self.sites.extend(
+                    defined_results(instruction)
+                        .iter()
+                        .filter(|reg| single(reg))
+                        .map(|reg| (reg.0, id)),
+                );
+            }
+            if let Some((base, dest, field)) = field_read(instruction) {
+                self.reads
+                    .entry(base.0)
+                    .or_insert_with(|| (field, Vec::new()))
+                    .1
+                    .push((dest, id));
+            }
+            for (region, arguments) in instruction_regions(instruction)
+                .into_iter()
+                .zip(region_arguments(instruction))
+            {
+                self.gather(region, arguments, field_read, single);
+            }
+        }
+    }
+}
+
+/// Remove from `block`, whose entry defines `arguments`, and its regions
+/// each field read `moved` holds, and put each read `reads_after` answers
+/// for a value right where the value is defined.
+fn place_wrapper_reads(
+    block: &mut MirBlock,
+    arguments: &[Reg],
+    moved: &HashSet<u32>,
+    reads_after: &impl Fn(Reg) -> Vec<MirInstr>,
+) {
+    let instructions = std::mem::take(&mut block.instrs);
+    block.instrs = arguments.iter().copied().flat_map(reads_after).collect();
+    for mut instruction in instructions {
+        if matches!(&instruction, MirInstr::GetField { dest, .. } if moved.contains(&dest.0)) {
+            continue;
+        }
+        let arguments: Vec<Vec<Reg>> = region_arguments(&instruction)
+            .into_iter()
+            .map(<[Reg]>::to_vec)
+            .collect();
+        for (region, arguments) in instruction_regions_mut(&mut instruction)
+            .into_iter()
+            .zip(&arguments)
+        {
+            place_wrapper_reads(region, arguments, moved, reads_after);
+        }
+        let results = defined_results(&instruction);
+        block.instrs.push(instruction);
+        block
+            .instrs
+            .extend(results.into_iter().flat_map(reads_after));
+    }
 }
 
 /// Each register `folds` replaces, mapped to the end of its chain of

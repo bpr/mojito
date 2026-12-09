@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body that reads an `Int`'s field in an `if`
+  arm, or selects between two reads of one `Int`, is priced as at the pin:
+  `canonicalize` makes the field reads of each `@__transparent_wrapper`
+  value one register, read where the value is defined, as upstream's
+  `LowerLIT` makes such a value its one field. So `if x > 0: s += x`
+  becomes a `select` over its one `add` and costs 4, and `if x > 0: s = x`
+  folds away and costs nothing; four `assets/type_error` twins pin both
+  inline boundaries (R3008).
+
 - A plain `@always_inline` body whose condition is `x == 0`, a direct
   `x.__bool__()`, `w.gt(0).__bool__()`, or the mask `w.gt(0)` is priced
   as at the pin, as remeasured on the lowered `inline_cost`, so

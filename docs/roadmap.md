@@ -66,37 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3008 A read of a `@__transparent_wrapper` value's field is an
-  instruction of its own, where upstream's `LowerLIT` makes the struct its
-  field**
-
-  Upstream's `LowerLIT` replaces an `Int` or `Bool` by its one field
-  (`SingletonTypeHelper`), so every read of `x._mlir_value` is `x` itself
-  when its cleanup runs. Mojito's cleaned body keeps one `field.get` per
-  read. `inline_cost` prices each free (`flattened_singleton`), but
-  `canonicalize`'s `hlcf` patterns count it.
-  - Two reads of one field are two registers, so the fold of a `select`
-    over equal cases misses `select(c, x._mlir_value, x._mlir_value)`,
-    and the comparison feeding it stays.
-  - A read in an `if` arm is a second op beside the arm's arithmetic, so
-    `IfToSelect` (`if_to_select`, `canonicalize/hlcf.rs`) keeps the `if`.
-  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
-    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
-    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`. A price is
-    31 less the largest m inlined; the second `inline-parametric` run
-    decides these.
-  - Probe: `if x > 0: s = x`: pin 0, Mojito 3. The cleaned body keeps
-    the `gt`, its constant, and the `select`.
-  - Probe: `if x > 0: s += x`: pin 4, Mojito 6. `if x > 0: s += 1`, whose
-    arm reads no field, prices 5 at both.
-  - Lever: `canonicalize` reads a transparent wrapper's field read as the
-    one value its base holds (`MirDeclarations::transparent_wrapper`), so
-    reads of one base fold to one register and `IfToSelect` does not
-    count them, as upstream's patterns never see them.
-  - Found while landing R2103 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2104 `parametric_rebinds` misses part of the pin's cost of
   splicing a callee generic over a type**
 

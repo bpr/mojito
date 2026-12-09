@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1473
+# swept-count	1477
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -358,6 +358,8 @@ assets/type_error/absable_no_power.mojo	compile-reject	agree	error: 'T' does not
 assets/type_error/abs_undeclared_absable.mojo	compile-reject	agree	error: invalid call to 'abs': value passed to 'value' cannot be converted from 'S' to 'T', argument type 'S' does not conform to trait 'Absable'
 assets/type_error/advanced_origins_untracked_local.mojo	compile-reject	agree	error: invalid call to 'observe_untracked': value passed to 'value' cannot be converted from 'Int' to ref 'Int'
 assets/type_error/allocation_implicit_drop.mojo	compile-reject	agree	error: 'allocation' abandoned without being explicitly destroyed: An `Allocation` owns heap storage and must be consumed before it goes out of scope. Deallocate it with `dealloc(allocation^)`, or call `unsafe_leak()` to take ownership of the underlying pointer.
+assets/type_error/always_inline_arm_field_read_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_arm_field_read_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_builtin_arithmetic_fold_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'S[(v + w)]' value to 'S[(v * w)]'
 assets/type_error/always_inline_builtin_collector_argument.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support MLIR operation lit.ref.immut
 assets/type_error/always_inline_builtin_fieldwise_construction.mojo	compile-reject	agree	error: '@always_inline("builtin")' only supports calls to other '@always_inline("builtin")' functions
@@ -389,6 +391,8 @@ assets/type_error/always_inline_builtin_vector_ne_reduction_mismatch.mojo	compil
 assets/type_error/always_inline_builtin_while_loop.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support MLIR operation lit.loop
 assets/type_error/always_inline_eq_condition_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_eq_condition_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_equal_cases_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_equal_cases_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_lifted_parameter_assert.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_mask_condition_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_mask_condition_priced_kept.mojo	compile-reject	agree	error: function instantiation failed

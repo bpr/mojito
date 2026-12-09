@@ -698,6 +698,19 @@ impl MirDeclarations {
             .is_some_and(|(declaration, _)| declaration.transparent_wrapper)
     }
 
+    /// Whether a value of `ty` is its one field once upstream's `LowerLIT`
+    /// has run (`SingletonTypeHelper`): a register-passable
+    /// [`Self::transparent_wrapper`] of one field (`Int`, `Bool`,
+    /// `Pointer`), whose creation and field read are no operation there.
+    /// Any other struct of one field stays a `!kgen.struct`.
+    pub fn flattened_singleton(&self, ty: &Ty) -> bool {
+        self.transparent_wrapper(ty)
+            && self
+                .struct_gep_fields(ty)
+                .is_some_and(|fields| fields.len() == 1)
+            && self.register_passable(ty)
+    }
+
     /// The type LLVM translation sees for a value of `ty`: a struct whose
     /// declaration ([`Self::struct_instance`]) [`Self::register_field`]
     /// answers for is its one field at the struct's arguments
