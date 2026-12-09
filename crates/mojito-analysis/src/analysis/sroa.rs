@@ -468,6 +468,13 @@ impl Rewrite {
         pointer: Reg,
         target: Reg,
     ) {
+        let Some(slot) = function.reg_types.get(&target.0) else {
+            return;
+        };
+        if returns_to(function, pointer, slot) {
+            self.replaced.insert(pointer.0, target);
+            return;
+        }
         for (_, used) in census.uses_of(pointer) {
             if let PointerUse::Bitcast { dest }
             | PointerUse::StructGep { dest, .. }
@@ -477,7 +484,7 @@ impl Rewrite {
                 self.erased.insert(dest.0);
             }
         }
-        if lowered_alike(function, pointer, function.reg_types.get(&target.0)) {
+        if addresses_alike(function, pointer, slot) {
             self.replaced.insert(pointer.0, target);
         }
     }
@@ -605,9 +612,14 @@ fn extraction(part: &Part, dest: Reg, value: Reg) -> MirInstr {
 /// Whether `pointer` reaches the allocation of pointer type `slot` only
 /// through offset-zero bitcasts and GEPs, and is used solely to load and
 /// store at `slot`'s own type, as `LowerLIT` types it (upstream's
-/// `isRoundTripAlias`).
+/// `isRoundTripAlias`), or is itself of `slot`'s type: `LowerLIT` makes
+/// each reference cast its operand, so a chain of casts back to the
+/// allocation's type is the allocation, whatever then uses it.
 fn round_trips(function: &MirFunction, census: &Census, pointer: Reg, slot: &Ty) -> bool {
-    let own = lowered_alike(function, pointer, Some(slot));
+    if returns_to(function, pointer, slot) {
+        return true;
+    }
+    let own = addresses_alike(function, pointer, slot);
     census.uses_of(pointer).iter().all(|(_, used)| match used {
         PointerUse::Load { .. } | PointerUse::Store { .. } => own,
         PointerUse::Bitcast { dest } | PointerUse::StructGep { dest, index: 0 } => {
@@ -620,12 +632,29 @@ fn round_trips(function: &MirFunction, census: &Census, pointer: Reg, slot: &Ty)
     })
 }
 
-/// Whether `pointer` has the type `ty` once `LowerLIT` types both
-/// ([`lit_lowered_type`]): a reference cast of an address is that address.
-fn lowered_alike(function: &MirFunction, pointer: Reg, ty: Option<&Ty>) -> bool {
+/// Whether `pointer` is of the allocation's own pointer type `slot`,
+/// origins aside.
+fn returns_to(function: &MirFunction, pointer: Reg, slot: &Ty) -> bool {
+    function.reg_types.get(&pointer.0).is_some_and(|found| {
+        matches!(found.kind(), TyKind::KgenPointer { .. })
+            && lit_lowered_type(found) == lit_lowered_type(slot)
+    })
+}
+
+/// Whether a load or store through `pointer` accesses the element of the
+/// allocation of pointer type `slot`, once `LowerLIT` types both
+/// ([`lit_lowered_type`]): a reference cast of an address is that
+/// address, and a `Pointer` is its one `!kgen.pointer` field
+/// (`SingletonTypeHelper`).
+fn addresses_alike(function: &MirFunction, pointer: Reg, slot: &Ty) -> bool {
+    let element = |ty: &Ty| {
+        ty.kind()
+            .address_parts()
+            .map(|(element, space)| (lit_lowered_type(element), space))
+    };
     function
         .reg_types
         .get(&pointer.0)
-        .zip(ty)
-        .is_some_and(|(found, ty)| lit_lowered_type(found) == lit_lowered_type(ty))
+        .and_then(element)
+        .is_some_and(|found| Some(found) == element(slot))
 }

@@ -93,7 +93,10 @@
               pop.load { dest: %r3, pointer: %r11 },
               pointer.convert { dest: %r5, value: %r9 },
               pointer.convert { dest: %r15, value: %r5 },
-              loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [const { dest: %r12, value: param(param_decl_ref { owner: "destructor_drop", slot: 0, name: n, type: meta_value(Int) }) }, kgen.struct.gep { dest: %r16, container: %r15, index: 0 }, pop.load { dest: %r13, pointer: %r16 }, call { dest: %r14, func: note, raises: absent, args: [%r12, %r13], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: break { label: present(loop4294967295), values: [] } }] },
+              const { dest: %r12, value: param(param_decl_ref { owner: "destructor_drop", slot: 0, name: n, type: meta_value(Int) }) },
+              kgen.struct.gep { dest: %r16, container: %r15, index: 0 },
+              pop.load { dest: %r13, pointer: %r16 },
+              call { dest: %r14, func: note, raises: absent, args: [%r12, %r13], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               value.copy { dest: %r4, value: %r3 }
             ],
             terminator: return { value: present(%r4) }

@@ -8689,7 +8689,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `removed_unused_loop_results`, `removed_unused_loop_args`,
   `folded_comptime_ifs`).
   Every body is structured, so these patterns are the production path, as
-  Mojo has no `cf` dialect. It then folds each `value.copy` that is the identity to its operand (R780,
+  Mojo has no `cf` dialect. It then folds each `value.copy`, and each `value.move` naming no constructor (R2057), that is the identity to its operand (R780,
   `MirInstr::forwarded_operand`, MLIR's `fold` returning an operand): when
   source and destination are typed alike by a type
   `MirDeclarations::copy_is_identity` accepts, the copy is removed and every
@@ -8706,6 +8706,11 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`StructExtractOp::fold`), and a `struct.create` whose operands are the
   fields of one value of its type, read in order by extracts each read only
   there and its only readers, is that value (`foldTrivialStructCopy`).
+  Upstream's `pop` folds returning an operand join them too: an integer
+  `binary add` with a zero operand, or `binary sub` of zero, is the other
+  operand (`0 + x` is `x`), a `simd.cast` to its operand's own type is
+  the operand, and a `simd.make` splatting one value already of the
+  result's type is that value (R2057).
   Over constants, a `struct.create` or `array.create` all of whose
   operands are constants is the struct or `#pop.array` constant
   (`StructCreateOp::fold`, `ArrayCreateOp::fold`), a `field.get` of a
@@ -8799,10 +8804,15 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   its nested pipeline cleaned, less the three operations every body holds
   there, calibrated on probe bodies. Each operation costs one, an
   allocation, a GEP, a load, and a store included, and each constant once
-  by its value; a pointer conversion or bitcast is free, an `if` costs one
+  by its value; a pointer conversion or bitcast is free, and so is the
+  `struct.create` or `field.get` of a register-passable struct of one
+  field (an `Int` from its storage), which upstream's lowering flattens
+  to that field (`SingletonTypeHelper`); an `if` costs one
   plus one per `elif`, each reached `continue` four (the private
   `structured_back_edges` counts them), a `try` four beside its parts, and
-  a raising body two.
+  a raising body two (R2057: a plain `fsum[k]` of n `s += x` over `var s
+  = 0` inlines up to n = 32 and over `var s = 1` up to 30, and a `leaf`
+  of n `sink(W(x + i))` up to 8, each as at the pin).
   The splice (`inline_parametric/splice.rs`, upstream's
   `inlineGeneratorCall`) binds each entry register of the callee as
   `mir::parameter_bindings` passes its parameter: a by-value one to the
@@ -8816,6 +8826,11 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   The body sits in a loop labelled `INLINED_CF_SCOPE`, whose returns, and
   raises when the call has an error edge, break it; the callee's error
   allocation becomes the call's raise-edge storage or the caller's own.
+  A scope with a single exit is folded into its caller at once
+  (`simplify_cf::fold_inlined_scopes`), before and after elaboration, as
+  upstream's inliners apply `foldTrivialLoop` to each scope
+  `inlineRegion` reports single-exit, so the round's `canonicalize` folds
+  a value the callee builds and the caller takes apart.
   The callee's compile-time parameters, its own and its struct's, are
   bound first (`instantiated`), as upstream substitutes the call's
   parameter application through MLIR's `AttrTypeReplacer`: an argument
@@ -8868,7 +8883,11 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   when its users are loads, stores, and constant in-bounds
   `pop.array.gep`s with safe users. Any other allocation folds each
   bitcast round trip through it (`ReplaceStack`'s `foldRoundTrips`), so
-  `mem-2-reg` can promote it. The pass repeats until nothing splits, at
+  `mem-2-reg` can promote it: a chain of reference casts and bitcasts
+  back to the allocation's own pointer type, origins aside, is the
+  allocation whatever then uses it, as `LowerLIT` makes each reference
+  cast its operand, and a load or store through a `Pointer` the chain
+  reaches accesses its one `!kgen.pointer` field (R2057). The pass repeats until nothing splits, at
   most ten rounds (upstream's `loopLimit`), so a nested struct splits a
   level a round.
 - **`mem-2-reg` runs before each round's `canonicalize`**

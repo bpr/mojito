@@ -121,10 +121,11 @@ pub const fn is_inlined_before_elaboration(declaration: &MirFunctionDeclaration)
 }
 
 /// The [`inline_cost`] from which a plain `@always_inline` callee keeps its
-/// calls: the pin inlines a body of 31 `s += x` statements and keeps one of
-/// 32. Upstream's `shouldInline` compares `getNumOperations`, every op of
-/// the generator, against `getInlineThreshold`'s 35 at `-O3`, and this
-/// count leaves out three operations every body holds there.
+/// calls: the pin inlines a body of 31 `s += x` statements over `var s =
+/// x` and keeps one of 32, once its pipeline cleaned it. Upstream's
+/// `shouldInline` compares `getNumOperations`, every op of the generator,
+/// against `getInlineThreshold`'s 35 at `-O3`, and this count leaves out
+/// three operations every body holds there.
 pub const INLINE_SIZE_BOUND: usize = 32;
 
 /// The size of `callee`'s finished body as the pin's bound measures it:
@@ -133,13 +134,15 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 ///
 /// Each operation costs one, an allocation, a GEP, a load, and a store
 /// included, and each constant once by its value; a pointer conversion or
-/// bitcast is free, as `LowerLIT` makes a reference cast its operand.
-/// Control flow is priced as the structured ops the pin holds before it
+/// bitcast is free, as `LowerLIT` makes a reference cast its operand, and
+/// so is the creation or field read of a register-passable struct of one
+/// field (an `Int`'s `struct.create` from its storage), which upstream's
+/// lowering flattens to that field. Control flow is priced as the structured ops the pin holds before it
 /// lowers them: an `if` costs one, and one more per `elif`, each reached
 /// `continue` four, and a `try` four beside its parts. A raising body
 /// costs two more for its error result.
-pub fn inline_cost(callee: &MirFunction) -> usize {
-    splice::inline_cost(callee)
+pub fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
+    splice::inline_cost(callee, declarations)
 }
 
 /// Inline into `function` every call [`Callees::body`] answers whose shape
@@ -184,12 +187,16 @@ impl Admission {
         self,
         declaration: &MirFunctionDeclaration,
         callee: &MirFunction,
-        _declarations: &MirDeclarations,
+        declarations: &MirDeclarations,
     ) -> bool {
         match (self, declaration.inline) {
             (_, InlineLevel::Never) => false,
-            (Self::Parametric, InlineLevel::Always) => inline_cost(callee) < INLINE_SIZE_BOUND,
-            (Self::Automatic { bound }, InlineLevel::Automatic) => inline_cost(callee) < bound,
+            (Self::Parametric, InlineLevel::Always) => {
+                inline_cost(callee, declarations) < INLINE_SIZE_BOUND
+            }
+            (Self::Automatic { bound }, InlineLevel::Automatic) => {
+                inline_cost(callee, declarations) < bound
+            }
             (Self::Mandatory, _) => is_inlined_before_elaboration(declaration),
             _ => true,
         }
@@ -198,10 +205,11 @@ impl Admission {
 
 /// Inline into `function` every call [`Callees::body`] answers whose
 /// callee `admission` admits and whose shape the splice handles, in its
-/// `try` regions too; returns whether it inlined one. After elaboration
-/// each single-exit scope a splice leaves is folded into its caller, as
-/// upstream's `AutomaticInline` folds each `inlineRegion` reports
-/// single-exit (`foldTrivialLoop`).
+/// `try` regions too; returns whether it inlined one. Each single-exit
+/// scope a splice leaves is folded into its caller at once, as upstream's
+/// inliners fold each `inlineRegion` reports single-exit
+/// (`foldTrivialLoop`), so the pipeline's next `canonicalize` folds a
+/// value the callee built and the caller takes apart.
 pub fn inline_calls(
     name: &str,
     function: &mut MirFunction,
@@ -212,9 +220,7 @@ pub fn inline_calls(
     let changed = splice::inline_calls(name, function, declarations, callees, admission);
     if changed {
         name_spliced_lifecycles(function, declarations);
-        if admission.after_elaboration() {
-            super::simplify_cf::fold_inlined_scopes(function);
-        }
+        super::simplify_cf::fold_inlined_scopes(function);
     }
     changed
 }

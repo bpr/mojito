@@ -8,6 +8,22 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An undecorated `def notinl() -> String: return String(call_location())`
+  called from `main` is inlined by `automatic-inline` and reports
+  `main`'s call, as at the pin: `sroa` folds a chain of reference casts
+  and bitcasts back to an allocation's own pointer type into the
+  allocation, and reads a load through a `Pointer` as through its
+  address, as `LowerLIT` erases a reference cast, so the slots of the
+  inlined `String.__init__` promote and the body prices 34, under the
+  bound of 47. `inline-parametric` now folds each single-exit inlined
+  scope at once, as upstream's inliners apply `foldTrivialLoop`, so its
+  second run prices a cleaned body as the pin does: `canonicalize` folds
+  an integer `0 + x`, a `simd.cast` to its operand's type, and a
+  one-value splat, and `inline_cost` charges nothing for the creation or
+  field read of a register-passable struct of one field, which upstream
+  flattens. A plain `fsum[k]` of `s += x` statements and a `leaf` of
+  `sink(W(x + i))` calls now flip between inlined and kept at the pin's
+  sizes (R2057).
 - `inline-parametric` inlines a `nodebug` callee passed a function value,
   as upstream's inliner substitutes it: `run_thin(double, 2)` over a
   run-time `def(Int) thin -> Int` parameter, and `run_it(get, 1)` over a

@@ -155,7 +155,10 @@
               kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
               pointer.convert { dest: %r0, value: %r3 },
               pointer.convert { dest: %r7, value: %r0 },
-              loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [const { dest: %r4, value: param(param_decl_ref { owner: "S", slot: 0, name: k, type: meta_value(Int) }) }, kgen.struct.gep { dest: %r8, container: %r7, index: 0 }, pop.load { dest: %r5, pointer: %r8 }, call { dest: %r6, func: note, raises: absent, args: [%r4, %r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: break { label: present(loop4294967295), values: [] } }] }
+              const { dest: %r4, value: param(param_decl_ref { owner: "S", slot: 0, name: k, type: meta_value(Int) }) },
+              kgen.struct.gep { dest: %r8, container: %r7, index: 0 },
+              pop.load { dest: %r5, pointer: %r8 },
+              call { dest: %r6, func: note, raises: absent, args: [%r4, %r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }
           }
@@ -192,7 +195,13 @@
               pop.load { dest: %r2, pointer: %r9 },
               pointer.convert { dest: %r4, value: %r8 },
               pointer.convert { dest: %r12, value: %r4 },
-              loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [kgen.struct.gep { dest: %r13, container: %r12, index: 0 }, pointer.convert { dest: %r10, value: %r13 }, pointer.convert { dest: %r17, value: %r10 }, loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [const { dest: %r14, value: int(3) }, kgen.struct.gep { dest: %r18, container: %r17, index: 0 }, pop.load { dest: %r15, pointer: %r18 }, call { dest: %r16, func: note, raises: absent, args: [%r14, %r15], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: break { label: present(loop4294967295), values: [] } }] }], terminator: break { label: present(loop4294967295), values: [] } }] },
+              kgen.struct.gep { dest: %r13, container: %r12, index: 0 },
+              pointer.convert { dest: %r10, value: %r13 },
+              pointer.convert { dest: %r17, value: %r10 },
+              const { dest: %r14, value: int(3) },
+              kgen.struct.gep { dest: %r18, container: %r17, index: 0 },
+              pop.load { dest: %r15, pointer: %r18 },
+              call { dest: %r16, func: note, raises: absent, args: [%r14, %r15], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               value.copy { dest: %r3, value: %r2 }
             ],
             terminator: return { value: present(%r3) }
@@ -235,14 +244,23 @@
               kgen.struct.gep { dest: %r18, container: %r17, index: 0 },
               pointer.convert { dest: %r12, value: %r18 },
               pointer.convert { dest: %r24, value: %r12 },
-              loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [const { dest: %r21, value: int(2) }, kgen.struct.gep { dest: %r25, container: %r24, index: 0 }, pop.load { dest: %r22, pointer: %r25 }, call { dest: %r23, func: note, raises: absent, args: [%r21, %r22], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: break { label: present(loop4294967295), values: [] } }] },
+              const { dest: %r21, value: int(2) },
+              kgen.struct.gep { dest: %r25, container: %r24, index: 0 },
+              pop.load { dest: %r22, pointer: %r25 },
+              call { dest: %r23, func: note, raises: absent, args: [%r21, %r22], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               kgen.struct.gep { dest: %r19, container: %r17, index: 0 },
               pop.store { value: %r6, pointer: %r19 },
               kgen.struct.gep { dest: %r20, container: %r17, index: 1 },
               pop.load { dest: %r8, pointer: %r20 },
               pointer.convert { dest: %r10, value: %r17 },
               pointer.convert { dest: %r28, value: %r10 },
-              loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [kgen.struct.gep { dest: %r29, container: %r28, index: 0 }, pointer.convert { dest: %r26, value: %r29 }, pointer.convert { dest: %r33, value: %r26 }, loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [const { dest: %r30, value: int(2) }, kgen.struct.gep { dest: %r34, container: %r33, index: 0 }, pop.load { dest: %r31, pointer: %r34 }, call { dest: %r32, func: note, raises: absent, args: [%r30, %r31], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: break { label: present(loop4294967295), values: [] } }] }], terminator: break { label: present(loop4294967295), values: [] } }] },
+              kgen.struct.gep { dest: %r29, container: %r28, index: 0 },
+              pointer.convert { dest: %r26, value: %r29 },
+              pointer.convert { dest: %r33, value: %r26 },
+              const { dest: %r30, value: int(2) },
+              kgen.struct.gep { dest: %r34, container: %r33, index: 0 },
+              pop.load { dest: %r31, pointer: %r34 },
+              call { dest: %r32, func: note, raises: absent, args: [%r30, %r31], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               value.copy { dest: %r9, value: %r8 }
             ],
             terminator: return { value: present(%r9) }

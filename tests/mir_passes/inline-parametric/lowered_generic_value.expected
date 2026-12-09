@@ -46,17 +46,21 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1546, end: 1547, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1536, end: 1548, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 1536, end: 1548, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 1536, end: 1548, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 1536, end: 1548, origin: absent }) }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 1536, end: 1548, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1546, end: 1547, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 1536, end: 1548, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 1536, end: 1548, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 1536, end: 1548, origin: absent }) }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 1536, end: 1548, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r3, name: x },
               pop.store { value: %r2, pointer: %r3 },
               pop.load { dest: %r0, pointer: %r3 },
-              loop { results: [%r1], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r8, name: x }, pop.store { value: %r0, pointer: %r8 }, pop.load { dest: %r4, pointer: %r8 }, const { dest: %r5, value: int(3) }, binary { op: mul, dest: %r6, a: %r4, b: %r5, resolved: absent, raises: absent }], terminator: break { label: present(loop4294967295), values: [%r6] } }] }
+              pop.stack_allocation { dest: %r8, name: x },
+              pop.store { value: %r0, pointer: %r8 },
+              pop.load { dest: %r4, pointer: %r8 },
+              const { dest: %r5, value: int(3) },
+              binary { op: mul, dest: %r6, a: %r4, b: %r5, resolved: absent, raises: absent }
             ],
-            terminator: return { value: present(%r1) }
+            terminator: return { value: present(%r6) }
           }
         ]
       }

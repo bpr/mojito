@@ -42,8 +42,8 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 753, end: 754, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 747, end: 755, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 747, end: 755, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 747, end: 755, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 753, end: 754, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 747, end: 755, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 747, end: 755, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
@@ -51,9 +51,9 @@
               pop.store { value: %r2, pointer: %r3 },
               pointer.convert { dest: %r0, value: %r3 },
               pointer.convert { dest: %r5, value: %r0 },
-              loop { results: [%r1], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.load { dest: %r4, pointer: %r5 }], terminator: break { label: present(loop4294967295), values: [%r4] } }] }
+              pop.load { dest: %r4, pointer: %r5 }
             ],
-            terminator: return { value: present(%r1) }
+            terminator: return { value: present(%r4) }
           }
         ]
       }

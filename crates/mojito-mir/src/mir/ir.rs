@@ -3547,11 +3547,11 @@ impl MirInstr {
     /// `Canonicalizer` replaces the result's uses with it. `constant` gives
     /// an operand's folded constant.
     ///
-    /// A `value.copy` folds when its source and destination are typed alike
-    /// by a type whose copy is the identity
-    /// ([`MirDeclarations::copy_is_identity`]): a one-register value, or a
-    /// register-passable trivial one, which upstream's parser loads into an
-    /// SSA value its copies are. A widening copy changes its readers'
+    /// A `value.copy`, or a `value.move` naming no constructor, folds when
+    /// its source and destination are typed alike by a type whose copy is
+    /// the identity ([`MirDeclarations::copy_is_identity`]): a one-register
+    /// value, or a register-passable trivial one, which upstream's parser
+    /// loads into an SSA value its copies and moves are. A widening copy changes its readers'
     /// operand type, and a `rebind` is an assertion the elaborator judges
     /// per instance.
     ///
@@ -3566,7 +3566,11 @@ impl MirInstr {
     ///
     /// A `pointer.convert` to its operand's own type
     /// ([`identity_conversion`]) is its operand, as MLIR folds a cast to
-    /// its operand's type.
+    /// its operand's type, and so are a `simd.cast` to it and a
+    /// `simd.make` splatting one value of it, as `pop.cast` and
+    /// `pop.simd.splat` fold. An integer `binary add` with a zero operand,
+    /// or `binary sub` of zero, is the other operand, as `pop.add` and
+    /// `pop.sub` fold.
     pub fn forwarded_operand(
         &self,
         constant: &dyn Fn(Reg) -> Option<Const>,
@@ -3581,7 +3585,12 @@ impl MirInstr {
                 .is_some_and(|(dest, operand)| mojito_types::types::held_alike(dest, operand))
         };
         match self {
-            Self::CopyValue { dest, value, .. } => {
+            Self::CopyValue { dest, value, .. }
+            | Self::MoveValue {
+                dest,
+                value,
+                constructor: None,
+            } => {
                 let source = reg_types.get(&value.0)?;
                 (reg_types.get(&dest.0) == Some(source) && declarations.copy_is_identity(source))
                     .then_some(*value)
@@ -3681,6 +3690,45 @@ impl MirInstr {
                     }
                     _ => None,
                 }
+            }
+            // A lane conversion to its operand's own type, and a splat of a
+            // value already of the result's type, is that value, as
+            // upstream's `pop.cast` and `pop.simd.splat` fold.
+            Self::SimdCast { dest, value, .. }
+                if reg_types
+                    .get(&dest.0)
+                    .is_some_and(|ty| reg_types.get(&value.0) == Some(ty)) =>
+            {
+                Some(*value)
+            }
+            Self::MakeSimd { dest, elems, .. }
+                if let [element] = elems.as_slice()
+                    && reg_types
+                        .get(&dest.0)
+                        .is_some_and(|ty| reg_types.get(&element.0) == Some(ty)) =>
+            {
+                Some(*element)
+            }
+            // An integer sum with zero, or difference from it, is the other
+            // operand, as upstream's `pop.add` and `pop.sub` fold.
+            Self::BinOp {
+                op: op @ (InfixOp::Add | InfixOp::Sub),
+                dest,
+                a,
+                b,
+                resolved: None,
+                raises: None,
+                ..
+            } => {
+                let zero = |reg: &Reg| constant(*reg).is_some_and(|k| integer_zero(&k));
+                let kept = if zero(b) {
+                    *a
+                } else if *op == InfixOp::Add && zero(a) {
+                    *b
+                } else {
+                    return None;
+                };
+                held_alike(dest, &kept).then_some(kept)
             }
             _ => None,
         }
@@ -4571,6 +4619,20 @@ fn unary_constant(op: PrefixOp, value: &CtValue) -> Option<CtValue> {
         .map(|lane| lane.map(mojito_types::ct::CtLane::of_lane))
         .collect::<Option<Vec<_>>>()?;
     lanes_constant(value, dtype, lanes)
+}
+
+/// Whether `k` is an integer zero: every lane of it the integer `0`.
+fn integer_zero(k: &Const) -> bool {
+    match k {
+        Const::Int(value) => *value == 0,
+        Const::Value(value) => constant_lanes(value).is_some_and(|(_, lanes)| {
+            !lanes.is_empty()
+                && lanes
+                    .iter()
+                    .all(|lane| *lane == mojito_types::ct::CtLane::Int(0))
+        }),
+        _ => false,
+    }
 }
 
 /// A constant of a lane type as its dtype and lanes: a vector's own, or

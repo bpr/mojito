@@ -58,7 +58,11 @@
               call { dest: %r1, func: "S.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               pop.store { value: %r1, pointer: %r6 },
               pop.load { dest: %r2, pointer: %r6 },
-              loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r8, name: x }, pop.store { value: %r2, pointer: %r8 }, pointer.convert { dest: %r9, value: %r8 }, const { dest: %r10, value: int(0) }, pointer.destroy { dest: %r11, pointer: %r9, index: %r10, element: struct_type { name: S, arguments: [] }, destructor: "S.__deinit__" }], terminator: break { label: present(loop4294967295), values: [] } }] }
+              pop.stack_allocation { dest: %r8, name: x },
+              pop.store { value: %r2, pointer: %r8 },
+              pointer.convert { dest: %r9, value: %r8 },
+              const { dest: %r10, value: int(0) },
+              pointer.destroy { dest: %r11, pointer: %r9, index: %r10, element: struct_type { name: S, arguments: [] }, destructor: "S.__deinit__" }
             ],
             terminator: return { value: absent }
           }

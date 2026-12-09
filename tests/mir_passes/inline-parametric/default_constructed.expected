@@ -100,8 +100,8 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: Wrap, arguments: [] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Wrap, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r5, type: ref { referent: struct_type { name: Wrap, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r6, type: None }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }, reg_type { reg: %r10, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }],
+        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: Wrap, arguments: [] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Wrap, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r5, type: ref { referent: struct_type { name: Wrap, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r6, type: None }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [] } } }, reg_type { reg: %r10, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 688, end: 694, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
@@ -111,11 +111,13 @@
               pop.store { value: %r2, pointer: %r3 },
               pointer.convert { dest: %r4, value: %r3 },
               pointer.convert { dest: %r9, value: %r4 },
-              loop { results: [%r0], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [kgen.struct.gep { dest: %r10, container: %r9, index: 0 }, pop.load { dest: %r7, pointer: %r10 }, value.copy { dest: %r8, value: %r7 }], terminator: break { label: present(loop4294967295), values: [%r8] } }] },
+              kgen.struct.gep { dest: %r10, container: %r9, index: 0 },
+              pop.load { dest: %r7, pointer: %r10 },
+              value.copy { dest: %r8, value: %r7 },
               pointer.convert { dest: %r5, value: %r3 },
               call { dest: %r6, func: "Wrap.__deinit__", raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
-            terminator: return { value: present(%r0) }
+            terminator: return { value: present(%r8) }
           }
         ]
       }

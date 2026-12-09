@@ -421,12 +421,15 @@ fn inline_direct_call(
 /// Each operation costs one, an allocation, a GEP, a load, and a store
 /// included, as upstream counts them, and each constant once by its
 /// value. A pointer conversion or bitcast costs nothing, as `LowerLIT`
-/// makes a reference cast the operand itself, and neither does a region
-/// op but an `if`, one more per `elif`, and a `try`. Each reached
-/// `continue` costs [`LOOP_COST`], and a raising body [`RAISES_COST`].
-pub(super) fn inline_cost(callee: &MirFunction) -> usize {
+/// makes a reference cast the operand itself, and neither does the
+/// creation or field read of a register-passable struct of one field,
+/// which upstream's lowering flattens to that field
+/// (`SingletonTypeHelper`), nor a region op but an `if`, one more per
+/// `elif`, and a `try`. Each reached `continue` costs [`LOOP_COST`], and a
+/// raising body [`RAISES_COST`].
+pub(super) fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
     let mut constants = BTreeSet::new();
-    block_cost(&callee.body, &mut constants)
+    block_cost(&callee.body, (callee, declarations), &mut constants)
         + LOOP_COST * structured_back_edges(&callee.body)
         + if callee.raises { RAISES_COST } else { 0 }
 }
@@ -980,16 +983,25 @@ fn renumber(block: &mut MirBlock, map: &[Reg]) {
     }
 }
 
-/// What the instructions of `block` and its regions cost
-/// ([`inline_cost`]), beside `constants`, the constant values counted so
-/// far.
-fn block_cost(block: &MirBlock, constants: &mut BTreeSet<String>) -> usize {
+/// What the instructions of `block`, a body of `callee`, and its regions
+/// cost ([`inline_cost`]), beside `constants`, the constant values counted
+/// so far.
+fn block_cost(
+    block: &MirBlock,
+    callee: (&MirFunction, &MirDeclarations),
+    constants: &mut BTreeSet<String>,
+) -> usize {
     block
         .instrs
         .iter()
         .map(|instruction| {
             let own = match instruction {
                 MirInstr::Const { k, .. } => usize::from(constants.insert(format!("{k:?}"))),
+                MirInstr::MakeStruct { dest: reg, .. } | MirInstr::GetField { base: reg, .. }
+                    if flattened_singleton(callee, *reg) =>
+                {
+                    0
+                }
                 MirInstr::PointerConvert { .. }
                 | MirInstr::PointerBitcast { .. }
                 | MirInstr::ComptimeAssert { .. }
@@ -1003,8 +1015,22 @@ fn block_cost(block: &MirBlock, constants: &mut BTreeSet<String>) -> usize {
             };
             own + instruction_regions(instruction)
                 .into_iter()
-                .map(|region| block_cost(region, constants))
+                .map(|region| block_cost(region, callee, constants))
                 .sum::<usize>()
         })
         .sum()
+}
+
+/// Whether `reg` of `callee` holds a register-passable struct of one
+/// field, which upstream's lowering flattens to that field
+/// (`SingletonTypeHelper`), so its creation and field read are no
+/// operation there.
+fn flattened_singleton((callee, declarations): (&MirFunction, &MirDeclarations), reg: Reg) -> bool {
+    callee.reg_types.get(&reg.0).is_some_and(|ty| {
+        !matches!(ty.kind(), TyKind::Tuple(_) | TyKind::RuntimePack(_))
+            && declarations
+                .struct_gep_fields(ty)
+                .is_some_and(|fields| fields.len() == 1)
+            && declarations.register_passable(ty)
+    })
 }

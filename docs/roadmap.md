@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2991**.
+Next free ID: **R2993**.
 
 ## Ordered Work
 
@@ -66,43 +66,60 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2057 `automatic-inline` prices `String(call_location())` far
-  above the pin's bound, so it keeps a call the pin inlines**
+- [ ] **R2991 `inline_cost` prices `call_location()`'s `SourceLocation`
+  two or three operations above the pin**
 
-  An undecorated `def notinl() -> String: return
-  String(call_location())` called from `main` reports its own body's
-  `call_location()` here, where the pin's `AutomaticInline` inlines it
-  and reports the call in `main`.
-  - `inline_cost` prices `notinl` at 104 against
-    `AUTOMATIC_INLINE_SIZE_BOUND` 47, the pin's under its threshold of 50.
-  - Of that, the spliced `call_location` costs 32 (a `kgen.source_loc`,
-    three conversions, and `SourceLocation.__init__`), and the bundled
-    `String.__init__(*args: Writable, sep, end)` 45.
-  - A body returning `call_location().line()` costs below the bound and
-    inlines, as at the pin.
-  - The same gap prices `inline-parametric`'s cleaned bodies above the
-    pin's: an `@always_inline` body of 31 `s += x` statements costs 96
-    here once cleaned, each `SIMD` dunder splice leaving its field reads
-    and `struct.create`, where the pin inlines it and keeps one of 32.
-  - Probe: an `@always_inline` `f(x)` holding `var r = R(x)` and `try: s
-    += r.nxt()`, `except: pass`, over an `@always_inline("nodebug")`
-    `nxt(self) raises StopIteration` returning `W[1](self.end).get()`,
-    costs 25 here after cleanup and 10 at the pin.
-  - Second-run probe: a plain `@always_inline` `leaf` holding n
-    `sink(W(x + i))`, `W(x)` being `var s = 0; s += x + 1; return s`,
-    called from a plain `gen`. The pin inlines it up to n = 6 and keeps it
-    from n = 7. Mojito keeps it from n = 4, pricing it 50 at n = 4 and 86
-    at n = 7 against the bound 32.
-  - There a cleaned `W` costs 10 here (`d2s(x) = e1(x) + e1(x + 1)` 13),
-    and its splice adds about 7 to `leaf`. The flips imply about one
-    operation beyond the call at the pin. Probably `0 + y` and the
-    `struct.create`/extract pairs around `Int` arithmetic stay unfolded
-    here (compare R2079).
-  - The same series with `nodebug` `other(x)` holding `sink(d2s(x))`
-    flips at the pin between 2 and 4 calls.
-  - Lever: calibrate both against the pin's operation counts after its
-    canonicalizer, as `INLINE_SIZE_BOUND` was.
-  - Found while landing R1979 (2026-11-08).
+  An undecorated callee returning `call_location()` keeps its call here
+  at sizes the pin's `AutomaticInline` still inlines, so it reports its
+  own body's site where the pin reports the caller's.
+  - Probe: `g(x) -> SourceLocation` holding `var s = 1`, n `s += x`,
+    `sink(s)`, and `return call_location()`, printed from `main`. The pin
+    inlines it up to n = 37 and keeps it from 38. Mojito prices it n + 12
+    against the bound 47, so it keeps it from n = 35.
+  - Probe: the same `g` returning `call_location().line()` as `Int`. The
+    pin inlines it up to n = 43. Mojito prices it n + 5 and keeps it from
+    n = 42.
+  - Cleaned, the construction is a `kgen.source_loc`, a `field.get` of
+    its `Tuple`'s `storage`, three `struct.extract`s, two `builtin.cast`s
+    (upstream's `pop.cast_from_builtin`), `pop.string.size` and
+    `pop.string.address`, and the `StringSlice` and `SourceLocation`
+    `struct.create`s.
+  - Fitting both series with every other price fixed gives one per
+    extract and nothing for `kgen.source_loc` or the casts, but other
+    splits fit too. A third series (`loc.line() + loc.col()`, or
+    `loc.file_name()`) separates them.
+  - Lever: price what the series settle, or fold what the pin's
+    canonicalizer folds there, in `inline_parametric/splice.rs`'s
+    `block_cost`.
+  - Found while landing R2057 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2992 An inlined raising callee's cleaned scope prices five
+  operations above the pin's**
+
+  A `nodebug` callee that raises inside the caller's `try` leaves, after
+  cleanup, its raise as a flag the inlined scope carries out, so a plain
+  `@always_inline` body holding such a call keeps its call here at sizes
+  the pin's second `InlineParametric` inlines.
+  - Probe: `f[k](x)` holding `comptime assert k < 3`, `var s = x`, `var r
+    = R(x)`, `try: s += r.nxt()`, `except: pass`, and m padding `s += x`,
+    called from a plain `gen[n]` as `f[n](x)`, with `main` printing
+    `gen[5](1)`. `R.nxt(self) raises StopIteration` is `nodebug`, raises
+    when `self.end < 0`, and returns `W[1](self.end).get()`, `W[n]` a
+    `TrivialRegisterPassable` struct whose `nodebug` `get` returns `self.v
+    + Self.n`.
+  - The pin inlines `f` up to m = 18 and keeps it from 19, a price of 13
+    + m. Mojito prices it 18 + m and keeps it from m = 14.
+  - The cleaned body keeps the splice's scope loop, whose results carry
+    the value and a raised flag (a `pop.select` of the condition), an `if`
+    on the flag holding the `try.raise`, the raise's `StopIteration`
+    stored into an error allocation, and two `uninitmem` constants for
+    the values a raise leaves undefined.
+  - Lever: compare the splice's raise exit (`ReturnExit` in
+    `inline_parametric/splice.rs`) with upstream's, which may branch to the
+    handler from inside the scope.
+  - Found while landing R2057 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
