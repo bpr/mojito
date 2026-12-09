@@ -94,6 +94,7 @@ struct Counts {
     conditional_returns: usize,
     yield_results: usize,
     unused_results: usize,
+    unused_elif_operands: usize,
     empty_ifs_to_selects: usize,
     ifs_to_selects: usize,
     if_yield_selects: usize,
@@ -113,6 +114,7 @@ impl Counts {
             + self.conditional_returns
             + self.yield_results
             + self.unused_results
+            + self.unused_elif_operands
             + self.empty_ifs_to_selects
             + self.ifs_to_selects
             + self.if_yield_selects
@@ -131,6 +133,7 @@ impl Counts {
         self.conditional_returns += other.conditional_returns;
         self.yield_results += other.yield_results;
         self.unused_results += other.unused_results;
+        self.unused_elif_operands += other.unused_elif_operands;
         self.empty_ifs_to_selects += other.empty_ifs_to_selects;
         self.ifs_to_selects += other.ifs_to_selects;
         self.if_yield_selects += other.if_yield_selects;
@@ -150,6 +153,7 @@ impl Counts {
             ("hoisted_conditional_returns", self.conditional_returns),
             ("hoisted_yield_results", self.yield_results),
             ("removed_unused_results", self.unused_results),
+            ("removed_unused_elif_operands", self.unused_elif_operands),
             ("empty_ifs_to_selects", self.empty_ifs_to_selects),
             ("ifs_to_selects", self.ifs_to_selects),
             ("if_yield_selects", self.if_yield_selects),
@@ -254,8 +258,8 @@ impl Walk<'_> {
 
     /// Apply the first pattern that matches the op at `index` of `block`,
     /// in upstream's order: `RemoveStaticCondition`, `ConditionPropagation`,
-    /// the hoists, `HoistYieldResults`, `RemoveUnusedResults`,
-    /// `EmptyIfToSelect`, `IfToSelect`, and `IfYieldSelect` for an `if`;
+    /// the hoists, `HoistYieldResults`, `RemoveUnusedResults`, the
+    /// unused `if.elifcond.yield` operands' removal, `EmptyIfToSelect`, `IfToSelect`, and `IfYieldSelect` for an `if`;
     /// `RemoveDeadLoop`, `RemoveUnusedLoopResults`, and
     /// `RemoveUnusedLoopArgs` for a loop; their counterparts over a
     /// `try`'s results and its handlers' and `else`'s arguments for a
@@ -269,6 +273,7 @@ impl Walk<'_> {
                     || self.hoist_conditional_return(block, index, enclosing)
                     || self.hoist_yield_results(block, index)
                     || self.remove_unused_results(block, index)
+                    || self.remove_unused_elif_operands(block, index)
                     || self.empty_if_to_select(block, index)
                     || self.if_to_select(block, index)
                     || self.if_yield_select(block, index)
@@ -756,6 +761,51 @@ impl Walk<'_> {
         });
         self.counts.unused_results += 1;
         true
+    }
+
+    /// An `if.elifcond.yield` operand that neither its elif's arm nor the
+    /// region after the elif reads goes, with the argument it defines in
+    /// each, as upstream's canonicalizer drops an unused `if.elifcond`
+    /// operand. The region after the last elif is the else region.
+    fn remove_unused_elif_operands(&mut self, block: &mut MirBlock, index: usize) -> bool {
+        let MirInstr::If {
+            elifs, else_args, ..
+        } = &mut block.instrs[index]
+        else {
+            return false;
+        };
+        let mut changed = false;
+        for at in 0..elifs.len() {
+            let (current, rest) = elifs[at..].split_at_mut(1);
+            let elif = &mut current[0];
+            let next = match rest.first_mut() {
+                Some(next) => &mut next.cond_args,
+                None => &mut *else_args,
+            };
+            let MirTerm::ElifCond { values, .. } = &mut elif.cond.term else {
+                continue;
+            };
+            if values.len() != elif.then_args.len() || values.len() != next.len() {
+                continue;
+            }
+            let unused: Vec<bool> = self
+                .unused(&elif.then_args)
+                .into_iter()
+                .zip(self.unused(next))
+                .map(|(arm, after)| arm && after)
+                .collect();
+            if !unused.contains(&true) {
+                continue;
+            }
+            retain_used(values, &unused);
+            self.erase_unused(&mut elif.then_args, &unused);
+            self.erase_unused(next, &unused);
+            changed = true;
+        }
+        if changed {
+            self.counts.unused_elif_operands += 1;
+        }
+        changed
     }
 
     /// `EmptyIfToSelect`: an `if` without elifs whose arms hold only their

@@ -66,30 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3002 `mem-2-reg` leaves an `uninitmem` constant in each elif
-  condition's carried values, so `inline_cost` prices an `elif` one above
-  the pin**
-
-  An `if`/`elif` chain costs one operation more in `inline_cost` than at
-  the pin, from the `Const::UninitMem` `mem-2-reg` materializes for the
-  values an elif condition region carries to its arm, which no arm reads.
-  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
-    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
-    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
-    31 less the largest m inlined.
-  - `if x < 0: _ = h(x)` `elif x < 1: _ = h(x)` over a `@no_inline`
-    `h(x: Int) -> Int`: pin 11, Mojito 12. With an `else: _ = h(x)`:
-    pin 12, Mojito 13. With a second `elif`: pin 16, Mojito 17.
-  - Upstream's `Mem2Reg` threads no value an elif condition region does
-    not need, and its canonicalizer drops unused `hlcf.if.elifcond`
-    operands.
-  - Lever: the private `Promoter` walk (`analysis/mem2reg.rs`), or an
-    `hlcf` pattern dropping an elif's unread carried values
-    (`analysis/canonicalize/hlcf.rs`).
-  - Found while landing R2996 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3003 `canonicalize` keeps a dead comparison or arithmetic
   `BinOp`, so `inline_cost` prices it where the pin has erased it**
 
@@ -97,7 +73,10 @@ stores in R2866–R2874, one entry per slice of
   because `MirInstr::would_be_trivially_dead` counts no operator as free
   of effects. Upstream's `index` and `pop` comparisons and non-dividing
   arithmetic are `Pure`, and the cleanup erases them once unread.
-  - Harness: as in R3002.
+  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
+    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
+    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
+    31 less the largest m inlined.
   - `if x < 0: _ = E(x)` over `@fieldwise_init struct
     E(TrivialRegisterPassable, Writable): var v: Int`, in a non-raising
     `f`: pin 0, Mojito 2. The `if` and `E(x)` go; `x < 0` and its `0`

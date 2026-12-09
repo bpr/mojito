@@ -8661,6 +8661,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   a `Bool` true/false pair by the condition, and erases an `if` left
   unread with its elif condition regions, as upstream does (the pin skips
   a call in such a condition), `RemoveUnusedResults` drops unread results,
+  an `if.elifcond.yield` operand that neither its elif's arm nor the
+  region after it (the next elif's condition, or the else) reads goes,
+  with the argument it defines in each, as upstream's canonicalizer drops
+  an unused `hlcf.if.elifcond` operand, so the `uninitmem` constant
+  `mem-2-reg` carries into an elif no arm reads dies with it
+  (`tests/mir_passes/canonicalize/elif_unused_operands.mir`),
   `EmptyIfToSelect` turns an `if` without elifs whose arms hold only
   their `yield` into one `pop.select` per result and removes it,
   `IfToSelect` does so for an `if` of one result whose arms each hold at

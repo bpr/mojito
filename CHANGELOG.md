@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body holding an `if`/`elif` chain is priced
+  as at the pin: `canonicalize` drops an `if.elifcond.yield` operand that
+  neither the elif's arm nor the region after it reads, as upstream's
+  canonicalizer does, so the `uninitmem` constant `mem-2-reg` carried
+  into such an elif no longer costs one operation above the pin (R3002).
+
 - A plain `@always_inline` body creating or reading a struct of one
   field that is not a `@__transparent_wrapper` is priced as at the pin:
   `inline_cost` treats only a wrapper's creation and field read as no
