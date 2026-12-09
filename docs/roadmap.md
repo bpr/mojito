@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2995**.
+Next free ID: **R3000**.
 
 ## Ordered Work
 
@@ -66,29 +66,79 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2994 `inline_cost` prices a call passing a variadic list or
-  pack unlike the pin**
+- [ ] **R2995 `canonicalize` does not forward a store to the load right
+  after it**
 
-  A plain `@always_inline` body holding a `@no_inline` call whose callee
-  takes `*xs: Int` or `*xs: *Ts` is spliced or kept at sizes the pin's
-  second `InlineParametric` does not match, in both directions. Upstream
-  builds the variadic list or pack the call passes with operations
-  Mojito's `MakeStruct` and spread do not show one for one.
+  The pin's `pop.load` canonicalization replaces a load whose previous op
+  stores to the same pointer with the stored value
+  (`LoadOp::canonicalize`, `POPOpsFolders.cpp`). Mojito's `canonicalize`
+  keeps the load, so a body updating an escaping variable prices one
+  load more per update than the pin.
   - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
-    k < 3`, `var s = x`, the shape below, and m padding `s += x`, called
-    from a plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a
-    price is 31 less the largest m inlined.
-  - `g(*xs: Int) -> Int`, `s += g()`: pin 12, Mojito 10; `s += g(x)`:
-    pin 20, Mojito 12.
-  - `g[*Ts: Writable](*xs: *Ts) -> Int`, `s += g()`: pin 2, Mojito 3;
-    `s += g(x)`: pin 6, Mojito 19.
-  - `Error.__init__(*Ts: Writable)` is one: `if x < 0: raise Error()` in
-    a raising `f`: pin 10, Mojito 7, each more such raise pin 10, Mojito 7;
-    a `@no_inline` `h` raising `StopIteration` called as `s += h(x)` in a
-    `raises` (`Error`) `f`, its error converted: pin 21, Mojito 18.
-  - Lever: `block_cost` in `inline_parametric/splice.rs`; price what
-    upstream's call lowering emits for a variadic argument.
-  - Found while landing R2993 (2026-12-09).
+    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
+    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
+    31 less the largest m inlined.
+  - `s += g(s)` over a `@no_inline` `g[*Ts: Writable](*xs: *Ts)` that
+    writes its pack to a `String`: pin 22, Mojito 26. Each padding
+    statement is a load right after the previous one's store.
+  - The same with a `*xs: Int` `g` returning `len(xs)`: pin 29, Mojito
+    30.
+  - With the padding on a second variable `t`, then `s += t`: pin 16,
+    Mojito 17 for the pack, and pin 29, Mojito 30 for the list. Only the
+    final `return s` loads right after a store.
+  - Lever: the fold in `analysis/canonicalize.rs`, then remeasure, since
+    the cleanup it adds shifts MIR pass cases and snapshots.
+  - Found while landing R2994 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2996 `inline_cost` prices a `raise` of a value one below the
+  pin**
+
+  A `raise` whose error is a non-inlined call's result costs one
+  operation more at the pin than in `inline_cost`, whatever the error
+  type.
+  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
+    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
+    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
+    31 less the largest m inlined.
+  - `f` and `gen` raise, and `main` catches.
+  - `if x < 0: raise mk()` over a `@no_inline` `mk() -> Error`: pin 7,
+    Mojito 6. The same over `mk() -> StopIteration` in a `raises
+    StopIteration` `f`: pin 7, Mojito 6.
+  - `raise Error()`, whose `@no_inline` `Error.__init__(*args: *Ts)`
+    is such a call: pin 10, Mojito 9, each more such raise one below
+    too. `raise Error(x)`: pin 16, Mojito 15.
+  - `raise StopIteration()`, an inlined struct creation, already agrees:
+    pin 6, Mojito 6.
+  - `var e = Error()` then `raise e^` in the `if`: the pin keeps `f` even
+    at m = 0 (32 or more), Mojito prices it 15.
+  - Lever: what upstream's `emitRaise` emits for an rvalue it stores into
+    the error slot, in `Mojo/lib/MojoParser`, priced in `block_cost`
+    (`inline_parametric/splice.rs`).
+  - Found while landing R2994 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2998 `inline_cost` prices an escaping variable's lifetime
+  markers once, where `CheckLifetimes` brackets each value stored in it**
+
+  `block_cost` charges a cleaned body's allocation two for the lifetime
+  start and end `CheckLifetimes` gives its value, once. Upstream gives a
+  reassignment its own pair, but not an in-place update through an
+  inlined `mut self` method, and the cleaned body stores both alike.
+  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
+    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
+    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
+    31 less the largest m inlined.
+  - `var y = x`, `s += h(y)`, `y = s`, `s += h(y)` over a `@no_inline`
+    `h(ref x: Int) -> Int` returning `x`: pin 11, Mojito 9.
+  - `var y = x`, then `s += h(y)` twice: pin 8, Mojito 8.
+  - Lever: count each slot's definitions (`var.store`) before
+    `lower-memory`, while an update through a reference is still a
+    `ref.make` passed to the method, and carry the count to the
+    allocation.
+  - Found while landing R2994 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12499,6 +12549,21 @@ follow-ups the landed producer stages filed come last.
   - The fix rewrites each direct call of a reduced generator to name it
     and pass no operand for the removed argument, as upstream's pass
     rewrites the caller.
+  - The pin's cleanup then erases what built the dropped operand, so a
+    plain `@always_inline` body calling a `@no_inline` callee that never
+    reads its argument prices less there than in `inline_cost`.
+    Remeasure these once calls drop the operand, in a plain
+    `@always_inline` `f[k](x)` holding `comptime assert k < 3`, `var s =
+    x`, the shape, and m padding `s += x`, called as `f[n](x)` from a
+    plain `gen[n]`, a price being 31 less the largest m inlined:
+    - `s += g()` over `g(*xs: Int) -> Int` returning 0: pin 12, Mojito
+      16. `s += g(x)`: pin 20, Mojito 24. Each more element is four at
+      both.
+    - `s += g()` over `g[*Ts: Writable](*xs: *Ts) -> Int` returning 0:
+      pin 2, Mojito 5. `s += g(x)`: pin 6, Mojito 11. A `g` that reads
+      its list or pack prices the same at both.
+    - `var y = x` then `s += h(y)` over `h(ref x: Int) -> Int` returning
+      0: pin 2, Mojito 6.
   - Found while landing R880 (2026-10-21).
   - Depends on nothing.
   - Model: Fable, Not Planned.
@@ -12663,6 +12728,49 @@ follow-ups the landed producer stages filed come last.
     crates --type rust` lists every caller; each should ask one
     `covers`.
   - Depends on R1213.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2997 A call that addresses a register-passable `read` parameter
+  keeps the parameter in storage**
+
+  Upstream holds such a parameter as one SSA value (its `ImmReg`
+  argument), and a call that takes its address materializes it in a
+  temporary of its own. Mojito's call takes the parameter slot's own
+  address, so every later read of the parameter in the body is a load.
+  - Collector elements already materialize it
+    (`reads_value_parameter`, `mir/call_defaults.rs`).
+  - Probe: a plain `@always_inline` `f[k](x)` holding `comptime assert
+    k < 3`, `var s = x`, `s += h(x)` over a `@no_inline` `h(ref x: Int)
+    -> Int` returning `x`, and m padding `s += x`: the pin inlines it up
+    to m = 25, Mojito up to m = 12, each padding a load of `x` more.
+  - Probe: `h[T: Copyable](x: T) -> Int`, which takes `x` by address as
+    a generic `read`, spills `x` the same way.
+  - Lever: the by-address operand lowering in `mir/calls.rs`
+    (`temporary_operand`, `lower_call_operand`), which should bind a
+    temporary for a register-passable `read` parameter the way the
+    collector path does.
+  - Found while landing R2994 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2999 An empty `VariadicList` is built over a zero-size array in
+  a slot, where upstream passes a null reference**
+
+  Upstream fills a `*xs: T` no operand reaches with a null reference to
+  a zero-element array (`emitArgValues`, `UncheckedCallEmission.cpp`),
+  which the list's constructor never dereferences. Mojito stores an
+  empty `!pop.array` in a `__passed_varargs__` slot and passes the
+  slot's reference (`build_variadic_list`, `mir/variadics.rs`).
+  - `inline_cost` prices the slot, its store, and the array constant as
+    the one null constant (`empty_reference_array`,
+    `inline_parametric/splice.rs`). That case goes once the list is
+    built as upstream builds it.
+  - Probe: `cargo run -- emit-mir` over a call `g()` of `g(*xs: Int)`
+    shows the `__passed_varargs__` slot.
+  - Lever: a null `!lit.ref` constant in MIR, which the VM and the
+    native backend then need to accept.
+  - Found while landing R2994 (2026-12-09).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*

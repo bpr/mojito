@@ -149,7 +149,10 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// `continue` four, and a `try` four beside its parts. A raising call
 /// costs six beyond its call and the `if` on its flag, and one more when
 /// its result is read; a raise out of the function costs one, and a
-/// raising body with none two, for its error result.
+/// raising body with none two, for its error result. An escaping
+/// variable costs two beyond its allocation for its lifetime markers, and
+/// a variadic list or pack a call builds what upstream's call lowering
+/// and the inlined constructor hold.
 pub fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
     splice::inline_cost(callee, declarations)
 }
@@ -263,6 +266,34 @@ const RAISES_COST: usize = 2;
 /// operations more there, in a `try` or out of a raising body, than the
 /// same call of a non-raising `h` and an `if`.
 const RAISING_CALL_COST: usize = 6;
+
+/// What an escaping variable costs at the pin beyond its allocation: the
+/// `lit.var.lifetime.start` `CheckLifetimes` puts at its definition and
+/// the `lit.var.lifetime.end` where its value dies. `var y = x` passed to
+/// a `@no_inline` `h(ref x: Int)` that reads it holds four operations
+/// there beside the call, and so does `x` itself, which the call
+/// materializes in a temporary.
+const LIFETIME_MARKERS_COST: usize = 2;
+
+/// What the `VariadicPack` a call builds over its elements' references
+/// costs at the pin: `s += g()` over a `@no_inline` `g[*Ts:
+/// Writable](*xs: *Ts)` that reads its pack holds three operations there
+/// beside the call and the add.
+const VARIADIC_PACK_COST: usize = 3;
+
+/// What a `VariadicPack` holding an element costs at the pin beyond an
+/// empty one, beside the elements' references: `s += g(x)` holds six
+/// operations more there than `s += g()`, four of them `x`'s temporary,
+/// and each further element four more.
+const PACK_ELEMENTS_COST: usize = 2;
+
+/// What the `VariadicList` a call builds costs at the pin beyond the
+/// operations its constructor's body holds here: `s += g()` over a
+/// `@no_inline` `g(*xs: Int)` that reads its list holds fourteen
+/// operations there beside the call and the add, a null reference
+/// constant and thirteen of the inlined `VariadicList.__init__`, where
+/// that body holds five here.
+const VARIADIC_LIST_COST: usize = 8;
 
 /// What a `try` costs at the pin beyond its parts: an empty
 /// `try: pass except: pass` holds four operations there.

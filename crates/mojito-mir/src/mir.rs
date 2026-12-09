@@ -4448,9 +4448,10 @@ impl<'a> Flatten<'a> {
 
     /// The error in `slot`, of type `ty`, converted by `conversion` at
     /// `site`, as the error region of a converting raise emits it. A
-    /// constructor reading a memory-only error takes the slot's address,
-    /// and the slot keeps the error, which the raise destroys; any other
-    /// one takes the moved error.
+    /// constructor reading a memory-only error, or reading it as an
+    /// element of its collector, takes the slot's address, and the slot
+    /// keeps the error, which the raise destroys; any other one takes the
+    /// moved error.
     fn converted_error(
         &mut self,
         slot: VarId,

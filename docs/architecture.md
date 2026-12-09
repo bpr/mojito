@@ -3122,7 +3122,9 @@ makes it a `kgen.struct.create` of pointers), and the
 element types in place of `*Ts`). An element is addressed where it lies
 (the private `pack_reference`): a loaded place or a field read out of one
 becomes the `ref.make` of that place, a read through a reference passes
-the reference, and a variable read by copy is addressed instead. Any other
+the reference, and a variable read by copy is addressed instead, except a
+register-passable `read` parameter, which upstream's `emitMBValue` holds as an
+SSA value and materializes into a temporary (`reads_value_parameter`). Any other
 element is a value the call binds to a slot of its own, which it destroys
 after the call, as the pin's caller destroys an rvalue element; a value
 read out of a place the call cannot address (a reference result of a
@@ -3147,8 +3149,10 @@ upstream's constructor argument check fixes `Self.origin` to the array's
 The array holds the elements' `!lit.ref`s, and an empty call's is the
 zero-size `!pop.array<0, …>`, which the constructor's `array.gep` addresses
 without reading. A `read` collector's element is the caller's own place, its
-read load turned into the `ref.make` (the private `borrowed_element`), kept
-live past the call by a `KeepAlive` per place, last to first; any other
+read load turned into the `ref.make` (the private `borrowed_element`), or a
+variable it reads by copy, addressed in place (`copied_variable`), kept
+live past the call by a `KeepAlive` per place, last to first; a
+register-passable `read` parameter, like any other
 element, and every element of an owned collector, is moved into a fresh
 caller slot (`$list_element_r`), which an owned list then owns: the slot is
 `ownership.mark_destroyed` once the list is built (`VariadicListConstruction::ended`),
@@ -8828,7 +8832,15 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   gives, and the success path's read of its result), each raise out of
   the function (`lit.error_return`) one, the function's error slot
   nothing, as it is upstream's error argument, and a raising body with no
-  such raise two (R2993: `try: s += h(x)` over a raising `@no_inline`
+  such raise two; an allocation whose address escapes the body costs its
+  `lit.var.lifetime.start`/`end` pair beside it (`LIFETIME_MARKERS_COST`),
+  a call's `VariadicPack` three plus two for a nonempty `!lit.ref.pack`
+  (`VARIADIC_PACK_COST`, `PACK_ELEMENTS_COST`), and its `VariadicList`
+  constructor eight (`VARIADIC_LIST_COST`), an empty list's array slot
+  and the store into it nothing, as upstream passes a null constant
+  (R2994: `s += g(x)` over a `*xs: Int` `g` and m `s += x` inlines up to
+  m = 7, and over a `*xs: *Ts` `g` up to 20, as at the pin; R2993:
+  `try: s += h(x)` over a raising `@no_inline`
   `h` and m `s += x` inlines up to m = 16, and `s += h(x)` in a body
   raising `h`'s own error type up to m = 20, as at the pin; R2057: a plain `fsum[k]` of n `s += x` over `var s
   = 0` inlines up to n = 32 and over `var s = 1` up to 30, and a `leaf`

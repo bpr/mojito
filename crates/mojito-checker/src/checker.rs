@@ -1517,7 +1517,8 @@ impl Checker {
             constructor: selected.target,
             ty: to.clone(),
             reads: !selected.consumes_source,
-            by_address: !selected.consumes_source && self.memory_only(from),
+            by_address: !selected.consumes_source
+                && (selected.declared_by_address.is_none() || self.memory_only(from)),
         }))
     }
 

@@ -79,8 +79,9 @@
 //! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Arguments, CallableArgument, Callees, LOOP_COST, Owner, PlacedRegion, RAISES_COST,
-    RAISING_CALL_COST, ReturnExit, Returned, TRY_COST, carried_values, extend_source_locations,
+    Admission, Arguments, CallableArgument, Callees, LIFETIME_MARKERS_COST, LOOP_COST, Owner,
+    PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST, ReturnExit, Returned,
+    TRY_COST, VARIADIC_LIST_COST, VARIADIC_PACK_COST, carried_values, extend_source_locations,
     instantiated, merge_callee_removals, owner_instance, peel_refs, record_lowered_callees,
     reduced_generator, references_and_returns, result_of, retype_reference_results,
     scoped_declaration, splice_region, structured_back_edges,
@@ -98,7 +99,8 @@ use mojito_mir::mir::{
 use mojito_types::param_expr::{ParamError, ParamExpr, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    Ty, TyArg, TyKind, TyRewrite, erase_origins, mentions, rewrite_ty, struct_template,
+    ArraySize, Ty, TyArg, TyKind, TyRewrite, erase_origins, mentions, rewrite_ty, struct_template,
+    variadic_list_element,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -439,6 +441,18 @@ fn inline_direct_call(
 /// `pop.cast_from_builtin` each `Int` field takes. Each reached `continue`
 /// costs [`LOOP_COST`].
 ///
+/// An allocation left in the cleaned body is a variable whose address
+/// escapes, upstream's `lit.var.decl`, which costs
+/// [`LIFETIME_MARKERS_COST`] beyond itself for the lifetime start and end
+/// `CheckLifetimes` brackets its value with; a `try`'s and the function's
+/// error slot cost nothing ([`allocation_addresses`]). A call's
+/// `VariadicPack` costs [`VARIADIC_PACK_COST`], and
+/// [`PACK_ELEMENTS_COST`] more when it holds an element, beside its
+/// elements' references. Its `VariadicList` costs [`VARIADIC_LIST_COST`]
+/// beyond the constructor's body here, and the zero-size array an empty
+/// one is built over costs only its constant, as upstream passes a null
+/// reference there.
+///
 /// A raising instruction costs [`RAISING_CALL_COST`] beyond its call and
 /// the `if` on its flag, and one more when the body reads its result, as
 /// upstream's throwing call passes its `ByRefError` and gives its error
@@ -448,17 +462,22 @@ fn inline_direct_call(
 /// as it is upstream's error argument; a raising body with no such raise
 /// costs [`RAISES_COST`] instead.
 pub(super) fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
-    let mut constants = BTreeSet::new();
-    let mut located = BTreeSet::new();
-    source_loc_values(&callee.body, &mut located);
-    let mut reads = BTreeSet::new();
-    read_registers(&callee.body, &mut reads);
+    let mut facts = BodyFacts::default();
+    source_loc_values(&callee.body, &mut facts.located);
+    read_registers(&callee.body, &mut facts.reads);
+    let mut error_slots: Vec<Reg> = callee
+        .error_slot
+        .and_then(ErrorSlot::address)
+        .into_iter()
+        .collect();
+    handler_error_slots(&callee.body, &mut error_slots);
+    allocation_addresses(&callee.body, callee, &error_slots, &mut facts);
     let error_returns = error_returns(&callee.body);
     block_cost(
         &callee.body,
         (callee, declarations),
-        (&located, &reads),
-        &mut constants,
+        &facts,
+        &mut BTreeSet::new(),
     ) + LOOP_COST * structured_back_edges(&callee.body)
         + if callee.raises && error_returns == 0 {
             RAISES_COST
@@ -1064,13 +1083,12 @@ fn renumber(block: &mut MirBlock, map: &[Reg]) {
 }
 
 /// What the instructions of `block`, a body of `callee`, and its regions
-/// cost ([`inline_cost`]), beside `located`, the [`source_loc_values`] of
-/// `callee`, `reads`, the registers its body reads, and `constants`, the
-/// constant values counted so far.
+/// cost ([`inline_cost`]), beside `facts`, what the pricing reads of
+/// `callee`'s body, and `constants`, the constant values counted so far.
 fn block_cost(
     block: &MirBlock,
     callee: (&MirFunction, &MirDeclarations),
-    (located, reads): (&BTreeSet<u32>, &BTreeSet<u32>),
+    facts: &BodyFacts,
     constants: &mut BTreeSet<String>,
 ) -> usize {
     let error_slot = callee.0.error_slot.and_then(ErrorSlot::address);
@@ -1079,15 +1097,28 @@ fn block_cost(
         .iter()
         .map(|instruction| {
             let own = match instruction {
-                MirInstr::StackAllocation { dest, .. } if Some(*dest) == error_slot => 0,
-                MirInstr::Const { k, .. } => usize::from(constants.insert(format!("{k:?}"))),
-                MirInstr::MakeStruct { dest: reg, .. } | MirInstr::GetField { base: reg, .. }
-                    if flattened_singleton(callee, *reg) =>
+                MirInstr::StackAllocation { dest, .. } if facts.allocations.contains(&dest.0) => {
+                    1 + LIFETIME_MARKERS_COST
+                }
+                MirInstr::StackAllocation { dest, .. }
+                    if Some(*dest) == error_slot || facts.empty_lists.contains(&dest.0) =>
                 {
                     0
                 }
+                MirInstr::PopStore { pointer, .. } if facts.empty_lists.contains(&pointer.0) => 0,
+                MirInstr::Const { k, .. } => usize::from(constants.insert(format!("{k:?}"))),
+                MirInstr::MakeStruct { dest, .. } if variadic_list(callee.0, *dest) => {
+                    VARIADIC_LIST_COST
+                }
+                MirInstr::MakeStruct { dest, .. } => match pack_elements(callee.0, *dest) {
+                    Some(0) => VARIADIC_PACK_COST,
+                    Some(_) => VARIADIC_PACK_COST + PACK_ELEMENTS_COST,
+                    None if flattened_singleton(callee, *dest) => 0,
+                    None => 1,
+                },
+                MirInstr::GetField { base, .. } if flattened_singleton(callee, *base) => 0,
                 MirInstr::GetField { base, .. } | MirInstr::StructExtract { base, .. }
-                    if located.contains(&base.0) =>
+                    if facts.located.contains(&base.0) =>
                 {
                     0
                 }
@@ -1103,10 +1134,10 @@ fn block_cost(
                 MirInstr::If { elifs, .. } => 1 + elifs.len(),
                 _ => 1,
             };
-            own + raise_edge_cost(instruction, reads)
+            own + raise_edge_cost(instruction, &facts.reads)
                 + instruction_regions(instruction)
                     .into_iter()
-                    .map(|region| block_cost(region, callee, (located, reads), constants))
+                    .map(|region| block_cost(region, callee, facts, constants))
                     .sum::<usize>()
         })
         .sum()
@@ -1152,6 +1183,103 @@ fn error_returns(block: &MirBlock) -> usize {
             .flat_map(instruction_regions)
             .map(error_returns)
             .sum::<usize>()
+}
+
+/// What [`block_cost`] reads of the body it prices beside its
+/// instructions.
+#[derive(Default)]
+struct BodyFacts {
+    /// The body's [`source_loc_values`].
+    located: BTreeSet<u32>,
+    /// The number of every register the body reads, terminators included.
+    reads: BTreeSet<u32>,
+    /// The allocations of the body other than a `try`'s or the function's
+    /// error slot and an empty list's array ([`allocation_addresses`]).
+    allocations: BTreeSet<u32>,
+    /// The registers addressing the zero-size array an empty
+    /// `VariadicList` is built over.
+    empty_lists: BTreeSet<u32>,
+}
+
+/// Add to `facts` each allocation of `block` and its regions, a register
+/// of `callee`, but the `error_slots`: one of a zero-size array of
+/// references, the array an empty `VariadicList` is built over, to
+/// [`BodyFacts::empty_lists`] with each pointer conversion or bitcast of
+/// it, any other to [`BodyFacts::allocations`].
+///
+/// An allocation the body's cleanup leaves is a variable whose address
+/// escapes, which upstream declares by `lit.var.decl`; upstream passes an
+/// empty list a null reference instead of an array.
+fn allocation_addresses(
+    block: &MirBlock,
+    callee: &MirFunction,
+    error_slots: &[Reg],
+    facts: &mut BodyFacts,
+) {
+    for instruction in &block.instrs {
+        match instruction {
+            MirInstr::StackAllocation { dest, .. } if !error_slots.contains(dest) => {
+                if empty_reference_array(callee, *dest) {
+                    facts.empty_lists.insert(dest.0);
+                } else {
+                    facts.allocations.insert(dest.0);
+                }
+            }
+            MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value }
+                if facts.empty_lists.contains(&value.0) =>
+            {
+                facts.empty_lists.insert(dest.0);
+            }
+            _ => {}
+        }
+        for region in instruction_regions(instruction) {
+            allocation_addresses(region, callee, error_slots, facts);
+        }
+    }
+}
+
+/// Add to `out` the address of the error slot of every handler of every
+/// `try` of `block` and its regions.
+fn handler_error_slots(block: &MirBlock, out: &mut Vec<Reg>) {
+    for instruction in &block.instrs {
+        if let MirInstr::Try { handlers, .. } = instruction {
+            out.extend(
+                handlers
+                    .iter()
+                    .filter_map(|handler| handler.error.and_then(ErrorSlot::address)),
+            );
+        }
+        for region in instruction_regions(instruction) {
+            handler_error_slots(region, out);
+        }
+    }
+}
+
+/// Whether `reg` of `callee` addresses a zero-size `!pop.array` of
+/// references.
+fn empty_reference_array(callee: &MirFunction, reg: Reg) -> bool {
+    callee.reg_types.get(&reg.0).is_some_and(|ty| {
+        matches!(ty.kind(), TyKind::KgenPointer { element, .. }
+            if matches!(element.kind(), TyKind::PopArray { size: ArraySize::Known(0), element }
+                if matches!(element.kind(), TyKind::Ref(_))))
+    })
+}
+
+/// Whether `reg` of `callee` holds a `VariadicList`.
+fn variadic_list(callee: &MirFunction, reg: Reg) -> bool {
+    callee
+        .reg_types
+        .get(&reg.0)
+        .is_some_and(|ty| variadic_list_element(ty.kind()).is_some())
+}
+
+/// How many elements the `!lit.ref.pack` `reg` of `callee` holds, `None`
+/// when it holds no reference pack.
+fn pack_elements(callee: &MirFunction, reg: Reg) -> Option<usize> {
+    callee.reg_types.get(&reg.0).and_then(|ty| match ty.kind() {
+        TyKind::LitRefPack { elements, .. } => Some(elements.len()),
+        _ => None,
+    })
 }
 
 /// Add to `located` the number of each register of `block` and its

@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body holding a call that passes a variadic
+  list or pack is inlined up to the pin's sizes when the callee reads its
+  collector: `inline_cost` prices a variable whose address escapes two
+  beyond its allocation for its lifetime markers, a `VariadicPack` as
+  upstream builds it, and a `VariadicList` as the constructor upstream
+  inlines. A pack or list element read from a register-passable `read`
+  parameter now lies in a temporary rather than at the parameter's
+  address, a list element read from a variable is addressed where it
+  lies, and a typed error converted to `Error` is passed from its slot,
+  as upstream's call builds each (R2994).
+
 - A plain `@always_inline` body holding a kept call to a raising
   `@no_inline` callee is inlined up to the pin's sizes: `inline_cost`
   prices a raising instruction six operations beyond its call and the

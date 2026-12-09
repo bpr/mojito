@@ -1415,7 +1415,9 @@ pub struct ConversionMaterialization {
     pub instantiated_args: Vec<mojito_types::types::TyArg>,
     pub reads: bool,
     /// Whether the constructor that reads the value takes it by address:
-    /// it `reads` it, and the value's type is not proven register-passable.
+    /// it `reads` it, and the value's type is not proven register-passable
+    /// or the constructor takes it as an element of a `read` collector,
+    /// whose reference upstream's call takes where the value lies.
     #[serde(default)]
     pub by_address: bool,
 }

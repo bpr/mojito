@@ -1229,15 +1229,19 @@ fn build_collector(
         let elements = elements
             .into_iter()
             .map(|register| {
-                (!owned)
+                (!owned && !reads_value_parameter(prelude, register, function, declarations))
                     .then(|| {
-                        borrowed_element(prelude, register, &element, function, location).or_else(
-                            || {
+                        borrowed_element(prelude, register, &element, function, location)
+                            .or_else(|| {
                                 addressed_element(
                                     prelude, register, &element, false, function, location,
                                 )
-                            },
-                        )
+                            })
+                            .or_else(|| {
+                                copied_variable(
+                                    prelude, register, &element, false, function, location,
+                                )
+                            })
                     })
                     .flatten()
                     .unwrap_or(ListElement::Value(register))
@@ -1292,7 +1296,7 @@ fn build_collector(
             .into_iter()
             .zip(element_types)
             .map(|(register, element)| {
-                (!owned)
+                (!owned && !reads_value_parameter(prelude, register, function, declarations))
                     .then(|| {
                         pack_reference(prelude, register, element, mutable, function, location)
                     })
@@ -1589,6 +1593,43 @@ fn convert_forwarded_pack(
         fields: vec![value],
     });
     *forwarded = converted;
+}
+
+/// Whether `register` is read out of a parameter upstream holds as a
+/// value rather than in storage: a `read` parameter of a register-passable
+/// type, its `ImmReg` argument. A collector's element reading one lies in
+/// a temporary of the call's own, as upstream's `emitMBValue` materializes
+/// a `BValue`, rather than at the parameter's address, which would keep
+/// the parameter in storage through the rest of the body.
+fn reads_value_parameter(
+    prelude: &[MirInstr],
+    register: Reg,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) -> bool {
+    let read = prelude
+        .iter()
+        .rev()
+        .find_map(|instruction| match instruction {
+            MirInstr::UseVar { dest, var, .. } if *dest == register => Some(*var),
+            MirInstr::LoadPlace { dest, place }
+                if *dest == register && place.proj.is_empty() && place.through.is_none() =>
+            {
+                Some(place.root)
+            }
+            _ => None,
+        });
+    read.is_some_and(|var| {
+        let index = var as usize;
+        index < function.n_params
+            && function.ref_params.get(index) == Some(&false)
+            && function.owned_params.get(index) == Some(&false)
+            && !function.ref_bindings.contains(&var)
+            && function
+                .var_tys
+                .get(&var)
+                .is_some_and(|ty| declarations.register_passable(ty))
+    })
 }
 
 /// Whether `register` holds a value of its own: the last instruction of
