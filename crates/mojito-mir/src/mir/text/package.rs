@@ -57,6 +57,8 @@ use mojito_checked::package::{
 };
 use mojito_checked::unit::CheckedUnit;
 use mojito_common::timing;
+use mojito_hir::hir::VarId;
+use mojito_types::param_expr::ParamId;
 use mojito_types::type_section::encoding_types;
 use std::collections::HashMap;
 use std::fmt;
@@ -134,11 +136,33 @@ pub type BodyDrops = fn(&str, MirFunction, &MirDeclarations) -> MirFunction;
 /// it: run the pre-elaboration pipeline.
 ///
 /// It is given the body's name, the package's declarations, and the
-/// package's bodies, whose finished callees a pass may read, and pushes the
+/// package's bodies, whose callees a pass may read, and pushes the
 /// findings of its own verification to the vector. A plain function, since
 /// the phases it runs sit above MIR.
 pub type BodyFinish =
-    fn(&str, MirFunction, &MirDeclarations, &PackageBodies, &mut Vec<String>) -> MirFunction;
+    fn(&str, MirFunction, &MirDeclarations, &PackageBodies, &mut Vec<String>) -> FinishedPipeline;
+
+/// A body as [`BodyFinish`] left it: finished, and as each pipeline pass
+/// a caller's run of the same pass reads it at left it
+/// ([`PackageBodies::staged`], [`PackageBodies::staged_removals`]).
+#[derive(Debug, Default)]
+pub struct FinishedPipeline {
+    pub function: MirFunction,
+    /// The body after each pipeline pass that splices its callees' bodies,
+    /// by ascending pipeline index: one answers each such pass from its own
+    /// up to the next one's, and `None` is the finished body.
+    pub bodies: Vec<(usize, Option<MirFunction>)>,
+    /// The body's removed arguments and parameters after each pipeline
+    /// pass that reads its callees' removals, by ascending pipeline index.
+    pub removals: Vec<(usize, Removals)>,
+}
+
+/// A body's `removed_args` and `removed_params` as one pass left them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Removals {
+    pub args: Vec<VarId>,
+    pub params: Vec<ParamId>,
+}
 
 impl PackageBodies {
     /// The body of `name`, lowered and finished on first use, whether or
@@ -150,6 +174,46 @@ impl PackageBodies {
     /// thread that first asks for it.
     pub fn get(&self, name: &str) -> Option<&MirFunction> {
         self.finished(name)?.function.as_ref()
+    }
+
+    /// The body of `name` as its own run of the pipeline pass at `stage`
+    /// left it, finishing it on first use as [`Self::get`] does; the
+    /// finished body when its finish recorded no such stage.
+    ///
+    /// Upstream's pass manager runs each pre-elaboration pass over every
+    /// generator of the module before it runs the next, so a caller's
+    /// pass reads its callee as the callee's own run of the same pass left
+    /// it. A package body calls no program body, so finishing the callee
+    /// whole first runs the same passes in the same order.
+    pub fn staged(&self, name: &str, stage: usize) -> Option<&MirFunction> {
+        let finished = self.finished(name)?;
+        finished
+            .bodies
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= stage)
+            .and_then(|(_, function)| function.as_ref())
+            .or(finished.function.as_ref())
+    }
+
+    /// The removed arguments and parameters of `name` as its own run of
+    /// the pipeline pass at `stage` left them, finishing it on first use as
+    /// [`Self::staged`] does; the finished body's when its finish recorded
+    /// no stage up to `stage`, or `None` when its unit does not lower.
+    pub fn staged_removals(&self, name: &str, stage: usize) -> Option<(&[VarId], &[ParamId])> {
+        let finished = self.finished(name)?;
+        let function = finished.function.as_ref()?;
+        Some(
+            finished
+                .removals
+                .iter()
+                .rev()
+                .find(|(at, _)| *at <= stage)
+                .map_or(
+                    (&function.removed_args[..], &function.removed_params[..]),
+                    |(_, removals)| (&removals.args[..], &removals.params[..]),
+                ),
+        )
     }
 
     /// What made the body of `name` unusable, finishing it on first use:
@@ -426,17 +490,26 @@ impl PackageBodies {
                         .collect();
                 return FinishedBody {
                     function: None,
+                    bodies: Vec::new(),
+                    removals: Vec::new(),
                     reached,
                     findings,
                 };
             }
         };
         let mut findings = Vec::new();
-        let function = match (self.drops, self.finish) {
-            (None, None) => function,
+        let FinishedPipeline {
+            function,
+            bodies,
+            removals,
+        } = match (self.drops, self.finish) {
+            (None, None) => FinishedPipeline {
+                function,
+                ..FinishedPipeline::default()
+            },
             (drops, finish) => {
                 let view = self.view();
-                let function = {
+                let finished = {
                     let _finish = timing::span("package.body.finish");
                     let function = match drops {
                         Some(drops) => drops(name, function, &view.declarations),
@@ -446,13 +519,16 @@ impl PackageBodies {
                         Some(finish) => {
                             finish(name, function, &view.declarations, self, &mut findings)
                         }
-                        None => function,
+                        None => FinishedPipeline {
+                            function,
+                            ..FinishedPipeline::default()
+                        },
                     }
                 };
                 let _verify = timing::span("package.body.verify");
                 findings.extend(crate::mir::verify::verify_function_in(
                     name,
-                    &function,
+                    &finished.function,
                     &view.declarations,
                 ));
                 for message in view.reached.messages(&self.package) {
@@ -460,11 +536,13 @@ impl PackageBodies {
                         reached.push(message);
                     }
                 }
-                function
+                finished
             }
         };
         FinishedBody {
             function: Some(function),
+            bodies,
+            removals,
             findings: reached.iter().cloned().chain(findings).collect(),
             reached,
         }
@@ -834,6 +912,10 @@ thread_local! {
 struct FinishedBody {
     /// `None` when its unit does not lower.
     function: Option<MirFunction>,
+    /// As [`FinishedPipeline::bodies`].
+    bodies: Vec<(usize, Option<MirFunction>)>,
+    /// As [`FinishedPipeline::removals`].
+    removals: Vec<(usize, Removals)>,
     /// Why each package declaration its unit's lowering, its finish, or its
     /// verify reached does not decode, in the order they were reached.
     reached: Vec<String>,

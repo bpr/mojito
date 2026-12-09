@@ -4,9 +4,10 @@
 //! function, or to a plain `@always_inline` function small enough, holds
 //! the callee's body instead of naming an instance of it.
 //!
-//! The callee's body is its finished one, drops already inserted, so its
-//! drops come with it. Every register it brings takes the call's location,
-//! which is what `nodebug` asks for: the inlined code steps as the call.
+//! The callee's body is the one its own run of this pass left
+//! ([`Callees::body`]), drops already inserted, so its drops come with it.
+//! Every register it brings takes the call's location, which is what
+//! `nodebug` asks for: the inlined code steps as the call.
 //! A `kgen.source_loc` keeps its own call-site chain instead, as MLIR's
 //! inliner relocates an op: a plain `@always_inline` or automatic splice
 //! appends the call, and a `nodebug` or `builtin` one replaces the chain
@@ -107,6 +108,7 @@ pub const INLINE_PARAMETRIC: CallGraphPass = CallGraphPass {
     name: "inline-parametric",
     follows: |declaration, _| is_inlined_before_elaboration(declaration),
     cycles: Cycles::Reached,
+    reads_bodies: true,
     run: inline_parametric,
 };
 
@@ -116,7 +118,7 @@ pub const INLINE_PARAMETRIC: CallGraphPass = CallGraphPass {
 ///
 /// It inlines an `@always_inline("nodebug")` or `@always_inline("builtin")`
 /// callee before elaboration at any size, and a plain `@always_inline`
-/// callee whose finished body's [`inline_cost`] is below
+/// callee whose body's [`inline_cost`] is below
 /// [`INLINE_SIZE_BOUND`].
 pub const fn is_inlined_before_elaboration(declaration: &MirFunctionDeclaration) -> bool {
     matches!(
@@ -611,10 +613,10 @@ fn record_lowered_callees(function: &mut MirFunction, callees: &Callees<'_>) {
         {
             continue;
         }
-        if let Some(body) = callees.unit_body(&callee) {
+        if let Some((_, params)) = callees.unit_removals(&callee) {
             merge_callee_removals(
                 &mut function.callee_removed_params,
-                &[(callee, body.removed_params.clone())],
+                &[(callee, params.to_vec())],
             );
         }
     }

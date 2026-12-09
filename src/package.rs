@@ -866,6 +866,38 @@ mod tests {
     }
 
     #[test]
+    fn a_package_body_reads_at_its_first_inline_parametric_run_as_that_run_left_it() {
+        fn allocates(block: &crate::mir::MirBlock) -> bool {
+            block.instrs.iter().any(|instruction| {
+                matches!(instruction, crate::mir::MirInstr::StackAllocation { .. })
+                    || crate::mir::instruction_regions(instruction)
+                        .into_iter()
+                        .any(allocates)
+            })
+        }
+        let bodies = bundled_bodies().finishing(
+            crate::analysis::finish_package_drops,
+            Some(crate::analysis::finish_package_body),
+        );
+        let stage = crate::analysis::PIPELINE
+            .iter()
+            .position(|pass| pass.name() == "inline-parametric")
+            .expect("the pipeline runs `inline-parametric`");
+        let (name, _) = bodies
+            .functions_prefixed("SIMD.__eq__")
+            .next()
+            .expect("the package defines `SIMD.__eq__`");
+        // Its first run splices `Bool.__init__`, whose `out` allocation the
+        // next round's cleanup erases.
+        let first = bodies.staged(name, stage).expect("the body finishes");
+        assert!(!first.fresh_splices.is_empty(), "{name}");
+        assert!(allocates(&first.body), "{name}");
+        let finished = bodies.get(name).expect("the body finishes");
+        assert!(finished.fresh_splices.is_empty(), "{name}");
+        assert!(!allocates(&finished.body), "{name}");
+    }
+
+    #[test]
     fn a_package_declaration_that_does_not_decode_fails_only_a_program_reaching_it() {
         let (package, entry) = undecodable_declaration("List");
         let reaching = Compiler::default()
@@ -997,8 +1029,8 @@ mod tests {
             declarations: &MirDeclarations,
             bodies: &PackageBodies,
             findings: &mut Vec<String>,
-        ) -> crate::mir::MirFunction {
-            let function = crate::analysis::finish_package_body(
+        ) -> crate::mir::text::package::FinishedPipeline {
+            let finished = crate::analysis::finish_package_body(
                 name,
                 function,
                 declarations,
@@ -1006,8 +1038,14 @@ mod tests {
                 findings,
             );
             findings.push(format!("probe finding in `{name}`"));
-            function
+            finished
         }
+        bundled_bodies().finishing(crate::analysis::finish_package_drops, Some(failing))
+    }
+
+    /// A private copy of the bundled package's bodies, which finish as
+    /// nothing until given their hooks.
+    fn bundled_bodies() -> PackageBodies {
         bundled_std_package(true)
             .expect("the installed package reads")
             .expect("the bundled library packages");
@@ -1019,7 +1057,6 @@ mod tests {
         read_package(bytes, &LibraryRoot::new(&root))
             .expect("the cached package reads")
             .bodies
-            .finishing(crate::analysis::finish_package_drops, Some(failing))
     }
 
     fn elaborate_against(

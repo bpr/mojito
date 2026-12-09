@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call-graph pass now reads a package callee as the callee's own run of
+  the same pass left it, as upstream's pass manager runs each pass over
+  every generator before the next: a package body's finish records it
+  after each `inline-parametric` run, and its removals after each
+  `remove-unused-params` run, which `Callees::body` and
+  `Callees::unit_removals` read at the running pass's index. So a program
+  body's first `inline-parametric` splices `SIMD.__eq__` with its own
+  first-run splice of `Bool.__init__` still uncleaned, as the pin does,
+  and `sinkb(x != x)`, `x < x`, `x <= 0`, and `min(x, x)` price within one
+  of the pin, where they priced five to seven under. Two
+  `assets/type_error` twins pin it; how Mojito prices a raw nested
+  construction, which now puts `==` three over the pin, is filed as R3015
+  (R3011).
+
 - `inline-parametric`'s first run prices a plain `@always_inline` body
   right after its own splices as the pin's `InlineParametric` does, before
   the round's cleanup: each body records the callees spliced into it since

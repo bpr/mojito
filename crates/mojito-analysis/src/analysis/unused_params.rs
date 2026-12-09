@@ -66,9 +66,10 @@
 //! template rather than the owner instance, and a static call's spelled
 //! receiver `S[n]` forwards `n` to the struct parameter it fills.
 //!
-//! The pass reads a callee's removals only from a finished body of the same
-//! unit, as upstream skips an external generator, and only off a cycle
-//! ([`Callees::unit_body`]). A self-recursive call is the one cycle it
+//! The pass reads a callee's removals only from a body of the same unit,
+//! as its own run of the pass left them, as upstream skips an external
+//! generator, and only off a cycle
+//! ([`Callees::unit_removals`]). A self-recursive call is the one cycle it
 //! reads through, as upstream's walk does (`isRecursive`): an argument
 //! every such call passes back at its own position, and that the body
 //! uses nowhere else, is unused, and a parameter every such call passes as
@@ -98,6 +99,7 @@ pub const REMOVE_UNUSED_PARAMS: CallGraphPass = CallGraphPass {
     name: "remove-unused-params",
     follows: has_parameters,
     cycles: Cycles::Refused,
+    reads_bodies: false,
     run: remove_unused_params,
 };
 
@@ -127,9 +129,9 @@ pub fn remove_unused_params(
         .iter()
         .filter_map(|&target| {
             callees
-                .unit_body(target)
-                .filter(|body| !body.removed_args.is_empty())
-                .map(|body| (target, body.removed_args.as_slice()))
+                .unit_removals(target)
+                .filter(|(args, _)| !args.is_empty())
+                .map(|(args, _)| (target, args))
         })
         .collect();
     // Assume each self-recursive call removed the arguments it passes as
@@ -189,12 +191,12 @@ pub fn remove_unused_params(
         .chain(valued.iter().copied())
         .chain(lifted_targets.iter().map(String::as_str))
         .filter_map(|target| {
-            callees.unit_body(target).map(|body| {
-                if !body.removed_args.is_empty() && valued.contains(target) {
+            callees.unit_removals(target).map(|(args, params)| {
+                if !args.is_empty() && valued.contains(target) {
                     full.insert(target);
                     (target, &[][..])
                 } else {
-                    (target, body.removed_params.as_slice())
+                    (target, params)
                 }
             })
         })
@@ -208,8 +210,8 @@ pub fn remove_unused_params(
                 .iter()
                 .filter_map(|&target| {
                     callees
-                        .unit_body(target)
-                        .map(|body| (target, body.removed_params.as_slice()))
+                        .unit_removals(target)
+                        .map(|(_, params)| (target, params))
                 })
                 .collect();
             if !recursive.is_empty() {

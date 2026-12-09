@@ -27,11 +27,13 @@ use super::sroa::SROA;
 use super::stack_reuse::STACK_REUSE;
 use super::unused_params::REMOVE_UNUSED_PARAMS;
 use mojito_common::timing;
-use mojito_mir::mir::text::package::PackageBodies;
+use mojito_hir::hir::VarId;
+use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
 use mojito_mir::mir::{
     Const, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirProgram,
     instruction_regions,
 };
+use mojito_types::param_expr::ParamId;
 use std::collections::{HashMap, HashSet};
 
 /// One pre-elaboration pass over a parametric body whose drops are
@@ -91,6 +93,11 @@ pub struct CallGraphPass {
     pub follows: fn(&MirFunctionDeclaration, &MirDeclarations) -> bool,
     /// Which program callees on a cycle of followed calls have no body.
     pub cycles: Cycles,
+    /// Whether the pass reads its callees' bodies whole, as an inliner
+    /// splices them, rather than only their removals
+    /// ([`Callees::unit_removals`]): the package seam then keeps a package
+    /// body as its own run of the pass left it, for a caller's run to read.
+    pub reads_bodies: bool,
     /// Rewrite the body, and say whether it changed, as [`BodyPass::run`].
     pub run: fn(&str, &mut MirFunction, &MirDeclarations, &Callees<'_>) -> bool,
 }
@@ -111,11 +118,13 @@ pub enum Cycles {
     CallerComponent,
 }
 
-/// The finished callee bodies a [`CallGraphPass`] reads: the program's own,
-/// at the program seam, and the imported package's.
+/// The callee bodies a [`CallGraphPass`] reads: the program's own, at the
+/// program seam, and the imported package's.
 pub struct Callees<'a> {
     program: Option<ProgramCallees<'a>>,
-    package: Option<&'a PackageBodies>,
+    /// The imported package, and the [`PIPELINE`] index of the running
+    /// pass, whose own run over a package callee left the body read.
+    package: Option<(&'a PackageBodies, usize)>,
     declarations: &'a MirDeclarations,
     follows: fn(&MirFunctionDeclaration, &MirDeclarations) -> bool,
     /// The pass's name, which keys the package's memo of the bodies that
@@ -125,16 +134,19 @@ pub struct Callees<'a> {
 }
 
 impl Callees<'_> {
-    /// The finished body of the callee `name`, when the pass follows it and
-    /// it lies on no cycle of followed calls.
+    /// The body of the callee `name` as its own run of this pass left it,
+    /// when the pass follows it and it lies on no cycle of followed calls.
     ///
     /// A program callee comes rewritten, since the seam runs callees first;
     /// one on a cycle has none, or, under [`Cycles::CallerComponent`], none
     /// when the cycle holds the caller, or, under [`Cycles::Reached`], none
     /// when it reaches a cycle either.
-    /// A package callee is finished on first use, which runs the pass over
-    /// it in turn; a package body never calls a program body, so no cycle
-    /// crosses the seam. Finishing a body runs every call-graph pass, so a
+    /// A package callee is finished on first use, which runs the pipeline
+    /// over it in turn, and is read as that run's pass at the running
+    /// pass's index left it ([`PackageBodies::staged`]), as upstream's pass
+    /// manager runs each pass over every generator before the next; a
+    /// package body never calls a program body, so no cycle crosses the
+    /// seam. Finishing a body runs every call-graph pass, so a
     /// package callee's cycle is one of the calls any of them follows
     /// ([`followed_by_a_call_graph_pass`]): a cycle that mixes the passes'
     /// edges would otherwise reach the body being finished, and the
@@ -142,20 +154,55 @@ impl Callees<'_> {
     /// callee whose finish is under way on this thread lies on a cycle too,
     /// one a pass's rewrite closed ([`PackageBodies::finishing_body`]).
     pub fn body(&self, name: &str) -> Option<&MirFunction> {
-        if let Some(program) = &self.program
-            && let Some(&row) = program.rows.get(name)
-        {
-            let readable = match program.cycles {
-                Cycles::Refused => !program.cyclic.contains(&row),
-                Cycles::Reached => !program.reaching.contains(&row),
-                Cycles::CallerComponent => {
-                    program.components[row] != program.components[program.caller]
-                }
-            };
-            return (program.followed.contains(&row) && readable)
-                .then(|| &program.functions[row].1);
+        if self.defines(name) {
+            self.program_body(name)
+        } else {
+            self.package_callee(name)
+                .and_then(|(package, stage)| package.staged(name, stage))
         }
-        let package = self.package?;
+    }
+
+    /// The removed arguments and parameters of a callee compiled in the
+    /// caller's own unit, as [`Self::body`] finds it: the program's at the
+    /// program seam, never a package's, as upstream's `RemoveUnusedParams`
+    /// skips an external generator; the package's at the package seam, as
+    /// its own run of this pass left them
+    /// ([`PackageBodies::staged_removals`]).
+    pub fn unit_removals(&self, name: &str) -> Option<(&[VarId], &[ParamId])> {
+        if self.program.is_some() {
+            self.program_body(name)
+                .map(|body| (&body.removed_args[..], &body.removed_params[..]))
+        } else {
+            self.package_callee(name)
+                .and_then(|(package, stage)| package.staged_removals(name, stage))
+        }
+    }
+
+    /// Whether the program defines `name`, at the program seam.
+    fn defines(&self, name: &str) -> bool {
+        self.program
+            .as_ref()
+            .is_some_and(|program| program.rows.contains_key(name))
+    }
+
+    /// The program's own body of `name`, as [`Self::body`] reads it.
+    fn program_body(&self, name: &str) -> Option<&MirFunction> {
+        let program = self.program.as_ref()?;
+        let &row = program.rows.get(name)?;
+        let readable = match program.cycles {
+            Cycles::Refused => !program.cyclic.contains(&row),
+            Cycles::Reached => !program.reaching.contains(&row),
+            Cycles::CallerComponent => {
+                program.components[row] != program.components[program.caller]
+            }
+        };
+        (program.followed.contains(&row) && readable).then(|| &program.functions[row].1)
+    }
+
+    /// The imported package and the running pass's index, when the pass
+    /// reads the package's body of `name` ([`Self::body`]).
+    fn package_callee(&self, name: &str) -> Option<(&PackageBodies, usize)> {
+        let (package, stage) = self.package?;
         if !package.contains(name)
             || !self
                 .declarations
@@ -185,27 +232,7 @@ impl Callees<'_> {
         if package.finishing_body(name) {
             return None;
         }
-        package.get(name)
-    }
-
-    /// Whether the body [`Self::body`] answers for `name` is one of the
-    /// program's, which the seam ran this pass's earlier rounds over
-    /// beside the caller, rather than a package body finished whole.
-    pub fn is_program_body(&self, name: &str) -> bool {
-        self.program
-            .as_ref()
-            .is_some_and(|program| program.rows.contains_key(name))
-    }
-
-    /// The finished body of a callee compiled in the caller's own unit, as
-    /// [`Self::body`] finds it: the program's at the program seam, never a
-    /// package's, as upstream's `RemoveUnusedParams` skips an external
-    /// generator; the package's at the package seam.
-    pub fn unit_body(&self, name: &str) -> Option<&MirFunction> {
-        match &self.program {
-            Some(program) if !program.rows.contains_key(name) => None,
-            _ => self.body(name),
-        }
+        Some((package, stage))
     }
 }
 
@@ -299,7 +326,15 @@ pub fn pass_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// Run [`PIPELINE`]'s body and call-graph passes over the body `name` of
-/// the package `bodies`.
+/// the package `bodies`, recording its stages.
+///
+/// By pass index, it keeps the body after each call-graph pass that reads
+/// bodies whole, and its removals after each other one, as
+/// [`FinishedPipeline`] holds them: a body no pass changed since the last
+/// one kept is left to that one.
+///
+/// Each call-graph pass reads a package callee at its own index
+/// ([`Callees::body`]).
 ///
 /// In debug builds the body is verified after each pass, and each finding,
 /// naming the pass, goes to `findings`.
@@ -308,29 +343,58 @@ pub fn pass_names() -> impl Iterator<Item = &'static str> {
 /// when the elaborator first reaches it, so no finished body is dead.
 pub fn run_pipeline(
     name: &str,
-    function: &mut MirFunction,
+    mut function: MirFunction,
     declarations: &MirDeclarations,
     bodies: &PackageBodies,
     findings: &mut Vec<String>,
-) {
-    for pass in PIPELINE {
+) -> FinishedPipeline {
+    let (mut stages, mut removals) = (Vec::new(), Vec::new());
+    // Whether a pass changed the body since the last one recorded.
+    let mut changed = true;
+    for (index, pass) in PIPELINE.iter().enumerate() {
         match pass {
             Pass::Program(_) | Pass::Bodies(_) => {}
-            Pass::Body(pass) => run_body_pass(pass, name, function, declarations, findings),
+            Pass::Body(pass) => {
+                changed |= run_body_pass(pass, name, &mut function, declarations, findings);
+            }
             Pass::CallGraph(pass) => {
                 let callees = Callees {
                     program: None,
-                    package: Some(bodies),
+                    package: Some((bodies, index)),
                     declarations,
                     follows: pass.follows,
                     pass: pass.name,
                     cycles: pass.cycles,
                 };
-                if (pass.run)(name, function, declarations, &callees) {
-                    verify_after(pass.name, name, function, declarations, findings);
+                if (pass.run)(name, &mut function, declarations, &callees) {
+                    changed = true;
+                    verify_after(pass.name, name, &function, declarations, findings);
+                }
+                if pass.reads_bodies {
+                    if changed {
+                        stages.push((index, Some(function.clone())));
+                        changed = false;
+                    }
+                } else {
+                    removals.push((
+                        index,
+                        Removals {
+                            args: function.removed_args.clone(),
+                            params: function.removed_params.clone(),
+                        },
+                    ));
                 }
             }
         }
+    }
+    // A body no later pass changed is the finished one.
+    if !changed && let Some((_, last)) = stages.last_mut() {
+        *last = None;
+    }
+    FinishedPipeline {
+        function,
+        bodies: stages,
+        removals,
     }
 }
 
@@ -347,7 +411,7 @@ pub fn pre_elaborate_program(
     package: Option<&PackageBodies>,
     exports: &[String],
 ) {
-    for pass in PIPELINE {
+    for (index, pass) in PIPELINE.iter().enumerate() {
         match pass {
             Pass::Program(pass) => {
                 let _pass = timing::span(pass.name);
@@ -371,7 +435,7 @@ pub fn pre_elaborate_program(
                     pass,
                     &mut program.functions,
                     &program.declarations,
-                    package,
+                    package.map(|package| (package, index)),
                 );
                 for row in changed {
                     let MirProgram {
@@ -404,19 +468,18 @@ pub fn pre_elaborate_program(
 }
 
 /// The package seam's finishing hook: [`run_pipeline`] over a body
-/// [`finish_package_drops`] made.
+/// [`finish_package_drops`] made, with the stages it recorded.
 ///
 /// The body keeps its structured control flow, which the elaborator
 /// instantiates as it is.
 pub fn finish_package_body(
     name: &str,
-    mut function: MirFunction,
+    function: MirFunction,
     declarations: &MirDeclarations,
     bodies: &PackageBodies,
     findings: &mut Vec<String>,
-) -> MirFunction {
-    run_pipeline(name, &mut function, declarations, bodies, findings);
-    function
+) -> FinishedPipeline {
+    run_pipeline(name, function, declarations, bodies, findings)
 }
 
 /// The package seam's drops hook: a lowered body's drops inserted, then
@@ -446,6 +509,8 @@ pub(super) fn pass_finding(pass: &str, finding: &str) -> String {
 /// Run the call-graph pass `pass` over every function of `functions`, a
 /// program declared by `declarations`, but `__toplevel__`, each after the
 /// callees it follows, and return the rows of the functions it changed.
+/// A callee the program does not define it reads from `package`, at the
+/// given [`PIPELINE`] index ([`Callees::body`]).
 ///
 /// The order is the call graph's strongly connected components bottom-up,
 /// as MLIR's inliner walks them; a function in a component of more than
@@ -456,7 +521,7 @@ pub(super) fn run_call_graph_pass(
     pass: &CallGraphPass,
     functions: &mut [(String, MirFunction)],
     declarations: &MirDeclarations,
-    package: Option<&PackageBodies>,
+    package: Option<(&PackageBodies, usize)>,
 ) -> Vec<usize> {
     let rows: HashMap<String, usize> = functions
         .iter()
@@ -540,17 +605,19 @@ const REGISTERED: &[Pass] = &[
 ];
 
 /// Run the body pass `pass` over the body `name`, verifying it after the
-/// pass in debug builds when the pass changed it.
+/// pass in debug builds when the pass changed it, and say whether it did.
 fn run_body_pass(
     pass: &BodyPass,
     name: &str,
     function: &mut MirFunction,
     declarations: &MirDeclarations,
     findings: &mut Vec<String>,
-) {
-    if (pass.run)(name, function, declarations) {
+) -> bool {
+    let changed = (pass.run)(name, function, declarations);
+    if changed {
         verify_after(pass.name, name, function, declarations, findings);
     }
+    changed
 }
 
 /// In debug builds, verify the body `name` the pass `pass` changed, each

@@ -8506,8 +8506,8 @@ before the elaborator. Mojito's is `analysis::PIPELINE`
 `Pass` rows: a `ProgramPass` rewrites the whole program once and may remove
 functions, as upstream's module passes do, a `BodyPass` rewrites each
 drop-elaborated parametric body, and a `CallGraphPass` rewrites each body
-after its callees, reading their finished bodies through `Callees`, as
-MLIR's inliner walks the call graph. `docs/pre-elaboration-optimization-plan.md`
+after its callees, reading their bodies through `Callees` as the callees'
+own run of the same pass left them, as MLIR's inliner walks the call graph. `docs/pre-elaboration-optimization-plan.md`
 stages the passes that fill it. The list follows upstream's rounds as the
 pinned compiler's `--mlir-timing` report shows them. Each of four rounds runs
 `RemoveUnusedParams` and `EliminateDeadSymbols`, the second after an
@@ -8938,7 +8938,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   the pin's `InlineParametric` measures it before the round's cleanup.
   Each splice pushes a `mir::FreshSplice` onto the caller's
   `MirFunction::fresh_splices`, which `mem-2-reg` clears and which is not
-  encoded; it carries what the splice costs uncleaned beyond its
+  encoded, so a package callee read at its own first run
+  (`PackageBodies::staged`) brings its own; it carries what the splice costs uncleaned beyond its
   instructions here, and the caller's addresses the spliced code touched
   (loaded or stored through) or dropped. `inline_cost` then charges each
   splice after the body's first one, beside each splice's surcharge: its
@@ -9452,7 +9453,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   parameter whose default reads it, judged per call by
   `mir::supplied_parameter_arguments`, so `dmid[x]` calling `dleaf[x, 2]()`,
   where `dleaf[a, b = a]` reads only `b`, removes `x` (R970).
-  The callee's removals come only from `Callees::unit_body`: a body of the
+  The callee's removals come only from `Callees::unit_removals`: a body of the
   same unit (the program's own at the program seam, never a package's, as
   upstream skips an external generator) off any cycle, so a forward around
   a recursive call stays a read, as the pin keeps the parameter. Since the
@@ -9549,8 +9550,23 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   rewritten before its callers; a callee the program does not define comes
   from the imported package (`pre_elaborate_program`'s `package`), finished
   on first use. The finishing hook is given the package's bodies, so a
-  package body's callees come finished from the same package; a package
-  body never calls a program body, so no cycle crosses the seam. Finishing
+  package body's callees come from the same package; a package
+  body never calls a program body, so no cycle crosses the seam.
+  Upstream's pass manager runs each pass over every generator before it
+  runs the next, so a caller's pass reads its callee as the callee's own
+  run of that pass left it. A package body is finished whole before any
+  caller reads it, so its finish (`run_pipeline`, a
+  `mir::text::package::FinishedPipeline`) records, by `PIPELINE` index,
+  the body after each call-graph pass that reads bodies whole
+  (`CallGraphPass::reads_bodies`, `inline-parametric`), dropping one no
+  later pass changed, and its removals after each other one
+  (`remove-unused-params`). `Callees::body` reads a package callee at the
+  running pass's index (`PackageBodies::staged`), and
+  `Callees::unit_removals` its removals (`PackageBodies::staged_removals`),
+  so a program body's first `inline-parametric` splices a package callee
+  holding its own first run's splices uncleaned, as it splices a program
+  callee (R3011). The elaborator, CTFE, and the verifier read the finished
+  body (`PackageBodies::get`). Finishing
   a package body runs every call-graph pass, so a package callee's cycle
   check (`PackageBodies::on_cycle`, memoized by row) follows the calls any
   `PIPELINE` call-graph pass follows in each body the drops hook made: a cycle mixing two passes' edges
