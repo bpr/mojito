@@ -1014,7 +1014,9 @@ impl BoundCall<'_> {
 /// subscript (`index.get`, `index.multi`, `index.multi_set`), with its
 /// callee's declaration: a subscript is a call of its accessor on the base,
 /// as upstream's subscript emission calls `__getitem__`/`__setitem__` with
-/// the same operand conventions.
+/// the same operand conventions. A direct `call` that passes a variadic
+/// pack whole (`spread`) binds it at its collector, as upstream's call
+/// passes the pack at the collector's slot.
 ///
 /// A method call through a trait bound (`__trait_dispatch.f$…`) binds the
 /// requirement the bound declares ([`MirDeclarations::bound_requirement`])
@@ -1032,13 +1034,10 @@ fn bound_call<'i>(
 ) -> Option<BoundCall<'i>> {
     match instruction {
         MirInstr::Call {
-            func,
-            args,
-            spread: None,
-            ..
+            func, args, spread, ..
         } => {
             let declaration = callees.get(&func.0)?;
-            let parameters = call_operand_parameters(declaration, args.len(), None)?;
+            let parameters = call_operand_parameters(declaration, args.len(), *spread)?;
             let (receiver, operands) = match args.split_first() {
                 Some((receiver, operands)) if passes_receiver(declaration) => {
                     (Some(*receiver), operands)

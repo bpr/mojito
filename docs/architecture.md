@@ -3029,7 +3029,9 @@ reads the addressed storage at the `ref.make`, copy elision reads a
 reads through the reference (`mir::load_register_passable_operands`)
 where an instance's substitution makes the parameter or a `read`
 receiver register-passable (`read x: T` at `T = Int`), as upstream's pass
-loads such an argument at the call, and takes a `deinit` receiver the
+loads such an argument at the call, a call that passes a variadic pack
+whole (`spread`) among them, its pack binding the collector (`max(x, *ys)`
+at `T = Int`, R2988), and takes a `deinit` receiver the
 instance makes register-passable (`o^.or_else(d)` over `var o:
 Optional[T]` at `T = Int`) out of the storage its `ref.make` addresses
 (`MirInstr::take_place`, retiring a `ref.make` the call alone read), as
@@ -9767,8 +9769,10 @@ concrete verifier rejects a reference slot read as its handle.
   pipeline (§Dead symbols) and `MANDATORY_PIPELINE`, which the
   driver runs over the concrete program in their place
   (`lower_mandatory_program`), before it resolves `kgen.source_loc`:
-  `lower-arg-conventions` (`analysis::LOWER_ARG_CONVENTIONS`), then the
-  `always-inline` pass (`analysis::ALWAYS_INLINE`,
+  `lower-arg-conventions` (`analysis::LOWER_ARG_CONVENTIONS`), then
+  `mem-2-reg` over the temporaries it leaves, as the pin runs `Mem2Reg`
+  between `LowerArgConventions` and `AutomaticInline` at every level
+  (R2988), then the `always-inline` pass (`analysis::ALWAYS_INLINE`,
   `analysis/automatic_inline.rs`). Upstream's `LowerArgConventions` is
   lowering, not an optimization: a template's by-address `read` operand an
   instance proves register-passable is loaded at the call at every

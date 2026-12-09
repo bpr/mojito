@@ -5259,6 +5259,44 @@ def main():
 }
 
 #[test]
+fn spread_call_loads_its_register_passable_read_operand() {
+    // `max(x, *ys)` at `T = Int` passes its pack whole at the collector
+    // (`spread`); `lower-arg-conventions` still loads the `read x: T`
+    // operand an instance makes register-passable, as upstream's pass
+    // loads every such argument, so the mandatory inliner splices the
+    // `@always_inline` callee and no call of it reaches a backend.
+    let source = r#"
+def main():
+    var n = 4
+    print(max(1, 2, 3), min(n, 3, 9))
+"#;
+    let compiled = Compiler::default()
+        .with_pre_elaboration(false)
+        .compile_source(source, Path::new("mir_test.mojo"))
+        .expect("compile");
+    let concrete = compiled.concrete_mir().expect("elaborate");
+    let main = &concrete
+        .program
+        .functions
+        .iter()
+        .find(|(name, _)| name == "main")
+        .expect("main MIR")
+        .1;
+    let kept: Vec<&str> = nested_instructions(&main.body)
+        .into_iter()
+        .filter_map(|instruction| match instruction {
+            MirInstr::Call { func, .. }
+                if func.0.contains("$math$max$") || func.0.contains("$math$min$") =>
+            {
+                Some(func.0.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(kept.is_empty(), "calls kept: {kept:?}");
+}
+
+#[test]
 fn copy_of_loaded_place_passes_the_place() {
     // A copy of a field loaded from a place, in a user `__copyinit__`
     // (`self.s = copy.s`) and at a `var` argument (`own(h.c)`), calls

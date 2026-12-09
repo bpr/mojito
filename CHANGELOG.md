@@ -8,6 +8,10 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- With the pre-elaboration pipeline off, `max(1, 2, 3)` and the other
+  calls that pass a variadic pack whole compile natively:
+  `lower-arg-conventions` now loads such a call's register-passable
+  `read` operands, as upstream's pass loads every one (R2988).
 - With the pre-elaboration pipeline off, an inlined `llvm_intrinsic`'s
   immediate operand reaches LLVM as its constant, as at the pin's `-O0`,
   so `SIMD.slice`, `insert`, `split`, `interleave`, the bitwise
@@ -1868,6 +1872,10 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- With the pre-elaboration pipeline off, `mem-2-reg` now runs between
+  `lower-arg-conventions` and `always-inline`, as the pin runs `Mem2Reg`
+  there at every optimization level; the whole corpus runs as before
+  with it (R2988).
 - `Origin._subtree` is no longer a kept extension: the pin implements its
   casts, reads, and first-write rule, and prints what Mojito prints. Its
   four runnable fixtures move to `assets/ok` and `assets/ownership_ok`,

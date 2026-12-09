@@ -84,8 +84,8 @@ The facts below are as of `2e7247278`.
   - Before B2 landed, a corpus probe showed the deleted unification bound
     nothing the record had not, apart from trait `_Self` (now
     `bind_trait_self`) and associated types (now the catalog). R2988's
-    two `Span` spellings survive it, so their cause is elsewhere (its
-    entry says where to look).
+    two `Span` spellings survived it; they no longer occur since R2167's
+    `canonicalize` rule, and R2988 landed with the pass they blocked.
   - A `mut=` slot over a `ref self` receiver's mutability records
     `$origin_mut` of `OriginParamId::reference_binder(0)`, an id no
     declared list holds; the record binds nothing for it and the instance

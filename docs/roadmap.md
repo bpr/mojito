@@ -66,34 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2988 With the pre-elaboration pipeline off, the pin's
-  every-level `Mem2Reg` after `LowerArgConventions` does not run**
-
-  The pin runs `Mem2Reg` between `LowerArgConventions` and
-  `AutomaticInline` at every optimization level (`buildFirstOptPipeline`),
-  but `MANDATORY_PIPELINE` (`analysis/post_elaboration.rs`) leaves it out,
-  because it once made concrete MIR fail to verify.
-  - That finding: a value of `Span$mono$Vfalse$TPointer$UInt8` was bound
-    to a slot of `Span$mono$Vfalse$TPointer$Vfalse$UInt8` in `len` and
-    `Array.__init__`, the nested `Pointer` argument's `mut` slot closed
-    `false` in one spelling and erased in the other, for a pointer whose
-    `ImmStaticOrigin` decides it.
-  - Re-probed on 2026-12-08 with R2167 landed: with `Pass::Body(MEM_2_REG)`
-    added after `LOWER_ARG_CONVENTIONS`, a debug build ran every eighth
-    `assets/ok` fixture (257) with `MOJITO_PRE_ELABORATION=0` with no
-    verifier finding. The only findings before R2167's `canonicalize`
-    rule were its `yield`-permission ones.
-  - Probe: add the pass, then sweep the whole corpus with
-    `MOJITO_PRE_ELABORATION=0` on a debug build (the per-pass verifier is
-    debug-only) and natively on the `simd_*` fixtures. If it is clean,
-    keep the pass and update `docs/pre-elaboration-optimization-plan.md`
-    §What Mojo does and the `docs/features.md` sentence that says it is
-    not run; if the `Span` spellings return, fix which one erases a slot
-    an origin decides.
-  - Found while landing R2167.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2073 `stack-reuse` has no `optimizeReadOnlyMemory`**
 
   Upstream's `StackReuse` ends by promoting a non-escaping stack
