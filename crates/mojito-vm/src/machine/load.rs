@@ -766,7 +766,7 @@ impl Loader<'_> {
         mojito_mir::mir::nested_instructions(&self.function.body)
             .into_iter()
             .filter_map(|instruction| match instruction {
-                MirInstr::StackAllocation { dest, name } => Some((*dest, name.clone())),
+                MirInstr::StackAllocation { dest, name, .. } => Some((*dest, name.clone())),
                 _ => None,
             })
             .map(|(dest, name)| {

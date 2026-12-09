@@ -54,7 +54,7 @@
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r8, name: total },
+              pop.stack_allocation { dest: %r8, name: total, lifetimes: 2 },
               const { dest: %r0, value: int_literal(0) },
               literal.materialize { dest: %r7, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r7] },
@@ -86,7 +86,7 @@
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r9, name: total },
+              pop.stack_allocation { dest: %r9, name: total, lifetimes: 2 },
               const { dest: %r1, value: int_literal(0) },
               literal.materialize { dest: %r8, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r8] },

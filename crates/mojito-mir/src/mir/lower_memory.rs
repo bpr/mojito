@@ -154,6 +154,7 @@ pub fn spill_to_allocation(
         MirInstr::StackAllocation {
             dest: allocation,
             name: None,
+            lifetimes: 1,
         },
         MirInstr::PopStore {
             value,
@@ -201,6 +202,7 @@ fn rebind_entry_registers(function: &mut MirFunction, bindings: &[ParameterBindi
                 prologue.push(MirInstr::StackAllocation {
                     dest: entry,
                     name: None,
+                    lifetimes: 1,
                 });
                 prologue.push(MirInstr::PopStore {
                     value: fresh,
@@ -243,6 +245,7 @@ fn lower_function(
         declared,
         named,
         looped,
+        definitions,
     } = declared_here(&function.body, function.n_params, function.error_slot);
     let in_loop = looped.values().flatten().copied().collect();
     let index_consts = index_constants(&function.body);
@@ -259,6 +262,7 @@ fn lower_function(
             named,
             looped,
             in_loop,
+            definitions,
             entered: 0,
             addresses: Vec::new(),
             made: HashMap::new(),
@@ -312,6 +316,8 @@ struct Lowering<'a> {
     looped: HashMap<Scope, Vec<VarId>>,
     /// Every slot of `looped`.
     in_loop: HashSet<VarId>,
+    /// How many times the body defines each slot ([`Placement::definitions`]).
+    definitions: HashMap<VarId, u32>,
     /// How many `comptime for` and `comptime if` ops the lowering has
     /// entered.
     entered: usize,
@@ -379,6 +385,7 @@ impl Lowering<'_> {
                         prologue.push(MirInstr::StackAllocation {
                             dest: allocation,
                             name: self.source_name(slot),
+                            lifetimes: 1,
                         });
                         prologue.push(MirInstr::PopStore {
                             value: entry,
@@ -392,10 +399,7 @@ impl Lowering<'_> {
             let allocation = self.fresh(pointer);
             self.addresses.push(Some(allocation));
             if !self.declared.get(var).copied().unwrap_or(false) && !self.in_loop.contains(&slot) {
-                prologue.push(MirInstr::StackAllocation {
-                    dest: allocation,
-                    name: self.source_name(slot),
-                });
+                prologue.push(self.allocation(slot, allocation));
             }
         }
         entry_regs
@@ -431,10 +435,7 @@ impl Lowering<'_> {
         match instruction {
             MirInstr::DeclareVar { var } => {
                 if self.declared_here(var) {
-                    out.push(MirInstr::StackAllocation {
-                        dest: self.address(var)?,
-                        name: self.source_name(var),
-                    });
+                    out.push(self.allocation(var, self.address(var)?));
                 }
                 return Ok(());
             }
@@ -666,12 +667,7 @@ impl Lowering<'_> {
             .get(&scope)
             .into_iter()
             .flatten()
-            .filter_map(|&var| {
-                Some(MirInstr::StackAllocation {
-                    dest: self.address_of(var)?,
-                    name: self.source_name(var),
-                })
-            })
+            .filter_map(|&var| Some(self.allocation(var, self.address_of(var)?)))
             .collect()
     }
 
@@ -1427,6 +1423,19 @@ impl Lowering<'_> {
         self.declared.get(var as usize).copied().unwrap_or(false) && self.address_of(var).is_some()
     }
 
+    /// The allocation of `var`, a slot other than a parameter, whose
+    /// address `dest` holds: its source name, and a value's lifetime per
+    /// definition of the slot, as `CheckLifetimes` brackets each value
+    /// stored in a `lit.var.decl` (one for a slot the body never defines,
+    /// which a call initializes through its address).
+    fn allocation(&self, var: VarId, dest: Reg) -> MirInstr {
+        MirInstr::StackAllocation {
+            dest,
+            name: self.source_name(var),
+            lifetimes: self.definitions.get(&var).copied().unwrap_or(0).max(1),
+        }
+    }
+
     /// The source name an allocation of `var` carries: none for a
     /// compiler temporary.
     fn source_name(&self, var: VarId) -> Option<String> {
@@ -1555,6 +1564,7 @@ fn declared_here(body: &MirBlock, n_params: usize, error_slot: Option<ErrorSlot>
         declared: here,
         named: census.total.into_keys().collect(),
         looped,
+        definitions: census.definitions,
     }
 }
 
@@ -1570,6 +1580,9 @@ struct Placement {
     /// unrolls allocates its own, of the type the iteration gives it, and
     /// an arm the instance never takes allocates nothing.
     looped: HashMap<Scope, Vec<VarId>>,
+    /// How many `var.store`s define each slot, a reassignment included,
+    /// an update in place through a reference not.
+    definitions: HashMap<VarId, u32>,
 }
 
 /// A region a slot may be allocated at the start of: a `comptime for`
@@ -1584,6 +1597,8 @@ struct Census {
     total: HashMap<VarId, usize>,
     /// Each slot's declarations.
     declares: HashMap<VarId, usize>,
+    /// Each slot's definitions ([`Placement::definitions`]).
+    definitions: HashMap<VarId, u32>,
     /// Each declaration, with the slot's uses after it in its block.
     declarations: Vec<(VarId, usize)>,
     /// The scopes enclosing the op being counted, outermost first.
@@ -1634,8 +1649,10 @@ impl Census {
                 *self.total.entry(var).or_default() += 1;
                 self.enclose(var);
             }
-            if let MirInstr::DeclareVar { var } = instruction {
-                *self.declares.entry(*var).or_default() += 1;
+            match instruction {
+                MirInstr::DeclareVar { var } => *self.declares.entry(*var).or_default() += 1,
+                MirInstr::DefVar { var, .. } => *self.definitions.entry(*var).or_default() += 1,
+                _ => {}
             }
             let looping = matches!(instruction, MirInstr::ComptimeFor { .. });
             let entered =

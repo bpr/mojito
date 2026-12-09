@@ -290,7 +290,7 @@
             instructions: [
               pop.stack_allocation { dest: %r16, name: x },
               pop.store { value: %r15, pointer: %r16 },
-              pop.stack_allocation { dest: %r17, name: s },
+              pop.stack_allocation { dest: %r17, name: s, lifetimes: 2 },
               pop.stack_allocation { dest: %r18 },
               pop.stack_allocation { dest: %r19 },
               pop.stack_allocation { dest: %r20, name: i },
@@ -336,7 +336,7 @@
             instructions: [
               pop.stack_allocation { dest: %r18, name: x },
               pop.store { value: %r17, pointer: %r18 },
-              pop.stack_allocation { dest: %r19, name: s },
+              pop.stack_allocation { dest: %r19, name: s, lifetimes: 2 },
               pop.stack_allocation { dest: %r20, name: it },
               pop.stack_allocation { dest: %r21 },
               pop.stack_allocation { dest: %r22 },

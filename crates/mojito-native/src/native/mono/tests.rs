@@ -96,6 +96,7 @@ fn named_allocations<'f>(function: &'f MirFunction, name: &str) -> Vec<&'f Ty> {
             MirInstr::StackAllocation {
                 dest,
                 name: Some(spelled),
+                ..
             } if spelled == name => allocated_ty(function, *dest),
             _ => None,
         })

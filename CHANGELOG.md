@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body that reassigns a variable whose address
+  escapes is priced as at the pin: `lower-memory` counts each definition
+  of a slot and carries the count to its allocation (`pop.stack_allocation`'s
+  `lifetimes`, MIR text 1.272), and `inline_cost` charges each value
+  the `lit.var.lifetime.start`/`end` pair upstream's `CheckLifetimes`
+  brackets it with, so `y = s` between two `h(y)` calls costs three
+  operations where it cost one, and `y += 1` still costs only its own
+  (R2998).
+
 - A dead division, remainder, or `rebind` goes as at the pin:
   `canonicalize` erases a built-in division or remainder and a value
   `rebind` whose result nothing reads, since a possible trap is no memory

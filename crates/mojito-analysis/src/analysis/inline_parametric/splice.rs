@@ -318,6 +318,7 @@ fn inline_direct_call(
                 prologue.push(MirInstr::StackAllocation {
                     dest: inlined,
                     name: None,
+                    lifetimes: 1,
                 });
                 out = Some((inlined, entry_ty));
             }
@@ -335,6 +336,7 @@ fn inline_direct_call(
                 prologue.push(MirInstr::StackAllocation {
                     dest: inlined,
                     name: None,
+                    lifetimes: 1,
                 });
                 let pointer = viewed_as(function, inlined, &entry_ty, &operand_ty, &mut prologue);
                 prologue.push(MirInstr::PopStore {
@@ -456,8 +458,11 @@ fn inline_direct_call(
 /// An allocation left in the cleaned body is a variable whose address
 /// escapes, upstream's `lit.var.decl`, which costs
 /// [`LIFETIME_MARKERS_COST`] beyond itself for the lifetime start and end
-/// `CheckLifetimes` brackets its value with; a `try`'s and the function's
-/// error slot cost nothing ([`allocation_addresses`]). A call's
+/// `CheckLifetimes` brackets each value stored in it with, one per
+/// definition of the variable (`MirInstr::StackAllocation::lifetimes`),
+/// a reassignment included, but not an update in place through an
+/// inlined `mut self` method; a `try`'s and the function's error slot
+/// cost nothing ([`allocation_addresses`]). A call's
 /// `VariadicPack` costs [`VARIADIC_PACK_COST`], and
 /// [`PACK_ELEMENTS_COST`] more when it holds an element, beside its
 /// elements' references. Its `VariadicList` costs [`VARIADIC_LIST_COST`]
@@ -1127,8 +1132,10 @@ fn block_cost(
         .iter()
         .map(|instruction| {
             let own = match instruction {
-                MirInstr::StackAllocation { dest, .. } if facts.allocations.contains(&dest.0) => {
-                    1 + LIFETIME_MARKERS_COST
+                MirInstr::StackAllocation {
+                    dest, lifetimes, ..
+                } if facts.allocations.contains(&dest.0) => {
+                    1 + LIFETIME_MARKERS_COST * *lifetimes as usize
                 }
                 MirInstr::StackAllocation { dest, .. } if Some(*dest) == error_slot => 0,
                 MirInstr::StackAllocation { dest, .. } if facts.empty_lists.contains(&dest.0) => {

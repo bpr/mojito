@@ -22,7 +22,7 @@
             instructions: [
               pop.stack_allocation { dest: %r8, name: x },
               pop.store { value: %r7, pointer: %r8 },
-              pop.stack_allocation { dest: %r9, name: a },
+              pop.stack_allocation { dest: %r9, name: a, lifetimes: 2 },
               pop.load { dest: %r0, pointer: %r8 },
               pop.store { value: %r0, pointer: %r9 },
               pop.load { dest: %r1, pointer: %r9 },

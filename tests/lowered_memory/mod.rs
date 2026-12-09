@@ -69,6 +69,7 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
     let mut lowered = vec![MirInstr::StackAllocation {
         dest: slots,
         name: Some("x".into()),
+        lifetimes: 1,
     }];
     lowered.extend(
         fields
@@ -98,6 +99,7 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
         MirInstr::StackAllocation {
             dest: storage,
             name: None,
+            lifetimes: 1,
         },
         MirInstr::VariantDiscrGep {
             dest: tag_address,

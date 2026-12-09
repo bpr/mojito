@@ -861,6 +861,7 @@ mod tests {
             &MirInstr::StackAllocation {
                 dest: crate::mir::Reg(0),
                 name: None,
+                lifetimes: 1,
             },
             &types,
         );

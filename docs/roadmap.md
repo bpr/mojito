@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3006**.
+Next free ID: **R3007**.
 
 ## Ordered Work
 
@@ -66,25 +66,30 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2998 `inline_cost` prices an escaping variable's lifetime
-  markers once, where `CheckLifetimes` brackets each value stored in it**
+- [ ] **R3006 `inline_cost` prices a lifetime end per definition of an
+  escaping variable, where `CheckLifetimes` ends a value once where it
+  dies**
 
-  `block_cost` charges a cleaned body's allocation two for the lifetime
-  start and end `CheckLifetimes` gives its value, once. Upstream gives a
-  reassignment its own pair, but not an in-place update through an
-  inlined `mut self` method, and the cleaned body stores both alike.
+  `CheckLifetimes` puts a value's `lit.var.lifetime.end` where it dies
+  on every path, so when each arm of an `if`/`else` overwrites the
+  variable the old value ends once before the `if`. `lower-memory`
+  counts one start and one end per `var.store`
+  (`StackAllocation::lifetimes`), and `inline_cost` prices that end
+  again for each arm.
   - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
     k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
     plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
     31 less the largest m inlined.
-  - `var y = x`, `s += h(y)`, `y = s`, `s += h(y)` over a `@no_inline`
-    `h(ref x: Int) -> Int` returning `x`: pin 11, Mojito 9.
-  - `var y = x`, then `s += h(y)` twice: pin 8, Mojito 8.
-  - Lever: count each slot's definitions (`var.store`) before
-    `lower-memory`, while an update through a reference is still a
-    `ref.make` passed to the method, and carry the count to the
-    allocation.
-  - Found while landing R2994 (2026-12-09).
+  - `var y = x`, `s += h(y)`, `if x > 0: y = s` `else: y = x`, `s +=
+    h(y)` over a `@no_inline` `h(ref x: Int) -> Int`: pin 18, Mojito 19.
+  - The same without the first `s += h(y)`: pin 16, Mojito 17.
+  - Agrees already: a reassignment in one arm only (16), one arm
+    reassigning and the other updating in place with `y += 1` (20), and
+    a reassignment in a `while` body (18).
+  - Lever: count the slot's ends separately in `lower-memory`'s census,
+    one per point the variable's value dies on every path, as
+    `CheckLifetimes` places them, and price starts and ends apart.
+  - Found while landing R2998 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12672,6 +12677,10 @@ follow-ups the landed producer stages filed come last.
     to m = 25, Mojito up to m = 12, each padding a load of `x` more.
   - Probe: `h[T: Copyable](x: T) -> Int`, which takes `x` by address as
     a generic `read`, spills `x` the same way.
+  - Probe: an owned `var x: Int` parameter in the same harness,
+    `s += h(x)` twice: the pin inlines up to m = 13, Mojito up to 11.
+    A reassignment `x = s` between costs one more at both, as the pin
+    gives a parameter's storage no lifetime pair of its own.
   - Lever: the by-address operand lowering in `mir/calls.rs`
     (`temporary_operand`, `lower_call_operand`), which should bind a
     temporary for a register-passable `read` parameter the way the

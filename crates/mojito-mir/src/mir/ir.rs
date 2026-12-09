@@ -2851,9 +2851,18 @@ pub enum MirInstr {
     /// `lit.var.decl`. The storage holds no value until a store writes
     /// it, and it lives until its frame returns. `name` is the source name
     /// of the variable it holds, if any.
+    ///
+    /// `lifetimes` is how many values `CheckLifetimes` brackets in the
+    /// storage, each by a `lit.var.lifetime.start` at its definition and a
+    /// `lit.var.lifetime.end` where it dies, which `LowerLIT` makes the
+    /// allocation's `pop.stack_alloc.lifetime.*` ops: one per definition of
+    /// the variable it holds (`var.store`), its first and each
+    /// reassignment, but none for an update in place through a reference.
+    /// A parameter's storage and a temporary's take one.
     StackAllocation {
         dest: Reg,
         name: Option<String>,
+        lifetimes: u32,
     },
     /// The `!kgen.pointer` to a read-only copy of `value`, laid out once for
     /// the whole program at the element type of `dest`'s pointer:

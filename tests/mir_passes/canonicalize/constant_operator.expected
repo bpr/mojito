@@ -21,7 +21,7 @@
             instructions: [
               const { dest: %r7, value: int(20) },
               const { dest: %r17, value: int(19) },
-              pop.stack_allocation { dest: %r25, name: n },
+              pop.stack_allocation { dest: %r25, name: n, lifetimes: 2 },
               pop.store { value: %r7, pointer: %r25 },
               pop.store { value: %r17, pointer: %r25 }
             ],

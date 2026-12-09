@@ -23,7 +23,7 @@
             instructions: [
               pop.stack_allocation { dest: %r11, name: x },
               pop.store { value: %r10, pointer: %r11 },
-              pop.stack_allocation { dest: %r12 },
+              pop.stack_allocation { dest: %r12, lifetimes: 2 },
               const { dest: %r1, value: int_literal(0) },
               literal.materialize { dest: %r7, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r7] },

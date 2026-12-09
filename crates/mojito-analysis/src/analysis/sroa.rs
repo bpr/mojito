@@ -514,12 +514,17 @@ impl Rewrite {
         let mut out = Vec::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
             match &instruction {
-                MirInstr::StackAllocation { dest, name } => {
+                MirInstr::StackAllocation {
+                    dest,
+                    name,
+                    lifetimes,
+                } => {
                     if let Some(split) = self.splits.get(&dest.0) {
                         out.extend(split.parts.iter().zip(&split.allocations).map(
                             |(part, allocation)| MirInstr::StackAllocation {
                                 dest: *allocation,
                                 name: name.as_ref().map(|name| format!("{name}.{}", part.label)),
+                                lifetimes: *lifetimes,
                             },
                         ));
                         continue;

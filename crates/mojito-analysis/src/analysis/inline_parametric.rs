@@ -153,7 +153,8 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// costs six beyond its call and the `if` on its flag, and one more when
 /// its result is read; a raise out of the function costs one, and a
 /// raising body with none two, for its error result. An escaping
-/// variable costs two beyond its allocation for its lifetime markers, and
+/// variable costs two beyond its allocation for the lifetime markers of
+/// each value stored in it, its definition and each reassignment, and
 /// a variadic list or pack a call builds what upstream's call lowering
 /// and the inlined constructor hold.
 pub fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
@@ -275,9 +276,11 @@ const RAISES_COST: usize = 2;
 /// them that `if` and its two terminators.
 const RAISING_CALL_COST: usize = 4;
 
-/// What an escaping variable costs at the pin beyond its allocation: the
-/// `lit.var.lifetime.start` `CheckLifetimes` puts at its definition and
-/// the `lit.var.lifetime.end` where its value dies. `var y = x` passed to
+/// What each value an escaping variable holds costs at the pin beyond its
+/// allocation: the `lit.var.lifetime.start` `CheckLifetimes` puts at its
+/// definition and the `lit.var.lifetime.end` where it dies, so a
+/// reassignment `y = s` costs three with its store, and `y += 1` through
+/// an inlined `__iadd__` only its store. `var y = x` passed to
 /// a `@no_inline` `h(ref x: Int)` that reads it holds four operations
 /// there beside the call, and so does `x` itself, which the call
 /// materializes in a temporary.

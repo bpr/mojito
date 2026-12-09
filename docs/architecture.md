@@ -8891,8 +8891,15 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   raising body with no such raise two (R2996: `if x < 0: raise mk()` over
   a `@no_inline` `mk() -> Error` inlines up to m = 24, as at the pin;
   a `while` loop with a `break` or a `continue` in an `if` up to 19 and
-  17); an allocation whose address escapes the body costs its
-  `lit.var.lifetime.start`/`end` pair beside it (`LIFETIME_MARKERS_COST`),
+  17); an allocation whose address escapes the body costs a
+  `lit.var.lifetime.start`/`end` pair beside it (`LIFETIME_MARKERS_COST`)
+  for each value it holds, which `lower-memory` counts as the
+  definitions (`var.store`) of the slot it lowers and carries as the
+  allocation's `lifetimes`, so a reassignment costs a pair and an update
+  in place through an inlined `mut self` method does not (R2998: `var y =
+  x`, `s += h(y)`, `y = s`, `s += h(y)` over a `@no_inline` `h(ref x:
+  Int)` prices 11, as at the pin, and `y += 1` in place of `y = s` adds
+  only its operations),
   a call's `VariadicPack` three plus two for a nonempty `!lit.ref.pack`
   (`VARIADIC_PACK_COST`, `PACK_ELEMENTS_COST`), and its `VariadicList`
   constructor eight (`VARIADIC_LIST_COST`), an empty list's array slot

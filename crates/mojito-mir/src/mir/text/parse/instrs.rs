@@ -961,6 +961,10 @@ impl Decoder {
                     .field(fields, "name")
                     .ok()
                     .and_then(|name| self.symbol(name)),
+                lifetimes: match self.field(fields, "lifetimes") {
+                    Ok(lifetimes) => self.uint32(lifetimes)?,
+                    Err(()) => 1,
+                },
             }),
             "kgen.struct.gep" => Some(MirInstr::StructGep {
                 dest: self.req(value, fields, "dest", Self::reg)?,

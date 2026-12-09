@@ -1327,6 +1327,7 @@ fn allocation_reads(
         if let MirInstr::StackAllocation {
             dest,
             name: Some(name),
+            ..
         } = instruction
             && names.contains(name.as_str())
         {
@@ -2644,6 +2645,7 @@ mod tests {
             MirInstr::StackAllocation {
                 dest: Reg(1),
                 name: None,
+                lifetimes: 1,
             },
             MirInstr::PopStore {
                 value: Reg(0),

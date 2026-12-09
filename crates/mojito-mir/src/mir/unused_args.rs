@@ -1132,6 +1132,7 @@ mod tests {
                     MirInstr::StackAllocation {
                         dest: Reg(1),
                         name: Some("a".to_string()),
+                        lifetimes: 1,
                     },
                     MirInstr::PopStore {
                         value: Reg(0),
@@ -1140,6 +1141,7 @@ mod tests {
                     MirInstr::StackAllocation {
                         dest: Reg(3),
                         name: Some("b".to_string()),
+                        lifetimes: 1,
                     },
                     MirInstr::PopStore {
                         value: Reg(2),

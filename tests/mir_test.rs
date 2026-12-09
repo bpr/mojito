@@ -368,7 +368,9 @@ fn dying_copy_at_read_receiver_lends_its_source() {
     let a = instrs
         .iter()
         .find_map(|instr| match instr {
-            MirInstr::StackAllocation { dest, name } if name.as_deref() == Some("a") => Some(*dest),
+            MirInstr::StackAllocation { dest, name, .. } if name.as_deref() == Some("a") => {
+                Some(*dest)
+            }
             _ => None,
         })
         .expect("a's allocation");
