@@ -1,0 +1,38 @@
+  functions: [
+      fn {
+        name: forward,
+        registers: 8,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: kgen_pointer { element: Int } }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r1, name: a },
+              pop.stack_allocation { dest: %r2, name: b },
+              pop.store { value: %r0, pointer: %r1 },
+              pop.store { value: %r0, pointer: %r2 },
+              pop.load { dest: %r4, pointer: %r1 },
+              binary { op: add, dest: %r5, a: %r0, b: %r4, resolved: absent, raises: absent },
+              pop.store { value: %r5, pointer: %r1 },
+              call { dest: %r6, func: forward, raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.load { dest: %r7, pointer: %r1 },
+              pop.store { value: %r7, pointer: %r2 }
+            ],
+            terminator: return { value: present(%r7) }
+          }
+        ]
+      }
+  ]

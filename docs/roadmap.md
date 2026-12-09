@@ -66,32 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2995 `canonicalize` does not forward a store to the load right
-  after it**
-
-  The pin's `pop.load` canonicalization replaces a load whose previous op
-  stores to the same pointer with the stored value
-  (`LoadOp::canonicalize`, `POPOpsFolders.cpp`). Mojito's `canonicalize`
-  keeps the load, so a body updating an escaping variable prices one
-  load more per update than the pin.
-  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
-    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
-    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
-    31 less the largest m inlined.
-  - `s += g(s)` over a `@no_inline` `g[*Ts: Writable](*xs: *Ts)` that
-    writes its pack to a `String`: pin 22, Mojito 26. Each padding
-    statement is a load right after the previous one's store.
-  - The same with a `*xs: Int` `g` returning `len(xs)`: pin 29, Mojito
-    30.
-  - With the padding on a second variable `t`, then `s += t`: pin 16,
-    Mojito 17 for the pack, and pin 29, Mojito 30 for the list. Only the
-    final `return s` loads right after a store.
-  - Lever: the fold in `analysis/canonicalize.rs`, then remeasure, since
-    the cleanup it adds shifts MIR pass cases and snapshots.
-  - Found while landing R2994 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2996 `inline_cost` prices a `raise` of a value one below the
   pin**
 

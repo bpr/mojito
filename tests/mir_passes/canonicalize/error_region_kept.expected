@@ -49,16 +49,15 @@
         raises: true,
         error_type: present(Int),
         error_slot: %r3,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }],
+        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }],
         locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r2, name: x },
-              pop.store { value: %r1, pointer: %r2 },
-              pop.load { dest: %r0, pointer: %r2 }
+              pop.store { value: %r1, pointer: %r2 }
             ],
-            terminator: return { value: present(%r0) }
+            terminator: return { value: present(%r1) }
           }
         ]
       }

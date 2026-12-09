@@ -8800,6 +8800,20 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   An erased result loses its type and span; registers are not renumbered.
   Erasure can empty an arm, so the `hlcf` patterns and erasure repeat until
   neither changes anything.
+  Upstream's `LoadOp::canonicalize` joins the forwarding: a `pop.load`
+  whose previous instruction is a `pop.store` through the same pointer
+  register is the value stored, when the load's result and the value each
+  have one definition and one type, whatever the type owns, since the load
+  reads back the bytes the store wrote (R2995,
+  `tests/mir_passes/canonicalize/store_load_forward.mir`). An erased op can
+  leave a load right after a store, so the whole sequence above repeats
+  while erasure exposes such a pair, as the greedy driver's worklist
+  revisits an op whose neighbor it erased. Before any of it, a
+  `comptime.assert` whose condition is the constant `True` goes, as
+  upstream's `ParamAssertOp::canonicalize` erases a `kgen.param.assert`
+  that holds, so no checked assertion an inlined body leaves splits a
+  store from its load; a false one stays for the elaborator
+  (`true_assert_erased.mir`).
   Its `--timings` counters are `folded_constants`, `forwarded_copies`,
   `folded_callees`, and `erased_instructions`.
 - **`inline-parametric` opens the second round and runs again in the third**

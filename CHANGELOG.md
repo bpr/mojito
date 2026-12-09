@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body updating a variable whose address
+  escapes is inlined up to the pin's sizes: `canonicalize` replaces a
+  `pop.load` right after a `pop.store` through the same pointer by the
+  value stored, rechecking after each round of dead-op erasure, and erases
+  a compile-time assertion whose condition is `True`, as upstream's
+  `LoadOp` and `ParamAssertOp` canonicalizations do (R2995).
+
 - A plain `@always_inline` body holding a call that passes a variadic
   list or pack is inlined up to the pin's sizes when the callee reads its
   collector: `inline_cost` prices a variable whose address escapes two

@@ -28,7 +28,11 @@
 //! type an instantiation made one whose destruction runs no code) goes
 //! first, as upstream tracks no
 //! register-passable trivial value: a fold may then forward the register
-//! past where it died.
+//! past where it died. So does a `kgen.param.assert` whose condition is
+//! the constant `True` (`ParamAssertOp::canonicalize`). A `pop.load` right
+//! after a `pop.store` through the same pointer is the value stored
+//! (`LoadOp::canonicalize`), checked again after each round of erasure,
+//! since an erased op can leave the two adjacent.
 //!
 //! A structured body's region ops take upstream's `hlcf` canonicalization
 //! patterns (`hlcf`): an `if` on a constant keeps the arm it selects, exits
@@ -73,11 +77,13 @@ pub const CANONICALIZE: BodyPass = BodyPass {
 /// Each instruction over constant operands becomes a `const`, each
 /// constant moves to its region's entry, one per value, and each
 /// region op the `hlcf` patterns match is rewritten; identity copies are
-/// forwarded, a call through a known callee becomes a direct call, and
-/// dead instructions are erased.
+/// forwarded, as is a load right after a store through its pointer, a
+/// call through a known callee becomes a direct call, and dead
+/// instructions are erased.
 /// Constants fold first, so a comparison folded to a `const bool` decides
 /// its `if` in the same run. Erasure and the patterns repeat until neither
-/// changes anything: an erased instruction can empty an arm. A removed
+/// changes anything: an erased instruction can empty an arm, and the whole
+/// repeats while erasure leaves a load right after a store. A removed
 /// instruction's results lose their types and spans; registers are not
 /// renumbered. Returns whether any of these rewrites applied.
 pub fn canonicalize(
@@ -87,53 +93,64 @@ pub fn canonicalize(
 ) -> bool {
     let mut erased = HashSet::new();
     let mut folded_constants = 0;
-    let mut patterns = erase_trivial_drops(&mut function.body, &function.reg_types, declarations);
+    let mut patterns = erase_trivial_drops(&mut function.body, &function.reg_types, declarations)
+        + erase_true_asserts(&mut function.body);
     // A fold can expose another, as a struct copy whose fields were copies
     // does once they are forwarded, and a forwarded copy can expose a fold,
     // as a comparison of two copies of one value does: the greedy driver
-    // folds to a fixpoint.
+    // folds to a fixpoint. An erased op can leave a load right after a
+    // store, which forwards in turn.
     let mut forwarded_copies = 0;
+    let mut folded_callees = 0;
     loop {
         loop {
-            folded_constants += fold_constants(function, declarations);
-            patterns += fold::materialize_constants(function, declarations, None);
+            loop {
+                folded_constants += fold_constants(function, declarations);
+                patterns += fold::materialize_constants(function, declarations, None);
+                let rewritten = hlcf::hlcf_patterns(function, declarations, &mut erased);
+                if rewritten == 0 {
+                    break;
+                }
+                patterns += rewritten;
+            }
+            let before = forwarded_copies;
+            loop {
+                let forwarded =
+                    forward_copies(function, declarations) + forward_stored_loads(function);
+                if forwarded == 0 {
+                    break;
+                }
+                forwarded_copies += forwarded;
+            }
+            if forwarded_copies == before {
+                break;
+            }
+        }
+        folded_callees += fold_known_callees(function, declarations);
+        loop {
+            let before = erased.len();
+            erase_dead_until_none(function, declarations, &mut erased);
+            let materialized = fold::materialize_constants(function, declarations, None);
+            if erased.len() == before && materialized == 0 {
+                break;
+            }
+            patterns += materialized;
             let rewritten = hlcf::hlcf_patterns(function, declarations, &mut erased);
             if rewritten == 0 {
                 break;
             }
             patterns += rewritten;
         }
-        let before = forwarded_copies;
-        loop {
-            let forwarded = forward_copies(function, declarations);
-            if forwarded == 0 {
-                break;
-            }
-            forwarded_copies += forwarded;
-        }
-        if forwarded_copies == before {
+        let forwarded = forward_stored_loads(function);
+        if forwarded == 0 {
             break;
         }
+        forwarded_copies += forwarded;
     }
     timing::count("folded_constants", folded_constants as u64);
     timing::count("forwarded_copies", forwarded_copies as u64);
-    let folded_callees = fold_known_callees(function, declarations);
     timing::count("folded_callees", folded_callees as u64);
     patterns += folded_callees;
-    loop {
-        let before = erased.len();
-        erase_dead_until_none(function, declarations, &mut erased);
-        let materialized = fold::materialize_constants(function, declarations, None);
-        if erased.len() == before && materialized == 0 {
-            break;
-        }
-        patterns += materialized;
-        let rewritten = hlcf::hlcf_patterns(function, declarations, &mut erased);
-        if rewritten == 0 {
-            break;
-        }
-        patterns += rewritten;
-    }
     function.reg_types.retain(|reg, _| !erased.contains(reg));
     function.spans.0.retain(|reg, _| !erased.contains(reg));
     timing::count("erased_instructions", erased.len() as u64);
@@ -156,6 +173,24 @@ fn erase_trivial_drops(
                 if reg_types
                     .get(&reg.0)
                     .is_some_and(|ty| !mojito_mir::mir::owned_register(ty, declarations)))
+        });
+        erased += before - block.instrs.len();
+    });
+    erased
+}
+
+/// Erase each `kgen.param.assert` of `blocks`, regions included, whose
+/// condition is the constant `True`; returns how many went: upstream's
+/// `ParamAssertOp::canonicalize`. A false one stays for the elaborator to
+/// diagnose.
+fn erase_true_asserts(blocks: &mut MirBlock) -> usize {
+    let mut erased = 0;
+    visit_blocks(blocks, &mut |block| {
+        let before = block.instrs.len();
+        block.instrs.retain(|instruction| {
+            !matches!(instruction, MirInstr::ComptimeAssert { value, .. }
+                if matches!(value, Const::Bool(true))
+                    || matches!(value, Const::Param(condition) if condition.as_bool() == Some(true)))
         });
         erased += before - block.instrs.len();
     });
@@ -534,7 +569,67 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
             .into_iter()
             .filter(|(dest, container)| single(*dest, 1) && single(container.0, 1)),
     );
-    let roots: HashMap<u32, Reg> = folds
+    let roots = fold_roots(&folds);
+    for (root, ty) in retyped {
+        if roots.values().any(|candidate| *candidate == root) {
+            reg_types.insert(root.0, ty);
+        }
+    }
+    forward(blocks, &roots);
+    reg_types.retain(|reg, _| !roots.contains_key(reg));
+    function.spans.0.retain(|reg, _| !roots.contains_key(reg));
+    roots.len()
+}
+
+/// Replace each `pop.load` right after a `pop.store` through the same
+/// pointer by the value stored, and remove the load; returns how many
+/// went: upstream's `LoadOp::canonicalize`.
+///
+/// The load reads back the bytes the store wrote, whatever its type owns.
+/// Only a load whose result has one definition forwards a stored value
+/// with one, of the load's own type, so every read of the result is one
+/// the value's definition dominates.
+fn forward_stored_loads(function: &mut MirFunction) -> usize {
+    let MirFunction {
+        body,
+        reg_types,
+        n_regs,
+        entry_regs,
+        spans,
+        ..
+    } = function;
+    let definitions = definition_counts(body, *n_regs, entry_regs);
+    let single = |reg: &Reg| definitions.get(reg.0 as usize) == Some(&1);
+    let mut folds = HashMap::new();
+    visit_blocks(body, &mut |block| {
+        for pair in block.instrs.windows(2) {
+            if let [
+                MirInstr::PopStore {
+                    value,
+                    pointer: stored,
+                },
+                MirInstr::PopLoad { dest, pointer },
+            ] = pair
+                && stored == pointer
+                && single(dest)
+                && single(value)
+                && reg_types.get(&dest.0) == reg_types.get(&value.0)
+            {
+                folds.insert(dest.0, *value);
+            }
+        }
+    });
+    let roots = fold_roots(&folds);
+    forward(body, &roots);
+    reg_types.retain(|reg, _| !roots.contains_key(reg));
+    spans.0.retain(|reg, _| !roots.contains_key(reg));
+    roots.len()
+}
+
+/// Each register `folds` replaces, mapped to the end of its chain of
+/// replacements; a register on a cycle maps to none.
+fn fold_roots(folds: &HashMap<u32, Reg>) -> HashMap<u32, Reg> {
+    folds
         .keys()
         .filter_map(|dest| {
             let mut root = folds[dest];
@@ -546,16 +641,7 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
             }
             None
         })
-        .collect();
-    for (root, ty) in retyped {
-        if roots.values().any(|candidate| *candidate == root) {
-            reg_types.insert(root.0, ty);
-        }
-    }
-    forward(blocks, &roots);
-    reg_types.retain(|reg, _| !roots.contains_key(reg));
-    function.spans.0.retain(|reg, _| !roots.contains_key(reg));
-    roots.len()
+        .collect()
 }
 
 /// The struct values a body builds and takes apart, for upstream's
