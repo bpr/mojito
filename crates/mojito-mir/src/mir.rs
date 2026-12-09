@@ -68,7 +68,7 @@ pub use call_addresses::{
     BoundOperand, ByAddressOperand, CallByAddress, ParameterBinding, address_parameters,
     addressed_operand, addressed_receiver, addressed_registers, by_address_parameter,
     by_address_receiver, call_by_address_operands, call_operand_parameters, is_initializer,
-    load_register_passable_operands, method_operand_parameters, parameter_bindings,
+    load_register_passable_operands, method_operand_parameters, owned_operands, parameter_bindings,
     passes_receiver, read_addressed_operands, receiver_value_ty, requirement_by_address_parameter,
     requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
     signature_operand_parameters, subscript_operand_parameters,

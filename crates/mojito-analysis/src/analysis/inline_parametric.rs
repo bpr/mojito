@@ -156,9 +156,17 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// variable costs two beyond its allocation for the lifetime markers of
 /// each value stored in it, its definition and each reassignment, and
 /// a variadic list or pack a call builds what upstream's call lowering
-/// and the inlined constructor hold.
-pub fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
-    splice::inline_cost(callee, declarations)
+/// and the inlined constructor hold. A call's owned operand costs four
+/// beyond its value for the temporary upstream's caller passes it in,
+/// three for a memory-only call result, which that call writes in place,
+/// and nothing once `elaborated` for a register-passable one, which
+/// `LowerArgConventions` passes as the value.
+pub fn inline_cost(
+    callee: &MirFunction,
+    declarations: &MirDeclarations,
+    elaborated: bool,
+) -> usize {
+    splice::inline_cost(callee, declarations, elaborated)
 }
 
 /// Inline into `function` every call [`Callees::body`] answers whose shape
@@ -208,10 +216,10 @@ impl Admission {
         match (self, declaration.inline) {
             (_, InlineLevel::Never) => false,
             (Self::Parametric, InlineLevel::Always) => {
-                inline_cost(callee, declarations) < INLINE_SIZE_BOUND
+                inline_cost(callee, declarations, false) < INLINE_SIZE_BOUND
             }
             (Self::Automatic { bound }, InlineLevel::Automatic) => {
-                inline_cost(callee, declarations) < bound
+                inline_cost(callee, declarations, true) < bound
             }
             (Self::Mandatory, _) => is_inlined_before_elaboration(declaration),
             _ => true,
@@ -311,6 +319,15 @@ const PACK_ELEMENTS_COST: usize = 2;
 /// constant and thirteen of the inlined `VariadicList.__init__`, where
 /// that body holds five here.
 const VARIADIC_LIST_COST: usize = 8;
+
+/// What the temporary upstream's caller passes an owned (`var`) argument
+/// in costs at the pin beside the argument's value, while the argument is
+/// `owned_in_mem`, before `LowerArgConventions`: its allocation, the store
+/// of the value, and its lifetime start and end. `s += take(x)` over a
+/// `@no_inline` `take(var a: Int)` holds six operations there, the call,
+/// the add, and these four, copied or moved (`take(y^)`) alike, and
+/// `s += take2(x, x)` ten.
+const OWNED_TEMPORARY_COST: usize = 2 + LIFETIME_START_COST + LIFETIME_END_COST;
 
 /// What a `try` costs at the pin beyond its parts: an empty
 /// `try: pass except: pass` holds four operations there.

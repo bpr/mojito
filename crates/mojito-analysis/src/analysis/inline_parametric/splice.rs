@@ -80,11 +80,12 @@
 
 use super::{
     Admission, Arguments, COMPTIME_FOR_ITERATIONS, CallableArgument, Callees, LIFETIME_END_COST,
-    LIFETIME_START_COST, Owner, PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST,
-    ReturnExit, Returned, TRY_COST, VARIADIC_LIST_COST, VARIADIC_PACK_COST, carried_values,
-    extend_source_locations, instantiated, merge_callee_removals, owner_instance, peel_refs,
-    record_lowered_callees, reduced_generator, references_and_returns, result_of,
-    retype_reference_results, scoped_declaration, splice_region, structured_back_edges,
+    LIFETIME_START_COST, OWNED_TEMPORARY_COST, Owner, PACK_ELEMENTS_COST, PlacedRegion,
+    RAISES_COST, RAISING_CALL_COST, ReturnExit, Returned, TRY_COST, VARIADIC_LIST_COST,
+    VARIADIC_PACK_COST, carried_values, extend_source_locations, instantiated,
+    merge_callee_removals, owner_instance, peel_refs, record_lowered_callees, reduced_generator,
+    references_and_returns, result_of, retype_reference_results, scoped_declaration, splice_region,
+    structured_back_edges,
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
@@ -93,8 +94,9 @@ use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     MirParamArg, MirTerm, ParameterBinding, Reg, TryLabel, callable_targets, count_register_reads,
     erase_removed_operands, fresh_register, instruction_regions, instruction_regions_mut,
-    instruction_regs_mut, parameter_bindings, passes_receiver, removed_call_operands,
-    subscript_read_call, subscript_store_call, terminator_regs, terminator_regs_mut,
+    instruction_regs_mut, owned_operands, parameter_bindings, passes_receiver,
+    removed_call_operands, subscript_read_call, subscript_store_call, terminator_regs,
+    terminator_regs_mut,
 };
 use mojito_types::param_expr::{ParamError, ParamExpr, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
@@ -473,6 +475,14 @@ fn inline_direct_call(
 /// one is built over costs only the null reference upstream passes there,
 /// one constant.
 ///
+/// Each operand a call passes to an owned (`var`) parameter or receiver
+/// costs [`OWNED_TEMPORARY_COST`] beyond its value, the temporary
+/// upstream's caller passes it `owned_in_mem` in, less the store when the
+/// operand is a call's memory-only result, which that call writes in
+/// place ([`in_place_results`]). Once `elaborated`, `LowerArgConventions`
+/// has passed a register-passable one as the value, and `Mem2Reg` has
+/// promoted its temporary, so only a memory-only operand costs one.
+///
 /// A raising instruction costs [`RAISING_CALL_COST`] beyond its call and
 /// the `if` on its flag, and one more when the body reads its result, as
 /// upstream's throwing call passes its `ByRefError` and gives its error
@@ -488,8 +498,15 @@ fn inline_direct_call(
 /// `ByRefResult`, and the `true` and `false` flags its exits return cost
 /// what [`exit_flags`] leaves of them. A raising body with no raise out of
 /// it costs [`RAISES_COST`] instead.
-pub(super) fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
-    let mut facts = BodyFacts::default();
+pub(super) fn inline_cost(
+    callee: &MirFunction,
+    declarations: &MirDeclarations,
+    elaborated: bool,
+) -> usize {
+    let mut facts = BodyFacts {
+        elaborated,
+        ..BodyFacts::default()
+    };
     source_loc_values(&callee.body, &mut facts.located);
     read_registers(&callee.body, &mut facts.reads);
     let mut error_slots: Vec<Reg> = callee
@@ -1213,7 +1230,9 @@ fn block_cost(
                     .map(|region| block_cost(region, callee, facts, constants))
                     .sum(),
             };
-            own + raise_edge_cost(instruction, &facts.reads) + regions
+            own + raise_edge_cost(instruction, &facts.reads)
+                + owned_temporaries_cost(instruction, callee, facts)
+                + regions
         })
         .sum()
 }
@@ -1241,6 +1260,27 @@ fn raise_edge_cost(instruction: &MirInstr, reads: &BTreeSet<u32>) -> usize {
                     .any(|result| *result != raises.flag && reads.contains(&result.0)),
             )
     })
+}
+
+/// What the temporaries upstream's caller materializes for the owned
+/// operands of `instruction`, an instruction of `callee`, cost
+/// ([`inline_cost`]).
+fn owned_temporaries_cost(
+    instruction: &MirInstr,
+    (callee, declarations): (&MirFunction, &MirDeclarations),
+    facts: &BodyFacts,
+) -> usize {
+    owned_operands(instruction, callee, declarations)
+        .into_iter()
+        .filter(|operand| {
+            !facts.elaborated
+                || callee
+                    .reg_types
+                    .get(&operand.0)
+                    .is_none_or(|ty| !declarations.register_passable(ty))
+        })
+        .map(|operand| OWNED_TEMPORARY_COST - usize::from(facts.in_place.contains(&operand.0)))
+        .sum()
 }
 
 /// Add to `reads` the number of every register `block` and its regions
@@ -1355,6 +1395,9 @@ struct BodyFacts {
     error_slots: BTreeSet<u32>,
     /// The results a call returns in memory ([`in_place_results`]).
     in_place: BTreeSet<u32>,
+    /// Whether the body is an instance `LowerArgConventions` has run
+    /// over.
+    elaborated: bool,
 }
 
 /// Add to `facts` each allocation of `block` and its regions, a register

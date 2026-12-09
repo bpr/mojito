@@ -8908,7 +8908,17 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   the `if`, and reading it in one arm only ends it in each (R3006: `var
   y = x`, `s += h(y)`, `if x > 0: y = s` `else: y = x`, `s += h(y)`
   prices 18, and `if x > 0: s += h(y)` after `var y = x` 12, as at the
-  pin),
+  pin), each operand a call passes to a `var` parameter or receiver
+  (`mir::owned_operands`, by the callee's contract as
+  `call_addresses::bound_call` binds it) four beyond its value
+  (`OWNED_TEMPORARY_COST`), the temporary upstream's caller passes it in
+  `owned_in_mem` with its store and lifetime markers, three when the
+  operand is a call's memory-only result, which that call writes in
+  place, and, in an elaborated body (`Admission::Automatic`), nothing for
+  a register-passable one, as `LowerArgConventions` passes it as the
+  value and `Mem2Reg` promotes the temporary (R3007: over a `@no_inline`
+  `take(var a: Int)`, `s += take(x)` prices 6, `take2(x, x)` 10, and
+  `P(x).eat()` over a `var self` method 6, as at the pin),
   a call's `VariadicPack` three plus two for a nonempty `!lit.ref.pack`
   (`VARIADIC_PACK_COST`, `PACK_ELEMENTS_COST`), and its `VariadicList`
   constructor eight (`VARIADIC_LIST_COST`), an empty list's array slot

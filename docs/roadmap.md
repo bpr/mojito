@@ -66,31 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3007 `inline_cost` prices a call's owned argument as its value,
-  where the pin passes it through a temporary**
-
-  A `@no_inline` callee's `var` parameter takes its argument
-  `owned_in_mem` at the pin, so the caller's first `InlineParametric`
-  holds a temporary for it: an allocation, a store, and its lifetime
-  start and end. `inline_cost` prices the argument as the value alone,
-  four operations under the pin, whether it is copied or moved (`y^`).
-  - Harness: R3006's, with a `@no_inline` `take(var a: Int) -> Int` beside
-    `h(ref x: Int) -> Int`; a price is 31 less the largest m inlined.
-  - `s += take(x)`: pin 6, Mojito 2.
-  - `var y = x`, `s += take(y^)`: pin 6, Mojito 2.
-  - `var y = x`, `s += h(y)`, `s += take(y^)`: pin 13, Mojito 9; with
-    `take(y)` in place of `take(y^)` the pin also prices 13.
-  - `var y = x`, `s += h(y)`, `if x > 0: s += take(y^)` `else: s +=
-    h(y)`: pin 21, Mojito 17.
-  - Agrees already: `_ = y^` (6) and `var z = y^`, `s += z` (8) after
-    `var y = x`, `s += h(y)`.
-  - Lever: price an owned operand of a call as the temporary upstream's
-    caller materializes for it, as a `ref` operand that is no place
-    already is.
-  - Found while landing R3006 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2079 `canonicalize`'s `foldTrivialStructCopy` needs each extract
   read once**
 
@@ -427,6 +402,11 @@ stores in R2866–R2874, one entry per slice of
     `Int` (520 bytes), reads `b.n` as a `field.get` of `b`'s whole value
     in concrete `f`, where the pin keeps `b` behind its pointer argument
     and loads the field through it.
+  - Probe: after elaboration `inline_cost` prices a call's register-passable
+    owned operand as its value whatever its size
+    (`splice::owned_temporaries_cost`), where the pin keeps the caller's
+    `owned_in_mem` temporary for one over 256 bytes; give that test the
+    same store size.
   - Found while landing R1268 (2026-10-24).
   - Depends on nothing.
   - Model: Opus, Not Planned.

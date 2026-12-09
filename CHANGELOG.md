@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body that passes an argument to a `var`
+  parameter or receiver is priced as at the pin: `inline_cost` charges
+  the temporary upstream's caller passes the argument in `owned_in_mem`,
+  its allocation, store, and lifetime start and end, so `s += take(x)`
+  over a `@no_inline` `take(var a: Int)` costs four operations more,
+  copied or moved, and a memory-only call result three, which its call
+  writes in place. After elaboration only a memory-only argument pays,
+  as `LowerArgConventions` passes a register-passable one as the value
+  (R3007).
+
 - A plain `@always_inline` body whose escaping variable dies at fewer or
   more points than it is defined is priced as at the pin: `lower-memory`
   counts the points each slot's value dies at, its destructions and

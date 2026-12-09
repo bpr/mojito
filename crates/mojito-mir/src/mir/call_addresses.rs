@@ -753,27 +753,80 @@ pub fn addressed_registers_in(
     addressed
 }
 
+/// Each operand `instruction`, a call of `function`'s, passes to an owned
+/// (`var`) parameter or receiver of its callee's contract, once per slot
+/// it fills.
+///
+/// Upstream's caller passes such an operand `owned_in_mem` until
+/// `LowerArgConventions` lowers it, in a temporary it materializes, as it
+/// materializes one for a `ref` operand that is no place; MIR passes the
+/// value itself. A `deinit` receiver is the storage it destroys, and a
+/// collector's operand binds no parameter.
+#[must_use]
+pub fn owned_operands(
+    instruction: &MirInstr,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) -> Vec<Reg> {
+    if crate::mir::call_operands(instruction).is_empty() {
+        return Vec::new();
+    }
+    let callees = Callees::unindexed(declarations);
+    bound_call(instruction, &callees, &function.reg_types).map_or_else(Vec::new, |bound| {
+        bound
+            .receiver
+            .filter(|_| bound.contract.owned_receiver())
+            .into_iter()
+            .chain(
+                bound
+                    .operands
+                    .iter()
+                    .filter(|(_, parameter)| {
+                        parameter.is_some_and(|parameter| bound.contract.owned(parameter))
+                    })
+                    .map(|(register, _)| *register),
+            )
+            .collect()
+    })
+}
+
 /// The declarations of the functions a program calls, by lowered name:
 /// its own, then an imported package's.
 struct Callees<'a> {
     declarations: &'a MirDeclarations,
-    local: HashMap<&'a str, &'a MirFunctionDeclaration>,
+    /// The program's own declarations by name; `None` when a lookup reads
+    /// the declarations directly, for a reader of one instruction.
+    local: Option<HashMap<&'a str, &'a MirFunctionDeclaration>>,
 }
 
 impl<'a> Callees<'a> {
     fn of(declarations: &'a MirDeclarations) -> Self {
         Self {
             declarations,
-            local: declarations
-                .functions
-                .iter()
-                .map(|declaration| (declaration.lowered_name.as_str(), declaration))
-                .collect(),
+            local: Some(
+                declarations
+                    .functions
+                    .iter()
+                    .map(|declaration| (declaration.lowered_name.as_str(), declaration))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The callees of `declarations` unindexed, for one instruction's
+    /// lookups.
+    const fn unindexed(declarations: &'a MirDeclarations) -> Self {
+        Self {
+            declarations,
+            local: None,
         }
     }
 
     fn get(&self, name: &str) -> Option<&'a MirFunctionDeclaration> {
-        self.local.get(name).copied().or_else(|| {
+        let Some(local) = &self.local else {
+            return self.declarations.function(name);
+        };
+        local.get(name).copied().or_else(|| {
             self.declarations
                 .imported
                 .as_ref()
@@ -859,6 +912,28 @@ impl<'a> Contract<'a> {
                 by_address(convention, reference, ty, declarations)
             }
         }
+    }
+
+    /// Whether the callee takes its regular parameter `parameter` owned
+    /// (`var`).
+    fn owned(self, parameter: usize) -> bool {
+        let conventions = match self {
+            Self::Declared(declaration) => declaration.param_conventions.as_slice(),
+            Self::Required(requirement) => requirement.param_conventions.as_slice(),
+            Self::Signature(signature) => signature.conventions.as_slice(),
+            Self::Copy => &[],
+        };
+        conventions.get(parameter).copied().flatten() == Some(ArgConvention::Var)
+    }
+
+    /// Whether the callee takes its receiver owned (`var`).
+    fn owned_receiver(self) -> bool {
+        let convention = match self {
+            Self::Declared(declaration) => declaration.receiver_convention,
+            Self::Required(requirement) => requirement.receiver_convention,
+            Self::Signature(_) | Self::Copy => None,
+        };
+        convention == Some(ArgConvention::Var)
     }
 
     /// The declared type of the regular parameter `parameter`; `None` for
