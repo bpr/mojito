@@ -51,6 +51,7 @@ fn identity_program() -> MirProgram {
         callee_removed_args: Vec::new(),
         removed_args: Vec::new(),
         lowered_calls: Vec::new(),
+        fresh_splices: Vec::new(),
     };
     MirProgram {
         functions: vec![("identity".into(), function)],
@@ -142,6 +143,7 @@ fn control_flow_program() -> MirProgram {
         callee_removed_args: Vec::new(),
         removed_args: Vec::new(),
         lowered_calls: Vec::new(),
+        fresh_splices: Vec::new(),
     };
     MirProgram {
         functions: vec![("choose".into(), function)],

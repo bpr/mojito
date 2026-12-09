@@ -8934,6 +8934,26 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   raising `h`'s own error type up to m = 20, as at the pin; R2057: a plain `fsum[k]` of n `s += x` over `var s
   = 0` inlines up to n = 32 and over `var s = 1` up to 30, and a `leaf`
   of n `sink(W(x + i))` up to 8, each as at the pin).
+  Before elaboration, a body is priced right after its own splices, as
+  the pin's `InlineParametric` measures it before the round's cleanup.
+  Each splice pushes a `mir::FreshSplice` onto the caller's
+  `MirFunction::fresh_splices`, which `mem-2-reg` clears and which is not
+  encoded; it carries what the splice costs uncleaned beyond its
+  instructions here, and the caller's addresses the spliced code touched
+  (loaded or stored through) or dropped. `inline_cost` then charges each
+  splice after the body's first one, beside each splice's surcharge: its
+  callee's own fresh splices priced alike, one for a non-`builtin`,
+  non-initializer callee generic over a parameter that reads a value it
+  types, three when an operation reads one, and one per value the callee
+  computes and stores through a parameter's address. A `comptime assert`
+  the splice closed to `True` costs one, as only the canonicalizer erases
+  it, but for one standing for a `pop` verifier; a variable whose address
+  only a splice took and dropped, promotable as it stands, costs nothing,
+  nor do its loads and stores (`splice::untouched_slots`). Calibrated on
+  the M/H harness, a concrete `H` beneath a generic `M[k]` whose instance
+  names which run admitted `H` (R3009: `var s = x; s += x` over `Float64`
+  costs 22, `sinkf(x * x)` 9, `var s = x; nop(s)` 0, `return g5(x)` over a
+  generic `nodebug` `a * a` 11, each as at the pin).
   The splice (`inline_parametric/splice.rs`, upstream's
   `inlineGeneratorCall`) binds each entry register of the callee as
   `mir::parameter_bindings` passes its parameter: a by-value one to the

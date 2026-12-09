@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `inline-parametric`'s first run prices a plain `@always_inline` body
+  right after its own splices as the pin's `InlineParametric` does, before
+  the round's cleanup: each body records the callees spliced into it since
+  its last `mem-2-reg` (`MirFunction::fresh_splices`), and `inline_cost`
+  charges each splice after the first, a generic non-`builtin` callee's
+  rebinding, a value stored through a parameter's address, and each
+  `comptime assert` the splice closed, and nothing for a variable whose
+  address only a splice took and dropped. So `var s = x; s += x` over
+  `Float64` costs 22 and `var s = x; nop(s)` nothing, as at the pin, and
+  four `assets/type_error` twins pin both boundaries (R3009). This also
+  closes R2105 and R2106; a package callee finished before its caller's
+  first run, a splice erasing unread results, an initializer's `self =
+  Self(..)` temporary, and a returned `mut` parameter are filed as R3011
+  through R3014.
+
 - A plain `@always_inline` body splicing a `nodebug` callee generic over
   a `DType`, through a `mut` parameter or as a result, prices as at the
   pin once cleaned, as its concrete twin does: remeasured on the lowered

@@ -54,7 +54,11 @@ pub const LOWER_ARG_CONVENTIONS: BodyPass = BodyPass {
 
 /// Promote each allocation of `function` that upstream's `Mem2Reg` would
 /// promote to registers, and remove it; returns whether any was.
+///
+/// The bodies spliced into `function` since its last run are cleaned from
+/// here on, so its [`MirFunction::fresh_splices`] goes.
 pub fn mem_2_reg(_name: &str, function: &mut MirFunction, _declarations: &MirDeclarations) -> bool {
+    function.fresh_splices.clear();
     let census = Census::of(function);
     let definitions = definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
     let mut regions = Vec::new();

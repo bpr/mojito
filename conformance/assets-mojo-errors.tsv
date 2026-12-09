@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1477
+# swept-count	1483
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -389,10 +389,14 @@ assets/type_error/always_inline_builtin_struct_fold_mismatch.mojo	compile-reject
 assets/type_error/always_inline_builtin_variadic_argument.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support this argument convention
 assets/type_error/always_inline_builtin_vector_ne_reduction_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'Tag[(v != w)]' value to 'Tag[any_lane(v.ne(w))]'
 assets/type_error/always_inline_builtin_while_loop.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support MLIR operation lit.loop
+assets/type_error/always_inline_dropped_address_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_dropped_address_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_eq_condition_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_eq_condition_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_equal_cases_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_equal_cases_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_fresh_splice_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_fresh_splice_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_generic_splice_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_generic_splice_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_lifted_parameter_assert.mojo	compile-reject	agree	error: function instantiation failed

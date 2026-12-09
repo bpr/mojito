@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3011**.
+Next free ID: **R3015**.
 
 ## Ordered Work
 
@@ -66,40 +66,88 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3009 `inline_cost` prices a body right after its own splices as
-  if cleaned, where the pin's first `InlineParametric` prices the splices
-  uncleaned**
+- [ ] **R3011 A package callee reaches the first `inline-parametric` run
+  cleaned of its own splices, where the pin's first run splices its raw
+  body**
 
-  The pin's first `InlineParametric` decides a plain `@always_inline`
-  callee by its price right after its own splices, before any cleanup.
-  Mojito's `inline_cost` prices that lowered body as it stands, close to
-  its cleaned price, since R2874 deleted the slot form's fresh-splice
-  prices (`FreshSplices`).
-  - Harness: R2108's. A plain `@always_inline` `H(x)` is called as ten
-    `sink(H(x + i))` in the `nodebug` `leaf[k]`. The pin's first-run price
-    is 32 less the fewest padding `sink(x)` lines in `H` that make `leaf`
-    KEPT. Mojito's is `inline_cost` of `H` when the first run decides it.
-  - Concrete probes, pin then Mojito: `if x == 0: return x`, then `return
-    x`, 14 and 7. Over `Float64`, `var s = x; s += x` 22 and 14, `s = s +
-    x` 9 and 7, `sink(x * x)` 9 and 8.
-  - `return c5(x)` over a `nodebug` `c5(a: Float64)` returning `a * a`: 8
-    and 7. `cbump5(s, x)` over a `nodebug` `cbump5(mut a: Float64, b)`
-    holding `a = a + b`: 17 and 14. Two `nop(s)` over `nodebug nop(mut a:
-    Int): pass`: 1 and 5.
-  - Generic probes: a non-builtin callee generic over a `DType` costs
-    more there than its concrete twin, and Mojito prices both alike.
-    `return g6(x)` (`return a`) and its two-binder and two-argument
-    variants: 1 and 0. `return g5(x)` (`return a * a`): 11 and 7.
-  - `put5[dt](mut a, b): a = b` costs 9 against its twin's 6, Mojito 6.
-    `bump5[dt]` (`a = a + b`) costs 20 against 17, Mojito 14.
-    `g11[dt](a): pass` after `sink(x * x)` costs its twin's 10, Mojito 8.
-  - Once cleaned, every probe here prices as at the pin
-    (`always_inline_generic_splice_priced_kept`), so only the first run's
-    decisions differ.
-  - Lever: calibrate the price of a body spliced since its last
-    `mem-2-reg` in `inline_cost` (`inline_parametric/splice.rs`), with a
-    record of those splices on the body, which R2108 needs too.
-  - Found while closing R2104 (2026-12-09).
+  The pin's first `InlineParametric` splices each callee as its own first
+  run left it, its splices uncleaned. Mojito finishes a package body
+  through the whole pipeline before any caller reads it, so the operations
+  its own splices left are gone when a program body's first run splices
+  it, and the fresh-splice prices of `inline_cost` cannot see them.
+  - Harness: the M/H one. A plain `@always_inline` `H(x: Float64)` holds
+    m padding `sinkf(x)` and the shape; `M[k]` holds `comptime assert k <
+    3`, 30 `sinkf(x)`, and `return H(x)`; `gen[n]` returns `M[n](x)`, and
+    `main` prints `gen[5](1.0)`. `M`'s instance failing means the first run
+    admitted `H`, so its price is 32 less the fewest m keeping `H`.
+  - Probes, pin then Mojito: `sinkb(x == x)` 14 and 11, `sinkb(x == 0)`
+    15 and 12, `if x == x: sinkf(x)` 17 and 14, `if x == 0: sinkf(x)` 18
+    and 15. `SIMD.__eq__`'s `Bool(mlir_value=..)` construction is a
+    `struct.create` in its finished body, where the pin's raw splice of
+    `Bool.__init__` still holds its `out` allocation.
+  - Lever: keep, on a finished package body, the surcharge and the closed
+    `comptime assert`s its first run's splices left
+    (`FreshSplice::surcharge`, `inline_parametric/splice.rs`), for a
+    program body's first run to price as the pin does. R2107 needs the
+    same first-run state of a package body.
+  - Found while closing R3009 (2026-12-09).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3012 A splice erases the spliced code whose results nothing
+  reads, where the pin's uncleaned body keeps it until the canonicalizer
+  runs**
+
+  `if x == x: return x` then `return x` in a plain `@always_inline` `H`
+  leaves the comparison's result unread once the `if` folds. Mojito's
+  first-run `H` holds only the compare and its mask's store, while the
+  pin's still holds the mask's load, its reduction, and the `Bool` built
+  from it.
+  - Harness: R3011's.
+  - Probes, pin then Mojito: `if x == x: return x` then `return x` 13 and
+    8, `if x == 0: return x` then `return x` 14 and 9. R3011's gap is 3 of
+    each.
+  - Lever: find which fold of the splice or of `H`'s first round erases
+    the unread tail (`inline_calls`, `inline_parametric.rs`, and
+    `erase_removed_operands`), and price what the pin's raw splice keeps.
+  - Found while closing R3009 (2026-12-09).
+  - Depends on R3011.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3013 An initializer's `self = Self(..)` builds the value in a
+  temporary copied into `self`, where the pin's first run builds it in
+  place**
+
+  `SIMD.__init__(out self, value: FloatLiteral)` ends in `self =
+  Self(mlir_value=res)`. Spliced in a first run, its lowered body holds the
+  inner construction's own `out` allocation, a load of it, and a store into
+  `self`, which cost five beyond the pin's price of the conversion.
+  - Harness: R3011's.
+  - Probes, pin then Mojito: `sinkf(1.0)` 10 and 15, `sinkf(x + 1.0)` 20
+    and 25.
+  - Lever: bind the inner initializer's `out self` to the outer one when
+    the assignment is the whole of `self`, as upstream's `out` argument
+    takes the destination's address, in lowering or in the splice of an
+    `EntryBinding::Out` (`inline_parametric/splice.rs`).
+  - Found while closing R3009 (2026-12-09).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3014 A spliced `return a` of a `mut` parameter costs one more in
+  `inline_cost` than at the pin's first run**
+
+  `var s = x` passed to a `nodebug` `cget(mut a: Float64) -> Float64:
+  return a` prices one above the pin's first-run price of the same body,
+  however the result is used. A callee computing from the loaded value,
+  `return a + a`, prices as at the pin.
+  - Harness: R3011's.
+  - Probes, pin then Mojito: `return cget(s)` 4 and 5, `sinkf(cget(s))`
+    then `return x` 5 and 6, then `return s` 6 and 7. A generic
+    `gget[dt](mut a: Scalar[dt]) -> Scalar[dt]` 7 and 8.
+  - Lever: find the operation the pin's raw splice leaves out, by probing
+    a `read` and a `ref` parameter returned likewise, then price it in
+    `inline_cost` (`inline_parametric/splice.rs`).
+  - Found while closing R3009 (2026-12-09).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -130,19 +178,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2105 A spliced closed `comptime assert` costs one in
-  `inline_cost` and nothing at the pin**
-
-  `comptime assert True, "x"` in a `nodebug` callee costs nothing in the
-  pin's first-run price of a body it is spliced into. `inline_cost` prices
-  every spliced `ComptimeAssert` at one, and MIR no longer tells a closed
-  source assertion from one a substitution closed.
-  - Probe: `bump3(mut a: Int, b: Int)` holding that assert and `a = a +
-    b`, spliced into `H` as `var s = x; bump3(s, x); return s`: pin 17,
-    Mojito 18. Without the assert both price it 17.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2436 `inline-parametric` splicing an `@inline(.always)`
   initializer applied to an explicit `AnyOrigin` gives a `ref.make` a
   `Pointer` register**
@@ -158,18 +193,6 @@ stores in R2866–R2874, one entry per slice of
   - Probe: a local copy of the bundled `Named` (`std/format/_utils.mojo`)
     with `@inline(.always)` on `__init__` fails the same way.
   - Found while landing R2424 (2026-11-20).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2106 `inline-parametric`'s first run keeps a call to a `nodebug`
-  callee that applies an in-place operator to its `mut` parameter**
-
-  `bump2(mut a: Int, b: Int): a += b`, marked `nodebug`, stays a call in
-  the first-run body of a plain `@always_inline` `H` that calls it. The pin
-  splices it there, and prices `H` one above `s += x`'s 22. Called from
-  `main`, Mojito inlines it too.
-  - Probe: `H` is `var s = x; bump2(s, x); return s`. The pin prices it
-    23, Mojito 4, with no splice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -253,8 +276,8 @@ stores in R2866–R2874, one entry per slice of
   - Lever: `Callees::body`'s `Cycles::Reached` arm (`pre_elaboration.rs`).
     It needs a caller-side reach set over every row, which
     `bottom_up_order` lacks (its `reaching` holds followed rows only), and
-    a count of the sites spliced since the last `mem-2-reg`, which R2874
-    deleted with the slot form's `FreshSplices`.
+    a count of the sites spliced since the last `mem-2-reg`, the length of
+    `MirFunction::fresh_splices`.
   - Fixture: an `assets/type_error` twin of
     `always_inline_nodebug_reaches_cycle_kept.mojo` with `sink(W(x + i))`
     ×2 +4, beside its INLINED counterpart at +3.

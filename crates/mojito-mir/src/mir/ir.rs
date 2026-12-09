@@ -4433,6 +4433,32 @@ pub struct MirFunction {
     /// empty once lowering is done.
     #[serde(skip)]
     pub lowered_calls: Vec<LoweredCall>,
+    /// Each callee `inline-parametric` spliced into the body since its last
+    /// `mem-2-reg`, which clears it, in splice order: the bodies upstream's
+    /// `InlineParametric` holds as its splice left them, uncleaned until
+    /// the round's `SROA`, `Mem2Reg`, and `Canonicalizer` run. Not encoded:
+    /// a finished body has had its last `mem-2-reg`.
+    #[serde(skip)]
+    pub fresh_splices: Vec<FreshSplice>,
+}
+
+/// One splice of a callee into a body since the body's last `mem-2-reg`
+/// ([`MirFunction::fresh_splices`]), beside what its uncleaned operations
+/// cost at the pin beyond the instructions it left.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FreshSplice {
+    /// The operations the splice holds upstream beyond its instructions
+    /// here: those of the callee's own fresh splices, the rebinding of its
+    /// compile-time parameters, and each value it computed and stored
+    /// through a parameter's address.
+    pub surcharge: usize,
+    /// The registers of the body holding an address the spliced code loads
+    /// or stores through, the callee's own splices' included.
+    pub touched: Vec<Reg>,
+    /// The registers of the body holding an address the splice bound to a
+    /// parameter that the spliced code neither loads nor stores through,
+    /// the callee's own splices' included.
+    pub dropped: Vec<Reg>,
 }
 
 /// A call's keyword operands by name, as the fill binds them.
