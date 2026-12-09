@@ -59,7 +59,6 @@ use crate::mir::{
     instruction_subscript_call, loop_breaks_mut, matched_parameter_arguments, receiver_value_ty,
     supplied_parameter_arguments,
 };
-use mojito_ast::ast::InfixOp;
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::ParamId;
@@ -368,14 +367,10 @@ pub fn with_removed_forwards_erased<'a>(
 /// [`MirInstr::would_be_trivially_dead`] allows, a copy of a slot whose
 /// type has no destructor or of a `callables` slot, a `value.copy` that is
 /// the identity ([`MirDeclarations::copy_is_identity`]), as `mem-2-reg`
-/// leaves a promoted slot's read, or a built-in operator
-/// over such operands that cannot trap (integer arithmetic wraps). A
-/// built-in operator that can trap goes too when every read of it the body
-/// held before the view dropped arguments (`original`) was a dropped
-/// argument's or an erased instruction's that only fed one: a call's
-/// parameter argument is a compile-time attribute on the pin, which
-/// `RemoveUnusedParams` drops with no operation left to trap. Repeats until
-/// nothing changes, drops the erased registers' types, and returns them.
+/// leaves a promoted slot's read, or a built-in operator over such
+/// operands, a division included: a possible trap is no memory effect, as
+/// [`MirInstr::would_be_trivially_dead`] holds. Repeats until nothing
+/// changes, drops the erased registers' types, and returns them.
 ///
 /// A move of a parameter slot whose drop runs no code
 /// ([`MirDeclarations::drop_runs_no_code`]) goes when every read of it
@@ -438,32 +433,12 @@ pub fn erase_forward_chains(
                         a, raises: None, ..
                     } => trivial(a),
                     MirInstr::BinOp {
-                        op,
                         a,
                         b,
                         resolved: None,
                         raises: None,
                         ..
-                    } => {
-                        (forward_only
-                            || matches!(
-                                op,
-                                InfixOp::Add
-                                    | InfixOp::Sub
-                                    | InfixOp::Mul
-                                    | InfixOp::BitAnd
-                                    | InfixOp::BitOr
-                                    | InfixOp::BitXor
-                                    | InfixOp::Eq
-                                    | InfixOp::Ne
-                                    | InfixOp::Lt
-                                    | InfixOp::Gt
-                                    | InfixOp::Le
-                                    | InfixOp::Ge
-                            ))
-                            && trivial(a)
-                            && trivial(b)
-                    }
+                    } => trivial(a) && trivial(b),
                     _ => instruction.would_be_trivially_dead(reg_types),
                 };
                 if erasable && forward_only {

@@ -3436,23 +3436,24 @@ impl MirInstr {
     /// `wouldOpBeTriviallyDead`, which upstream's `Canonicalizer` asks.
     ///
     /// As in MLIR, an instruction that does not declare itself free of
-    /// effects has them. These stay:
+    /// effects has them, and a possible trap is none: a dead built-in
+    /// division or remainder goes, as upstream's `pop.div` and `index.divs`
+    /// do, and so does a dead `rebind`, as `kgen.rebind` does before any
+    /// instance judges it. These stay:
     /// - a copy (`var.use` in copy mode, `value.copy`): it may run
     ///   `__copyinit__`, which only an instance decides; a `value.copy` that
     ///   is the identity is folded instead ([`Self::forwarded_operand`]);
     /// - a move, forward, or place move: each ends a slot, and a
     ///   `value.move` may run `__moveinit__`;
-    /// - an operator but a built-in one that cannot trap
-    ///   ([`crate::mir::core::effects`] over `reg_types`): a generic
-    ///   operand's becomes a dunder call per instance, and built-in division
-    ///   traps, while upstream's `index` and `pop` comparisons and
-    ///   non-dividing arithmetic are `Pure`;
+    /// - an operator but a built-in one ([`crate::mir::core::effects`]
+    ///   over `reg_types`): a generic operand's becomes a dunder call per
+    ///   instance;
     /// - a tuple or variant construction: it takes or copies owned
     ///   operands; a type construction
     ///   runs an initializer;
-    /// - `rebind`, a place read through an index, variant, uninit-payload, or
-    ///   rebind projection: each calls `__getitem__`, traps, or is an
-    ///   assertion the elaborator judges per instance;
+    /// - a place read through an index, variant, uninit-payload, or rebind
+    ///   projection: each calls `__getitem__`, traps, or is an assertion the
+    ///   elaborator judges per instance;
     /// - every call, store, drop, consume, ownership mark, loan or interior
     ///   marker, keep-alive, scope start, iterator step, `raise`, region op,
     ///   compile-time assertion, and unsupported instruction.
@@ -3503,9 +3504,9 @@ impl MirInstr {
             | Self::SimdShuffle { .. }
             | Self::Select { .. }
             | Self::SimdSelect { .. }
-            | Self::SimdReduce { .. } => true,
-            // An integer division by zero traps.
-            Self::Pop { op, .. } => !matches!(op, PopOp::Div | PopOp::Rem),
+            | Self::SimdReduce { .. }
+            | Self::Pop { .. }
+            | Self::Rebind { .. } => true,
             // An intrinsic declared without side effects computes its
             // result from its operands alone.
             Self::CallLlvmIntrinsic {
@@ -3515,13 +3516,12 @@ impl MirInstr {
             // upstream's trivially register-passable closure is.
             Self::MakeClosure { .. } => true,
             Self::UnOp { .. } | Self::BinOp { .. } => {
-                crate::mir::core::effects(self, reg_types).speculatable()
+                crate::mir::core::effects(self, reg_types).free_of_effects()
             }
             Self::UseVar { mode, .. } => matches!(mode, UseMode::BorrowShared | UseMode::BorrowMut),
             Self::LoadPlace { place, .. } | Self::MakeRef { place, .. } => reads_storage(place),
             Self::EstablishLoans { .. }
             | Self::InvalidateInteriors { .. }
-            | Self::Rebind { .. }
             | Self::CopyValue { .. }
             | Self::MoveValue { .. }
             | Self::WriteRef { .. }
@@ -5048,7 +5048,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_built_in_operator_that_cannot_trap_would_be_trivially_dead() {
+    fn only_a_built_in_operator_would_be_trivially_dead_trapping_or_not() {
         let operator = |op| MirInstr::BinOp {
             op,
             dest: Reg(2),
@@ -5062,8 +5062,14 @@ mod tests {
         let index: HashMap<u32, Ty> = (0..3).map(|reg| (reg, Ty::new(TyKind::Index))).collect();
         assert!(operator(InfixOp::Lt).would_be_trivially_dead(&index));
         assert!(operator(InfixOp::Add).would_be_trivially_dead(&index));
-        assert!(!operator(InfixOp::Div).would_be_trivially_dead(&index));
+        assert!(operator(InfixOp::Div).would_be_trivially_dead(&index));
+        assert!(operator(InfixOp::Mod).would_be_trivially_dead(&index));
         assert!(!operator(InfixOp::Lt).would_be_trivially_dead(&HashMap::new()));
+        let rebind = MirInstr::Rebind {
+            dest: Reg(1),
+            value: Reg(0),
+        };
+        assert!(rebind.would_be_trivially_dead(&HashMap::new()));
     }
 
     #[test]

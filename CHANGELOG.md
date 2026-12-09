@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A dead division, remainder, or `rebind` goes as at the pin:
+  `canonicalize` erases a built-in division or remainder and a value
+  `rebind` whose result nothing reads, since a possible trap is no memory
+  effect, so `_ = x // 3` in a plain `@always_inline` body no longer costs
+  30 operations above the pin, and a generator's unread `rebind` whose
+  types disagree for one instance no longer fails that instance (R3004,
+  R3005).
+
 - A plain `@always_inline` body computing a comparison or arithmetic
   value nothing reads is priced as at the pin: `canonicalize` erases a
   built-in operator over register-passable storage that cannot trap once
