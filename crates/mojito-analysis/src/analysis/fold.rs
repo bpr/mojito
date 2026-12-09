@@ -5,11 +5,11 @@
 //!
 //! The folder materializes each constant once per value at the entry of
 //! its insertion region and erases every other `const` of that value: the
-//! body, or for a constant a `comptime` region's binders or dead arms may
-//! leave meaningless (a parameter expression, a function instance, or any
-//! constant of a type that is not closed), the innermost `comptime if` arm
-//! or `comptime for` region holding it, as a fold interface's
-//! `shouldMaterializeInto` claims a region. A constant is keyed by its
+//! innermost `comptime if` arm or `comptime for` region holding it, as a
+//! fold interface's `shouldMaterializeInto` claims each such region, or
+//! else the body. The pin keeps `s += 7` in a `comptime if` arm beside the
+//! same statement outside it with two constants `7`, where an `if` arm's
+//! shares the one outside. A constant is keyed by its
 //! value, its result type, and a parameter expression's identity
 //! ([`parameter_identity`]), as the folder uniques by dialect, attribute,
 //! and type. Only a `const` whose register has one definition and holds a
@@ -199,22 +199,17 @@ impl Plan<'_> {
     }
 
     /// The insertion region `instruction` materializes in when it is an
-    /// eligible `const`: the body, or `comptime`, the innermost `comptime`
-    /// region holding it, for a constant that region may give meaning.
+    /// eligible `const`: `comptime`, the innermost `comptime` region
+    /// holding it, or the body.
     fn target(&self, instruction: &MirInstr, comptime: usize) -> Option<usize> {
-        let MirInstr::Const { dest, k } = instruction else {
+        let MirInstr::Const { dest, .. } = instruction else {
             return None;
         };
         let ty = self.reg_types.get(&dest.0)?;
-        let eligible = self.definitions.get(dest.0 as usize) == Some(&1)
+        (self.definitions.get(dest.0 as usize) == Some(&1)
             && self.only.is_none_or(|only| only.contains(&dest.0))
-            && self.declarations.copy_is_identity(ty);
-        let closed = ty.is_closed()
-            && !matches!(
-                k,
-                Const::Param(_) | Const::FunctionInstance { .. } | Const::UninitMem
-            );
-        eligible.then_some(if closed { 0 } else { comptime })
+            && self.declarations.copy_is_identity(ty))
+        .then_some(comptime)
     }
 }
 

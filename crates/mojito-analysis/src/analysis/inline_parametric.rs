@@ -145,8 +145,11 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// lowering flattens to that field, and so are a `kgen.source_loc` and the
 /// field reads of its tuple, which upstream's op gives as three results.
 /// Control flow is priced as the structured ops the pin holds before it
-/// lowers them: an `if` costs one, and one more per `elif`, each reached
-/// `continue` four, and a `try` four beside its parts. A raising call
+/// lowers them: an `if` costs one, and one more per `elif`, a `comptime
+/// if` one, each reached `continue` one, and a `try` four beside its
+/// parts; each arm of an `if` or `comptime if` costs its terminator. A
+/// `comptime for` costs one, and each operation of its body five, as the
+/// pin weighs the body it has not yet unrolled. A raising call
 /// costs six beyond its call and the `if` on its flag, and one more when
 /// its result is read; a raise out of the function costs one, and a
 /// raising body with none two, for its error result. An escaping
@@ -252,9 +255,13 @@ fn name_spliced_lifecycles(function: &mut MirFunction, declarations: &MirDeclara
     lower_copies_and_moves(function, &|name| declarations.function(name), true);
 }
 
-/// What a reached `continue` of a `comptime for` costs beyond its body,
-/// where the pin prices the body times an estimated trip count.
-const COMPTIME_CONTINUE_COST: usize = 4;
+/// How many times the pin counts each operation of a `comptime for`'s
+/// body, which elaboration unrolls only later: an empty `comptime for`
+/// holds 21 operations there, the loop and five times the four its body
+/// holds (the `comptime if` on `has_next`, the suite's continue, the stop
+/// arm's break, and the body's terminator), and each operation of the
+/// suite five more, whatever the sequence and its length.
+const COMPTIME_FOR_ITERATIONS: usize = 5;
 
 /// What raising costs a body with no raise out of it at the pin: `pass`
 /// in a raising body holds two operations more there than in a
@@ -781,22 +788,28 @@ fn peel_refs(ty: &Ty) -> &Ty {
     ty
 }
 
-/// How many `continue`s of `block`, a structured body, are reached, each
-/// the back edge lowering makes of it: a loop's, then a `comptime for`'s.
-fn structured_back_edges(block: &MirBlock) -> (usize, usize) {
-    let mut walk = ContinueWalk::default();
+/// How many `continue`s of `block`, a structured body, a loop's or a
+/// `comptime for`'s, are reached, each the back edge lowering makes of it,
+/// one inside a `comptime for` counted [`COMPTIME_FOR_ITERATIONS`] times
+/// per enclosing one.
+fn structured_back_edges(block: &MirBlock) -> usize {
+    let mut walk = ContinueWalk {
+        frames: Vec::new(),
+        weight: 1,
+        back_edges: 0,
+    };
     walk.region(block);
-    (walk.continues, walk.comptime_continues)
+    walk.back_edges
 }
 
 /// The walk [`structured_back_edges`] counts with: the frames enclosing
 /// the region being walked, innermost last, each beside whether a reached
-/// terminator leaves it and whether one resumes it.
-#[derive(Default)]
+/// terminator leaves it and whether one resumes it, and how many times
+/// they count an operation of that region.
 struct ContinueWalk {
     frames: Vec<(RegionFrame, bool, bool)>,
-    continues: usize,
-    comptime_continues: usize,
+    weight: usize,
+    back_edges: usize,
 }
 
 impl ContinueWalk {
@@ -812,10 +825,8 @@ impl ContinueWalk {
             return false;
         }
         if let Some((target, resume)) = region_exit(&block.term) {
-            match target {
-                RegionFrame::Loop(_) if resume => self.continues += 1,
-                RegionFrame::ComptimeFor if resume => self.comptime_continues += 1,
-                _ => {}
+            if resume && matches!(target, RegionFrame::Loop(_) | RegionFrame::ComptimeFor) {
+                self.back_edges += self.weight;
             }
             if let Some((_, left, resumed)) = self
                 .frames
@@ -877,8 +888,13 @@ impl ContinueWalk {
     /// Walk `block` under a fresh frame of `kind`; returns whether a
     /// reached terminator leaves it and whether one resumes it.
     fn framed(&mut self, kind: RegionFrame, block: &MirBlock) -> (bool, bool) {
+        let weight = self.weight;
+        if kind == RegionFrame::ComptimeFor {
+            self.weight *= COMPTIME_FOR_ITERATIONS;
+        }
         self.frames.push((kind, false, false));
         self.region(block);
+        self.weight = weight;
         self.frames
             .pop()
             .map_or((false, false), |(_, left, resumed)| (left, resumed))
@@ -2261,7 +2277,7 @@ mod tests {
             (match_to_orelse, 1),
         ] {
             let function = body(blocks);
-            assert_eq!(structured_back_edges(&function.body), (edges, 0));
+            assert_eq!(structured_back_edges(&function.body), edges);
         }
     }
 }

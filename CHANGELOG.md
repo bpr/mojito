@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body holding a `comptime for` or a `comptime
+  if` is priced as at the pin: `inline_cost` weighs a `comptime for`'s
+  body, terminator and continues included, five times, as upstream weighs
+  a body elaboration has not unrolled, and prices a `comptime if` and each
+  of its arms' terminators, so such a body no longer inlines where the pin
+  keeps the call. The constant folder now keeps every constant in the
+  innermost `comptime` region holding it, as the pin's does (R3000).
+
 - A plain `@always_inline` body raising out of itself, or holding a
   runtime loop that breaks or continues, is inlined up to the pin's
   sizes: `inline_cost` prices a raise's `hlcf.return` flag and a raising

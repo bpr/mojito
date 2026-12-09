@@ -66,26 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3000 `inline_cost` prices a `comptime for` far below the pin,
-  which prices its body by an estimated trip count**
-
-  A plain `@always_inline` body holding a `comptime for` costs about 21
-  operations more at the pin than in `inline_cost`, whatever its trip
-  count.
-  - Harness: as in R3001.
-  - `comptime for i in range(2): s += x`: pin 26, Mojito 5. Over
-    `range(4)`: pin 26, Mojito 5.
-  - Upstream's `getNumOperations` weighs a `comptime for` body by
-    `avgLoopIters` before elaboration unrolls it; Mojito prices each
-    reached `continue` of one `COMPTIME_CONTINUE_COST`
-    (`analysis/inline_parametric.rs`).
-  - Lever: the pin's `avgLoopIters` and what it multiplies, from probes
-    varying the body's size, priced in `block_cost`
-    (`inline_parametric/splice.rs`).
-  - Found while landing R2996 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3001 `inline_cost` prices a `raise` of a `@fieldwise_init`
   register-passable error one below the pin**
 

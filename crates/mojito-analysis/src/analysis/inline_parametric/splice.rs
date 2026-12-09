@@ -79,12 +79,12 @@
 //! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Arguments, COMPTIME_CONTINUE_COST, CallableArgument, Callees, LIFETIME_MARKERS_COST,
-    Owner, PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST, ReturnExit, Returned,
-    TRY_COST, VARIADIC_LIST_COST, VARIADIC_PACK_COST, carried_values, extend_source_locations,
-    instantiated, merge_callee_removals, owner_instance, peel_refs, record_lowered_callees,
-    reduced_generator, references_and_returns, result_of, retype_reference_results,
-    scoped_declaration, splice_region, structured_back_edges,
+    Admission, Arguments, COMPTIME_FOR_ITERATIONS, CallableArgument, Callees,
+    LIFETIME_MARKERS_COST, Owner, PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST,
+    ReturnExit, Returned, TRY_COST, VARIADIC_LIST_COST, VARIADIC_PACK_COST, carried_values,
+    extend_source_locations, instantiated, merge_callee_removals, owner_instance, peel_refs,
+    record_lowered_callees, reduced_generator, references_and_returns, result_of,
+    retype_reference_results, scoped_declaration, splice_region, structured_back_edges,
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
@@ -434,16 +434,24 @@ fn inline_direct_call(
 /// creation or field read of a register-passable struct of one field,
 /// which upstream's lowering flattens to that field
 /// (`SingletonTypeHelper`), nor a region op but an `if`, one more per
-/// `elif`, a loop, and a `try`. Each arm of an `if` costs its terminator,
-/// a yield, `break`, or raise to a handler, as upstream counts its
-/// `hlcf.yield`, `hlcf.break`, and `hlcf.raise`; a raise out of the
-/// function and a `continue` are priced below. A `kgen.source_loc` costs
+/// `elif`, a `comptime if`, a loop, a `comptime for`, and a `try`. Each
+/// arm of an `if` or `comptime if` costs its terminator, a yield, `break`,
+/// or raise to a handler, as upstream counts its `hlcf.yield`,
+/// `hlcf.break`, and `hlcf.raise`; a raise out of the function and a
+/// `continue` are priced below.
+///
+/// A `comptime for` counts its body, terminator included,
+/// [`COMPTIME_FOR_ITERATIONS`] times, as the pin weighs a body elaboration
+/// has not unrolled yet, and nothing for its else region, which holds only
+/// its terminator. Each arm of a `comptime if` and the body of a `comptime
+/// for` is a scope of its own for constants, as the folder materializes
+/// them there: one it shares with the code around it costs again. A `kgen.source_loc` costs
 /// nothing, nor does a field read of its `(line, column, file)` tuple,
 /// which upstream's op gives as three results ([`source_loc_values`]):
 /// the pin's count of a body building a `SourceLocation` leaves the op out
 /// beyond the `pop.cast_from_builtin` each `Int` field takes. Each reached
-/// `continue` costs one, its `hlcf.continue`, and each of a `comptime for`
-/// [`COMPTIME_CONTINUE_COST`].
+/// `continue` of a loop or a `comptime for` costs one, its
+/// `hlcf.continue`, weighed as the body it ends.
 ///
 /// An allocation left in the cleaned body is a variable whose address
 /// escapes, upstream's `lit.var.decl`, which costs
@@ -486,14 +494,12 @@ pub(super) fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) 
     facts.error_slots = error_slots.iter().map(|slot| slot.0).collect();
     in_place_results(&callee.body, (callee, declarations), &mut facts.in_place);
     let error_returns = error_returns(&callee.body);
-    let (loop_continues, comptime_continues) = structured_back_edges(&callee.body);
     block_cost(
         &callee.body,
         (callee, declarations),
         &facts,
         &mut BTreeSet::new(),
-    ) + loop_continues
-        + COMPTIME_CONTINUE_COST * comptime_continues
+    ) + structured_back_edges(&callee.body)
         + match (callee.raises, error_returns) {
             (false, _) => error_returns,
             (true, 0) => RAISES_COST,
@@ -1155,9 +1161,11 @@ fn block_cost(
                 | MirInstr::PointerConvert { .. }
                 | MirInstr::PointerBitcast { .. }
                 | MirInstr::ComptimeAssert { .. }
-                | MirInstr::ComptimeIf { .. }
-                | MirInstr::ComptimeFor { .. }
                 | MirInstr::Match { .. } => 0,
+                MirInstr::ComptimeIf { arms, orelse, .. } => {
+                    1 + arms.iter().map(arm_exit_cost).sum::<usize>() + arm_exit_cost(orelse)
+                }
+                MirInstr::ComptimeFor { .. } => 1,
                 MirInstr::Try { .. } => TRY_COST,
                 MirInstr::If {
                     then,
@@ -1175,19 +1183,32 @@ fn block_cost(
                 }
                 _ => 1,
             };
-            own + raise_edge_cost(instruction, &facts.reads)
-                + instruction_regions(instruction)
+            let regions = match instruction {
+                MirInstr::ComptimeFor { body, orelse, .. } => {
+                    COMPTIME_FOR_ITERATIONS
+                        * (block_cost(body, callee, facts, &mut BTreeSet::new())
+                            + arm_exit_cost(body))
+                        + block_cost(orelse, callee, facts, &mut BTreeSet::new())
+                }
+                MirInstr::ComptimeIf { .. } => instruction_regions(instruction)
+                    .into_iter()
+                    .map(|region| block_cost(region, callee, facts, &mut BTreeSet::new()))
+                    .sum(),
+                _ => instruction_regions(instruction)
                     .into_iter()
                     .map(|region| block_cost(region, callee, facts, constants))
-                    .sum::<usize>()
+                    .sum(),
+            };
+            own + raise_edge_cost(instruction, &facts.reads) + regions
         })
         .sum()
 }
 
-/// What the terminator ending `arm`, an `if` arm, costs ([`inline_cost`]).
+/// What the terminator ending `arm`, an arm of an `if` or `comptime if` or
+/// a `comptime for`'s body, costs ([`inline_cost`]).
 const fn arm_exit_cost(arm: &MirBlock) -> usize {
     match arm.term {
-        MirTerm::ErrorReturn | MirTerm::Continue { .. } => 0,
+        MirTerm::ErrorReturn | MirTerm::Continue { .. } | MirTerm::ComptimeContinue(_) => 0,
         _ => 1,
     }
 }

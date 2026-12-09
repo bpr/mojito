@@ -8630,11 +8630,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   parameter expression's identity), and erases the rest, their reads
   renamed, as the greedy driver's `insertKnownConstant` and the folder's
   `getOrCreateConstant` leave every constant at the entry of the isolated
-  region, uniqued (R1256): the insertion region is the body, or for a
-  parameter expression, a function instance, or a constant of a type that
-  is not closed, the innermost `comptime if` arm or `comptime for` region
-  holding it, whose binders or dead arms may leave it meaningless, as a
-  fold interface's `shouldMaterializeInto` claims a region. Only a `const`
+  region, uniqued (R1256): the insertion region is the innermost `comptime
+  if` arm or `comptime for` region holding it, as a fold interface's
+  `shouldMaterializeInto` claims each such region, or else the body (R3000:
+  the pin keeps `s += 7` in a `comptime if` arm beside the same statement
+  outside it with two constants `7`, where a runtime `if` arm shares the
+  one outside). Only a `const`
   whose register has one definition and holds a
   `MirDeclarations::copy_is_identity` value takes part; any other stays
   where it is (`tests/mir_passes/canonicalize/constants_uniqued_at_entry.mir`). On a structured body it then applies
@@ -8849,9 +8850,15 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   inlines up to n = 43, and `loc.line() + loc.column()` up to 41, as at
   the pin); an `if` costs one
   plus one per `elif` and one per arm's terminator (a yield, `break`, or
-  raise to a handler), a runtime loop one and each reached `continue` one
-  (the private `structured_back_edges` counts them), each of a `comptime
-  for` four (`COMPTIME_CONTINUE_COST`), a `try` four beside its parts, a
+  raise to a handler), a `comptime if` one plus one per arm's terminator,
+  a runtime loop one and each reached `continue` one (the private
+  `structured_back_edges` counts them), a `comptime for` one and its body,
+  terminator and reached `continue`s included, five times
+  (`COMPTIME_FOR_ITERATIONS`), as the pin weighs a body elaboration has not
+  unrolled, each `comptime` region's constants priced in a scope of their
+  own (R3000: an empty `comptime for` costs 21 and each `s += x` in it
+  five, whatever the sequence; `comptime if k == 1: s += x` costs four),
+  a `try` four beside its parts, a
   raising instruction four beyond its call and the `if` on its flag with
   its two terminators and one more when the body reads its result
   (`RAISING_CALL_COST`: the `ByRefError` upstream's throwing call passes
