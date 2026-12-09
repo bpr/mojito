@@ -332,7 +332,7 @@ impl Table<'_> {
                 constructor: None,
                 ..
             } if trivial(self.var_types.get(var)) => Effect::Read,
-            _ if instruction.would_be_trivially_dead() => Effect::Read,
+            _ if instruction.would_be_trivially_dead(self.reg_types) => Effect::Read,
             _ => Effect::Write,
         }
     }

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3004**.
+Next free ID: **R3006**.
 
 ## Ordered Work
 
@@ -66,26 +66,49 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3003 `canonicalize` keeps a dead comparison or arithmetic
-  `BinOp`, so `inline_cost` prices it where the pin has erased it**
+- [ ] **R3004 `canonicalize` keeps a dead op whose only effect is a
+  possible trap, so `inline_cost` prices it where the pin has erased it**
 
-  A `BinOp` whose result nothing reads stays in the cleaned body,
-  because `MirInstr::would_be_trivially_dead` counts no operator as free
-  of effects. Upstream's `index` and `pop` comparisons and non-dividing
-  arithmetic are `Pure`, and the cleanup erases them once unread.
+  `MirInstr::would_be_trivially_dead` (`crates/mojito-mir/src/mir/ir.rs`)
+  keeps a built-in division or remainder (`BinOp` `Div`, `FloorDiv`,
+  `Mod`, `PopOp::Div`, `PopOp::Rem`) and a `rebind` whose result nothing
+  reads. MLIR's `wouldOpBeTriviallyDead` asks only an op's memory
+  effects, and a trap is none, so upstream's cleanup erases them.
   - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
     k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
     plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
     31 less the largest m inlined.
-  - `if x < 0: _ = E(x)` over `@fieldwise_init struct
-    E(TrivialRegisterPassable, Writable): var v: Int`, in a non-raising
-    `f`: pin 0, Mojito 2. The `if` and `E(x)` go; `x < 0` and its `0`
-    stay.
-  - Lever: answer `true` in `would_be_trivially_dead`
-    (`crates/mojito-mir/src/mir/ir.rs`) for a `BinOp` over primitive
-    storage operands (`!kgen.simd`, `index`, `i1`) whose op cannot
-    trap, as `PopOp` already does for every op but `Div` and `Rem`.
-  - Found while landing R3001 (2026-12-09).
+  - `_ = x // 3`: pin 0, Mojito 30. The cleaned body keeps the dead
+    `FloorDiv`, two dead `rebind`s of the divisor mask, and what R3005
+    and R2008 name.
+  - Lever: answer `free_of_effects()` rather than `speculatable()` for an
+    operator, the same for `PopOp::Div` and `PopOp::Rem`, and `true` for
+    a `rebind`, once its operand types are concrete.
+  - A VM run then skips a dead division by zero: check
+    `assets/runtime_error` for a fixture whose trap is an unread quotient.
+  - Found while landing R3003 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3005 `canonicalize` keeps a dead `if` whose arms only compute
+  the values they yield**
+
+  An `if` with results that nothing reads stays in the cleaned body when
+  its arms hold only effect-free ops, because `would_be_trivially_dead`
+  counts every region op as having effects. Upstream's structured ops
+  carry `RecursiveMemoryEffects`, so MLIR's `wouldOpBeTriviallyDead`
+  erases one whose nested ops are all free of effects.
+  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
+    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
+    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
+    31 less the largest m inlined.
+  - `_ = x // 3`: `Int.__floordiv__`'s two `if`s computing
+    `dtype.is_unsigned()` over `DType` constants stay, with their
+    `pop.dtype.to_ui8` and comparisons; the shape reaches the pin's 0
+    only with R3004 and R2008 landed too.
+  - Lever: in `would_be_trivially_dead`, answer an `If` (and a
+    `ComptimeIf`) by its arms' instructions and conditions, recursively.
+  - Found while landing R3003 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -11318,6 +11341,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `_simd_dtype_checks` (`std/simd.mojo`), whose
     `dtype != DType.float4_e2m1fn` applies the unfolded `DType.__ne__`,
     folds (filed from R2749, whose package keeps no record of it).
+  - Probe: `_ = x // 3` in R3004's harness keeps `comptime assert
+    (DType.bool == DType.bool)` in the cleaned body, since the unfolded
+    `DType.__eq__` leaves it unproven (filed from R3003).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 

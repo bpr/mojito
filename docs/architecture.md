@@ -8800,11 +8800,14 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   that `MirInstr::would_be_trivially_dead` declares free of effects but
   reading (MLIR's `wouldOpBeTriviallyDead`): constants, literal
   materialization, layout and name queries, borrows, field and reference
-  reads, plain place reads, variant tests, and SIMD value operations. As in
+  reads, plain place reads, variant tests, SIMD value operations, and a
+  built-in operator over register-passable storage that cannot trap
+  (`mir::core::effects` over the register types; upstream's `Pure`
+  `index` and `pop` ops, R3003). As in
   MLIR, anything not declared free of effects stays: a copy that is not the
   identity (it may run `__copyinit__`, which only an instance decides), a
-  move, an operator (a
-  dunder call per instance), a call, every drop, consume, and ownership
+  move, any other operator (a dunder call per instance, or a division
+  that may trap), a call, every drop, consume, and ownership
   mark (none of which defines a result), and every loan or interior marker.
   A register's read count is every register its instruction names but its
   own results, so an operand no enumeration classifies keeps its definition.
@@ -9831,9 +9834,10 @@ concrete verifier rejects a reference slot read as its handle.
   a field or variant-tag read of a value register, a SIMD construction,
   cast, or shuffle, or a built-in operator (no operator method, no
   `raises`, every operand a built-in scalar or SIMD type), as MLIR's
-  arithmetic and comparisons are (R1270). An operator is not trivially
-  dead, since a division may trap, but a duplicate of one is dominated by
-  the identical operation, which traps first. A
+  arithmetic and comparisons are (R1270). Of those operators only the
+  ones that cannot trap are trivially dead (R3003), since a division may
+  trap, but a duplicate of one is dominated by the identical operation,
+  which traps first. A
   read of storage or through a reference (a
   `var.use` borrow, or a copy of a slot of a register-passable trivial type
   that runs no constructor, `place.load`, `ref.make`, `ref.read`, a field read

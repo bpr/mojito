@@ -464,7 +464,7 @@ pub fn erase_forward_chains(
                             && trivial(a)
                             && trivial(b)
                     }
-                    _ => instruction.would_be_trivially_dead(),
+                    _ => instruction.would_be_trivially_dead(reg_types),
                 };
                 if erasable && forward_only {
                     let mut operands = Vec::new();

@@ -3442,8 +3442,11 @@ impl MirInstr {
     ///   is the identity is folded instead ([`Self::forwarded_operand`]);
     /// - a move, forward, or place move: each ends a slot, and a
     ///   `value.move` may run `__moveinit__`;
-    /// - an operator: a generic operand's becomes a dunder call per instance,
-    ///   and built-in division traps;
+    /// - an operator but a built-in one that cannot trap
+    ///   ([`crate::mir::core::effects`] over `reg_types`): a generic
+    ///   operand's becomes a dunder call per instance, and built-in division
+    ///   traps, while upstream's `index` and `pop` comparisons and
+    ///   non-dividing arithmetic are `Pure`;
     /// - a tuple or variant construction: it takes or copies owned
     ///   operands; a type construction
     ///   runs an initializer;
@@ -3453,7 +3456,10 @@ impl MirInstr {
     /// - every call, store, drop, consume, ownership mark, loan or interior
     ///   marker, keep-alive, scope start, iterator step, `raise`, region op,
     ///   compile-time assertion, and unsupported instruction.
-    pub fn would_be_trivially_dead(&self) -> bool {
+    pub fn would_be_trivially_dead<S: std::hash::BuildHasher>(
+        &self,
+        reg_types: &HashMap<u32, Ty, S>,
+    ) -> bool {
         let reads_storage = |place: &MirPlace| {
             place
                 .proj
@@ -3508,6 +3514,9 @@ impl MirInstr {
             // A closure is a struct of pointers to its captured places, as
             // upstream's trivially register-passable closure is.
             Self::MakeClosure { .. } => true,
+            Self::UnOp { .. } | Self::BinOp { .. } => {
+                crate::mir::core::effects(self, reg_types).speculatable()
+            }
             Self::UseVar { mode, .. } => matches!(mode, UseMode::BorrowShared | UseMode::BorrowMut),
             Self::LoadPlace { place, .. } | Self::MakeRef { place, .. } => reads_storage(place),
             Self::EstablishLoans { .. }
@@ -3524,8 +3533,6 @@ impl MirInstr {
             | Self::DefVar { .. }
             | Self::StoreToMem { .. }
             | Self::DeclareVar { .. }
-            | Self::UnOp { .. }
-            | Self::BinOp { .. }
             | Self::Call { .. }
             | Self::CallIndirect { .. }
             | Self::MethodCall { .. }
@@ -5027,16 +5034,36 @@ mod tests {
             mode: UseMode::BorrowShared,
             constructor: None,
         };
-        assert!(constant.would_be_trivially_dead());
-        assert!(borrow.would_be_trivially_dead());
-        assert!(!copy.would_be_trivially_dead());
+        let types = HashMap::new();
+        assert!(constant.would_be_trivially_dead(&types));
+        assert!(borrow.would_be_trivially_dead(&types));
+        assert!(!copy.would_be_trivially_dead(&types));
         assert!(
             !MirInstr::DropVar {
                 var: 0,
                 destructor: None
             }
-            .would_be_trivially_dead()
+            .would_be_trivially_dead(&types)
         );
+    }
+
+    #[test]
+    fn only_a_built_in_operator_that_cannot_trap_would_be_trivially_dead() {
+        let operator = |op| MirInstr::BinOp {
+            op,
+            dest: Reg(2),
+            a: Reg(0),
+            b: Reg(1),
+            resolved: None,
+            raises: None,
+            refined_bound: None,
+            fastmath: None,
+        };
+        let index: HashMap<u32, Ty> = (0..3).map(|reg| (reg, Ty::new(TyKind::Index))).collect();
+        assert!(operator(InfixOp::Lt).would_be_trivially_dead(&index));
+        assert!(operator(InfixOp::Add).would_be_trivially_dead(&index));
+        assert!(!operator(InfixOp::Div).would_be_trivially_dead(&index));
+        assert!(!operator(InfixOp::Lt).would_be_trivially_dead(&HashMap::new()));
     }
 
     #[test]

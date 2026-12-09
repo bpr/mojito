@@ -772,7 +772,7 @@ fn erase_dead_until_none(
     loop {
         let reads = function_register_reads(function);
         let reg_types = &function.reg_types;
-        let bit_copy = |instruction: &MirInstr| match instruction {
+        let dead = |instruction: &MirInstr| match instruction {
             MirInstr::CopyValue {
                 value,
                 constructor: None,
@@ -781,32 +781,32 @@ fn erase_dead_until_none(
                 declarations.copy_is_identity(ty)
                     || mojito_types::types::pointer_struct_pointees(ty).is_some()
             }),
-            _ => false,
+            _ => instruction.would_be_trivially_dead(reg_types),
         };
         let before = erased.len();
-        erase_dead(&mut function.body, &reads, &bit_copy, erased);
+        erase_dead(&mut function.body, &reads, &dead, erased);
         if erased.len() == before {
             break;
         }
     }
 }
 
-/// Remove each instruction of `blocks` and their regions that would be
-/// trivially dead, or is a `bit_copy`, and defines only unread results,
-/// adding them to `erased`.
+/// Remove each instruction of `block` and its regions that `dead` judges
+/// free of effects and that defines only unread results, adding them to
+/// `erased`.
 fn erase_dead(
     block: &mut MirBlock,
     reads: &[u32],
-    bit_copy: &dyn Fn(&MirInstr) -> bool,
+    dead: &dyn Fn(&MirInstr) -> bool,
     erased: &mut HashSet<u32>,
 ) {
     block.instrs.retain_mut(|instruction| {
         for region in instruction_regions_mut(instruction) {
-            erase_dead(region, reads, bit_copy, erased);
+            erase_dead(region, reads, dead, erased);
         }
         let mut results = Vec::new();
         instruction_result_regs(instruction, &mut results);
-        let dead = (instruction.would_be_trivially_dead() || bit_copy(instruction))
+        let dead = dead(instruction)
             && !results.is_empty()
             && results
                 .iter()

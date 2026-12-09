@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body computing a comparison or arithmetic
+  value nothing reads is priced as at the pin: `canonicalize` erases a
+  built-in operator over register-passable storage that cannot trap once
+  its result is unread, as upstream's cleanup erases its `Pure` `index`
+  and `pop` ops, so `if x < 0: _ = E(x)` no longer costs two operations
+  above the pin (R3003).
+
 - A plain `@always_inline` body holding an `if`/`elif` chain is priced
   as at the pin: `canonicalize` drops an `if.elifcond.yield` operand that
   neither the elif's arm nor the region after it reads, as upstream's
