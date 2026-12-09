@@ -8821,8 +8821,16 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   inlines up to n = 43, and `loc.line() + loc.column()` up to 41, as at
   the pin); an `if` costs one
   plus one per `elif`, each reached `continue` four (the private
-  `structured_back_edges` counts them), a `try` four beside its parts, and
-  a raising body two (R2057: a plain `fsum[k]` of n `s += x` over `var s
+  `structured_back_edges` counts them), a `try` four beside its parts, a
+  raising instruction six beyond its call and the `if` on its flag and
+  one more when the body reads its result (`RAISING_CALL_COST`: the
+  `ByRefError` upstream's throwing call passes and the error flag it
+  gives, and the success path's read of its result), each raise out of
+  the function (`lit.error_return`) one, the function's error slot
+  nothing, as it is upstream's error argument, and a raising body with no
+  such raise two (R2993: `try: s += h(x)` over a raising `@no_inline`
+  `h` and m `s += x` inlines up to m = 16, and `s += h(x)` in a body
+  raising `h`'s own error type up to m = 20, as at the pin; R2057: a plain `fsum[k]` of n `s += x` over `var s
   = 0` inlines up to n = 32 and over `var s = 1` up to 30, and a `leaf`
   of n `sink(W(x + i))` up to 8, each as at the pin).
   The splice (`inline_parametric/splice.rs`, upstream's

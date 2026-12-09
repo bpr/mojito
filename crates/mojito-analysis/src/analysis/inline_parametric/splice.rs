@@ -80,14 +80,14 @@
 
 use super::{
     Admission, Arguments, CallableArgument, Callees, LOOP_COST, Owner, PlacedRegion, RAISES_COST,
-    ReturnExit, Returned, TRY_COST, carried_values, extend_source_locations, instantiated,
-    merge_callee_removals, owner_instance, peel_refs, record_lowered_callees, reduced_generator,
-    references_and_returns, result_of, retype_reference_results, scoped_declaration, splice_region,
-    structured_back_edges,
+    RAISING_CALL_COST, ReturnExit, Returned, TRY_COST, carried_values, extend_source_locations,
+    instantiated, merge_callee_removals, owner_instance, peel_refs, record_lowered_callees,
+    reduced_generator, references_and_returns, result_of, retype_reference_results,
+    scoped_declaration, splice_region, structured_back_edges,
 };
 use mojito_ast::ast::ArgConvention;
-use mojito_mir::mir::verify::instruction_operand_regs;
 use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
+use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     MirParamArg, MirTerm, ParameterBinding, Reg, TryLabel, callable_targets, count_register_reads,
@@ -437,18 +437,34 @@ fn inline_direct_call(
 /// gives as three results ([`source_loc_values`]): the pin's count of a
 /// body building a `SourceLocation` leaves the op out beyond the
 /// `pop.cast_from_builtin` each `Int` field takes. Each reached `continue`
-/// costs [`LOOP_COST`], and a raising body [`RAISES_COST`].
+/// costs [`LOOP_COST`].
+///
+/// A raising instruction costs [`RAISING_CALL_COST`] beyond its call and
+/// the `if` on its flag, and one more when the body reads its result, as
+/// upstream's throwing call passes its `ByRefError` and gives its error
+/// flag, and the pin's cleanup keeps the success path's read of its result
+/// only when something uses it. Each raise out of the function
+/// (`lit.error_return`) costs one, and the function's error slot nothing,
+/// as it is upstream's error argument; a raising body with no such raise
+/// costs [`RAISES_COST`] instead.
 pub(super) fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
     let mut constants = BTreeSet::new();
     let mut located = BTreeSet::new();
     source_loc_values(&callee.body, &mut located);
+    let mut reads = BTreeSet::new();
+    read_registers(&callee.body, &mut reads);
+    let error_returns = error_returns(&callee.body);
     block_cost(
         &callee.body,
         (callee, declarations),
-        &located,
+        (&located, &reads),
         &mut constants,
     ) + LOOP_COST * structured_back_edges(&callee.body)
-        + if callee.raises { RAISES_COST } else { 0 }
+        + if callee.raises && error_returns == 0 {
+            RAISES_COST
+        } else {
+            error_returns
+        }
 }
 
 /// How the splice binds one entry register of a callee.
@@ -1049,18 +1065,21 @@ fn renumber(block: &mut MirBlock, map: &[Reg]) {
 
 /// What the instructions of `block`, a body of `callee`, and its regions
 /// cost ([`inline_cost`]), beside `located`, the [`source_loc_values`] of
-/// `callee`, and `constants`, the constant values counted so far.
+/// `callee`, `reads`, the registers its body reads, and `constants`, the
+/// constant values counted so far.
 fn block_cost(
     block: &MirBlock,
     callee: (&MirFunction, &MirDeclarations),
-    located: &BTreeSet<u32>,
+    (located, reads): (&BTreeSet<u32>, &BTreeSet<u32>),
     constants: &mut BTreeSet<String>,
 ) -> usize {
+    let error_slot = callee.0.error_slot.and_then(ErrorSlot::address);
     block
         .instrs
         .iter()
         .map(|instruction| {
             let own = match instruction {
+                MirInstr::StackAllocation { dest, .. } if Some(*dest) == error_slot => 0,
                 MirInstr::Const { k, .. } => usize::from(constants.insert(format!("{k:?}"))),
                 MirInstr::MakeStruct { dest: reg, .. } | MirInstr::GetField { base: reg, .. }
                     if flattened_singleton(callee, *reg) =>
@@ -1084,12 +1103,55 @@ fn block_cost(
                 MirInstr::If { elifs, .. } => 1 + elifs.len(),
                 _ => 1,
             };
-            own + instruction_regions(instruction)
-                .into_iter()
-                .map(|region| block_cost(region, callee, located, constants))
-                .sum::<usize>()
+            own + raise_edge_cost(instruction, reads)
+                + instruction_regions(instruction)
+                    .into_iter()
+                    .map(|region| block_cost(region, callee, (located, reads), constants))
+                    .sum::<usize>()
         })
         .sum()
+}
+
+/// What `instruction` costs for its raise edge, beyond its call and the
+/// `if` on its flag ([`inline_cost`]): [`RAISING_CALL_COST`], and one more
+/// when `reads`, the registers the body reads, holds its result.
+fn raise_edge_cost(instruction: &MirInstr, reads: &BTreeSet<u32>) -> usize {
+    instruction.raise_edge().map_or(0, |raises| {
+        let mut results = Vec::new();
+        instruction_result_regs(instruction, &mut results);
+        RAISING_CALL_COST
+            + usize::from(
+                results
+                    .iter()
+                    .any(|result| *result != raises.flag && reads.contains(&result.0)),
+            )
+    })
+}
+
+/// Add to `reads` the number of every register `block` and its regions
+/// read, terminators included.
+fn read_registers(block: &MirBlock, reads: &mut BTreeSet<u32>) {
+    let mut operands = Vec::new();
+    for instruction in &block.instrs {
+        instruction_operand_regs(instruction, &mut operands);
+        for region in instruction_regions(instruction) {
+            read_registers(region, reads);
+        }
+    }
+    operands.extend(terminator_regs(&block.term));
+    reads.extend(operands.into_iter().map(|reg| reg.0));
+}
+
+/// How many raises out of the function `block` and its regions hold:
+/// upstream's `lit.error_return`s.
+fn error_returns(block: &MirBlock) -> usize {
+    usize::from(matches!(block.term, MirTerm::ErrorReturn))
+        + block
+            .instrs
+            .iter()
+            .flat_map(instruction_regions)
+            .map(error_returns)
+            .sum::<usize>()
 }
 
 /// Add to `located` the number of each register of `block` and its

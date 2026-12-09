@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2994**.
+Next free ID: **R2995**.
 
 ## Ordered Work
 
@@ -66,29 +66,29 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2993 `inline_cost` prices a kept raising call seven or eight
-  operations below the pin**
+- [ ] **R2994 `inline_cost` prices a call passing a variadic list or
+  pack unlike the pin**
 
-  A plain `@always_inline` body holding a call to a `@no_inline` callee
-  that raises is spliced here at sizes the pin's second `InlineParametric`
-  refuses. The same body calling a non-raising `@no_inline` callee prices
-  alike at both, so the gap is what a raising call and its error region
-  cost: the pin counts operations Mojito's call, `if` on the flag, and
-  error allocation do not show.
-  - Harness: `f[k](x)` holding `comptime assert k < 3`, `var s = x`, the
-    shape below, and m padding `s += x`, called from a plain `gen[n]` as
-    `f[n](x)`, with `main` printing `gen[5](1)`. `h(x)` is `@no_inline`,
-    raises `StopIteration` when `x < 0`, and returns `x + 1`.
-  - `try: s += h(x)`, `except: pass`: the pin inlines up to m = 16, a
-    price of 15 + m; Mojito prices it 8 + m.
-  - `s += h(x)` in a raising `f` (and `gen`), `main` catching: the pin
-    inlines up to m = 10, a price of 21 + m; Mojito prices it 13 + m.
-  - A non-raising `@no_inline` `h` (`s += h(x)`): both price it 2 + m.
-  - Lever: count the ops of upstream's raising `kgen.call` (its error
-    result and the `ByRefError` it passes) and of the error region
-    `addErrorRegions` builds, against `block_cost` in
-    `inline_parametric/splice.rs`.
-  - Found while landing R2992 (2026-12-09).
+  A plain `@always_inline` body holding a `@no_inline` call whose callee
+  takes `*xs: Int` or `*xs: *Ts` is spliced or kept at sizes the pin's
+  second `InlineParametric` does not match, in both directions. Upstream
+  builds the variadic list or pack the call passes with operations
+  Mojito's `MakeStruct` and spread do not show one for one.
+  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
+    k < 3`, `var s = x`, the shape below, and m padding `s += x`, called
+    from a plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a
+    price is 31 less the largest m inlined.
+  - `g(*xs: Int) -> Int`, `s += g()`: pin 12, Mojito 10; `s += g(x)`:
+    pin 20, Mojito 12.
+  - `g[*Ts: Writable](*xs: *Ts) -> Int`, `s += g()`: pin 2, Mojito 3;
+    `s += g(x)`: pin 6, Mojito 19.
+  - `Error.__init__(*Ts: Writable)` is one: `if x < 0: raise Error()` in
+    a raising `f`: pin 10, Mojito 7, each more such raise pin 10, Mojito 7;
+    a `@no_inline` `h` raising `StopIteration` called as `s += h(x)` in a
+    `raises` (`Error`) `f`, its error converted: pin 21, Mojito 18.
+  - Lever: `block_cost` in `inline_parametric/splice.rs`; price what
+    upstream's call lowering emits for a variadic argument.
+  - Found while landing R2993 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

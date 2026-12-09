@@ -146,8 +146,10 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// field reads of its tuple, which upstream's op gives as three results.
 /// Control flow is priced as the structured ops the pin holds before it
 /// lowers them: an `if` costs one, and one more per `elif`, each reached
-/// `continue` four, and a `try` four beside its parts. A raising body
-/// costs two more for its error result.
+/// `continue` four, and a `try` four beside its parts. A raising call
+/// costs six beyond its call and the `if` on its flag, and one more when
+/// its result is read; a raise out of the function costs one, and a
+/// raising body with none two, for its error result.
 pub fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
     splice::inline_cost(callee, declarations)
 }
@@ -251,9 +253,16 @@ fn name_spliced_lifecycles(function: &mut MirFunction, declarations: &MirDeclara
 /// body of five `while s < x: s += x` loops and inlines one of four.
 const LOOP_COST: usize = 4;
 
-/// What raising costs a body at the pin: `pass` in a raising body holds
-/// two operations more there than in a non-raising one.
+/// What raising costs a body with no raise out of it at the pin: `pass`
+/// in a raising body holds two operations more there than in a
+/// non-raising one.
 const RAISES_COST: usize = 2;
+
+/// What a raising call costs at the pin beyond the call and the `if` on
+/// its flag: `_ = h(x)` over a raising `@no_inline` `h` holds six
+/// operations more there, in a `try` or out of a raising body, than the
+/// same call of a non-raising `h` and an `if`.
+const RAISING_CALL_COST: usize = 6;
 
 /// What a `try` costs at the pin beyond its parts: an empty
 /// `try: pass except: pass` holds four operations there.

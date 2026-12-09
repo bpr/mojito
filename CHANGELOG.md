@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body holding a kept call to a raising
+  `@no_inline` callee is inlined up to the pin's sizes: `inline_cost`
+  prices a raising instruction six operations beyond its call and the
+  `if` on its flag, and one more when its result is read, each raise out
+  of the function one, and the function's error slot nothing, as upstream's
+  error argument; a raising body's two-operation surcharge now applies
+  only when nothing raises out of it (R2993).
+
 - A plain `@always_inline` body whose `try` calls a raising `nodebug`
   callee is inlined up to the pin's sizes: each raise of the inlined body
   now takes the call's error region in place, branching to the handler of
