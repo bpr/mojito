@@ -66,25 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2079 `canonicalize`'s `foldTrivialStructCopy` needs each extract
-  read once**
-
-  `StructFolds::trivial_copy` (`analysis/canonicalize.rs`) folds a
-  `struct.create` of a value's extracted fields to that value only when
-  each extract is read once, so two re-creations of one extract both stay,
-  where upstream's SSA fold replaces each.
-  - Probe: `use_same(c, a)` calling the `@always_inline`
-    `pick(c, a, b) = a if c else b` as `pick(c, a, a)`
-    (`assets/ok/if_to_select.mojo`) keeps `select` over two
-    `struct.create`s of `a`'s storage until the pipeline's last `cse`
-    merges them, so `c` is never removed before elaboration, where the pin
-    defines `use_same` with `c` as `_REMOVED_ARG`.
-  - Lever: drop the read-once rule for a register-passable trivial
-    container (`MirDeclarations::copy_is_identity`), whose copies are one
-    SSA value upstream.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2103 `inline_cost` prices a fresh splice of `==`, a direct
   `__bool__()`, or a mask condition unlike the pin**
 

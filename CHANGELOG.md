@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `canonicalize` folds every `struct.create` that re-creates a
+  register-passable trivial value from its own fields back to that value,
+  however often the value or its extracted fields are read, as
+  upstream's `foldTrivialStructCopy` replaces each re-creation in SSA. So
+  `pick(c, a, a)` over an `@always_inline` `pick(c, a, b) = a if c else b`
+  selects between one value, and `remove-unused-params` removes `use_same`'s
+  unread `c` before elaboration, as the pin does (R2079).
+
 - A plain `@always_inline` body that passes an argument to a `var`
   parameter or receiver is priced as at the pin: `inline_cost` charges
   the temporary upstream's caller passes the argument in `owned_in_mem`,

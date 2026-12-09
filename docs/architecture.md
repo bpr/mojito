@@ -8725,8 +8725,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   Upstream's `kgen.struct` folds join it: a `field.get` of a `struct.create`
   result is its operand at the field's declaration position
   (`StructExtractOp::fold`), and a `struct.create` whose operands are the
-  fields of one value of its type, read in order by extracts each read only
-  there and its only readers, is that value (`foldTrivialStructCopy`).
+  fields of one value of its type, read in order by extracts, is that value
+  (`foldTrivialStructCopy`): for a value `copy_is_identity` accepts,
+  however often it and the extracts are read, as upstream's SSA fold
+  replaces each re-creation, and for any other only when the extracts,
+  each read only there, are its only readers, since a reader may consume
+  it.
   Upstream's `pop` folds returning an operand join them too: an integer
   `binary add` with a zero operand, or `binary sub` of zero, is the other
   operand (`0 + x` is `x`), a `simd.cast` to its operand's own type is

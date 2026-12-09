@@ -596,6 +596,9 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
                 folds.insert(dest.0, operand);
             }
             if let MirInstr::MakeStruct { dest, fields } = instruction
+                && fields
+                    .iter()
+                    .all(|field| definitions.get(field.0 as usize) == Some(&1))
                 && let Some(container) = structs.trivial_copy(*dest, fields, &reads)
             {
                 copies.insert(dest.0, container);
@@ -624,8 +627,9 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
             && single(operand.0, 1)
             && (in_register(operand) || (sole_reader(operand) && sole_struct_reader(dest)))
     });
-    // A trivial struct copy's container keeps the copy's readers alone: the
-    // extracts that were its only other readers go with the copy.
+    // A trivial struct copy's container gains the copy's readers: an owned
+    // container keeps them alone, since the extracts that were its only
+    // other readers go with the copy.
     folds.extend(
         copies
             .into_iter()
@@ -729,16 +733,23 @@ impl StructFolds<'_> {
     }
 
     /// The container a `struct.create` of every field extracted from it in
-    /// order copies, when the extracts, each read once, are its only
-    /// readers: upstream's `foldTrivialStructCopy`.
+    /// order copies: upstream's `foldTrivialStructCopy`.
+    ///
+    /// A register-passable trivial container
+    /// ([`MirDeclarations::copy_is_identity`]) is one SSA value however
+    /// often it is read, so every such copy folds, as upstream's does. Any
+    /// other container folds only when the extracts, each read once, are
+    /// its only readers, since a reader may consume it.
     fn trivial_copy(&self, dest: Reg, fields: &[Reg], reads: &[u32]) -> Option<Reg> {
         let (container, _) = self.extracts.get(&fields.first()?.0)?;
-        let read_once =
+        let container_ty = self.reg_types.get(&container.0)?;
+        let identity = self.declarations.copy_is_identity(container_ty);
+        let read_exactly =
             |reg: &Reg, times: usize| reads.get(reg.0 as usize).map(|&n| n as usize) == Some(times);
-        (self.reg_types.get(&container.0) == self.reg_types.get(&dest.0)
-            && read_once(container, fields.len())
+        (Some(container_ty) == self.reg_types.get(&dest.0)
+            && (identity || read_exactly(container, fields.len()))
             && fields.iter().enumerate().all(|(index, field)| {
-                read_once(field, 1)
+                (identity || read_exactly(field, 1))
                     && self.extracts.get(&field.0).is_some_and(|(base, name)| {
                         base.0 == container.0 && self.position(*base, name) == Some(index)
                     })
