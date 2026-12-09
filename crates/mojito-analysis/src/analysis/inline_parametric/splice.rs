@@ -425,12 +425,22 @@ fn inline_direct_call(
 /// creation or field read of a register-passable struct of one field,
 /// which upstream's lowering flattens to that field
 /// (`SingletonTypeHelper`), nor a region op but an `if`, one more per
-/// `elif`, and a `try`. Each reached `continue` costs [`LOOP_COST`], and a
-/// raising body [`RAISES_COST`].
+/// `elif`, and a `try`. A `kgen.source_loc` costs nothing, nor does a
+/// field read of its `(line, column, file)` tuple, which upstream's op
+/// gives as three results ([`source_loc_values`]): the pin's count of a
+/// body building a `SourceLocation` leaves the op out beyond the
+/// `pop.cast_from_builtin` each `Int` field takes. Each reached `continue`
+/// costs [`LOOP_COST`], and a raising body [`RAISES_COST`].
 pub(super) fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
     let mut constants = BTreeSet::new();
-    block_cost(&callee.body, (callee, declarations), &mut constants)
-        + LOOP_COST * structured_back_edges(&callee.body)
+    let mut located = BTreeSet::new();
+    source_loc_values(&callee.body, &mut located);
+    block_cost(
+        &callee.body,
+        (callee, declarations),
+        &located,
+        &mut constants,
+    ) + LOOP_COST * structured_back_edges(&callee.body)
         + if callee.raises { RAISES_COST } else { 0 }
 }
 
@@ -984,11 +994,12 @@ fn renumber(block: &mut MirBlock, map: &[Reg]) {
 }
 
 /// What the instructions of `block`, a body of `callee`, and its regions
-/// cost ([`inline_cost`]), beside `constants`, the constant values counted
-/// so far.
+/// cost ([`inline_cost`]), beside `located`, the [`source_loc_values`] of
+/// `callee`, and `constants`, the constant values counted so far.
 fn block_cost(
     block: &MirBlock,
     callee: (&MirFunction, &MirDeclarations),
+    located: &BTreeSet<u32>,
     constants: &mut BTreeSet<String>,
 ) -> usize {
     block
@@ -1002,7 +1013,13 @@ fn block_cost(
                 {
                     0
                 }
-                MirInstr::PointerConvert { .. }
+                MirInstr::GetField { base, .. } | MirInstr::StructExtract { base, .. }
+                    if located.contains(&base.0) =>
+                {
+                    0
+                }
+                MirInstr::SourceLoc { .. }
+                | MirInstr::PointerConvert { .. }
                 | MirInstr::PointerBitcast { .. }
                 | MirInstr::ComptimeAssert { .. }
                 | MirInstr::Loop { .. }
@@ -1015,10 +1032,31 @@ fn block_cost(
             };
             own + instruction_regions(instruction)
                 .into_iter()
-                .map(|region| block_cost(region, callee, constants))
+                .map(|region| block_cost(region, callee, located, constants))
                 .sum::<usize>()
         })
         .sum()
+}
+
+/// Add to `located` the number of each register of `block` and its
+/// regions holding a `kgen.source_loc`'s tuple or its `storage`: the
+/// values upstream's op gives as its three results, so no operation reads
+/// them apart.
+fn source_loc_values(block: &MirBlock, located: &mut BTreeSet<u32>) {
+    for instruction in &block.instrs {
+        match instruction {
+            MirInstr::SourceLoc { dest, .. } => {
+                located.insert(dest.0);
+            }
+            MirInstr::GetField { dest, base, .. } if located.contains(&base.0) => {
+                located.insert(dest.0);
+            }
+            _ => {}
+        }
+        for region in instruction_regions(instruction) {
+            source_loc_values(region, located);
+        }
+    }
 }
 
 /// Whether `reg` of `callee` holds a register-passable struct of one

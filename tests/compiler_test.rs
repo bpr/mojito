@@ -5072,6 +5072,39 @@ fn automatic_inline_inlines_an_undecorated_capturing_nested_def() {
 }
 
 #[test]
+fn automatic_inline_prices_a_call_location_as_the_pin() {
+    // Upstream's `kgen.source_loc` gives `(line, column, file)` as three
+    // results, and the pin's count leaves the op out beyond the
+    // `pop.cast_from_builtin` each `Int` field takes: an undecorated `g` of
+    // `n` `s += x` statements over `var s = 1` reports `main`'s call while
+    // the pin inlines it, up to n = 43 returning `call_location().line()`
+    // and up to n = 41 returning `loc.line() + loc.column()`.
+    let printed = |tail: &str, n: usize| {
+        let body = "    s += x\n".repeat(n);
+        let source = format!(
+            "from std.reflection import call_location\n\n@no_inline\ndef sink(a: Int):\n    print(a)\n\ndef g(x: Int) -> Int:\n    var s = 1\n{body}    sink(s)\n{tail}\n\n\n\ndef main():\n    print(g(1))\n"
+        );
+        let compiler = Compiler::default();
+        let program = compiler
+            .compile_source(
+                &source,
+                std::path::Path::new("/tmp/mojito_call_location_cost.mojo"),
+            )
+            .expect("compile the call_location probe");
+        let output = compiler.execute(&program).expect("run").output;
+        output.lines().last().expect("g's result").to_string()
+    };
+    let line = "    return call_location().line()";
+    // `g` returns from line n + 10; `main` calls it from line n + 15.
+    assert_eq!(printed(line, 43), "58");
+    assert_eq!(printed(line, 44), "54");
+    let sum = "    var loc = call_location()\n    return loc.line() + loc.column()";
+    // `call_location()`'s `(` sits at n + 10:28; `main`'s call at n + 16:12.
+    assert_eq!(printed(sum, 41), "69");
+    assert_eq!(printed(sum, 42), "80");
+}
+
+#[test]
 fn a_reference_reached_through_a_bare_ref_parameter_carries_its_binder() {
     // Upstream's bare `ref` parameter declares an infer-only `x_is_mut` and
     // an origin over it; a reference reached through it is `mut=x_is_mut`,

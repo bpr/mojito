@@ -137,7 +137,9 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// bitcast is free, as `LowerLIT` makes a reference cast its operand, and
 /// so is the creation or field read of a register-passable struct of one
 /// field (an `Int`'s `struct.create` from its storage), which upstream's
-/// lowering flattens to that field. Control flow is priced as the structured ops the pin holds before it
+/// lowering flattens to that field, and so are a `kgen.source_loc` and the
+/// field reads of its tuple, which upstream's op gives as three results.
+/// Control flow is priced as the structured ops the pin holds before it
 /// lowers them: an `if` costs one, and one more per `elif`, each reached
 /// `continue` four, and a `try` four beside its parts. A raising body
 /// costs two more for its error result.

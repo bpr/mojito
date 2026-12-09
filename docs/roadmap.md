@@ -66,35 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2991 `inline_cost` prices `call_location()`'s `SourceLocation`
-  two or three operations above the pin**
-
-  An undecorated callee returning `call_location()` keeps its call here
-  at sizes the pin's `AutomaticInline` still inlines, so it reports its
-  own body's site where the pin reports the caller's.
-  - Probe: `g(x) -> SourceLocation` holding `var s = 1`, n `s += x`,
-    `sink(s)`, and `return call_location()`, printed from `main`. The pin
-    inlines it up to n = 37 and keeps it from 38. Mojito prices it n + 12
-    against the bound 47, so it keeps it from n = 35.
-  - Probe: the same `g` returning `call_location().line()` as `Int`. The
-    pin inlines it up to n = 43. Mojito prices it n + 5 and keeps it from
-    n = 42.
-  - Cleaned, the construction is a `kgen.source_loc`, a `field.get` of
-    its `Tuple`'s `storage`, three `struct.extract`s, two `builtin.cast`s
-    (upstream's `pop.cast_from_builtin`), `pop.string.size` and
-    `pop.string.address`, and the `StringSlice` and `SourceLocation`
-    `struct.create`s.
-  - Fitting both series with every other price fixed gives one per
-    extract and nothing for `kgen.source_loc` or the casts, but other
-    splits fit too. A third series (`loc.line() + loc.col()`, or
-    `loc.file_name()`) separates them.
-  - Lever: price what the series settle, or fold what the pin's
-    canonicalizer folds there, in `inline_parametric/splice.rs`'s
-    `block_cost`.
-  - Found while landing R2057 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2992 An inlined raising callee's cleaned scope prices five
   operations above the pin's**
 
@@ -9915,6 +9886,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     prints `False` today, and
     `assets/ok/destructure_subscript_targets.mojo` fails "use after
     Pointer deallocation".
+  - Probe (from R2991): an undecorated `g(x) -> Int` holding `var s = 1`,
+    n `s += x`, `sink(s)`, `var loc = call_location()`, and `return
+    loc.line() + loc.file_name().byte_length()`, printed from `main`. The
+    pin inlines it up to n = 41. Mojito keeps the `StaticString` that
+    `byte_length` reads through a reference in a slot, prices it n + 12
+    against the bound 47, and keeps it from n = 35.
   - Fix: drop the `Pointer` test, then make the VM's projections through a
     split pointer slot and the verifier's permission over it agree with
     the field place they replace.
@@ -13194,6 +13171,14 @@ residue found inside a task moves to the task that owns its fix.
     (the notes in `stdlib/std/builtin/string_literal.mojo` and
     `stdlib/std/string.mojo`).
   - Drop `is_bundled_kgen_string_source`'s address gate.
+  - Probe (from R2991): an undecorated `g(x) -> SourceLocation` holding
+    `var s = 1`, n `s += x`, `sink(s)`, and `return call_location()`,
+    printed from `main`. The pin inlines it up to n = 37; Mojito, whose
+    `StaticString(_kgen)` lacks the bitcast, prices it n + 8 against the
+    bound 47 and inlines it at n = 38 too.
+  - Spelling the bitcast is not enough there: `block_cost`
+    (`inline_parametric/splice.rs`) prices every `PointerBitcast` free,
+    where the pin's count holds `pop.pointer.bitcast` as one operation.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

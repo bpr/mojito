@@ -8807,7 +8807,13 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   by its value; a pointer conversion or bitcast is free, and so is the
   `struct.create` or `field.get` of a register-passable struct of one
   field (an `Int` from its storage), which upstream's lowering flattens
-  to that field (`SingletonTypeHelper`); an `if` costs one
+  to that field (`SingletonTypeHelper`); a `kgen.source_loc` and the
+  field reads of its `(line, column, file)` tuple are free, as upstream's
+  op gives the three as results and the pin's count leaves it out beyond
+  each `Int` field's `pop.cast_from_builtin` (R2991: an undecorated `g`
+  of n `s += x` over `var s = 1` returning `call_location().line()`
+  inlines up to n = 43, and `loc.line() + loc.column()` up to 41, as at
+  the pin); an `if` costs one
   plus one per `elif`, each reached `continue` four (the private
   `structured_back_edges` counts them), a `try` four beside its parts, and
   a raising body two (R2057: a plain `fsum[k]` of n `s += x` over `var s

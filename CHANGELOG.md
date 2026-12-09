@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An undecorated callee returning `call_location().line()`, or
+  `loc.line() + loc.column()`, is inlined by `automatic-inline` up to the
+  pin's sizes and reports its caller's call there: `inline_cost` prices a
+  `kgen.source_loc` and the field reads of its `(line, column, file)`
+  tuple as nothing, as upstream's op gives the three as results and the
+  pin's count leaves it out beyond each `Int` field's
+  `pop.cast_from_builtin` (R2991).
 - An undecorated `def notinl() -> String: return String(call_location())`
   called from `main` is inlined by `automatic-inline` and reports
   `main`'s call, as at the pin: `sroa` folds a chain of reference casts
