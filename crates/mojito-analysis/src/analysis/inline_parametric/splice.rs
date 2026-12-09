@@ -79,8 +79,8 @@
 //! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Arguments, COMPTIME_FOR_ITERATIONS, CallableArgument, Callees,
-    LIFETIME_MARKERS_COST, Owner, PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST,
+    Admission, Arguments, COMPTIME_FOR_ITERATIONS, CallableArgument, Callees, LIFETIME_END_COST,
+    LIFETIME_START_COST, Owner, PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST,
     ReturnExit, Returned, TRY_COST, VARIADIC_LIST_COST, VARIADIC_PACK_COST, carried_values,
     extend_source_locations, instantiated, merge_callee_removals, owner_instance, peel_refs,
     record_lowered_callees, reduced_generator, references_and_returns, result_of,
@@ -319,6 +319,7 @@ fn inline_direct_call(
                     dest: inlined,
                     name: None,
                     lifetimes: 1,
+                    ends: 1,
                 });
                 out = Some((inlined, entry_ty));
             }
@@ -337,6 +338,7 @@ fn inline_direct_call(
                     dest: inlined,
                     name: None,
                     lifetimes: 1,
+                    ends: 1,
                 });
                 let pointer = viewed_as(function, inlined, &entry_ty, &operand_ty, &mut prologue);
                 prologue.push(MirInstr::PopStore {
@@ -456,12 +458,13 @@ fn inline_direct_call(
 /// `hlcf.continue`, weighed as the body it ends.
 ///
 /// An allocation left in the cleaned body is a variable whose address
-/// escapes, upstream's `lit.var.decl`, which costs
-/// [`LIFETIME_MARKERS_COST`] beyond itself for the lifetime start and end
-/// `CheckLifetimes` brackets each value stored in it with, one per
-/// definition of the variable (`MirInstr::StackAllocation::lifetimes`),
+/// escapes, upstream's `lit.var.decl`, which costs beyond itself
+/// [`LIFETIME_START_COST`] for each lifetime start `CheckLifetimes` puts
+/// at a definition of the variable (`MirInstr::StackAllocation::lifetimes`),
 /// a reassignment included, but not an update in place through an
-/// inlined `mut self` method; a `try`'s and the function's error slot
+/// inlined `mut self` method, and [`LIFETIME_END_COST`] for each end it
+/// puts where the variable's value dies (`ends`), once for every value
+/// reaching that point; a `try`'s and the function's error slot
 /// cost nothing ([`allocation_addresses`]). A call's
 /// `VariadicPack` costs [`VARIADIC_PACK_COST`], and
 /// [`PACK_ELEMENTS_COST`] more when it holds an element, beside its
@@ -1133,9 +1136,13 @@ fn block_cost(
         .map(|instruction| {
             let own = match instruction {
                 MirInstr::StackAllocation {
-                    dest, lifetimes, ..
+                    dest,
+                    lifetimes,
+                    ends,
+                    ..
                 } if facts.allocations.contains(&dest.0) => {
-                    1 + LIFETIME_MARKERS_COST * *lifetimes as usize
+                    1 + LIFETIME_START_COST * *lifetimes as usize
+                        + LIFETIME_END_COST * *ends as usize
                 }
                 MirInstr::StackAllocation { dest, .. } if Some(*dest) == error_slot => 0,
                 MirInstr::StackAllocation { dest, .. } if facts.empty_lists.contains(&dest.0) => {

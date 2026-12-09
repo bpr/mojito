@@ -24,7 +24,7 @@
               pop.store { value: %r7, pointer: %r8 },
               pop.stack_allocation { dest: %r10, name: b },
               pop.store { value: %r9, pointer: %r10 },
-              pop.stack_allocation { dest: %r11, name: t, lifetimes: 2 },
+              pop.stack_allocation { dest: %r11, name: t, lifetimes: 2, ends: 1 },
               pop.load { dest: %r0, pointer: %r6 },
               pop.load { dest: %r1, pointer: %r8 },
               pop.load { dest: %r2, pointer: %r10 },

@@ -2852,17 +2852,23 @@ pub enum MirInstr {
     /// it, and it lives until its frame returns. `name` is the source name
     /// of the variable it holds, if any.
     ///
-    /// `lifetimes` is how many values `CheckLifetimes` brackets in the
-    /// storage, each by a `lit.var.lifetime.start` at its definition and a
-    /// `lit.var.lifetime.end` where it dies, which `LowerLIT` makes the
-    /// allocation's `pop.stack_alloc.lifetime.*` ops: one per definition of
-    /// the variable it holds (`var.store`), its first and each
-    /// reassignment, but none for an update in place through a reference.
-    /// A parameter's storage and a temporary's take one.
+    /// `lifetimes` is how many values `CheckLifetimes` begins in the
+    /// storage, each by a `lit.var.lifetime.start` at its definition, and
+    /// `ends` how many `lit.var.lifetime.end`s it places, which `LowerLIT`
+    /// makes the allocation's `pop.stack_alloc.lifetime.*` ops. A value
+    /// begins at each definition of the variable it holds (`var.store`),
+    /// its first and each reassignment, but not at an update in place
+    /// through a reference. An end sits at each point where the
+    /// variable's value dies, its destruction or a move out of it, once
+    /// for all the values that reach that point: one before an `if` each
+    /// of whose arms overwrites it, and one in each arm it dies in while
+    /// another arm still reads it. A parameter's storage and
+    /// a temporary's take one of each.
     StackAllocation {
         dest: Reg,
         name: Option<String>,
         lifetimes: u32,
+        ends: u32,
     },
     /// The `!kgen.pointer` to a read-only copy of `value`, laid out once for
     /// the whole program at the element type of `dest`'s pointer:

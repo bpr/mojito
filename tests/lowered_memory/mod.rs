@@ -70,6 +70,7 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
         dest: slots,
         name: Some("x".into()),
         lifetimes: 1,
+        ends: 1,
     }];
     lowered.extend(
         fields
@@ -100,6 +101,7 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
             dest: storage,
             name: None,
             lifetimes: 1,
+            ends: 1,
         },
         MirInstr::VariantDiscrGep {
             dest: tag_address,

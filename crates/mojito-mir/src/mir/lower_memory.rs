@@ -33,8 +33,9 @@
 
 use crate::mir::{
     ConcreteMir, Const, ErrorSlot, FuncRef, LoweredMir, MirBlock, MirDeclarations, MirFunction,
-    MirInstr, MirPlace, MirProgram, ParameterBinding, Proj, Reg, UseMode, instruction_regions,
-    instruction_regions_mut, instruction_slots, parameter_bindings, place_holds_reference,
+    MirInstr, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg, UseMode,
+    instruction_regions, instruction_regions_mut, instruction_slots, operand_addresses,
+    parameter_bindings, place_holds_reference,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::mlir::PopOp;
@@ -155,6 +156,7 @@ pub fn spill_to_allocation(
             dest: allocation,
             name: None,
             lifetimes: 1,
+            ends: 1,
         },
         MirInstr::PopStore {
             value,
@@ -203,6 +205,7 @@ fn rebind_entry_registers(function: &mut MirFunction, bindings: &[ParameterBindi
                     dest: entry,
                     name: None,
                     lifetimes: 1,
+                    ends: 1,
                 });
                 prologue.push(MirInstr::PopStore {
                     value: fresh,
@@ -246,7 +249,13 @@ fn lower_function(
         named,
         looped,
         definitions,
-    } = declared_here(&function.body, function.n_params, function.error_slot);
+        ends,
+    } = declared_here(
+        &function.body,
+        function.n_params,
+        function.error_slot,
+        &operand_addresses(function, declarations),
+    );
     let in_loop = looped.values().flatten().copied().collect();
     let index_consts = index_constants(&function.body);
     let mut body = std::mem::take(&mut function.body);
@@ -263,6 +272,7 @@ fn lower_function(
             looped,
             in_loop,
             definitions,
+            ends,
             entered: 0,
             addresses: Vec::new(),
             made: HashMap::new(),
@@ -318,6 +328,8 @@ struct Lowering<'a> {
     in_loop: HashSet<VarId>,
     /// How many times the body defines each slot ([`Placement::definitions`]).
     definitions: HashMap<VarId, u32>,
+    /// How many points each slot's value dies at ([`Placement::ends`]).
+    ends: HashMap<VarId, u32>,
     /// How many `comptime for` and `comptime if` ops the lowering has
     /// entered.
     entered: usize,
@@ -386,6 +398,7 @@ impl Lowering<'_> {
                             dest: allocation,
                             name: self.source_name(slot),
                             lifetimes: 1,
+                            ends: 1,
                         });
                         prologue.push(MirInstr::PopStore {
                             value: entry,
@@ -1424,15 +1437,18 @@ impl Lowering<'_> {
     }
 
     /// The allocation of `var`, a slot other than a parameter, whose
-    /// address `dest` holds: its source name, and a value's lifetime per
-    /// definition of the slot, as `CheckLifetimes` brackets each value
-    /// stored in a `lit.var.decl` (one for a slot the body never defines,
-    /// which a call initializes through its address).
+    /// address `dest` holds: its source name, a value's lifetime start per
+    /// definition of the slot and an end per point its value dies, as
+    /// `CheckLifetimes` marks the values stored in a `lit.var.decl` (one
+    /// of each for a slot the body never defines, which a call initializes
+    /// through its address, or never ends, whose value a pointer hands on).
     fn allocation(&self, var: VarId, dest: Reg) -> MirInstr {
+        let count = |counts: &HashMap<VarId, u32>| counts.get(&var).copied().unwrap_or(0).max(1);
         MirInstr::StackAllocation {
             dest,
             name: self.source_name(var),
-            lifetimes: self.definitions.get(&var).copied().unwrap_or(0).max(1),
+            lifetimes: count(&self.definitions),
+            ends: count(&self.ends),
         }
     }
 
@@ -1519,10 +1535,16 @@ fn kgen_pointer(element: Ty) -> Ty {
 /// declared once, and every other use of it
 /// follows that declaration in its block, in that block's later ops or
 /// their regions; beside the slots the body names and those a `comptime
-/// for` body allocates.
-fn declared_here(body: &MirBlock, n_params: usize, error_slot: Option<ErrorSlot>) -> Placement {
+/// for` body allocates. A `deinit` receiver's call ends the slot
+/// `addresses` says it consumes.
+fn declared_here(
+    body: &MirBlock,
+    n_params: usize,
+    error_slot: Option<ErrorSlot>,
+    addresses: &OperandAddresses,
+) -> Placement {
     let mut census = Census::default();
-    census.block(body);
+    census.block(body, addresses);
     // The function names its error slot, which it allocates at entry.
     if let Some(var) = error_slot.and_then(ErrorSlot::var) {
         *census.total.entry(var).or_default() += 1;
@@ -1565,6 +1587,7 @@ fn declared_here(body: &MirBlock, n_params: usize, error_slot: Option<ErrorSlot>
         named: census.total.into_keys().collect(),
         looped,
         definitions: census.definitions,
+        ends: census.ends,
     }
 }
 
@@ -1583,6 +1606,13 @@ struct Placement {
     /// How many `var.store`s define each slot, a reassignment included,
     /// an update in place through a reference not.
     definitions: HashMap<VarId, u32>,
+    /// How many points each slot's value dies at, as drop elaboration
+    /// places its deaths: each destruction of the whole slot and each move
+    /// out of it ([`slot_ended`]). One death ends whatever value reaches
+    /// it, so a slot each arm of an `if` overwrites dies once before the
+    /// `if`, and one an arm overwrites while the other reads it dies in
+    /// that arm too.
+    ends: HashMap<VarId, u32>,
 }
 
 /// A region a slot may be allocated at the start of: a `comptime for`
@@ -1599,6 +1629,8 @@ struct Census {
     declares: HashMap<VarId, usize>,
     /// Each slot's definitions ([`Placement::definitions`]).
     definitions: HashMap<VarId, u32>,
+    /// Each slot's deaths ([`Placement::ends`]).
+    ends: HashMap<VarId, u32>,
     /// Each declaration, with the slot's uses after it in its block.
     declarations: Vec<(VarId, usize)>,
     /// The scopes enclosing the op being counted, outermost first.
@@ -1629,7 +1661,7 @@ impl Census {
     }
 
     /// Count `block`'s slot uses, its regions' included, returning them.
-    fn block(&mut self, block: &MirBlock) -> HashMap<VarId, usize> {
+    fn block(&mut self, block: &MirBlock, addresses: &OperandAddresses) -> HashMap<VarId, usize> {
         let mut per_instruction = Vec::with_capacity(block.instrs.len());
         for instruction in &block.instrs {
             let mut counts: HashMap<VarId, usize> = HashMap::new();
@@ -1654,6 +1686,9 @@ impl Census {
                 MirInstr::DefVar { var, .. } => *self.definitions.entry(*var).or_default() += 1,
                 _ => {}
             }
+            if let Some(var) = slot_ended(instruction, addresses) {
+                *self.ends.entry(var).or_default() += 1;
+            }
             let looping = matches!(instruction, MirInstr::ComptimeFor { .. });
             let entered =
                 (looping || matches!(instruction, MirInstr::ComptimeIf { .. })).then(|| {
@@ -1665,7 +1700,7 @@ impl Census {
                 // stop arm; a `comptime if` what each arm holds.
                 let scope = entered.filter(|_| !looping || at == 0).map(|op| (op, at));
                 self.loops.extend(scope);
-                for (var, count) in self.block(region) {
+                for (var, count) in self.block(region, addresses) {
                     *counts.entry(var).or_default() += count;
                 }
                 if scope.is_some() {
@@ -1685,6 +1720,24 @@ impl Census {
             }
         }
         suffix
+    }
+}
+
+/// The slot whose value `instruction` ends whole, which `CheckLifetimes`
+/// ends there: a `drop.var` or a `var.consume` of it, a move out of it
+/// (`var.use` of a moving mode, a `place.move` of the whole slot), a
+/// `drop.place` or a `deinit` receiver's call (as `addresses` reads it)
+/// of the whole slot.
+fn slot_ended(instruction: &MirInstr, addresses: &OperandAddresses) -> Option<VarId> {
+    let whole =
+        |place: &MirPlace| (place.is_whole_root() && place.through.is_none()).then_some(place.root);
+    match instruction {
+        MirInstr::DropVar { var, .. } | MirInstr::ConsumeVar { var } => Some(*var),
+        MirInstr::UseVar { var, mode, .. } if mode.moves() => Some(*var),
+        MirInstr::MovePlace { place, .. }
+        | MirInstr::DropPlace { place, .. }
+        | MirInstr::MarkDestroyed { place } => whole(place),
+        _ => instruction.consumed_receiver(addresses).and_then(whole),
     }
 }
 

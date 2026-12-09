@@ -2646,6 +2646,7 @@ mod tests {
                 dest: Reg(1),
                 name: None,
                 lifetimes: 1,
+                ends: 1,
             },
             MirInstr::PopStore {
                 value: Reg(0),

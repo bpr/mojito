@@ -518,6 +518,7 @@ impl Rewrite {
                     dest,
                     name,
                     lifetimes,
+                    ends,
                 } => {
                     if let Some(split) = self.splits.get(&dest.0) {
                         out.extend(split.parts.iter().zip(&split.allocations).map(
@@ -525,6 +526,7 @@ impl Rewrite {
                                 dest: *allocation,
                                 name: name.as_ref().map(|name| format!("{name}.{}", part.label)),
                                 lifetimes: *lifetimes,
+                                ends: *ends,
                             },
                         ));
                         continue;

@@ -8892,14 +8892,23 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   a `@no_inline` `mk() -> Error` inlines up to m = 24, as at the pin;
   a `while` loop with a `break` or a `continue` in an `if` up to 19 and
   17); an allocation whose address escapes the body costs a
-  `lit.var.lifetime.start`/`end` pair beside it (`LIFETIME_MARKERS_COST`)
-  for each value it holds, which `lower-memory` counts as the
+  `lit.var.lifetime.start` beside it for each value it holds
+  (`LIFETIME_START_COST`), which `lower-memory` counts as the
   definitions (`var.store`) of the slot it lowers and carries as the
-  allocation's `lifetimes`, so a reassignment costs a pair and an update
-  in place through an inlined `mut self` method does not (R2998: `var y =
+  allocation's `lifetimes`, so a reassignment costs one and an update
+  in place through an inlined `mut self` method none (R2998: `var y =
   x`, `s += h(y)`, `y = s`, `s += h(y)` over a `@no_inline` `h(ref x:
   Int)` prices 11, as at the pin, and `y += 1` in place of `y = s` adds
-  only its operations),
+  only its operations), and a `lit.var.lifetime.end` for each point its
+  value dies (`LIFETIME_END_COST`), which `lower-memory` counts as the
+  slot's whole destructions and moves out of it, as drop elaboration
+  places them, and carries as the allocation's `ends`: one death ends
+  whatever value reaches it, as `CheckLifetimes` ends the variable, so
+  overwriting `y` in both arms of an `if` ends the old value once before
+  the `if`, and reading it in one arm only ends it in each (R3006: `var
+  y = x`, `s += h(y)`, `if x > 0: y = s` `else: y = x`, `s += h(y)`
+  prices 18, and `if x > 0: s += h(y)` after `var y = x` 12, as at the
+  pin),
   a call's `VariadicPack` three plus two for a nonempty `!lit.ref.pack`
   (`VARIADIC_PACK_COST`, `PACK_ELEMENTS_COST`), and its `VariadicList`
   constructor eight (`VARIADIC_LIST_COST`), an empty list's array slot

@@ -2375,6 +2375,7 @@ mod tests {
             dest: Reg(0),
             name: Some("x".into()),
             lifetimes: 1,
+            ends: 1,
         };
         assert!(findings(allocation(), vec![pointer(Ty::int())]).is_empty());
         assert_eq!(findings(allocation(), vec![Ty::int()]).len(), 1);

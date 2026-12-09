@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body whose escaping variable dies at fewer or
+  more points than it is defined is priced as at the pin: `lower-memory`
+  counts the points each slot's value dies at, its destructions and
+  moves out of it, into the allocation's new `ends` (MIR text 1.273), and
+  `inline_cost` charges a `lit.var.lifetime.end` per death apart from a
+  start per value, so overwriting `y` in both arms of an `if` costs one
+  operation less, and reading it in one arm only one more (R3006).
+
 - A plain `@always_inline` body that reassigns a variable whose address
   escapes is priced as at the pin: `lower-memory` counts each definition
   of a slot and carries the count to its allocation (`pop.stack_allocation`'s

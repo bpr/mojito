@@ -278,13 +278,19 @@ const RAISING_CALL_COST: usize = 4;
 
 /// What each value an escaping variable holds costs at the pin beyond its
 /// allocation: the `lit.var.lifetime.start` `CheckLifetimes` puts at its
-/// definition and the `lit.var.lifetime.end` where it dies, so a
-/// reassignment `y = s` costs three with its store, and `y += 1` through
-/// an inlined `__iadd__` only its store. `var y = x` passed to
-/// a `@no_inline` `h(ref x: Int)` that reads it holds four operations
-/// there beside the call, and so does `x` itself, which the call
-/// materializes in a temporary.
-const LIFETIME_MARKERS_COST: usize = 2;
+/// definition, so a reassignment `y = s` costs three with its store and
+/// the end of the value it replaces, and `y += 1` through an inlined
+/// `__iadd__` only its store. `var y = x` passed to a `@no_inline` `h(ref
+/// x: Int)` that reads it holds four operations there beside the call,
+/// and so does `x` itself, which the call materializes in a temporary.
+const LIFETIME_START_COST: usize = 1;
+
+/// What each point an escaping variable's value dies at costs at the pin:
+/// the `lit.var.lifetime.end` `CheckLifetimes` puts there, one for every
+/// value that reaches it, so overwriting `y` in both arms of an `if`
+/// ends its old value once, before the `if`, and reading it in one arm
+/// only ends it in each.
+const LIFETIME_END_COST: usize = 1;
 
 /// What the `VariadicPack` a call builds over its elements' references
 /// costs at the pin: `s += g()` over a `@no_inline` `g[*Ts:

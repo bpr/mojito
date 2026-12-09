@@ -955,17 +955,24 @@ impl Decoder {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 value: self.req(value, fields, "value", Self::constant)?,
             }),
-            "pop.stack_allocation" => Some(MirInstr::StackAllocation {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                name: self
-                    .field(fields, "name")
-                    .ok()
-                    .and_then(|name| self.symbol(name)),
-                lifetimes: match self.field(fields, "lifetimes") {
+            "pop.stack_allocation" => {
+                let lifetimes = match self.field(fields, "lifetimes") {
                     Ok(lifetimes) => self.uint32(lifetimes)?,
                     Err(()) => 1,
-                },
-            }),
+                };
+                Some(MirInstr::StackAllocation {
+                    dest: self.req(value, fields, "dest", Self::reg)?,
+                    name: self
+                        .field(fields, "name")
+                        .ok()
+                        .and_then(|name| self.symbol(name)),
+                    lifetimes,
+                    ends: match self.field(fields, "ends") {
+                        Ok(ends) => self.uint32(ends)?,
+                        Err(()) => lifetimes,
+                    },
+                })
+            }
             "kgen.struct.gep" => Some(MirInstr::StructGep {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 container: self.req(value, fields, "container", Self::reg)?,

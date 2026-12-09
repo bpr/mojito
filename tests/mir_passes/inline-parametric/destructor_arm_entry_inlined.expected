@@ -83,7 +83,7 @@
             instructions: [
               pop.stack_allocation { dest: %r10, name: x },
               pop.store { value: %r9, pointer: %r10 },
-              pop.stack_allocation { dest: %r11, name: d },
+              pop.stack_allocation { dest: %r11, name: d, ends: 2 },
               pop.stack_allocation { dest: %r12, name: n },
               pop.load { dest: %r0, pointer: %r12 },
               pop.load { dest: %r1, pointer: %r10 },

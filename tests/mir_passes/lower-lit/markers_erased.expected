@@ -24,7 +24,7 @@
               pop.store { value: %r22, pointer: %r23 },
               pop.stack_allocation { dest: %r25, name: y },
               pop.stack_allocation { dest: %r26, name: add },
-              pop.stack_allocation { dest: %r24, name: x, lifetimes: 3 },
+              pop.stack_allocation { dest: %r24, name: x, lifetimes: 3, ends: 2 },
               const { dest: %r1, value: int_literal(0) },
               literal.materialize { dest: %r19, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r19] },

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3007**.
+Next free ID: **R3008**.
 
 ## Ordered Work
 
@@ -66,30 +66,28 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3006 `inline_cost` prices a lifetime end per definition of an
-  escaping variable, where `CheckLifetimes` ends a value once where it
-  dies**
+- [ ] **R3007 `inline_cost` prices a call's owned argument as its value,
+  where the pin passes it through a temporary**
 
-  `CheckLifetimes` puts a value's `lit.var.lifetime.end` where it dies
-  on every path, so when each arm of an `if`/`else` overwrites the
-  variable the old value ends once before the `if`. `lower-memory`
-  counts one start and one end per `var.store`
-  (`StackAllocation::lifetimes`), and `inline_cost` prices that end
-  again for each arm.
-  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
-    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
-    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
-    31 less the largest m inlined.
-  - `var y = x`, `s += h(y)`, `if x > 0: y = s` `else: y = x`, `s +=
-    h(y)` over a `@no_inline` `h(ref x: Int) -> Int`: pin 18, Mojito 19.
-  - The same without the first `s += h(y)`: pin 16, Mojito 17.
-  - Agrees already: a reassignment in one arm only (16), one arm
-    reassigning and the other updating in place with `y += 1` (20), and
-    a reassignment in a `while` body (18).
-  - Lever: count the slot's ends separately in `lower-memory`'s census,
-    one per point the variable's value dies on every path, as
-    `CheckLifetimes` places them, and price starts and ends apart.
-  - Found while landing R2998 (2026-12-09).
+  A `@no_inline` callee's `var` parameter takes its argument
+  `owned_in_mem` at the pin, so the caller's first `InlineParametric`
+  holds a temporary for it: an allocation, a store, and its lifetime
+  start and end. `inline_cost` prices the argument as the value alone,
+  four operations under the pin, whether it is copied or moved (`y^`).
+  - Harness: R3006's, with a `@no_inline` `take(var a: Int) -> Int` beside
+    `h(ref x: Int) -> Int`; a price is 31 less the largest m inlined.
+  - `s += take(x)`: pin 6, Mojito 2.
+  - `var y = x`, `s += take(y^)`: pin 6, Mojito 2.
+  - `var y = x`, `s += h(y)`, `s += take(y^)`: pin 13, Mojito 9; with
+    `take(y)` in place of `take(y^)` the pin also prices 13.
+  - `var y = x`, `s += h(y)`, `if x > 0: s += take(y^)` `else: s +=
+    h(y)`: pin 21, Mojito 17.
+  - Agrees already: `_ = y^` (6) and `var z = y^`, `s += z` (8) after
+    `var y = x`, `s += h(y)`.
+  - Lever: price an owned operand of a call as the temporary upstream's
+    caller materializes for it, as a `ref` operand that is no place
+    already is.
+  - Found while landing R3006 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

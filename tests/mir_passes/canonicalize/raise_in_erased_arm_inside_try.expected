@@ -23,8 +23,8 @@
               const { dest: %r17, value: int(0) },
               pop.stack_allocation { dest: %r10, name: x },
               pop.store { value: %r9, pointer: %r10 },
-              pop.stack_allocation { dest: %r11, name: s },
-              pop.stack_allocation { dest: %r12, name: e, lifetimes: 2 },
+              pop.stack_allocation { dest: %r11, name: s, ends: 2 },
+              pop.stack_allocation { dest: %r12, name: e, lifetimes: 2, ends: 1 },
               pop.stack_allocation { dest: %r13 },
               try { label: try0, error: present(%r12), results: [], body: [bb0 { instructions: [pop.load { dest: %r1, pointer: %r10 }, pop.store { value: %r1, pointer: %r11 }, call { dest: %r2, func: fail, raises: present(raises { type: struct_type { name: Error, arguments: [] }, flag: %r5, error: %r13 }), args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }, if { results: [], condition: %r5, then: [bb0 { instructions: [pop.load { dest: %r6, pointer: %r13 }, pop.store { value: %r6, pointer: %r12 }], terminator: try.raise { label: try0, values: [] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }], terminator: try.yield { values: [] } }], handler_arguments: [], handler: present([bb0 { instructions: [pointer.convert { dest: %r16, value: %r12 }, pointer.destroy { dest: %r18, pointer: %r16, index: %r17, element: struct_type { name: Error, arguments: [] } }], terminator: try.yield { values: [] } }]), else_arguments: [], orelse: absent }
             ],
