@@ -22,9 +22,8 @@
 //! ([`MirInstr::would_be_trivially_dead`]), repeated until nothing changes.
 //! A `call.indirect` whose callee is defined once by a function constant
 //! or a closure becomes a direct call of that
-//! function, its captured places prepended to the arguments or its
-//! storage the receiver, as KGEN's `CallParamOp` and `CallIndirectOp`
-//! canonicalizers fold a known callee.
+//! function, its captured places prepended to the arguments, as KGEN's
+//! `CallParamOp` and `CallIndirectOp` canonicalizers fold a known callee.
 //! A `drop.reg` of a register holding no owned value (a closure, or a
 //! type an instantiation made one whose destruction runs no code) goes
 //! first, as upstream tracks no
@@ -721,13 +720,7 @@ fn fold_known_callees(function: &mut MirFunction, declarations: &MirDeclarations
             if let Some((callee, declaration)) =
                 folded_callee(&instruction, &callees, function, declarations)
             {
-                instructions.extend(direct_call(
-                    &mut instruction,
-                    callee,
-                    declaration,
-                    function,
-                    declarations,
-                ));
+                instructions.extend(direct_call(&mut instruction, callee, declaration, function));
                 folded += 1;
             }
             instructions.push(instruction);
@@ -756,12 +749,11 @@ impl KnownCallee {
 
 /// The known callee a `call.indirect` through one of `callees` folds to,
 /// with its declaration, when a direct call binds its operands as the
-/// indirect call did: the target declares no compile-time parameters or
-/// collectors, the closure's captures are its storage, which a closure's
-/// method reads as `self`, or its leading parameters, each a reference to
-/// its captured place's type, the rest are the callee's function type
-/// (upstream's `verifyCallOp` agreement), which the call's operands bind
-/// position by position.
+/// indirect call did: the target is no method and declares no
+/// compile-time parameters or collectors, the closure's captures are its
+/// leading parameters, each a reference to its captured place's type, and
+/// the rest are the callee's function type (upstream's `verifyCallOp`
+/// agreement), which the call's operands bind position by position.
 fn folded_callee<'c, 'd>(
     instruction: &MirInstr,
     callees: &'c HashMap<u32, KnownCallee>,
@@ -781,22 +773,16 @@ fn folded_callee<'c, 'd>(
     let known = callees.get(&callee.0)?;
     let declaration = declarations.function(&known.name)?;
     let contract = function.reg_types.get(&callee.0)?.as_func()?;
-    let (captures_bind, leading) = if declaration.is_closure_method() {
-        let reads_storage = matches!(known.captures.as_slice(), [storage] if storage.ty.is_some())
-            && declaration.receiver_convention.is_none()
-            && !declaration.returns_reference;
-        (reads_storage, 0)
-    } else {
-        let captures_bind = known.captures.iter().enumerate().all(|(index, place)| {
-            declaration.ref_params.get(index) == Some(&true)
-                && place
-                    .ty
-                    .as_ref()
-                    .is_some_and(|ty| declaration.param_types.get(index) == Some(ty))
-        });
-        (captures_bind, known.captures.len())
-    };
+    let leading = known.captures.len();
+    let captures_bind = known.captures.iter().enumerate().all(|(index, place)| {
+        declaration.ref_params.get(index) == Some(&true)
+            && place
+                .ty
+                .as_ref()
+                .is_some_and(|ty| declaration.param_types.get(index) == Some(ty))
+    });
     let binds = captures_bind
+        && !declaration.has_receiver
         && declaration.argument_binders().next().is_none()
         && param_arg_regs.is_empty()
         && instantiated_args.is_empty()
@@ -813,20 +799,13 @@ fn folded_callee<'c, 'd>(
 
 /// Rewrite the `call.indirect` `instruction` into the direct call of
 /// `callee`, declared as `declaration`, returning the reads of its
-/// captured places the call now takes first: their addresses, or a
-/// closure method's storage.
-///
-/// A closure's method is called on its storage, passed as an immutable
-/// reference to its place when memory-only, as a capture-list `def` called
-/// by name is; any other
-/// target takes each captured place as a leading reference argument, with
-/// the access its parameter makes to it.
+/// captured places' addresses the call now takes first, each a leading
+/// reference argument with the access its parameter makes to it.
 fn direct_call(
     instruction: &mut MirInstr,
     callee: &KnownCallee,
     declaration: &MirFunctionDeclaration,
     function: &mut MirFunction,
-    declarations: &MirDeclarations,
 ) -> Vec<MirInstr> {
     let MirInstr::CallIndirect {
         dest,
@@ -839,59 +818,15 @@ fn direct_call(
         return Vec::new();
     };
     let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
-    let mut loads = Vec::with_capacity(callee.captures.len());
+    let mut addresses = Vec::with_capacity(callee.captures.len());
     let mut operands = Vec::with_capacity(callee.captures.len());
+    // Each captured place binds a reference parameter, so the call passes
+    // its address, as upstream's `lit.call` takes a `!lit.ref` of it.
     for place in &callee.captures {
         let Some(ty) = place.ty.clone() else {
             continue;
         };
-        let load = fresh_register(function, ty, span.as_ref());
-        loads.push(MirInstr::LoadPlace {
-            dest: load,
-            place: place.clone(),
-        });
-        operands.push((load, place));
-    }
-    if declaration.is_closure_method()
-        && let [(recv, storage)] = operands.as_slice()
-    {
-        let memory_only = storage
-            .ty
-            .as_ref()
-            .is_some_and(|ty| !declarations.register_passable(ty));
-        // A memory-only storage's `read self` takes its address, as
-        // upstream's `lit.call` takes a `!lit.ref` of it.
-        if memory_only
-            && let Some(handle) = mojito_mir::mir::mir_place_handle_ty(
-                storage,
-                function.binds_reference(storage.root),
-                Some(mojito_types::origin::Mutability::Immutable),
-            )
-        {
-            function.reg_types.insert(recv.0, handle);
-            loads[0] = MirInstr::MakeRef {
-                dest: *recv,
-                place: (*storage).clone(),
-            };
-        }
-        // The closure method's call passes its storage as the receiver,
-        // operand 0, as upstream's `kgen.call` of a method passes `self`.
-        *instruction = MirInstr::Call {
-            dest: *dest,
-            func: FuncRef(SymbolRef::new(callee.name.clone())),
-            raises: raises.take(),
-            args: std::iter::once(*recv).chain(args.drain(..)).collect(),
-            capture_accesses: std::mem::take(capture_accesses),
-            param_arg_regs: Vec::new(),
-            receiver: None,
-            instantiated_args: Vec::new(),
-            spread: None,
-        };
-        return loads;
-    }
-    // Each captured place binds a reference parameter, so the call passes
-    // its address, as upstream's `lit.call` takes a `!lit.ref` of it.
-    for ((address, place), load) in operands.iter().zip(&mut loads) {
+        let address = fresh_register(function, ty, span.as_ref());
         if let Some(handle) = mojito_mir::mir::mir_place_handle_ty(
             place,
             function.binds_reference(place.root),
@@ -899,10 +834,11 @@ fn direct_call(
         ) {
             function.reg_types.insert(address.0, handle);
         }
-        *load = MirInstr::MakeRef {
-            dest: *address,
-            place: (*place).clone(),
-        };
+        addresses.push(MirInstr::MakeRef {
+            dest: address,
+            place: place.clone(),
+        });
+        operands.push((address, place));
     }
     let mut accesses = std::mem::take(capture_accesses);
     for (index, (_, place)) in operands.iter().enumerate() {
@@ -925,7 +861,7 @@ fn direct_call(
         raises: raises.take(),
         args: operands
             .iter()
-            .map(|(load, _)| *load)
+            .map(|(address, _)| *address)
             .chain(args.drain(..))
             .collect(),
         capture_accesses: accesses,
@@ -934,7 +870,7 @@ fn direct_call(
         instantiated_args: Vec::new(),
         spread: None,
     };
-    loads
+    addresses
 }
 
 /// The origin path a capture access names for `place`: its leading field

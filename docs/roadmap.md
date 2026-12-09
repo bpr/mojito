@@ -66,47 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R1469 The inliner binds no function value passed to a run-time
-  `def(...)` parameter**
-
-  A `nodebug` callee taking a run-time `def(...)` parameter is never
-  inlined at a call passing it a function or a closure, where upstream's
-  inliner substitutes the value for the parameter.
-  - `MirDeclarations::drop_runs_no_code` (`mojito-mir/src/mir.rs`) answers
-    false for every `TyKind::Func`, so `Inliner::bindings`
-    (`analysis/inline_parametric.rs`) finds no `read` binding for a
-    function constant or a closure of reference captures, though neither
-    destroys anything.
-  - A closure argument's `capture_accesses` are refused too: only a
-    compile-time callable binder's closure is one `instantiated_callee`
-    accepts (`accessed_through`).
-  - So `canonicalize` never sees the call through the parameter, and its
-    fold of a call through a closure of reference captures is reached
-    only by a compile-time callable binder.
-  - Probe: `run_thin(double, 2)` over `@always_inline("nodebug") def
-    run_thin(f: def(Int) thin -> Int, x: Int) -> Int` keeps its call in
-    concrete MIR, even with `f` unused.
-  - Probe: `apply(double, 5)` over `@always_inline def apply[F: def(Int)
-    -> Int](f: F, x: Int) -> Int: return f(x)` keeps its call (`mojito opt
-    --pass inline-parametric` over pipeline-off `emit-mir`); once inlined,
-    the bound's `__call__` requirement call on `double`'s inflated type
-    folds to `double`'s direct call (`direct_from_inflated_bound_call`). `apply(Counter(10), 5)` keeps
-    its call too, `Inliner::inlined_blocks` declining it, where
-    `witness_of` would fold the call to `Counter.__call__`.
-  - Probe: `run_it(get, 1)` over `@always_inline("nodebug") def
-    run_it[F: def(Int) -> Int](f: F, x: Int) -> Int: return f(x)` and a
-    capture-list `def get(y: Int) {k} -> Int` keeps its call; once
-    inlined, `canonicalize` folds the call through the closure to
-    `get`'s method call on its storage
-    (`tests/mir_passes/canonicalize/indirect_closure_storage.mir`).
-  - That case's input no longer loads ("closure environment … binds
-    neither a leading reference parameter nor a leading `read` one");
-    rebuild it and re-bless its `.expected`, which predates R1837's
-    storage `literal.materialize` and `struct.create` pair.
-  - Found while landing R1345 (2026-10-26).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2057 `automatic-inline` prices `String(call_location())` far
   above the pin's bound, so it keeps a call the pin inlines**
 

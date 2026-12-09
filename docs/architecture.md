@@ -8758,14 +8758,18 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   prepends a `create_closure`'s captures: each captured place is a
   `ref.make` before the call, passed as a leading operand with a
   `capture_accesses` entry its parameter's `param_writes` decides, as a
-  direct call of a storage-less nested body passes it; a closure over a
-  capture-list `def`'s storage becomes the `call.method` of the storage's
-  method on that storage, as a call of the `def` by name is
-  (`indirect_closure_storage.mir`). Its `drop.reg`, when its last
-  reader, goes with it, since a closure of references destroys nothing.
-  A closure holding a lambda's moved storage keeps the indirect call
-  (R1434). A closure stored in a slot reaches the fold once `mem-2-reg`
-  promotes the slot through the call (R1344). Then, until nothing
+  direct call of a storage-less nested body passes it. Its `drop.reg`,
+  when its last reader, goes with it, since a closure of references
+  destroys nothing. A method is never the target: a capture-list `def`
+  or a lambda with storage is that storage struct as a value, never a
+  `closure.make` (the verifier refuses one of a receiver-taking target),
+  so a call through it is already the storage's `__call__` method call,
+  which an inlined callable binder hands on as it is, while a function an
+  inlined callee's run-time `def(...) thin` parameter binds is the
+  `const function` this fold reaches
+  (`tests/mir_passes/inline-parametric/lowered_function_value_arguments.mir`).
+  A closure stored in a slot reaches the fold once `mem-2-reg`
+  promotes the slot through the call. Then, until nothing
   changes, it erases each instruction whose results nothing reads and
   that `MirInstr::would_be_trivially_dead` declares free of effects but
   reading (MLIR's `wouldOpBeTriviallyDead`): constants, literal

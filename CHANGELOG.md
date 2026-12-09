@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `inline-parametric` inlines a `nodebug` callee passed a function value,
+  as upstream's inliner substitutes it: `run_thin(double, 2)` over a
+  run-time `def(Int) thin -> Int` parameter, and `run_it(get, 1)` over a
+  callable binder passed a capture-list `def`, whose call through the
+  bound is the storage's `__call__`
+  (`tests/mir_passes/inline-parametric/lowered_function_value_arguments.mir`).
+  `canonicalize` no longer carries a fold for a `closure.make` over a
+  closure's storage, which the verifier refuses (R1469).
 - A `def(...) thin` function value is register-passable trivial
   (`MirDeclarations::copy_is_identity`), as the pin's `conforms_to`
   answers: `canonicalize` forwards its copies and turns an `if` choosing
