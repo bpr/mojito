@@ -252,9 +252,9 @@ fn name_spliced_lifecycles(function: &mut MirFunction, declarations: &MirDeclara
     lower_copies_and_moves(function, &|name| declarations.function(name), true);
 }
 
-/// What a loop costs at the pin beyond its test and body: the pin keeps a
-/// body of five `while s < x: s += x` loops and inlines one of four.
-const LOOP_COST: usize = 4;
+/// What a reached `continue` of a `comptime for` costs beyond its body,
+/// where the pin prices the body times an estimated trip count.
+const COMPTIME_CONTINUE_COST: usize = 4;
 
 /// What raising costs a body with no raise out of it at the pin: `pass`
 /// in a raising body holds two operations more there than in a
@@ -262,10 +262,11 @@ const LOOP_COST: usize = 4;
 const RAISES_COST: usize = 2;
 
 /// What a raising call costs at the pin beyond the call and the `if` on
-/// its flag: `_ = h(x)` over a raising `@no_inline` `h` holds six
-/// operations more there, in a `try` or out of a raising body, than the
-/// same call of a non-raising `h` and an `if`.
-const RAISING_CALL_COST: usize = 6;
+/// its flag with its arms' terminators: `_ = h(x)` over a raising
+/// `@no_inline` `h` holds seven operations more there, in a `try` or out
+/// of a raising body, than the same call of a non-raising `h`, three of
+/// them that `if` and its two terminators.
+const RAISING_CALL_COST: usize = 4;
 
 /// What an escaping variable costs at the pin beyond its allocation: the
 /// `lit.var.lifetime.start` `CheckLifetimes` puts at its definition and
@@ -781,11 +782,11 @@ fn peel_refs(ty: &Ty) -> &Ty {
 }
 
 /// How many `continue`s of `block`, a structured body, are reached, each
-/// the back edge lowering makes of it.
-fn structured_back_edges(block: &MirBlock) -> usize {
+/// the back edge lowering makes of it: a loop's, then a `comptime for`'s.
+fn structured_back_edges(block: &MirBlock) -> (usize, usize) {
     let mut walk = ContinueWalk::default();
     walk.region(block);
-    walk.continues
+    (walk.continues, walk.comptime_continues)
 }
 
 /// The walk [`structured_back_edges`] counts with: the frames enclosing
@@ -795,6 +796,7 @@ fn structured_back_edges(block: &MirBlock) -> usize {
 struct ContinueWalk {
     frames: Vec<(RegionFrame, bool, bool)>,
     continues: usize,
+    comptime_continues: usize,
 }
 
 impl ContinueWalk {
@@ -810,8 +812,10 @@ impl ContinueWalk {
             return false;
         }
         if let Some((target, resume)) = region_exit(&block.term) {
-            if resume && matches!(target, RegionFrame::Loop(_) | RegionFrame::ComptimeFor) {
-                self.continues += 1;
+            match target {
+                RegionFrame::Loop(_) if resume => self.continues += 1,
+                RegionFrame::ComptimeFor if resume => self.comptime_continues += 1,
+                _ => {}
             }
             if let Some((_, left, resumed)) = self
                 .frames
@@ -2257,7 +2261,7 @@ mod tests {
             (match_to_orelse, 1),
         ] {
             let function = body(blocks);
-            assert_eq!(structured_back_edges(&function.body), edges);
+            assert_eq!(structured_back_edges(&function.body), (edges, 0));
         }
     }
 }

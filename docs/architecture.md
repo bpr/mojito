@@ -8662,18 +8662,21 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   a call in such a condition), `RemoveUnusedResults` drops unread results,
   `EmptyIfToSelect` turns an `if` without elifs whose arms hold only
   their `yield` into one `pop.select` per result and removes it,
+  `IfToSelect` does so for an `if` of one result whose arms each hold at
+  most one pure op (`isPure`: speculatable, not `kgen.variant.get`)
+  yielding it, hoisting those ops before the `pop.select` (R2078),
   `IfYieldSelect` turns a result of an elif-free `if` whose arms
   both yield a value defined once outside the `if` into a `pop.select`
   after the `if`, which keeps its
-  effects without that result (both patterns select only a result
+  effects without that result (the three patterns select only a result
   `MirDeclarations::copy_is_identity` accepts, the type `pop.select`
   carries, and read the condition's `!kgen.scalar<bool>` storage through
   a `field.get _mlir_value` of a `Bool`, or `pop.cast_from_builtin` of an
   `i1`, as `_select_register_value` spells it; an `if` with elifs keeps
   its branch, as at the pin, `tests/mir_passes/canonicalize/empty_if_to_select*.mir`,
-  `if_yield_select*.mir`; neither folds a raising instruction's error
-  region, whose `if` hands its error on, `error_region_kept.mir`; the pin's `IfToSelect`, whose match its binary
-  does not show, is R2078),
+  `if_to_select*.mir`, `if_yield_select*.mir`; none folds a raising
+  instruction's error region, whose `if` hands its error on,
+  `error_region_kept.mir`),
   `RemoveDeadLoop` removes a loop whose body only breaks, its results
   replaced by the values the break carries and its arguments by its
   operands, `RemoveUnusedLoopResults` drops an unread loop result with its
@@ -8693,7 +8696,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   pattern has its own `--timings` counter (`removed_static_conditions`,
   `propagated_conditions`, `hoisted_unconditional_exits`,
   `hoisted_conditional_returns`, `hoisted_yield_results`,
-  `removed_unused_results`, `empty_ifs_to_selects`, `if_yield_selects`,
+  `removed_unused_results`, `empty_ifs_to_selects`, `ifs_to_selects`,
+  `if_yield_selects`,
   `removed_dead_loops`,
   `removed_unused_loop_results`, `removed_unused_loop_args`,
   `removed_unused_try_results`, `removed_unused_try_args`,
@@ -8813,7 +8817,13 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   upstream's `ParamAssertOp::canonicalize` erases a `kgen.param.assert`
   that holds, so no checked assertion an inlined body leaves splits a
   store from its load; a false one stays for the elaborator
-  (`true_assert_erased.mir`).
+  (`true_assert_erased.mir`). Upstream's `StoreOp::canonicalize` erases a
+  `pop.store` of a value whose type is recursively empty (a zero-size
+  array, or a struct of such fields) or of an uninitialized constant
+  (R2996, `lowered_zero_size_store_erased.mir`). The function's error slot counts
+  as read once per raise out of the function
+  (`mir::function_register_reads`), as it is upstream's error argument,
+  so its allocation outlives the erasure of every store into it.
   Its `--timings` counters are `folded_constants`, `forwarded_copies`,
   `folded_callees`, and `erased_instructions`.
 - **`inline-parametric` opens the second round and runs again in the third**
@@ -8838,15 +8848,28 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   of n `s += x` over `var s = 1` returning `call_location().line()`
   inlines up to n = 43, and `loc.line() + loc.column()` up to 41, as at
   the pin); an `if` costs one
-  plus one per `elif`, each reached `continue` four (the private
-  `structured_back_edges` counts them), a `try` four beside its parts, a
-  raising instruction six beyond its call and the `if` on its flag and
-  one more when the body reads its result (`RAISING_CALL_COST`: the
-  `ByRefError` upstream's throwing call passes and the error flag it
-  gives, and the success path's read of its result), each raise out of
-  the function (`lit.error_return`) one, the function's error slot
-  nothing, as it is upstream's error argument, and a raising body with no
-  such raise two; an allocation whose address escapes the body costs its
+  plus one per `elif` and one per arm's terminator (a yield, `break`, or
+  raise to a handler), a runtime loop one and each reached `continue` one
+  (the private `structured_back_edges` counts them), each of a `comptime
+  for` four (`COMPTIME_CONTINUE_COST`), a `try` four beside its parts, a
+  raising instruction four beyond its call and the `if` on its flag with
+  its two terminators and one more when the body reads its result
+  (`RAISING_CALL_COST`: the `ByRefError` upstream's throwing call passes
+  and the error flag it gives, and the success path's read of its
+  result), storing a call's memory-only result into an error slot
+  nothing, as the call writes it in place through its `ByRefResult`, but
+  for an error a raise edge converts, which upstream builds and then
+  stores; each
+  raise out of the function one, its `hlcf.return %true`, the function's
+  error slot nothing, as it is upstream's error argument, a raising body
+  returning a value one more for its `ByRefResult` store, and the `true`
+  and `false` flags its exits return what `HoistConditionalReturn` and
+  `IfYieldSelect` leave of them (none for one raise ending an arm of an
+  `if` in the body, one for more, both for a raise anywhere else), and a
+  raising body with no such raise two (R2996: `if x < 0: raise mk()` over
+  a `@no_inline` `mk() -> Error` inlines up to m = 24, as at the pin;
+  a `while` loop with a `break` or a `continue` in an `if` up to 19 and
+  17); an allocation whose address escapes the body costs its
   `lit.var.lifetime.start`/`end` pair beside it (`LIFETIME_MARKERS_COST`),
   a call's `VariadicPack` three plus two for a nonempty `!lit.ref.pack`
   (`VARIADIC_PACK_COST`, `PACK_ELEMENTS_COST`), and its `VariadicList`

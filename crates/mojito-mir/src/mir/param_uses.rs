@@ -54,8 +54,8 @@ use crate::mir::verify::{
 };
 use crate::mir::{
     ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-    MirParamArg, MirPlace, MirSubscriptArg, MirTerm, Reg, TyArg, UseMode, count_register_reads,
-    destroyed_structs, instruction_regions, instruction_regions_mut, instruction_slots,
+    MirParamArg, MirPlace, MirSubscriptArg, MirTerm, Reg, TyArg, UseMode, destroyed_structs,
+    function_register_reads, instruction_regions, instruction_regions_mut, instruction_slots,
     instruction_subscript_call, loop_breaks_mut, matched_parameter_arguments, receiver_value_ty,
     supplied_parameter_arguments,
 };
@@ -395,11 +395,11 @@ pub fn erase_forward_chains(
     let mut erased = HashSet::new();
     let mut forwarded: Vec<u32> = original
         .iter()
-        .zip(register_reads(function))
+        .zip(function_register_reads(function))
         .map(|(before, after)| before.saturating_sub(after))
         .collect();
     loop {
-        let reads = register_reads(function);
+        let reads = function_register_reads(function);
         let before = erased.len();
         let MirFunction {
             body: blocks,
@@ -515,7 +515,7 @@ pub fn erase_forward_chains(
 /// reference. Neither then names
 /// a parameter an instance removed.
 pub fn retire_unnamed_storage(function: &mut MirFunction) {
-    let reads = register_reads(function);
+    let reads = function_register_reads(function);
     let mut defined: HashSet<u32> = function.entry_regs.iter().map(|reg| reg.0).collect();
     defined_registers(&function.body, &mut defined);
     function.reg_types.retain(|reg, _| {
@@ -705,13 +705,6 @@ pub const fn slot_marker(instruction: &MirInstr) -> Option<VarId> {
     }
 }
 
-/// How many times `function`'s body reads each of its registers.
-pub fn register_reads(function: &mut MirFunction) -> Vec<u32> {
-    let mut reads = vec![0_u32; function.n_regs as usize];
-    count_register_reads(&mut function.body, &mut reads);
-    reads
-}
-
 /// The type of the receiver a call of a struct member runs on.
 ///
 /// That is the value a method call's receiver operand passes (the
@@ -868,7 +861,7 @@ fn removed_forwards_view<'a>(
         return None;
     }
     let mut view = function.clone();
-    let original = register_reads(&mut view);
+    let original = function_register_reads(&mut view);
     let mut discounted = BTreeSet::new();
     drop_removed_arguments(
         &mut view.body,
@@ -2702,7 +2695,7 @@ mod tests {
     }
 
     fn erase(function: &mut MirFunction, module_scope: bool) -> HashSet<u32> {
-        let original = register_reads(function);
+        let original = function_register_reads(function);
         erase_forward_chains(
             function,
             &MirDeclarations::default(),

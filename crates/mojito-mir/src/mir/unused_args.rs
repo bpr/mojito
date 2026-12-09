@@ -9,12 +9,12 @@
 //! as unused as a borrowed one.
 
 use crate::mir::call_defaults::erase_unpassed_defaults;
-use crate::mir::param_uses::{erase_forward_chains, register_reads};
+use crate::mir::param_uses::erase_forward_chains;
 use crate::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirSubscriptArg,
-    MirSubscriptCall, Reg, SlotParameter, dunder_method_call, instruction_regions,
-    instruction_regions_mut, instruction_slots, instruction_subscript_call,
+    MirSubscriptCall, Reg, SlotParameter, dunder_method_call, function_register_reads,
+    instruction_regions, instruction_regions_mut, instruction_slots, instruction_subscript_call,
     instruction_subscript_call_mut, operator_method, retire_parameters, store_operands,
     subscript_store_call, table_member, terminator_regs,
 };
@@ -606,7 +606,7 @@ fn argument_forwards_view<'a>(
         return None;
     }
     let mut view = function.clone();
-    let original = register_reads(&mut view);
+    let original = function_register_reads(&mut view);
     let mut discounted = BTreeSet::new();
     let mut dropped = BTreeSet::new();
     drop_removed_operands(

@@ -79,8 +79,8 @@
 //! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Arguments, CallableArgument, Callees, LIFETIME_MARKERS_COST, LOOP_COST, Owner,
-    PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST, ReturnExit, Returned,
+    Admission, Arguments, COMPTIME_CONTINUE_COST, CallableArgument, Callees, LIFETIME_MARKERS_COST,
+    Owner, PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST, ReturnExit, Returned,
     TRY_COST, VARIADIC_LIST_COST, VARIADIC_PACK_COST, carried_values, extend_source_locations,
     instantiated, merge_callee_removals, owner_instance, peel_refs, record_lowered_callees,
     reduced_generator, references_and_returns, result_of, retype_reference_results,
@@ -434,12 +434,16 @@ fn inline_direct_call(
 /// creation or field read of a register-passable struct of one field,
 /// which upstream's lowering flattens to that field
 /// (`SingletonTypeHelper`), nor a region op but an `if`, one more per
-/// `elif`, and a `try`. A `kgen.source_loc` costs nothing, nor does a
-/// field read of its `(line, column, file)` tuple, which upstream's op
-/// gives as three results ([`source_loc_values`]): the pin's count of a
-/// body building a `SourceLocation` leaves the op out beyond the
-/// `pop.cast_from_builtin` each `Int` field takes. Each reached `continue`
-/// costs [`LOOP_COST`].
+/// `elif`, a loop, and a `try`. Each arm of an `if` costs its terminator,
+/// a yield, `break`, or raise to a handler, as upstream counts its
+/// `hlcf.yield`, `hlcf.break`, and `hlcf.raise`; a raise out of the
+/// function and a `continue` are priced below. A `kgen.source_loc` costs
+/// nothing, nor does a field read of its `(line, column, file)` tuple,
+/// which upstream's op gives as three results ([`source_loc_values`]):
+/// the pin's count of a body building a `SourceLocation` leaves the op out
+/// beyond the `pop.cast_from_builtin` each `Int` field takes. Each reached
+/// `continue` costs one, its `hlcf.continue`, and each of a `comptime for`
+/// [`COMPTIME_CONTINUE_COST`].
 ///
 /// An allocation left in the cleaned body is a variable whose address
 /// escapes, upstream's `lit.var.decl`, which costs
@@ -450,17 +454,24 @@ fn inline_direct_call(
 /// [`PACK_ELEMENTS_COST`] more when it holds an element, beside its
 /// elements' references. Its `VariadicList` costs [`VARIADIC_LIST_COST`]
 /// beyond the constructor's body here, and the zero-size array an empty
-/// one is built over costs only its constant, as upstream passes a null
-/// reference there.
+/// one is built over costs only the null reference upstream passes there,
+/// one constant.
 ///
 /// A raising instruction costs [`RAISING_CALL_COST`] beyond its call and
 /// the `if` on its flag, and one more when the body reads its result, as
 /// upstream's throwing call passes its `ByRefError` and gives its error
 /// flag, and the pin's cleanup keeps the success path's read of its result
-/// only when something uses it. Each raise out of the function
-/// (`lit.error_return`) costs one, and the function's error slot nothing,
-/// as it is upstream's error argument; a raising body with no such raise
-/// costs [`RAISES_COST`] instead.
+/// only when something uses it. Storing a call's memory-only result into
+/// an error slot costs nothing, as upstream's call writes it there in
+/// place through its `ByRefResult`, except in a raising instruction's
+/// error region ([`in_place_results`]).
+///
+/// Each raise out of the function costs one, its `hlcf.return %true`, and
+/// the function's error slot nothing, as it is upstream's error argument.
+/// A raising body that returns a value costs one more, the store into its
+/// `ByRefResult`, and the `true` and `false` flags its exits return cost
+/// what [`exit_flags`] leaves of them. A raising body with no raise out of
+/// it costs [`RAISES_COST`] instead.
 pub(super) fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) -> usize {
     let mut facts = BodyFacts::default();
     source_loc_values(&callee.body, &mut facts.located);
@@ -472,17 +483,25 @@ pub(super) fn inline_cost(callee: &MirFunction, declarations: &MirDeclarations) 
         .collect();
     handler_error_slots(&callee.body, &mut error_slots);
     allocation_addresses(&callee.body, callee, &error_slots, &mut facts);
+    facts.error_slots = error_slots.iter().map(|slot| slot.0).collect();
+    in_place_results(&callee.body, (callee, declarations), &mut facts.in_place);
     let error_returns = error_returns(&callee.body);
+    let (loop_continues, comptime_continues) = structured_back_edges(&callee.body);
     block_cost(
         &callee.body,
         (callee, declarations),
         &facts,
         &mut BTreeSet::new(),
-    ) + LOOP_COST * structured_back_edges(&callee.body)
-        + if callee.raises && error_returns == 0 {
-            RAISES_COST
-        } else {
-            error_returns
+    ) + loop_continues
+        + COMPTIME_CONTINUE_COST * comptime_continues
+        + match (callee.raises, error_returns) {
+            (false, _) => error_returns,
+            (true, 0) => RAISES_COST,
+            (true, _) => {
+                error_returns
+                    + usize::from(callee.ret_ty.as_ref().is_some_and(|ty| !ty.is_none_type()))
+                    + exit_flags(&callee.body, error_returns)
+            }
         }
 }
 
@@ -1082,6 +1101,11 @@ fn renumber(block: &mut MirBlock, map: &[Reg]) {
     }
 }
 
+/// The key [`block_cost`] counts the null reference an empty
+/// `VariadicList` is built over by, one constant however many lists share
+/// it.
+const NULL_REFERENCE: &str = "null reference";
+
 /// What the instructions of `block`, a body of `callee`, and its regions
 /// cost ([`inline_cost`]), beside `facts`, what the pricing reads of
 /// `callee`'s body, and `constants`, the constant values counted so far.
@@ -1100,12 +1124,17 @@ fn block_cost(
                 MirInstr::StackAllocation { dest, .. } if facts.allocations.contains(&dest.0) => {
                     1 + LIFETIME_MARKERS_COST
                 }
-                MirInstr::StackAllocation { dest, .. }
-                    if Some(*dest) == error_slot || facts.empty_lists.contains(&dest.0) =>
+                MirInstr::StackAllocation { dest, .. } if Some(*dest) == error_slot => 0,
+                MirInstr::StackAllocation { dest, .. } if facts.empty_lists.contains(&dest.0) => {
+                    usize::from(constants.insert(NULL_REFERENCE.to_owned()))
+                }
+                MirInstr::PopStore { pointer, .. } if facts.empty_lists.contains(&pointer.0) => 0,
+                MirInstr::PopStore { value, pointer }
+                    if facts.error_slots.contains(&pointer.0)
+                        && facts.in_place.contains(&value.0) =>
                 {
                     0
                 }
-                MirInstr::PopStore { pointer, .. } if facts.empty_lists.contains(&pointer.0) => 0,
                 MirInstr::Const { k, .. } => usize::from(constants.insert(format!("{k:?}"))),
                 MirInstr::MakeStruct { dest, .. } if variadic_list(callee.0, *dest) => {
                     VARIADIC_LIST_COST
@@ -1126,12 +1155,24 @@ fn block_cost(
                 | MirInstr::PointerConvert { .. }
                 | MirInstr::PointerBitcast { .. }
                 | MirInstr::ComptimeAssert { .. }
-                | MirInstr::Loop { .. }
                 | MirInstr::ComptimeIf { .. }
                 | MirInstr::ComptimeFor { .. }
                 | MirInstr::Match { .. } => 0,
                 MirInstr::Try { .. } => TRY_COST,
-                MirInstr::If { elifs, .. } => 1 + elifs.len(),
+                MirInstr::If {
+                    then,
+                    elifs,
+                    orelse,
+                    ..
+                } => {
+                    1 + elifs.len()
+                        + arm_exit_cost(then)
+                        + elifs
+                            .iter()
+                            .map(|elif| arm_exit_cost(&elif.then))
+                            .sum::<usize>()
+                        + arm_exit_cost(orelse)
+                }
                 _ => 1,
             };
             own + raise_edge_cost(instruction, &facts.reads)
@@ -1141,6 +1182,14 @@ fn block_cost(
                     .sum::<usize>()
         })
         .sum()
+}
+
+/// What the terminator ending `arm`, an `if` arm, costs ([`inline_cost`]).
+const fn arm_exit_cost(arm: &MirBlock) -> usize {
+    match arm.term {
+        MirTerm::ErrorReturn | MirTerm::Continue { .. } => 0,
+        _ => 1,
+    }
 }
 
 /// What `instruction` costs for its raise edge, beyond its call and the
@@ -1185,6 +1234,73 @@ fn error_returns(block: &MirBlock) -> usize {
             .sum::<usize>()
 }
 
+/// Add to `out` the result of each direct call of `block` and its regions,
+/// a body of `callee`, whose type is not register-passable, except in a
+/// raising instruction's error region: upstream's call takes such a
+/// result's storage as its `ByRefResult` argument, so a `raise` of it
+/// stores into the error slot in place, while the conversion of an error
+/// a call raises builds the converted error first and then stores it.
+fn in_place_results(
+    block: &MirBlock,
+    (callee, declarations): (&MirFunction, &MirDeclarations),
+    out: &mut BTreeSet<u32>,
+) {
+    let mut flags = BTreeSet::new();
+    for instruction in &block.instrs {
+        if let MirInstr::Call { dest, .. } = instruction
+            && callee
+                .reg_types
+                .get(&dest.0)
+                .is_some_and(|ty| !declarations.register_passable(ty))
+        {
+            out.insert(dest.0);
+        }
+        if matches!(instruction, MirInstr::If { cond, .. } if flags.contains(&cond.0)) {
+            continue;
+        }
+        if let Some(raises) = instruction.raise_edge() {
+            flags.insert(raises.flag.0);
+        }
+        for region in instruction_regions(instruction) {
+            in_place_results(region, (callee, declarations), out);
+        }
+    }
+}
+
+/// How many of the `true` and `false` flags a raising body's exits return
+/// stay at the pin, beside the `raises` out of its body.
+///
+/// Upstream's raise out of a function is `hlcf.return %true` and its
+/// normal return `hlcf.return %false`. `HoistConditionalReturn` moves the
+/// code after an `if` whose one arm raises into its other, yielding arm,
+/// which the function's own return then ends; the `if` yields the flag,
+/// and `IfYieldSelect` folds a two-armed one yielding `true` and `false`
+/// to its condition. When each raise ends an arm of such an `if` directly
+/// in the body, the innermost one folds and the rest yield `true` beside
+/// an inner condition, so one flag stays for two or more and none for
+/// one. A raise anywhere else keeps both.
+fn exit_flags(body: &MirBlock, raises: usize) -> usize {
+    let exits = body
+        .instrs
+        .iter()
+        .filter(|instruction| {
+            matches!(instruction, MirInstr::If { then, elifs, orelse, .. }
+                if elifs.is_empty()
+                    && matches!(
+                        (&then.term, &orelse.term),
+                        (MirTerm::ErrorReturn, MirTerm::Yield(_))
+                            | (MirTerm::Yield(_), MirTerm::ErrorReturn)
+                    )
+                    && error_returns(then) + error_returns(orelse) == 1)
+        })
+        .count();
+    match exits {
+        _ if exits != raises => 2,
+        0 | 1 => 0,
+        _ => 1,
+    }
+}
+
 /// What [`block_cost`] reads of the body it prices beside its
 /// instructions.
 #[derive(Default)]
@@ -1199,6 +1315,11 @@ struct BodyFacts {
     /// The registers addressing the zero-size array an empty
     /// `VariadicList` is built over.
     empty_lists: BTreeSet<u32>,
+    /// The addresses of the function's and each `try` handler's error
+    /// slot.
+    error_slots: BTreeSet<u32>,
+    /// The results a call returns in memory ([`in_place_results`]).
+    in_place: BTreeSet<u32>,
 }
 
 /// Add to `facts` each allocation of `block` and its regions, a register

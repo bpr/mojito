@@ -32,15 +32,20 @@
 //! the constant `True` (`ParamAssertOp::canonicalize`). A `pop.load` right
 //! after a `pop.store` through the same pointer is the value stored
 //! (`LoadOp::canonicalize`), checked again after each round of erasure,
-//! since an erased op can leave the two adjacent.
+//! since an erased op can leave the two adjacent. A `pop.store` of a
+//! value of a recursively empty type, or of an uninitialized constant,
+//! goes (`StoreOp::canonicalize`); the function's error slot counts as
+//! read while a raise out of the function remains, as it is upstream's
+//! error argument.
 //!
 //! A structured body's region ops take upstream's `hlcf` canonicalization
 //! patterns (`hlcf`): an `if` on a constant keeps the arm it selects, exits
 //! every arm shares are hoisted after the `if`, arms that only yield fold
 //! into the results, a register-passable trivial result both arms yield
-//! from outside them becomes a `pop.select` (the generator
-//! `Canonicalizer`'s `EmptyIfToSelect` and `IfYieldSelect`), a loop that
-//! only breaks goes, and a `comptime if` on a constant keeps its live arm. Folding and the patterns alternate until
+//! from outside them, or computes by one pure op, becomes a `pop.select`
+//! (the generator `Canonicalizer`'s `EmptyIfToSelect`, `IfToSelect`, and
+//! `IfYieldSelect`), a loop that only breaks goes, and a `comptime if` on
+//! a constant keeps its live arm. Folding and the patterns alternate until
 //! the patterns stop, as the greedy driver's worklist does. An erased raise
 //! point erases the destructors on its edge: each `try`'s raise-edge
 //! cleanup is cut to what a remaining raise path holds.
@@ -57,12 +62,12 @@ use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, FuncRef, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirPlace, MirTerm, Proj, Reg, count_register_reads,
-    fresh_register, instruction_regions, instruction_regions_mut, instruction_regs_mut,
-    terminator_regs_mut,
+    fresh_register, function_register_reads, instruction_regions, instruction_regions_mut,
+    instruction_regs_mut, terminator_regs_mut,
 };
 use mojito_types::origin::{CaptureAccess, Mutability, OriginSeg};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind, has_host_scalar_value};
+use mojito_types::types::{ArraySize, Ty, TyKind, has_host_scalar_value};
 use std::collections::{HashMap, HashSet};
 
 /// The pass, under MLIR's flag spelling.
@@ -127,6 +132,7 @@ pub fn canonicalize(
             }
         }
         folded_callees += fold_known_callees(function, declarations);
+        patterns += erase_noop_stores(function, declarations);
         loop {
             let before = erased.len();
             erase_dead_until_none(function, declarations, &mut erased);
@@ -195,6 +201,62 @@ fn erase_true_asserts(blocks: &mut MirBlock) -> usize {
         erased += before - block.instrs.len();
     });
     erased
+}
+
+/// Erase each `pop.store` of `function`, regions included, that writes no
+/// bytes, a value of a recursively empty type ([`recursively_empty`]), or
+/// that stores a value defined once by the `UninitMem` constant, which
+/// the memory may be assumed to hold already; returns how many went:
+/// upstream's `StoreOp::canonicalize`.
+fn erase_noop_stores(function: &mut MirFunction, declarations: &MirDeclarations) -> usize {
+    let definitions = definition_counts(&mut function.body, function.n_regs, &function.entry_regs);
+    let mut uninit = HashSet::new();
+    visit_blocks(&mut function.body, &mut |block| {
+        uninit.extend(
+            block
+                .instrs
+                .iter()
+                .filter_map(|instruction| match instruction {
+                    MirInstr::Const {
+                        dest,
+                        k: Const::UninitMem,
+                    } if definitions.get(dest.0 as usize) == Some(&1) => Some(dest.0),
+                    _ => None,
+                }),
+        );
+    });
+    let reg_types = &function.reg_types;
+    let mut erased = 0;
+    visit_blocks(&mut function.body, &mut |block| {
+        let before = block.instrs.len();
+        block.instrs.retain(|instruction| {
+            !matches!(instruction, MirInstr::PopStore { value, .. }
+                if uninit.contains(&value.0)
+                    || reg_types
+                        .get(&value.0)
+                        .is_some_and(|ty| recursively_empty(ty, declarations)))
+        });
+        erased += before - block.instrs.len();
+    });
+    erased
+}
+
+/// Whether a value of `ty` occupies no bytes: a struct or tuple whose
+/// fields are all recursively empty, or an array of none or of such
+/// elements. A type whose fields are not known yet is not.
+fn recursively_empty(ty: &Ty, declarations: &MirDeclarations) -> bool {
+    match ty.kind() {
+        TyKind::PopArray {
+            size: ArraySize::Known(size),
+            element,
+        } => *size == 0 || recursively_empty(element, declarations),
+        TyKind::PopArray { .. } => false,
+        _ => declarations.struct_gep_fields(ty).is_some_and(|fields| {
+            fields
+                .iter()
+                .all(|field| recursively_empty(field, declarations))
+        }),
+    }
 }
 
 /// How many times `blocks` and their regions define each of `n_regs`
@@ -708,8 +770,7 @@ fn erase_dead_until_none(
     erased: &mut HashSet<u32>,
 ) {
     loop {
-        let mut reads = vec![0_u32; function.n_regs as usize];
-        count_register_reads(&mut function.body, &mut reads);
+        let reads = function_register_reads(function);
         let reg_types = &function.reg_types;
         let bit_copy = |instruction: &MirInstr| match instruction {
             MirInstr::CopyValue {

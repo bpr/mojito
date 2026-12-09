@@ -777,6 +777,26 @@ pub fn count_register_reads(block: &mut MirBlock, reads: &mut [u32]) {
     }
 }
 
+/// How many times `function` reads each of its registers.
+///
+/// That is what its body reads ([`count_register_reads`]), and its error
+/// slot's address once per `lit.error_return`, which hands the slot to the
+/// caller, so the slot lives while a raise out of the function does even
+/// when nothing stores into it, as upstream's error slot is an argument of
+/// the function.
+pub fn function_register_reads(function: &mut MirFunction) -> Vec<u32> {
+    let mut reads = vec![0_u32; function.n_regs as usize];
+    count_register_reads(&mut function.body, &mut reads);
+    if let Some(count) = function
+        .error_slot
+        .and_then(ErrorSlot::address)
+        .and_then(|slot| reads.get_mut(slot.0 as usize))
+    {
+        *count += error_return_count(&function.body);
+    }
+    reads
+}
+
 /// Whether a `pointer.convert` from `value` to `dest` keeps its operand's
 /// type, origins included: a cast MLIR folds to its operand.
 ///
@@ -4970,6 +4990,17 @@ pub fn holds_allocation(block: &MirBlock) -> bool {
                 .into_iter()
                 .any(holds_allocation)
     })
+}
+
+/// How many `lit.error_return`s end `block` and its regions.
+fn error_return_count(block: &MirBlock) -> u32 {
+    u32::from(matches!(block.term, MirTerm::ErrorReturn))
+        + block
+            .instrs
+            .iter()
+            .flat_map(instruction_regions)
+            .map(error_return_count)
+            .sum::<u32>()
 }
 
 #[cfg(test)]

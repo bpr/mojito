@@ -1,0 +1,28 @@
+  functions: [
+      fn {
+        name: erased,
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r0, %r1],
+        param_types: [kgen_pointer { element: pop_array { size: 0, element: Int } }, kgen_pointer { element: Int }],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [false, false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: kgen_pointer { element: pop_array { size: 0, element: Int } } }, reg_type { reg: %r1, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]

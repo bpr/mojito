@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body raising out of itself, or holding a
+  runtime loop that breaks or continues, is inlined up to the pin's
+  sizes: `inline_cost` prices a raise's `hlcf.return` flag and a raising
+  body's result store as upstream's lowering leaves them, each `if` arm's
+  terminator, a loop's `hlcf.loop` and each `continue`, and nothing for a
+  call writing a memory-only error in place; `canonicalize` erases a store
+  of an empty or uninitialized value (`StoreOp`) and folds an `if` whose
+  arms each compute one pure value to a `select` (`IfToSelect`)
+  (R2996, R2078).
+
 - A plain `@always_inline` body updating a variable whose address
   escapes is inlined up to the pin's sizes: `canonicalize` replaces a
   `pop.load` right after a `pop.store` through the same pointer by the

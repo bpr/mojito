@@ -1,0 +1,44 @@
+mojito-mir 1.270
+artifact {
+  features: [],
+  files: [
+  ],
+  traits: [],
+  structs: [
+  ],
+  decls: [
+    decl { lowered_name: erased, param_names: [p, q], param_types: [kgen_pointer { element: pop_array { size: 0, element: Int } }, kgen_pointer { element: Int }], defaults: [absent, absent], required: [true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent, absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false], param_writes: [false, false], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: erased,
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r0, %r1],
+        param_types: [kgen_pointer { element: pop_array { size: 0, element: Int } }, kgen_pointer { element: Int }],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [false, false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: kgen_pointer { element: pop_array { size: 0, element: Int } } }, reg_type { reg: %r1, type: kgen_pointer { element: Int } }, reg_type { reg: %r2, type: pop_array { size: 0, element: Int } }, reg_type { reg: %r3, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              array.create { dest: %r2, elems: [] },
+              pop.store { value: %r2, pointer: %r0 },
+              const { dest: %r3, value: uninitmem },
+              pop.store { value: %r3, pointer: %r1 }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      }
+  ]
+}

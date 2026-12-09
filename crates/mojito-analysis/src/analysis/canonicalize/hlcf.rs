@@ -1,7 +1,7 @@
 //! The canonicalization patterns of upstream's `hlcf` ops
 //! (`HLCFOpsCanonicalizers.cpp`) and the generator `Canonicalizer`'s
-//! `ConditionPropagation`, `EmptyIfToSelect`, and `IfYieldSelect`, over a
-//! structured body.
+//! `ConditionPropagation`, `EmptyIfToSelect`, `IfToSelect`, and
+//! `IfYieldSelect`, over a structured body.
 //!
 //! Every region of a structured body is one block, as `verify` requires.
 //! The patterns rewrite an op in place, splice a region into its parent
@@ -95,6 +95,7 @@ struct Counts {
     yield_results: usize,
     unused_results: usize,
     empty_ifs_to_selects: usize,
+    ifs_to_selects: usize,
     if_yield_selects: usize,
     dead_loops: usize,
     unused_loop_results: usize,
@@ -113,6 +114,7 @@ impl Counts {
             + self.yield_results
             + self.unused_results
             + self.empty_ifs_to_selects
+            + self.ifs_to_selects
             + self.if_yield_selects
             + self.dead_loops
             + self.unused_loop_results
@@ -130,6 +132,7 @@ impl Counts {
         self.yield_results += other.yield_results;
         self.unused_results += other.unused_results;
         self.empty_ifs_to_selects += other.empty_ifs_to_selects;
+        self.ifs_to_selects += other.ifs_to_selects;
         self.if_yield_selects += other.if_yield_selects;
         self.dead_loops += other.dead_loops;
         self.unused_loop_results += other.unused_loop_results;
@@ -148,6 +151,7 @@ impl Counts {
             ("hoisted_yield_results", self.yield_results),
             ("removed_unused_results", self.unused_results),
             ("empty_ifs_to_selects", self.empty_ifs_to_selects),
+            ("ifs_to_selects", self.ifs_to_selects),
             ("if_yield_selects", self.if_yield_selects),
             ("removed_dead_loops", self.dead_loops),
             ("removed_unused_loop_results", self.unused_loop_results),
@@ -251,7 +255,8 @@ impl Walk<'_> {
     /// Apply the first pattern that matches the op at `index` of `block`,
     /// in upstream's order: `RemoveStaticCondition`, `ConditionPropagation`,
     /// the hoists, `HoistYieldResults`, `RemoveUnusedResults`,
-    /// `EmptyIfToSelect`, and `IfYieldSelect` for an `if`; `RemoveDeadLoop`, `RemoveUnusedLoopResults`, and
+    /// `EmptyIfToSelect`, `IfToSelect`, and `IfYieldSelect` for an `if`;
+    /// `RemoveDeadLoop`, `RemoveUnusedLoopResults`, and
     /// `RemoveUnusedLoopArgs` for a loop; their counterparts over a
     /// `try`'s results and its handlers' and `else`'s arguments for a
     /// `try`; `ComptimeIfOp::canonicalize` for a `comptime if`.
@@ -265,6 +270,7 @@ impl Walk<'_> {
                     || self.hoist_yield_results(block, index)
                     || self.remove_unused_results(block, index)
                     || self.empty_if_to_select(block, index)
+                    || self.if_to_select(block, index)
                     || self.if_yield_select(block, index)
             }
             MirInstr::Loop { .. } => {
@@ -810,6 +816,81 @@ impl Walk<'_> {
         let rewritten: Vec<MirInstr> = std::iter::once(convert).chain(selects).collect();
         block.instrs.splice(index..index, rewritten);
         self.counts.empty_ifs_to_selects += 1;
+        true
+    }
+
+    /// `IfToSelect`: an `if` without elifs, of one result, whose arms each
+    /// hold at most one op beside the `yield`, which yields that op's one
+    /// result, becomes a `pop.select` of what the arms yield, their ops
+    /// moved before it, so they run unconditionally. Each moved op is pure
+    /// (`isPure`: free of effects and unable to trap, as
+    /// [`mojito_mir::mir::core::effects`] reads it) and not a
+    /// `kgen.variant.get`, and its result has one definition; the result
+    /// is selectable as [`Self::empty_if_to_select`] requires. A raising
+    /// instruction's error region stays the `if` on its flag.
+    fn if_to_select(&mut self, block: &mut MirBlock, index: usize) -> bool {
+        let MirInstr::If {
+            results,
+            cond,
+            then,
+            elifs,
+            else_args,
+            orelse,
+        } = &block.instrs[index]
+        else {
+            return false;
+        };
+        let ([result], [], []) = (&results[..], &elifs[..], &else_args[..]) else {
+            return false;
+        };
+        let (MirTerm::Yield(on_true), MirTerm::Yield(on_false)) = (&then.term, &orelse.term) else {
+            return false;
+        };
+        let ([on_true], [on_false]) = (&on_true[..], &on_false[..]) else {
+            return false;
+        };
+        let hoistable = |arm: &MirBlock, yielded: Reg| match &arm.instrs[..] {
+            [] => true,
+            [op] => {
+                let mut defined = Vec::new();
+                instruction_result_regs(op, &mut defined);
+                defined == [yielded]
+                    && self.defined_at_most_once(yielded)
+                    && !matches!(op, MirInstr::VariantGet { .. })
+                    && mojito_mir::mir::core::effects(op, &self.function.reg_types).speculatable()
+            }
+            _ => false,
+        };
+        let (result, on_true, on_false, cond) = (*result, *on_true, *on_false, *cond);
+        if (then.instrs.is_empty() && orelse.instrs.is_empty())
+            || self.replaced.contains_key(&result.0)
+            || !hoistable(then, on_true)
+            || !hoistable(orelse, on_false)
+            || error_region(block, index, cond)
+            || !self.condition_selects(cond)
+            || !self.selectable(result, [on_true, on_false])
+        {
+            return false;
+        }
+        let Some(parts) = take_if(block, index) else {
+            return false;
+        };
+        let (storage, convert) = self.condition_storage(cond);
+        let select = MirInstr::Select {
+            dest: result,
+            condition: storage,
+            on_true,
+            on_false,
+        };
+        let rewritten: Vec<MirInstr> = parts
+            .then
+            .instrs
+            .into_iter()
+            .chain(parts.orelse.instrs)
+            .chain([convert, select])
+            .collect();
+        block.instrs.splice(index..index, rewritten);
+        self.counts.ifs_to_selects += 1;
         true
     }
 
