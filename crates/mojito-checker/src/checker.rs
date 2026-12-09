@@ -2655,7 +2655,8 @@ impl Checker {
                     parametric_parameter.set(true);
                 }
                 (self.coerces_by_origins(from, &parameter)
-                    && literal_admits_parameter(from, &parameter))
+                    && literal_admits_parameter(from, &parameter)
+                    && literal_conversion_reaches(from, to))
                 .then_some((sig, parameter, own))
             })
             .collect::<Vec<_>>();
@@ -3238,7 +3239,7 @@ impl Checker {
             let context = "ordinary value read through a reference result".to_string();
             if !self.is_copyable(&referent) {
                 return Err(TypeError::NonCopyable {
-                    ty: referent.to_string(),
+                    ty: self.display_ty_without_infer_only(&referent),
                     context,
                 });
             }
@@ -4039,6 +4040,21 @@ fn literal_admits_parameter(from: &Ty, parameter: &Ty) -> bool {
         || (from_kind.is_int_literal() && parameter_kind.is_int_literal())
         || (from_kind.is_float_literal() && parameter_kind.is_float_literal())
         || *parameter == mojito_types::types::default_literal(from)
+}
+
+/// Whether converting a literal `from` can construct `to`: an
+/// `IntLiteral[n]` reaches only the `FloatLiteral` its
+/// `#pop<int_to_float_literal>` result names, as upstream's result
+/// initializer `FloatLiteral.__init__(IntLiteral[_])` constructs that one
+/// type (`IntLiteral[1]` converts to no `FloatLiteral[2.5]`).
+fn literal_conversion_reaches(from: &Ty, to: &Ty) -> bool {
+    match (
+        from.kind().int_literal_value(),
+        to.kind().float_literal_value(),
+    ) {
+        (Some(int), Some(float)) => mojito_common::literal::FloatLiteral::from_int(int) == *float,
+        _ => true,
+    }
 }
 
 /// Whether `sig` takes exactly one positional argument, as a converting

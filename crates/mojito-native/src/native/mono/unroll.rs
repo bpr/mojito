@@ -86,8 +86,16 @@ impl Specializer<'_> {
         // An op past a `comptime assert` the instance fails may demand what
         // the assertion guards (an inlined `_shuffle_list` reading the mask
         // `_shuffle_variadic` asserted the count of): the assertion's
-        // failure is the instance's.
+        // failure is the instance's. A callee's own failed instantiation
+        // (`_integral_type_of[bool]()` in a `bitcast` parameter) is reported
+        // as it is, as the pin elaborates the application the assertion
+        // reads first.
         if let Err(error) = self.elaborate_in(blocks, &frame, bindings, &mut tables) {
+            if error.kind == MonoErrorKind::Instantiation
+                && error.construct.starts_with("constraint failed")
+            {
+                return Err(error);
+            }
             return Err(
                 failure::failed_block_assert(blocks).map_or(error, |construct| MonoError {
                     kind: MonoErrorKind::Instantiation,

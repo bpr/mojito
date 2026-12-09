@@ -1182,7 +1182,7 @@ mod tests {
     #[test]
     fn string_reads_take_the_kgen_strings_bytes() {
         let string = CtValue::KgenString("héllo".to_string());
-        assert_eq!(fold_string_size(&string).ok(), Some(CtValue::Index(6)));
+        assert_eq!(fold_string_size(&string).ok(), Some(CtValue::Int(6)));
         let memory = "héllo\0"
             .bytes()
             .map(|byte| Some(lane(Dtype::UInt8, CtLane::Int(i128::from(byte)))))

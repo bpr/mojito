@@ -3588,6 +3588,7 @@ impl Checker {
         // selection on a bound reflection handle (`s.field_at[0]`) is the
         // handle value the reflection reader owns.
         if let Some((object, index)) = member_subscript(expr)
+            && !super::reflection::spells_reflection_handle(expr)
             && !matches!(self.reflection_handle(expr), Ok(Some(_)))
         {
             return Ok(self
@@ -3771,6 +3772,11 @@ impl Checker {
         let TypeError::NotComptime(unbound) = error else {
             return AnnotationFailure::Reported(error);
         };
+        // A reflected handle's `.T` over a selection that does not resolve
+        // (`r.T` over `reflect[P].field["missing"]`) reports the selection.
+        if let Err(selection) = self.reflected_type_operand(expr) {
+            return AnnotationFailure::Reported(selection);
+        }
         AnnotationFailure::Reported(match annotation_head(expr) {
             Some(head)
                 if head == unbound
@@ -4824,6 +4830,14 @@ impl Checker {
                             .map(Ok)
                     })?;
                 Some(value.and_then(|value| {
+                    // A parameter the application leaves unbound (`Q[_].mut`)
+                    // has no value to read, as the pin reports.
+                    if value.is_unsolved() {
+                        return Err(TypeError::UnboundParameterRead {
+                            member: field.to_string(),
+                            subject: self.display_ty_with_origin_names(&subject),
+                        });
+                    }
                     self.reject_generator_dependence(object, field, &value)
                         .map(|()| value)
                 }))
@@ -8027,7 +8041,7 @@ fn pack_conformance_atom(expr: &Expr) -> Option<(&str, &str)> {
 
 /// `members` in an order that resolves each after the siblings it reads
 /// through `Self` (`comptime X = Self.K + 1` above `comptime K = 3`,
-/// `comptime empty_of[type: AnyType] = Self.of[type=type]` above `of`), as
+/// `comptime empty_of[T: AnyType] = Self.of[T=T]` above `of`), as
 /// the pin reads a struct's members in any order: declaration order among
 /// independent members, and for the members of a cycle.
 fn read_order<'m>(members: &[&'m StructComptime]) -> Vec<&'m StructComptime> {

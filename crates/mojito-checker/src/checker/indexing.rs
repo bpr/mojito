@@ -243,7 +243,17 @@ impl Checker {
                         // into the previous payload's interior expire (the
                         // storage's own replacement rule).
                         self.record_at(place.source_span()).reference_value_use = Some(true);
-                        self.record_interior_invalidation(place.source_span(), object);
+                        // The handle's own origin names the payload it
+                        // replaces (`v["value"]`), whose generation the write
+                        // keeps; one naming no place stales the receiver's.
+                        if reference.origin.places().next().is_some() {
+                            self.record_aggregate_origin_invalidation(
+                                place.source_span(),
+                                reference.origin,
+                            );
+                        } else {
+                            self.record_interior_invalidation(place.source_span(), object);
+                        }
                         Ok(referent)
                     }
                     Some(reference) => Err(unwritable_reference(
@@ -302,7 +312,7 @@ impl Checker {
                 if let Some(lvalue) = self.subscript_lvalue(place)? {
                     return self.subscript_reference_place(place, &obj_ty, &lvalue);
                 }
-                self.prepare_index_argument(&obj_ty, index, "__setitem__", 0)?;
+                self.prepare_index_argument(&obj_ty, index)?;
                 if let Some((name, _)) = obj_ty.kind().as_non_pointer_struct()
                     && !self.structs.contains_key(name)
                 {
@@ -626,7 +636,7 @@ impl Checker {
                         .borrow_mut()
                         .insert(object.source_span());
                 }
-                self.prepare_index_argument(&object_ty, index, "__setitem__", 0)?;
+                self.prepare_index_argument(&object_ty, index)?;
                 self.infer(index)?;
                 (object.as_ref(), vec![index.as_ref().clone()], Vec::new())
             }
@@ -636,7 +646,7 @@ impl Checker {
             } => {
                 let object_ty = self.infer(object)?;
                 let (arguments, keyword_arguments) =
-                    self.subscript_call_arguments(&object_ty, source, "__setitem__")?;
+                    self.subscript_call_arguments(&object_ty, source)?;
                 (object.as_ref(), arguments, keyword_arguments)
             }
             _ => {
@@ -955,7 +965,7 @@ impl Checker {
             return Err(TypeError::NotIndexable(object_type.to_string()));
         }
         let (actual_arguments, keyword_arguments) =
-            self.subscript_call_arguments(&object_type, arguments, "__getitem__")?;
+            self.subscript_call_arguments(&object_type, arguments)?;
         let result = self.infer_method_call(
             &span,
             object,
@@ -968,8 +978,8 @@ impl Checker {
     }
 
     /// The positional and keyword call arguments a multi-argument
-    /// subscript's `arguments` pass to the accessor `accessor` of a receiver
-    /// of type `object_type`, each typed. A positional index other than a
+    /// subscript's `arguments` pass to an accessor of a receiver of type
+    /// `object_type`, each typed. A positional index other than a
     /// slice literal is prepared for index normalization; a keyword one
     /// binds a keyword-only accessor parameter through ordinary structural
     /// call binding, as does a keyword slice (`s[byte=a:b]`).
@@ -977,15 +987,14 @@ impl Checker {
         &self,
         object_type: &Ty,
         arguments: &[SubscriptArg],
-        accessor: &str,
     ) -> Result<(Vec<Expr>, Vec<mojito_ast::ast::KwArg>), TypeError> {
         let mut positional = Vec::with_capacity(arguments.len());
         let mut keyword = Vec::new();
-        for (position, argument) in arguments.iter().enumerate() {
+        for argument in arguments {
             match argument {
                 SubscriptArg::Index(value) => {
                     if !value.is_slice_literal() {
-                        self.prepare_index_argument(object_type, value, accessor, position)?;
+                        self.prepare_index_argument(object_type, value)?;
                     }
                     self.infer(value)?;
                     positional.push(value.clone());
@@ -1032,7 +1041,7 @@ impl Checker {
             }
             return Err(TypeError::NotIndexable(obj_ty.to_string()));
         }
-        self.prepare_index_argument(&obj_ty, index, "__getitem__", 0)?;
+        self.prepare_index_argument(&obj_ty, index)?;
         // Current Mojo permits a general compile-time parameter subscript hook,
         // not only the dependent accessor family synthesized for variadic
         // structs. Pass the source index as a checked value parameter and no
@@ -1348,21 +1357,14 @@ impl Checker {
                 .is_some_and(|facts| facts.index_normalization.is_some())
     }
 
-    /// Prepare a subscript argument for checked lowering. A nominal receiver
-    /// normalizes an Indexer only when no `__getitem__` or `__setitem__`
-    /// candidate accepts its source type at this argument position and an Int
-    /// candidate exists there, preserving direct user overloads. Positions in a
-    /// `*indices` tail use the variadic element contract. Primitive pointer and
-    /// homogeneous private-pack indexing has a fixed Int contract and therefore
-    /// always records the checked normalization fallback. A `SIMD` receiver
-    /// records none: its declared `__getitem__`/`__setitem__` take a plain
-    /// `Int`, which a conformer does not convert to.
+    /// Prepare a subscript argument for checked lowering: primitive pointer
+    /// and homogeneous private-pack indexing has a fixed Int contract and
+    /// therefore records the checked normalization of an `Indexer`. A struct
+    /// receiver records none.
     pub(super) fn prepare_index_argument(
         &self,
         receiver: &Ty,
         expression: &Expr,
-        method: &str,
-        position: usize,
     ) -> Result<(), TypeError> {
         let actual = self.infer(expression)?;
         if self.coerces_by_origins(&actual, &Ty::int()) {
@@ -1371,37 +1373,12 @@ impl Checker {
         let Some(target) = self.index_normalization_target(&actual) else {
             return Ok(());
         };
-        let Some((name, arguments)) = receiver.kind().as_non_pointer_struct() else {
-            if receiver.is_pointer() || matches!(receiver.kind(), TyKind::VariadicPack(_)) {
-                self.record_index_normalization(expression, target);
-            }
-            return Ok(());
-        };
-        let Some(info) = self.structs.get(name) else {
-            return Ok(());
-        };
-        let Some(signatures) = info.methods.get(method) else {
-            return Ok(());
-        };
-        let substitution = struct_subst(&info.params, arguments);
-        let mut accepts_source = false;
-        let mut accepts_int = false;
-        for signature in signatures.iter().filter(|signature| signature.has_self) {
-            let parameter = match signature.variadic_index {
-                Some(variadic_index) if position >= variadic_index => signature.variadic.as_ref(),
-                _ => signature.params.get(position),
-            };
-            let Some(parameter) = parameter else {
-                continue;
-            };
-            let expected = substitute(parameter, &substitution);
-            accepts_source |= self.value_coerces(&actual, &expected)
-                || self
-                    .implicit_conversion_target(&actual, &expected)?
-                    .is_some();
-            accepts_int |= expected.is_int();
-        }
-        if !accepts_source && accepts_int {
+        // A pointer's or a private pack's subscript takes an `Int`, which the
+        // checked normalization supplies. A struct's subscript over `Int`
+        // takes no other `Indexer`: the pin converts none to `Int` ("cannot
+        // be converted from 'Offset' to 'Int'"), so only a subscript declared
+        // over `Indexer` accepts one.
+        if receiver.is_pointer() || matches!(receiver.kind(), TyKind::VariadicPack(_)) {
             self.record_index_normalization(expression, target);
         }
         Ok(())

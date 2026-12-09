@@ -78,13 +78,53 @@ fn function<'a>(program: &'a SpecializedProgram, name: &str) -> &'a MirFunction 
         .1
 }
 
-/// The slot a `for` loop keeps its iterator in, apart from its iterable.
-fn iterator_slot(function: &MirFunction) -> u32 {
-    function
-        .var_names
+/// The type of the value the `pop.stack_allocation` `allocation` of
+/// `function` holds.
+fn allocated_ty(function: &MirFunction, allocation: Reg) -> Option<&Ty> {
+    match function.reg_types.get(&allocation.0).map(Ty::kind) {
+        Some(TyKind::KgenPointer { element, .. }) => Some(element),
+        _ => None,
+    }
+}
+
+/// The types of the values `function`'s allocations named `name` hold,
+/// one per allocation.
+fn named_allocations<'f>(function: &'f MirFunction, name: &str) -> Vec<&'f Ty> {
+    nested_instructions(&function.body)
+        .into_iter()
+        .filter_map(|instruction| match instruction {
+            MirInstr::StackAllocation {
+                dest,
+                name: Some(spelled),
+            } if spelled == name => allocated_ty(function, *dest),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The type of the storage a `for` loop keeps its iterator in, apart from
+/// its iterable: the allocation whose address each `__next__` call
+/// receives.
+fn iterator_storage(function: &MirFunction) -> &Ty {
+    let instructions = nested_instructions(&function.body);
+    let receiver = instructions
         .iter()
-        .position(|slot| slot.starts_with("$iterobj"))
-        .expect("the loop keeps its iterator in a slot of its own") as u32
+        .find_map(|instruction| match instruction {
+            MirInstr::Call { args, .. } if called_method(instruction, "__next__").is_some() => {
+                args.first().copied()
+            }
+            _ => None,
+        })
+        .expect("the loop advances through a `__next__` call");
+    instructions
+        .iter()
+        .find_map(|instruction| match instruction {
+            MirInstr::PointerConvert { dest, value } if *dest == receiver => {
+                allocated_ty(function, *value)
+            }
+            _ => None,
+        })
+        .expect("the loop keeps its iterator in an allocation of its own")
 }
 
 /// The target of each `__iter__` method call `block` and their regions
@@ -140,11 +180,10 @@ fn raising_user_iterator_types_the_split_slot_and_retargets_its_operations() {
                   \x20   print(total)\n";
     let specialized = specialized_main(source);
     let main = function(&specialized, "main");
-    let dest = iterator_slot(main);
+    let iterator = iterator_storage(main);
     assert!(
-        matches!(main.var_tys.get(&dest).map(Ty::kind), Some(TyKind::Struct(name, _)) if name == "RangeIter"),
-        "the split iterator slot must be typed by its `__iter__`: {:?}",
-        main.var_tys.get(&dest)
+        matches!(iterator.kind(), TyKind::Struct(name, _) if name == "RangeIter"),
+        "the split iterator storage must be typed by its `__iter__`: {iterator}"
     );
     let steps = iter_targets(&main.body);
     assert!(!steps.is_empty(), "the loop calls its `__iter__`");
@@ -176,18 +215,12 @@ fn raising_user_iterator_types_the_split_slot_and_retargets_its_operations() {
 fn raising_range_iteration_types_the_slot_and_reaches_its_operations() {
     let specialized = specialized_main("def main():\n    for x in range(3):\n        print(x)\n");
     let main = function(&specialized, "main");
-    let dest = iterator_slot(main);
+    let iterator = iterator_storage(main);
     assert!(
-        matches!(
-            main.var_tys.get(&dest).map(Ty::kind),
-            Some(TyKind::Struct(..))
-        ),
-        "the range iterator slot must be struct-typed: {:?}",
-        main.var_tys.get(&dest)
+        matches!(iterator.kind(), TyKind::Struct(..)),
+        "the range iterator storage must be struct-typed: {iterator}"
     );
-    // `_ZeroStartingRange.__next__` is `@inline(.always)`, so it is inlined
-    // into the loop's `try`, as upstream inlines it; a call left names its
-    // instance.
+    // A `__next__` call the loop's `try` holds names its instance.
     let nested = nested_instructions(&main.body);
     assert!(
         nested
@@ -222,7 +255,7 @@ fn generic_dispatch_iteration_resolves_a_typed_concrete_iter() {
         .iter()
         .find(|(name, _)| name.starts_with("first_count"))
         .expect("the generic loop body was specialized");
-    let dest = iterator_slot(&first_count.1);
+    let iterator = iterator_storage(&first_count.1);
     let steps = iter_targets(&first_count.1.body);
     assert!(
         !steps
@@ -231,12 +264,8 @@ fn generic_dispatch_iteration_resolves_a_typed_concrete_iter() {
         "a dispatch `__iter__` must resolve statically post-mono: {steps:?}"
     );
     assert!(
-        matches!(
-            first_count.1.var_tys.get(&dest).map(Ty::kind),
-            Some(TyKind::Struct(name, _)) if name.starts_with("CountIter")
-        ),
-        "the dispatched iterator slot must be concretely typed: {:?}",
-        first_count.1.var_tys.get(&dest)
+        matches!(iterator.kind(), TyKind::Struct(name, _) if name.starts_with("CountIter")),
+        "the dispatched iterator storage must be concretely typed: {iterator}"
     );
 }
 
@@ -253,18 +282,12 @@ fn parameterized_associated_type_resolves_from_the_conformer_member() {
         .find(|(name, _)| name.starts_with("count"))
         .expect("the generic body was specialized")
         .1;
-    let it = count
-        .var_names
-        .iter()
-        .position(|slot| slot == "it")
-        .expect("`it` slot") as u32;
+    let [it] = named_allocations(count, "it")[..] else {
+        panic!("`it` has one allocation");
+    };
     assert!(
-        matches!(
-            count.var_tys.get(&it).map(Ty::kind),
-            Some(TyKind::Struct(name, _)) if name.contains("_ListIter")
-        ),
-        "`C.IteratorType[o]` must resolve to the List iterator instance: {:?}",
-        count.var_tys.get(&it)
+        matches!(it.kind(), TyKind::Struct(name, _) if name.contains("_ListIter")),
+        "`C.IteratorType[o]` must resolve to the List iterator instance: {it}"
     );
 }
 
@@ -425,6 +448,10 @@ fn value_constructor_literal_arguments_bind_against_the_receiver_solution() {
 
 /// An owned collector's specialized pack storage, upstream's owned
 /// `VariadicPack`, answers `__len__` with its closed element count.
+///
+/// `inline-parametric` keeps the template's `__len__` call, whose receiver
+/// type names the bound pack (R445), so the concrete program the backends
+/// receive, after the post-elaboration pipeline, holds the folded count.
 #[test]
 fn owned_pack_len_folds_to_its_element_count() {
     let source = "def count[*Ts: Movable](var *args: *Ts) -> Int:\n\
@@ -432,7 +459,11 @@ fn owned_pack_len_folds_to_its_element_count() {
                   \n\
                   def main():\n\
                   \x20   print(count(1, \"a\", True))\n";
-    let specialized = specialized_main(source);
+    let compiled = mojito::Compiler::default()
+        .with_snippet_module_scope()
+        .compile_source(source, std::path::Path::new("mono_test.mojo"))
+        .expect("compile the pack program");
+    let specialized = compiled.concrete_mir().expect("elaborate the pack program");
     let (_, count) = specialized
         .program
         .functions
@@ -802,12 +833,12 @@ fn a_homogeneous_variadic_has_one_instance_for_every_arity() {
     let counts = instances("count");
     assert_eq!(counts.len(), 2, "one instance per element type: {counts:?}");
     let total = function(&specialized, totals[0]);
+    let collector = named_allocations(total, "values");
     assert!(
-        total.var_tys.values().any(|ty| matches!(ty.kind(),
+        collector.iter().any(|ty| matches!(ty.kind(),
             TyKind::Struct(name, _)
                 if mojito_types::types::struct_template(name) == "VariadicList")),
-        "the collector stays the run-time `VariadicList`: {:?}",
-        total.var_tys
+        "the collector stays the run-time `VariadicList`: {collector:?}"
     );
 }
 
@@ -1460,9 +1491,9 @@ fn comptime_for_steps_an_iterator_one_copy_per_element() {
 
 #[test]
 fn comptime_for_index_typed_local_takes_a_slot_per_copy() {
-    // A `var` whose type names the index is one slot per copy, each at its
-    // iteration's type, and the template's slot leaves the instance — even
-    // when the range is empty.
+    // A `var` whose type names the index is one allocation per copy, each
+    // at its iteration's type, and the template's leaves the instance —
+    // even when the range is empty.
     let source = "def bump[w: Int](mut x: SIMD[DType.int32, w]) -> Int:\n\
          \x20   x += 1\n\
          \x20   return w\n\
@@ -1493,12 +1524,12 @@ fn comptime_for_index_typed_local_takes_a_slot_per_copy() {
             _ => None,
         })
         .expect("the template keeps the loop");
-    let (slot, _) = template
-        .var_tys
-        .iter()
-        .find(|(_, ty)| mojito_types::types::names_binder(ty, &index))
-        .expect("the template types `v` over the index");
-    let name = &template.var_names[*slot as usize];
+    assert!(
+        named_allocations(template, "v")
+            .into_iter()
+            .any(|ty| mojito_types::types::names_binder(ty, &index)),
+        "the template types `v` over the index"
+    );
     let specialized = specialize(
         compiled.drop_elaborated_mir(),
         &["main".to_string()],
@@ -1515,24 +1546,22 @@ fn comptime_for_index_typed_local_takes_a_slot_per_copy() {
             .expect("the instance is emitted")
     };
     let copies = |function: &MirFunction| -> Vec<Ty> {
-        assert_eq!(function.n_vars, function.var_names.len());
         assert!(
-            function
-                .var_tys
-                .values()
-                .all(|ty| !mojito_types::types::names_binder(ty, &index))
+            !nested_instructions(&function.body)
+                .into_iter()
+                .any(|instruction| matches!(instruction, MirInstr::ComptimeFor { .. })),
+            "the loop is unrolled"
         );
-        assert!(
-            !function.var_names.contains(name),
-            "the template's slot is retired"
-        );
-        let mut types: Vec<Ty> = function
-            .var_names
-            .iter()
-            .enumerate()
-            .filter(|(_, candidate)| candidate.starts_with(&format!("{name}$unroll")))
-            .map(|(slot, _)| function.var_tys[&(slot as mojito_hir::hir::VarId)].clone())
+        let mut types: Vec<Ty> = named_allocations(function, "v")
+            .into_iter()
+            .cloned()
             .collect();
+        assert!(
+            types
+                .iter()
+                .all(|ty| !mojito_types::types::names_binder(ty, &index)),
+            "the template's allocation is retired"
+        );
         types.sort_by_key(ToString::to_string);
         types
     };
@@ -2113,9 +2142,9 @@ fn failed_method_instance_is_reported_only_where_reached() {
 
 #[test]
 fn string_bearing_value_parameter_is_materialized_into_its_slot() {
-    // The instance stores its parameter value into the parameter's slot as
-    // one constant, which a backend thaws to its `String` element at run
-    // time.
+    // The instance stores its parameter value into the parameter's
+    // allocation as one constant, which a backend thaws to its `String`
+    // element at run time.
     let specialized = specialized_main(
         "\
 def g[p: Tuple[Int, String]]():
@@ -2144,9 +2173,14 @@ def main():
     assert!(
         constant.is_some_and(|value| instrs.iter().any(|instruction| matches!(
             instruction,
-            MirInstr::DefVar { src, .. } if *src == value
+            MirInstr::PopStore { value: stored, pointer }
+                if *stored == value
+                    && allocated_ty(instance, *pointer).is_some_and(|ty| matches!(
+                        ty.kind(),
+                        TyKind::Struct(name, _) if name.starts_with("Tuple")
+                    ))
         ))),
-        "the instance stores the value into the parameter's slot: {instrs:?}"
+        "the instance stores the value into the parameter's allocation: {instrs:?}"
     );
 }
 
@@ -2868,12 +2902,13 @@ const WBOX_SOURCE: &str = "@fieldwise_init\n\
 fn a_display_member_that_reads_no_struct_parameter_is_one_instance() {
     // `print` hands `write_to` its `_FlushingWriteBuffer` writer, whose
     // type keys the instance (spelled by its digest); the struct's
-    // parameter does not.
+    // parameter does not. The member's symbol spells its signature, as
+    // `Writable`'s default `write_to` it suppresses shares its name.
     assert_one_member_instance(
         WBOX_SOURCE,
         "WBox",
         "write_to",
-        "WBox.write_to$mono$Hb7a64299eb99d55b1276f52cef18ab63",
+        "WBox.write_to$ov$Some$u5B$Writer$u5D$$Writer$mono$Hb7a64299eb99d55b1276f52cef18ab63",
     );
 }
 
@@ -3005,18 +3040,33 @@ fn a_string_literal_tables_its_members_in_its_text_s_instance() {
     for text in ["hi", "a(b", "a)b"] {
         let ty = Ty::string_literal_of(text);
         let name = mojito_symbol::symbol::member_table_name(&ty).expect("a known text names one");
-        let declaration = program
-            .declarations
-            .structure(&name)
-            .unwrap_or_else(|| panic!("`{name}` is declared"));
-        assert!(declaration.fields.is_empty(), "`{name}` is field-less");
-        let table: Vec<&str> = declaration
-            .members_of("write_repr_to")
-            .map(|entry| entry.symbol.as_str())
+        let (_, arguments) = name
+            .split_once("$mono")
+            .expect("the text's instance spells its value");
+        // The field-less receiver is an unused argument, so each call names
+        // its member's reduced generator, which spells the text's value.
+        let named: Vec<&str> = program
+            .functions
+            .iter()
+            .map(|(function, _)| function.as_str())
+            .filter(|function| {
+                function.starts_with("StringLiteral.write_repr_to")
+                    && function.contains(&format!("$mono{arguments}"))
+            })
             .collect();
-        let [instance] = table.as_slice() else {
-            panic!("`{name}` tables one `write_repr_to`, got {table:?}");
+        let [instance] = named.as_slice() else {
+            panic!("`{name}` has one `write_repr_to` instance, got {named:?}");
         };
+        // An instance the program declares tables that member.
+        if let Some(declaration) = program.declarations.structure(&name) {
+            assert!(declaration.fields.is_empty(), "`{name}` is field-less");
+            assert!(
+                declaration
+                    .members_of("write_repr_to")
+                    .all(|entry| entry.symbol == *instance),
+                "`{name}` tables its own `write_repr_to`"
+            );
+        }
         instances.push(*instance);
     }
     instances.sort_unstable();
@@ -3610,11 +3660,12 @@ fn a_nested_body_ignoring_its_argument_is_called_as_its_reduced_generator() {
     nested.sort_unstable();
     // `ign` escapes into `apply`, so its full instance stays beside the
     // reduced one its call through `f` names; `cap`, its storage's
-    // method, is only called, on that storage.
+    // method, is only called, on that storage, which it takes as its
+    // receiver.
     assert_eq!(
         nested,
         [
-            "outer$cap$__storage.cap$REMOVED$ARG",
+            "outer$cap$__storage.cap$REMOVED$ARG$mono",
             "outer$ign",
             "outer$ign$REMOVED$ARG"
         ]
@@ -3634,8 +3685,8 @@ fn a_nested_body_ignoring_its_argument_is_called_as_its_reduced_generator() {
     assert_eq!(
         calls,
         [
-            ("outer$cap$__storage.cap$REMOVED$ARG".to_string(), 0),
-            ("outer$cap$__storage.cap$REMOVED$ARG".to_string(), 0),
+            ("outer$cap$__storage.cap$REMOVED$ARG$mono".to_string(), 1),
+            ("outer$cap$__storage.cap$REMOVED$ARG$mono".to_string(), 1),
             ("outer$ign$REMOVED$ARG".to_string(), 0),
             ("apply".to_string(), 1),
         ]

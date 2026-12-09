@@ -1,10 +1,7 @@
-# A method returning a reference *into* what a `Pointer[T, Self.o]` field
-# borrows. Mojito names that region with the struct's own origin parameter
-# (`ref[Self.o]`); upstream distinguishes the element sub-origin
-# (`origin_of(o["element"])`) and wants the return spelled
-# `ref[origin_of(self.src[][i])]`, which Mojito's escape check rejects. The
-# `ref`-field spelling lives at
-# assets/extensions/origin_ok/returned_method_reference_loan.mojo.
+# An element read through the `Pointer[List[Int], Self.o]` field is the
+# list's element interior below `o`, as the selected `List.__getitem__`'s
+# result names it, so the reference is returned under
+# `ref[Self.o._get_owned_interior["element"]]`, as the pin requires.
 # A reference returned from a struct method, whose declared origin is a struct
 # origin parameter, keeps its ultimate source alive when bound to a `ref` local.
 # The struct origin parameter resolves to the origin the receiver's
@@ -20,7 +17,7 @@ struct View[o: Origin[mut=False]]:
     def __init__(out self, ref[Self.o] xs: List[Int]):
         self.src = Pointer(to=xs)
 
-    def at(self, i: Int) -> ref[Self.o] Int:
+    def at(self, i: Int) -> ref[Self.o._get_owned_interior["element"]] Int:
         return self.src[][i]
 
 
@@ -33,7 +30,7 @@ struct Cursor[o: Origin[mut=False]]:
         self.index = index
 
     # A reference-yielding accessor that advances (a `mut self` `__next__` shape).
-    def take(mut self) -> ref[Self.o] Int:
+    def take(mut self) -> ref[Self.o._get_owned_interior["element"]] Int:
         var i = self.index
         self.index += 1
         return self.src[][i]
@@ -45,7 +42,7 @@ struct MutView[o: Origin[mut=True]]:
     def __init__(out self, ref[Self.o] xs: List[Int]):
         self.src = Pointer(to=xs)
 
-    def at(self, i: Int) -> ref[Self.o] Int:
+    def at(self, i: Int) -> ref[Self.o._get_owned_interior["element"]] Int:
         return self.src[][i]
 
 

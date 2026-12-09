@@ -919,7 +919,7 @@ impl Checker {
     /// member as its value: the type's spelling applied to the call's
     /// arguments. A struct over a raw parameter list, which has no source
     /// spelling, spells each parameter by keyword, a type as itself and a
-    /// value read off the member's application (`ParameterList[type=Int,
+    /// value read off the member's application (`ParameterList[T=Int,
     /// values=ParameterList.of[4, 5].values]`). An applied `__init__` member
     /// (`Q.__init__[7]()`) is the explicit initializer call
     /// [`Self::infer_initializer_call`] spells. `None` when the callee names

@@ -2937,6 +2937,26 @@ impl Checker {
         // A call the check bound is the application of its contract, as
         // upstream wraps the call it already bound in `#pop.apply`.
         let contract = self.checked_contract(expr)?;
+        // A literal receiver whose own dunder takes no operand was
+        // materialized to its default type, whose dunder the check bound
+        // (`10 % n` is `Int(10).__mod__(n)`), as `infer_operator_call` types it.
+        let (instance, receiver) = match (instance, receiver) {
+            (Some(literal), Some(receiver))
+                if literal.kind().is_numeric_literal()
+                    && mojito_symbol::symbol::split_method_symbol(&contract.target)
+                        .is_some_and(|(owner, _)| {
+                            literal
+                                .kind()
+                                .as_non_pointer_struct()
+                                .is_none_or(|(literal, _)| template_name(literal) != owner)
+                        }) =>
+            {
+                let materialized = mojito_types::types::default_literal(&literal);
+                let converted = self.applied_value(receiver, &materialized)?;
+                (Some(materialized), Some(converted))
+            }
+            pair => pair,
+        };
         self.contract_selection(
             &contract,
             instance.as_ref(),
@@ -4855,7 +4875,7 @@ impl Checker {
                 None => self.infer(value),
             }
         });
-        if raised {
+        if raised || matches!(ty, Err(TypeError::UnhandledRaise(_))) {
             return Err(TypeError::Unsupported(
                 "cannot call raising function in comptime initializer".to_string(),
             ));

@@ -1,6 +1,6 @@
 use mojito::ct::CtValue;
 use mojito::mir::{MirInstr, lower_checked_program, nested_instructions};
-use mojito::{BackendKind, Compiler, LinkOptions, elaborate};
+use mojito::{BackendKind, Compiler, LinkOptions, TyArg, elaborate};
 
 const PARAMETRIC_CAPTURE: &str = r"
 def invoke[callback: def(Int) thin -> Int](value: Int) -> Int:
@@ -123,18 +123,15 @@ fn nested_callable_symbol_is_named_wherever_declared() {
                     "a nested body at `{}` stays undecided",
                     func.0
                 );
-                match argument.as_value() {
-                    Some(CtValue::FuncSymbol(function)) => {
-                        assert!(
-                            mir.functions
-                                .iter()
-                                .any(|(name, _)| *name == function.symbol),
-                            "`{}` names no lowered function",
-                            function.symbol
-                        );
-                        named += 1;
-                    }
-                    _ => {}
+                if let Some(CtValue::FuncSymbol(function)) = argument.as_value() {
+                    assert!(
+                        mir.functions
+                            .iter()
+                            .any(|(name, _)| *name == function.symbol),
+                        "`{}` names no lowered function",
+                        function.symbol
+                    );
+                    named += 1;
                 }
             }
         }
@@ -182,18 +179,15 @@ fn nested_callable_symbol_carries_pack_and_callable_binders() {
                     "a nested body at `{}` stays undecided",
                     func.0
                 );
-                match argument.as_value() {
-                    Some(CtValue::FuncSymbol(function)) => {
-                        assert!(
-                            mir.functions
-                                .iter()
-                                .any(|(name, _)| *name == function.symbol),
-                            "`{}` names no lowered function",
-                            function.symbol
-                        );
-                        named += 1;
-                    }
-                    _ => {}
+                if let Some(CtValue::FuncSymbol(function)) = argument.as_value() {
+                    assert!(
+                        mir.functions
+                            .iter()
+                            .any(|(name, _)| *name == function.symbol),
+                        "`{}` names no lowered function",
+                        function.symbol
+                    );
+                    named += 1;
                 }
             }
         }
@@ -263,17 +257,16 @@ fn generic_callable_contract_defaults_override_implementation_defaults() {
         .map(|(_, function)| function)
         .expect("contract-default function");
     // The call, the callable's `__call__`, binds the contract's own default,
-    // `n = 2`, not the implementation's.
+    // `n = 2`, not the implementation's: its compile-time application
+    // applies the contract's one parameter to it.
     assert!(
         nested_instructions(&function.body)
             .into_iter()
             .any(|instruction| {
-                matches!(instruction, MirInstr::CallIndirect { param_arg_regs, param_decls, .. }
-                    | MirInstr::MethodCall { param_arg_regs, param_decls, .. }
-                if !param_decls.is_empty()
-                    && matches!(param_arg_regs.as_slice(), [argument]
-                        if argument.name.as_deref() == Some("n")
-                            && argument.expr.as_ref().and_then(mojito::param_expr::ParamExpr::as_i64) == Some(2)))
+                matches!(instruction, MirInstr::CallIndirect { param_decls, instantiated_args, .. }
+                    | MirInstr::MethodCall { param_decls, instantiated_args, .. }
+                if matches!(param_decls.as_slice(), [declaration] if declaration.name() == "n")
+                    && matches!(instantiated_args.as_slice(), [TyArg::Val(n)] if n.as_i64() == Some(2)))
             })
     );
 }

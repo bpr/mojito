@@ -20,7 +20,7 @@ macro_rules! lang_item_table {
             $($item:ident => $module:literal, $name:literal, $kind:ident $(, $linked:literal)?;)*
         }
         methods {
-            $($method:ident => $owner:ident, $member:literal, $symbol:literal;)*
+            $($method:ident => $owner:ident, $member:literal, $symbol:expr;)*
         }
     ) => {
         /// A library declaration the compiler names.
@@ -121,6 +121,18 @@ macro_rules! lang_item_table {
         );)*
     };
 }
+
+/// The overloaded lang methods' linked symbols, one constant each, as
+/// `mojito_symbol` spells every other overload key.
+/// The mark opening an overload suffix.
+pub const OVERLOAD_SUFFIX: &str = "$ov$";
+pub const SIMD_FROM_INT_LITERAL: &str = "SIMD.__init__$ov$IntLiteral";
+pub const SIMD_FROM_FLOAT_LITERAL: &str = "SIMD.__init__$ov$FloatLiteral";
+pub const NONE_FROM_NONE: &str = "NoneType.__init__$ov$None";
+pub const SIMD_LENGTH_FROM_INT: &str = "SIMDLength.__init__$ov$Int";
+pub const STRING_FROM_STRING_LITERAL: &str =
+    "__module$std$string$String.__init__$ov$StringLiteral$V$value$data";
+pub const STRING_DICT_INSERT: &str = "StringDict._insert$ov$StringLiteral$V$value$key$V$Movable";
 
 lang_item_table! {
     items {
@@ -243,15 +255,15 @@ lang_item_table! {
             "__module$std$builtin$$stubs$paramfor_next_value";
     }
     methods {
-        SimdFromIntLiteral => Simd, "__init__", "SIMD.__init__$ov$IntLiteral";
-        SimdFromFloatLiteral => Simd, "__init__", "SIMD.__init__$ov$FloatLiteral";
-        NoneFromNone => NoneType, "__init__", "NoneType.__init__$ov$None";
-        SimdLengthFromInt => SimdLength, "__init__", "SIMDLength.__init__$ov$Int";
+        SimdFromIntLiteral => Simd, "__init__", SIMD_FROM_INT_LITERAL;
+        SimdFromFloatLiteral => Simd, "__init__", SIMD_FROM_FLOAT_LITERAL;
+        NoneFromNone => NoneType, "__init__", NONE_FROM_NONE;
+        SimdLengthFromInt => SimdLength, "__init__", SIMD_LENGTH_FROM_INT;
         StringFromStringLiteral => String, "__init__",
-            "__module$std$string$String.__init__$ov$StringLiteral$V$value$data";
+            STRING_FROM_STRING_LITERAL;
         StringDictInit => StringDict, "__init__", "StringDict.__init__";
         StringDictInsert => StringDict, "_insert",
-            "StringDict._insert$ov$StringLiteral$V$value$key$V$Movable";
+            STRING_DICT_INSERT;
         VariadicListInit => VariadicList, "__init__", "VariadicList.__init__";
         ListAppend => List, "append", "List.append";
         ListInsert => List, "insert", "List.insert";
@@ -301,7 +313,7 @@ const fn method_symbol_names_member(method: LangMethod) -> bool {
     {
         return false;
     }
-    symbol.len() == head || bytes_at(symbol, head, b"$ov$")
+    symbol.len() == head || bytes_at(symbol, head, OVERLOAD_SUFFIX.as_bytes())
 }
 
 const fn bytes_at(haystack: &[u8], at: usize, needle: &[u8]) -> bool {

@@ -311,7 +311,9 @@ impl FnLowering<'_> {
 
     /// `pop.stack_allocation`: entry storage for one value of the
     /// pointee, hoisted to the function's entry as a constant-size
-    /// allocation may be.
+    /// allocation may be. A `Never` pointee, the error slot of a
+    /// `raises E` instance at `E = Never`, is zero-sized storage no raise
+    /// writes, as `Never` lowers zero-sized.
     pub(super) fn lower_stack_allocation(
         &mut self,
         ctx: &mut Context,
@@ -323,9 +325,13 @@ impl FnLowering<'_> {
             return Err(self.unsupported_reg("untyped pop.stack_allocation".into(), dest));
         };
         let element = element.clone();
-        let layout = self.layout.layout_of(&element).map_err(|error| {
-            self.unsupported_reg(format!("stack allocation layout ({error})"), dest)
-        })?;
+        let layout = if element == TyKind::Never {
+            Layout::new(0, 1)
+        } else {
+            self.layout.layout_of(&element).map_err(|error| {
+                self.unsupported_reg(format!("stack allocation layout ({error})"), dest)
+            })?
+        };
         let storage = self.value_storage(ctx, &element, layout);
         self.reg_values.insert(dest.0, storage);
         Ok(())

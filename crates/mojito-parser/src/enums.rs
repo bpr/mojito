@@ -358,7 +358,7 @@ fn generated_members(
     };
     // A declaration without cases lists none, spelled with its element type.
     let names = if cases.is_empty() {
-        "type=__mlir_type.`!kgen.string`".to_string()
+        "T=__mlir_type.`!kgen.string`".to_string()
     } else {
         cases
             .iter()

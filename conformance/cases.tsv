@@ -534,7 +534,7 @@ scalar-dtype-construction	run	assets/ok/scalar_dtype_construction.mojo
 scalar-runtime-conversions	run	assets/ok/scalar_runtime_conversions.mojo
 self-hosted-vec	run	assets/ok/self_hosted_vec.mojo
 list-slice-subscripts	run	assets/ok/slice.mojo
-span-pointer-construction	mojito-only	assets/ok/span_pointer_construction.mojo
+span-pointer-construction	run	assets/ok/span_pointer_construction.mojo
 tuple-unpack-call	run	assets/ok/tuple_unpack_call.mojo
 typelist-where-clauses	run	assets/ok/typelist_where_clauses.mojo
 unsafe-pointer-storage	run	assets/ok/unsafe_pointer.mojo
@@ -575,3 +575,5 @@ mut-self-callable-struct	reject	conformance/fixtures/mut_self_callable_struct.mo
 if-case-mixed-with-boolean-elif	run	assets/ok/if_case_mixed_with_boolean_elif.mojo
 match-struct-and-initializer-patterns	run	assets/ok/match_struct_and_initializer_patterns.mojo
 if-case-and-while-case	run	assets/ok/if_case_and_while_case.mojo
+mlir-pop-array-gep	run	assets/ok/mlir_pop_array_gep.mojo
+mlir-simd-lane-ops	run	assets/ok/mlir_simd_lane_ops.mojo

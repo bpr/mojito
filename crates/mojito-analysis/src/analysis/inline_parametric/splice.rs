@@ -236,7 +236,7 @@ fn inline_direct_call(
     // A direct call names the generator without its removed arguments, as
     // upstream's `RemoveUnusedParams` rewrote it, and passes no operand
     // for them; that generator is the body inlined. An initializer's `out self` is no argument.
-    let removed = if mojito_symbol::symbol::is_initializer_symbol(name) {
+    let removed = if mojito_mir::mir::is_initializer(name, declarations) {
         &[][..]
     } else {
         generator.removed_args.as_slice()

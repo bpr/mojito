@@ -1,4 +1,4 @@
-# expect: to 'l["other"]'
+# expect: use of invalidated interior reference 'l["other"]'
 # A `ref` binding over a call result is at the origin the callee's
 # signature names, `l["other"]`, not at the pointer argument's
 # `l["element"]`: `append` stales it, and the diagnostic names the

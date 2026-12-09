@@ -1514,6 +1514,8 @@ fn verifier_rejects_corrupt_subscript_argument_contracts() {
 #[test]
 fn verifier_rejects_a_subscript_call_missing_its_application() {
     const GENERIC: &str = "struct Echo:\n    var x: Int\n    def __init__(out self, x: Int):\n        self.x = x\n    def __getitem__[T: Intable](self, i: T) -> Int:\n        return self.x + Int(i)\n\ndef main():\n    var e = Echo(3)\n    print(e[4])\n";
+    // A `ref self` receiver would declare its origin's binders.
+    const NONGENERIC: &str = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def __getitem__(self, mut index: Int) -> Int:\n        index += 1\n        return self.value\n\ndef main():\n    var box = Box(40)\n    var index = 0\n    print(box[index])\n";
     let mut applied = lower_linked_source(GENERIC);
     assert_eq!(first_index_call(&mut applied).instantiated_args.len(), 1);
     let errors = verify(&applied);
@@ -1526,7 +1528,6 @@ fn verifier_rejects_a_subscript_call_missing_its_application() {
         "call of 'Echo.__getitem__' carries 0 of its 1 compile-time arguments",
     );
 
-    const NONGENERIC: &str = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def __getitem__(ref self, mut index: Int) -> Int:\n        index += 1\n        return self.value\n\ndef main():\n    var box = Box(40)\n    var index = 0\n    print(box[index])\n";
     let mut extra = lower_linked_source(NONGENERIC);
     first_index_call(&mut extra)
         .instantiated_args
@@ -2009,7 +2010,10 @@ fn verifier_rejects_malformed_interior_loan_metadata() {
         1,
         &[(0, Ty::none())],
     );
+    // Slot 0 is a `ref` binding of an immutable reference: a slot only
+    // typed as one holds a `!lit.ref` value, which lends no capability.
     escalated.var_tys.insert(0, immutable);
+    escalated.ref_bindings.insert(0);
     expect_finding(
         &program(escalated),
         "mutable loan recovers permission unavailable through its source capability",
@@ -2587,8 +2591,13 @@ fn verifier_rejects_corrupt_indirect_effect_and_reference_result_metadata() {
     expect_finding(&prog, "reference result origin does not match");
 }
 
+/// A call names no place table beside its operands, as upstream's
+/// `lit.call` does not: its operands bind its callee's declaration, and a
+/// call passing more operands than the declaration has parameters is
+/// rejected.
 #[test]
-fn verifier_rejects_misaligned_call_place_metadata() {
+fn verifier_rejects_misaligned_call_operands() {
+    use mojito::mir::MirFunctionDeclaration;
     let f = function(
         block(
             vec![
@@ -2613,7 +2622,42 @@ fn verifier_rejects_misaligned_call_place_metadata() {
         2,
         &[(0, Ty::int()), (1, Ty::none())],
     );
-    expect_finding(&program(f), "call place metadata is not aligned");
+    let mut prog = program(f);
+    prog.declarations.functions.push(MirFunctionDeclaration {
+        lowered_name: "callee".to_string(),
+        param_names: Vec::new(),
+        param_types: Vec::new(),
+        defaults: Vec::new(),
+        required: Vec::new(),
+        variadic: None,
+        variadic_convention: None,
+        variadic_index: None,
+        kw_variadic: None,
+        kw_variadic_convention: None,
+        kw_variadic_index: None,
+        positional_only: None,
+        keyword_only: None,
+        param_decls: Vec::new(),
+        has_receiver: false,
+        receiver_convention: None,
+        param_conventions: Vec::new(),
+        ret_ty: Ty::none(),
+        returns_reference: false,
+        raises: false,
+        error_ty: None,
+        ref_params: Vec::new(),
+        param_writes: Vec::new(),
+        reference_binders: Vec::new(),
+        availability: Vec::new(),
+        enclosing: None,
+        region_binders: Vec::new(),
+        inline: mojito_checked::declaration::InlineLevel::default(),
+        provenance: mojito_checked::declaration::FunctionProvenance::default(),
+    });
+    expect_finding(
+        &prog,
+        "the operands of 'callee' do not bind its declaration",
+    );
 }
 
 // Pins the abstract-dispatch verify witness via the raw seam (schema-freeze
@@ -2848,7 +2892,7 @@ fn verifier_checks_stores_into_erased_instance_storage() {
             slot,
             reference_ty(Ty::string_literal_of("s"), mojito::Mutability::Mutable),
         ),
-        "store of ref StringLiteral[\"s\"] into storage of type Int",
+        "store of ref[MutUntrackedOrigin] StringLiteral[\"s\"] into storage of type Int",
     );
 
     // A capturing closure fits unqualified callable storage; an unqualified
@@ -3430,8 +3474,8 @@ fn deinit_call(dest: u32, recv: u32) -> MirInstr {
 /// A memory-only value is destroyed through its storage, as upstream's
 /// `CheckLifetimes` tracks only a register-passable value as an SSA value:
 /// a `drop.reg`, named or unnamed, or a `deinit`-receiver call of a
-/// memory-only register is rejected, while one of a register-passable register, or a
-/// `deinit` call on a slot's storage a forwarding `var.use` hands over, is
+/// memory-only register, one a forwarding `var.use` of a slot hands over
+/// included, is rejected, while one of a register-passable register is
 /// accepted.
 #[test]
 fn verifier_rejects_a_destroy_of_a_memory_only_register() {
@@ -3482,7 +3526,15 @@ fn verifier_rejects_a_destroy_of_a_memory_only_register() {
         mode: UseMode::Forward,
         constructor: None,
     };
-    assert!(findings(vec![forwarded, deinit_call(3, 0)]).is_empty());
+    // A slot's storage a forwarding `var.use` hands over is still a
+    // memory-only register: the receiver names the storage by its
+    // `ref.make` ([`verifier_accepts_a_deinit_receiver_named_by_its_operand`]).
+    assert_eq!(
+        findings(vec![forwarded, deinit_call(3, 0)]),
+        [
+            "MIR function 'test': deinit receiver destroys %r0 of memory-only type S, which upstream destroys through its storage"
+        ]
+    );
 }
 
 /// A `deinit`-receiver call names the storage it consumes by its operand,

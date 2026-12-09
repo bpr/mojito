@@ -67,7 +67,7 @@ mod call_addresses;
 pub use call_addresses::{
     BoundOperand, ByAddressOperand, CallByAddress, ParameterBinding, address_parameters,
     addressed_operand, addressed_receiver, addressed_registers, by_address_parameter,
-    by_address_receiver, call_by_address_operands, call_operand_parameters,
+    by_address_receiver, call_by_address_operands, call_operand_parameters, is_initializer,
     load_register_passable_operands, method_operand_parameters, parameter_bindings,
     passes_receiver, read_addressed_operands, receiver_value_ty, requirement_by_address_parameter,
     requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
@@ -3770,6 +3770,10 @@ struct Flatten<'a> {
     /// facts their own call boundary emitted, by HIR address: an enclosing
     /// call that takes one as an argument does not emit them again.
     emitted_call_invalidations: HashSet<usize>,
+    /// The source locations of those calls: a receiver the check spelled
+    /// over one (a trait-dispatched `copy` of a call's result) carries its
+    /// facts, which the call already emitted.
+    emitted_call_sites: HashSet<(Option<String>, mojito_common::token::Span)>,
     /// Write-back places materialized inside the operation being lowered,
     /// innermost last, each awaiting its setter call
     /// ([`write_back::PendingWriteBack`]).
@@ -4263,7 +4267,11 @@ impl<'a> Flatten<'a> {
             let stored_ty = place.ty.clone().unwrap_or_else(Ty::error);
             let holds_reference = self.place_holds_reference(&place);
             let storage = self.fresh_typed(expression.location(), Some(place.root), handle_ty);
-            self.emit_interior_invalidations(expression, None);
+            // A call whose result this borrows emitted its own effects at
+            // its boundary.
+            if !self.emitted_call_effects(expression) {
+                self.emit_interior_invalidations(expression, None);
+            }
             self.emit(MirInstr::MakeRef {
                 dest: storage,
                 place,
@@ -5423,6 +5431,7 @@ fn lower_cfg_nested(
             rebound_operands: Vec::new(),
             pending_argument_anchors: Vec::new(),
             emitted_call_invalidations: HashSet::new(),
+            emitted_call_sites: HashSet::new(),
             pending_write_backs: Vec::new(),
             call_setups: Vec::new(),
             call_result_slots: HashMap::new(),

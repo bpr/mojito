@@ -319,13 +319,15 @@ fn overloaded_constructor_family_is_instantiated_as_one_overload_set() {
 #[test]
 fn callable_struct_call_member_is_instantiated_only_where_called() {
     // A struct's `__call__` joins the concrete program only from a call that
-    // reaches it, as upstream instantiates only what a call names.
+    // reaches it, as upstream instantiates only what a call names. It is
+    // `@no_inline`, so the call that reaches it stays a call rather than
+    // inlining its body.
     let compiler = Compiler::default();
     let concrete_names = |body: &str| {
         let program = compiler
             .compile_source(
                 &format!(
-                    "@fieldwise_init\nstruct Scale(def(Int) -> Int, ImplicitlyCopyable):\n    var factor: Int\n\n    def __call__(self, value: Int) -> Int:\n        return value * self.factor\n\ndef main():\n    var scale = Scale(3)\n{body}"
+                    "@fieldwise_init\nstruct Scale(def(Int) -> Int, ImplicitlyCopyable):\n    var factor: Int\n\n    @no_inline\n    def __call__(self, value: Int) -> Int:\n        return value * self.factor\n\ndef main():\n    var scale = Scale(3)\n{body}"
                 ),
                 std::path::Path::new("/tmp/mojito_callable_struct_demand.mojo"),
             )
@@ -585,7 +587,7 @@ fn generic_def_passed_as_a_function_value_is_rejected() {
     let compiler = Compiler::default();
     let error = compiler
         .compile_source(
-            "def show[T: Copyable](x: T):\n    comptime if T == Int:\n        print(\"int\")\n\ndef forward[T: Copyable](x: T):\n    show(x)\n\ndef apply(f: def (Int) -> None, x: Int):\n    f(x)\n\ndef main():\n    apply(forward, 3)\n",
+            "def show[T: Copyable](x: T):\n    comptime if T == Int:\n        print(\"int\")\n\ndef forward[T: Copyable](x: T):\n    show(x)\n\ndef apply(f: def (Int) thin -> None, x: Int):\n    f(x)\n\ndef main():\n    apply(forward, 3)\n",
             std::path::Path::new("/tmp/mojito_unserved_comptime_keyed_call.mojo"),
         )
         .expect_err("a generic def passed as a function value");
@@ -780,11 +782,11 @@ fn variant_requires_import_and_checks_projection_tags() {
     let error = compiler
         .execute(&program)
         .expect_err("typed projection must check the active tag");
-    assert!(matches!(
-        error,
-        CompilerError::Runtime(mojito::RuntimeError::TypeError(message))
-            if message.contains("holds 'Int', not 'String'")
-    ));
+    // The library's subscript tests the tag and aborts, as at the pin.
+    assert!(
+        error.to_string().contains("get: wrong variant type"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1041,30 +1043,29 @@ fn owned_iteration_requires_deinitable_elements() {
 
 #[test]
 fn owned_pack_iteration_over_linear_elements_is_rejected() {
-    // An owned collector of linear elements is the bundled `VariadicList`,
-    // whose destructor requires `Deinitable` elements, so iterating it owned
-    // is rejected, as on the pin, even when the loop consumes every element;
-    // an abandoning exit is rejected earlier, by the escape guard, with the
-    // element's obligation named.
+    // A `var` binder over an owned collector of linear elements copies each
+    // element, which a non-`ImplicitlyCopyable` element refuses, as on the
+    // pin ("value of type 'Conn' cannot be implicitly copied"), whether the
+    // loop consumes every element or leaves early.
     let compiler = Compiler::default();
     let exhaustive = "@explicit_destroy(\"close Conn\")\nstruct Conn(Movable, Deinitable where False):\n    var id: Int\n\n    def __init__(out self, id: Int):\n        self.id = id\n\n    def close(deinit self):\n        print(\"close\", self.id)\n\ndef consume(var *conns: Conn):\n    for var item in conns^:\n        item^.close()\n\ndef main():\n    consume(Conn(1), Conn(2))\n";
-    let rejected = compiler
-        .compile_unlinked(exhaustive)
-        .and_then(|program| compiler.execute(&program));
-    assert!(rejected.is_err(), "linear pack exhaustive: {rejected:?}");
-
     let escaping = exhaustive.replace(
         "        item^.close()\n",
         "        item^.close()\n        break\n",
     );
-    let error = compiler
-        .compile_unlinked(&escaping)
-        .expect_err("linear pack escaping");
-    let CompilerError::Type(mojito::TypeError::Unsupported(message)) = error else {
-        panic!("expected the residual-escape guard, got {error:?}");
-    };
-    assert!(message.contains("residual elements"), "{message}");
-    assert!(message.contains("(close Conn)"), "{message}");
+    for source in [exhaustive, escaping.as_str()] {
+        let error = compiler
+            .compile_unlinked(source)
+            .expect_err("a var binder over linear elements");
+        assert!(
+            matches!(
+                &error,
+                CompilerError::Type(mojito::TypeError::TraitNotSatisfied { trait_name, .. })
+                    if trait_name == "ImplicitlyCopyable"
+            ),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]
@@ -1381,14 +1382,28 @@ fn trait_default_body_is_one_member_node() {
         "a requirement holds its checked signature, as upstream's trait declares its function type"
     );
     assert!(methods[1].default.is_none(), "`r` declares no default");
+    // The literal `7` returns materialized to the declared `Int`.
+    let int_literal = |value| {
+        checked
+            .expression(value)
+            .and_then(|node| match node.op {
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Materialize { .. },
+                    operand,
+                } => checked.expression(operand),
+                _ => Some(node),
+            })
+            .is_some_and(|node| {
+                node.ty
+                    .as_ref()
+                    .is_some_and(|ty| ty.kind().is_int_literal())
+            })
+    };
     let returns = tables
         .statements
         .iter()
         .filter(|statement| {
-            matches!(statement.op, CheckedStmtOp::Return(Some(value))
-            if checked.expression(value).is_some_and(|node| {
-                node.ty.as_ref().is_some_and(|ty| ty.kind().is_int_literal())
-            }))
+            matches!(statement.op, CheckedStmtOp::Return(Some(value)) if int_literal(value))
         })
         .count();
     assert_eq!(returns, 1, "the program holds the default's return once");

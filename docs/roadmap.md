@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2976**.
+Next free ID: **R2988**.
 
 ## Ordered Work
 
@@ -65,23 +65,6 @@ slice.
 MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-
-- [ ] **R2939 `mem-2-reg` removes an argument's slot whose address a
-  call still takes**
-
-  `assets/ok/origin_mutability_binder_body_read.mojo` and
-  `assets/ok/pointer_ref_place_address_space.mojo` fail MIR verification
-  at HEAD: "after pre-elaboration pass `mem-2-reg`: MIR function
-  'read_only' removes argument slot 0, which it uses".
-  - Probe: `def read_only(x: Int) -> Bool: return g(Pointer(to=x))` over
-    `def g[mut: Bool, //, o: Origin[mut=mut]](x: Pointer[Int, o]) ->
-    Bool: return mut` fails the same way; `Pointer(to=x)[]` alone runs.
-  - Probe: `pointer_space[a](ref[_, a] x: Int)` returning
-    `in_space[a](Pointer(to=x))` fails alike.
-  - Found by a run of every `assets/ok` fixture during R2937; the
-    failure predates it.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**
@@ -2634,6 +2617,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: the `rebinding_reference_aggregate_releases_each_owner_generation_once`
     program of `tests/drops_test.rs` with each `Borrowed(Pointer(to=x))`
     spelled through that cast.
+  - Probe: the same test as written (an implicit conversion to
+    `Borrowed[MutUnsafeAnyOrigin]`) and
+    `branch_rebinding_reference_aggregate_does_not_double_drop_owners`,
+    both `#[ignore]`d on this entry.
   - Found in the 2026-10-24 overnight-gate triage.
   - Depends on nothing.
   - Model: Fable, Planned.
@@ -7597,6 +7584,48 @@ Track: `divergences`.
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
 
+- [ ] **R2977 Appending to a `List` inside a `for` over it is rejected,
+  where the pin runs it**
+
+  `var values: List[Int] = [1, 2, 3]` iterated by `for value in values:`
+  with `values.append(5)` in the body is rejected with "use of invalidated
+  interior reference 'values["element"]'". The pin runs it and prints 5
+  after two appends.
+  - Cause: the bundled `_ListIter.__next__` returns
+    `ref[Self.origin._get_owned_interior["element"]]`, where the pin's
+    returns `ref[Self.origin]`, so the append invalidates the loop's
+    element reference.
+  - Lever: `stdlib/std/collections/list.mojo`, as `Span` was moved to
+    `ref[Self.origin]` in `stdlib/std/span.mojo`.
+  - Found in the 2026-12-08 origins gate triage.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2978 Building a `Span` over a list inside a `for ref` over it is
+  rejected, where the pin runs it**
+
+  `for ref x in xs: var v = Span(xs); print(x, len(v))` over a
+  `List[Int]` is rejected with "use of invalidated interior reference
+  'xs["element"]'". The pin prints each element beside 3.
+  - Mojito treats the `Span(xs)` construction as a write to `xs`.
+  - Found in the 2026-12-08 origins gate triage.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2979 Returning `xs.__iter__()` as `T.IteratorType[o]` over
+  `ref[o] xs` is rejected, where the pin accepts it**
+
+  `def it[T: Iterable, o: Origin](ref[o] xs: T) -> T.IteratorType[o]:
+  return xs.__iter__()` is rejected with "type mismatch for return:
+  expected T.IteratorType[$mut_o, origin#3, origin#3], found
+  T.IteratorType[$mut_o, origin_of(origin#3), origin_of(origin#3)]". The
+  pin runs it over a `List[Int]`.
+  - Mojito does not identify `origin_of(o)` with `o` for a `ref[o]`
+    argument's own origin.
+  - Found in the 2026-12-08 origins gate triage.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2973 A mutable subtree pointer stays live after a call takes it**
 
   The pin counts passing a value that carries a mutable `._subtree` origin
@@ -8637,40 +8666,21 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R174 A reference into what a `Pointer` field borrows cannot name the
-  element sub-origin the pin requires**
+- [ ] **R174 A `ref` binder over a variadic pack's element is mutable,
+  where the pin's is immutable**
 
-  Problem: a method returning a reference into what a `Pointer[T, Self.o]`
-  field borrows names the region with the struct's own origin parameter in
-  Mojito. The pin distinguishes the element sub-origin
-  (`origin_of(o["element"])`) and wants `ref[origin_of(self.src[][i])]`,
-  which Mojito's escape check rejects.
-  - Cause: no `Origin` variant carries a projected `SelfParam`.
-  - Two `assets/origin_ok` fixtures moved for it.
-  - Five `Pointer` iteration twins
-    (`assets/extensions/ok/pointer_field_reference_yielding_iteration*`,
-    `pointer_field_comprehension_borrowed_named_source`,
-    `pointer_field_parametric_mut_iterator_read`) joined their `ref`-field
-    originals.
-  - The fix adds a projected receiver origin to
-    `mojito_types::origin::Origin`, which MIR text, verification, and
-    substitution all read.
-  - Ledger name: `pointee-element-reference-return`.
-  - Probe: `def bump(*xs: String): for ref x in xs: x += "!"` is
-    accepted, where the pin rejects it ("expression must be mutable").
-    `_VariadicListIter.__next__`'s `ref[self.src[][0]]` resolves to a
+  `def bump(*xs: String): for ref x in xs: x += "!"` runs in Mojito; the
+  pin rejects it ("expression must be mutable for in-place operator
+  destination").
+  - `_VariadicListIter.__next__`'s `ref[self.src[][0]]` resolves to a
     mutable place under `mut self` (`[Field("src"), AnyIndex, AnyIndex]`)
     rather than through `src`'s immutable `list_origin`.
-  - Probe: `cargo run -- run
-    assets/extensions/ok/pointer_field_reference_yielding_iteration_named_source.mojo`
-    stops with "cannot return reference with incompatible origin: the
-    returned place lies within the declared origin but is not that
-    origin" (`NumbersIter.__next__`'s `ref[Self.o]` returning
-    `self.src[][r]`), so `tests/mir_test.rs`'s
-    `reference_iteration_binding_reestablishes_the_source_loans` fails
-    to compile it (2026-11-27, at `d354997d2` too).
+  - The rest of this entry landed: an element read through a `Pointer`
+    field names the list's element interior
+    (`ref[Self.o._get_owned_interior["element"]]`), and its fixtures moved
+    to `assets/ok` and `assets/origin_ok`.
   - Depends on nothing.
-  - Model: Opus, Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R175 A function-local `comptime` constant must be named in a nested
   `def`'s capture list, where the pin rejects naming it there**

@@ -619,8 +619,14 @@ fn overloaded_generic_binders_are_declaration_relative() {
             let name = &declaration.lowered_name;
             for decl in &declaration.param_decls {
                 let owner = &*decl.id().owner;
+                // A declaration nested in an overload (a lambda an
+                // overloaded initializer's body lifts) is named under that
+                // overload's symbol, which keeps it apart from its siblings'.
+                let nested = owner
+                    .split_once("$ov$")
+                    .is_some_and(|(_, rest)| rest.contains("$lambda$"));
                 assert!(
-                    !owner.contains("$ov$"),
+                    nested || !owner.contains("$ov$"),
                     "'{name}' has a binder owned by symbol '{owner}'"
                 );
             }
@@ -664,10 +670,16 @@ fn overload_keys_carry_no_source_positions() {
             .into_iter()
             .filter(|name| name.contains("$ov$"))
         {
+            // A span spells its offsets after `$span$`; the `std.span`
+            // module's prefix (`__module$std$span$`) is no position.
+            let spells_span = name.match_indices("$span$").any(|(at, marker)| {
+                name[at + marker.len()..].starts_with(|c: char| c.is_ascii_digit())
+            });
             assert!(
-                !["$span$", "SyntaxId", "symbol$test$mojo"]
-                    .iter()
-                    .any(|fragment| name.contains(fragment)),
+                !spells_span
+                    && !["SyntaxId", "symbol$test$mojo"]
+                        .iter()
+                        .any(|fragment| name.contains(fragment)),
                 "'{name}' spells a source position"
             );
         }
@@ -794,8 +806,13 @@ fn scan_rs_files(dir: &std::path::Path, offenders: &mut Vec<String>) {
                 // a crate below `mojito-symbol` cannot name its constants.
                 .take_while(|line| line.trim() != "#[cfg(test)]")
                 // A lang item's symbol below `mojito-symbol` is one named
-                // constant, which `mojito::symbol` re-exports.
-                .filter(|line| !line.starts_with("pub const "))
+                // constant, whose declaration may wrap past its first line.
+                .scan(false, |in_const, line| {
+                    let declared = *in_const || line.starts_with("pub const ");
+                    *in_const = declared && !line.trim_end().ends_with(';');
+                    Some((!declared).then_some(line))
+                })
+                .flatten()
                 .any(|line| {
                     line.split_once("//")
                         .map_or(line, |(code, _)| code)

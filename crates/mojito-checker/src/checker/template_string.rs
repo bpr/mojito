@@ -43,6 +43,17 @@ impl Checker {
                 }
                 TStringPart::Expr(value) => {
                     let ty = self.infer(value)?;
+                    // Each interpolation is an element of `TString`'s
+                    // `Writable` pack, as upstream's initializer binds it.
+                    let writable = LangItem::Writable.linked();
+                    if !self.conforms_to(&ty, writable) {
+                        return Err(TypeError::TraitNotSatisfied {
+                            param: "Ts".to_string(),
+                            ty: ty.to_string(),
+                            trait_name: writable.to_string(),
+                            reason: self.trait_failure_reason(&ty, writable),
+                        });
+                    }
                     let value = value.as_ref().clone();
                     if is_place_expr(&value) && !self.is_implicitly_copyable(&ty) {
                         let span = value.span;

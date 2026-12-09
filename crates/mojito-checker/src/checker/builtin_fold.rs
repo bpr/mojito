@@ -254,7 +254,9 @@ impl Checker {
     /// which each read materializes rather than folds
     /// ([`Self::local_comptime_application`]), or a call below `expr` the
     /// check did not fold (`make()` of `Int(make().length)`), whose result
-    /// upstream's fold never sees as a constant and whose run it keeps. The
+    /// upstream's fold never sees as a constant and whose run it keeps; a
+    /// builtin's application over parameter operands (`a.eq(a)` of
+    /// `b + a.eq(a)`) is one the fold reads, as upstream's parser folds it. The
     /// cheap test a run-time fold makes before selecting its callee. A call
     /// spelled in a bracket is a compile-time one.
     pub(super) fn reads_run_time_value(&self, expr: &Expr) -> bool {
@@ -287,17 +289,23 @@ impl Checker {
                 if let Some(param_args) = param_args
                     && !self.constant.contains(&at)
                 {
-                    if at != self.root && !self.checker.is_parameter_value_read(expr) {
+                    let folded = at != self.root && self.checker.is_parameter_value_read(expr);
+                    // Whether the callee is a builtin is a query, which
+                    // leaves no fact behind.
+                    if at != self.root
+                        && !folded
+                        && !self.checker.probe(|| self.checker.applies_builtin(expr))
+                    {
                         self.found = true;
                         return;
                     }
                     let mut constant = Constant(&mut self.constant);
-                    if at == self.root {
+                    if folded {
+                        mojito_ast::visit::walk_expr(&mut constant, expr);
+                    } else {
                         for argument in param_args {
                             mojito_ast::visit::walk_param_arg(&mut constant, argument);
                         }
-                    } else {
-                        mojito_ast::visit::walk_expr(&mut constant, expr);
                     }
                 }
                 self.found = matches!(&expr.kind, ExprKind::Identifier(name)

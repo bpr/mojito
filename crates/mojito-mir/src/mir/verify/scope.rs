@@ -1096,6 +1096,45 @@ fn misnamed_raw_origins(decls: &[ParamDecl]) -> Vec<String> {
         .collect()
 }
 
+/// Why `args`, the arguments of an instance of a struct declaring
+/// `binders`, are not one per declared parameter with each origin at its
+/// binder's position, each origin's `mut=` value at its own: `None` when
+/// they are, or when the struct declares no origin binder (an elaborated
+/// instance's declaration keeps none). An application to no argument of a
+/// struct declaring parameters names no instance, as upstream's `Self`
+/// spells every parameter, unless the struct is keyed on one type pack
+/// (`Tuple()`, the empty application).
+fn misplaced_instance_argument(binders: &[ParamDecl], args: &[TyArg]) -> Option<String> {
+    if args.is_empty() {
+        return (!binders.is_empty() && ParamDecl::sole_type_pack(binders).is_none()).then(|| {
+            format!(
+                "no arguments where its struct declares {} parameters",
+                binders.len()
+            )
+        });
+    }
+    if !binders.iter().any(ParamDecl::is_origin) {
+        return None;
+    }
+    if args.len() != binders.len() {
+        return Some(format!(
+            "{} arguments where its struct declares {} parameters",
+            args.len(),
+            binders.len()
+        ));
+    }
+    binders
+        .iter()
+        .zip(args)
+        .position(|(decl, argument)| decl.is_origin() != matches!(argument, TyArg::Origin(..)))
+        .map(|position| {
+            format!(
+                "an argument out of place at position {position}, its binder `{}`",
+                binders[position].name()
+            )
+        })
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -1862,43 +1901,4 @@ pub(super) mod tests {
         let found = findings_of(method_call(Ty::int(), Vec::new(), decls(foreign_param())));
         assert!(unbound_in(&found, "method contract"), "{found:?}");
     }
-}
-
-/// Why `args`, the arguments of an instance of a struct declaring
-/// `binders`, are not one per declared parameter with each origin at its
-/// binder's position, each origin's `mut=` value at its own: `None` when
-/// they are, or when the struct declares no origin binder (an elaborated
-/// instance's declaration keeps none). An application to no argument of a
-/// struct declaring parameters names no instance, as upstream's `Self`
-/// spells every parameter, unless the struct is keyed on one type pack
-/// (`Tuple()`, the empty application).
-fn misplaced_instance_argument(binders: &[ParamDecl], args: &[TyArg]) -> Option<String> {
-    if args.is_empty() {
-        return (!binders.is_empty() && ParamDecl::sole_type_pack(binders).is_none()).then(|| {
-            format!(
-                "no arguments where its struct declares {} parameters",
-                binders.len()
-            )
-        });
-    }
-    if !binders.iter().any(ParamDecl::is_origin) {
-        return None;
-    }
-    if args.len() != binders.len() {
-        return Some(format!(
-            "{} arguments where its struct declares {} parameters",
-            args.len(),
-            binders.len()
-        ));
-    }
-    binders
-        .iter()
-        .zip(args)
-        .position(|(decl, argument)| decl.is_origin() != matches!(argument, TyArg::Origin(..)))
-        .map(|position| {
-            format!(
-                "an argument out of place at position {position}, its binder `{}`",
-                binders[position].name()
-            )
-        })
 }

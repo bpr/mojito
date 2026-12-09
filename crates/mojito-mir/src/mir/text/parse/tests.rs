@@ -4481,10 +4481,11 @@ fn type_pack_declarations_from_older_artifacts_split() {
     let older = write::program(&old).replacen(&current, "mojito-mir 1.159", 1);
 
     let mut decls = vec![int_binder("f", 0, "a", false)];
+    // The `TypeList`'s trait sits at its `type_of(AnyType)` slot.
     ParamDecl::push_type_pack(
         &mut decls,
         old_pack,
-        &TyArg::value(CtValue::Trait(vec!["Movable".into()])),
+        &TyArg::pack_trait(vec!["Movable".into()]),
     );
     let expected = vec![
         referencing("f", 0, "Ts", MetaTy::type_list()),
@@ -6157,6 +6158,28 @@ fn inc_declaration() -> MirFunctionDeclaration {
 /// `mut` argument in every region kind is addressed at its own place.
 #[test]
 fn older_call_places_pair_with_their_calls_in_every_region() {
+    fn addressed(block: &MirBlock, seen: &mut Vec<u32>) {
+        for instruction in &block.instrs {
+            if let MirInstr::Call { args, .. } = instruction {
+                let [Reg(var)] = args[..] else {
+                    panic!("{args:?}");
+                };
+                assert!(
+                    block.instrs.iter().any(|defining| matches!(
+                        defining,
+                        MirInstr::MakeRef { dest, place }
+                            if *dest == Reg(var) && place.root == var
+                    )),
+                    "call over v{var} is not addressed at its own place: {:?}",
+                    block.instrs
+                );
+                seen.push(var);
+            }
+            for region in crate::mir::instruction_regions(instruction) {
+                addressed(region, seen);
+            }
+        }
+    }
     use crate::mir::{LoopLabel, MirCase, MirElif};
     const CALLS: u32 = 15;
     let condition = Reg(2 * CALLS);
@@ -6165,7 +6188,7 @@ fn older_call_places_pair_with_their_calls_in_every_region() {
         vec![
             MirInstr::LoadPlace {
                 dest: Reg(var),
-                place: place.clone(),
+                place,
             },
             MirInstr::Call {
                 dest: Reg(CALLS + var),
@@ -6283,28 +6306,6 @@ fn older_call_places_pair_with_their_calls_in_every_region() {
         2 * CALLS + 1,
         "no operand needed a fresh address"
     );
-    fn addressed(block: &MirBlock, seen: &mut Vec<u32>) {
-        for instruction in &block.instrs {
-            if let MirInstr::Call { args, .. } = instruction {
-                let [Reg(var)] = args[..] else {
-                    panic!("{args:?}");
-                };
-                assert!(
-                    block.instrs.iter().any(|defining| matches!(
-                        defining,
-                        MirInstr::MakeRef { dest, place }
-                            if *dest == Reg(var) && place.root == var
-                    )),
-                    "call over v{var} is not addressed at its own place: {:?}",
-                    block.instrs
-                );
-                seen.push(var);
-            }
-            for region in crate::mir::instruction_regions(instruction) {
-                addressed(region, seen);
-            }
-        }
-    }
     let mut seen = Vec::new();
     addressed(&main.body, &mut seen);
     seen.sort_unstable();
@@ -6366,11 +6367,12 @@ fn unpaired_legacy_operand_places_are_rejected() {
     );
 }
 
-/// An artifact before MIR 1.214 declares a closure storage's enclosing
-/// binders alone; it reads with the origin parameter each reference field
-/// refers through declared after them, as its instance spells it.
+/// An artifact before MIR 1.225 whose closure storage holds a field the
+/// `ref` type tag types, before 1.214 with that field's origin parameter
+/// undeclared, is rejected: 1.241 removed the `ref` field, which an older
+/// artifact has no value-field reading of, so it must be re-emitted.
 #[test]
-fn an_artifact_older_than_1_214_declares_its_closure_storage_origins() {
+fn an_artifact_older_than_1_225_with_a_ref_tagged_field_is_rejected() {
     let owner = "f$g$__storage";
     let binder = ParamDecl::Type {
         id: ParamId::new(owner, 0),
@@ -6383,16 +6385,6 @@ fn an_artifact_older_than_1_214_declares_its_closure_storage_origins() {
         keyword_only: false,
         variadic: false,
         constraints: Vec::new(),
-    };
-    let origin = ParamDecl::Origin {
-        id: ParamId::new(owner, 1),
-        name: "__origin_x".into(),
-        origin: OriginParamId(1),
-        mutability: mojito_types::types::OriginMutability::Fixed(true),
-        infer_only: false,
-        keyword_only: false,
-        lit: false,
-        mlir_origin: None,
     };
     let field: Ty = TyKind::Ref(mojito_types::origin::RefTy {
         referent: Ty::int(),
@@ -6407,7 +6399,7 @@ fn an_artifact_older_than_1_214_declares_its_closure_storage_origins() {
         module: String::new(),
         fields: vec![("x".into(), field)],
         fieldwise_init: true,
-        param_decls: vec![binder.clone()],
+        param_decls: vec![binder],
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),
         explicit_destroy: None,
@@ -6421,13 +6413,18 @@ fn an_artifact_older_than_1_214_declares_its_closure_storage_origins() {
         witness_tables: Vec::new(),
         members: Vec::new(),
     });
-    let read = |minor| {
+    for minor in [213, 214] {
         let text = legacy_text(&program, minor, &[]);
-        let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-        parsed.program.declarations.structs[0].param_decls.clone()
-    };
-    assert_eq!(read(213), vec![binder.clone(), origin]);
-    assert_eq!(read(214), vec![binder]);
+        let Err(report) = artifact(text.as_bytes(), "unit.mir".to_string()) else {
+            panic!("a 1.{minor} artifact with a `ref`-tagged field parsed");
+        };
+        assert!(
+            report.diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("declares `ref` field(s) `x`, which MIR 1.241 removed")),
+            "1.{minor}: {report:?}"
+        );
+    }
 }
 
 /// A struct with two `!lit.ref`-typed value fields, written with the same

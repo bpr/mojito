@@ -2983,7 +2983,20 @@ impl<'a> Specializer<'a> {
                 }
                 Ok(value) => Ok(Const::of_parameter_value(&value, ty)),
                 Err(error) if error.kind == MonoErrorKind::Instantiation => Err(error),
-                Err(_) => Ok(None),
+                // An origin value read at run time is an `Origin`, whose
+                // parameters are all its state: the erased origin leaves
+                // the struct with no fields, as upstream materializes it.
+                Err(_) => Ok(ty
+                    .and_then(|ty| ty.kind().as_non_simd_struct())
+                    .filter(|(name, _)| {
+                        mojito_types::types::is_nominal_instance(name, LangItem::Origin.linked())
+                    })
+                    .map(|(name, _)| {
+                        Const::Value(CtValue::Struct {
+                            name: name.clone(),
+                            fields: Vec::new(),
+                        })
+                    })),
             },
         }
     }

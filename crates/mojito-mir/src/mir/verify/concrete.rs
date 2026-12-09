@@ -1188,7 +1188,7 @@ mod tests {
             },
             MirInstr::Drop {
                 reg: Reg(0),
-                destructor: named.clone(),
+                destructor: named,
             },
             MirInstr::DropPlace {
                 place: MirPlace::root(0, Some(ref_int())),

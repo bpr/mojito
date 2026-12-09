@@ -6349,9 +6349,25 @@ pub fn bind_origin_params<S: std::hash::BuildHasher>(
 
 /// The type with every struct and associated-type origin argument, and
 /// every reference's origin, replaced by `map` of it, through type
-/// arguments, tuples, packs, and referents.
+/// arguments, tuples, packs, and referents. A pointer keeps its origin.
 pub fn map_origins(ty: &Ty, map: &impl Fn(&crate::origin::Origin) -> crate::origin::Origin) -> Ty {
-    let recur = |ty: &Ty| map_origins(ty, map);
+    map_origins_in(ty, map, false)
+}
+
+/// [`map_origins`] over a pointer's origin too.
+pub fn map_every_origin(
+    ty: &Ty,
+    map: &impl Fn(&crate::origin::Origin) -> crate::origin::Origin,
+) -> Ty {
+    map_origins_in(ty, map, true)
+}
+
+fn map_origins_in(
+    ty: &Ty,
+    map: &impl Fn(&crate::origin::Origin) -> crate::origin::Origin,
+    pointers: bool,
+) -> Ty {
+    let recur = |ty: &Ty| map_origins_in(ty, map, pointers);
     let map_args = |args: &[TyArg]| -> Vec<TyArg> {
         args.iter()
             .map(|argument| match argument {
@@ -6365,6 +6381,11 @@ pub fn map_origins(ty: &Ty, map: &impl Fn(&crate::origin::Origin) -> crate::orig
         kind if let Some(reference) = kind.pointer_lit_ref() => {
             Ty::pointer_from_lit_ref(&crate::origin::RefTy {
                 referent: recur(&reference.referent),
+                origin: if pointers {
+                    map(&reference.origin)
+                } else {
+                    reference.origin.clone()
+                },
                 ..reference
             })
         }

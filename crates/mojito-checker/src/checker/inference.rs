@@ -823,9 +823,14 @@ impl Checker {
                  non-pointer subscript requires an index argument"
                     .to_string(),
             )),
-            ExprKind::FunctionType(_) | ExprKind::GeneratorType { .. } => Err(
-                TypeError::Unsupported("function types as compile-time values".to_string()),
-            ),
+            // A function type that does not resolve reports why; one that
+            // does is a type, which has no run-time value here.
+            ExprKind::FunctionType(_) | ExprKind::GeneratorType { .. } => {
+                self.type_value(expr)?;
+                Err(TypeError::Unsupported(
+                    "function types as compile-time values".to_string(),
+                ))
+            }
             ExprKind::Lambda { .. } => self
                 .fact(&expr.source_span(), |facts| facts.ty.as_ref())
                 .ok_or_else(|| {

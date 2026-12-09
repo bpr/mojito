@@ -51,6 +51,11 @@ impl FnLowering<'_> {
         let effects = mojito_mir::mir::core::effects(instr, &self.func.reg_types);
         let mut operands = Vec::new();
         mojito_mir::mir::verify::instruction_operand_regs(instr, &mut operands);
+        // A `pop.store` accesses its pointer, not the value it stores: an
+        // address stored into memory is carried, not accessed.
+        if let MirInstr::PopStore { value, .. } = instr {
+            operands.retain(|operand| operand != value);
+        }
         let roots = self.guard_offset_operands(ctx, &operands, effects.speculatable())?;
         let mut results = Vec::new();
         mojito_mir::mir::verify::instruction_result_regs(instr, &mut results);

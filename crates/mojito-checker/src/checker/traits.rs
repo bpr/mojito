@@ -853,6 +853,16 @@ impl Checker {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
         self.trait_entries(declaration.conforms)?;
+        // A `union` case's payload is a stored type, which its case's
+        // constructor and the case-list members spell.
+        for payload in declaration
+            .enum_cases
+            .into_iter()
+            .flatten()
+            .flat_map(|case| &case.payload)
+        {
+            self.reject_trait_typed_storage(payload, "union case payloads")?;
+        }
         let decls = match self.classify_param_list(name, type_params) {
             Ok(decls) => decls,
             Err(error) => {
@@ -1391,14 +1401,6 @@ impl Checker {
         declaration: &StructDeclaration<'_>,
     ) -> Result<StructFieldTypes, TypeError> {
         let name = declaration.name;
-        for payload in declaration
-            .enum_cases
-            .into_iter()
-            .flatten()
-            .flat_map(|case| &case.payload)
-        {
-            self.reject_trait_typed_storage(payload, "union case payloads")?;
-        }
         // Field types resolve with every module struct shell registered, so a
         // field may reference a struct declared later in the module (by-value
         // self-containment is rejected separately at completion); duplicate
@@ -4337,7 +4339,7 @@ impl Checker {
         if self.designates_place(expr) && !self.converted_without_consuming(expr) {
             if !self.is_copyable(ty) {
                 return Err(TypeError::NonCopyable {
-                    ty: ty.to_string(),
+                    ty: self.display_ty_without_infer_only(ty),
                     context: context.to_string(),
                 });
             }

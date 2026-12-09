@@ -4861,15 +4861,20 @@ impl Checker {
                     ),
                 });
                 // A value spelled where the struct takes a type
-                // (`Tuple[Int, Tuple[3]]()`), or a run-time value in its
-                // brackets (`SIMD[y, 1](3)`), is wrong whichever constructor
-                // the arguments select.
+                // (`Tuple[Int, Tuple[3]]()`), a value of the wrong type for a
+                // value parameter (`FloatLiteral[(2).value]()`), or a
+                // run-time value in its brackets (`SIMD[y, 1](3)`), is wrong
+                // whichever constructor the arguments select.
                 match &resolved_use {
                     Err(
                         error @ TypeError::TypeMismatch {
-                            expected, found, ..
+                            expected,
+                            found,
+                            context,
                         },
-                    ) if expected == "a type" && found == "a value" => {
+                    ) if expected == "a type" && found == "a value"
+                        || context.starts_with("value parameter '") =>
+                    {
                         return Err(error.clone());
                     }
                     Err(error @ TypeError::DynamicParameterValue) => return Err(error.clone()),
@@ -7850,12 +7855,19 @@ impl Checker {
             {
                 continue;
             }
-            unify(
-                &substitute(pattern, &explicit.subst),
-                actual,
-                &mut subst,
-                &|ty: &Ty| self.deduced_ty(ty),
-            )?;
+            // A pattern the bracket closes solves nothing: its type is the
+            // caller's (`Pair[Self.B, Self.A](...)` inside `Pair`, whose
+            // binders share the callee's), checked as the argument converts.
+            let pattern = substitute(pattern, &explicit.subst);
+            if !explicit.subst.is_empty()
+                && !decls.iter().any(|decl| {
+                    !explicit.subst.contains_key(decl.id())
+                        && mojito_types::types::names_binder(&pattern, &decl.binder())
+                })
+            {
+                continue;
+            }
+            unify(&pattern, actual, &mut subst, &|ty: &Ty| self.deduced_ty(ty))?;
         }
         // A value binder no bracket argument spells is solved from the
         // argument types as in an inferred call (`bitcast[DType.uint8,

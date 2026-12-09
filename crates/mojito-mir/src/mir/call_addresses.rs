@@ -193,6 +193,21 @@ pub enum ParameterBinding {
     Out,
 }
 
+/// Whether the function `name` is an initializer, whose receiver is its
+/// `out self`.
+///
+/// It is an initializer symbol
+/// ([`mojito_symbol::symbol::is_initializer_symbol`]) whose declaration,
+/// when there is one, declares a receiver. A `def` nested in an
+/// initializer shares its symbol's prefix but declares none.
+#[must_use]
+pub fn is_initializer(name: &str, declarations: &MirDeclarations) -> bool {
+    mojito_symbol::symbol::is_initializer_symbol(name)
+        && declarations
+            .function(name)
+            .is_none_or(|declaration| declaration.has_receiver)
+}
+
 /// How a call binds each parameter of `function`, named `name`.
 ///
 /// See [`ParameterBinding`]: an initializer's receiver is its `out self`, a
@@ -205,7 +220,7 @@ pub fn parameter_bindings(
     declarations: &MirDeclarations,
 ) -> Vec<ParameterBinding> {
     let by_address = address_parameters(function, declarations);
-    let out_self = mojito_symbol::symbol::is_initializer_symbol(name);
+    let out_self = is_initializer(name, declarations);
     (0..function.n_params)
         .map(|slot| {
             if slot == 0 && out_self {

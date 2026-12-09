@@ -173,7 +173,7 @@ fn named_out_result_is_returned_without_a_caller_argument() {
 #[test]
 fn callable_parameter_invokes_a_function_value() {
     let actual = output(
-        "def increment(x: Int) -> Int:\n    return x + 1\n\ndef apply(cb: def(Int) -> Int, x: Int) -> Int:\n    return (cb)(x)\n\ndef main():\n    var callback: def(Int) thin -> Int = increment\n    print(apply(callback, 41))\n",
+        "def increment(x: Int) -> Int:\n    return x + 1\n\ndef apply(cb: def(Int) thin -> Int, x: Int) -> Int:\n    return (cb)(x)\n\ndef main():\n    var callback: def(Int) thin -> Int = increment\n    print(apply(callback, 41))\n",
     );
     assert_eq!(actual, "42\n");
 }
@@ -500,9 +500,8 @@ fn power_and_true_division() {
     let e = run("var p: Int = 2 ** 10\nvar h: Float64 = 7 / 2\nvar r: Float64 = 2.0 ** 0.5\n");
     assert_eq!(binding(&e, "p"), CtValue::Int(1024));
     assert_eq!(binding(&e, "h"), float(3.5)); // true division of ints -> Float64
-    // `Float64.__pow__`'s `_powf_scalar` computes `exp(0.5 * log(2))`, the
-    // pin's digits rather than the host's `powf`.
-    assert_eq!(binding(&e, "r"), float(1.414_213_562_373_494_6));
+    // `Float64.__pow__` runs the pin's body, whose digits are the pin's.
+    assert_eq!(binding(&e, "r"), float(std::f64::consts::SQRT_2));
 }
 
 #[test]

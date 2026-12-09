@@ -870,13 +870,15 @@ mod tests {
 
     #[test]
     fn bind_parameter_slots_keeps_each_binding_beside_an_unmatched_argument() {
+        // An infer-only keyword after a positional argument is unexpected,
+        // as the pin reports `S[1, T=Int]`.
         let params = [Param("T", true, false), Param("a", false, false)];
         assert_eq!(
             bind_parameter_slots(&params, &[None, Some("o"), Some("T"), None]),
             vec![
                 Ok(1),
                 Err(ParamMatchError::UnknownKeyword("o".to_string())),
-                Ok(0),
+                Err(ParamMatchError::UnexpectedKeyword("T".to_string())),
                 Err(ParamMatchError::UnexpectedParameter {
                     skipped_infer_only: true,
                     expected: 1,

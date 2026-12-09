@@ -270,20 +270,18 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return _SpanIter(0, self)
 
+    # An element is the span's own origin, as upstream's getters return
+    # `ref[Self.origin]`; `_data`'s interior origin stays private to it.
     @inline(.always)
-    def __getitem__(ref self, index: Int) -> ref[
-        Self.origin._get_owned_interior["element"]
-    ] Self.T:
+    def __getitem__(ref self, index: Int) -> ref[Self.origin] Self.T:
         _check_span_bounds(index, self._size)
-        return self._data[index]
+        return self._data.unsafe_origin_cast[Self.origin]()[index]
 
     @inline(.always)
-    def __getitem__(ref self, idx: Some[Indexer]) -> ref[
-        Self.origin._get_owned_interior["element"]
-    ] Self.T:
+    def __getitem__(ref self, idx: Some[Indexer]) -> ref[Self.origin] Self.T:
         var i = index(idx)
         _check_span_bounds(i, self._size)
-        return self._data[i]
+        return self._data.unsafe_origin_cast[Self.origin]()[i]
 
     # Strict contiguous slice (current Mojo bounds): negative, out-of-range,
     # or reversed bounds abort instead of normalizing, and the result is a
@@ -337,7 +335,7 @@ struct _SpanIter[
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> ref[
-        Self.origin._get_owned_interior["element"]
+        Self.origin
     ] Self.T where conforms_to(Self.T, Copyable):
         if self.index >= len(self.src):
             raise StopIteration()

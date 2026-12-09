@@ -761,7 +761,7 @@ fn sibling_capture_loads_the_materialized_closure_snapshot() {
 
 #[test]
 fn same_named_block_defs_and_shadow_captures_use_binding_identity() {
-    let src = "def main():\n    var x = 1\n    if True:\n        def choose() -> Int:\n            return 1\n        print(choose())\n    if True:\n        def choose() -> Int:\n            return 42\n        print(choose())\n    if True:\n        var x = 40\n        def read() {x} -> Int:\n            return x\n        print(read())\n    print(x)\n";
+    let src = "def main():\n    var x = 1\n    if True:\n        def choose() -> Int:\n            return 1\n        print(choose())\n    if True:\n        def choose(x: Int) -> Int:\n            return x\n        print(choose(42))\n    if True:\n        var x = 40\n        def read() {x} -> Int:\n            return x\n        print(read())\n    print(x)\n";
     assert_eq!(vm(src), "1\n42\n40\n1\n");
 }
 
@@ -1063,9 +1063,8 @@ fn reference_yielding_iteration_borrows_a_named_source() {
     // source (a live shared loan), not a copy: reads flow through the yielded
     // references, `nums` stays usable after the loop, and its `__deinit__` (`-1`)
     // runs exactly once at its ASAP last use — not the two drops a copy emits.
-    let source = include_str!(
-        "../assets/extensions/ok/pointer_field_reference_yielding_iteration_named_source.mojo"
-    );
+    let source =
+        include_str!("../assets/ok/pointer_field_reference_yielding_iteration_named_source.mojo");
     assert_eq!(
         run_compiled(source).expect("named-source reference iteration compiles"),
         "-2\n0\n10\n20\n-1\n3\n-3\n"
@@ -1078,9 +1077,8 @@ fn comprehension_borrows_a_named_user_source() {
     // source rules as a `for` statement: the source is bound by reference (one
     // `__deinit__`, at its ASAP last use), stays usable after the comprehension,
     // and the yielded references feed the comprehension element expression.
-    let source = include_str!(
-        "../assets/extensions/ok/pointer_field_comprehension_borrowed_named_source.mojo"
-    );
+    let source =
+        include_str!("../assets/ok/pointer_field_comprehension_borrowed_named_source.mojo");
     assert_eq!(
         run_compiled(source).expect("named-source comprehension compiles"),
         "-2\n0\n20\n40\n-1\n3\n-3\n"
@@ -1130,8 +1128,7 @@ fn borrowed_list_iterator_rejects_use_after_structural_invalidation() {
     let source = "def main():\n    var values: List[Int] = [1, 2, 3, 4]\n    for value in values:\n        print(value)\n        if value == 1:\n            values.append(5)\n";
     let error = run_compiled(source).expect_err("append may reallocate borrowed storage");
     assert!(
-        error.contains("invalidated interior reference '$iter")
-            && error.contains("values[\"element\"]"),
+        error.contains("use of invalidated interior reference 'values[\"element\"]'"),
         "{error}"
     );
 }
@@ -1463,12 +1460,16 @@ fn moving_an_iterable_while_its_generic_iterator_lives_rejects() {
 }
 
 #[test]
-fn string_mutation_during_grapheme_iteration_checks() {
-    // Grapheme iteration keeps the String alive for the whole loop but
-    // borrows nothing exclusively: mutating it inside the body is accepted,
-    // as at the pin.
+fn string_mutation_during_grapheme_iteration_stales_the_view() {
+    // Grapheme iteration yields views at the String's `bytes` interior, so
+    // mutating it inside the body stales the view the body then reads, as
+    // the pin rejects it.
     let src = "def main():\n    var s = String(\"abc\")\n    for g in s:\n        s += \"!\"\n        print(g)\n";
-    assert!(checks_ok(src));
+    let error = run_compiled(src).expect_err("the mutation stales the grapheme view");
+    assert!(
+        error.contains("use of invalidated interior reference 's[\"bytes\"]'"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1476,9 +1477,17 @@ fn span_pointer_construction_binds_and_loans_the_pointer_origin() {
     // `Span(unsafe_ptr=, length=)` takes `Pointer[Self.T, Self.origin]`
     // (upstream's shape): a tracked pointer binds — and loans — the span's
     // origin, so mutating the source while the span lives is rejected; an
-    // explicit application is checked against the pointer's provenance.
-    let ok_src = "def main():\n    var s = String(\"hello\")\n    var v = Span(unsafe_ptr=s.unsafe_ptr(), length=5)\n    var w = Span[Byte, ImmOrigin(origin_of(s))](unsafe_ptr=s.unsafe_ptr(), length=5)\n    print(len(v), Int(v[1]), Int(w[4]))\n";
-    assert_eq!(parity(ok_src), "5 101 111\n");
+    // explicit application is checked against the pointer's provenance, so
+    // the owner's origin does not take a pointer at its `bytes` interior, as
+    // the pin rejects it.
+    let ok_src = "def main():\n    var s = String(\"hello\")\n    var v = Span(unsafe_ptr=s.unsafe_ptr(), length=5)\n    print(len(v), Int(v[1]))\n";
+    assert_eq!(parity(ok_src), "5 101\n");
+    let owner = "def main():\n    var s = String(\"hello\")\n    var w = Span[Byte, ImmOrigin(origin_of(s))](unsafe_ptr=s.unsafe_ptr(), length=5)\n    print(Int(w[4]))\n";
+    let err = run_compiled(owner).expect_err("the owner's origin is not its interior's");
+    assert!(
+        err.contains("origin is the supplied 'origin' argument"),
+        "unexpected error: {err}"
+    );
     let mutation = "def main():\n    var s = String(\"hello\")\n    var v = Span(unsafe_ptr=s.unsafe_ptr(), length=5)\n    s += \"!\"\n    print(Int(v[1]))\n";
     let err =
         run_compiled(mutation).expect_err("source mutation under a pointer-built span rejects");

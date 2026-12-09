@@ -761,7 +761,7 @@ fn literal_arithmetic_mixes_but_concrete_types_do_not() {
 fn true_division_keeps_integers_and_divides_a_literal_pair_exactly() {
     // `/` over `Int`s is `SIMD.__truediv__` and stays an `Int`; only a
     // literal pair divides exactly, so `7 / 2` is the `FloatLiteral` 3.5.
-    ok("var x: Float64 = 7 / 2\n");
+    ok_std("var x: Float64 = 7 / 2\n");
     ok_std("def main():\n    var a: Int = 7\n    var x: Int = a / 2\n    a /= 2\n");
     let e = err_std("def main():\n    var a: Int = 7\n    var x: Float64 = a / 2\n");
     assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
@@ -1653,7 +1653,8 @@ fn struct_origin_keyword_after_a_pack_binds_its_declared_slot() {
         "struct M[*Ts: AnyType, o: MutOrigin]:\n    var n: Int\n\n    def __init__(out self, n: Int):\n        self.n = n\n\ndef show(x: Int):\n    var m = M[Int, o=origin_of(x)](5)\n    print(m.n)\n\ndef main():\n    show(1)\n",
     );
     assert!(
-        matches!(&error, TypeError::TypeMismatch { context, .. } if context == "explicit origin argument"),
+        matches!(&error, TypeError::ParamListConversion { param, from, to }
+            if param == "o" && from == "ImmOrigin" && to == "MutOrigin"),
         "got {error:?}"
     );
 }
@@ -2038,7 +2039,7 @@ fn reference_next_refinement_rejects_noncopyable_or_mismatched_referents() {
 
 #[test]
 fn value_next_cannot_refine_a_reference_requirement() {
-    let error = err(
+    let error = err_std(
         "trait ReferenceIteratorContract:\n    def __next__(mut self) -> ref[MutUnsafeAnyOrigin] Int: ...\n\n@fieldwise_init\nstruct ValueIterator(ReferenceIteratorContract):\n    var value: Int\n    def __next__(mut self) -> Int:\n        return self.value\n",
     );
     assert!(matches!(
@@ -2152,16 +2153,12 @@ fn a_witness_defaults_apart_from_its_requirement() {
         "def triple(x: Int) -> Int:\n    return x * 3\n\ntrait Scaler:\n    def scale(self, value: Int, factor: Int = triple(2) + String(\"ab\").byte_length()) -> Int: ...\n",
     );
 
-    // `Self` and a type parameter, which a call through the bound binds
-    // nothing for, are not read.
-    for (default, name) in [("T.K", "T"), ("Self.K", "Self")] {
-        let error = err_std(&format!(
+    // `Self` and a type parameter read in a default are the call's, as at
+    // the pin: a call through the bound binds them.
+    for default in ["T.K", "Self.K"] {
+        ok_std(&format!(
             "trait HasK:\n    comptime K: Int\n\ntrait Scaler(HasK):\n    def scale[T: HasK](self, value: Int, factor: Int = {default}) -> Int: ...\n"
         ));
-        assert!(
-            matches!(&error, TypeError::Unsupported(feature) if feature.contains(&format!("default reading '{name}'"))),
-            "{default}: {error:?}"
-        );
     }
 }
 
@@ -4078,20 +4075,20 @@ fn read_temporaries_record_register_passability() {
             mojito::checked::CheckedOp::Implicit {
                 op: mojito::checked::ImplicitOp::Read { by_address, .. },
                 ..
-            } => Some((format!("{:?}", expression.ty), !by_address)),
+            } => Some((expression.ty.clone(), !by_address)),
             _ => None,
         })
         .collect::<Vec<_>>();
     assert!(
-        read_temporaries
-            .iter()
-            .any(|(ty, by_value)| ty.contains("String") && !by_value),
+        read_temporaries.iter().any(|(ty, by_value)| {
+            ty.as_ref().is_some_and(|ty| ty.to_string() == "String") && !by_value
+        }),
         "{read_temporaries:#?}"
     );
     assert!(
         read_temporaries
             .iter()
-            .any(|(ty, by_value)| ty.contains("Int") && *by_value),
+            .any(|(ty, by_value)| *ty == Some(Ty::int()) && *by_value),
         "{read_temporaries:#?}"
     );
     let reads_its_argument = |callee: &str| {
@@ -4286,7 +4283,8 @@ fn explicit_origin_argument_binds_its_binders_declared_slot() {
     // A function's checked list declares its origin binders in place, so a
     // bracket's origin argument is recorded by its binder's declaration,
     // in declared order, whatever slot the bracket spells it in; an
-    // inferred origin binder is an empty slot.
+    // inferred origin binder, and the implicit `_mlir_origin` binder ahead
+    // of each origin binder, is an empty slot.
     let source = "def f[o: ImmOrigin, n: Int]() -> Int:\n    return n\n\ndef g[o: ImmOrigin, //, k: Int](p: Pointer[Int, o]) -> Int:\n    return p[] + k\n\ndef main():\n    var x = 4\n    print(f[ImmStaticOrigin, 3]())\n    print(f[n=5, o=ImmStaticOrigin]())\n    print(g[2](Pointer(to=x)))\n";
     let checked = checked_with_std(source).expect("check");
     let declarations = |parameters: &[mojito::checked::CheckedParameter]| {
@@ -4322,6 +4320,7 @@ fn explicit_origin_argument_binds_its_binders_declared_slot() {
         assert_eq!(
             declarations(call),
             [
+                (Some("$_mlir_origin_o".to_string()), vec![]),
                 (Some("o".to_string()), vec![true]),
                 (Some("n".to_string()), vec![false])
             ],
@@ -4335,6 +4334,7 @@ fn explicit_origin_argument_binds_its_binders_declared_slot() {
     assert_eq!(
         declarations(g),
         [
+            (Some("$_mlir_origin_o".to_string()), vec![]),
             (Some("o".to_string()), vec![]),
             (Some("k".to_string()), vec![false])
         ],
@@ -5908,12 +5908,17 @@ fn checks_reference_returns_substitution_and_escapes() {
 
 #[test]
 fn returned_reference_origin_must_be_the_declared_one() {
+    // A returned place converts to its declared origin when it is that
+    // origin or a field of it, as the pin's `OriginType::covers` walks field
+    // projections; a list element's interior is a different origin from the
+    // list and from its holder.
     let slot = "struct Slot:\n    var item: Int\n    var items: List[Int]\n    def __init__(out self):\n        self.item = 1\n        self.items = [1]\n";
     for (signature, body) in [
         (
             "peek(ref self) -> ref[origin_of(self.item)] Int",
             "self.item",
         ),
+        ("peek(ref self) -> ref[origin_of(self)] Int", "self.item"),
         (
             "at(ref self, i: Int) -> ref[origin_of(self.items)._get_owned_interior[\"element\"]] Int",
             "self.items[i]",
@@ -5921,15 +5926,20 @@ fn returned_reference_origin_must_be_the_declared_one() {
         ("whole(ref self) -> ref[origin_of(self)] Self", "self"),
     ] {
         assert!(
-            check_source(&format!(
+            check_with_std(&format!(
                 "{slot}    def {signature}:\n        return {body}\n"
             ))
             .is_ok(),
             "{signature}"
         );
     }
+    assert!(
+        check_with_std(&format!(
+            "{slot}def pick[o: Origin](ref[o] s: Slot) -> ref[o] Int:\n    return s.item\n"
+        ))
+        .is_ok()
+    );
     for (signature, body) in [
-        ("peek(ref self) -> ref[origin_of(self)] Int", "self.item"),
         (
             "at(ref self, i: Int) -> ref[origin_of(self.items)] Int",
             "self.items[i]",
@@ -5941,7 +5951,7 @@ fn returned_reference_origin_must_be_the_declared_one() {
     ] {
         assert!(
             matches!(
-                check_source(&format!(
+                check_with_std(&format!(
                     "{slot}    def {signature}:\n        return {body}\n"
                 )),
                 Err(TypeError::ReturnOriginIncompatible)
@@ -5949,12 +5959,6 @@ fn returned_reference_origin_must_be_the_declared_one() {
             "{signature}"
         );
     }
-    assert!(matches!(
-        check_source(&format!(
-            "{slot}def pick[o: Origin](ref[o] s: Slot) -> ref[o] Int:\n    return s.item\n"
-        )),
-        Err(TypeError::ReturnOriginIncompatible)
-    ));
 }
 
 #[test]
@@ -5969,18 +5973,21 @@ fn immutable_returned_reference_cannot_escalate_to_mutable() {
 
 #[test]
 fn checks_current_pointer_origin_aggregate_fields() {
+    // Each snippet names the bundled `Pointer` and its origins (a bare
+    // `Origin` binder declares the bundled `Origin`'s implicit `mut` and
+    // `_mlir_origin` binders), so it links the prelude.
     assert!(
-        check_source("struct Holder[origin: Origin]:\n    var ptr: Pointer[Int, Self.origin]\n")
+        check_with_std("struct Holder[origin: Origin]:\n    var ptr: Pointer[Int, Self.origin]\n")
             .is_ok()
     );
-    assert!(check_source(
+    assert!(check_with_std(
         "struct MutableExternal:\n    var ptr: Pointer[Int, MutUntrackedOrigin]\n\nstruct ImmutableExternal:\n    var ptr: Pointer[Int, ImmUntrackedOrigin]\n\nstruct StaticView:\n    var ptr: Pointer[Int, ImmStaticOrigin]\n"
     )
     .is_ok());
     for origin in ["MutUnsafeAnyOrigin", "ImmUnsafeAnyOrigin"] {
         let source = format!("struct Hidden:\n    var ptr: Pointer[Int, {origin}]\n");
         assert!(matches!(
-            check_source(&source),
+            check_with_std(&source),
             Err(TypeError::Unsupported(message))
                 if message.contains("cannot hide") && message.contains(origin)
         ));
@@ -6086,10 +6093,9 @@ fn origin_bearing_pointer_writes_require_mutable_provenance() {
 
 #[test]
 fn origin_bearing_pointer_rejects_only_its_rule_operations() {
-    assert!(matches!(
-        err("def main():\n    var x = 1\n    var p = Pointer(to=x)\n    print(p[1])\n"),
-        TypeError::Unsupported(message) if message.contains("only offset 0")
-    ));
+    // A positional subscript at any offset is the declared struct's
+    // deprecated `__getitem__`, which the pin accepts with a warning.
+    ok_std("def main():\n    var x = 1\n    var p = Pointer(to=x)\n    print(p[1])\n");
     // Address arithmetic and comparison are the declared struct's bodies,
     // which compare and offset any pointer's address, as at the pin.
     ok_std(
@@ -6669,23 +6675,11 @@ fn augmented_subscript_freezes_distinct_getter_and_setter_value_adjustments() {
 }
 
 #[test]
-fn augmented_subscript_freezes_setter_only_index_normalization() {
-    use mojito::checked::CheckedCallValueAdjustment;
-
+fn augmented_subscript_converts_no_indexer_to_a_setter_int() {
+    // The setter's `Int` index takes no other `Indexer`, as at the pin
+    // ("cannot be converted from 'Axis' to 'Int'").
     let source = "@fieldwise_init\nstruct Axis(Indexer):\n    var value: Int\n    def __mlir_index__(self) -> __mlir_type.index:\n        return self.value.__mlir_index__()\n\n@fieldwise_init\nstruct Box:\n    var value: Int\n    def __getitem__(self, index: Axis) -> Int:\n        return self.value\n    def __setitem__(mut self, index: Int, value: Int):\n        self.value = value + index\n\ndef main():\n    var box = Box(1)\n    var axis = Axis(0)\n    box[axis] += 2\n";
-    let checked = checked_with_std(source).expect("check");
-    let pair = checked
-        .expressions()
-        .iter()
-        .find_map(subscript_store)
-        .expect("augmented pair");
-    assert!(pair.getter.boundary.arguments[0].adjustments.is_empty());
-    let setter = pair.setter.as_ref().expect("value getter needs setter");
-    assert!(matches!(
-        setter.boundary.arguments[0].adjustments.as_slice(),
-        [CheckedCallValueAdjustment::IndexNormalization { target }]
-            if target.starts_with("Axis.__mlir_index__")
-    ));
+    assert!(matches!(err_std(source), TypeError::BadCall { .. }));
 }
 
 #[test]
@@ -6744,30 +6738,12 @@ fn augmented_subscript_rejects_an_immutable_reference_getter() {
 }
 
 #[test]
-fn multi_indexer_normalization_uses_each_argument_position() {
+fn multi_index_subscript_converts_no_indexer_to_an_int_position() {
+    // Each position takes its declared type: an `Indexer` at an `Int`
+    // position does not convert, as at the pin ("value passed to 'column'
+    // cannot be converted from 'Axis' to 'Int'").
     let source = "@fieldwise_init\nstruct Axis(Indexer):\n    var value: Int\n    def __mlir_index__(self) -> __mlir_type.index:\n        return self.value.__mlir_index__()\n\n@fieldwise_init\nstruct Grid:\n    var value: Int\n    def __getitem__(self, row: Axis, column: Int) -> Int:\n        return row.value + column\n    def __setitem__(mut self, row: Axis, column: Int, value: Int):\n        self.value = row.value + column + value\n\ndef main():\n    var grid = Grid(0)\n    print(grid[Axis(1), Axis(2)])\n    grid[Axis(3), Axis(4)] = 5\n";
-    let checked = checked_with_std(source).expect("check");
-    let normalizations = checked
-        .expressions()
-        .iter()
-        .filter(|expression| {
-            matches!(
-                expression.op,
-                CheckedOp::Implicit {
-                    op: ImplicitOp::IndexOf { .. },
-                    ..
-                }
-            )
-        })
-        .count();
-    assert_eq!(normalizations, 2);
-
-    assert!(matches!(
-        err_std(
-            "@fieldwise_init\nstruct Axis(Indexer):\n    var value: Int\n    def __mlir_index__(self) -> __mlir_type.index:\n        return self.value.__mlir_index__()\n\n@fieldwise_init\nstruct Plain:\n    var value: Int\n\n@fieldwise_init\nstruct Grid:\n    var value: Int\n    def __getitem__(self, row: Axis, column: Int) -> Int:\n        return row.value + column\n\ndef main():\n    var grid = Grid(0)\n    print(grid[Axis(1), Plain(2)])\n"
-        ),
-        TypeError::BadCall { .. }
-    ));
+    assert!(matches!(err_std(source), TypeError::BadCall { .. }));
 }
 
 #[test]
@@ -7154,17 +7130,18 @@ fn empty_subscript_dereferences_a_pointer() {
         "from std.memory.alloc import unsafe_alloc\n\ndef main():\n    var p = unsafe_alloc[Int](1)\n    p[] = 41\n    p[] += 1\n    print(p[])\n    p.unsafe_free()\n",
     );
     ok_std("def main():\n    var x = 42\n    var p = Pointer(to=x)\n    print(p[])\n    p[] = 7\n");
-    // A non-pointer receiver rejects the dereference spelling…
+    // A receiver with no index-free `__getitem__` rejects the dereference
+    // spelling, as the pin's overload set does…
     assert!(matches!(
         err_std("def main():\n    var xs: List[Int] = [1]\n    print(xs[])\n"),
-        TypeError::Unsupported(message) if message.contains("is not a pointer")
+        TypeError::BadCall { func, .. } if func == "__getitem__"
     ));
     // …and `p[None]` is an ordinary (rejected) index, not a dereference.
     assert!(matches!(
         err_std(
             "from std.memory.alloc import unsafe_alloc\n\ndef main():\n    var p = unsafe_alloc[Int](1)\n    print(p[None])\n"
         ),
-        TypeError::TypeMismatch { .. }
+        TypeError::BadCall { func, .. } if func == "__getitem__"
     ));
     // The dereference store still requires mutable provenance.
     assert!(matches!(
@@ -7278,11 +7255,9 @@ fn unsafe_pointer_method_vocabulary_typechecks() {
         TypeError::BadCall { func, reason } if func == "unsafe_write"
             && reason.starts_with("violated constraint")
     ));
-    // `unsafe_free` matches free()'s origin restriction.
-    assert!(matches!(
-        err("def main():\n    var x = 1\n    var p = Pointer(to=x)\n    p.unsafe_free()\n"),
-        TypeError::Unsupported(message) if message.contains("does not own an allocation")
-    ));
+    // `unsafe_free` of a place pointer compiles, as at the pin, whose run
+    // crashes; the VM traps it.
+    ok("def main():\n    var x = 1\n    var p = Pointer(to=x)\n    p.unsafe_free()\n");
 }
 
 #[test]
@@ -7291,22 +7266,19 @@ fn pointer_keyword_subscript_reads() {
     ok_std(
         "from std.memory.alloc import unsafe_alloc\n\ndef main():\n    var p = unsafe_alloc[Int](2)\n    p.unsafe_write(1)\n    p.unsafe_offset(1).unsafe_write(2)\n    print(p[unsafe_offset=1])\n    p.unsafe_free()\n",
     );
-    // A place-origin pointer accepts only the constant offset 0.
+    // A place-origin pointer takes any offset, as the pin's declared
+    // `__getitem__` does; reading past the place is undefined.
     ok_std(
         "def main():\n    var x = 1\n    var q = Pointer(to=x)\n    print(q[unsafe_offset=0])\n",
     );
-    assert!(matches!(
-        err_std(
-            "def main():\n    var x = 1\n    var q = Pointer(to=x)\n    print(q[unsafe_offset=1])\n"
-        ),
-        TypeError::Unsupported(message) if message.contains("only offset 0")
-    ));
-    // The keyword selector is exact…
-    assert!(matches!(
-        err_std("from std.memory.alloc import unsafe_alloc\n\ndef main():\n    var p = unsafe_alloc[Int](1)\n    print(p[offset=0])\n"),
-        TypeError::Unsupported(message) if message.contains("unsafe_offset=i")
-    ));
-    // …and the keyword spelling is a place: it stores, compound-assigns,
+    ok_std(
+        "def main():\n    var x = 1\n    var q = Pointer(to=x)\n    var r = q[unsafe_offset=1]\n",
+    );
+    // The positional subscript's parameter is `offset`, as at the pin.
+    ok_std(
+        "from std.memory.alloc import unsafe_alloc\n\ndef main():\n    var p = unsafe_alloc[Int](1)\n    var r = p[offset=0]\n",
+    );
+    // The keyword spelling is a place: it stores, compound-assigns,
     // binds a `ref`, and writes through a pointer parameter (a pointer is a
     // value; the write needs the origin's mutable capability, not a mutable
     // binding).
@@ -7341,7 +7313,7 @@ fn retired_pointer_storage_method_spellings_stay_gone() {
     // The partial application `Pointer[Int, _]` cannot infer the parent
     // struct's parameters for `unsafe_dangling`, which a full bracket binds.
     assert!(matches!(
-        err("def main():\n    var p = Pointer[Int].unsafe_dangling()\n"),
+        err_std("def main():\n    var p = Pointer[Int].unsafe_dangling()\n"),
         TypeError::BadCall { reason, .. } if reason.contains("failed to infer parameter 'mut'")
     ));
     ok_std(
@@ -7971,7 +7943,7 @@ fn bound_projection_origin_converts_to_no_binder() {
         "def it_of[o: ImmOrigin, C: Iterable, //](ref[o] items: C) -> C.IteratorType[o]:\n    return items.__iter__()\n",
     );
     assert!(
-        matches!(&error, TypeError::OriginIdentityMismatch { .. }),
+        matches!(&error, TypeError::TypeMismatch { found, .. } if found.contains("origin_of(")),
         "got {error:?}"
     );
 }
@@ -8692,10 +8664,10 @@ fn generic_comptime_aliases_reject_unsupported_shapes() {
         }
     ));
 
-    // Sequential lowering: a self-referential body names an unknown type.
+    // A self-referential body is a recursive reference, as at the pin.
     assert!(matches!(
         err("comptime Loop[T: Copyable & Movable] = Loop[T]\n"),
-        TypeError::UnknownType(name) if name == "Loop"
+        TypeError::RecursiveReference(name) if name == "Loop"
     ));
 
     // Module scope only.
@@ -8747,14 +8719,13 @@ fn generic_comptime_aliases_reject_unsupported_shapes() {
 #[test]
 fn a_comptime_body_that_does_not_evaluate_reports_its_unread_name() {
     // The body is evaluated under its binders, as upstream evaluates it: a
-    // name it cannot read is reported, not a value binder read as a
-    // runtime variable.
+    // name it cannot read is an unknown declaration, as at the pin.
     let alias = "comptime U[n: Int] = Int if n > 0 else Undeclared\n\ndef main():\n    var x: U[1] = 1\n    print(x)\n";
     let member = "struct S:\n    comptime U[n: Int] = Int if n > 0 else Undeclared\n\ndef main():\n    var x: S.U[1] = 1\n    print(x)\n";
     for source in [alias, member] {
         let error = check_with_std(source).expect_err("an undeclared branch is rejected");
         assert!(
-            matches!(&error, TypeError::NotComptime(name) if name == "Undeclared"),
+            matches!(&error, TypeError::UndefinedVariable(name) if name == "Undeclared"),
             "{error:?}"
         );
     }
@@ -10940,15 +10911,16 @@ fn library_module(path: &str) -> mojito::checked_package::PackagedModule {
 #[test]
 fn module_integer_constants_fold_once_as_at_the_pin() {
     // The check folds a module constant exactly, with the one folder: `//`
-    // floors toward the divisor's sign and shifts fold; a true division
-    // folds no integer.
-    let program = mojito::parse("comptime A = 7 // -2\ncomptime B = 1 << 3\ncomptime C = 1 / 2\n")
-        .expect("parse error");
+    // floors toward the divisor's sign and shifts fold; a true division,
+    // `IntLiteral.__truediv__`'s `FloatLiteral`, folds no integer.
+    let program =
+        mojito::parse("comptime A = 7 // -2\ncomptime B = 1 << 3\n").expect("parse error");
     let checked = mojito::checker::check_program(&program).expect("checks");
     let constants = checked.constants();
     assert_eq!(constants.get("A"), Some(mojito::IntLiteral::from(-4_i64)));
     assert_eq!(constants.get("B"), Some(mojito::IntLiteral::from(8_i64)));
-    assert_eq!(constants.get("C"), None);
+    let checked = checked_with_std("comptime C = 1 / 2\n").expect("checks");
+    assert_eq!(checked.constants().get("C"), None);
 }
 
 #[test]
@@ -11419,8 +11391,10 @@ fn rejects_bare_struct_callable_parameter() {
 #[test]
 fn struct_param_list_declares_origin_binders_in_place() {
     // The struct's list holds its origin and that origin's `mut` binder in
-    // declared order, each at the slot of its position, as upstream's
-    // declares them; an instance still binds only `n` by position.
+    // declared order, each at the slot of its position, with the implicit
+    // infer-only `_mlir_origin` binder the origin's type leaves unbound ahead
+    // of it, as upstream's declares them; an instance still binds only `n`
+    // by position.
     let source = "struct W[mut: Bool, //, origin: Origin[mut=mut], n: Int]:\n    var x: Int\n\n    def __init__(out self, x: Int):\n        self.x = x\n\n    def get(self) -> Int:\n        return Self.n + self.x\n\ndef main():\n    var a = 1\n    print(W[origin_of(a), 4](3).get())\n";
     let checked = checked_source_with_std(source, "origin_binders.mojo").expect("check");
     let module = checked
@@ -11445,18 +11419,27 @@ fn struct_param_list_declares_origin_binders_in_place() {
             infer_only: true, ..
         },
         mojito::types::ParamDecl::Origin {
+            id: raw_id,
+            origin: raw,
+            infer_only: true,
+            lit: true,
+            ..
+        },
+        mojito::types::ParamDecl::Origin {
             id,
             origin,
             mutability: mojito::types::OriginMutability::Binder(binder),
+            mlir_origin: Some(named),
             ..
         },
         n @ mojito::types::ParamDecl::Value { .. },
     ] = decls
     else {
-        panic!("mut, origin, n in declared order: {decls:?}");
+        panic!("mut, _mlir_origin, origin, n in declared order: {decls:?}");
     };
     assert_eq!(binder.id, *mutability.id());
-    assert_eq!((id.slot, origin.0, n.id().slot), (1, 1, 2));
+    assert_eq!(named, raw);
+    assert_eq!((raw_id.slot, id.slot, origin.0, n.id().slot), (1, 2, 2, 3));
     let arguments: Vec<&str> = mojito::types::ParamDecl::argument_binders(decls)
         .map(mojito::types::ParamDecl::name)
         .collect();
@@ -11660,7 +11643,9 @@ def main():
     ))
     .expect_err("an unbound origin decides no mutability");
     assert!(
-        error.to_string().contains("not a compile-time constant"),
+        error
+            .to_string()
+            .contains("'mut' refers to an unbound parameter in 'Q[_]'"),
         "{error}"
     );
 }
@@ -11668,9 +11653,10 @@ def main():
 #[test]
 fn function_and_method_param_lists_declare_origin_binders_in_place() {
     // A function's and a method's checked lists hold their origin binders
-    // in declared order, as a struct's does; a call binds only the
-    // argument view, and a function whose only binders are origins stays
-    // non-generic.
+    // in declared order, each after the implicit infer-only `_mlir_origin`
+    // binder its type leaves unbound, as a struct's does; a call binds only
+    // the argument view, and a function whose only binders are origins is a
+    // generator over them that is still a runtime function value.
     let source = "struct S:\n    def __init__(out self):\n        pass\n    def get[o: ImmOrigin, n: Int](self, p: Pointer[Int, o]) -> Int:\n        return p[] + n\n\ndef pick[o: ImmOrigin, n: Int](p: Pointer[Int, o]) -> Int:\n    return p[] + n\n\ndef only[o: ImmOrigin](p: Pointer[Int, o]) -> Int:\n    return p[]\n\ndef main():\n    var x = 1\n    print(pick[n=2](Pointer(to=x)), S().get[n=3](Pointer(to=x)), only(Pointer(to=x)))\n";
     let checked = checked_source_with_std(source, "function_origin_binders.mojo").expect("check");
     let def_of = |wanted: &str| {
@@ -11711,13 +11697,18 @@ fn function_and_method_param_lists_declare_origin_binders_in_place() {
             .generic_parameters_at(&site)
             .unwrap_or_else(|| panic!("{site:?}'s binders"));
         let [
+            mojito::types::ParamDecl::Origin {
+                id: raw,
+                infer_only: true,
+                ..
+            },
             mojito::types::ParamDecl::Origin { id, .. },
             n @ mojito::types::ParamDecl::Value { .. },
         ] = decls
         else {
-            panic!("o, n in declared order: {decls:?}");
+            panic!("_mlir_origin, o, n in declared order: {decls:?}");
         };
-        assert_eq!((id.slot, n.id().slot), (0, 1));
+        assert_eq!((raw.slot, id.slot, n.id().slot), (0, 1, 2));
         let arguments: Vec<&str> = mojito::types::ParamDecl::argument_binders(decls)
             .map(mojito::types::ParamDecl::name)
             .collect();
@@ -11743,7 +11734,11 @@ fn function_and_method_param_lists_declare_origin_binders_in_place() {
     };
     assert!(generic.decls.first().is_some_and(|decl| decl.is_origin()));
     assert_eq!(generic.argument_view().len(), 1);
-    assert!(types[1].as_func().is_some(), "only is a Func: {}", types[1]);
+    assert!(
+        types[1].is_runtime_function(),
+        "only is a runtime function value: {}",
+        types[1]
+    );
 }
 
 #[test]
@@ -11751,7 +11746,8 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
     // `pick`'s type names its binder `o` in each `ref [o]` contract, as
     // upstream's does, and the call binds `o` to the union its explicit
     // argument names, as the pin requires when the two arguments lend
-    // different places.
+    // different places. A bare `Origin` declares its implicit `mut` and
+    // `_mlir_origin` binders ahead of `o`, so `o` is the third binder.
     let source = "def pick[o: Origin](ref [o] a: Int, ref [o] b: Int) -> ref [o] Int:\n    return b\n\ndef main():\n    var x = 1\n    var y = 2\n    ref both = pick[origin_of(x, y)](x, y)\n    print(both)\n";
     let checked = checked_with_std(source).expect("check a binder-named ref contract");
     let declared = |name: &str| {
@@ -11769,7 +11765,7 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
         .map(|generic| &generic.func)
         .unwrap_or_else(|| panic!("'pick' has type {pick:?}"));
     let binder = mojito::origin::SigOrigin::Bound(mojito::origin::Origin::Param(
-        mojito::origin::OriginParamId(0),
+        mojito::origin::OriginParamId(2),
     ));
     assert!(
         func.ref_params
@@ -12003,13 +11999,19 @@ def main():
     print(q[])
 ",
     );
-    assert!(error.to_string().contains("expected MutOrigin"), "{error}");
+    assert!(
+        error.to_string().contains(
+            "value passed to 'origin' cannot be converted from 'ImmOrigin' to 'MutOrigin'"
+        ),
+        "{error}"
+    );
 }
 
 #[test]
 fn a_ref_origin_result_takes_the_receiver_instances_mut() {
     // `ref[Self.o]` over `o: Origin[mut=m]` has `m`'s mutability, so a read
-    // method of a holder whose origin is mutable mutates through it.
+    // method of a holder whose origin is mutable mutates through it. Each
+    // holder binds `o` from one argument, as the pin requires.
     ok_std(
         "
 struct Acc(Movable):
@@ -12024,20 +12026,23 @@ struct MyPtr[mut: Bool, //, T: AnyType, o: Origin[mut=mut]](ImplicitlyCopyable):
         self.p = p
     def get(self) -> ref[Self.o] Self.T:
         return self.p[]
-struct Holder[o: Origin[mut=True]]:
+struct HolderP[o: Origin[mut=True]]:
     var p: MyPtr[Acc, Self.o]
-    var q: Pointer[Acc, Self.o]
-    def __init__(out self, p: MyPtr[Acc, Self.o], q: Pointer[Acc, Self.o]):
+    def __init__(out self, p: MyPtr[Acc, Self.o]):
         self.p = p
-        self.q = q
     def go(self):
         self.p.get().bump(3)
+struct HolderQ[o: Origin[mut=True]]:
+    var q: Pointer[Acc, Self.o]
+    def __init__(out self, q: Pointer[Acc, Self.o]):
+        self.q = q
+    def go(self):
         self.q.__getitem__().bump(3)
 def main():
     var a = Acc()
     var b = Acc()
-    var h = Holder(MyPtr(Pointer(to=a)), Pointer(to=b))
-    h.go()
+    HolderP(MyPtr(Pointer(to=a))).go()
+    HolderQ(Pointer(to=b)).go()
 ",
     );
     // An `ImmOrigin` instance argument makes the same result immutable,

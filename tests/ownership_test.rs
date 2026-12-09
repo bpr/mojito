@@ -52,28 +52,30 @@ fn ownership_reports_invalid_unchecked_input_instead_of_panicking() {
 }
 
 #[test]
-fn pointer_loan_blocks_owner_access_while_live() {
+fn pointer_loan_permits_owner_writes_while_live() {
+    // A pointer's loan names its origin and excludes nothing: the owner is
+    // assigned while the pointer lives, as the pin runs it.
     let src = "def main():\n    var x = 1\n    var p = Pointer(to=x)\n    x = 5\n    print(p[0])\n";
-    assert!(matches!(own(src), Err(OwnershipError::LoanConflict { .. })));
+    assert!(own(src).is_ok(), "{:?}", own(src));
 }
 
 #[test]
 fn pointer_loans_are_shared_aliases() {
     // Two live `Pointer(to=owner)` loans coexist (a pointer is not an
-    // exclusive borrow), while the owner stays guarded by either of them.
+    // exclusive borrow), and neither excludes a write to the owner, as the
+    // pin runs both.
     let ok = "def main():\n    var x = 1\n    var p = Pointer(to=x)\n    var q = Pointer(to=x)\n    print(p[0] + q[0])\n";
     assert!(own_linked(ok).is_ok(), "{:?}", own_linked(ok));
-    let conflict = "def main():\n    var x = 1\n    var p = Pointer(to=x)\n    var q = Pointer(to=x)\n    x = 5\n    print(p[0] + q[0])\n";
-    assert!(matches!(
-        own_linked(conflict),
-        Err(OwnershipError::LoanConflict { .. })
-    ));
+    let write = "def main():\n    var x = 1\n    var p = Pointer(to=x)\n    var q = Pointer(to=x)\n    x = 5\n    print(p[0] + q[0])\n";
+    assert!(own_linked(write).is_ok(), "{:?}", own_linked(write));
 }
 
 #[test]
-fn pointer_loan_transfers_through_copies() {
+fn pointer_loan_through_a_copy_excludes_no_owner_write() {
+    // A copy of a pointer carries its loan, which excludes no write to the
+    // owner, as the pin runs it.
     let src = "def main():\n    var x = 1\n    var p = Pointer(to=x)\n    var q = p\n    x = 5\n    print(q[0])\n";
-    assert!(matches!(own(src), Err(OwnershipError::LoanConflict { .. })));
+    assert!(own(src).is_ok(), "{:?}", own(src));
 }
 
 #[test]
@@ -89,12 +91,11 @@ fn owner_move_while_pointer_live_is_rejected() {
 }
 
 #[test]
-fn pointer_aggregate_extends_the_owner_loan() {
+fn pointer_aggregate_loan_excludes_no_owner_write() {
+    // The aggregate carries its pointer's loan, which excludes no write to
+    // the owner: the pin prints `41`.
     let src = "@fieldwise_init\nstruct Borrowed[origin: Origin]:\n    var ptr: Pointer[Int, Self.origin]\n\ndef main():\n    var value = 40\n    var b = Borrowed(Pointer(to=value))\n    value += 1\n    print(b.ptr[0])\n";
-    assert!(matches!(
-        own_linked(src),
-        Err(OwnershipError::LoanConflict { .. })
-    ));
+    assert!(own_linked(src).is_ok(), "{:?}", own_linked(src));
 }
 
 #[test]
@@ -552,23 +553,14 @@ fn local_reference_loans_are_field_sensitive() {
 }
 
 #[test]
-fn callable_capture_effects_conflict_with_live_view_loans() {
+fn callable_capture_effects_run_beside_live_view_loans() {
+    // A `Span` of a list names the list's own origin, as upstream's does, so
+    // a capture's write to the list, called directly or through an indirect
+    // downward funarg, runs beside the live view, as the pin runs both.
     let direct = "def main():\n    var xs: List[Int] = [1, 2]\n    def grow() {mut xs}:\n        xs.append(3)\n    var view = Span(xs)\n    grow()\n    print(view[0])\n";
-    assert!(matches!(
-        own_linked(direct),
-        Err(OwnershipError::LoanConflict { place, loan, .. })
-            if place == "xs" && loan == "view"
-    ));
-
-    // The same concrete environment access must cross an indirect downward
-    // funarg boundary. Merely checking the ordinary `invoke` argument place
-    // would miss the write performed later through `callback()`.
+    assert!(own_linked(direct).is_ok(), "{:?}", own_linked(direct));
     let indirect = "def invoke[F: def() -> None](callback: F):\n    callback()\n\ndef main():\n    var xs: List[Int] = [1, 2]\n    def grow() {mut xs}:\n        xs.append(3)\n    var view = Span(xs)\n    invoke(grow)\n    print(view[0])\n";
-    assert!(matches!(
-        own_linked(indirect),
-        Err(OwnershipError::LoanConflict { place, loan, .. })
-            if place == "xs" && loan == "view"
-    ));
+    assert!(own_linked(indirect).is_ok(), "{:?}", own_linked(indirect));
 }
 
 #[test]
@@ -848,21 +840,20 @@ fn use_after_move_through_a_method_call() {
 }
 
 #[test]
-fn mutable_element_loop_conflicts_with_a_live_whole_place_view() {
-    // A `for ref` loop lends the list's elements mutably, which is exclusive
-    // against a live whole-place view of the list (a `Span`), in both
-    // orders. A `ref` binding of a shared reference returned by an
+fn mutable_element_loop_runs_beside_a_live_whole_place_view() {
+    // A `for ref` loop's element writes run beside a live whole-place view
+    // of the list (a `Span`, at the list's own origin), as the pin runs
+    // them. A `ref` binding of a shared reference returned by an
     // immutable-origin def names an origin and excludes nothing, as at the
     // pin. A value loop reads only and coexists with the view; iterating the
     // view itself writes through to the list; and an interior read inside
     // the `for ref` loop keeps its generation semantics.
-    let rejected = [
-        "def main():\n    var xs: List[Int] = [1, 2]\n    var view = Span(xs)\n    for ref x in xs:\n        x += 1\n    print(view[0])\n",
-        "def main():\n    var xs: List[Int] = [1, 2]\n    for ref x in xs:\n        var v = Span(xs)\n        x += v[0]\n    print(xs[1])\n",
-    ];
-    for src in rejected {
-        assert!(own_linked(src).is_err(), "accepted: {src}");
-    }
+    let element_writes = "def main():\n    var xs: List[Int] = [1, 2]\n    var view = Span(xs)\n    for ref x in xs:\n        x += 1\n    print(view[0])\n";
+    assert!(
+        own_linked(element_writes).is_ok(),
+        "{:?}",
+        own_linked(element_writes)
+    );
     let borrowed_view = "def borrow[origin: Origin[mut=False]](ref[origin] values: List[Int]) -> ref[origin] List[Int]:\n    return values\n\ndef main():\n    var values: List[Int] = [1, 2, 3]\n    ref view = borrow(values)\n    for ref x in values:\n        x += 1\n    print(view[0])\n";
     assert!(own_linked(borrowed_view).is_ok());
     let accepted = "def main():\n    var xs: List[Int] = [1, 2]\n    var view = Span(xs)\n    var total = 0\n    for x in xs:\n        total += x\n    print(total, view[0])\n    for ref y in view:\n        y += 10\n    print(xs[0], xs[1])\n    for ref z in xs:\n        print(len(xs), z)\n    for ref a in xs:\n        for ref b in xs:\n            b += 1\n        a += 1\n    print(xs[0], xs[1])\n";
@@ -874,8 +865,9 @@ fn immutable_ref_arguments_are_shared_reads_at_the_call() {
     // A place lent to a `ref` parameter under an immutable origin contract
     // (`Origin[mut=False]`) is a shared read at the call, so two such views
     // of one place coexist — a single-`__init__` construction (called by its
-    // bare struct name) and a free def alike — while the mutable-origin
-    // twin and a write to the source while the view lives still conflict.
+    // bare struct name) and a free def alike. A view's loan excludes
+    // nothing, so a write to the source while the view lives and two
+    // mutable-origin views run too, as the pin runs them.
     let view = "struct View[o: Origin[mut=False]](Copyable, Movable):\n    var _v: Pointer[Int, Self.o]\n    def __init__(out self, ref[Self.o] value: Int):\n        self._v = Pointer(to=value)\n    def get(self) -> Int:\n        return self._v[]\n\ndef borrow[o: Origin[mut=False]](ref[o] value: Int) -> ref[o] Int:\n    return value\n\ndef peek[o: Origin[mut=False]](ref[o] value: Int) -> Int:\n    return value\n\n";
     let accepted = format!(
         "{view}def main():\n    var w = 1\n    var a = View(w)\n    var b = View(w)\n    print(a.get(), b.get())\n    ref alias = borrow(w)\n    print(peek(w))\n    print(alias)\n"
@@ -884,24 +876,25 @@ fn immutable_ref_arguments_are_shared_reads_at_the_call() {
     let source_write = format!(
         "{view}def main():\n    var w = 1\n    var a = View(w)\n    w += 1\n    print(a.get())\n"
     );
-    assert!(matches!(
-        own_linked(&source_write),
-        Err(OwnershipError::LoanConflict { place, loan, .. })
-            if place == "w" && loan == "a"
-    ));
+    assert!(
+        own_linked(&source_write).is_ok(),
+        "{:?}",
+        own_linked(&source_write)
+    );
     let mutable_twin = "struct MutView[o: Origin[mut=True]](Copyable, Movable):\n    var _v: Pointer[Int, Self.o]\n    def __init__(out self, ref[Self.o] value: Int):\n        self._v = Pointer(to=value)\n    def get(self) -> Int:\n        return self._v[]\n\ndef main():\n    var w = 1\n    var a = MutView(w)\n    var b = MutView(w)\n    print(a.get(), b.get())\n";
-    assert!(matches!(
-        own_linked(mutable_twin),
-        Err(OwnershipError::LoanConflict { .. })
-    ));
+    assert!(
+        own_linked(mutable_twin).is_ok(),
+        "{:?}",
+        own_linked(mutable_twin)
+    );
     // Upstream's `Named[T, o: ImmOrigin]`: two over one value, bound or
     // temporary, print `a=5 b=5`.
     let named = "from std.format._utils import Named\n\ndef main():\n    var w = 5\n    var a = Named(\"a\", w)\n    var b = Named(\"b\", w)\n    print(a, b)\n    print(Named(\"c\", w), Named(\"d\", w))\n";
     assert!(own_linked(named).is_ok());
     let named_write = "from std.format._utils import Named\n\ndef main():\n    var w = 5\n    var a = Named(\"a\", w)\n    w += 1\n    print(a)\n";
-    assert!(matches!(
-        own_linked(named_write),
-        Err(OwnershipError::LoanConflict { place, loan, .. })
-            if place == "w" && loan == "a"
-    ));
+    assert!(
+        own_linked(named_write).is_ok(),
+        "{:?}",
+        own_linked(named_write)
+    );
 }

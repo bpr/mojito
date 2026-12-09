@@ -13,7 +13,7 @@ use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::{Const, ErrorSlot, MirBlock, MirFunction, MirInstr, MirProgram, Raises, Reg};
-use mojito_native_core::layout::{Layout, LayoutCx};
+use mojito_native_core::layout::{Layout, LayoutCx, LayoutError};
 use mojito_native_core::materialize::Image;
 use mojito_types::ct::{CtLane, CtValue};
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
@@ -702,7 +702,7 @@ impl Loader<'_> {
         let ty = self.pointee(reg)?;
         Some(ErrorStorage {
             address,
-            size: self.layout.layout_of(&ty).ok()?.size as usize,
+            size: self.storage_layout(&ty).ok()?.size as usize,
             report: self.report(&ty),
         })
     }
@@ -772,8 +772,7 @@ impl Loader<'_> {
             .map(|(dest, name)| {
                 let layout = match self.reg_type(dest).map(Ty::kind) {
                     Some(TyKind::KgenPointer { element, .. }) => self
-                        .layout
-                        .layout_of(element)
+                        .storage_layout(element)
                         .map_err(|error| format!("a stack allocation of `{element}` ({error:?})")),
                     _ => Err(format!("the stack allocation {}", self.described(dest))),
                 };
@@ -1924,10 +1923,20 @@ impl Loader<'_> {
                     .map(|(element, _)| element.clone())
             })
             .ok_or_else(|| format!(" of {}", self.described(pointer)))?;
-        self.layout
-            .layout_of(&element)
+        self.storage_layout(&element)
             .map(|layout| layout.size)
             .map_err(|error| format!(" of a `{element}` element ({error:?})"))
+    }
+
+    /// The layout of storage holding a `ty`: its value's, but zero-sized
+    /// for `Never`, as the native backend lowers it. Such storage is the
+    /// error slot of a `raises E` instance at `E = Never`, which no raise
+    /// writes.
+    fn storage_layout(&self, ty: &Ty) -> Result<Layout, LayoutError> {
+        if *ty == TyKind::Never {
+            return Ok(Layout::new(0, 1));
+        }
+        self.layout.layout_of(ty)
     }
 
     /// Whether `slot` holds a value of `ty`'s size.

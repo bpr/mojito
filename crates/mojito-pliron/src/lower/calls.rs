@@ -36,7 +36,7 @@ impl FnLowering<'_> {
         // as the `out self` receiver: allocate the result storage and bind
         // the remaining arguments past the receiver — the struct-name
         // constructor path's exact contract.
-        if mojito_symbol::symbol::is_initializer_symbol(name)
+        if mojito_mir::mir::is_initializer(name, self.mir_declarations)
             && !params.is_empty()
             && let Some(struct_ty) = self.func.reg_types.get(&dest.0).cloned()
             && (struct_ty.kind().is_non_simd_struct()
@@ -447,6 +447,7 @@ impl FnLowering<'_> {
             variadic,
             kw_variadic,
             raises,
+            error,
             conventions,
             ref_params,
             ref_return,
@@ -477,6 +478,9 @@ impl FnLowering<'_> {
                 dest,
             ));
         }
+        // A `raises Never` contract has the nonraising ABI, as a function
+        // whose error type elaborates to `Never` does.
+        let raises = &(*raises && error.as_ref().is_none_or(|error| *error != TyKind::Never));
         let returns_reference = ref_return.is_some();
         let (result, returns_value, sret, outcome) = if returns_reference && *raises {
             let outcome =

@@ -639,7 +639,7 @@ impl Checker {
         let context = "unpacking a Tuple place copies each element".to_string();
         if !self.is_copyable(&element.ty) {
             return Err(TypeError::NonCopyable {
-                ty: element.ty.to_string(),
+                ty: self.display_ty_without_infer_only(&element.ty),
                 context,
             });
         }

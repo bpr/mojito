@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1466
+# swept-count	1467
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -169,6 +169,7 @@ assets/type_error/type_binder_var_binding.mojo	compile-reject	agree	error: dynam
 fixture	verdict	family	upstream
 assets/origin_error/for_ref_binding_escapes_local_source.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(local)' vs 'origin_of(values["element"])'
 assets/origin_error/immutable_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
+assets/origin_error/pointer_field_returned_projected_reference.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(o["element"])' vs 'origin_of(o)'
 assets/origin_error/pointer_write_immutable.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/origin_error/projected_origin_mismatch.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(self.right)' vs 'origin_of(self.left)'
 assets/origin_error/returned_local.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(local)' vs 'origin_of(source)'
@@ -946,7 +947,7 @@ assets/type_error/mlir_pop_array_dynamic_index.mojo	compile-reject	agree	error: 
 assets/type_error/mlir_pop_array_gep_index_operand.mojo	compile-reject	agree	error: 'pop.array.gep' op operand #1 must be !kgen.scalar<index>, but got '!lit.struct<@std::@builtin::@int_literal::@IntLiteral<:!pop.int_literal 0>>'
 assets/type_error/mlir_pop_array_gep_non_array_pointer.mojo	compile-reject	agree	error: unable to infer result type from MLIR operation 'pop.array.gep'
 assets/type_error/mlir_pop_array_gep_operand_count.mojo	compile-reject	agree	error: 'pop.array.gep' op expected 2 operands, but found 1
-assets/type_error/mlir_pop_array_gep_type_mismatch.mojo	compile-reject	agree	error: 'pop.array.gep' op operand #1 must be !kgen.scalar<index>, but got 'index'
+assets/type_error/mlir_pop_array_gep_type_mismatch.mojo	compile-reject	agree	error: MLIR verification error: 'pop.array.gep' op failed to verify that pointer to array element type
 assets/type_error/mlir_pop_array_get_element_mismatch.mojo	compile-reject	agree	error: 'pop.array.get' op failed to verify that value type matches array element type
 assets/type_error/mlir_pop_array_get_out_of_bounds.mojo	compile-reject	agree	error: 'pop.array.get' op array index out of bounds: 3
 assets/type_error/mlir_pop_array_instance_get_out_of_bounds.mojo	compile-reject	agree	error: 'pop.array.get' op array index out of bounds: 4

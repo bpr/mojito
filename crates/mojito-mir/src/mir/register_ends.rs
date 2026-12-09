@@ -1016,7 +1016,8 @@ mod tests {
 
     #[test]
     fn an_owned_parameter_takes_its_argument_by_storage_and_a_collector_does_not() {
-        let mut declarations = declarations_with(vec![Some(ArgConvention::Var), None]);
+        let mut declarations = declarations_with(vec![Some(ArgConvention::Var)]);
+        declarations.functions[0].variadic = Some(struct_ty());
         declarations.functions[0].variadic_index = Some(1);
         declarations.functions[0].variadic_convention = Some(ArgConvention::Var);
         let call = call(vec![Reg(1), Reg(2)]);

@@ -141,6 +141,17 @@ impl LayoutCx<'_> {
             pointer if let Some((_, space)) = pointer.pointer_layout() => {
                 self.pointer_in(ty, &space)
             }
+            // A tuple no elaboration declared (`Tuple[]`, a payload-free
+            // `union` case) lays out as its elements, as its pack does.
+            tuple
+                if let Some(elements) = mojito_types::types::tuple_elements(tuple)
+                    && tuple
+                        .as_non_simd_struct()
+                        .is_some_and(|(name, _)| self.structs.get(name).is_none()) =>
+            {
+                let elements: Vec<Ty> = elements.into_iter().cloned().collect();
+                Ok(self.struct_layout(&elements)?.layout)
+            }
             struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
                 let Some(fields) = self.structs.get(name) else {
                     return Err(LayoutError::Unsupported(format!(

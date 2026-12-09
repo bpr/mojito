@@ -123,7 +123,11 @@ impl<'a> Flatten<'a> {
         // A leading operand shifts the positional sources off the contract's.
         self.close_call_setup(leading.is_none().then_some(call));
         let dest = self.fresh(call.location(), None);
-        if let Some(leading) = leading {
+        // A leading receiver that is itself a call emitted its effects at its
+        // own boundary.
+        if let Some(leading) = leading
+            && !self.emitted_call_effects(leading)
+        {
             self.emit_interior_invalidations(leading, None);
         }
         self.emit_call_invalidations(call, args, kwargs);
@@ -321,7 +325,10 @@ impl<'a> Flatten<'a> {
         let keywords = Self::append_keywords(&mut regs, kw);
         let (args, kwargs) = sources;
         let d = self.fresh(call.location(), None);
-        self.emit_interior_invalidations(object.destroyed_receiver(), None);
+        let receiver = object.destroyed_receiver();
+        if !self.emitted_call_effects(receiver) {
+            self.emit_interior_invalidations(receiver, None);
+        }
         self.emit_call_invalidations(call, args, kwargs);
         let capture_accesses = self.call_capture_accesses(call);
         // An ordinary method call can still select a generic method and

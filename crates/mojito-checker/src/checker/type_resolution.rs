@@ -3745,6 +3745,29 @@ impl Checker {
                     // Any other expression is the type it denotes, built by
                     // the one builder; once it resolves it is the call's
                     // parameter attribute, never a runtime value.
+                    // The enclosing struct's value parameter (`Self.n`) is a
+                    // value, which a type slot does not take.
+                    ParamArg::Value(expression)
+                        if let Some(found) = expression.self_member().and_then(|member| {
+                            self.self_decls.iter().find_map(|own| match own {
+                                ParamDecl::Value { name, ty, .. } if name == member => {
+                                    Some(ty.to_string())
+                                }
+                                _ => None,
+                            })
+                        }) =>
+                    {
+                        return Err(TypeError::TypeParamValueType {
+                            owner: decl.binder().id.owner.to_string(),
+                            param: name.clone(),
+                            expected: if bounds.is_empty() {
+                                "AnyType".to_string()
+                            } else {
+                                bounds.join(" & ")
+                            },
+                            found,
+                        });
+                    }
                     ParamArg::Value(expression) => {
                         self.denoted_type(expression, &format!("type parameter '{name}'"))?
                     }
@@ -3911,7 +3934,7 @@ impl Checker {
                                 .and_then(|value| self.argument_value_ty(value, ty))
                         })
                         .ok_or_else(|| TypeError::TypeMismatch {
-                            expected: ty.to_string(),
+                            expected: self.display_ty_without_infer_only(ty),
                             found: "a non-materializable compile-time value".to_string(),
                             context: format!("value parameter '{name}'"),
                         })?;
@@ -3968,8 +3991,8 @@ impl Checker {
                             })?;
                         let (Some(application), Some(slot)) = (converted, slot) else {
                             return Err(TypeError::TypeMismatch {
-                                expected: ty.to_string(),
-                                found: actual.to_string(),
+                                expected: self.display_ty_without_infer_only(ty),
+                                found: self.display_ty_without_infer_only(&actual),
                                 context: format!("value parameter '{name}'"),
                             });
                         };
@@ -4007,7 +4030,7 @@ impl Checker {
                     })?
                     .map(|application| bound(TyArg::expr(application)))
                     .ok_or_else(|| TypeError::TypeMismatch {
-                        expected: ty.to_string(),
+                        expected: self.display_ty_without_infer_only(ty),
                         found: rendered,
                         context: format!("value parameter '{name}'"),
                     })
@@ -5042,15 +5065,16 @@ impl Checker {
                     name.clone(),
                     Vec::new(),
                 )));
-                // An origin's infer-only `mut=` argument is left out, as
-                // upstream prints the type.
+                // An infer-only argument (an origin's `mut=` and its implicit
+                // `_mlir_origin` binder) is left out, as upstream prints the
+                // type.
                 let params = self.struct_params(name);
                 let arguments = args
                     .iter()
                     .enumerate()
                     .filter(|(index, _)| {
                         params.len() != args.len()
-                            || !params[*index].is_origin_mutability_binder(params)
+                            || !mojito_ast::call::CompileTimeParam::infer_only(&params[*index])
                     })
                     .map(|(_, argument)| match argument {
                         TyArg::Ty(ty) => self.display_ty_with_origin_names(ty),
@@ -5063,6 +5087,14 @@ impl Checker {
             }
             _ => mojito_types::types::unqualified_type_name(ty),
         }
+    }
+
+    /// `ty` spelled for a diagnostic as upstream prints it: each struct
+    /// application, at any depth of type arguments, leaves out its
+    /// infer-only arguments (`Span[Int]`, `VariadicList[Int, false]`). A
+    /// pointer or vector keeps the spelling its own display gives it.
+    pub(super) fn display_ty_without_infer_only(&self, ty: &Ty) -> String {
+        self.without_infer_only_arguments(ty).to_string()
     }
 
     /// The annotated type of an initialized local with the origin slots its
@@ -5543,6 +5575,35 @@ impl Checker {
             return self.compile_time_value_type(bound).ok();
         }
         self.member_subject(expr)
+    }
+
+    /// `ty` with each struct application's infer-only arguments removed
+    /// ([`Self::display_ty_without_infer_only`]); a pointer, a vector, a
+    /// struct over a pack, or a struct whose arguments do not line up with
+    /// its declared list is kept as it is.
+    fn without_infer_only_arguments(&self, ty: &Ty) -> Ty {
+        use mojito_ast::call::CompileTimeParam;
+        let TyKind::Struct(name, args) = ty.kind() else {
+            return ty.clone();
+        };
+        let params = self.struct_params(name);
+        if ty.is_pointer()
+            || ty.is_simd()
+            || params.len() != args.len()
+            || params.iter().any(CompileTimeParam::variadic)
+        {
+            return ty.clone();
+        }
+        let shown = params
+            .iter()
+            .zip(args)
+            .filter(|(param, _)| !param.infer_only())
+            .map(|(_, argument)| match argument {
+                TyArg::Ty(inner) => TyArg::Ty(self.without_infer_only_arguments(inner)),
+                other => other.clone(),
+            })
+            .collect();
+        ty.reusing(TyKind::Struct(name.clone(), shown))
     }
 }
 

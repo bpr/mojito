@@ -597,7 +597,7 @@ fn checked_hir_retains_distinct_comprehension_binding_owners() {
 #[test]
 fn checked_hir_carries_nested_declaration_and_call_binding_identity() {
     let program = mojito::parse(
-        "def main():\n    if True:\n        def choose() -> Int:\n            return 1\n        choose()\n    if True:\n        def choose() -> Int:\n            return 42\n        choose()\n",
+        "def main():\n    if True:\n        def choose() -> Int:\n            return 1\n        choose()\n    if True:\n        def choose(x: Int) -> Int:\n            return x\n        choose(42)\n",
     )
     .expect("parse");
     let checked = mojito::check_program(&program).expect("check");

@@ -467,11 +467,18 @@ impl CheckedProgram {
                     .default
                     .as_ref()
                     .map_or(&[][..], |default| &default.body[..]);
+                // A default is its trait's method, enclosed by the trait's
+                // `_Self` binder, as a struct's method is by its struct's
+                // parameters.
+                let trait_binder =
+                    crate::declaration::TraitDeclaration::self_binder(&declaration.name);
                 collector.declaration(
                     body,
                     defaults(&method.params),
                     &method.symbol,
-                    &BinderScope::of(method.signature.argument_binders()),
+                    &BinderScope::of(
+                        std::iter::once(&trait_binder).chain(method.signature.argument_binders()),
+                    ),
                     &HashMap::new(),
                 );
             }

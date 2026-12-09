@@ -7,4 +7,4 @@ def main():
     ](Int(1))
     var p = __mlir_op.`pop.array.gep`[
         _type=__mlir_type[`!kgen.pointer<`, Float64, `>`]
-    ](Pointer(to=a)._get_kgen_pointer(), Int(1).__mlir_index__())
+    ](Pointer(to=a)._get_kgen_pointer(), Int(1)._mlir_value)

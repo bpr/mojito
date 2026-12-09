@@ -3,6 +3,10 @@
 # mutability from the source, so `for ref` writes through into the source,
 # observed after the loop. The source is stored through a `Pointer[T, Self.o]`
 # field.
+# An element read through the `Pointer[List[Int], Self.o]` field is the
+# list's element interior below `o`, as the selected `List.__getitem__`'s
+# result names it, so the reference is returned under
+# `ref[Self.o._get_owned_interior["element"]]`, as the pin requires.
 from std.iter import StopIteration
 
 
@@ -14,7 +18,7 @@ struct NumbersIter[m: Bool, //, o: Origin[mut=m]]:
         self.src = Pointer(to=xs)
         self.index = index
 
-    def __next__(mut self) raises StopIteration -> ref[Self.o] Int:
+    def __next__(mut self) raises StopIteration -> ref[Self.o._get_owned_interior["element"]] Int:
         if self.index >= len(self.src[]):
             raise StopIteration()
         var r = self.index

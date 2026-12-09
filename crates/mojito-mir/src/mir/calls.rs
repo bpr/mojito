@@ -3106,6 +3106,16 @@ impl<'a> Flatten<'a> {
         }
     }
 
+    /// Whether `node` is a call of the current statement whose boundary
+    /// already emitted its effects: the node itself, or one the check spelled
+    /// over it at its location (a trait-dispatched `copy` of a call's result).
+    pub(super) fn emitted_call_effects(&self, node: Node<'a>) -> bool {
+        let core = node.core();
+        let site = core.location();
+        self.emitted_call_invalidations.contains(&core.address())
+            || self.emitted_call_sites.contains(&(site.source, site.span))
+    }
+
     /// Emit all invalidations whose semantic boundary is this call.  Argument
     /// facts are deliberately delayed until every argument has been evaluated:
     /// the callee, rather than evaluation of the place expression, performs the
@@ -3117,16 +3127,18 @@ impl<'a> Flatten<'a> {
         args: &[Node<'a>],
         kwargs: &[(&str, Node<'a>)],
     ) {
+        // An argument is identified by its core, the op whose facts these
+        // are: an implicit read over a call's result is that call.
         for &argument in args.iter().chain(kwargs.iter().map(|(_, value)| value)) {
-            if !self
-                .emitted_call_invalidations
-                .contains(&argument.address())
-            {
+            if !self.emitted_call_effects(argument) {
                 self.emit_interior_invalidations(argument, None);
             }
         }
         self.emit_interior_invalidations(call, None);
-        self.emitted_call_invalidations.insert(call.address());
+        self.emitted_call_invalidations
+            .insert(call.core().address());
+        let site = call.location();
+        self.emitted_call_sites.insert((site.source, site.span));
     }
 
     /// Bind a borrowed actual as a shallow place read — the read

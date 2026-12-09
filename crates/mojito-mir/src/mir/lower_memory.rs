@@ -307,12 +307,13 @@ struct Lowering<'a> {
     declared: Vec<bool>,
     /// The slots the body names.
     named: HashSet<VarId>,
-    /// The slots a `comptime for` body allocates, by the op's preorder
-    /// index ([`Placement::looped`]).
-    looped: HashMap<usize, Vec<VarId>>,
+    /// The slots a `comptime for` body or a `comptime if` arm allocates,
+    /// by its [`Scope`] ([`Placement::looped`]).
+    looped: HashMap<Scope, Vec<VarId>>,
     /// Every slot of `looped`.
     in_loop: HashSet<VarId>,
-    /// How many `comptime for` ops the lowering has entered.
+    /// How many `comptime for` and `comptime if` ops the lowering has
+    /// entered.
     entered: usize,
     /// The register holding each slot's address, `None` for a slot of no
     /// type.
@@ -618,26 +619,31 @@ impl Lowering<'_> {
             raises.error = ErrorSlot::Address(self.address(var)?);
         }
         clear_capture_accesses(&mut instruction);
-        let entered = matches!(instruction, MirInstr::ComptimeFor { .. }).then(|| {
+        let entered = matches!(
+            instruction,
+            MirInstr::ComptimeFor { .. } | MirInstr::ComptimeIf { .. }
+        )
+        .then(|| {
             self.entered += 1;
             self.entered - 1
         });
         for region in instruction_regions_mut(&mut instruction) {
             self.lower_block(region);
         }
-        if let (Some(entered), MirInstr::ComptimeFor { body, .. }) = (entered, &mut instruction) {
-            let mut allocations: Vec<MirInstr> = self
-                .looped
-                .get(&entered)
+        // A `comptime if` arm's own slots open it, so an arm the instance
+        // never takes allocates nothing.
+        if let (Some(entered), MirInstr::ComptimeIf { .. }) = (entered, &instruction) {
+            for (arm, region) in instruction_regions_mut(&mut instruction)
                 .into_iter()
-                .flatten()
-                .filter_map(|&var| {
-                    Some(MirInstr::StackAllocation {
-                        dest: self.address_of(var)?,
-                        name: self.source_name(var),
-                    })
-                })
-                .collect();
+                .enumerate()
+            {
+                let mut allocations = self.scope_allocations((entered, arm));
+                allocations.append(&mut region.instrs);
+                region.instrs = allocations;
+            }
+        }
+        if let (Some(entered), MirInstr::ComptimeFor { body, .. }) = (entered, &mut instruction) {
+            let mut allocations = self.scope_allocations((entered, 0));
             // They open the iteration arm of the body's `has_next` test.
             let tested = matches!(
                 body.instrs.first(),
@@ -652,6 +658,21 @@ impl Lowering<'_> {
         }
         out.push(instruction);
         Ok(())
+    }
+
+    /// The allocations opening `scope`, one per slot it allocates.
+    fn scope_allocations(&self, scope: Scope) -> Vec<MirInstr> {
+        self.looped
+            .get(&scope)
+            .into_iter()
+            .flatten()
+            .filter_map(|&var| {
+                Some(MirInstr::StackAllocation {
+                    dest: self.address_of(var)?,
+                    name: self.source_name(var),
+                })
+            })
+            .collect()
     }
 
     /// `var.use`: a load of the slot, its address for a borrow the
@@ -1518,7 +1539,7 @@ fn declared_here(body: &MirBlock, n_params: usize, error_slot: Option<ErrorSlot>
             *slot = true;
         }
     }
-    let mut looped: HashMap<usize, Vec<VarId>> = HashMap::new();
+    let mut looped: HashMap<Scope, Vec<VarId>> = HashMap::new();
     for (var, enclosing) in &census.enclosing {
         if let Some(&innermost) = enclosing.last()
             && *var as usize >= n_params
@@ -1543,12 +1564,18 @@ struct Placement {
     declared: Vec<bool>,
     /// The slots the body names.
     named: HashSet<VarId>,
-    /// The slots allocated at the start of a `comptime for` body, by the
-    /// op's preorder index: each undeclared one all of whose uses that body
-    /// holds, so that each iteration the elaborator unrolls allocates its
-    /// own, of the type the iteration gives it.
-    looped: HashMap<usize, Vec<VarId>>,
+    /// The slots allocated at the start of a `comptime for` body or a
+    /// `comptime if` arm, by its [`Scope`]: each undeclared one all of
+    /// whose uses that region holds, so that each iteration the elaborator
+    /// unrolls allocates its own, of the type the iteration gives it, and
+    /// an arm the instance never takes allocates nothing.
+    looped: HashMap<Scope, Vec<VarId>>,
 }
+
+/// A region a slot may be allocated at the start of: a `comptime for`
+/// body (arm 0) or a `comptime if` arm, by the op's preorder index among
+/// both kinds of op and the region's position.
+type Scope = (usize, usize);
 
 /// The slot uses of a body ([`declared_here`]).
 #[derive(Default)]
@@ -1559,18 +1586,17 @@ struct Census {
     declares: HashMap<VarId, usize>,
     /// Each declaration, with the slot's uses after it in its block.
     declarations: Vec<(VarId, usize)>,
-    /// The `comptime for` ops enclosing the op being counted, outermost
-    /// first, each by its preorder index.
-    loops: Vec<usize>,
-    /// How many `comptime for` ops the walk has entered.
+    /// The scopes enclosing the op being counted, outermost first.
+    loops: Vec<Scope>,
+    /// How many `comptime for` and `comptime if` ops the walk has entered.
     entered: usize,
-    /// The `comptime for` ops enclosing every use of each slot.
-    enclosing: HashMap<VarId, Vec<usize>>,
+    /// The scopes enclosing every use of each slot.
+    enclosing: HashMap<VarId, Vec<Scope>>,
 }
 
 impl Census {
-    /// Narrow the `comptime for` ops enclosing every use of `var` to those
-    /// enclosing the op being counted.
+    /// Narrow the scopes enclosing every use of `var` to those enclosing
+    /// the op being counted.
     fn enclose(&mut self, var: VarId) {
         match self.enclosing.get_mut(&var) {
             Some(enclosing) => {
@@ -1611,23 +1637,23 @@ impl Census {
             if let MirInstr::DeclareVar { var } = instruction {
                 *self.declares.entry(*var).or_default() += 1;
             }
-            let entered = matches!(instruction, MirInstr::ComptimeFor { .. });
-            if entered {
-                self.loops.push(self.entered);
-                self.entered += 1;
-            }
+            let looping = matches!(instruction, MirInstr::ComptimeFor { .. });
+            let entered =
+                (looping || matches!(instruction, MirInstr::ComptimeIf { .. })).then(|| {
+                    self.entered += 1;
+                    self.entered - 1
+                });
             for (at, region) in instruction_regions(instruction).into_iter().enumerate() {
                 // A `comptime for` encloses what its body holds, not its
-                // stop arm.
-                let stop = entered && at > 0;
-                let held = stop.then(|| self.loops.pop()).flatten();
+                // stop arm; a `comptime if` what each arm holds.
+                let scope = entered.filter(|_| !looping || at == 0).map(|op| (op, at));
+                self.loops.extend(scope);
                 for (var, count) in self.block(region) {
                     *counts.entry(var).or_default() += count;
                 }
-                self.loops.extend(held);
-            }
-            if entered {
-                self.loops.pop();
+                if scope.is_some() {
+                    self.loops.pop();
+                }
             }
             per_instruction.push(counts);
         }

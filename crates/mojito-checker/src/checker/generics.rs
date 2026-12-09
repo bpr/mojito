@@ -2118,7 +2118,7 @@ impl Checker {
         // caller's, whose ids may coincide with the method's, so its
         // pattern leaves them unbound.
         if let (Some(self_ref), Some((receiver_ty, receiver))) = (&signature.self_ref, receiver) {
-            let receiver_pattern = mojito_types::types::map_origins(receiver_ty, &|_| {
+            let receiver_pattern = mojito_types::types::map_every_origin(receiver_ty, &|_| {
                 mojito_types::origin::Origin::Unbound
             });
             let (pattern, actual) = self.reference_solve_pair(
@@ -3316,12 +3316,17 @@ fn raw_origin_bindings(decls: &[ParamDecl], origins: &[BoundOrigin]) -> Vec<Boun
 /// origin binder of `open` unbound without spelling `_` or `...` for it, as
 /// upstream fails to infer a symbol reference's parameter (`first[n=6]` over
 /// `def first[o: ImmOrigin, n: Int]`). An infer-only binder stays open for
-/// each call to infer.
+/// each call to infer, and so does every binder of a reference spelling no
+/// argument (`call_it[read]` over `def read[o: ImmOrigin]`), as the pin
+/// infers them at each call.
 fn reject_unspelled_origins(
     name: &str,
     (decls, arguments): (&[ParamDecl], &[mojito_ast::ast::ParamArg]),
     open: &[ParamDecl],
 ) -> Result<(), TypeError> {
+    if arguments.is_empty() {
+        return Ok(());
+    }
     let Ok(slots) = mojito_ast::call::bracket_unbound_slots(decls, arguments) else {
         return Ok(());
     };

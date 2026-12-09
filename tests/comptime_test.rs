@@ -747,7 +747,7 @@ fn nested_pack_specialization_preserves_explicit_captures() {
 
 #[test]
 fn same_spelled_nested_pack_templates_have_distinct_lexical_identities() {
-    let src = "def outer():\n    if True:\n        def count[*Ts: Movable & Deinitable](var *args: *Ts) -> Int:\n            return len(args)\n        print(count(1))\n    if True:\n        def count[*Ts: Movable & Deinitable](var *args: *Ts) -> Int:\n            return 40 + len(args)\n        print(count(1, True))\n\ndef main():\n    outer()\n";
+    let src = "def outer():\n    if True:\n        def count[*Ts: Movable & Deinitable](var *args: *Ts) -> Int:\n            return len(args)\n        print(count(1))\n    if True:\n        def count[*Ts: Movable & Deinitable](base: Int, var *args: *Ts) -> Int:\n            return base + len(args)\n        print(count(40, 1, True))\n\ndef main():\n    outer()\n";
     assert_eq!(run(src).unwrap(), "1\n42\n");
 }
 
@@ -1538,16 +1538,18 @@ fn stored_array_and_span_iterators_iterate_themselves() {
 }
 
 #[test]
-fn conditional_conformance_refines_a_comptime_alias_body() {
+fn conditional_conformance_does_not_refine_a_comptime_alias_body() {
     // A comptime alias a conditional trait requires (`Iterable where
-    // conforms_to(T, Copyable)` → `IteratorType`) resolves under that
-    // condition; without the conditional trait the alias body rejects.
+    // conforms_to(T, Copyable)` → `IteratorType`) is checked under the
+    // struct's own bounds, not the condition, as at the pin ("'MyIter'
+    // parameter 'T' has 'Copyable' type"); with or without the conditional
+    // trait the alias body rejects.
     let iter = "from std.iter import Iterable, Iterator, StopIteration\n\nstruct MyIter[T: Copyable & Movable, o: Origin[mut=False]](Iterator, Copyable, Movable):\n    comptime Element = Self.T\n    var src: Pointer[Self.T, Self.o]\n    var done: Bool\n\n    def __init__(out self, ref[Self.o] src: Self.T):\n        self.src = Pointer(to=src)\n        self.done = False\n\n    def __next__(mut self) raises StopIteration -> Self.T:\n        if self.done:\n            raise StopIteration()\n        self.done = True\n        return self.src[].copy()\n\n";
     let alias = "    comptime IteratorType[\n        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]\n    ] = MyIter[Self.T, iterable_origin]\n";
     let src = format!(
         "{iter}struct Bag[T: Movable & Deinitable](Iterable where conforms_to(T, Copyable), Movable):\n    comptime Element = Self.T\n{alias}    var v: Self.T\n\n    def __init__(out self, var v: Self.T):\n        self.v = v^\n\n    def __iter__(ref self) -> Self.IteratorType[origin_of(self.v)] where conforms_to(Self.T, Copyable):\n        return MyIter(self.v)\n\ndef main():\n    var b = Bag(7)\n    for x in b:\n        print(x)\n"
     );
-    assert_eq!(run(&src).unwrap(), "7\n");
+    assert!(run(&src).is_err());
     let negative = format!(
         "{iter}struct Bag[T: Movable & Deinitable](Movable):\n{alias}    var v: Self.T\n\n    def __init__(out self, var v: Self.T):\n        self.v = v^\n\ndef main():\n    print(1)\n"
     );

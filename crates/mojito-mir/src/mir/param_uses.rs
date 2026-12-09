@@ -54,9 +54,9 @@ use crate::mir::verify::{
 };
 use crate::mir::{
     ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-    MirParamArg, MirPlace, MirSubscriptArg, Reg, TyArg, UseMode, count_register_reads,
+    MirParamArg, MirPlace, MirSubscriptArg, MirTerm, Reg, TyArg, UseMode, count_register_reads,
     destroyed_structs, instruction_regions, instruction_regions_mut, instruction_slots,
-    instruction_subscript_call, matched_parameter_arguments, receiver_value_ty,
+    instruction_subscript_call, loop_breaks_mut, matched_parameter_arguments, receiver_value_ty,
     supplied_parameter_arguments,
 };
 use mojito_ast::ast::InfixOp;
@@ -409,6 +409,7 @@ pub fn erase_forward_chains(
             ..
         } = &mut *function;
         let trivial = |reg: &crate::mir::Reg| reg_types.get(&reg.0).is_some_and(has_no_destructor);
+        let mut pruned = Vec::new();
         erase_unread(
             blocks,
             &mut |instruction| {
@@ -478,7 +479,20 @@ pub fn erase_forward_chains(
             },
             &reads,
             &mut erased,
+            &mut pruned,
         );
+        for (result, values) in pruned {
+            let index = result.0 as usize;
+            let forward_only = original.get(index).is_some_and(|reads| *reads > 0)
+                && forwarded.get(index) == original.get(index);
+            if forward_only {
+                for value in values {
+                    if let Some(count) = forwarded.get_mut(value.0 as usize) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
         // A module initializer's slots are the module's bindings, which
         // stay observable after it returns.
         if erased.len() == before
@@ -1179,15 +1193,22 @@ fn drop_arguments(
 
 /// Remove each instruction of `blocks` and their regions that `erasable`
 /// accepts and that defines only unread results, adding them to `erased`.
+///
+/// An unread result of a loop or an `if` goes first, with its value in
+/// every `break` or `yield` that defines it, as the canonicalizer's
+/// `RemoveUnusedLoopResults` and `RemoveUnusedResults` drop it: each result
+/// goes to `erased` and, beside the values that defined it, to `pruned`.
 fn erase_unread(
     block: &mut MirBlock,
     erasable: &mut dyn FnMut(&MirInstr) -> bool,
     reads: &[u32],
     erased: &mut HashSet<u32>,
+    pruned: &mut Vec<(Reg, Vec<Reg>)>,
 ) {
     block.instrs.retain_mut(|instruction| {
+        prune_unread_results(instruction, reads, erased, pruned);
         for region in instruction_regions_mut(instruction) {
-            erase_unread(region, erasable, reads, erased);
+            erase_unread(region, erasable, reads, erased, pruned);
         }
         let mut results = Vec::new();
         instruction_result_regs(instruction, &mut results);
@@ -1200,6 +1221,85 @@ fn erase_unread(
             erased.extend(results.iter().map(|reg| reg.0));
         }
         !dead
+    });
+}
+
+/// Drop each result of the loop or `if` `instruction` that nothing
+/// `reads`, with its value in every `break` that leaves the loop or every
+/// arm's `yield`, as [`erase_unread`] describes.
+fn prune_unread_results(
+    instruction: &mut MirInstr,
+    reads: &[u32],
+    erased: &mut HashSet<u32>,
+    pruned: &mut Vec<(Reg, Vec<Reg>)>,
+) {
+    let unread = |results: &[Reg]| -> Vec<bool> {
+        results
+            .iter()
+            .map(|reg| reads.get(reg.0 as usize) == Some(&0))
+            .collect()
+    };
+    let mut defined: Vec<Vec<Reg>> = Vec::new();
+    let mut take = |values: &mut Vec<Reg>, unused: &[bool]| {
+        if values.len() != unused.len() {
+            return;
+        }
+        defined.resize(unused.len(), Vec::new());
+        let mut at = 0;
+        values.retain(|value| {
+            at += 1;
+            if unused[at - 1] {
+                defined[at - 1].push(*value);
+            }
+            !unused[at - 1]
+        });
+    };
+    let (results, unused) = match instruction {
+        MirInstr::Loop {
+            label,
+            results,
+            body,
+            ..
+        } => {
+            let unused = unread(results);
+            if !unused.contains(&true) {
+                return;
+            }
+            loop_breaks_mut(body, *label, &mut |values, _| take(values, &unused));
+            (results, unused)
+        }
+        MirInstr::If {
+            results,
+            then,
+            elifs,
+            orelse,
+            ..
+        } => {
+            let unused = unread(results);
+            if !unused.contains(&true) {
+                return;
+            }
+            let arms = std::iter::once(&mut **then)
+                .chain(elifs.iter_mut().map(|elif| &mut elif.then))
+                .chain(std::iter::once(&mut **orelse));
+            for arm in arms {
+                if let MirTerm::Yield(values) = &mut arm.term {
+                    take(values, &unused);
+                }
+            }
+            (results, unused)
+        }
+        _ => return,
+    };
+    defined.resize(unused.len(), Vec::new());
+    let mut at = 0;
+    results.retain(|result| {
+        at += 1;
+        if unused[at - 1] {
+            erased.insert(result.0);
+            pruned.push((*result, std::mem::take(&mut defined[at - 1])));
+        }
+        !unused[at - 1]
     });
 }
 

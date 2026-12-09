@@ -507,6 +507,12 @@ pub enum TypeError {
         member: String,
         parameter: String,
     },
+    /// A parameter `member` read through the application `subject` that
+    /// leaves it unbound (`Q[_].mut`), as upstream reports it.
+    UnboundParameterRead {
+        member: String,
+        subject: String,
+    },
     /// A field typed by a bare struct type parameter whose bounds do not
     /// prove `Deinitable`, in a struct that declares no `Deinitable`
     /// conformance to discharge it.
@@ -1245,6 +1251,10 @@ impl fmt::Display for TypeError {
             Self::UnboundParameterMember { member, parameter } => write!(
                 f,
                 "cannot access comptime member '{member}' with unbound parameter '{parameter}'"
+            ),
+            Self::UnboundParameterRead { member, subject } => write!(
+                f,
+                "'{member}' refers to an unbound parameter in '{subject}'"
             ),
             Self::InstanceFieldWithoutInstance { field, ty } => write!(
                 f,

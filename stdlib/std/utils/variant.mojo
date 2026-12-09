@@ -62,6 +62,8 @@ struct Variant[*Ts: AnyType](
         T: AnyType
     ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] T:
         Self._check[T]()
+        if not self._storage.isa[T]():
+            abort("get: wrong variant type")
         return self._storage[T]
 
     @inline(.always)

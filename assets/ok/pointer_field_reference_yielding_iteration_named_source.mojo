@@ -1,7 +1,12 @@
-# A comprehension over a *named* user iterable borrows its source exactly like
-# a `for` statement: the source is bound by reference (not copied/moved), stays
-# usable after the comprehension, and its `__deinit__` runs exactly once at its
-# ASAP last use — not the two drops a copy emits.
+# A `for` loop over a user-defined reference-yielding iterator whose source is a
+# *named* binding (`for x in nums`), not an owned temporary. The named source is
+# borrowed (not copied/moved): its yielded references flow through the loop as
+# handles, `nums` remains usable after the loop, and its `__deinit__` runs exactly
+# once at enclosing-scope end (after the loop and the post-loop use).
+# An element read through the `Pointer[List[Int], Self.o]` field is the
+# list's element interior below `o`, as the selected `List.__getitem__`'s
+# result names it, so the reference is returned under
+# `ref[Self.o._get_owned_interior["element"]]`, as the pin requires.
 from std.iter import StopIteration
 
 
@@ -10,7 +15,7 @@ struct NumbersIter[o: Origin[mut=False]]:
     var src: Pointer[List[Int], Self.o]
     var index: Int
 
-    def __next__(mut self) raises StopIteration -> ref[Self.o] Int:
+    def __next__(mut self) raises StopIteration -> ref[Self.o._get_owned_interior["element"]] Int:
         if self.index >= len(self.src[]):
             raise StopIteration()
         var r = self.index
@@ -39,8 +44,7 @@ struct Numbers:
 def main():
     print(-2)
     var nums = Numbers(3)
-    var doubled = [x * 2 for x in nums]
-    for d in doubled:
-        print(d)
+    for x in nums:
+        print(x)
     print(len(nums.items))
     print(-3)

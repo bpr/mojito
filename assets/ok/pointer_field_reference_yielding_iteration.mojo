@@ -4,6 +4,10 @@
 # `Pointer[List[Int], Self.o]` into the source; the loop invokes `__iter__`/`__next__`
 # with the loop frame reachable, so that borrow resolves. The source temporary is
 # destroyed exactly once after the loop.
+# An element read through the `Pointer[List[Int], Self.o]` field is the
+# list's element interior below `o`, as the selected `List.__getitem__`'s
+# result names it, so the reference is returned under
+# `ref[Self.o._get_owned_interior["element"]]`, as the pin requires.
 from std.iter import StopIteration
 
 
@@ -12,7 +16,7 @@ struct NumbersIter[o: Origin[mut=False]]:
     var src: Pointer[List[Int], Self.o]
     var index: Int
 
-    def __next__(mut self) raises StopIteration -> ref[Self.o] Int:
+    def __next__(mut self) raises StopIteration -> ref[Self.o._get_owned_interior["element"]] Int:
         if self.index >= len(self.src[]):
             raise StopIteration()
         var r = self.index

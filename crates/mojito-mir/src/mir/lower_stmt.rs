@@ -2369,10 +2369,12 @@ impl<'a> Flatten<'a> {
         // each statement flushes exactly its own anchors.
         let saved = std::mem::take(&mut self.pending_argument_anchors);
         let saved_invalidations = std::mem::take(&mut self.emitted_call_invalidations);
+        let saved_sites = std::mem::take(&mut self.emitted_call_sites);
         self.with_write_backs(|this| this.lower_stmt_dispatch(node, hir));
         self.flush_argument_anchors();
         self.pending_argument_anchors = saved;
         self.emitted_call_invalidations = saved_invalidations;
+        self.emitted_call_sites = saved_sites;
         self.walrus_destinations.clear();
     }
 
