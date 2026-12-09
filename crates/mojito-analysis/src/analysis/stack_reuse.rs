@@ -1,7 +1,8 @@
 //! `stack-reuse`: upstream's `StackReuse.cpp`, which elides a stack
 //! allocation whose every load can read another allocation holding the
-//! same value. It runs after `lower-lit`, whose allocations are
-//! `pop.stack_allocation`s.
+//! same value, then promotes an allocation that only ever holds a large
+//! array constant to a global constant. It runs after `lower-lit`, whose
+//! allocations are `pop.stack_allocation`s.
 //!
 //! `runAnalysis` tracks an allocation whose projection does not escape.
 //! The walk visits the users of its address and of each view of it (a
@@ -30,23 +31,36 @@
 //! chain, cloned just before the load. Then the elided allocation, its
 //! views, and the stores through them go.
 //!
+//! `optimizeReadOnlyMemory` ends the pass. A `#pop.array` constant of at
+//! least [`PROMOTE_TO_GLOBAL_THRESHOLD`] bytes, whose elements are
+//! scalars or structs of them, stored through the own address of a
+//! tracked allocation that nothing else stores through, makes that
+//! allocation a `pop.global_constant` of the constant, and the store goes.
+//! Upstream builds the global after the constant and points the
+//! allocation's users at it; MIR keeps the allocation's register, defined
+//! by the global in the allocation's place, as the constant is closed.
+//! Upstream counts only stores through the allocation's own address; a
+//! store through a view counts here too, since it would write the
+//! read-only global.
+//!
 //! Two allocations serve each other's loads only at one element type, as a
 //! load's result is its pointer's element. MIR is not SSA: a stored
 //! register is a potential value, and a loaded one is seen through, only
 //! when it has one definition. A view whose result or index register has
-//! more is an escape. Upstream's `optimizeReadOnlyMemory` is not ported
-//! (R2073).
+//! more is an escape, and a constant is promoted only when its register
+//! has one definition.
 
 use super::pre_elaboration::BodyPass;
 use crate::analysis::canonicalize::definition_counts;
 use crate::analysis::pointer_uses::{Census, PointerUse};
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, instruction_regions,
+    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, instruction_regions,
     instruction_regions_mut,
 };
+use mojito_types::ct::CtValue;
 use mojito_types::mlir::PopOp;
-use mojito_types::types::Ty;
+use mojito_types::types::{ArraySize, Ty, TyKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The pass, under upstream's flag spelling.
@@ -55,13 +69,31 @@ pub const STACK_REUSE: BodyPass = BodyPass {
     run: stack_reuse,
 };
 
-/// Elide each allocation of `function` every load of which can read
-/// another allocation holding the same value; returns whether any was.
+/// The size in bytes from which a read-only array constant's allocation
+/// becomes a global constant: upstream's
+/// `kgen-stack-reuse-promote-to-global-threshold`, at its default.
+pub const PROMOTE_TO_GLOBAL_THRESHOLD: u64 = 1024;
+
+/// Run upstream's `StackReuse` over `function`; returns whether it
+/// changed the body.
+///
+/// Each allocation every load of which can read another allocation
+/// holding the same value is elided, then each allocation that only ever
+/// holds a large array constant becomes a global constant.
 pub fn stack_reuse(
     _name: &str,
     function: &mut MirFunction,
-    _declarations: &MirDeclarations,
+    declarations: &MirDeclarations,
 ) -> bool {
+    let elided = elide_reused(function);
+    let promoted = optimize_read_only_memory(function, declarations);
+    elided || promoted
+}
+
+/// Upstream's elision: each allocation every load of which can read
+/// another allocation holding the same value goes; returns whether any
+/// did.
+fn elide_reused(function: &mut MirFunction) -> bool {
     let analysis = Analysis::of(function);
     if analysis.allocations.is_empty() {
         return false;
@@ -108,6 +140,39 @@ pub fn stack_reuse(
         .retain(|reg, _| !erased_results.contains(reg));
     mojito_common::timing::count("elided_stack_allocations", outcome.elided.len() as u64);
     mojito_common::timing::count("erased_stack_allocation_instructions", erased as u64);
+    true
+}
+
+/// Upstream's `optimizeReadOnlyMemory`: each tracked allocation whose one
+/// store, through its own address, stores a large array constant becomes
+/// a global constant of it, and the store goes; returns whether any did.
+fn optimize_read_only_memory(function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
+    let analysis = Analysis::of(function);
+    if analysis.allocations.is_empty() {
+        return false;
+    }
+    let mut census = ReadOnly::default();
+    census.walk(&function.body, &analysis);
+    let promoted: HashMap<u32, Const> = census
+        .stores
+        .into_iter()
+        .filter_map(|(alloc, stores)| {
+            let [(value, pointer)] = stores.as_slice() else {
+                return None;
+            };
+            if pointer.0 != alloc || !analysis.defined_once(*value) {
+                return None;
+            }
+            let constant = census.constants.get(&value.0)?;
+            promotable(function.reg_types.get(&value.0)?, declarations)
+                .then(|| (alloc, constant.clone()))
+        })
+        .collect();
+    if promoted.is_empty() {
+        return false;
+    }
+    promote(&mut function.body, &promoted);
+    mojito_common::timing::count("promoted_read_only_allocations", promoted.len() as u64);
     true
 }
 
@@ -592,4 +657,109 @@ impl Rewrite<'_> {
         out.push(rebased(instruction, dest, base));
         dest
     }
+}
+
+/// What `optimizeReadOnlyMemory` walks for: each array constant, by its
+/// register, and each tracked allocation's stores, as the stored register
+/// and the pointer stored through.
+#[derive(Default)]
+struct ReadOnly {
+    constants: HashMap<u32, Const>,
+    stores: BTreeMap<u32, Vec<(Reg, Reg)>>,
+}
+
+impl ReadOnly {
+    fn walk(&mut self, block: &MirBlock, analysis: &Analysis) {
+        for instruction in &block.instrs {
+            match instruction {
+                MirInstr::Const {
+                    dest,
+                    k: k @ Const::Value(CtValue::PopArray { .. }),
+                } => {
+                    self.constants.insert(dest.0, k.clone());
+                }
+                MirInstr::PopStore { value, pointer } => {
+                    if let Some(&alloc) = analysis.aliases.get(&pointer.0) {
+                        self.stores
+                            .entry(alloc)
+                            .or_default()
+                            .push((*value, *pointer));
+                    }
+                }
+                _ => {}
+            }
+            for region in instruction_regions(instruction) {
+                self.walk(region, analysis);
+            }
+        }
+    }
+}
+
+/// Whether an array constant of `ty` is promoted: a `!pop.array` of at
+/// least [`PROMOTE_TO_GLOBAL_THRESHOLD`] bytes whose element type
+/// upstream's `isSupportedType` admits.
+fn promotable(ty: &Ty, declarations: &MirDeclarations) -> bool {
+    let TyKind::PopArray {
+        size: ArraySize::Known(count),
+        element,
+    } = ty.kind()
+    else {
+        return false;
+    };
+    supported_layout(element, declarations).is_some_and(|(size, align)| {
+        size.next_multiple_of(align).saturating_mul(*count) >= PROMOTE_TO_GLOBAL_THRESHOLD
+    })
+}
+
+/// The size and alignment of `ty` when upstream's `isSupportedType`
+/// admits it into a `pop.global_constant`: a scalar (an integer, a float,
+/// or a one-lane vector), or a struct of such types.
+fn supported_layout(ty: &Ty, declarations: &MirDeclarations) -> Option<(u64, u64)> {
+    let lane = |bits: u32| {
+        let bytes = u64::from(bits.div_ceil(8)).next_power_of_two();
+        (bytes, bytes)
+    };
+    match ty.kind() {
+        TyKind::Index => Some((8, 8)),
+        TyKind::I1 | TyKind::Ui8 => Some((1, 1)),
+        TyKind::KgenSimd { dtype, width } => match (dtype.known(), width.known()) {
+            (Some(dtype), Some(1)) => Some(lane(dtype.bit_width())),
+            _ => None,
+        },
+        TyKind::Struct(..) => {
+            let (mut size, mut align) = (0_u64, 1_u64);
+            for field in declarations.struct_gep_fields(ty)? {
+                let (field_size, field_align) = supported_layout(&field, declarations)?;
+                size = size.next_multiple_of(field_align) + field_size;
+                align = align.max(field_align);
+            }
+            Some((size.next_multiple_of(align), align))
+        }
+        _ => None,
+    }
+}
+
+/// Make each allocation of `block` that `promoted` names the global
+/// constant it holds, and erase the stores through them.
+fn promote(block: &mut MirBlock, promoted: &HashMap<u32, Const>) {
+    block.instrs.retain_mut(|instruction| {
+        match instruction {
+            MirInstr::StackAllocation { dest, .. } => {
+                if let Some(value) = promoted.get(&dest.0) {
+                    *instruction = MirInstr::GlobalConstant {
+                        dest: *dest,
+                        value: value.clone(),
+                    };
+                }
+            }
+            MirInstr::PopStore { pointer, .. } if promoted.contains_key(&pointer.0) => {
+                return false;
+            }
+            _ => {}
+        }
+        for region in instruction_regions_mut(instruction) {
+            promote(region, promoted);
+        }
+        true
+    });
 }

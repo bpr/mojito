@@ -124,6 +124,7 @@ pub(super) fn verify_instruction(
             verify_array_gep(&cx, *dest, *array, *index, errors);
         }
         MirInstr::StackAllocation { .. }
+        | MirInstr::GlobalConstant { .. }
         | MirInstr::StructGep { .. }
         | MirInstr::PopLoad { .. }
         | MirInstr::PopStore { .. }
@@ -2036,7 +2037,7 @@ pub(super) fn verify_lowered_memory(
         found
     };
     let (dest, expected) = match instruction {
-        MirInstr::StackAllocation { dest, .. } => {
+        MirInstr::StackAllocation { dest, .. } | MirInstr::GlobalConstant { dest, .. } => {
             check_address(*dest, "result");
             return;
         }

@@ -15,6 +15,7 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::Rebind { dest, .. }
         | MirInstr::Const { dest, .. }
         | MirInstr::ParamListAddress { dest, .. }
+        | MirInstr::GlobalConstant { dest, .. }
         | MirInstr::IsRunInComptimeInterpreter { dest }
         | MirInstr::SourceLoc { dest, .. }
         | MirInstr::ConstructTypeParam { dest, .. }
@@ -349,6 +350,7 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         MirInstr::InvalidateInteriors { .. }
         | MirInstr::Const { .. }
         | MirInstr::ParamListAddress { .. }
+        | MirInstr::GlobalConstant { .. }
         | MirInstr::IsRunInComptimeInterpreter { .. }
         | MirInstr::SourceLoc { .. }
         | MirInstr::ConstructType { .. }

@@ -330,8 +330,8 @@ Every slice that adds or removes an op bumps the MIR text schema.
 ### M4. Stack reuse and the effect-based passes over the lowered ops (R2869, landed)
 
 - Port `StackReuse.cpp`'s potential-value analysis, with views as aliases,
-  as the lowered form of `stack-reuse`. It subsumes R2074; R2073 stays
-  open (below).
+  as the lowered form of `stack-reuse`. It subsumes R2074; R2073 landed
+  after it (below).
 - `cse`, `canonicalize`, `sccp`, `simplify-cf`, and
   `hoist-trivial-invariants` take the lowered ops through their core
   effects.
@@ -345,8 +345,9 @@ Every slice that adds or removes an op bumps the MIR text schema.
   - Two allocations serve each other's loads only at one pointer type, and
     a stored or loaded register counts as a potential value only when it
     has one definition, since MIR is not SSA.
-  - `optimizeReadOnlyMemory` is not ported: MIR still has no global
-    constant of an array parameter constant (R2073). R2074's shape, a
+  - `optimizeReadOnlyMemory` landed later (R2073): MIR's
+    `pop.global_constant` holds the array constant, and `canonicalize`
+    folds a materialized table to one. R2074's shape, a
     `ref self` read of a copied local, is the lowered form's view case; its
     concrete-MIR probe closes when M6 runs the form (R2871).
   - A lowered body's entry registers are defined once, at its entry
@@ -673,7 +674,7 @@ roadmap's Entry Style requires.
   needs it, for stack reuse or for a loop's re-declaration.
 - **`pop.memcpy`.** It is added only if the lowering of `value.copy` needs
   it.
-- **`optimizeReadOnlyMemory`.** That is R2073, which M4's port may close.
+- **`optimizeReadOnlyMemory`.** That was R2073, landed after M4's port.
 
 ## What would stop a slice
 

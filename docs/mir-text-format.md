@@ -1647,6 +1647,15 @@ calling `v.__gt__(0)`), as a lone operator's `CheckedOp::Reflected` does.
 The text is unchanged; the package format moves to `mojito-package 341`
 (R2901).
 
+Schema 1.269 adds `pop.global_constant { dest, value }`
+(`MirInstr::GlobalConstant`), upstream's `pop.global_constant`: the
+`kgen_pointer` to a read-only copy of the closed constant `value`, laid
+out once for the program at the element type of `dest`'s pointer.
+`stack-reuse` makes one of an allocation that only ever holds a large
+array constant (upstream's `optimizeReadOnlyMemory`); the verifier checks
+that `dest` is a `kgen_pointer`, and the reader rejects it before 1.269
+(R2073). The package format moves to `mojito-package 343`.
+
 Schema 1.268 adds `lit.ref.pack.concat { dest, packs: [%rA, …] }`
 (`MirInstr::ConcatRefPack`), upstream's `lit.ref.pack.concat`, the
 `lit_ref_pack` of the concatenation of its operand packs' elements, which
@@ -3457,6 +3466,7 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `MakeArray` | `array.create { dest, elems: [%rA, …] }` (schema 1.97: upstream's `pop.array.create`, the `!pop.array` of `dest`'s register type built from one register per element, in order; a call builds the element `!lit.ref`s of its callee's `*xs: T` so, stored in its `__passed_varargs__` slot, whose `!lit.ref` it passes `VariadicList`'s `@implicit` constructor; an empty call's array has no elements) |
 | `ArrayRepeat` / `ArrayGet` / `ArrayReplace` | `array.repeat { dest, value }` / `array.get { dest, array, index }` / `array.replace { dest, array, value, index }` (schema 1.137): upstream's `pop.array.repeat`, the `!pop.array` of `dest`'s register type holding `value` in every element, `pop.array.get`, element `index` of `array`, and `pop.array.replace`, `array` with element `index` replaced by `value`; `index` is a closed `index` constant, or a template's `param(...)` constant elaboration closes and checks against the array's size; the element is trivially register-passable, and the verifier checks the value against it and a closed index against a known size |
 | `ArrayGep` | `array.gep { dest, array, index }` (schema 1.141): upstream's `pop.array.gep`, the `kgen_pointer` to element `index` (a `kgen_simd { dtype: int, width: 1 }` register, upstream's `!kgen.scalar<index>`) of the `pop_array` the `kgen_pointer` `array` addresses; it reads nothing and checks no bound, and the verifier checks the operand, index, and result types |
+| `GlobalConstant` | `pop.global_constant { dest, value }` (schema 1.269): upstream's `pop.global_constant`, the `kgen_pointer` to a read-only, program-wide copy of the closed constant `value` at the element type of `dest`'s pointer, which `stack-reuse` makes of an allocation that only ever holds a large array constant. The verifier checks that `dest` is a `kgen_pointer` |
 | `StackAllocation` | `pop.stack_allocation { dest, name: "<symbol>"? }` (schema 1.262): upstream's `pop.stack_allocation` of count 1, fresh storage for one value of the element type of `dest`'s `kgen_pointer`, holding no value until a store writes it and living until its frame returns; `name` is the source name of the variable it holds. The verifier checks that `dest` is a `kgen_pointer` |
 | `StructGep` | `kgen.struct.gep { dest, container, index: N }` (schema 1.262): upstream's `kgen.struct.gep`, the `kgen_pointer` to field `N` of the declared struct, `tuple`, or `SIMD` (its one `kgen_simd` field) the `kgen_pointer` `container` addresses, where a template's `N` may be a `ct_expr(...)` (schema 1.264) that elaboration closes to a decimal; it reads nothing, and the verifier checks the index and the result's element type |
 | `PopLoad` / `PopStore` | `pop.load { dest, pointer }` / `pop.store { value, pointer }` (schema 1.262): upstream's `pop.load` and `pop.store` through a `kgen_pointer`, the result or stored value typed as its element |

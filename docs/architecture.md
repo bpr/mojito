@@ -6023,6 +6023,13 @@ index. A compile-time length is the struct's `size` member, read through
 the value (`values.size`), whose body the bundled struct alone spells over
 its raw list.
 
+`GlobalConstant` (`pop.global_constant`, MIR text 1.269) is upstream's
+`GlobalConstantOp`: the `!kgen.pointer` to a read-only copy of a closed
+constant laid out once for the program, at the element type of its
+register's pointer. Only `stack-reuse` makes one, of an allocation that
+only ever holds a large array constant; both backends lay its image out
+as they lay out a parameter list's, and writing through it is undefined.
+
 Public collection displays and comprehensions use ordinary `Call` and
 `MethodCall` instructions. `MakeTuple` is reserved for the compiler-private
 heterogeneous pack behind `__RuntimeTuple`; constructing the public nominal
@@ -8691,6 +8698,16 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`StructExtractOp::fold`), and a `struct.create` whose operands are the
   fields of one value of its type, read in order by extracts each read only
   there and its only readers, is that value (`foldTrivialStructCopy`).
+  Over constants, a `struct.create` or `array.create` all of whose
+  operands are constants is the struct or `#pop.array` constant
+  (`StructCreateOp::fold`, `ArrayCreateOp::fold`), a `field.get` of a
+  struct constant is its field's constant (`StructExtractOp::fold`), and
+  an `array.get` of an array constant at a closed index is its element's
+  (`ArrayGetOp::fold`), each only of a value whose copy and destruction
+  run no code (`MirInstr::folded_constant`); such an aggregate constant
+  is a folded one (`Const::is_folded`), so `sccp` tracks it too, and a
+  materialized comptime table reaches its slot as one constant
+  (`tests/mir_passes/canonicalize/aggregate_constants.mir`).
   A `pop.select` of two equal cases, or on a constant condition, is the
   case it picks, as `arith.select` folds, and a constant `Bool`'s
   `_mlir_value` is its one `bool` lane, so an inlined `pick(True, a, b)`
@@ -9516,8 +9533,20 @@ upstream's nested pipeline.
   opaque value. An allocation every load of which finds a more dominating
   allocation holding its value is elided: each load reads the reused
   allocation through a copy of its view chain, cloned before the load,
-  and its views and stores go. `optimizeReadOnlyMemory` (R2073) is not
-  ported.
+  and its views and stores go. `optimizeReadOnlyMemory` follows: a
+  `#pop.array` constant of at least `PROMOTE_TO_GLOBAL_THRESHOLD` (1024)
+  bytes, its elements scalars or structs of them, stored through the own
+  address of a tracked allocation nothing else stores through, makes the
+  allocation a `pop.global_constant` of it (`MirInstr::GlobalConstant`,
+  MIR text 1.269), and the store goes, so the allocation's loads and
+  views read one program-wide read-only copy, as upstream's
+  `GlobalConstantOp` replaces the allocation. The global takes the
+  allocation's register in its place rather than following the
+  constant, as the constant is closed; a store through a view refuses
+  the promotion, where upstream counts only stores through the
+  allocation itself, since it would write the read-only global. The VM
+  lays the image out once as a constant allocation and Pliron as a
+  private LLVM constant (`tests/mir_passes/stack-reuse/lowered_read_only_array_*.mir`).
 - **Which callees.** A callee in the caller's own component has no body
   to read (`Cycles::CallerComponent`, upstream's `canInlineCallee`), so a
   recursive callee inlines once into a caller outside its cycle and keeps

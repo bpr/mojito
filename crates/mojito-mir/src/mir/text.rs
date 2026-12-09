@@ -171,7 +171,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 268;
+pub const VERSION_MINOR: u16 = 269;
 
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "loans.establish",
@@ -229,6 +229,7 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "array.replace",
     "array.gep",
     "pop.stack_allocation",
+    "pop.global_constant",
     "kgen.struct.gep",
     "pop.load",
     "pop.store",
@@ -403,6 +404,7 @@ pub const fn instruction_mnemonic(instruction: &MirInstr) -> &'static str {
         MirInstr::ArrayReplace { .. } => "array.replace",
         MirInstr::ArrayGep { .. } => "array.gep",
         MirInstr::StackAllocation { .. } => "pop.stack_allocation",
+        MirInstr::GlobalConstant { .. } => "pop.global_constant",
         MirInstr::StructGep { .. } => "kgen.struct.gep",
         MirInstr::PopLoad { .. } => "pop.load",
         MirInstr::PopStore { .. } => "pop.store",

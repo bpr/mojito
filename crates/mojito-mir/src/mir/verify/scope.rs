@@ -221,7 +221,9 @@ impl Family {
             MirInstr::ComptimeIf { .. } => Self::ComptimeIf,
             MirInstr::ComptimeFor { .. } => Self::ComptimeFor,
             MirInstr::ComptimeAssert { .. } => Self::ComptimeAssert,
-            MirInstr::Const { .. } | MirInstr::ParamListAddress { .. } => Self::Constant,
+            MirInstr::Const { .. }
+            | MirInstr::ParamListAddress { .. }
+            | MirInstr::GlobalConstant { .. } => Self::Constant,
             MirInstr::ArrayGet { .. }
             | MirInstr::ArrayReplace { .. }
             | MirInstr::StructExtract { .. } => Self::ArrayIndex,

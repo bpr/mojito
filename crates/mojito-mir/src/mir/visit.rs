@@ -431,6 +431,9 @@ macro_rules! type_visitor {
                 I::Const { k: constant, .. }
                 | I::ParamListAddress {
                     values: constant, ..
+                }
+                | I::GlobalConstant {
+                    value: constant, ..
                 } => visitor.visit_constant(constant),
                 I::CallLlvmIntrinsic {
                     intrinsic,

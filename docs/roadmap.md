@@ -66,23 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2073 `stack-reuse` has no `optimizeReadOnlyMemory`**
-
-  Upstream's `StackReuse` ends by promoting a non-escaping stack
-  allocation stored once from a `pop.array` parameter constant of scalar
-  elements, at least `kgen-stack-reuse-promote-to-global-threshold` bytes,
-  to a `pop.global_constant`, but MIR has no global constant a slot's
-  readers could load from.
-  - The gap is the representation: `MirInstr::ParamListAddress` is the
-    only program-wide constant array, and only a parameter list's.
-  - Probe: a function storing a large compile-time `InlineArray` of
-    `Int` into a local and only reading it keeps the slot and its store
-    in concrete MIR.
-  - The M4 port of `StackReuse` (`analysis/stack_reuse.rs`) left
-    it out for this gap; the peephole belongs at the end of that form.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1429 An erased (`_REMOVED_ARG`) instance spells a capturing
   callable type argument without its environment, so `automatic-inline`
   splices a slot type its caller's disagrees with**
@@ -11236,6 +11219,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     trivially copyable `Array`; the bundled `Array` keeps its elements
     behind a `Pointer`.
   - The stand-in is admitted only in `std/builtin/variadics.mojo`.
+  - MIR has upstream's op since R2073: `pop.global_constant`
+    (`MirInstr::GlobalConstant`) over a closed constant, which
+    `ParamListAddress` would become over the list's array.
   - Found while landing R325 (2026-10-08).
   - Depends on nothing.
   - Model: Fable, Planned.

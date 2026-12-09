@@ -908,6 +908,7 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         MirInstr::Const { dest, .. }
         | MirInstr::ConstructType { dest, .. }
         | MirInstr::ParamListAddress { dest, .. }
+        | MirInstr::GlobalConstant { dest, .. }
         | MirInstr::IsRunInComptimeInterpreter { dest }
         | MirInstr::SourceLoc { dest, .. } => out.push(dest),
         MirInstr::MaterializeLiteral { dest, value, .. }
@@ -1713,11 +1714,23 @@ impl Const {
         }
     }
 
-    /// Whether this is a constant `sccp` tracks: a folded scalar or a SIMD
-    /// value of any width.
-    pub const fn is_folded(&self) -> bool {
+    /// Whether this is a constant `sccp` tracks: a folded scalar, a SIMD
+    /// value of any width, or a struct or `!pop.array` constant of them,
+    /// upstream's `#kgen.struct` and `#pop.array` attributes.
+    pub fn is_folded(&self) -> bool {
+        fn folded(value: &CtValue) -> bool {
+            match value {
+                CtValue::Struct { fields, .. } => fields.iter().all(|(_, field)| folded(field)),
+                CtValue::PopArray { elements, .. } => elements.iter().all(folded),
+                CtValue::Int(_) | CtValue::Float(_) | CtValue::Bool(_) | CtValue::Index(_) => true,
+                value => Const::Value(value.clone()).is_folded(),
+            }
+        }
         match self {
             Self::Value(CtValue::Simd { lanes, .. }) => !lanes.is_empty(),
+            Self::Value(value @ (CtValue::Struct { .. } | CtValue::PopArray { .. })) => {
+                folded(value)
+            }
             _ => self.is_folded_scalar(),
         }
     }
@@ -2822,6 +2835,15 @@ pub enum MirInstr {
         dest: Reg,
         name: Option<String>,
     },
+    /// The `!kgen.pointer` to a read-only copy of `value`, laid out once for
+    /// the whole program at the element type of `dest`'s pointer:
+    /// upstream's `pop.global_constant`, which `stack-reuse` makes of an
+    /// allocation that only ever holds a large array constant
+    /// (`optimizeReadOnlyMemory`). Writing through it is undefined.
+    GlobalConstant {
+        dest: Reg,
+        value: Const,
+    },
     /// The `!kgen.pointer` to field `index` of the struct (a declared
     /// struct, a literal struct, or a `SIMD`'s one `!kgen.simd` field) the
     /// `!kgen.pointer` `container` addresses: upstream's `kgen.struct.gep`,
@@ -3428,6 +3450,7 @@ impl MirInstr {
             | Self::IsRunInComptimeInterpreter { .. }
             | Self::SourceLoc { .. }
             | Self::ParamListAddress { .. }
+            | Self::GlobalConstant { .. }
             | Self::GetField { .. }
             | Self::ReadRef { .. }
             | Self::VariantIs { .. }
@@ -3873,6 +3896,72 @@ impl MirInstr {
                     CtValue::Simd {
                         dtype: Dtype::Bool,
                         lanes: vec![mojito_types::ct::CtLane::Bool(value)],
+                    },
+                )
+            }
+            // A field of a constant struct is that field's constant
+            // (upstream's `StructExtractOp::fold`), an element of a
+            // constant array at a closed index that element's
+            // (`ArrayGetOp::fold`), and a struct or array created from
+            // constants the struct or array constant (`StructCreateOp::fold`,
+            // `ArrayCreateOp::fold`), each of a value whose copy and
+            // destruction run no code.
+            Self::MakeStruct { dest, fields }
+                if let Some((name, _)) = reg_types.get(&dest.0)?.kind().as_non_simd_struct()
+                    && !reg_types.get(&dest.0)?.is_bool()
+                    && bits_value(reg_types.get(&dest.0)?, declarations) =>
+            {
+                let names = declarations.field_types(reg_types.get(&dest.0)?)?;
+                if names.len() != fields.len() {
+                    return None;
+                }
+                let fields = names
+                    .iter()
+                    .zip(fields)
+                    .map(|((field, _), reg)| Some((field.clone(), operand(*reg)?)))
+                    .collect::<Option<Vec<_>>>()?;
+                (
+                    dest,
+                    CtValue::Struct {
+                        name: name.clone(),
+                        fields,
+                    },
+                )
+            }
+            Self::GetField { dest, base, field }
+                if bits_value(reg_types.get(&dest.0)?, declarations) =>
+            {
+                let CtValue::Struct { fields, .. } = operand(*base)? else {
+                    return None;
+                };
+                let (_, value) = fields.into_iter().find(|(name, _)| name == field)?;
+                (dest, value)
+            }
+            Self::ArrayGet { dest, array, index }
+                if bits_value(reg_types.get(&dest.0)?, declarations) =>
+            {
+                let CtValue::PopArray { elements, .. } = operand(*array)? else {
+                    return None;
+                };
+                let index = usize::try_from(index.index_attribute()?).ok()?;
+                (dest, elements.into_iter().nth(index)?)
+            }
+            Self::MakeArray { dest, elems } => {
+                let TyKind::PopArray { element, .. } = reg_types.get(&dest.0)?.kind() else {
+                    return None;
+                };
+                if !bits_value(element, declarations) {
+                    return None;
+                }
+                let elements = elems
+                    .iter()
+                    .map(|elem| operand(*elem))
+                    .collect::<Option<Vec<_>>>()?;
+                (
+                    dest,
+                    CtValue::PopArray {
+                        element: element.clone(),
+                        elements,
                     },
                 )
             }
@@ -4415,8 +4504,32 @@ fn const_ct_value(constant: &Const, ty: &Ty) -> Option<CtValue> {
         {
             Some(value.clone())
         }
+        (Const::Value(value), kind) if aggregate_value(value, kind) => Some(value.clone()),
         _ => None,
     }
+}
+
+/// Whether `value` is a constant aggregate of the type `kind`: a
+/// `#pop.array` of a `!pop.array`, or a struct constant of a struct (an
+/// instance's constant names the instance, its type the template).
+fn aggregate_value(value: &CtValue, kind: &TyKind) -> bool {
+    match (value, kind) {
+        (
+            CtValue::PopArray { element, elements },
+            TyKind::PopArray {
+                size: mojito_types::types::ArraySize::Known(size),
+                element: own,
+            },
+        ) => element == own && u64::try_from(elements.len()) == Ok(*size),
+        (CtValue::Struct { .. }, kind) => kind.as_non_simd_struct().is_some(),
+        _ => false,
+    }
+}
+
+/// Whether a value of `ty` is its bits, which a constant may stand for:
+/// copying and destroying it run no code.
+fn bits_value(ty: &Ty, declarations: &MirDeclarations) -> bool {
+    declarations.copy_runs_no_code(ty) && declarations.drop_runs_no_code(ty)
 }
 
 /// Whether `value` is an exact numeric literal, an `IntLiteral` or
@@ -4563,6 +4676,7 @@ pub(super) fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
             let constant = Const::Value(value);
             const_ct_value(&constant, ty).is_some().then_some(constant)
         }
+        (value, kind) if aggregate_value(&value, kind) => Some(Const::Value(value)),
         _ => None,
     }
 }

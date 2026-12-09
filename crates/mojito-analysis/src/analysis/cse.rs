@@ -291,9 +291,9 @@ impl Table<'_> {
             }
         }
         let identity = match instruction {
-            MirInstr::Const { k, .. } | MirInstr::ParamListAddress { values: k, .. } => {
-                super::fold::parameter_identity(k)
-            }
+            MirInstr::Const { k, .. }
+            | MirInstr::ParamListAddress { values: k, .. }
+            | MirInstr::GlobalConstant { value: k, .. } => super::fold::parameter_identity(k),
             _ => 0,
         };
         Some((dest, format!("{spelled:?} : {ty:?} #{identity}")))

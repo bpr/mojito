@@ -183,6 +183,9 @@ impl FnLowering<'_> {
             MirInstr::ParamListAddress { dest, values } => {
                 self.lower_param_list_address(ctx, *dest, values)
             }
+            MirInstr::GlobalConstant { dest, value } => {
+                self.lower_global_constant(ctx, *dest, value)
+            }
             // Only a lifted compile-time evaluation holds one, and no run-time
             // call reaches it.
             MirInstr::StoreToMem { dest, .. } => Err(self.unsupported_reg(

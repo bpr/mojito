@@ -314,6 +314,12 @@ pub static CORE_OPS: &[CoreOp] = &[
         Typing::Structural,
     ),
     core(
+        "pop.global_constant",
+        "pop.global_constant",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
         "pop.load",
         "pop.load",
         fixed(Effects::READS),

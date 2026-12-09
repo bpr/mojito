@@ -927,6 +927,9 @@ impl Loader<'_> {
             MirInstr::ParamListAddress { dest, values } => {
                 self.decode_param_list_address(*dest, values, slot(*dest)?)?
             }
+            MirInstr::GlobalConstant { dest, value } => {
+                self.decode_global_constant(*dest, value, slot(*dest)?)?
+            }
             MirInstr::MakeClosure {
                 dest,
                 function,

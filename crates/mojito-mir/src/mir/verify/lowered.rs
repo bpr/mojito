@@ -76,6 +76,7 @@ fn verify_lowered_block(cx: &InstrCx<'_>, block: &MirBlock, errors: &mut Vec<Str
         }
         match instruction {
             MirInstr::StackAllocation { .. }
+            | MirInstr::GlobalConstant { .. }
             | MirInstr::StructGep { .. }
             | MirInstr::PopLoad { .. }
             | MirInstr::PopStore { .. }

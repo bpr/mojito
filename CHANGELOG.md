@@ -1872,6 +1872,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `stack-reuse` now ends with upstream's `optimizeReadOnlyMemory`: a slot
+  whose one store, through its own address, stores an array constant of
+  at least 1024 bytes of scalars or structs of them becomes a
+  `pop.global_constant` of it, the new MIR instruction
+  `MirInstr::GlobalConstant` (MIR text 1.269, `mojito-package 343`), so
+  a lookup into a materialized `comptime` `StaticTuple[Int, 200]` reads
+  one program-wide read-only constant natively with no slot or copy.
+  `canonicalize` and `sccp` fold a `struct.create` or `array.create` of
+  constants, a `field.get` of a struct constant, and an `array.get` of an
+  array constant into constants, as upstream's `kgen.struct` and
+  `pop.array` folders do, so such a table reaches its slot as one
+  constant. No program's output changes (R2073).
 - With the pre-elaboration pipeline off, `mem-2-reg` now runs between
   `lower-arg-conventions` and `always-inline`, as the pin runs `Mem2Reg`
   there at every optimization level; the whole corpus runs as before

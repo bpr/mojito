@@ -1,0 +1,50 @@
+mojito-mir 1.269
+artifact {
+  features: [],
+  files: [
+  ],
+  traits: [],
+  structs: [
+    struct { name: Q, fields: [field { name: a, type: Int }, field { name: b, type: Int }], fieldwise_init: true, param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: TrivialRegisterPassable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], register_passable: true }
+  ],
+  decls: [
+    decl { lowered_name: aggregates, param_names: [n], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: aggregates,
+        registers: 10,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r0],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: pop_array { size: 2, element: Int } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: struct_type { name: Q, arguments: [] } }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: pop_array { size: 2, element: Int } }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r1, value: int(1) },
+              const { dest: %r2, value: int(2) },
+              array.create { dest: %r3, elems: [%r1, %r2] },
+              array.get { dest: %r4, array: %r3, index: int(1) },
+              struct.create { dest: %r5, fields: [%r1, %r4] },
+              field.get { dest: %r6, base: %r5, field: b },
+              array.create { dest: %r7, elems: [%r0, %r2] },
+              array.get { dest: %r8, array: %r7, index: int(0) },
+              binary { op: add, dest: %r9, a: %r6, b: %r8, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: present(%r9) }
+          }
+        ]
+      }
+  ]
+}

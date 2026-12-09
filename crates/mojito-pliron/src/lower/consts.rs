@@ -164,6 +164,47 @@ impl FnLowering<'_> {
         Ok(())
     }
 
+    /// `pop.global_constant`: the address of a read-only global holding
+    /// the closed value's image at the element type of `dest`'s
+    /// `!kgen.pointer`.
+    pub(super) fn lower_global_constant(
+        &mut self,
+        ctx: &mut Context,
+        dest: Reg,
+        value: &MirConst,
+    ) -> Result<(), PlironError> {
+        let MirConst::Value(value) = value else {
+            return Err(self.unsupported_reg(
+                format!("global constant `{value:?}` reached native lowering unclosed"),
+                dest,
+            ));
+        };
+        let register_ty = self.func.reg_types.get(&dest.0).cloned();
+        let Some((element, _)) = register_ty
+            .as_ref()
+            .and_then(|ty| ty.kind().address_parts())
+        else {
+            return Err(self.unsupported_reg(
+                "a global constant's address needs a `!kgen.pointer` register".to_string(),
+                dest,
+            ));
+        };
+        let unsupported = |error: String| {
+            self.unsupported_reg(format!("a global constant of `{element}` ({error})"), dest)
+        };
+        let image = materialize(self.layout, value, element)
+            .map_err(|error| unsupported(error.to_string()))?;
+        let align = self
+            .layout
+            .layout_of(element)
+            .map_err(|error| unsupported(error.to_string()))?
+            .align;
+        let global = self.image_symbol(ctx, &image, align, true, dest)?;
+        let address = self.global_address(ctx, &global, dest);
+        self.reg_values.insert(dest.0, address);
+        Ok(())
+    }
+
     /// A parameter value constant (`Self.key`, `Self.e`, a `comptime for`
     /// variable over pairs): a `UInt` as its scalar, a vector built lane by
     /// lane as its explicit construction is (a one-lane vector is its lane

@@ -1,7 +1,8 @@
 //! Constants and function values on the VM, decoded when a
 //! function loads: a `const` the lane encoder does not cover, through the
 //! shared materializer (`mojito_native_core::materialize`); the
-//! `!kgen.string` reads; `param_list.address`; and `closure.make`.
+//! `!kgen.string` reads; `param_list.address` and `pop.global_constant`;
+//! and `closure.make`.
 //!
 //! A string literal's text is interned once into a read-only constant
 //! allocation with a trailing NUL, and a `!kgen.string` is the `MjStrDesc`
@@ -63,6 +64,41 @@ impl Loader<'_> {
             .layout
             .layout_of(element)
             .map_err(|error| format!(" of `{element}` elements ({error})"))?
+            .align;
+        if slot.size != 8 {
+            return Err(format!(" into {}", self.described(dest)));
+        }
+        Ok(Op::ConstantAddress {
+            dest: slot,
+            image: Box::new(image),
+            align,
+            address: Cell::new(0),
+        })
+    }
+
+    /// `pop.global_constant`: a constant allocation of the closed value,
+    /// at the element type of `dest`'s `!kgen.pointer`.
+    pub(super) fn decode_global_constant(
+        &self,
+        dest: Reg,
+        value: &Const,
+        slot: Slot,
+    ) -> Result<Op, String> {
+        let Const::Value(value) = value else {
+            return Err(" of an unclosed global constant".to_string());
+        };
+        let element = self
+            .reg_type(dest)
+            .and_then(|ty| ty.kind().address_parts())
+            .map(|(element, _)| element)
+            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        let image = materialize(self.layout, value, element)
+            .map_err(|error| format!(" of `{element}` ({error})"))?;
+        self.defined_functions(&image)?;
+        let align = self
+            .layout
+            .layout_of(element)
+            .map_err(|error| format!(" of `{element}` ({error})"))?
             .align;
         if slot.size != 8 {
             return Err(format!(" into {}", self.described(dest)));

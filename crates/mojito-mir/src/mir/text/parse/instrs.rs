@@ -947,6 +947,14 @@ impl Decoder {
                 array: self.req(value, fields, "array", Self::reg)?,
                 index: self.req(value, fields, "index", Self::reg)?,
             }),
+            "pop.global_constant" if self.minor < 269 => {
+                self.error(value.span, "a global constant is MIR only since 1.269");
+                None
+            }
+            "pop.global_constant" => Some(MirInstr::GlobalConstant {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                value: self.req(value, fields, "value", Self::constant)?,
+            }),
             "pop.stack_allocation" => Some(MirInstr::StackAllocation {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 name: self

@@ -5771,6 +5771,49 @@ fn pack_concatenations_round_trip() {
     assert!(artifact(older.as_bytes(), "unit.mir".to_string()).is_err());
 }
 
+/// `pop.global_constant` (schema 1.269) round-trips with its closed array
+/// constant, and an older artifact holding one is refused.
+#[test]
+fn global_constant_round_trips() {
+    let array: Ty = TyKind::PopArray {
+        size: mojito_types::types::ArraySize::Known(2),
+        element: Ty::int(),
+    }
+    .into();
+    let value = Const::Value(CtValue::PopArray {
+        element: Ty::int(),
+        elements: vec![CtValue::Int(3), CtValue::Int(4)],
+    });
+    let global = function_with(
+        vec![Ty::kgen_pointer(
+            array,
+            mojito_types::types::AddressSpaceSlot::GENERIC,
+        )],
+        vec![MirInstr::GlobalConstant {
+            dest: Reg(0),
+            value,
+        }],
+    );
+    let program = program_with(vec![("f".into(), global)]);
+    let text = write::program(&program);
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    let (_, f) = &parsed.program.functions[0];
+    assert!(
+        matches!(
+            f.body.instrs.as_slice(),
+            [MirInstr::GlobalConstant {
+                dest: Reg(0),
+                value: Const::Value(CtValue::PopArray { elements, .. }),
+            }] if elements == &[CtValue::Int(3), CtValue::Int(4)]
+        ),
+        "{:?}",
+        f.body.instrs
+    );
+    let current = format!("mojito-mir 1.{}", crate::mir::text::VERSION_MINOR);
+    let older = text.replacen(&current, "mojito-mir 1.268", 1);
+    assert!(artifact(older.as_bytes(), "unit.mir".to_string()).is_err());
+}
+
 /// A `kgen.struct.load_indirect` older than schema 1.194 loads a reference
 /// pack; it reads as a load of the `!kgen.struct` of pointers a `rebind`
 /// gives the pack, as upstream's `VariadicPack.get_as_kgen_pack` does.

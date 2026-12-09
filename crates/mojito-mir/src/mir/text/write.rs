@@ -997,6 +997,10 @@ fn instruction_value(instruction: &MirInstr) -> String {
             tag,
             &[("dest", reg_value(*dest)), ("values", const_value(values))],
         ),
+        MirInstr::GlobalConstant { dest, value } => record(
+            tag,
+            &[("dest", reg_value(*dest)), ("value", const_value(value))],
+        ),
         MirInstr::StoreToMem { dest, src } => {
             record(tag, &[("dest", reg_value(*dest)), ("src", reg_value(*src))])
         }
