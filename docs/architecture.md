@@ -5018,6 +5018,14 @@ per trailing `where` clause, the first failing clause reports its own message,
 and truth-only operations (implication, inherited-requirement merging) fold a
 clause list into one conjunction without erasing the stored per-clause
 messages. Per-trait conditional-conformance conditions stay single-clause.
+A conformance test is one proposition, `GenericConstraint::Conforms`, as
+upstream's `#kgen.type_conforms_to_trait` takes a type or a type list: its
+operand says which by its form, a `ConstraintOperand::Values` wrapping a
+pack's element list (`conforms_to(Ts.values, Trait)`) and any other operand
+a type. `GenericConstraint::conforms` and `ParamContext::pack_query` build it
+as `TypeConformsToTraitAttr::get` does, a list of known elements becoming the
+`and` of one test per element (`True` for none), so a substitution that
+binds a pack to its elements splits the test.
 A struct header's conditions and a predicate alias's body compile with the
 declaration's own binders open (`Checker::in_param_scope`), so an operand
 naming a binder is bound to it and a module constant is its value, as

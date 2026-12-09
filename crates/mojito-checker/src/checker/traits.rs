@@ -2753,25 +2753,13 @@ impl Checker {
         assumption: Option<&GenericConstraint>,
         visiting: &mut HashSet<(String, String)>,
     ) -> bool {
-        use GenericConstraint::{And, Conforms, ConformsPack, Not, Or, WithMessage};
+        use GenericConstraint::{And, Conforms, Not, Or, WithMessage};
         match constraint {
             WithMessage(condition, _) => {
                 self.eval_constraint_under_assumption(condition, environment, assumption, visiting)
             }
             Conforms {
-                operand,
-                trait_name,
-            } => {
-                self.constraint_value(operand, environment)
-                    .is_some_and(|argument| match argument {
-                        TyArg::Ty(ty) => self.conforms_to_under_assumption_inner(
-                            &ty, trait_name, assumption, visiting,
-                        ),
-                        TyArg::Val(_) | TyArg::Origin(..) => false,
-                    })
-            }
-            ConformsPack {
-                operand,
+                operand: operand @ ConstraintOperand::Values(_),
                 trait_name,
             } => self.constraint_value(operand, environment).is_some_and(
                 |argument| match &argument {
@@ -2802,6 +2790,18 @@ impl Checker {
                     _ => false,
                 },
             ),
+            Conforms {
+                operand,
+                trait_name,
+            } => {
+                self.constraint_value(operand, environment)
+                    .is_some_and(|argument| match argument {
+                        TyArg::Ty(ty) => self.conforms_to_under_assumption_inner(
+                            &ty, trait_name, assumption, visiting,
+                        ),
+                        TyArg::Val(_) | TyArg::Origin(..) => false,
+                    })
+            }
             And(left, right) => {
                 self.eval_constraint_under_assumption(left, environment, assumption, visiting)
                     && self.eval_constraint_under_assumption(

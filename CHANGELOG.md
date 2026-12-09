@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `conforms_to` test is one proposition, as upstream's
+  `type_conforms_to_trait` is: `conforms_to(Ts.values, Trait)` is the
+  same `GenericConstraint::Conforms` as `conforms_to(T, Trait)`, its
+  operand a `Values` list, and a test over a pack bound to known
+  elements becomes the `and` of one test per element (`True` for none),
+  in a `where` clause and in a `comptime if` value alike. MIR text 1.270
+  drops `conforms_pack`, reading an older one as the merged form
+  (`mojito-package 344`) (R1343).
+
 - A display of function values (`[double, triple]`) or of a capturing
   lambda, and a `_DictKeyIter` built by an erased (`_REMOVED_ARG`)
   instance, inline under `automatic-inline` and pass the

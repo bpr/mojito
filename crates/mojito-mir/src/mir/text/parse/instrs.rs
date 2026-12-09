@@ -2049,8 +2049,8 @@ impl Decoder {
     /// node, as the checker builds the value today.
     fn legacy_condition_value(&self, cond: &GenericConstraint) -> Option<ParamExpr> {
         use GenericConstraint::{
-            And, Bool, Conforms, ConformsPack, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains,
-            PackPredicate, Trivial, WithMessage,
+            And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate,
+            Trivial, WithMessage,
         };
         let context = &self.context;
         match cond {
@@ -2089,6 +2089,13 @@ impl Decoder {
                 }
             }
             Conforms {
+                operand: ConstraintOperand::Values(list),
+                trait_name,
+            } => Some(context.pack_query(
+                &self.legacy_operand(list, MetaTy::type_list())?,
+                PackQuery::Conforms(trait_name.clone()),
+            )),
+            Conforms {
                 operand,
                 trait_name,
             } => context
@@ -2097,13 +2104,6 @@ impl Decoder {
             Trivial(lifecycle, operand) => context
                 .trivial(*lifecycle, &self.legacy_operand(operand, MetaTy::Type)?)
                 .ok(),
-            ConformsPack {
-                operand,
-                trait_name,
-            } => Some(context.pack_query(
-                &self.legacy_operand(operand, MetaTy::type_list())?,
-                PackQuery::Conforms(trait_name.clone()),
-            )),
             PackPredicate {
                 operand,
                 predicate,
@@ -2140,6 +2140,7 @@ impl Decoder {
                 &self.legacy_operand(pack, MetaTy::type_list())?,
                 PackQuery::Length,
             )),
+            ConstraintOperand::Values(list) => self.legacy_operand(list, MetaTy::type_list()),
         }
     }
 }

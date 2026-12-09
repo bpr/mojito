@@ -5248,10 +5248,10 @@ pub(super) fn proposition_constraint(value: &ParamExpr) -> Option<GenericConstra
         ParamKind::PackQuery { pack, query } => {
             let operand = pack_operand(pack);
             Some(match query {
-                PackQuery::Conforms(trait_name) => GenericConstraint::ConformsPack {
-                    operand,
-                    trait_name: trait_name.clone(),
-                },
+                PackQuery::Conforms(trait_name) => GenericConstraint::conforms(
+                    ConstraintOperand::Values(Box::new(operand)),
+                    trait_name,
+                ),
                 PackQuery::Predicate { predicate, all } => GenericConstraint::PackPredicate {
                     operand,
                     predicate: predicate.clone(),

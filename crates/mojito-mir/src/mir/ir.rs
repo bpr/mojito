@@ -5320,17 +5320,14 @@ mod tests {
                 conformances: Vec::new(),
                 declared: vec![StructConformance {
                     trait_name: trait_name.clone(),
-                    conditions: vec![if variadic {
-                        GenericConstraint::ConformsPack {
-                            operand,
-                            trait_name,
-                        }
-                    } else {
-                        GenericConstraint::Conforms {
-                            operand,
-                            trait_name,
-                        }
-                    }],
+                    conditions: vec![GenericConstraint::conforms(
+                        if variadic {
+                            ConstraintOperand::Values(Box::new(operand))
+                        } else {
+                            operand
+                        },
+                        &trait_name,
+                    )],
                 }],
                 register_passable: false,
                 associated_types: Vec::new(),

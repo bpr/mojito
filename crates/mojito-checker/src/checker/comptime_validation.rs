@@ -6808,6 +6808,7 @@ fn constraint_is_closed(constraint: &GenericConstraint) -> bool {
             let closed = match operand {
                 ConstraintOperand::Param(_)
                 | ConstraintOperand::PackLength(_)
+                | ConstraintOperand::Values(_)
                 | ConstraintOperand::Expr(_) => false,
                 ConstraintOperand::Value(value) => value_is_closed(value),
                 ConstraintOperand::Type(ty) => !mojito_types::types::is_symbolic(ty),

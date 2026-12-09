@@ -6608,18 +6608,18 @@ impl Judge<'_> {
                     (self.conforms)(bindings.types().get(&param.id)?, trait_name)
                 }
                 ConstraintOperand::Type(ty) => (self.conforms)(ty, trait_name),
+                ConstraintOperand::Values(list) => match list.as_ref() {
+                    ConstraintOperand::Param(param) => self
+                        .packs
+                        .get(&param.id)?
+                        .iter()
+                        .try_fold(true, |all, element| {
+                            Some(all && (self.conforms)(element, trait_name)?)
+                        }),
+                    _ => None,
+                },
                 _ => None,
             },
-            GenericConstraint::ConformsPack {
-                operand: ConstraintOperand::Param(param),
-                trait_name,
-            } => self
-                .packs
-                .get(&param.id)?
-                .iter()
-                .try_fold(true, |all, element| {
-                    Some(all && (self.conforms)(element, trait_name)?)
-                }),
             GenericConstraint::Trivial(kind, operand) => {
                 let ty = match operand {
                     ConstraintOperand::Param(param) => bindings.types().get(&param.id)?,

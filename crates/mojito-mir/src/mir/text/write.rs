@@ -102,16 +102,6 @@ pub(super) fn constraint(value: &GenericConstraint) -> String {
                 ("trait", symbol(trait_name)),
             ],
         ),
-        GenericConstraint::ConformsPack {
-            operand,
-            trait_name,
-        } => record(
-            "conforms_pack",
-            &[
-                ("operand", constraint_operand(operand)),
-                ("trait", symbol(trait_name)),
-            ],
-        ),
         GenericConstraint::PackPredicate {
             operand,
             predicate,
@@ -2701,6 +2691,9 @@ fn constraint_operand(value: &ConstraintOperand) -> String {
         ConstraintOperand::Type(value) => positional("operand_type", &ty_value(value)),
         ConstraintOperand::PackLength(value) => {
             positional("operand_pack_length", &constraint_operand(value))
+        }
+        ConstraintOperand::Values(value) => {
+            positional("operand_values", &constraint_operand(value))
         }
         ConstraintOperand::Expr(value) => positional("operand_expr", &param_expr(value)),
     }

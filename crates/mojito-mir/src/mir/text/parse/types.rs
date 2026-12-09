@@ -744,21 +744,26 @@ impl Decoder {
                     self.unknown(fields, &["condition", "message"]);
                     Some(GenericConstraint::WithMessage(condition, message))
                 }
+                // Schema 1.270 spells a pack's test as `conforms` over an
+                // `operand_values` list; an older `conforms_pack` reads as
+                // that list's test.
                 "conforms" | "conforms_pack" => {
+                    let pack = tag == "conforms_pack";
+                    if pack && self.minor >= 270 {
+                        self.error(
+                            value.span,
+                            "`conforms_pack` is `conforms` over an `operand_values` list",
+                        );
+                    }
                     let operand = self.pack_operand(value, fields)?;
                     let trait_name = self.req(value, fields, "trait", Self::symbol)?;
                     self.unknown(fields, &["operand", "param", "trait"]);
-                    Some(if tag == "conforms" {
-                        GenericConstraint::Conforms {
-                            operand,
-                            trait_name,
-                        }
+                    let operand = if pack {
+                        ConstraintOperand::Values(Box::new(operand))
                     } else {
-                        GenericConstraint::ConformsPack {
-                            operand,
-                            trait_name,
-                        }
-                    })
+                        operand
+                    };
+                    Some(GenericConstraint::conforms(operand, &trait_name))
                 }
                 "pack_predicate" => {
                     let operand = self.pack_operand(value, fields)?;
@@ -868,6 +873,9 @@ impl Decoder {
             "operand_pack_length" => self.constraint_binder(inner).map(|pack| {
                 ConstraintOperand::PackLength(Box::new(ConstraintOperand::Param(pack)))
             }),
+            "operand_values" if self.minor >= 270 => self
+                .constraint_operand(inner)
+                .map(|list| ConstraintOperand::Values(Box::new(list))),
             "operand_expr" => self.param_expr(inner).map(ConstraintOperand::Expr),
             other => {
                 self.error(value.span, format!("unknown constraint operand `{other}`"));

@@ -166,12 +166,8 @@ pub(super) fn binder_conformance_assumed(
         GenericConstraint::Conforms {
             operand,
             trait_name,
-        }
-        | GenericConstraint::ConformsPack {
-            operand,
-            trait_name,
         } => {
-            matches!(operand, mojito_types::types::ConstraintOperand::Param(param) if param == binder)
+            operand.binder() == Some(binder)
                 && (trait_name == required || implies(trait_name, required))
         }
         GenericConstraint::And(left, right) => {

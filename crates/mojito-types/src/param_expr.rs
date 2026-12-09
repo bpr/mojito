@@ -1375,8 +1375,17 @@ impl ParamContext {
 
     /// A query over a pack operand: the pack binder's reference in a
     /// template, or the list a substitution bound it to. The elaborator
-    /// decides a closed one; nothing here folds it.
+    /// decides a closed one; nothing here folds it. A conformance test of a
+    /// list of known elements is the `and` of one `conforms_to` per element
+    /// (`True` for none), as upstream's `TypeConformsToTraitAttr::get`
+    /// splits a type list.
     pub fn pack_query(&self, pack: &ParamExpr, query: PackQuery) -> ParamExpr {
+        if let PackQuery::Conforms(trait_name) = &query
+            && let Some(elements) = pack.type_list_elements()
+            && let Ok(split) = self.conforms_each(elements, trait_name)
+        {
+            return split;
+        }
         let meta = match &query {
             PackQuery::Length | PackQuery::IndexOf(_) => MetaTy::int(),
             PackQuery::Conforms(_) | PackQuery::Predicate { .. } | PackQuery::Contains(_) => {
@@ -1395,6 +1404,16 @@ impl ParamContext {
                 query,
             },
         )
+    }
+
+    /// The `and` of `conforms_to(element, trait_name)` over `elements`,
+    /// `True` for none.
+    fn conforms_each(&self, elements: Vec<Ty>, trait_name: &str) -> Result<ParamExpr, ParamError> {
+        elements
+            .into_iter()
+            .map(|ty| self.conforms(&self.type_shape(ty), trait_name))
+            .reduce(|left, right| self.op(ParamOp::BoolAnd, &[left?, right?]))
+            .unwrap_or_else(|| Ok(self.boolean(true)))
     }
 
     /// Rebuild a pack query over `rewrite`'s image of its pack and element.

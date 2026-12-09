@@ -66,25 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R1343 `Conforms` and `ConformsPack` are one proposition upstream**
-
-  Upstream's `#kgen.type_conforms_to_trait` takes a type or a type list,
-  and `TypeConformsToTraitAttr::get` splits a list into an `and` of single
-  tests, folds an empty one to `True`, and unwraps a one-element one;
-  Mojito keeps two `GenericConstraint` variants.
-  - The split survives because a `ConstraintOperand::Param` does not say
-    whether its binder is a pack, so the reader cannot tell
-    `conforms_to(T, X)` from `conforms_to(Ts.values, X)`.
-  - Lever: one `Conforms` whose operand carries that kind, normalized as
-    upstream's `get` normalizes it, with MIR text reading
-    `conforms_pack` as the merged form.
-  - Probe: `tests/mir_passes/inline-parametric/conforms_pack_concrete.mir`
-    holds a `conforms_pack` over a bound list, which upstream would hold
-    as an `and` of two single tests.
-  - Found while landing R1096 (2026-10-24).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1468 `MirDeclarations::copy_is_identity` does not hold of a thin
   function value**
 
@@ -4444,7 +4425,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   pin quotes the declared clause, `Self.Ts.all_conforms_to[Deinitable]()`,
   as "expected 'TypeList.all_conforms_to[Deinitable]()'".
   - The cause: `violated_constraint_reason` (`checker/generics.rs`) prints
-    the `Display` of the folded `GenericConstraint` (`ConformsPack` here),
+    the `Display` of the folded `GenericConstraint` (a `Conforms` over a
+    `Values` list here),
     which keeps no trace of the clause's source expression.
   - Upstream's note prints the clause's own expression, rendering `Self.Ts`
     by its type, `TypeList`.

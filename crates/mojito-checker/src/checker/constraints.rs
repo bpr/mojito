@@ -3896,10 +3896,10 @@ impl Checker {
                     &self.pack_proposition_value(right)?,
                 )
                 .map_err(param_error)?,
-            GenericConstraint::ConformsPack {
-                operand,
+            GenericConstraint::Conforms {
+                operand: ConstraintOperand::Values(list),
                 trait_name,
-            } => context.pack_query(&pack(operand)?, PackQuery::Conforms(trait_name.clone())),
+            } => context.pack_query(&pack(list)?, PackQuery::Conforms(trait_name.clone())),
             GenericConstraint::PackPredicate {
                 operand,
                 predicate,
@@ -5379,18 +5379,14 @@ impl Checker {
                             }
                         };
                         let operand = ConstraintOperand::Param(param.clone());
-                        let trait_name = trait_name.clone();
-                        Ok(if pack {
-                            GenericConstraint::ConformsPack {
-                                operand,
-                                trait_name,
-                            }
-                        } else {
-                            GenericConstraint::Conforms {
-                                operand,
-                                trait_name,
-                            }
-                        })
+                        Ok(GenericConstraint::conforms(
+                            if pack {
+                                ConstraintOperand::Values(Box::new(operand))
+                            } else {
+                                operand
+                            },
+                            trait_name,
+                        ))
                     })
                     .collect::<Result<Vec<_>, TypeError>>()?;
                 overload_support::fold_constraint_conjunction(&conjuncts)
@@ -5467,10 +5463,10 @@ impl Checker {
                 };
                 self.check_trait_name(trait_name)?;
                 match receiver {
-                    TypeListReceiver::Pack(param) => GenericConstraint::ConformsPack {
-                        operand: ConstraintOperand::Param(param),
-                        trait_name: trait_name.to_string(),
-                    },
+                    TypeListReceiver::Pack(param) => GenericConstraint::conforms(
+                        ConstraintOperand::Values(Box::new(ConstraintOperand::Param(param))),
+                        trait_name,
+                    ),
                     TypeListReceiver::Concrete(types) => GenericConstraint::Bool(
                         types.iter().all(|ty| self.conforms_to(ty, trait_name)),
                     ),
@@ -5961,8 +5957,8 @@ impl Checker {
         bindings: &HashMap<ParamId, ConstraintOperand>,
     ) -> Result<GenericConstraint, TypeError> {
         use GenericConstraint::{
-            And, Bool, Conforms, ConformsPack, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains,
-            PackPredicate, Trivial, WithMessage,
+            And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate,
+            Trivial, WithMessage,
         };
         let operand = |operand: &ConstraintOperand| match operand {
             ConstraintOperand::Param(param) => bindings.get(&param.id).cloned().ok_or_else(|| {
@@ -5989,6 +5985,16 @@ impl Checker {
                 Box::new(self.substitute_predicate(right, bindings)?),
             ),
             Conforms {
+                operand: ConstraintOperand::Values(_),
+                ..
+            }
+            | PackPredicate { .. }
+            | PackContains { .. } => {
+                return Err(TypeError::Unsupported(
+                    "a pack projection in a Bool-bodied comptime alias".to_string(),
+                ));
+            }
+            Conforms {
                 operand: subject,
                 trait_name,
             } => match operand(subject)? {
@@ -5999,17 +6005,13 @@ impl Checker {
                 ConstraintOperand::Type(ty) => Bool(self.conforms_to(&ty, trait_name)),
                 ConstraintOperand::Value(_)
                 | ConstraintOperand::PackLength(_)
+                | ConstraintOperand::Values(_)
                 | ConstraintOperand::Expr(_) => {
                     return Err(TypeError::Unsupported(format!(
                         "conforms_to in a comptime alias requires a type argument for '{subject}'"
                     )));
                 }
             },
-            ConformsPack { .. } | PackPredicate { .. } | PackContains { .. } => {
-                return Err(TypeError::Unsupported(
-                    "a pack projection in a Bool-bodied comptime alias".to_string(),
-                ));
-            }
             Trivial(kind, inner) => Trivial(*kind, operand(inner)?),
             Eq(left, right) => Eq(operand(left)?, operand(right)?),
             Ne(left, right) => Ne(operand(left)?, operand(right)?),
@@ -6274,20 +6276,18 @@ impl Checker {
             // `conforms_to(Ts.values, Trait)` and `Ts.all_conforms_to[Trait]()`
             // guarantee the trait of every element of the pack.
             GenericConstraint::Conforms {
-                operand: ConstraintOperand::Param(param),
+                operand,
                 trait_name,
+            } if let Some(param) = operand.binder() => {
+                facts.extend(if param.name.starts_with('*') {
+                    Some(context.pack_query(
+                        &context.type_pack(param),
+                        mojito_types::param_expr::PackQuery::Conforms(trait_name.clone()),
+                    ))
+                } else {
+                    context.conforms(&shape(param), trait_name).ok()
+                });
             }
-            | GenericConstraint::ConformsPack {
-                operand: ConstraintOperand::Param(param),
-                trait_name,
-            } => facts.extend(if param.name.starts_with('*') {
-                Some(context.pack_query(
-                    &context.type_pack(param),
-                    mojito_types::param_expr::PackQuery::Conforms(trait_name.clone()),
-                ))
-            } else {
-                context.conforms(&shape(param), trait_name).ok()
-            }),
             GenericConstraint::Trivial(kind, ConstraintOperand::Param(param)) => {
                 facts.extend(context.trivial(*kind, &shape(param)).ok());
             }
@@ -6627,8 +6627,8 @@ impl Checker {
         environment: &ConstraintEnvironment<'_>,
     ) -> Result<ParamExpr, ParamError> {
         use GenericConstraint::{
-            And, Bool, Conforms, ConformsPack, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains,
-            PackPredicate, Trivial, WithMessage,
+            And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate,
+            Trivial, WithMessage,
         };
         let context = &self.param_context;
         let unknown = || context.hole(HoleKind::Unknown, MetaTy::bool());
@@ -6685,6 +6685,22 @@ impl Checker {
                     self.constraint_proposition(right, environment)?,
                 ],
             )?,
+            // Every element of a forwarded pack conforms when that pack's
+            // bound or an enclosing `where` guarantees the trait; otherwise
+            // nothing is known of them.
+            Conforms {
+                operand: ConstraintOperand::Values(list),
+                trait_name,
+            } => match list.as_ref() {
+                ConstraintOperand::Param(param)
+                    if forwarded(param).is_some_and(|pack| self.conforms_to(pack, trait_name)) =>
+                {
+                    context.boolean(true)
+                }
+                list => pack(list, &|types| {
+                    types.iter().all(|ty| self.conforms_to(ty, trait_name))
+                }),
+            },
             Conforms {
                 operand,
                 trait_name,
@@ -6718,21 +6734,6 @@ impl Checker {
                 Some(_) => context.boolean(false),
                 None => unknown(),
             },
-            // Every element of a forwarded pack conforms when that pack's
-            // bound or an enclosing `where` guarantees the trait; otherwise
-            // nothing is known of them.
-            ConformsPack {
-                operand: ConstraintOperand::Param(param),
-                trait_name,
-            } if forwarded(param).is_some_and(|pack| self.conforms_to(pack, trait_name)) => {
-                context.boolean(true)
-            }
-            ConformsPack {
-                operand,
-                trait_name,
-            } => pack(operand, &|types| {
-                types.iter().all(|ty| self.conforms_to(ty, trait_name))
-            }),
             PackPredicate {
                 operand,
                 predicate,
@@ -6846,6 +6847,7 @@ impl Checker {
                 .constraint_value(list, environment)?
                 .type_list_elements()
                 .map(|types| TyArg::value(CtValue::Int(types.len() as i64))),
+            ConstraintOperand::Values(list) => self.constraint_value(list, environment),
             // Replacement binds the application's values and re-folds; what
             // stays symbolic is returned residual.
             ConstraintOperand::Expr(expression) => {
@@ -7059,13 +7061,13 @@ impl Checker {
                     if let Some(list) = ParamDecl::type_pack_list(decls, pack) =>
                 {
                     self.check_trait_name(trait_name)?;
-                    GenericConstraint::ConformsPack {
-                        operand: ConstraintOperand::Param(ParamRef {
+                    GenericConstraint::conforms(
+                        ConstraintOperand::Values(Box::new(ConstraintOperand::Param(ParamRef {
                             id: list.id().clone(),
                             name: pack.into(),
-                        }),
-                        trait_name: trait_name.to_string(),
-                    }
+                        }))),
+                        trait_name,
+                    )
                 }
                 _ => self.compile_generic_constraint(expr)?,
             },
@@ -7954,8 +7956,8 @@ fn validate_predicate_params(
     declared: &HashSet<&ParamId>,
 ) -> Result<(), TypeError> {
     use GenericConstraint::{
-        And, Bool, Conforms, ConformsPack, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains,
-        PackPredicate, Trivial, WithMessage,
+        And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate, Trivial,
+        WithMessage,
     };
     let check_param = |param: &ParamRef| {
         if declared.contains(&param.id) {
@@ -7970,9 +7972,9 @@ fn validate_predicate_params(
     let check_operand = |operand: &ConstraintOperand| match operand {
         ConstraintOperand::Param(param) => check_param(param),
         ConstraintOperand::Value(_) | ConstraintOperand::Type(_) => Ok(()),
-        ConstraintOperand::PackLength(_) => Err(TypeError::Unsupported(
-            "a pack projection in a Bool-bodied comptime alias".to_string(),
-        )),
+        ConstraintOperand::PackLength(_) | ConstraintOperand::Values(_) => Err(
+            TypeError::Unsupported("a pack projection in a Bool-bodied comptime alias".to_string()),
+        ),
         ConstraintOperand::Expr(_) => Err(TypeError::Unsupported(
             "an arithmetic operand in a Bool-bodied comptime alias".to_string(),
         )),
@@ -7984,9 +7986,9 @@ fn validate_predicate_params(
             validate_predicate_params(right, declared)
         }
         Conforms { operand, .. } => check_operand(operand),
-        ConformsPack { .. } | PackPredicate { .. } | PackContains { .. } => Err(
-            TypeError::Unsupported("a pack projection in a Bool-bodied comptime alias".to_string()),
-        ),
+        PackPredicate { .. } | PackContains { .. } => Err(TypeError::Unsupported(
+            "a pack projection in a Bool-bodied comptime alias".to_string(),
+        )),
         Trivial(_, operand) => check_operand(operand),
         Eq(left, right)
         | Ne(left, right)

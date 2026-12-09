@@ -78,8 +78,8 @@ impl Specializer<'_> {
         visiting: &mut HashSet<(String, String)>,
     ) -> Option<bool> {
         use GenericConstraint::{
-            And, Bool, Conforms, ConformsPack, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains,
-            PackPredicate, Trivial, WithMessage,
+            And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate,
+            Trivial, WithMessage,
         };
         match constraint {
             WithMessage(condition, _) => self.constraint_holds(condition, bindings, visiting),
@@ -96,20 +96,20 @@ impl Specializer<'_> {
                 self.constraint_holds(right, bindings, visiting),
             ]),
             Conforms {
+                operand: ConstraintOperand::Values(list),
+                trait_name,
+            } => every(
+                pack_operand_types(list, bindings)?
+                    .iter()
+                    .map(|ty| self.type_conforms(ty, trait_name, visiting)),
+            ),
+            Conforms {
                 operand,
                 trait_name,
             } => match operand_value(operand, bindings)? {
                 TyArg::Ty(ty) => self.type_conforms(&ty, trait_name, visiting),
                 TyArg::Val(_) | TyArg::Origin(..) => Some(false),
             },
-            ConformsPack {
-                operand,
-                trait_name,
-            } => every(
-                pack_operand_types(operand, bindings)?
-                    .iter()
-                    .map(|ty| self.type_conforms(ty, trait_name, visiting)),
-            ),
             // A predicate alias's body is the checker's; it does not reach
             // MIR.
             PackPredicate {
@@ -400,6 +400,10 @@ fn operand_value(operand: &ConstraintOperand, bindings: &Bindings) -> Option<TyA
             let length = i64::try_from(pack_operand_types(list, bindings)?.len()).ok()?;
             Some(TyArg::value(CtValue::Int(length)))
         }
+        ConstraintOperand::Values(list) => match list.as_ref() {
+            ConstraintOperand::Param(param) => bindings.values.get(param).cloned().map(TyArg::expr),
+            list => operand_value(list, bindings),
+        },
     }
 }
 

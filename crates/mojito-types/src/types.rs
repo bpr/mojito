@@ -3750,6 +3750,11 @@ pub enum ConstraintOperand {
     /// operand is a pack binder, or once inlined at a concrete binding the
     /// bound element list.
     PackLength(Box<Self>),
+    /// `Ts.values`, a type list where a type or a type list may stand (the
+    /// operand of a `conforms_to`), as upstream's operand says by its type
+    /// which of the two it is: the operand is a pack binder, or once inlined
+    /// at a concrete binding the bound element list.
+    Values(Box<Self>),
     /// An arithmetic operand over value parameters (`n + 1` in `where n + 1 ==
     /// m`), in canonical form. It is retained symbolically and discharged by
     /// replacement at each application.
@@ -3830,16 +3835,13 @@ pub enum GenericConstraint {
     /// only the failed-specialization diagnostic; semantic operations recurse
     /// through the wrapped condition.
     WithMessage(Box<Self>, String),
-    /// `conforms_to(operand, Trait)`, upstream's `type_conforms_to_trait`:
-    /// the operand is a type binder, or once inlined at a concrete binding
-    /// the bound type.
+    /// `conforms_to(operand, Trait)`, upstream's `type_conforms_to_trait`,
+    /// which tests a type or a type list. The operand is a type binder, or
+    /// once inlined at a concrete binding the bound type; or a
+    /// [`ConstraintOperand::Values`] list, every element of which must
+    /// conform. Build one with [`Self::conforms`], which normalizes a list
+    /// of known elements as upstream's `TypeConformsToTraitAttr::get` does.
     Conforms {
-        operand: ConstraintOperand,
-        trait_name: String,
-    },
-    /// `conforms_to(Ts.values, Trait)`: the operand is a pack binder, or once
-    /// inlined at a concrete binding the bound element list.
-    ConformsPack {
         operand: ConstraintOperand,
         trait_name: String,
     },
@@ -3872,6 +3874,26 @@ pub enum GenericConstraint {
 }
 
 impl GenericConstraint {
+    /// `conforms_to(operand, trait_name)` normalized as upstream's
+    /// `TypeConformsToTraitAttr::get` normalizes it: a type list of known
+    /// elements is the `and` of one test per element, so an empty list is
+    /// `True` and a one-element list that element's own test.
+    #[must_use]
+    pub fn conforms(operand: ConstraintOperand, trait_name: &str) -> Self {
+        let single = |operand| Self::Conforms {
+            operand,
+            trait_name: trait_name.to_string(),
+        };
+        let Some(elements) = operand.list_elements() else {
+            return single(operand);
+        };
+        elements
+            .into_iter()
+            .map(|ty| single(ConstraintOperand::Type(ty)))
+            .reduce(|left, right| Self::And(Box::new(left), Box::new(right)))
+            .unwrap_or(Self::Bool(true))
+    }
+
     /// This constraint in the form upstream compares two constraints by: its
     /// diagnostic messages dropped, `<` and `<=` turned to `>` and `>=` over
     /// swapped operands, and the operands of `==`, `!=`, `and`, and `or`
@@ -3969,17 +3991,7 @@ impl GenericConstraint {
             Self::Conforms {
                 operand,
                 trait_name,
-            } => Self::Conforms {
-                operand: leaf(operand)?,
-                trait_name: trait_name.clone(),
-            },
-            Self::ConformsPack {
-                operand,
-                trait_name,
-            } => Self::ConformsPack {
-                operand: leaf(operand)?,
-                trait_name: trait_name.clone(),
-            },
+            } => Self::conforms(leaf(operand)?, trait_name),
             Self::PackPredicate {
                 operand,
                 predicate,
@@ -4032,12 +4044,6 @@ impl fmt::Display for GenericConstraint {
             } => {
                 write!(f, "conforms_to({operand}, {trait_name})")
             }
-            Self::ConformsPack {
-                operand,
-                trait_name,
-            } => {
-                write!(f, "conforms_to({operand}.values, {trait_name})")
-            }
             Self::PackPredicate {
                 operand,
                 predicate,
@@ -4086,7 +4092,35 @@ impl ConstraintOperand {
     pub fn try_map<E>(&self, leaf: &dyn Fn(&Self) -> Result<Self, E>) -> Result<Self, E> {
         match self {
             Self::PackLength(list) => Ok(Self::PackLength(Box::new(list.try_map(leaf)?))),
+            Self::Values(list) => Ok(Self::Values(Box::new(list.try_map(leaf)?))),
             other => leaf(other),
+        }
+    }
+
+    /// The binder this operand names: a parameter, or the pack binder a
+    /// [`Self::Values`] list names. `None` for any other operand.
+    pub fn binder(&self) -> Option<&ParamRef> {
+        match self {
+            Self::Param(param) => Some(param),
+            Self::Values(list) => match list.as_ref() {
+                Self::Param(param) => Some(param),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The element types of a [`Self::Values`] list whose elements are
+    /// known: a closed list, or a residual one of known length. `None` for
+    /// a pack binder, any other list, and any other operand.
+    pub fn list_elements(&self) -> Option<Vec<Ty>> {
+        let Self::Values(list) = self else {
+            return None;
+        };
+        match list.as_ref() {
+            Self::Value(value) => TyArg::value(value.clone()).type_list_elements(),
+            Self::Expr(expr) => expr.type_list_elements(),
+            _ => None,
         }
     }
 }
@@ -4100,6 +4134,7 @@ impl fmt::Display for ConstraintOperand {
             Self::PackLength(name) => {
                 write!(f, "{}[{name}.values]().length", LangItem::TypeList.name())
             }
+            Self::Values(list) => write!(f, "{list}.values"),
             Self::Expr(expr) => write!(f, "{expr}"),
         }
     }
@@ -8935,8 +8970,9 @@ pub fn replace_constraint_parameters(
                     (None, None) => leaf.clone(),
                 }
             }
-            // `try_map` replaces the list a length measures.
-            ConstraintOperand::PackLength(_) => leaf.clone(),
+            // `try_map` replaces the list a length measures or a type list
+            // holds.
+            ConstraintOperand::PackLength(_) | ConstraintOperand::Values(_) => leaf.clone(),
             ConstraintOperand::Value(value) => {
                 ConstraintOperand::Value(replace_value_parameters(context, value, bindings)?)
             }
@@ -11587,6 +11623,65 @@ mod encoding_tests {
 mod parameter_replacement_tests {
     use super::*;
     use crate::param_expr::ParamId;
+
+    /// A conformance test of a type list of known elements is the `and` of
+    /// one test per element, as upstream's `TypeConformsToTraitAttr::get`
+    /// builds it; a pack binder's list stays one test, and replacing the
+    /// pack by its elements splits it.
+    #[test]
+    fn conformance_of_a_known_list_splits_per_element() {
+        let list = |types: Vec<Ty>| {
+            ConstraintOperand::Values(Box::new(ConstraintOperand::Value(CtValue::Tuple(
+                types.into_iter().map(CtValue::Type).collect(),
+            ))))
+        };
+        let single = |ty: Ty| GenericConstraint::Conforms {
+            operand: ConstraintOperand::Type(ty),
+            trait_name: "Copyable".to_string(),
+        };
+        assert_eq!(
+            GenericConstraint::conforms(list(Vec::new()), "Copyable"),
+            GenericConstraint::Bool(true)
+        );
+        assert_eq!(
+            GenericConstraint::conforms(list(vec![Ty::int()]), "Copyable"),
+            single(Ty::int())
+        );
+        assert_eq!(
+            GenericConstraint::conforms(list(vec![Ty::int(), Ty::bool()]), "Copyable"),
+            GenericConstraint::And(Box::new(single(Ty::int())), Box::new(single(Ty::bool())))
+        );
+        let pack = ParamRef {
+            id: ParamId::new("f", 0),
+            name: Arc::from("Ts"),
+        };
+        let open = ConstraintOperand::Values(Box::new(ConstraintOperand::Param(pack.clone())));
+        let test = GenericConstraint::conforms(open.clone(), "Copyable");
+        assert_eq!(
+            test,
+            GenericConstraint::Conforms {
+                operand: open,
+                trait_name: "Copyable".to_string(),
+            }
+        );
+        let replaced = test
+            .try_map::<()>(&|leaf| {
+                Ok(match leaf {
+                    ConstraintOperand::Param(param) if *param == pack => {
+                        ConstraintOperand::Value(CtValue::Tuple(vec![
+                            CtValue::Type(Ty::int()),
+                            CtValue::Type(Ty::bool()),
+                        ]))
+                    }
+                    other => other.clone(),
+                })
+            })
+            .expect("replaced");
+        assert_eq!(
+            replaced,
+            GenericConstraint::And(Box::new(single(Ty::int())), Box::new(single(Ty::bool())))
+        );
+    }
 
     #[test]
     fn constraint_replacement_binds_values_and_renames_type_binders() {

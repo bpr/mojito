@@ -1647,6 +1647,19 @@ calling `v.__gt__(0)`), as a lone operator's `CheckedOp::Reflected` does.
 The text is unchanged; the package format moves to `mojito-package 341`
 (R2901).
 
+Schema 1.270 makes a conformance test one proposition, as upstream's
+`#kgen.type_conforms_to_trait` takes a type or a type list:
+`conforms_pack` is gone, and a pack's test is a `conforms` over an
+`operand_values` list, which the reader rejects before 1.270. A test over
+a list of known elements is written as the `and` of one `conforms` per
+element (`constraint_bool(true)` for none), as
+`TypeConformsToTraitAttr::get` normalizes it, and a `param_pack_query`
+whose query is `pack_conforms` is built the same way. An older
+`conforms_pack { operand, trait }` reads as `conforms` over
+`operand_values(operand)`, normalized as it loads, and a 1.270 artifact
+naming `conforms_pack` is rejected (R1343). The package format moves to
+`mojito-package 344`.
+
 Schema 1.269 adds `pop.global_constant { dest, value }`
 (`MirInstr::GlobalConstant`), upstream's `pop.global_constant`: the
 `kgen_pointer` to a read-only copy of the closed constant `value`, laid
@@ -3300,13 +3313,14 @@ reference: owner `$unbound:<name>`, slot `0`, identified by its spelling.
 
 `GenericConstraint` is a prefix tree. Its tags map one-to-one to the public
 variants: `with_message { condition, message }`, `conforms { operand, trait }`,
-`conforms_pack { operand, trait }`,
 `pack_predicate { operand, predicate, all }` (whose predicate is
 `predicate_trivial` or `predicate_alias`), `pack_contains { operand,
 element }`, `trivial`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `and`, `or`,
 `not`, `constraint_bool`. Constraint operands are `operand_param`,
 `operand_value`, `operand_type`, `operand_pack_length(constraint-operand)`
-over the list it measures, and `operand_expr(param-expr)` for an
+over the list it measures, `operand_values(constraint-operand)`, a type
+list where a type or a type list may stand (a `conforms` over a pack's
+element list), and `operand_expr(param-expr)` for an
 arithmetic operand. A value parameter's
 `default` and a `default_if` condition are parameter expressions.
 

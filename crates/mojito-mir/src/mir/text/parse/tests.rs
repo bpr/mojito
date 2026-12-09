@@ -460,8 +460,10 @@ fn generic_func_ty() -> TyKind {
                         Box::new(GenericConstraint::Not(Box::new(GenericConstraint::Bool(
                             false,
                         )))),
-                        Box::new(GenericConstraint::ConformsPack {
-                            operand: ConstraintOperand::Param(test_binder("Ts")),
+                        Box::new(GenericConstraint::Conforms {
+                            operand: ConstraintOperand::Values(Box::new(ConstraintOperand::Param(
+                                test_binder("Ts"),
+                            ))),
                             trait_name: "Movable".into(),
                         }),
                     ),
@@ -5398,7 +5400,10 @@ fn legacy_comptime_if(conds: &[GenericConstraint]) -> String {
             .find("], arms:")
             .expect("arms after values")
         + 1;
-    let conditions = conds.iter().map(write::constraint).collect::<Vec<_>>();
+    let conditions = conds
+        .iter()
+        .map(|cond| legacy_conforms_pack(&write::constraint(cond)))
+        .collect::<Vec<_>>();
     format!(
         "{}conditions: [{}]{}",
         &written[..start],
@@ -5409,6 +5414,37 @@ fn legacy_comptime_if(conds: &[GenericConstraint]) -> String {
         &crate::mir::text::version_header(),
         &format!("{} 1.166", crate::mir::text::MAGIC),
     )
+}
+
+/// `text` with each `conforms` over an `operand_values` list spelled as
+/// MIR text before 1.270 spells it, a `conforms_pack` over the list.
+fn legacy_conforms_pack(text: &str) -> String {
+    const MERGED: &str = "conforms { operand: operand_values(";
+    let mut text = text.to_string();
+    while let Some(start) = text.find(MERGED) {
+        let inner = start + MERGED.len();
+        let mut depth = 1;
+        let close = inner
+            + text[inner..]
+                .char_indices()
+                .find(|&(_, c)| {
+                    depth += match c {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    };
+                    depth == 0
+                })
+                .expect("a closed operand_values")
+                .0;
+        text = format!(
+            "{}conforms_pack {{ operand: {}{}",
+            &text[..start],
+            &text[inner..close],
+            &text[close + 1..]
+        );
+    }
+    text
 }
 
 /// The values a `comptime.if` artifact's first instruction reads as,
@@ -5477,8 +5513,8 @@ fn conforms_reads_pre_1_102_param_field() {
         operand,
         trait_name: "Copyable".into(),
     };
-    let conforms_pack = |operand| GenericConstraint::ConformsPack {
-        operand,
+    let conforms_pack = |operand| GenericConstraint::Conforms {
+        operand: ConstraintOperand::Values(Box::new(operand)),
         trait_name: "Copyable".into(),
     };
     let conds = vec![
