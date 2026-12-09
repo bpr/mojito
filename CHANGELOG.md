@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `def(...) thin` function value is register-passable trivial
+  (`MirDeclarations::copy_is_identity`), as the pin's `conforms_to`
+  answers: `canonicalize` forwards its copies and turns an `if` choosing
+  between two into a `pop.select`. A `select` whose cases' function
+  types differ from its result's only in parameter names, which
+  inlining a callee such as `pick(c, inc, dbl)` produces, verifies and
+  folds on a constant condition (`types::held_alike`), as upstream's
+  function types are positional (R1468).
 - A `conforms_to` test is one proposition, as upstream's
   `type_conforms_to_trait` is: `conforms_to(Ts.values, Trait)` is the
   same `GenericConstraint::Conforms` as `conforms_to(T, Trait)`, its

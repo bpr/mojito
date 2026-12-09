@@ -22,7 +22,7 @@ use mojito_mir::mir::{
     instruction_regions_mut, loop_breaks_mut, loop_continues_mut, replace_register_reads,
     resolve_replacements, terminator_regs,
 };
-use mojito_types::types::{Ty, TyKind, kgen_simd_ty, storage_ty};
+use mojito_types::types::{Ty, TyKind, kgen_simd_ty};
 use std::collections::{HashMap, HashSet};
 
 /// Apply the `hlcf` patterns to `function` until none applies; returns how
@@ -918,7 +918,7 @@ impl Walk<'_> {
             && cases.iter().all(|case| {
                 types
                     .get(&case.0)
-                    .is_some_and(|found| storage_ty(found) == storage_ty(ty))
+                    .is_some_and(|found| mojito_types::types::held_alike(found, ty))
             })
     }
 

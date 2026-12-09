@@ -3561,7 +3561,8 @@ impl MirInstr {
     /// `__bool__` of a comparison's mask.
     ///
     /// A `pop.select` of two equal cases, or on a constant condition, is
-    /// the case it picks, as `arith.select` folds.
+    /// the case it picks, as `arith.select` folds, when the case is held as
+    /// the result is ([`mojito_types::types::held_alike`]).
     ///
     /// A `pointer.convert` to its operand's own type
     /// ([`identity_conversion`]) is its operand, as MLIR folds a cast to
@@ -3573,8 +3574,12 @@ impl MirInstr {
         declarations: &MirDeclarations,
     ) -> Option<Reg> {
         let held = |reg: &Reg| reg_types.get(&reg.0).map(mojito_types::types::storage_ty);
-        let held_alike =
-            |dest: &Reg, operand: &Reg| held(dest).is_some() && held(dest) == held(operand);
+        let held_alike = |dest: &Reg, operand: &Reg| {
+            reg_types
+                .get(&dest.0)
+                .zip(reg_types.get(&operand.0))
+                .is_some_and(|(dest, operand)| mojito_types::types::held_alike(dest, operand))
+        };
         match self {
             Self::CopyValue { dest, value, .. } => {
                 let source = reg_types.get(&value.0)?;
@@ -4977,6 +4982,70 @@ mod tests {
             rebind.forwarded_operand(&|_| None, &reg_types, &MirDeclarations::default()),
             None
         );
+    }
+
+    /// A `def(Int) -> Int` value in `environment`, its one parameter
+    /// named `name`.
+    fn int_function(environment: mojito_types::origin::CallableEnvironment, name: &str) -> Ty {
+        Ty::new(TyKind::Func(Box::new(mojito_types::types::FuncTy {
+            environment,
+            params: vec![Ty::int()],
+            names: vec![name.into()],
+            ret: Ty::int(),
+            required: vec![true],
+            variadic: None,
+            kw_variadic: None,
+            positional_only: None,
+            keyword_only: None,
+            raises: false,
+            error: None,
+            conventions: vec![None],
+            ref_params: vec![None],
+            ref_return: None,
+            transfers: mojito_types::types::TransferSet(Vec::new()),
+        })))
+    }
+
+    #[test]
+    fn copy_is_identity_holds_of_a_thin_function_value_alone() {
+        use mojito_types::origin::{CallableEnvironment, CaptureOriginSet};
+        let declarations = MirDeclarations::default();
+        assert!(declarations.copy_is_identity(&int_function(CallableEnvironment::Thin, "v")));
+        for environment in [
+            CallableEnvironment::Default,
+            CallableEnvironment::Capturing(CaptureOriginSet(Vec::new())),
+        ] {
+            assert!(!declarations.copy_is_identity(&int_function(environment, "v")));
+        }
+    }
+
+    #[test]
+    fn select_folds_a_function_value_named_apart_from_its_result() {
+        use mojito_types::origin::CallableEnvironment;
+        let fold = |case: Ty| {
+            let reg_types = HashMap::from([
+                (0, Ty::bool()),
+                (1, case.clone()),
+                (2, case),
+                (3, int_function(CallableEnvironment::Thin, "arg0")),
+            ]);
+            MirInstr::Select {
+                dest: Reg(3),
+                condition: Reg(0),
+                on_true: Reg(1),
+                on_false: Reg(2),
+            }
+            .forwarded_operand(
+                &|_| Some(Const::Bool(true)),
+                &reg_types,
+                &MirDeclarations::default(),
+            )
+        };
+        assert_eq!(
+            fold(int_function(CallableEnvironment::Thin, "v")),
+            Some(Reg(1))
+        );
+        assert_eq!(fold(int_function(CallableEnvironment::Default, "v")), None);
     }
 
     #[test]

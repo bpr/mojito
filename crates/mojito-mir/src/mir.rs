@@ -639,12 +639,21 @@ impl MirDeclarations {
     /// A field the arguments leave open answers no, and a conditional
     /// conformance until the elaborator decides it. A type parameter
     /// answers yes where a bound is or refines `TrivialRegisterPassable`,
-    /// since every type it binds is one of these.
+    /// since every type it binds is one of these. A `thin` function value
+    /// answers yes: it is a bare code pointer, which the pin declares
+    /// `TrivialRegisterPassable` (`conforms_to` over a `def(Int) thin ->
+    /// Int` is `True`), where a capturing one holds its environment.
     pub fn copy_is_identity(&self, ty: &Ty) -> bool {
         if mojito_types::types::trivially_register_passable_leaf(ty.kind()) {
             return true;
         }
         let name = match ty.kind() {
+            TyKind::Func(func) => {
+                return matches!(
+                    func.environment,
+                    mojito_types::origin::CallableEnvironment::Thin
+                );
+            }
             struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => name,
             TyKind::Param { bounds, .. } => {
                 return bounds

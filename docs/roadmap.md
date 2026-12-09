@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2989**.
+Next free ID: **R2991**.
 
 ## Ordered Work
 
@@ -65,29 +65,6 @@ slice.
 MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
-
-- [ ] **R1468 `MirDeclarations::copy_is_identity` does not hold of a thin
-  function value**
-
-  A `def(...) thin` value is a bare code pointer, trivially
-  register-passable as upstream's thin function value is, but
-  `MirDeclarations::copy_is_identity` (`mojito-mir/src/mir.rs`) answers
-  false for every `TyKind::Func`.
-  - `canonicalize`'s `forward_copies` therefore keeps a `value.copy` of
-    one, and `mem-2-reg` admits a thin function's slot by a test of its
-    own (`thin` in `Facts::candidate`, `analysis/mem2reg.rs`).
-  - Lever: answer true for a `TyKind::Func` whose environment is
-    `CallableEnvironment::Thin`, then drop `mem-2-reg`'s own test; check
-    that the `TrivialRegisterPassable` conformance answer beside it and
-    Pliron's `copy_is_identity` users (`lower/support.rs`,
-    `lower/instr.rs`) still hold for the two-word function value.
-  - Probe: `def apply(f: def(Int) thin -> Int, x: Int) -> Int: return
-    f(x)` called with a nested `def` keeps a `value.copy` of the
-    parameter's `place.load` feeding the `call.indirect` in `emit-mir`'s
-    `apply`.
-  - Found while landing R1344 (2026-10-26).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R1469 The inliner binds no function value passed to a run-time
   `def(...)` parameter**
@@ -3946,6 +3923,44 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     does ("no matching function in initialization"), which the generic
     construction's `callable_bound_argument` should already do.
   - Found while landing R1933 (2026-11-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2989 A function value type's identity includes its parameter
+  names**
+
+  `FuncTy::names` takes part in `Ty` equality, so `inc`'s own type
+  (`v`) and a declared `def(Int) thin -> Int` (`arg0`) are two types,
+  where the pin's function types are positional and two values declared
+  `def(Int) thin -> Int` are one type.
+  - Probe: `is_trp[T: AnyType](v: T)` called as `check(inc)`, where
+    `check(f: def(Int) thin -> Int)` calls `is_trp(f)`, beside a direct
+    `is_trp(inc)`, prints `True True` on the pin. Mojito stops with "concrete
+    instance symbol `is_trp$REMOVED$ARG$mono$Tdef$Int$$thin$$$$Int`
+    collides with an existing declaration": two instance keys mangle alike.
+  - `types::held_alike` compares function types without their names so
+    that `pop.select` verifies and folds after inlining. It becomes
+    `storage_ty` equality again once names leave the type's identity.
+  - Lever: keep the names a keyword call binds on the checked signature,
+    not in the type the elaborator keys and MIR compares.
+  - Found while landing R1468 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2990 A struct field of a `def(...) thin` type is rejected**
+
+  `var f: def(Int) thin -> Int` as a field fails "a 'def(...)' type names
+  a trait in the type of struct field 'f'", where the pin accepts it.
+  - `reject_stored_callable_type` (`checker/type_resolution.rs`) rejects
+    every `TyKind::Func`, though only a bare `def(...)`, with no `thin`,
+    names a trait.
+  - Probe: `struct Op(TrivialRegisterPassable)` with that field, a
+    `def run(self, x: Int) -> Int: return self.f(x)`, and `var op =
+    Op(dbl); var op2 = op; print(op2.run(21), op.run(4))` prints `42 8`
+    on the pin.
+  - `MirDeclarations::copy_is_identity` already answers yes for such a
+    struct, since a thin function value is register-passable trivial.
+  - Found while landing R1468 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

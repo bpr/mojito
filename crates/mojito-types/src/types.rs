@@ -2519,6 +2519,25 @@ pub fn storage_ty(ty: &Ty) -> Ty {
     simd_storage(ty).unwrap_or_else(|| ty.clone())
 }
 
+/// Whether values of `left` and `right` are held as one type.
+///
+/// Their [`storage_ty`]s are equal, or they are function values whose
+/// signatures differ only in their parameters' names. Upstream's function
+/// value types are positional: two values declared `def(Int) thin -> Int`
+/// are one type at the pin, and a function converts to one whatever its
+/// parameters are named. The checker resolves a keyword call through a
+/// function value to positional operands, so no later phase reads a name.
+pub fn held_alike(left: &Ty, right: &Ty) -> bool {
+    let unnamed = |ty: &Ty| {
+        ty.as_func().map(|func| FuncTy {
+            names: Vec::new(),
+            ..func.clone()
+        })
+    };
+    storage_ty(left) == storage_ty(right)
+        || unnamed(left).is_some_and(|func| unnamed(right) == Some(func))
+}
+
 /// The elements of a literal struct, which `struct.create` builds and
 /// `struct.extract` reads.
 ///

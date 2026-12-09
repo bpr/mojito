@@ -1580,8 +1580,8 @@ fn verify_scalar_cast(
 
 /// A `builtin.cast` retypes an `index` as its `Int` storage or back, so
 /// exactly one side is an `index` and the other an `Int`.
-/// `select`'s condition is a one-lane `bool` vector, and both cases are of
-/// the destination's type.
+/// `select`'s condition is a one-lane `bool` vector, and both cases are
+/// held as the destination is (`types::held_alike`).
 fn verify_select(
     cx: &InstrCx<'_>,
     dest: Reg,
@@ -1602,7 +1602,7 @@ fn verify_select(
     };
     for (role, case) in ["true", "false"].into_iter().zip(cases) {
         if let Some(found) = cx.reg_ty(case)
-            && storage_ty(found) != storage_ty(result)
+            && !mojito_types::types::held_alike(found, result)
         {
             errors.push(format!(
                 "{prefix}: select {role} case has type {found}, expected {result}"
