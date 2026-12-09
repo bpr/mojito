@@ -31,7 +31,11 @@
 //! to the call's operand as the call passes its parameter, and places the
 //! body in a loop labelled [`LoopLabel::INLINED_CF_SCOPE`], whose returns,
 //! and raises when the call has an error edge, break it, as upstream's
-//! `inlineGeneratorCall` places it.
+//! `inlineGeneratorCall` places it. When the call's error region follows
+//! it and leaves by its own raise alone, each raise of the body takes that
+//! region in place instead, branching to the handler of the caller's `try`
+//! or raising out of the caller from inside the scope, so the scope has
+//! one exit and folds away.
 //!
 //! The call's compile-time arguments replace the callee's binders through
 //! every type and parameter site of the body ([`instantiated`]), as
@@ -77,10 +81,11 @@ use mojito_mir::mir::{
     Const, ConstructionTypes, LoopLabel, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirTerm, Proj, Raises, Reg,
     RegionFrame, RegisterTable, TypeConstructionError, construct_type_parameters,
-    dunder_method_call, fresh_register, instruction_regions, instruction_regions_mut,
-    instruction_subscript_call, instruction_subscript_call_mut, loop_breaks_mut,
-    loop_continues_mut, lower_copies_and_moves, member_receiver_ty, name_constructors,
-    operator_method, region_exit, with_removed_argument_forwards_erased, without_removed_arguments,
+    defined_registers, dunder_method_call, for_each_register, fresh_register, instruction_regions,
+    instruction_regions_mut, instruction_subscript_call, instruction_subscript_call_mut,
+    loop_breaks_mut, loop_continues_mut, lower_copies_and_moves, member_receiver_ty,
+    name_constructors, operator_method, region_exit, with_removed_argument_forwards_erased,
+    without_removed_arguments,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Origin;
@@ -318,14 +323,15 @@ fn extend_source_locations(block: &mut MirBlock, inline: InlineLevel, call: Opti
 /// places every one: in a loop labelled [`LoopLabel::INLINED_CF_SCOPE`]
 /// appended to `caller`, the call's block, whose every return, and every
 /// raise when the call has a raise edge, at any depth, breaks that loop as
-/// `exit` rewrites it; `resumed` follows the loop. Returns the loop's
-/// position.
+/// `exit` rewrites it, or, for a raise, ends in the call's error region
+/// when `exit` places it there; `resumed` follows the loop. Returns the
+/// loop's position.
 fn splice_region(
     function: &mut MirFunction,
     caller: &mut MirBlock,
     mut blocks: MirBlock,
     resumed: Vec<MirInstr>,
-    exit: &ReturnExit,
+    mut exit: ReturnExit,
 ) -> usize {
     exit.break_returns(function, &mut blocks);
     let at = caller.instrs.len();
@@ -354,18 +360,75 @@ struct ReturnExit {
     /// callee's error slot is bound to, and the call's error region after
     /// the loop destroys what the caller holds.
     raises: Option<Raises>,
+    /// The call's error region when each raise of the body takes it in
+    /// place of the break carrying the flag: a raise then leaves the scope
+    /// for the region's own exit, the handler of the `try` enclosing the
+    /// call or the caller's raise, and the loop carries no flag.
+    error_region: Option<PlacedRegion>,
+}
+
+/// A call's error region an inlined body's raises take in place
+/// ([`ReturnExit::error_region`]): the first raise takes it as it is, and
+/// each later one a copy whose every defined register is fresh.
+struct PlacedRegion {
+    block: MirBlock,
+    placed: bool,
+}
+
+impl PlacedRegion {
+    const fn new(block: MirBlock) -> Self {
+        Self {
+            block,
+            placed: false,
+        }
+    }
+
+    /// The region for the next raise of the body, as `IRMapping` maps a
+    /// cloned op's results.
+    fn next(&mut self, function: &mut MirFunction) -> MirBlock {
+        let mut copy = self.block.clone();
+        if std::mem::replace(&mut self.placed, true) {
+            let mut defined = Vec::new();
+            defined_registers(&copy, &mut defined);
+            let mut renamed = HashMap::new();
+            for register in defined {
+                renamed.entry(register.0).or_insert_with(|| {
+                    let ty = function
+                        .reg_types
+                        .get(&register.0)
+                        .cloned()
+                        .unwrap_or_else(Ty::none);
+                    let span = function
+                        .spans
+                        .0
+                        .get(&register.0)
+                        .map(|(span, _)| span.clone());
+                    fresh_register(function, ty, span.as_ref())
+                });
+            }
+            for_each_register(&mut copy, &mut |register| {
+                if let Some(&fresh) = renamed.get(&register.0) {
+                    *register = fresh;
+                }
+            });
+        }
+        copy
+    }
 }
 
 impl ReturnExit {
     /// The wrapper loop's results: the call's register when the body
-    /// returns a value, then the raise edge's flag.
+    /// returns a value, then the raise edge's flag unless the body's
+    /// raises take the error region in place.
     fn results(&self) -> Vec<Reg> {
         let mut results = if self.result == Returned::Value {
             vec![self.dest]
         } else {
             Vec::new()
         };
-        if let Some(raises) = &self.raises {
+        if let Some(raises) = &self.raises
+            && self.error_region.is_none()
+        {
             results.push(raises.flag);
         }
         results
@@ -379,9 +442,19 @@ impl ReturnExit {
     /// of the callee (`lit.error_return`) breaks the loop too when the call
     /// has a raise edge, and leaves the body as it left the callee when it
     /// has none, either way through the slot the callee's error slot is
-    /// bound to; a raise naming a `try` of the callee stays. A value the
-    /// path does not define is upstream's `#interp.uninitmem`.
-    fn rewrite(&self, function: &mut MirFunction, block: &mut MirBlock) {
+    /// bound to; a raise naming a `try` of the callee stays. A raise that
+    /// takes the call's error region in place ends in that region's exit
+    /// instead. A value the path does not define is upstream's
+    /// `#interp.uninitmem`.
+    fn rewrite(&mut self, function: &mut MirFunction, block: &mut MirBlock) {
+        if matches!(block.term, MirTerm::ErrorReturn)
+            && let Some(region) = &mut self.error_region
+        {
+            let mut region = region.next(function);
+            block.instrs.append(&mut region.instrs);
+            block.term = region.term;
+            return;
+        }
         let span = function
             .spans
             .0
@@ -416,7 +489,7 @@ impl ReturnExit {
             }
             _ => return,
         };
-        if self.raises.is_some() {
+        if self.raises.is_some() && self.error_region.is_none() {
             values.push(constant(function, block, Ty::bool(), Const::Bool(raised)));
         }
         block.term = MirTerm::Break {
@@ -428,7 +501,7 @@ impl ReturnExit {
     /// [`Self::rewrite`] every return, and every raise, of `blocks` and
     /// their regions into a break of the [`LoopLabel::INLINED_CF_SCOPE`]
     /// loop, upstream's `hlcf.break` of `inlined_cf_scope`.
-    fn break_returns(&self, function: &mut MirFunction, block: &mut MirBlock) {
+    fn break_returns(&mut self, function: &mut MirFunction, block: &mut MirBlock) {
         for region in block.instrs.iter_mut().flat_map(instruction_regions_mut) {
             self.break_returns(function, region);
         }

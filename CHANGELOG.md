@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body whose `try` calls a raising `nodebug`
+  callee is inlined up to the pin's sizes: each raise of the inlined body
+  now takes the call's error region in place, branching to the handler of
+  the caller's `try` (or raising out of the caller) from inside the
+  inlined scope, so the scope carries no raised flag and folds away, and
+  `canonicalize` drops a `try` result, or a handler or `else` argument,
+  nothing reads, with the `uninitmem` its raise path passed (R2992).
 - An undecorated callee returning `call_location().line()`, or
   `loc.line() + loc.column()`, is inlined by `automatic-inline` up to the
   pin's sizes and reports its caller's call there: `inline_cost` prices a

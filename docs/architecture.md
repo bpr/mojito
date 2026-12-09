@@ -8675,7 +8675,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   operands, `RemoveUnusedLoopResults` drops an unread loop result with its
   operand of every break that leaves the loop, `RemoveUnusedLoopArgs`
   drops an unread loop argument with its operand and its value in every
-  continue that resumes the loop, and
+  continue that resumes the loop, their `try` counterparts drop an unread
+  `try` result with its operand of every handler's and the `else`'s (or,
+  without one, the body's) `try.yield`, and an unread handler or `else`
+  argument with its value of every `try.raise` naming the handler or of
+  the body's `try.yield`, as the pin's cleaned `try` carries no value its
+  caller leaves unread (R2992), and
   `ComptimeIfOp::canonicalize` erases a trivial `comptime if`
   (`checkTrivialBlocks`) and decides one on a constant `Bool`, hoisting
   its live arm's instructions up to a `comptime for` and keeping the op as
@@ -8687,6 +8692,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `removed_unused_results`, `empty_ifs_to_selects`, `if_yield_selects`,
   `removed_dead_loops`,
   `removed_unused_loop_results`, `removed_unused_loop_args`,
+  `removed_unused_try_results`, `removed_unused_try_args`,
   `folded_comptime_ifs`).
   Every body is structured, so these patterns are the production path, as
   Mojo has no `cf` dialect. It then folds each `value.copy`, and each `value.move` naming no constructor (R2057), that is the identity to its operand (R780,
@@ -8832,6 +8838,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   The body sits in a loop labelled `INLINED_CF_SCOPE`, whose returns, and
   raises when the call has an error edge, break it; the callee's error
   allocation becomes the call's raise-edge storage or the caller's own.
+  When the call's error region (the `if` on its flag) directly follows it,
+  no other op reads the flag, and the region leaves by its own raise alone,
+  naming no `try` of the body, each raise of the body takes a copy of the
+  region in place (`splice::raised_in_place`, `PlacedRegion`), branching
+  to the handler of the caller's `try` or raising out of the caller from
+  inside the scope, so the scope carries no flag and keeps one exit (R2992).
   A scope with a single exit is folded into its caller at once
   (`simplify_cf::fold_inlined_scopes`), before and after elaboration, as
   upstream's inliners apply `foldTrivialLoop` to each scope

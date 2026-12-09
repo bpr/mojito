@@ -20,7 +20,7 @@ use mojito_mir::mir::{
     Const, LoopLabel, MirBlock, MirDeclarations, MirElif, MirFunction, MirInstr, MirTerm, Reg,
     count_register_reads, fresh_register, instruction_read_regs_mut, instruction_regions,
     instruction_regions_mut, loop_breaks_mut, loop_continues_mut, replace_register_reads,
-    resolve_replacements, terminator_regs,
+    resolve_replacements, terminator_regs, try_raises_mut,
 };
 use mojito_types::types::{Ty, TyKind, kgen_simd_ty};
 use std::collections::{HashMap, HashSet};
@@ -99,6 +99,8 @@ struct Counts {
     dead_loops: usize,
     unused_loop_results: usize,
     unused_loop_args: usize,
+    unused_try_results: usize,
+    unused_try_args: usize,
     comptime_ifs: usize,
 }
 
@@ -115,6 +117,8 @@ impl Counts {
             + self.dead_loops
             + self.unused_loop_results
             + self.unused_loop_args
+            + self.unused_try_results
+            + self.unused_try_args
             + self.comptime_ifs
     }
 
@@ -130,6 +134,8 @@ impl Counts {
         self.dead_loops += other.dead_loops;
         self.unused_loop_results += other.unused_loop_results;
         self.unused_loop_args += other.unused_loop_args;
+        self.unused_try_results += other.unused_try_results;
+        self.unused_try_args += other.unused_try_args;
         self.comptime_ifs += other.comptime_ifs;
     }
 
@@ -146,6 +152,8 @@ impl Counts {
             ("removed_dead_loops", self.dead_loops),
             ("removed_unused_loop_results", self.unused_loop_results),
             ("removed_unused_loop_args", self.unused_loop_args),
+            ("removed_unused_try_results", self.unused_try_results),
+            ("removed_unused_try_args", self.unused_try_args),
             ("folded_comptime_ifs", self.comptime_ifs),
         ] {
             timing::count(name, count as u64);
@@ -244,8 +252,9 @@ impl Walk<'_> {
     /// in upstream's order: `RemoveStaticCondition`, `ConditionPropagation`,
     /// the hoists, `HoistYieldResults`, `RemoveUnusedResults`,
     /// `EmptyIfToSelect`, and `IfYieldSelect` for an `if`; `RemoveDeadLoop`, `RemoveUnusedLoopResults`, and
-    /// `RemoveUnusedLoopArgs` for a loop;
-    /// `ComptimeIfOp::canonicalize` for a `comptime if`.
+    /// `RemoveUnusedLoopArgs` for a loop; their counterparts over a
+    /// `try`'s results and its handlers' and `else`'s arguments for a
+    /// `try`; `ComptimeIfOp::canonicalize` for a `comptime if`.
     fn apply(&mut self, block: &mut MirBlock, index: usize, enclosing: &[Enclosing]) -> bool {
         match &block.instrs[index] {
             MirInstr::If { .. } => {
@@ -262,6 +271,10 @@ impl Walk<'_> {
                 self.remove_dead_loop(block, index)
                     || self.remove_unused_loop_results(block, index)
                     || self.remove_unused_loop_args(block, index)
+            }
+            MirInstr::Try { .. } => {
+                self.remove_unused_try_results(block, index)
+                    || self.remove_unused_try_args(block, index)
             }
             MirInstr::ComptimeIf { .. } => self.canonicalize_comptime_if(block, index),
             _ => false,
@@ -1101,6 +1114,114 @@ impl Walk<'_> {
         true
     }
 
+    /// A `try` result nothing reads goes, with its operand of the
+    /// `try.yield` of every region that completes the `try`: each handler,
+    /// and the `else` or, without one, the body. The pin's cleaned `try`
+    /// carries no value its caller does not read, as an `if` and a loop do
+    /// not (`RemoveUnusedResults`, `RemoveUnusedLoopResults`).
+    fn remove_unused_try_results(&mut self, block: &mut MirBlock, index: usize) -> bool {
+        let MirInstr::Try {
+            results,
+            body,
+            handlers,
+            orelse,
+            ..
+        } = &mut block.instrs[index]
+        else {
+            return false;
+        };
+        let unused = self.unused(results);
+        if !unused.contains(&true) {
+            return false;
+        }
+        let completing = handlers
+            .iter_mut()
+            .map(|handler| &mut handler.block)
+            .chain(Some(orelse.as_deref_mut().unwrap_or(&mut **body)));
+        for region in completing {
+            if let MirTerm::TryYield(values) = &mut region.term
+                && values.len() == unused.len()
+            {
+                retain_used(values, &unused);
+            }
+        }
+        for (result, unused) in results.iter().zip(&unused) {
+            if *unused {
+                self.erased.insert(result.0);
+            }
+        }
+        retain_used(results, &unused);
+        self.counts.unused_try_results += 1;
+        true
+    }
+
+    /// A `try` handler's or `else`'s argument nothing reads goes, with its
+    /// value of every `try.raise` naming the handler, or of the body's
+    /// `try.yield` entering the `else`, as `RemoveUnusedLoopArgs` removes
+    /// a loop's.
+    fn remove_unused_try_args(&mut self, block: &mut MirBlock, index: usize) -> bool {
+        let MirInstr::Try {
+            label,
+            body,
+            handlers,
+            else_args,
+            orelse,
+            ..
+        } = &mut block.instrs[index]
+        else {
+            return false;
+        };
+        let mut changed = false;
+        for (at, handler) in handlers.iter_mut().enumerate() {
+            let unused = self.unused(&handler.args);
+            if !unused.contains(&true) {
+                continue;
+            }
+            try_raises_mut(body, *label, &mut |raised, values| {
+                if raised as usize == at && values.len() == unused.len() {
+                    retain_used(values, &unused);
+                }
+            });
+            self.erase_unused(&mut handler.args, &unused);
+            changed = true;
+        }
+        let unused = self.unused(else_args);
+        if orelse.is_some() && unused.contains(&true) {
+            if let MirTerm::TryYield(values) = &mut body.term
+                && values.len() == unused.len()
+            {
+                retain_used(values, &unused);
+            }
+            self.erase_unused(else_args, &unused);
+            changed = true;
+        }
+        if changed {
+            self.counts.unused_try_args += 1;
+        }
+        changed
+    }
+
+    /// Which of `registers` nothing reads and no rewrite replaced.
+    fn unused(&self, registers: &[Reg]) -> Vec<bool> {
+        registers
+            .iter()
+            .map(|reg| {
+                self.reads.get(reg.0 as usize) == Some(&0) && !self.replaced.contains_key(&reg.0)
+            })
+            .collect()
+    }
+
+    /// Remove from `registers`, region arguments, each `unused` marks,
+    /// which then no op defines.
+    fn erase_unused(&mut self, registers: &mut Vec<Reg>, unused: &[bool]) {
+        for (reg, unused) in registers.iter().zip(unused) {
+            if *unused {
+                self.erased.insert(reg.0);
+            }
+        }
+        retain_used(registers, unused);
+    }
+
     /// `ComptimeIfOp::canonicalize`. A `comptime if` without results whose
     /// regions are bare `comptime.yield`s goes, as does one whose regions
     /// are bare yields or `break`s when a `break` follows it
@@ -1467,4 +1588,14 @@ fn take_positions(values: &mut Vec<Reg>, at: &[usize]) -> Vec<Reg> {
         keep
     });
     taken
+}
+
+/// Keep the entries of `values` that `unused` does not mark, position by
+/// position.
+fn retain_used(values: &mut Vec<Reg>, unused: &[bool]) {
+    let mut at = 0;
+    values.retain(|_| {
+        at += 1;
+        !unused[at - 1]
+    });
 }

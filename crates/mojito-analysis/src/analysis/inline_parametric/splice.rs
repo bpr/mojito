@@ -27,7 +27,9 @@
 //! the caller's own when the call has none, as the callee's raises write
 //! the error argument the call passes it; the allocation the callee made
 //! for it goes. The body is placed by [`splice_region`]: in a loop labelled `INLINED_CF_SCOPE`, whose
-//! returns, and raises when the call has an edge, break it.
+//! returns, and raises when the call has an edge, break it, or whose
+//! raises each take the call's error region in place when that region
+//! follows the call and leaves by its own raise alone ([`raised_in_place`]).
 //!
 //! An operand whose type is not the parameter's as a load or store sees
 //! it ([`accessible_as`]) keeps the call.
@@ -77,8 +79,8 @@
 //! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Arguments, CallableArgument, Callees, LOOP_COST, Owner, RAISES_COST, ReturnExit,
-    Returned, TRY_COST, carried_values, extend_source_locations, instantiated,
+    Admission, Arguments, CallableArgument, Callees, LOOP_COST, Owner, PlacedRegion, RAISES_COST,
+    ReturnExit, Returned, TRY_COST, carried_values, extend_source_locations, instantiated,
     merge_callee_removals, owner_instance, peel_refs, record_lowered_callees, reduced_generator,
     references_and_returns, result_of, retype_reference_results, scoped_declaration, splice_region,
     structured_back_edges,
@@ -88,7 +90,7 @@ use mojito_mir::mir::verify::instruction_operand_regs;
 use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-    MirParamArg, ParameterBinding, Reg, callable_targets, count_register_reads,
+    MirParamArg, MirTerm, ParameterBinding, Reg, TryLabel, callable_targets, count_register_reads,
     erase_removed_operands, fresh_register, instruction_regions, instruction_regions_mut,
     instruction_regs_mut, parameter_bindings, passes_receiver, removed_call_operands,
     subscript_read_call, subscript_store_call, terminator_regs, terminator_regs_mut,
@@ -373,13 +375,18 @@ fn inline_direct_call(
         &mut function.callee_removed_params,
         &callee.callee_removed_params,
     );
+    let mut after = block.instrs.split_off(index + 1);
+    block.instrs.truncate(index);
+    let error_region = raises
+        .as_ref()
+        .and_then(|raises| raised_in_place(&mut after, &block.term, raises.flag, &blocks))
+        .map(PlacedRegion::new);
     let exit = ReturnExit {
         result,
         dest,
         raises: raises.clone(),
+        error_region,
     };
-    let mut after = block.instrs.split_off(index + 1);
-    block.instrs.truncate(index);
     block.instrs.append(&mut prologue);
     let mut resumed = Vec::new();
     match (result, out) {
@@ -411,7 +418,7 @@ fn inline_direct_call(
         _ => {}
     }
     resumed.append(&mut after);
-    Some(splice_region(function, block, blocks, resumed, &exit))
+    Some(splice_region(function, block, blocks, resumed, exit))
 }
 
 /// The cost of `callee` ([`super::inline_cost`]): upstream's
@@ -963,6 +970,53 @@ fn is_address(ty: &Ty) -> bool {
     matches!(ty.kind(), TyKind::KgenPointer { .. } | TyKind::Ref(_))
 }
 
+/// The error region of the raising call whose flag is `flag`, taken out
+/// of `after`, the instructions past the call, when each raise of `body`,
+/// the body inlined at the call, can take it in place, as upstream's
+/// inlined raise leaves its scope for the handler the call's error edge
+/// names: the `if` on the flag opens `after`, nothing else there or in
+/// `term`, the block's terminator, reads the flag, and the region leaves
+/// by its own raise alone, naming no `try` of `body`, whose tries would
+/// take it.
+fn raised_in_place(
+    after: &mut Vec<MirInstr>,
+    term: &MirTerm,
+    flag: Reg,
+    body: &MirBlock,
+) -> Option<MirBlock> {
+    let Some(MirInstr::If {
+        results,
+        cond,
+        then,
+        elifs,
+        orelse,
+        ..
+    }) = after.first()
+    else {
+        return None;
+    };
+    let mut body_tries = Vec::new();
+    try_labels(body, &mut body_tries);
+    let placeable = *cond == flag
+        && results.is_empty()
+        && elifs.is_empty()
+        && orelse.instrs.is_empty()
+        && matches!(&orelse.term, MirTerm::Yield(values) if values.is_empty())
+        && matches!(then.term, MirTerm::TryRaise { .. } | MirTerm::ErrorReturn)
+        && leaves_by_raise(then, &body_tries)
+        && !after[1..]
+            .iter()
+            .any(|instruction| instruction_reads(instruction, flag))
+        && !terminator_regs(term).contains(&flag);
+    if !placeable {
+        return None;
+    }
+    match after.remove(0) {
+        MirInstr::If { then, .. } => Some(*then),
+        _ => None,
+    }
+}
+
 /// Remove the allocation defining `slot` from `block` and its regions.
 fn remove_allocation(block: &mut MirBlock, slot: Reg) {
     block.instrs.retain(
@@ -1071,4 +1125,46 @@ fn flattened_singleton((callee, declarations): (&MirFunction, &MirDeclarations),
                 .is_some_and(|fields| fields.len() == 1)
             && declarations.register_passable(ty)
     })
+}
+
+/// Add to `out` the label of every `try` of `block` and its regions.
+fn try_labels(block: &MirBlock, out: &mut Vec<TryLabel>) {
+    for instruction in &block.instrs {
+        if let MirInstr::Try { label, .. } = instruction {
+            out.push(*label);
+        }
+        for region in instruction_regions(instruction) {
+            try_labels(region, out);
+        }
+    }
+}
+
+/// Whether `block` and its regions leave only by a raise naming none of
+/// `tries`, and by no `return`, `break`, or `continue`, so a raise of an
+/// inlined body may end in it whatever loops and tries enclose the raise.
+fn leaves_by_raise(block: &MirBlock, tries: &[TryLabel]) -> bool {
+    let own = match &block.term {
+        MirTerm::TryRaise { label, .. } => !tries.contains(label),
+        MirTerm::Return(_) | MirTerm::Break { .. } | MirTerm::Continue { .. } => false,
+        _ => true,
+    };
+    own && block
+        .instrs
+        .iter()
+        .flat_map(instruction_regions)
+        .all(|region| leaves_by_raise(region, tries))
+}
+
+/// Whether `instruction` or its regions read `reg`.
+fn instruction_reads(instruction: &MirInstr, reg: Reg) -> bool {
+    let mut reads = Vec::new();
+    instruction_operand_regs(instruction, &mut reads);
+    reads.contains(&reg)
+        || instruction_regions(instruction).into_iter().any(|region| {
+            terminator_regs(&region.term).contains(&reg)
+                || region
+                    .instrs
+                    .iter()
+                    .any(|instruction| instruction_reads(instruction, reg))
+        })
 }
