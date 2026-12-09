@@ -690,6 +690,14 @@ impl MirDeclarations {
         }
     }
 
+    /// Whether `ty` is an instance of a struct carrying
+    /// `@__transparent_wrapper` ([`MirStructDeclaration::transparent_wrapper`]),
+    /// which upstream's `LowerLIT` replaces by its one field.
+    pub fn transparent_wrapper(&self, ty: &Ty) -> bool {
+        self.struct_instance(ty)
+            .is_some_and(|(declaration, _)| declaration.transparent_wrapper)
+    }
+
     /// The type LLVM translation sees for a value of `ty`: a struct whose
     /// declaration ([`Self::struct_instance`]) [`Self::register_field`]
     /// answers for is its one field at the struct's arguments
@@ -2260,6 +2268,7 @@ fn struct_declaration(
         name,
         fields,
         fieldwise_init,
+        transparent_wrapper,
         ..
     } = &**declaration;
     Some(MirStructDeclaration {
@@ -2317,6 +2326,7 @@ fn struct_declaration(
             .cloned()
             .unwrap_or_default(),
         register_passable: false,
+        transparent_wrapper: *transparent_wrapper,
         associated_types: checked
             .conformances()
             .associated
@@ -2417,6 +2427,7 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<MirStructDecl
                 .map(holds)
                 .collect(),
             register_passable: true,
+            transparent_wrapper: false,
             associated_types: Vec::new(),
             parameterized_associated_types: Vec::new(),
             associated_values: Vec::new(),

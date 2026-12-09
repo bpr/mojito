@@ -43,8 +43,7 @@
 # the float8 conversion helpers they call (R2224). `Optional` and
 # `StaticString` are imported, which upstream's prelude provides (R894).
 # Omitted: the `@lldb_formatter_wrapping_type` decorator
-# (`std.utils._visualizers`), `@__transparent_wrapper` (R2957), and
-# `CoordLike`'s static `__len__` (`std.utils.coord`). The element-list
+# (`std.utils._visualizers`) and `CoordLike`'s static `__len__` (`std.utils.coord`). The element-list
 # initializer is the previous pin's one, defaulting `__list_literal__`,
 # where upstream splits off a `__literal_size__` overload (R2958).
 """Implements SIMD primitives and abstractions.
@@ -546,6 +545,7 @@ struct TryCastSIMDError(TrivialRegisterPassable, Writable):
 
 
 @stable(since="1.1")
+@__transparent_wrapper
 struct SIMD[dtype: DType, length: SIMDLength](
     Absable,
     Boolable,

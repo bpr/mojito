@@ -7,8 +7,6 @@
 #   (R223).
 # - `String`, `index`, and `repr` are imported, which upstream's prelude
 #   provides, since a module `std.simd` imports sees no prelude names (R894).
-# - The `@__transparent_wrapper` decorator is omitted, since the checker
-#   does not know it (R2957).
 # - The deprecated `element_type` alias omits its `@doc_hidden` and
 #   `@deprecated(use=T)` decorators (R1925).
 # - `write_to` and `write_repr_to` write their text directly, as the
@@ -70,6 +68,7 @@ def _static_tuple_construction_checks[T: _StaticTupleTraits, size: Int]():
     ), "number of elements in `StaticTuple` must be >= 0"
 
 
+@__transparent_wrapper
 struct StaticTuple[T: _StaticTupleTraits, size: Int](
     Defaultable,
     Sized,

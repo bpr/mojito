@@ -34,7 +34,6 @@
 # Upstream's `__accesses(none …)` result clauses are absent (R2959); the
 # subscripts, comparisons, `__sub__`, and `offset_from` keep
 # `@__unsafe_nested_origins_read_only` in their place.
-# `@__transparent_wrapper` on the struct is absent (R2957).
 # `@stable` and `@deprecated` on each alias are omitted, since a decorator
 # may not precede a `comptime` declaration yet (R1925), so the three
 # `Optional*Pointer` aliases do not warn as the pin does.
@@ -188,6 +187,7 @@ Parameters:
 
 
 @stable(since="1.0")
+@__transparent_wrapper
 struct Pointer[
     mut: Bool,
     //,

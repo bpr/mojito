@@ -8840,9 +8840,14 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   there, calibrated on probe bodies. Each operation costs one, an
   allocation, a GEP, a load, and a store included, and each constant once
   by its value; a pointer conversion or bitcast is free, and so is the
-  `struct.create` or `field.get` of a register-passable struct of one
-  field (an `Int` from its storage), which upstream's lowering flattens
-  to that field (`SingletonTypeHelper`); a `kgen.source_loc` and the
+  `struct.create` or `field.get` of a `@__transparent_wrapper` struct
+  (an `Int` from its storage), which upstream's `LowerLIT` replaces by
+  its one field (`SingletonTypeHelper`,
+  `MirDeclarations::transparent_wrapper`); any other struct of one
+  field stays a `!kgen.struct` there, so its creation and field read
+  cost one each (R3001: `raise E(x)` over a `@fieldwise_init` register-
+  passable `E` of one `Int` costs 8, and 7 when `E` carries the
+  decorator, as at the pin); a `kgen.source_loc` and the
   field reads of its `(line, column, file)` tuple are free, as upstream's
   op gives the three as results and the pin's count leaves it out beyond
   each `Int` field's `pop.cast_from_builtin` (R2991: an undecorated `g`
@@ -8956,8 +8961,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   field its users extract, with a `struct.create` of every field's load
   for any other user. A struct of a generic body splits as its
   declaration lays its fields out at its arguments
-  (`MirDeclarations::struct_gep_fields`), and a register-passable struct
-  of one field into that field, as upstream has flattened it
+  (`MirDeclarations::struct_gep_fields`), and a struct of one field
+  into that field, as upstream's splits it, or as `LowerLIT` has
+  already replaced a `@__transparent_wrapper` struct by it
   (`SingletonTypeHelper.h`). A struct whose field list its arguments
   leave open (`Tuple[*Ts]`), a runtime pack, and a struct a field of which
   would name a parameter `remove-unused-params` removed stay whole. A

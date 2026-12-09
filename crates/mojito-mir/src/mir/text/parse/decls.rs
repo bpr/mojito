@@ -498,6 +498,7 @@ impl Decoder {
             .ok()
             .and_then(|field| self.boolean(field))
             .unwrap_or(false);
+        let transparent_wrapper = self.transparent_wrapper(fields, struct_fields.len());
         // Schema 1.138's declaring module path; a struct without one has
         // none.
         let module = self
@@ -522,6 +523,7 @@ impl Decoder {
             "conformances",
             "declared",
             "register_passable",
+            "transparent_wrapper",
             "associated_types",
             "parameterized_associated_types",
             "associated_values",
@@ -534,6 +536,7 @@ impl Decoder {
             .copied()
             .filter(|field| self.minor < 199 || *field != "mut_self_methods")
             .filter(|field| self.minor < 206 || *field != "origin_params")
+            .filter(|field| self.minor >= 271 || *field != "transparent_wrapper")
             .filter(|field| (225..241).contains(&self.minor) || *field != "ref_fields")
             .collect();
         self.unknown(fields, &known);
@@ -549,6 +552,7 @@ impl Decoder {
             conformances,
             declared,
             register_passable,
+            transparent_wrapper,
             associated_types,
             parameterized_associated_types,
             associated_values,
@@ -583,6 +587,20 @@ impl Decoder {
             }
         }
         destructors
+    }
+
+    /// Whether a struct record of `field_count` fields carries
+    /// `@__transparent_wrapper`: its `transparent_wrapper` field (schema
+    /// 1.271, written only when true). An older artifact's struct of one
+    /// field reads as one, as its compiler priced every such struct.
+    fn transparent_wrapper(&mut self, fields: &[Field], field_count: usize) -> bool {
+        if self.minor < 271 {
+            return field_count == 1;
+        }
+        self.field(fields, "transparent_wrapper")
+            .ok()
+            .and_then(|field| self.boolean(field))
+            .unwrap_or(false)
     }
 
     /// A struct's `provided_defaults` (schema 1.228, written only when the

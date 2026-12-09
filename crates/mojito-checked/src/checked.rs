@@ -3463,6 +3463,7 @@ impl CheckedStmtOp {
                     associated,
                     methods,
                     fieldwise_init: declaration.fieldwise_init,
+                    transparent_wrapper: declaration.transparent_wrapper,
                 }))
             }
             Self::Trait(declaration) => {
@@ -3788,6 +3789,10 @@ pub struct CheckedStruct {
     pub associated: Vec<CheckedStructComptime>,
     pub methods: Vec<CheckedMethod>,
     pub fieldwise_init: bool,
+    /// Whether the struct carries `@__transparent_wrapper`
+    /// ([`crate::declaration::StructDeclaration::transparent_wrapper`]).
+    #[serde(default)]
+    pub transparent_wrapper: bool,
 }
 
 /// A struct's stored field: its name and checked type.
@@ -6935,6 +6940,7 @@ impl Extraction<'_> {
                 associated: Vec::new(),
                 methods,
                 fieldwise_init: false,
+                transparent_wrapper: false,
             })),
             ..statement.clone()
         })

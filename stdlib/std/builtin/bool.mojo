@@ -7,8 +7,7 @@
 # bitwise operators, `Writable` with `write_to` and `write_repr_to`, and
 # the `__bool__`, `__mlir_bool__`, `__mlir_i1__`, `__int__`, `__float__`,
 # and `__hash__` bodies, and `EnumLike` with cases `False` and `True`.
-# Python interop, `@lldb_formatter_wrapping_type`, and
-# `@__transparent_wrapper` (R2957) are absent.
+# Python interop and `@lldb_formatter_wrapping_type` are absent.
 #
 # Upstream's `Iterable` and `IterableOwned` overloads of `any` and `all`
 # are absent: their `where conforms_to(IterableType.IteratorType[
@@ -32,6 +31,7 @@ trait Boolable:
 
 
 @stable(since="1.0")
+@__transparent_wrapper
 struct Bool(
     Boolable,
     Comparable,

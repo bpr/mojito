@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body creating or reading a struct of one
+  field that is not a `@__transparent_wrapper` is priced as at the pin:
+  `inline_cost` treats only a wrapper's creation and field read as no
+  operation, as upstream's `LowerLIT` replaces only a wrapper by its field,
+  so `if x < 0: raise E(x)` over a `@fieldwise_init` register-passable
+  `E` of one `Int` costs 8 and a body holding it no longer inlines where
+  the pin keeps the call (R3001).
+
 - A plain `@always_inline` body holding a `comptime for` or a `comptime
   if` is priced as at the pin: `inline_cost` weighs a `comptime for`'s
   body, terminator and continues included, five times, as upstream weighs
@@ -3749,6 +3757,14 @@ to evolve under the `0.x` compatibility rules.
   program's behavior changes.
 
 ### Added
+
+- `@__transparent_wrapper` is accepted on a struct of one field that
+  conforms to `RegisterPassable` unconditionally, with the pin's texts
+  when either rule is broken, and the bundled `SIMD`, `Bool`, `DType`,
+  `SIMDLength`, `NoneType`, `Pointer`, `VariadicPack`, `StaticTuple`,
+  `CStringSpan`, and `_RegisterPackType` carry it as upstream's do. MIR
+  text 1.271 records it on a struct (`transparent_wrapper: true`); the
+  package format moves to `mojito-package 345` (R2957).
 
 - A comparison whose left operand has no method taking the right one
   tries the right operand's mirrored method, as the pin does since

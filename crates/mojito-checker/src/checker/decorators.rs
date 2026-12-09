@@ -22,6 +22,9 @@ pub(super) enum DecoratorSite<'a> {
         /// Whether the struct declares a conditional `Deinitable`
         /// conformance, which `@explicit_destroy` needs.
         conditional_deinitable: bool,
+        /// How many fields the struct stores, which
+        /// `@__transparent_wrapper` needs to be one.
+        fields: usize,
     },
     /// A module-level or nested `def`.
     Function,
@@ -123,6 +126,18 @@ impl Checker {
                 ) => {
                     facts.explicit_destroy =
                         Some(explicit_destroy_message(decorator, conditional_deinitable)?);
+                }
+                ("__transparent_wrapper", DecoratorSite::Struct { fields, .. })
+                    if argument_count(decorator) == 0 =>
+                {
+                    // The struct's `RegisterPassable` conformance, which the
+                    // decorator also needs, is checked once its traits
+                    // resolve (`Checker::check_struct_completion`).
+                    if fields != 1 {
+                        return Err(invalid(
+                            "@__transparent_wrapper is only valid on structs with a single field",
+                        ));
+                    }
                 }
                 ("__nonmaterializable", DecoratorSite::Struct { .. })
                     if nonmaterializable_target(std::slice::from_ref(decorator)).is_some() => {}

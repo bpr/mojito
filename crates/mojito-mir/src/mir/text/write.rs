@@ -423,6 +423,11 @@ fn write_structs(output: &mut String, declarations: &[MirStructDeclaration]) {
         if declaration.register_passable {
             entries.push(("register_passable", "true".to_string()));
         }
+        // Schema 1.271 says whether the struct carries
+        // `@__transparent_wrapper`, written only when it does.
+        if declaration.transparent_wrapper {
+            entries.push(("transparent_wrapper", "true".to_string()));
+        }
         // Schema 1.138 carries the declaring module's path, written only
         // when the struct has one.
         if !declaration.module.is_empty() {

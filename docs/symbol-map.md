@@ -898,7 +898,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   reference names it (`reject_unavailable`,
   `Checker::reject_unavailable_reference`); `CheckedDef::unavailable`
   (`mojito-ast::ast::is_unavailable`) keeps its body out of
-  `CheckedProgram::lowering_units`.
+  `CheckedProgram::lowering_units`. A struct's `@__transparent_wrapper`
+  needs one field there and an unconditional `RegisterPassable`
+  conformance once its traits resolve
+  (`Checker::check_struct_completion`, `traits.rs`); the emitter reads it
+  (`mojito-ast::ast::is_transparent_wrapper`) into
+  `CheckedStruct::transparent_wrapper`, which MIR lowering carries to
+  `MirStructDeclaration::transparent_wrapper`, and `inline_cost` prices
+  such a struct's creation and field read as nothing
+  (`MirDeclarations::transparent_wrapper`, `flattened_singleton` in
+  `inline_parametric/splice.rs`).
 - `checker/traits.rs` owns trait/struct declaration checking, conformance
   (nominal and built-in), and type-capability queries. `Checker::conformance`
   is the one query, upstream's `doesConformTo`: it answers a

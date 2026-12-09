@@ -903,6 +903,7 @@ impl Checker {
                         .conformance_conditions
                         .iter()
                         .any(|(entry, _)| entry.identifier() == Some("Deinitable")),
+                    fields: declaration.fields.len(),
                 },
                 declaration.decorators,
             )?
@@ -1937,11 +1938,32 @@ impl Checker {
         for tr in self.trait_entries(declaration.conforms)? {
             self.check_trait_name(tr)?;
         }
+        if mojito_ast::ast::is_transparent_wrapper(declaration.decorators)
+            && !self.declares_register_passable(declaration)
+        {
+            return Err(TypeError::InvalidDecorator(
+                "@__transparent_wrapper is only valid on structs that unconditionally conform \
+                 to 'RegisterPassable'"
+                    .to_string(),
+            ));
+        }
         self.reject_value_field_self_containment(declaration.name)?;
         let (self_ty, saved) = self.enter_struct_scope(declaration)?;
         let result = self.verify_conformance_and_bodies(declaration, &self_ty);
         self.exit_struct_scope(saved);
         result
+    }
+
+    /// Whether `declaration` declares `RegisterPassable` with no
+    /// condition, directly or through a refining trait.
+    fn declares_register_passable(&self, declaration: &StructDeclaration<'_>) -> bool {
+        trait_entry_names(declaration.conforms).any(|declared| {
+            self.is_or_refines(declared, LangItem::RegisterPassable)
+                && !declaration
+                    .conformance_conditions
+                    .iter()
+                    .any(|(condition, _)| condition.identifier() == Some(declared))
+        })
     }
 
     fn verify_conformance_and_bodies(

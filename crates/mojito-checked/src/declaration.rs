@@ -70,6 +70,14 @@ pub struct StructDeclaration {
     /// [`Self::declared`] rows, and every instance keeps the template's
     /// answer.
     pub register_passable: bool,
+    /// Whether the struct carries `@__transparent_wrapper`, which the
+    /// check admits only on a struct of one field that declares
+    /// `RegisterPassable` unconditionally: upstream's `LowerLIT` replaces
+    /// such a struct by its field (`SingletonTypeHelper`), so creating one
+    /// and reading its field are no operation in the body the inliner
+    /// prices.
+    #[serde(default)]
+    pub transparent_wrapper: bool,
     /// The struct's unparameterized associated types (`Element` of `List`),
     /// sorted by member, each over the struct's own binders: the elaborator
     /// solves `C.Element` from them once `C` is bound to an instance, so
@@ -1180,6 +1188,7 @@ mod tests {
             conformances: Vec::new(),
             declared: Vec::new(),
             register_passable: false,
+            transparent_wrapper: false,
             associated_types,
             parameterized_associated_types,
             associated_values: Vec::new(),

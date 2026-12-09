@@ -139,6 +139,7 @@ impl StructCatalog {
                             conformances: Vec::new(),
                             declared: Vec::new(),
                             register_passable: false,
+                            transparent_wrapper: false,
                             associated_types: Vec::new(),
                             parameterized_associated_types: Vec::new(),
                             associated_values: Vec::new(),

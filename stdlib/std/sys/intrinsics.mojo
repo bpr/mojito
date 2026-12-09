@@ -8,9 +8,9 @@
 # its `pop.call_llvm_intrinsic`, which the checker does not take (R2967):
 # the op expands the one loaded pack among its operands.
 # `_RegisterPackType`, `expect`, `likely`, `unlikely`, and `assume` are
-# upstream's, verbatim but for `_RegisterPackType`'s
-# `@__transparent_wrapper` (R2957): the first's `!kgen.struct` field is
-# Mojito's compiler-private tuple storage of the same elements.
+# upstream's, verbatim but for `_RegisterPackType`'s `!kgen.struct`
+# field, which is Mojito's compiler-private tuple storage of the same
+# elements.
 # Omitted: the gather, scatter, masked load and store, prefetch, and GPU
 # intrinsics.
 """Defines intrinsics.
@@ -75,6 +75,7 @@ def llvm_intrinsic[
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct _RegisterPackType[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
     comptime _mlir_type = __mlir_type[`!kgen.struct<`, ~Self.Ts.values, `>`]
 

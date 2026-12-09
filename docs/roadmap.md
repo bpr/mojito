@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3003**.
+Next free ID: **R3004**.
 
 ## Ordered Work
 
@@ -66,26 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3001 `inline_cost` prices a `raise` of a `@fieldwise_init`
-  register-passable error one below the pin**
-
-  `raise E(x)` over `@fieldwise_init struct E(TrivialRegisterPassable,
-  Writable): var v: Int` costs one operation more at the pin than in
-  `inline_cost`.
-  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
-    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
-    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
-    31 less the largest m inlined.
-  - `if x < 0: raise E(x)` in a `raises E` `f`: pin 8, Mojito 7.
-  - `raise StopIteration()`, an empty register-passable error, agrees:
-    pin 6, Mojito 6. So does `raise Error(x)`: pin 16, Mojito 16.
-  - Lever: what upstream's synthesized fieldwise `__init__` leaves after
-    the pre-inliner cleanup for an `out self` that is the error slot,
-    priced in `block_cost` (`inline_parametric/splice.rs`).
-  - Found while landing R2996 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3002 `mem-2-reg` leaves an `uninitmem` constant in each elif
   condition's carried values, so `inline_cost` prices an `elif` one above
   the pin**
@@ -93,7 +73,10 @@ stores in R2866–R2874, one entry per slice of
   An `if`/`elif` chain costs one operation more in `inline_cost` than at
   the pin, from the `Const::UninitMem` `mem-2-reg` materializes for the
   values an elif condition region carries to its arm, which no arm reads.
-  - Harness: as in R3001.
+  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
+    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
+    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`; a price is
+    31 less the largest m inlined.
   - `if x < 0: _ = h(x)` `elif x < 1: _ = h(x)` over a `@no_inline`
     `h(x: Int) -> Int`: pin 11, Mojito 12. With an `else: _ = h(x)`:
     pin 12, Mojito 13. With a second `elif`: pin 16, Mojito 17.
@@ -104,6 +87,26 @@ stores in R2866–R2874, one entry per slice of
     `hlcf` pattern dropping an elif's unread carried values
     (`analysis/canonicalize/hlcf.rs`).
   - Found while landing R2996 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3003 `canonicalize` keeps a dead comparison or arithmetic
+  `BinOp`, so `inline_cost` prices it where the pin has erased it**
+
+  A `BinOp` whose result nothing reads stays in the cleaned body,
+  because `MirInstr::would_be_trivially_dead` counts no operator as free
+  of effects. Upstream's `index` and `pop` comparisons and non-dividing
+  arithmetic are `Pure`, and the cleanup erases them once unread.
+  - Harness: as in R3002.
+  - `if x < 0: _ = E(x)` over `@fieldwise_init struct
+    E(TrivialRegisterPassable, Writable): var v: Int`, in a non-raising
+    `f`: pin 0, Mojito 2. The `if` and `E(x)` go; `x < 0` and its `0`
+    stay.
+  - Lever: answer `true` in `would_be_trivially_dead`
+    (`crates/mojito-mir/src/mir/ir.rs`) for a `BinOp` over primitive
+    storage operands (`!kgen.simd`, `index`, `i1`) whose op cannot
+    trap, as `PopOp` already does for every op but `Div` and `Rem`.
+  - Found while landing R3001 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -7543,29 +7546,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2957 `@__transparent_wrapper` is an unknown decorator**
-
-  The pin's `@__transparent_wrapper` (upstream `62e43cc0ba`, 2026-12-02)
-  lays a struct out as its single field for ABI layout and calling
-  convention lowering, as Rust's `#[repr(transparent)]` does. Mojito
-  rejects it as an unknown decorator.
-  - The pin requires exactly one field ("@__transparent_wrapper is only
-    valid on structs with a single field") and an unconditional
-    `RegisterPassable` conformance ("… only valid on structs that
-    unconditionally conform to 'RegisterPassable'").
-  - Under the Mojo ABI a one-field struct already lowers as its field.
-    Under the C ABI, the wrapper passes as the field where a plain struct
-    passes as a C struct.
-  - Probe: the pin's `Bool`, `NoneType`, `SIMDLength`, `DType`, `SIMD`,
-    `VariadicPack`, `CStringSpan`, and `Optional`'s register storage carry
-    it, and the bundled declarations omit it.
-  - Sites: `Checker::check_decorators` (`checker/decorators.rs`) for the
-    two rules, and the native C-ABI classification in
-    `crates/mojito-native-core` (`docs/native-abi.md`).
-  - Found while landing R2917 (2026-12-07).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2433 A value that is not implicitly trivially copyable is copied or
   moved across a non-default address space**
 
@@ -7708,6 +7688,10 @@ Track: `divergences`.
     argument solves.
   - A bare `StringSpan` parameter declares a `mut`/origin binder pair,
     where the pin's declares one `ImmOrigin` binder.
+  - Upstream's `StringSpan` stores one `_slice: Span[Byte, origin]` field
+    and carries `@__transparent_wrapper`; the bundled one stores a pointer
+    and a length, so it cannot, and `inline_cost` prices creating one
+    where the pin's creation is no operation.
   - Probe: on landing, the bundled `print` takes back upstream's
     `values._write_to(buffer, sep=sep, end=end)` (`std/io/io.mojo`),
     which fails today ("no overload matches"): `sep`'s `mut` binder does

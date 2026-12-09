@@ -10,9 +10,9 @@
 //!   one extraction and one store per field. A load becomes one load per
 //!   field its users extract, and a `struct.create` of every field's load
 //!   for any other user. A struct of a generic body splits as its
-//!   declaration lays its fields out at its arguments, and a
-//!   register-passable struct of one field into that field, the type
-//!   upstream's lowering has already flattened it to
+//!   declaration lays its fields out at its arguments, and a struct of
+//!   one field into that field, as upstream's splits it, or as `LowerLIT`
+//!   has already replaced a `@__transparent_wrapper` struct by it
 //!   (`SingletonTypeHelper.h`). A struct whose field list its arguments
 //!   leave open (`Tuple[*Ts]`) stays whole, and so does a runtime pack
 //!   (upstream's `getIsParamPack`) and a struct one of whose fields would

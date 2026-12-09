@@ -1079,6 +1079,7 @@ impl RewriteTypes for CheckedStruct {
             associated: _,
             methods,
             fieldwise_init: _,
+            transparent_wrapper: _,
         } = self;
         fields.rewrite_types(rewrite);
         methods.rewrite_types(rewrite);

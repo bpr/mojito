@@ -85,7 +85,7 @@
 # Judging a read receiver beside a `mut` argument (R2923) cleared
 # `template_method_reference_argument`'s `ledgered` row: its `mut` callee is
 # now static.
-# swept-count	2105
+# swept-count	2106
 fixture	family	first-error
 assets/ok/comptime_match_patterns.mojo	upstream-regression	error: cannot materialize comptime value of type 'Array[Int, Int(2)]' to runtime because it is not 'ImplicitlyCopyable'
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'

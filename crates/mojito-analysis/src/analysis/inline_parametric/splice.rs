@@ -431,9 +431,9 @@ fn inline_direct_call(
 /// included, as upstream counts them, and each constant once by its
 /// value. A pointer conversion or bitcast costs nothing, as `LowerLIT`
 /// makes a reference cast the operand itself, and neither does the
-/// creation or field read of a register-passable struct of one field,
-/// which upstream's lowering flattens to that field
-/// (`SingletonTypeHelper`), nor a region op but an `if`, one more per
+/// creation or field read of a `@__transparent_wrapper` struct, which
+/// `LowerLIT` replaces by its field ([`flattened_singleton`]), nor a
+/// region op but an `if`, one more per
 /// `elif`, a `comptime if`, a loop, a `comptime for`, and a `try`. Each
 /// arm of an `if` or `comptime if` costs its terminator, a yield, `break`,
 /// or raise to a handler, as upstream counts its `hlcf.yield`,
@@ -1445,13 +1445,15 @@ fn source_loc_values(block: &MirBlock, located: &mut BTreeSet<u32>) {
     }
 }
 
-/// Whether `reg` of `callee` holds a register-passable struct of one
-/// field, which upstream's lowering flattens to that field
-/// (`SingletonTypeHelper`), so its creation and field read are no
-/// operation there.
+/// Whether `reg` of `callee` holds a struct carrying
+/// `@__transparent_wrapper`, which upstream's `LowerLIT` replaces by its
+/// one field (`SingletonTypeHelper`), so its creation and field read are
+/// no operation there. Any other struct of one field, register-passable or
+/// not, stays a `!kgen.struct` whose creation and field read each cost
+/// one.
 fn flattened_singleton((callee, declarations): (&MirFunction, &MirDeclarations), reg: Reg) -> bool {
     callee.reg_types.get(&reg.0).is_some_and(|ty| {
-        !matches!(ty.kind(), TyKind::Tuple(_) | TyKind::RuntimePack(_))
+        declarations.transparent_wrapper(ty)
             && declarations
                 .struct_gep_fields(ty)
                 .is_some_and(|fields| fields.len() == 1)

@@ -47,8 +47,7 @@
 #   `consume_elements` spells its `where ... else` message in the tuple
 #   form (R1115);
 # - `__init__` keeps `@__unsafe_nested_origins_read_only` where upstream's
-#   declares `__accesses(none Self.origin)` (R2959), and the struct omits
-#   `@__transparent_wrapper` (R2957).
+#   declares `__accesses(none Self.origin)` (R2959).
 from std.builtin.constrained import _constrained_conforms_to
 from std.builtin.reversed import reversed
 from std.collections.optional import Optional
@@ -638,6 +637,7 @@ struct VariadicList[
 # ===-----------------------------------------------------------------------===#
 
 
+@__transparent_wrapper
 struct VariadicPack[
     elt_is_mutable: Bool,
     origin: Origin[mut=elt_is_mutable],

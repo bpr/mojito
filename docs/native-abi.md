@@ -429,7 +429,12 @@ Rules:
   `Tuple[Int, Int]`) never unwraps. Such a struct's lifecycle members take
   it as its field too: a `__deinit__`'s `deinit self` and a copy or move
   constructor's source are the field's value, and nothing is written back
-  for a consumed receiver. The rules below apply to every other struct.
+  for a consumed receiver. A `@__transparent_wrapper` struct is one of
+  them, so the decorator changes no native layout: where the pin's
+  wrapper would differ, passing under the C ABI as its field rather than
+  as a C struct, no call passes a struct (`external_call`'s callees take
+  primitives and pointers, and `@export` is unsupported, R936). The rules
+  below apply to every other struct.
 - Aggregates pass **by reference** and return through an sret-style out
   pointer — deterministic and target-independent by construction; the ABI
   deliberately does not adopt SysV register classification for aggregates.

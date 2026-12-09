@@ -675,6 +675,7 @@ impl Ops<'_> {
                 associated,
                 methods,
                 fieldwise_init,
+                decorators,
                 ..
             } => CheckedStmtOp::Struct(Box::new(CheckedStruct {
                 name: name.clone(),
@@ -729,6 +730,7 @@ impl Ops<'_> {
                     })
                     .collect::<Result<_, _>>()?,
                 fieldwise_init: *fieldwise_init,
+                transparent_wrapper: mojito_ast::ast::is_transparent_wrapper(decorators),
             })),
             StmtKind::Trait {
                 name,

@@ -4,6 +4,7 @@
 # initializer; the raw `None` has no members and conforms to no trait.
 
 
+@__transparent_wrapper
 struct NoneType(
     Defaultable,
     ImplicitlyCopyable,

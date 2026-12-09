@@ -2199,6 +2199,7 @@ fn declaration_metadata_reprints_byte_identically() {
             },
         ],
         register_passable: true,
+        transparent_wrapper: false,
         associated_types: vec![(
             "Element".into(),
             TyKind::Param {
@@ -2288,6 +2289,7 @@ fn declaration_metadata_reprints_byte_identically() {
         conformances: Vec::new(),
         declared: Vec::new(),
         register_passable: false,
+        transparent_wrapper: false,
         associated_types: Vec::new(),
         parameterized_associated_types: Vec::new(),
         associated_values: Vec::new(),
@@ -3654,6 +3656,7 @@ fn older_struct_instances_gain_their_mutability_arguments() {
         conformances: Vec::new(),
         declared: Vec::new(),
         register_passable: false,
+        transparent_wrapper: false,
         associated_types: Vec::new(),
         parameterized_associated_types: Vec::new(),
         associated_values: Vec::new(),
@@ -4022,6 +4025,7 @@ fn associated_value_parameters_round_trip_and_older_rows_read_as_absent() {
         conformances: Vec::new(),
         declared: Vec::new(),
         register_passable: false,
+        transparent_wrapper: false,
         associated_types: Vec::new(),
         parameterized_associated_types: vec![ParameterizedAssociatedType {
             name: "Wrap".into(),
@@ -6485,6 +6489,7 @@ fn an_artifact_older_than_1_225_with_a_ref_tagged_field_is_rejected() {
         conformances: Vec::new(),
         declared: Vec::new(),
         register_passable: false,
+        transparent_wrapper: false,
         associated_types: Vec::new(),
         parameterized_associated_types: Vec::new(),
         associated_values: Vec::new(),
@@ -6530,6 +6535,7 @@ fn ref_field_program() -> MirProgram {
         conformances: Vec::new(),
         declared: Vec::new(),
         register_passable: false,
+        transparent_wrapper: false,
         associated_types: Vec::new(),
         parameterized_associated_types: Vec::new(),
         associated_values: Vec::new(),

@@ -123,6 +123,15 @@ pub fn allows_custom_self_type(decorators: &[Decorator]) -> bool {
     })
 }
 
+/// Whether a struct carries `@__transparent_wrapper`: it presents itself
+/// as its single field, and upstream's `LowerLIT` replaces it by that
+/// field.
+pub fn is_transparent_wrapper(decorators: &[Decorator]) -> bool {
+    decorators
+        .iter()
+        .any(|decorator| decorator.path.len() == 1 && decorator.path[0] == "__transparent_wrapper")
+}
+
 /// Whether a declaration carries `@unavailable`: it declares a signature
 /// whose every use is an error, and has no body to lower.
 pub fn is_unavailable(decorators: &[Decorator]) -> bool {

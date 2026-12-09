@@ -1647,6 +1647,15 @@ calling `v.__gt__(0)`), as a lone operator's `CheckedOp::Reflected` does.
 The text is unchanged; the package format moves to `mojito-package 341`
 (R2901).
 
+Schema 1.271 gives a struct record the optional `transparent_wrapper`
+field (`MirStructDeclaration::transparent_wrapper`), written only when
+true: the struct carries `@__transparent_wrapper`, which upstream's
+`LowerLIT` replaces by its one field, so `inline_cost` prices creating one
+and reading its field as no operation, and any other struct's as one
+each. An older artifact, written when every register-passable struct of
+one field was priced so, reads each struct of one field as one. The
+package format moves to `mojito-package 345` (R3001).
+
 Schema 1.270 makes a conformance test one proposition, as upstream's
 `#kgen.type_conforms_to_trait` takes a type or a type list:
 `conforms_pack` is gone, and a pack's test is a `conforms` over an
@@ -2667,6 +2676,10 @@ instance's origin tail after its `param_decls`-aligned prefix.
 `RegisterPassable` or `TrivialRegisterPassable` with no condition,
 directly or through a refining trait: upstream's declaration-level
 register-passability, decided on the template, which every instance keeps.
+`transparent_wrapper: true` (schema 1.271, written only when true) says
+the struct carries `@__transparent_wrapper`, which upstream's `LowerLIT`
+replaces by its one field; an older artifact's struct of one field reads
+as one.
 
 A struct that declares a parameterized compile-time value member (`comptime
 get[idx: Int]: Int = Self.values[idx]`) carries

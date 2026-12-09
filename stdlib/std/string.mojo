@@ -1777,7 +1777,10 @@ comptime StaticString = StringSpan[ImmStaticOrigin]
 # affix tests, replace, split, case, predicates, justification, strip) live
 # here and `String` forwards to them, as upstream, including the codepoint
 # and grapheme scans (indexing, counting, slicing, forward and reverse
-# iteration) that run in place over this buffer.
+# iteration) that run in place over this buffer. Upstream's
+# `@__transparent_wrapper` is omitted: it needs the one field upstream's
+# span stores, a `Span[Byte, origin]`, where this one stores a pointer and
+# a length (R1916).
 struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
     Boolable,
     Defaultable,
@@ -3197,8 +3200,8 @@ def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.max) -> Int:
 # its origin, so the initializers from a span cast it back. `__eq__` and
 # `__ne__` take `Self`, where upstream's also compare a view of another
 # origin: the two overloads would share one overload key (R105).
-# Omitted: `@__transparent_wrapper`, the `UnsafeNicheable` conformance with
-# `niche_count` (R942), and `as_unsafe_any_origin` (R2384).
+# Omitted: the `UnsafeNicheable` conformance with `niche_count` (R942),
+# and `as_unsafe_any_origin` (R2384).
 @inline(.always)
 def _validate_bytes(slice: Span[Byte, _]) raises:
     var length = Int(_unsafe_strlen(slice.unsafe_ptr(), Int(len(slice))))
@@ -3210,6 +3213,7 @@ def _validate_bytes(slice: Span[Byte, _]) raises:
         raise Error("CStringSpan has interior nul byte")
 
 
+@__transparent_wrapper
 struct CStringSpan[origin: ImmOrigin](
     Equatable,
     ImplicitlyCopyable,
