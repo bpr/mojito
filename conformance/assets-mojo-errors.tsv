@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1469
+# swept-count	1473
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -387,7 +387,11 @@ assets/type_error/always_inline_builtin_struct_fold_mismatch.mojo	compile-reject
 assets/type_error/always_inline_builtin_variadic_argument.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support this argument convention
 assets/type_error/always_inline_builtin_vector_ne_reduction_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'Tag[(v != w)]' value to 'Tag[any_lane(v.ne(w))]'
 assets/type_error/always_inline_builtin_while_loop.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support MLIR operation lit.loop
+assets/type_error/always_inline_eq_condition_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_eq_condition_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_lifted_parameter_assert.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_mask_condition_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_mask_condition_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_nodebug_reaches_cycle_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_operand_rejected.mojo	compile-reject	agree	error: '@always_inline' operand must be "nodebug" or "builtin"
 assets/type_error/and_or_operand_needs_boolable.mojo	compile-reject	agree	error: 'NoTruth' does not implement the '__bool__' method

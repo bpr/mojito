@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3008**.
+Next free ID: **R3009**.
 
 ## Ordered Work
 
@@ -66,30 +66,34 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2103 `inline_cost` prices a fresh splice of `==`, a direct
-  `__bool__()`, or a mask condition unlike the pin**
+- [ ] **R3008 A read of a `@__transparent_wrapper` value's field is an
+  instruction of its own, where upstream's `LowerLIT` makes the struct its
+  field**
 
-  Before cleanup, the pin prices these `Bool`-producing comparisons
-  differently from `inline_cost` (`inline_parametric/splice.rs`), so the first
-  `inline-parametric` run can disagree on refusing a plain callee holding
-  one. Comparisons through `__gt__` and `__lt__` (`if x > 0`) already agree.
-  - Prices below are for `H` in R2108's harness: ten `sink(H(x + i))` in
-    `leaf`. The pin's price is 32 minus the fewest `sink(x)` statements
-    that, added to `H`, make `leaf` KEPT.
-  - `if x == 0: return x`, then `return x`: pin 17, Mojito 23. `__eq__`
-    reads `self.eq(rhs)._mlir_value` through a temporary slot here (a
-    store, a field load, and a drop). The pin extracts from the value.
-  - `if x.__bool__(): return x`: pin 8, Mojito 13. `if
-    x.gt(0).__bool__(): return x`: pin 18, Mojito 22. A builtin called
-    directly costs less at the pin than the same body reached through
-    `__gt__`, by a rule not yet known.
-  - `if x.gt(0): sink(x)`: pin 19, Mojito 14 when Mojito tested the mask
-    with one `scalar.cast`. Since R2734, `lower-lit` writes that test as
-    `__bool__`'s body (a `field.get`, a `const`, a `binary ne`, and a
-    `struct.create`), so remeasure. The pin splices the `nodebug`
-    `Bool.__init__(Scalar[bool])` and its `__bool__`.
-  - Remeasure first: these prices were taken on the slot form, whose
-    pricing R2874 deleted.
+  Upstream's `LowerLIT` replaces an `Int` or `Bool` by its one field
+  (`SingletonTypeHelper`), so every read of `x._mlir_value` is `x` itself
+  when its cleanup runs. Mojito's cleaned body keeps one `field.get` per
+  read. `inline_cost` prices each free (`flattened_singleton`), but
+  `canonicalize`'s `hlcf` patterns count it.
+  - Two reads of one field are two registers, so the fold of a `select`
+    over equal cases misses `select(c, x._mlir_value, x._mlir_value)`,
+    and the comparison feeding it stays.
+  - A read in an `if` arm is a second op beside the arm's arithmetic, so
+    `IfToSelect` (`if_to_select`, `canonicalize/hlcf.rs`) keeps the `if`.
+  - Harness: a plain `@always_inline` `f[k](x)` holding `comptime assert
+    k < 3`, `var s = x`, the shape, and m padding `s += x`, called from a
+    plain `gen[n]` as `f[n](x)`, `main` printing `gen[5](1)`. A price is
+    31 less the largest m inlined; the second `inline-parametric` run
+    decides these.
+  - Probe: `if x > 0: s = x`: pin 0, Mojito 3. The cleaned body keeps
+    the `gt`, its constant, and the `select`.
+  - Probe: `if x > 0: s += x`: pin 4, Mojito 6. `if x > 0: s += 1`, whose
+    arm reads no field, prices 5 at both.
+  - Lever: `canonicalize` reads a transparent wrapper's field read as the
+    one value its base holds (`MirDeclarations::transparent_wrapper`), so
+    reads of one base fold to one register and `IfToSelect` does not
+    count them, as upstream's patterns never see them.
+  - Found while landing R2103 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9574,6 +9578,9 @@ Track: `divergences`.
     pin keeps `f` at m = 0, Mojito inlines it up to m = 23, since
     `Float64(x)` reaches `cast` through `Int.__float__` (filed from
     R3004).
+  - Probe: in that harness, `var y = Int64(x)` keeps `f` at the pin at
+    m = 0, and Mojito inlines it up to m = 23: `Int64(x)` reaches `cast`
+    through `SIMD.__init__[other_dtype]` (filed from R2103).
   - Depends on nothing.
   - Model: Opus, Planned.
 

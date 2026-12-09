@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A plain `@always_inline` body whose condition is `x == 0`, a direct
+  `x.__bool__()`, `w.gt(0).__bool__()`, or the mask `w.gt(0)` is priced
+  as at the pin, as remeasured on the lowered `inline_cost`, so
+  `inline-parametric` inlines and keeps it where the pin's
+  `InlineParametric` does. Four `assets/type_error` twins pin the
+  boundary, and an `Int` field read left in an `if` arm, which keeps an
+  `if` the pin selects, is filed as R3008 (R2103).
+
 - `canonicalize` folds every `struct.create` that re-creates a
   register-passable trivial value from its own fields back to that value,
   however often the value or its extracted fields are read, as
