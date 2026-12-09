@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2988**.
+Next free ID: **R2989**.
 
 ## Ordered Work
 
@@ -66,56 +66,31 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
-  immediate operand reaches Pliron as a load of a slot**
+- [ ] **R2988 With the pre-elaboration pipeline off, the pin's
+  every-level `Mem2Reg` after `LowerArgConventions` does not run**
 
-  With `MOJITO_PRE_ELABORATION=0`,
-  `assets/ok/simd_slice_insert_split_interleave.mojo` runs on the VM but
-  fails LLVM verification natively ("immarg operand has non-immediate
-  parameter"), where a fresh `mojo run -O0` at the pin runs it.
-  - Every subvector intrinsic in the fixture fails the same way: nine
-    `llvm.vector.extract` / `llvm.vector.insert` calls, each taking its
-    index as `load i64, ptr …`. The index is `Int64(offset)`, passed
-    through `llvm_intrinsic[…](self, value, Int64(offset))`
-    (`stdlib/std/simd.mojo`).
-  - The pin's evidence: a fresh `mojo build -O0 --emit llvm` of the fixture
-    stores all three `llvm_intrinsic` arguments into slots
-    (`store i64 2, ptr %178`), but its intrinsic call takes the values
-    themselves (`… <2 x i32> %261, i64 2)`). So the pin binds an inlined
-    callee's register-passable arguments as values, and at `-O0` the slots
-    are only debug shadows. Mojito reads the argument back out of its slot.
-  - Lever: find where Mojito's pipeline-off build routes the operand
-    through memory, either `always-inline`'s splice of `llvm_intrinsic` or
-    its operand pack. Bind the operand as its value there, as the pin does.
-  - Ruled out on 2026-11-26: appending the pin's guaranteed `SROA`,
-    `Mem2Reg`, and `Canonicalizer` after `always-inline` in
-    `MANDATORY_PIPELINE` leaves the load. So does running the pin's
-    every-level pre-elaboration passes (`EliminateDeadSymbols`,
-    `InlineParametric`) over the program, though the bundled package is
-    precompiled without them. The pin's levels are recorded in
-    `docs/pre-elaboration-optimization-plan.md` §What Mojo does.
-  - Also seen: `Mem2Reg` directly after `lower-arg-conventions`, as the
-    pin runs it at every level, makes concrete MIR fail to verify: a
-    value of `Span$mono$Vfalse$TPointer$UInt8` is bound to a slot of
-    `Span$mono$Vfalse$TPointer$Vfalse$UInt8` in `len` and
-    `Array.__init__`, for `UInt8`, `Int32`, `Float32`, and `Int`. Re-probed
-    on 2026-11-27 with R2628 landed: the elaborator unifies nothing now,
-    and the two spellings remain, so unification was not their cause.
-    They differ in the nested `Pointer` argument's `mut` slot, closed
-    `false` in the slot's type and erased in the value's instance symbol,
-    for a pointer whose `ImmStaticOrigin` decides it; which spelling
-    erases a slot an origin decides is the question to answer first. Do
-    not add that pass here.
-  - Probe: the fixture above with `MOJITO_PRE_ELABORATION=0` and
-    `--backend pliron`, or `mojito compile --backend pliron --emit ll`,
-    whose verifier error lists each failing call.
-  - Probe: `assets/ok/simd_abi_crossings.mojo`,
-    `simd_bitwise_reductions.mojo`, and `simd_dynamic_shuffle.mojo` fail
-    the same way, as does `simd_pow_dunders.mojo` (`llvm.is.fpclass`),
-    and so does `print(Float64(2) ** Float64(0.5))`.
-  - A pin probe must compile a fresh copy of the source: `mojo` caches
-    compilations.
-  - Found while landing R2160.
+  The pin runs `Mem2Reg` between `LowerArgConventions` and
+  `AutomaticInline` at every optimization level (`buildFirstOptPipeline`),
+  but `MANDATORY_PIPELINE` (`analysis/post_elaboration.rs`) leaves it out,
+  because it once made concrete MIR fail to verify.
+  - That finding: a value of `Span$mono$Vfalse$TPointer$UInt8` was bound
+    to a slot of `Span$mono$Vfalse$TPointer$Vfalse$UInt8` in `len` and
+    `Array.__init__`, the nested `Pointer` argument's `mut` slot closed
+    `false` in one spelling and erased in the other, for a pointer whose
+    `ImmStaticOrigin` decides it.
+  - Re-probed on 2026-12-08 with R2167 landed: with `Pass::Body(MEM_2_REG)`
+    added after `LOWER_ARG_CONVENTIONS`, a debug build ran every eighth
+    `assets/ok` fixture (257) with `MOJITO_PRE_ELABORATION=0` with no
+    verifier finding. The only findings before R2167's `canonicalize`
+    rule were its `yield`-permission ones.
+  - Probe: add the pass, then sweep the whole corpus with
+    `MOJITO_PRE_ELABORATION=0` on a debug build (the per-pass verifier is
+    debug-only) and natively on the `simd_*` fixtures. If it is clean,
+    keep the pass and update `docs/pre-elaboration-optimization-plan.md`
+    §What Mojo does and the `docs/features.md` sentence that says it is
+    not run; if the `Span` spellings return, fix which one erases a slot
+    an origin decides.
+  - Found while landing R2167.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

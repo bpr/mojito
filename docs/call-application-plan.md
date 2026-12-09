@@ -83,7 +83,7 @@ The facts below are as of `2e7247278`.
     (`declared_associated_type`).
   - Before B2 landed, a corpus probe showed the deleted unification bound
     nothing the record had not, apart from trait `_Self` (now
-    `bind_trait_self`) and associated types (now the catalog). R2167's
+    `bind_trait_self`) and associated types (now the catalog). R2988's
     two `Span` spellings survive it, so their cause is elsewhere (its
     entry says where to look).
   - A `mut=` slot over a `ref self` receiver's mutability records

@@ -4647,19 +4647,23 @@ fn post_elaboration_folds_parameter_arithmetic() {
         shape(Compiler::default().with_pre_elaboration(true)),
         (false, false)
     );
+    // With the pipeline off the mandatory inliner still inlines `SIMD`'s
+    // always-inline dunders, and the guaranteed `canonicalize` after it
+    // folds them and the static `if`, as the pin's `-O0` does (R2167).
     assert_eq!(
         shape(Compiler::default().with_pre_elaboration(false)),
-        (true, true)
+        (false, false)
     );
 }
 
 #[test]
 fn pointer_initializers_and_casts_run_without_the_pipeline() {
     // Without the pre-elaboration pipeline nothing inlines `Pointer`'s
-    // declared casts and initializers: the elaborator binds the cast's
-    // nominal `Pointer[target_mut, T, o.unsafe_mut_cast[target_mut]()]`
-    // result against the folded pointer, and the VM enters a `Pointer`
-    // initializer's `out self` as its address.
+    // declared casts and initializers before the elaborator, which binds
+    // the cast's nominal
+    // `Pointer[target_mut, T, o.unsafe_mut_cast[target_mut]()]` result
+    // against the folded pointer; the mandatory inliner then splices each
+    // instance's `out self` initializer.
     let output = |run: bool| {
         let compiler = Compiler::default().with_pre_elaboration(run);
         let program = compiler

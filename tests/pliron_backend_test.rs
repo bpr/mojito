@@ -589,6 +589,84 @@ def write_bool(mut v: SIMD[DType.bool, 4], i: Int, x: Bool):
     }
 }
 
+/// With the pre-elaboration pipeline off, `llvm_intrinsic`'s immediate
+/// operand reaches LLVM as its constant, as at the pin's `-O0`: the
+/// mandatory inliner inlines `SIMD.slice` and `Int64(offset)`, folds their
+/// scopes, and the guaranteed `sroa`, `mem-2-reg`, and `canonicalize` take
+/// the index out of the `VariadicPack` it was passed in (R2167).
+#[test]
+fn intrinsic_immediate_is_a_constant_without_the_pipeline() {
+    let src = "\
+def main():
+    var v = SIMD[DType.int32, 4](1, 2, 3, 4)
+    print(v.slice[2, offset=2](), v.insert[offset=2](SIMD[DType.int32, 2](7, 8)))
+";
+    let compiler = Compiler::default()
+        .with_target(host_target())
+        .with_pre_elaboration(false);
+    let compiled = compiler
+        .compile_source(src, Path::new(FIXTURE_NAME))
+        .unwrap_or_else(|error| panic!("fixture must compile: {error}"));
+    let options = CompileOptions {
+        entries: vec!["main".to_string()],
+        sources: vec![(FIXTURE_NAME.to_string(), src.to_string())],
+        target: host_target(),
+        trace_lifecycle: false,
+    };
+    let concrete = compiled.concrete_mir().expect("elaborate");
+    let module = native::compile(concrete, &options)
+        .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
+    let ir = module.llvm_ir(OptLevel::O0).expect("LLVM conversion");
+    for intrinsic in ["@llvm.vector.extract.", "@llvm.vector.insert."] {
+        let call = ir
+            .lines()
+            .find(|line| line.contains("call ") && line.contains(intrinsic))
+            .unwrap_or_else(|| panic!("no call of {intrinsic}:\n{ir}"));
+        assert!(call.ends_with(", i64 2)"), "{call}");
+    }
+}
+
+/// A `Pointer` parameter in `AddressSpace.shared` is `ptr addrspace(3)`,
+/// as upstream's `LowerKGENToLLVM` lowers it, even where the elaborated
+/// program's one `Pointer` declaration was laid out from a generic
+/// instance: with the pipeline off the promoted pointer reaches the call
+/// directly, and a generic parameter would not take it.
+#[test]
+fn shared_pointer_parameter_keeps_its_space_without_the_pipeline() {
+    let src = "\
+from std.memory import AddressSpace
+
+
+def space_of[a: AddressSpace](p: Pointer[Int, _, address_space=a]) -> Int:
+    return Int(a)
+
+
+def main():
+    var x = 5
+    var q = Pointer(to=x).unsafe_address_space_cast[AddressSpace.shared]()
+    print(space_of(q))
+";
+    let compiler = Compiler::default()
+        .with_target(host_target())
+        .with_pre_elaboration(false);
+    let compiled = compiler
+        .compile_source(src, Path::new(FIXTURE_NAME))
+        .unwrap_or_else(|error| panic!("fixture must compile: {error}"));
+    let options = CompileOptions {
+        entries: vec!["main".to_string()],
+        sources: vec![(FIXTURE_NAME.to_string(), src.to_string())],
+        target: host_target(),
+        trace_lifecycle: false,
+    };
+    let concrete = compiled.concrete_mir().expect("elaborate");
+    let module = native::compile(concrete, &options)
+        .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
+    let ir = module.llvm_ir(OptLevel::O0).expect("LLVM conversion");
+    let callee = llvm_function(&ir, "space_uof");
+    let signature = callee.lines().next().unwrap_or_default();
+    assert!(signature.contains("(ptr addrspace(3) "), "{signature}");
+}
+
 /// The body of the LLVM function whose name contains `name`, from `define`
 /// to its closing brace.
 fn llvm_function<'a>(ir: &'a str, name: &str) -> &'a str {

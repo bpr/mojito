@@ -688,8 +688,11 @@ impl MirDeclarations {
     /// struct, as upstream's `LowerKGENToLLVM` lowers it; any other type is
     /// itself. A `SIMD` is its instance's `!kgen.simd` storage field. A
     /// literal struct (`TyKind::Tuple`, upstream's `!kgen.struct`) is never
-    /// unwrapped, even of one element. No origin's `mut=` value changes a
-    /// layout, so each is deferred.
+    /// unwrapped, even of one element. A `Pointer` application is the
+    /// opaque pointer in its own address space, `LowerKGENToLLVM`'s
+    /// `ptr addrspace(N)` (a `!kgen.pointer` to `None`), whichever instance
+    /// the program's one `Pointer` declaration was laid out from.
+    /// No origin's `mut=` value changes a layout, so each is deferred.
     pub fn translated_type(&self, ty: &Ty) -> Ty {
         let mut translated = mojito_types::types::map_struct_arguments(ty, &|name, arguments| {
             self.structure(name).map_or_else(
@@ -702,14 +705,25 @@ impl MirDeclarations {
                 },
             )
         });
-        while let Some((declaration, _)) = self.struct_instance(&translated)
-            && self.register_field(&declaration.name).is_some()
-            && let Some(fields) = self.field_types(&translated)
-            && let [(_, field)] = fields.as_ref()
-        {
-            translated = field.clone();
+        loop {
+            if let Some((_, space)) = translated.kind().pointer_layout() {
+                return Ty::kgen_pointer(Ty::none(), space);
+            }
+            let Some((declaration, _)) = self.struct_instance(&translated) else {
+                return translated;
+            };
+            let field = self
+                .register_field(&declaration.name)
+                .and_then(|_| self.field_types(&translated))
+                .and_then(|fields| match fields.as_ref() {
+                    [(_, field)] => Some(field.clone()),
+                    _ => None,
+                });
+            match field {
+                Some(field) => translated = field,
+                None => return translated,
+            }
         }
-        translated
     }
 
     /// The type LLVM translation sees for an LLVM intrinsic call's operand

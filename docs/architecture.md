@@ -9776,7 +9776,16 @@ concrete verifier rejects a reference slot read as its handle.
   prints the same with the switch off). And upstream's `@always_inline`
   holds at every optimization level, so every always-inline callee, of any flavour or
   size, is inlined, callees first, with `automatic-inline`'s splice and
-  cycle rule (`Admission::Mandatory`). An always-inline body's
+  cycle rule (`Admission::Mandatory`). Its callees are instances, as
+  `Admission::Automatic`'s are, so a concrete method of a parametric struct
+  binds no owner (`Admission::after_elaboration`), and each inlined scope
+  with a single exit is folded into its caller
+  (`simplify_cf::fold_inlined_scopes`), as upstream's `AutomaticInline`
+  folds each `inlineRegion` reports single-exit (`foldTrivialLoop`, in
+  the deferred debug-info sweep at `-O0`). The guaranteed `sroa`,
+  `mem-2-reg`, and `canonicalize` follow, as the pin runs them at every
+  level, so an inlined `llvm_intrinsic`'s immediate operand is its
+  constant (R2167). An always-inline body's
   `call_location()` so reports its caller either way, and a builtin
   constructor of a zero-size result never reaches a backend as a call
   (R2158). A `read` argument an instance of a generic caller still passes

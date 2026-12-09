@@ -19,7 +19,9 @@
 //!   name a parameter `remove-unused-params` removed from the body. After
 //!   elaboration, an application that keeps its template's name shares
 //!   one declaration with others alike but in pointer element types, so
-//!   it splits only at its round trips, as any other allocation. An
+//!   it splits only where its own GEPs reach every field at the
+//!   declaration's type (a `VariadicPack` a body reads its pack out of),
+//!   and otherwise only at its round trips, as any other allocation. An
 //!   allocation only stored to is dead, for `mem-2-reg` to erase whole.
 //! - A `!pop.array` allocation of a known size of at most 256 elements
 //!   (`ReplaceArray`) splits into one allocation per element when every
@@ -66,8 +68,9 @@ pub fn sroa(_name: &str, function: &mut MirFunction, declarations: &MirDeclarati
                 continue;
             };
             match shape(&element, declarations) {
-                Shape::Aggregate(parts) => {
+                Shape::Aggregate { parts, shared } => {
                     if splittable(function, &census, allocation, &element, &parts)
+                        && (!shared || gep_witnessed(function, &census, allocation, &parts))
                         && !names_removed_parameter(function, &parts)
                     {
                         rewrite.split(function, &census, allocation, parts);
@@ -97,8 +100,11 @@ const MAX_NUM_ELEMENTS: u64 = 256;
 
 /// How upstream's `SROA` treats an allocation of one type.
 enum Shape {
-    /// A struct or array it splits into these parts, if its users allow.
-    Aggregate(Vec<Part>),
+    /// A struct or array it splits into these parts, if its users allow,
+    /// and, when it is an elaborated instance `shared` its template's
+    /// declaration ([`shares_template_declaration`]), only where its own
+    /// GEPs witness every part's type ([`gep_witnessed`]).
+    Aggregate { parts: Vec<Part>, shared: bool },
     /// A struct or array it leaves whole: one whose fields or size the
     /// type's arguments leave open, a runtime pack, or an array of more
     /// than [`MAX_NUM_ELEMENTS`].
@@ -114,8 +120,8 @@ fn shape(ty: &Ty, declarations: &MirDeclarations) -> Shape {
     }
     if let TyKind::PopArray { size, element } = ty.kind() {
         return match size {
-            ArraySize::Known(size) if *size <= MAX_NUM_ELEMENTS => Shape::Aggregate(
-                (0..*size)
+            ArraySize::Known(size) if *size <= MAX_NUM_ELEMENTS => Shape::Aggregate {
+                parts: (0..*size)
                     .map(|index| Part {
                         ty: element.clone(),
                         label: index.to_string(),
@@ -123,12 +129,10 @@ fn shape(ty: &Ty, declarations: &MirDeclarations) -> Shape {
                         array: true,
                     })
                     .collect(),
-            ),
+                shared: false,
+            },
             _ => Shape::Whole,
         };
-    }
-    if shares_template_declaration(ty, declarations) {
-        return Shape::Scalar;
     }
     let Some(fields) = declarations.struct_gep_fields(ty) else {
         return Shape::Scalar;
@@ -149,24 +153,26 @@ fn shape(ty: &Ty, declarations: &MirDeclarations) -> Shape {
     if names.is_none() && mojito_types::types::literal_struct_elements(ty).is_none() {
         return Shape::Scalar;
     }
-    Shape::Aggregate(
-        fields
-            .into_iter()
-            .enumerate()
-            .map(|(index, ty)| {
-                let name = names
-                    .as_ref()
-                    .and_then(|names| names.get(index))
-                    .map(|(name, _)| name.clone());
-                Part {
-                    ty,
-                    label: name.clone().unwrap_or_else(|| index.to_string()),
-                    extract: name.map_or(Extract::Element(index as i64), Extract::Field),
-                    array: false,
-                }
-            })
-            .collect(),
-    )
+    let parts = fields
+        .into_iter()
+        .enumerate()
+        .map(|(index, ty)| {
+            let name = names
+                .as_ref()
+                .and_then(|names| names.get(index))
+                .map(|(name, _)| name.clone());
+            Part {
+                ty,
+                label: name.clone().unwrap_or_else(|| index.to_string()),
+                extract: name.map_or(Extract::Element(index as i64), Extract::Field),
+                array: false,
+            }
+        })
+        .collect();
+    Shape::Aggregate {
+        parts,
+        shared: shares_template_declaration(ty, declarations),
+    }
 }
 
 /// One part of a split aggregate: its type, the suffix its allocation's
@@ -235,6 +241,34 @@ fn shares_template_declaration(ty: &Ty, declarations: &MirDeclarations) -> bool 
             .is_some_and(|(declaration, arguments)| {
                 !arguments.is_empty() && declaration.argument_binders().next().is_none()
             })
+}
+
+/// Whether the GEPs through `allocation` reach every one of `parts` and
+/// each addresses its part at the part's own type: the declaration an
+/// elaborated instance shares with applications alike but in pointer
+/// element types then types this application's parts exactly.
+fn gep_witnessed(function: &MirFunction, census: &Census, allocation: Reg, parts: &[Part]) -> bool {
+    let mut witnessed = vec![false; parts.len()];
+    census
+        .uses_of(allocation)
+        .iter()
+        .all(|(_, used)| match used {
+            PointerUse::StructGep { dest, index } => {
+                let exact =
+                    parts
+                        .get(*index)
+                        .zip(pointee(function, *dest))
+                        .is_some_and(|(part, found)| {
+                            lit_lowered_type(&found) == lit_lowered_type(&part.ty)
+                        });
+                if exact {
+                    witnessed[*index] = true;
+                }
+                exact
+            }
+            _ => true,
+        })
+        && witnessed.iter().all(|seen| *seen)
 }
 
 /// Whether a part of a split names a compile-time parameter

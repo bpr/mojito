@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- With the pre-elaboration pipeline off, an inlined `llvm_intrinsic`'s
+  immediate operand reaches LLVM as its constant, as at the pin's `-O0`,
+  so `SIMD.slice`, `insert`, `split`, `interleave`, the bitwise
+  reductions, the dynamic shuffle, and `**` on floats compile natively.
+  The mandatory `always-inline` pass now inlines a concrete method of a
+  parametric struct (it had kept every such call), folds each single-exit
+  inlined scope into its caller as upstream's `foldTrivialLoop` does, and
+  is followed by the guaranteed `sroa`, `mem-2-reg`, and `canonicalize`
+  upstream runs at every level; `sroa` splits a `VariadicPack` instance's
+  slot once its own GEPs type every field, which also cuts the default
+  pipeline's corpus concrete instructions by 10.7 % (R2167). A
+  `Pointer` in a non-generic address space now keeps that space at a
+  native call once the slot holding it is promoted: LLVM translation
+  types each `Pointer` by its own address space rather than by the one
+  instance the elaborated program declares `Pointer` from.
 - A float `divmod` by zero returns `(inf, nan)`, `(-inf, nan)`, or
   `(nan, nan)`, and a float raised to an integer exponent keeps all 64
   bits of the exponent, as at the pin, now that upstream's bodies are

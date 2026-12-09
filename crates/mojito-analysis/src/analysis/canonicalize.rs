@@ -15,7 +15,9 @@
 //! greedy driver applies a `fold` that returns an operand, but for a
 //! `!lit.ref` a call passes by address, whose type its passing is keyed
 //! on, or a `ref` binding's slot holds, whose type it is, unless the
-//! operand forwarded is of that very type; and an instruction
+//! operand forwarded is of that very type, and for a mutable `!lit.ref` a
+//! region exit carries converted from an immutable one, whose result's
+//! permission it would exceed; and an instruction
 //! whose results nothing reads goes when it has no effect but reading
 //! ([`MirInstr::would_be_trivially_dead`]), repeated until nothing changes.
 //! A `call.indirect` whose callee is defined once by a function constant
@@ -51,10 +53,11 @@ use mojito_common::timing;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, FuncRef, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirPlace, Proj, Reg, count_register_reads, fresh_register,
-    instruction_regions_mut, instruction_regs_mut, terminator_regs_mut,
+    MirFunctionDeclaration, MirInstr, MirPlace, MirTerm, Proj, Reg, count_register_reads,
+    fresh_register, instruction_regions, instruction_regions_mut, instruction_regs_mut,
+    terminator_regs_mut,
 };
-use mojito_types::origin::{CaptureAccess, OriginSeg};
+use mojito_types::origin::{CaptureAccess, Mutability, OriginSeg};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind, has_host_scalar_value};
 use std::collections::{HashMap, HashSet};
@@ -238,6 +241,41 @@ fn visit_blocks(block: &mut MirBlock, visit: &mut impl FnMut(&mut MirBlock)) {
     }
 }
 
+/// The registers a region exit of `block` carries to the results or
+/// arguments it defines: every `yield`, `break`, `continue`, and
+/// `match.next` or `match.complete` value, at any depth.
+fn carried_registers(block: &MirBlock) -> HashSet<u32> {
+    let mut carried = HashSet::new();
+    let mut stack = vec![block];
+    while let Some(block) = stack.pop() {
+        if let MirTerm::Yield(values)
+        | MirTerm::TryYield(values)
+        | MirTerm::ComptimeYield(values)
+        | MirTerm::ComptimeBreak(values)
+        | MirTerm::ComptimeContinue(values)
+        | MirTerm::MatchNext(values)
+        | MirTerm::MatchComplete(values)
+        | MirTerm::Break { values, .. }
+        | MirTerm::Continue { values, .. } = &block.term
+        {
+            carried.extend(values.iter().map(|value| value.0));
+        }
+        stack.extend(block.instrs.iter().flat_map(instruction_regions));
+    }
+    carried
+}
+
+/// The mutability of the reference `reg` holds, when it holds one.
+fn reference_mutability<S: std::hash::BuildHasher>(
+    reg_types: &HashMap<u32, Ty, S>,
+    reg: Reg,
+) -> Option<&Mutability> {
+    match reg_types.get(&reg.0)?.kind() {
+        TyKind::Ref(reference) => Some(&reference.mutability),
+        _ => None,
+    }
+}
+
 /// The registers `function` stores whole into a `ref` binding's slot: the
 /// handles the bindings hold.
 fn bound_handles(function: &mut MirFunction) -> HashSet<u32> {
@@ -275,6 +313,7 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
     let constants = folded_constants(function);
     let addressed = mojito_mir::mir::addressed_registers(function, declarations);
     let handles = bound_handles(function);
+    let carried = carried_registers(&function.body);
     let constant = |reg: Reg| constants.get(&reg.0).cloned();
     let MirFunction {
         body: blocks,
@@ -435,6 +474,18 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
             if matches!(instruction, MirInstr::PointerConvert { dest, value }
                 if (addressed.contains(&dest.0) || handles.contains(&dest.0))
                     && !mojito_mir::mir::identity_conversion(*dest, *value, reg_types))
+            {
+                continue;
+            }
+            // A region exit's value is checked against the result or
+            // argument it defines, at no more than the permission it
+            // holds: a `!lit.ref` an exit carries keeps its conversion
+            // from an immutable reference (an inlined callee's returned
+            // `ref[ImmOrigin]` the call's type makes mutable).
+            if matches!(instruction, MirInstr::PointerConvert { dest, value }
+                if carried.contains(&dest.0)
+                    && reference_mutability(reg_types, *dest) == Some(&Mutability::Mutable)
+                    && reference_mutability(reg_types, *value) == Some(&Mutability::Immutable))
             {
                 continue;
             }

@@ -53,8 +53,12 @@ and `buildFirstOptPipeline`) gates the passes by optimization level:
 - At `-O2` and above: `RemoveUnusedParams`.
 
 So `MOJITO_PRE_ELABORATION=0` is not the pin's `-O0`: the switch also drops
-the one `InlineParametric` and the post-elaboration promotions the pin
-always runs. A default that only `RemoveUnusedParams` keeps from being
+the one `InlineParametric` and the `Mem2Reg` the pin runs between
+`LowerArgConventions` and `AutomaticInline`. It keeps the rest of the pin's
+every-level post-elaboration passes (`analysis::MANDATORY_PIPELINE`):
+`lower-arg-conventions`, `always-inline` with its fold of each
+single-exit inlined scope, and the guaranteed `sroa`, `mem-2-reg`, and
+`canonicalize` (R2167). A default that only `RemoveUnusedParams` keeps from being
 evaluated is evaluated at the pin's `-O0` too (`unused_argument_instances`
 prints `side`), so that difference is the pin's, not a defect. A pin probe
 of compile-time output must compile a fresh copy of the source: `mojo run`

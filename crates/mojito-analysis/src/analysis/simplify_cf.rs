@@ -48,18 +48,7 @@ pub const SIMPLIFY_CF: BodyPass = BodyPass {
 /// conditions its `if`s imply, as upstream's `SimplifyCF` does; returns
 /// whether any of these applied.
 pub fn simplify_cf(_name: &str, function: &mut MirFunction, _: &MirDeclarations) -> bool {
-    let mut census = Census::default();
-    census.walk(&function.body);
-    let mut removal = Removal {
-        next_loop: census.jumps.len(),
-        next_try: census.elidable.len(),
-        erased_tries: vec![false; census.elidable.len()],
-        census,
-        replaced: HashMap::new(),
-        erased: HashSet::new(),
-        erased_loops: 0,
-        erased_tries_count: 0,
-    };
+    let mut removal = Removal::of(function, false);
     removal.remove_loops(&mut function.body);
     let mut survivors: Vec<usize> = (0..removal.erased_tries.len())
         .filter(|&id| !removal.erased_tries[id])
@@ -82,6 +71,33 @@ pub fn simplify_cf(_name: &str, function: &mut MirFunction, _: &MirDeclarations)
     timing::count("erased_tries", erased_tries_count as u64);
     timing::count("implied_conditions", implied as u64);
     erased_loops + erased_tries_count + implied > 0
+}
+
+/// Fold every inlined call's scope of `function` that has a single exit:
+/// upstream's `foldTrivialLoop`, which its inliners apply to each scope
+/// `inlineRegion` reports single-exit, at once or, at `-O0`, in the
+/// deferred debug-info sweep after `AutomaticInline`.
+///
+/// A loop labelled [`LoopLabel::INLINED_CF_SCOPE`] whose body ends in its
+/// one `break`, the callee's one `return`, is replaced by its body, the
+/// loop's results by the break's values. Returns whether any was.
+pub fn fold_inlined_scopes(function: &mut MirFunction) -> bool {
+    let mut removal = Removal::of(function, true);
+    removal.remove_loops(&mut function.body);
+    let Removal {
+        replaced,
+        mut erased,
+        erased_loops,
+        ..
+    } = removal;
+    if erased_loops == 0 {
+        return false;
+    }
+    replace_register_reads(&mut function.body, &resolve_replacements(&replaced));
+    erased.extend(replaced.keys());
+    function.reg_types.retain(|reg, _| !erased.contains(reg));
+    function.spans.0.retain(|reg, _| !erased.contains(reg));
+    true
 }
 
 /// Whether a region ending in `term` cannot fall through to its op's end:
@@ -182,6 +198,9 @@ impl Census {
 /// only what the walk has already visited.
 struct Removal {
     census: Census,
+    /// Whether only single-exit inlined call scopes go
+    /// ([`fold_inlined_scopes`]).
+    inlined_scopes: bool,
     /// The preorder number of the loop the walk visits next, plus one.
     next_loop: usize,
     /// The preorder number of the `try` the loop walk visits next, plus one.
@@ -198,6 +217,24 @@ struct Removal {
 }
 
 impl Removal {
+    /// The removals of `function`'s body, of its single-exit inlined call
+    /// scopes alone when `inlined_scopes` holds.
+    fn of(function: &MirFunction, inlined_scopes: bool) -> Self {
+        let mut census = Census::default();
+        census.walk(&function.body);
+        Self {
+            next_loop: census.jumps.len(),
+            next_try: census.elidable.len(),
+            erased_tries: vec![false; census.elidable.len()],
+            census,
+            inlined_scopes,
+            replaced: HashMap::new(),
+            erased: HashSet::new(),
+            erased_loops: 0,
+            erased_tries_count: 0,
+        }
+    }
+
     /// `tryRemovingLoop` over every loop of `block`; the `try`s a removal
     /// erases are recorded, so that the `try` walk numbers the rest.
     fn remove_loops(&mut self, block: &mut MirBlock) {
@@ -227,15 +264,16 @@ impl Removal {
     /// the numbers of the `try`s after it in the block.
     fn try_removing_loop(&mut self, block: &mut MirBlock, at: usize, tail: Range<usize>) {
         let count = self.census.jumps[self.next_loop];
-        let single_break = match &block.instrs[at] {
-            MirInstr::Loop { label, body, .. } => {
+        let (single_break, inlined) = match &block.instrs[at] {
+            MirInstr::Loop { label, body, .. } => (
                 count == 1
                     && matches!(&body.term, MirTerm::Break { label: named, .. }
-                        if named.is_none() || named == label)
-            }
+                        if named.is_none() || named == label),
+                *label == Some(LoopLabel::INLINED_CF_SCOPE),
+            ),
             _ => return,
         };
-        if !single_break && count != 0 {
+        if self.inlined_scopes && !(inlined && single_break) || !single_break && count != 0 {
             return;
         }
         let instruction = block.instrs.remove(at);

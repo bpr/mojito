@@ -62,15 +62,23 @@ pub const POST_ELABORATION_PIPELINE: &[Pass] = &[
 /// and post-elaboration pipelines off.
 ///
 /// It opens with `lower-memory`, as [`POST_ELABORATION_PIPELINE`] does, then
-/// runs upstream's lowering that holds at every optimization level:
-/// `lower-arg-conventions` loads each by-address `read` operand an instance
-/// proves register-passable (upstream's `imm_mem` lowered to `imm`), then
-/// `always-inline` inlines each `@always_inline` callee, in upstream's
-/// order.
+/// runs upstream's first optimization pipeline as it holds at every
+/// optimization level: `lower-arg-conventions` loads each by-address `read`
+/// operand an instance proves register-passable (upstream's `imm_mem`
+/// lowered to `imm`), then `always-inline` inlines each `@always_inline`
+/// callee, folding each single-exit scope it leaves, as upstream's
+/// `AutomaticInline` does at `-O0`, and last the guaranteed `SROA`,
+/// `Mem2Reg`, and `Canonicalizer`, which leave an inlined intrinsic's
+/// immediate operand (an `llvm_intrinsic` index) the constant it is.
+/// Upstream's `Mem2Reg` between `lower-arg-conventions` and the inliner is
+/// not run.
 pub const MANDATORY_PIPELINE: &[Pass] = &[
     Pass::Bodies(LOWER_MEMORY),
     Pass::Body(LOWER_ARG_CONVENTIONS),
     Pass::CallGraph(ALWAYS_INLINE),
+    Pass::Body(SROA),
+    Pass::Body(MEM_2_REG),
+    Pass::Body(CANONICALIZE),
 ];
 
 /// The symbol passes upstream runs over the elaborator's output before its

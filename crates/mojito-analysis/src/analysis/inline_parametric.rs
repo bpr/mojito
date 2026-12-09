@@ -172,6 +172,13 @@ pub enum Admission {
 }
 
 impl Admission {
+    /// Whether the pass admitting callees so runs after elaboration, over
+    /// concrete bodies only: `AutomaticInline`'s and the mandatory
+    /// inliner's, whose callees are instances with nothing left to bind.
+    pub const fn after_elaboration(self) -> bool {
+        matches!(self, Self::Automatic { .. } | Self::Mandatory)
+    }
+
     /// Whether a call to `callee`, so declared, is inlined.
     fn admits(
         self,
@@ -191,7 +198,10 @@ impl Admission {
 
 /// Inline into `function` every call [`Callees::body`] answers whose
 /// callee `admission` admits and whose shape the splice handles, in its
-/// `try` regions too; returns whether it inlined one.
+/// `try` regions too; returns whether it inlined one. After elaboration
+/// each single-exit scope a splice leaves is folded into its caller, as
+/// upstream's `AutomaticInline` folds each `inlineRegion` reports
+/// single-exit (`foldTrivialLoop`).
 pub fn inline_calls(
     name: &str,
     function: &mut MirFunction,
@@ -202,6 +212,9 @@ pub fn inline_calls(
     let changed = splice::inline_calls(name, function, declarations, callees, admission);
     if changed {
         name_spliced_lifecycles(function, declarations);
+        if admission.after_elaboration() {
+            super::simplify_cf::fold_inlined_scopes(function);
+        }
     }
     changed
 }
@@ -814,9 +827,10 @@ fn scoped_declaration<'d>(
 /// of it.
 ///
 /// After elaboration a callee is an instance, its owner's binders already
-/// bound, as upstream's `AutomaticInline` meets only concrete generators:
-/// there is nothing to bind, and the owner's template need not survive
-/// among the declarations (`SIMD`, whose instances keep its name).
+/// bound, as upstream's `AutomaticInline` and mandatory inliner meet only
+/// concrete generators: there is nothing to bind, and the owner's template
+/// need not survive among the declarations (`SIMD`, whose instances keep
+/// its name).
 fn owner_instance<'d>(
     admission: Admission,
     caller: &str,
@@ -824,7 +838,7 @@ fn owner_instance<'d>(
     ty: &Ty,
     declarations: &'d MirDeclarations,
 ) -> Option<Owner<'d>> {
-    if matches!(admission, Admission::Automatic { .. }) {
+    if admission.after_elaboration() {
         return Some(Owner::Unbound);
     }
     let (template, _) = nominal_parts(callee.param_types.first()?)?;
