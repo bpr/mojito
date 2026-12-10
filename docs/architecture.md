@@ -8953,18 +8953,24 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   charges each splice into the body after its first one, beside each
   splice's surcharge: its callee's own fresh splices' surcharges, but not
   their count (R3015: `W(W(a).v).v` over a `builtin` callee costs what
-  one `W` does at the pin); what rebinding a generic callee's parameters
-  costs (`splice::binder_rebinds`), read per parameter: one when the
-  body reads a value they type, one per entry parameter so typed that an
-  operation reads (not a terminator), one when it returns such a value
-  it computed rather than a parameter it passes through, and one when a
-  value it reads has a type naming two or more of its binders, a rule
-  read off program-defined twins whose upstream operation is not yet
-  known (R3017, over `[dt: DType]`: `return a` costs one more than its
-  `Float64` twin, `pop.neg` of `a` three, `pop.mul` of `a` and `b` four,
-  `pop.cmp` of `a` and `b` to a `Scalar[DType.bool]` three, and each
-  over `[dt, w: SIMDLength]` one more, which is what `SIMD`'s own
-  members cost); and one per value the callee computes and stores
+  one `W` does at the pin), except one per splice of a `None`-returning
+  callee into a callee itself returning `None`, which the pin counts as
+  a further top-level splice (R3018: a `nodebug` `ncas(a)` calling a
+  `nodebug` `cas[1](a)` that holds one `comptime assert` costs 3, one
+  more than `cas[1](a)`); what rebinding a generic callee's parameters
+  costs (`splice::binder_rebinds`), read per parameter: one per binder
+  that a value the body reads, or a compile-time value an operation
+  carries (a `comptime assert`'s condition, a constant, a fast-math
+  flag, reached by MIR's attribute walk), names; one per entry parameter
+  so typed that an operation reads (not a terminator); and one when it
+  returns such a value it computed rather than a parameter it passes
+  through, a rule read off program-defined twins whose upstream
+  operation is not yet known (R3017, over `[dt: DType]`: `return a`
+  costs one more than its `Float64` twin, `pop.neg` of `a` three,
+  `pop.mul` of `a` and `b` four, `pop.cmp` of `a` and `b` to a
+  `Scalar[DType.bool]` three, and each over `[dt, w: SIMDLength]` one
+  more, which is what `SIMD`'s own members cost; R3018: `sinkf(x.fma(x,
+  x))` 12, whose `pop.fma` carries the `flag` binder); and one per value the callee computes and stores
   through a parameter's address. `builtin` callees and initializers pay
   their rebinding too, but an initializer's store through its `out self`
   only reads the value it builds (R3015: a generic `GW[dt]`'s `builtin`
@@ -8972,8 +8978,10 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   one more than its concrete twin). A `not` costs two, the `pop.simd.xor`
   with `true` a spliced `Bool.__invert__` holds (R3017: `sinkb(not
   b)` and `sinkb(~b)` cost the same at the pin). A `comptime assert`
-  the splice closed to `True` costs one, as only the canonicalizer erases
-  it, but for one standing for a `pop` verifier; a variable whose address
+  the splice closed, folded or not, costs one, as the pin's simplifier
+  folds it and only the canonicalizer erases it, but for one standing
+  for a `pop` verifier (R3018: `sinkf(min(x, x))` 10, whose assert
+  closes to an unfolded `DType.__eq__` application); a variable whose address
   only a splice took and dropped, promotable as it stands, costs nothing,
   nor do its loads and stores (`splice::untouched_slots`). Neither does a
   register-passable initializer result a splice built, nor its field

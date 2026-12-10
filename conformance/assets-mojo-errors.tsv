@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1495
+# swept-count	1501
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -360,6 +360,8 @@ assets/type_error/advanced_origins_untracked_local.mojo	compile-reject	agree	err
 assets/type_error/allocation_implicit_drop.mojo	compile-reject	agree	error: 'allocation' abandoned without being explicitly destroyed: An `Allocation` owns heap storage and must be consumed before it goes out of scope. Deallocate it with `dealloc(allocation^)`, or call `unsafe_leak()` to take ownership of the underlying pointer.
 assets/type_error/always_inline_arm_field_read_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_arm_field_read_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_binder_count_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_binder_count_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_builtin_arithmetic_fold_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'S[(v + w)]' value to 'S[(v * w)]'
 assets/type_error/always_inline_builtin_collector_argument.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support MLIR operation lit.ref.immut
 assets/type_error/always_inline_builtin_fieldwise_construction.mojo	compile-reject	agree	error: '@always_inline("builtin")' only supports calls to other '@always_inline("builtin")' functions
@@ -389,6 +391,8 @@ assets/type_error/always_inline_builtin_struct_fold_mismatch.mojo	compile-reject
 assets/type_error/always_inline_builtin_variadic_argument.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support this argument convention
 assets/type_error/always_inline_builtin_vector_ne_reduction_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'Tag[(v != w)]' value to 'Tag[any_lane(v.ne(w))]'
 assets/type_error/always_inline_builtin_while_loop.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support MLIR operation lit.loop
+assets/type_error/always_inline_closed_assert_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_closed_assert_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_dropped_address_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_dropped_address_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_eq_condition_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
@@ -406,6 +410,8 @@ assets/type_error/always_inline_mask_condition_priced_inlined.mojo	compile-rejec
 assets/type_error/always_inline_mask_condition_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_nested_construction_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_nested_construction_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_nested_none_splice_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_nested_none_splice_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_nodebug_reaches_cycle_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_operand_rejected.mojo	compile-reject	agree	error: '@always_inline' operand must be "nodebug" or "builtin"
 assets/type_error/always_inline_package_first_run_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed

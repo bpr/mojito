@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3021**.
+Next free ID: **R3023**.
 
 ## Ordered Work
 
@@ -66,33 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3018 A callee's own splices count nothing in `inline_cost`, where
-  the pin counts one or more for some of them**
-
-  R3015 made a callee's nested splices add only their surcharges, which
-  is right for `builtin` wrappers, concrete `nodebug` callees, and (since
-  R3017 made `SIMD` members splice their own calls) `SIMD`'s operators,
-  but some bodies whose callee splices a generic body still price below
-  the pin.
-  - Harness: the M/H one (R3009, `docs/architecture.md`'s `inline_cost`
-    paragraph), `target/probes/R3017/price.py`.
-  - Probes one below, pin then Mojito: a generic `nodebug` `gwv(a)`
-    returning `W(rebind[Float64](a)).v` 11 and 10, a `nodebug` `ncas(a)`
-    calling a `nodebug` `cas[1](a)` that holds one `comptime assert` 3
-    and 2, `sinkf(min(x, x))` 10 and 9, and `sinkf(x.fma(x, x))` 12 and
-    11.
-  - Probe four below: `sinkf(max(x, 1.0))` 20 and 16. It was 18 before
-    R3017, so the `FloatLiteral` conversion's splices are the place to
-    start.
-  - Exact twins to keep: `return c5(x)` over a `nodebug` `a * a` 8,
-    `cbump5(s, x)` 17, `sinkb(beq(x, x))` 9, `return g5(x)` over a generic
-    `nodebug` `a * a` 11, `bump5` 20, `W(W(a).v).v` over a `builtin`
-    callee 1, and `c6(c6(a))` over a concrete `nodebug` `c6` 1.
-  - Lever: `fresh_splice`'s nested surcharge (`inline_parametric/splice.rs`).
-  - Found while landing R3015 (2026-12-09).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3019 `fresh_surcharge` charges one per splice after a body's
   first, where the pin's count depends on what the splices leave**
 
@@ -125,7 +98,67 @@ stores in R2866–R2874, one entry per slice of
     with none, the number of initializer splices less one, so a body with
     no splice counts -1. Check it against R2057's cleaned calibration
     before adopting it.
-  - Found while landing R3015 (2026-12-09), widened while landing R3017.
+  - Probes over a `None`-returning `H` (`def H(x: Float64)`, `M`
+    calling `H(x)`, `target/probes/R3018/price_none.py`), pin then
+    Mojito: `c11(x)` over a `nodebug` `pass` body 1 and 0, `_ = c6(x)` 2
+    and 1, `cas[1](x)` 3 and 2, `nc11(x)` 2 and 1, `ncas(x)` 4 and 3,
+    `nnn(x)` 2 and 1, and with no splice 0 and 0. Every row with a splice
+    is one below the pin, the mirror of the value-returning rows above.
+  - Found while landing R3015 (2026-12-09), widened while landing R3017
+    and R3018.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3021 `rebind` is the checker builtin, where the pin's is a
+  `builtin` library function its first run splices**
+
+  The pin's two `rebind` overloads (`std/builtin/rebind.mojo`) are
+  `@always_inline("builtin")` functions over an inferred `SrcType` and a
+  `DestType`, returning `kgen.rebind[_type=DestType](src)`. Mojito's is
+  the checker builtin (`checker/rebind.rs`), lowered straight to
+  `MirInstr::Rebind`, so `inline_cost` sees no splice and no rebinding to
+  price.
+  - Harness: the M/H one (R3009), `target/probes/R3018/price.py`.
+  - Probes, pin then Mojito: `sinkf(rebind[Float64](x))` 4 and 1, a
+    concrete `nodebug` `return rebind[Float64](a)` 4 and 1, the same over
+    `[dt]` 7 and 4, `rebind[Scalar[dt]](a)` 6 and 2,
+    `rebind[Scalar[dt]](rebind[Float64](a))` 11 and 2, a `nodebug`
+    `W(rebind[Float64](a)).v` 7 and 4, and `sinkf(gwv(x))` over a generic
+    `gwv(a)` returning `W(rebind[Float64](a)).v` 11 and 10.
+  - One `rebind` spliced costs its op plus R3017's rebinding (three for a
+    read parameter and a computed result), which fits the first three
+    rows. The pair rows fit no per-`rebind` count: Mojito folds the pair
+    away and the pin does not.
+  - Lever: declare the pin's overloads in the bundled library and retire
+    `checker/rebind.rs`'s special case. R2959's probe names the
+    `@__unsafe_nested_origins_read_none` decorator they carry.
+  - Found while landing R3018 (2026-12-09).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3022 A `FloatLiteral` argument costs one more at the pin's first
+  run than in `inline_cost`**
+
+  A call passing a `FloatLiteral` that the callee converts with
+  `pop.float_literal_convert` prices one below the pin, even through a
+  concrete `nodebug` callee, and `SIMD.__init__(FloatLiteral)` one more
+  beyond that.
+  - Harness: the M/H one (R3009), `target/probes/R3018/price.py`.
+  - Probes, pin then Mojito: a `nodebug` `flA(value: FloatLiteral) ->
+    Float64` building `Float64(mlir_value=
+    __mlir_attr[#pop<float_literal_convert<value.value>>])` 6 and 5; a
+    `@__transparent_wrapper` `FW` whose `nodebug` initializer does the
+    same 6 and 5; `flA` over `[dt]` 8 and 7.
+  - Probes through `SIMD.__init__(FloatLiteral)`, pin then Mojito:
+    `sinkf(1.0)` 10 and 8, `sinkf(x + 1.0)` 20 and 18, `sinkf(max(x,
+    1.0))` and `sinkf(min(x, 1.0))` 20 and 18.
+  - Ruled out: `_simd_construction_checks` (a generic `nodebug` calling
+    it prices 0 and 0) and the `self = Self(..)` storage (`FW` prices as
+    `flA` does).
+  - Lever: the operation the pin's splice keeps for the literal argument,
+    then `SIMD.__init__(FloatLiteral)`'s extra one, priced in
+    `inline_cost` (`inline_parametric/splice.rs`).
+  - Found while landing R3018 (2026-12-09).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -11340,6 +11373,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: in that harness, `var t = 0`, `if x < 0: t = (x * 2 + 1) //
     3`, `_ = t`: pin 0, Mojito 5. The cleaned body keeps a dead `if`
     whose arm holds only those two asserts (filed from R3004).
+  - Once the splice folds `DType`'s builtin applications, `inline_cost`
+    prices a spliced `comptime assert` by its folded value rather than by
+    closedness (`closed_condition`, `inline_parametric/splice.rs`): `min`'s
+    `x.dtype == DType.bool or x.dtype.is_numeric()` stays an unfolded
+    `DType.__eq__` application after the splice (filed from R3018).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 

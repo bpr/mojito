@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `inline_cost` prices a splice's rebinding as one per binder the spliced
+  body reads, through a value's type or a compile-time value an operation
+  carries (a fast-math flag, a `comptime assert` condition), a `comptime
+  assert` the splice closed as one even when its condition is an unfolded
+  application, and a splice of a `None`-returning callee into a callee
+  itself returning `None` as one more. So `sinkf(x.fma(x, x))` costs 12,
+  `sinkf(min(x, x))` 10, and a `nodebug` `ncas(a)` over a `nodebug`
+  `cas[1](a)` 3, each as at the pin, and six `assets/type_error` twins
+  pin three boundaries. `rebind`'s splice (R3021) and a `FloatLiteral`
+  argument (R3022) still price below the pin (R3018).
+
 - A `SIMD` member's first `inline-parametric` run now splices its sibling
   members on `Self`, its own `Self(mlir_value=..)` initializer, and calls
   on `Self._Mask`, as the pin's does: a value argument that is the

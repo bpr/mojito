@@ -4471,6 +4471,8 @@ pub struct FreshSplice {
     /// parameter that the spliced code neither loads nor stores through,
     /// the callee's own splices' included.
     pub dropped: Vec<Reg>,
+    /// Whether the spliced callee returns `None`.
+    pub returns_none: bool,
 }
 
 /// A call's keyword operands by name, as the fill binds them.
