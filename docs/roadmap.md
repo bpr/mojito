@@ -319,26 +319,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on R3029, R3030, R3031.
   - Model: Fable, Planned.
 
-- [ ] **R1939 Concrete `eliminate-dead-symbols` keeps every method of a
-  live struct, where upstream removes any symbol nothing references**
-
-  `eliminate_dead_concrete_symbols` (`analysis/dead_symbols.rs`) makes a
-  live struct's non-constructor methods live from its type alone, so an
-  inlined method nothing calls stays in concrete MIR.
-  - Upstream's `EliminateDeadSymbols` after elaboration keeps only what a
-    live symbol names; every concrete call already names its callee.
-  - Lever: in `Resolution::Concrete`, reach a method only through a use
-    or the member table's entries the backends run with no call naming
-    them, and check which backend lookup still needs the rest.
-  - Probe: `outer(4)` over `var y = x` and
-    `def get() {imm y} -> Int: return y + 1` inlines `get()` into
-    concrete `main`, yet `outer$get$__storage.get` stays in the concrete
-    program with no reference; `def bump() {mut c}` keeps
-    `counter$bump$__storage.bump` the same way.
-  - Found while closing R1349 (2026-11-05).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1275 A struct's synthesized `copy` is not `@inline(.always)`, so
   `inline-parametric` keeps the call before elaboration**
 

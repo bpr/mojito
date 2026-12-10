@@ -4636,9 +4636,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   attribute with `mlir::is_fastmath_attribute` and recording it on the op
   (`comptime_validation::mlir_attribute` rejects a misspelled
   `#pop.fmf<…>` where it is written). Concrete dead-symbol elimination
-  (`eliminate_dead_concrete_symbols`) keeps a live struct's methods but
-  not one whose signature has no LLVM type (`runs_only_at_compile_time`),
-  which only the comptime interpreter ran.
+  (`eliminate_dead_concrete_symbols`) keeps a method only where something
+  names it, so such a method, which only the comptime interpreter ran,
+  leaves the concrete program (R1939).
 - Upstream's `` __mlir_type.`!kgen.target` `` is `TyKind::KgenTarget`
   (displayed `types::KGEN_TARGET_TYPE_SPELLING`, listed in
   `types::has_no_llvm_type`), and its values are `CtValue::KgenTarget`

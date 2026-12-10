@@ -16,7 +16,6 @@ use mojito_mir::mir::{
     SymbolTable, destroyed_structs, entry_roots, relocated_structs,
 };
 use mojito_symbol::symbol::{OV_SEP, split_method_symbol};
-use mojito_types::types::has_no_llvm_type;
 use std::collections::{HashMap, HashSet};
 
 /// The pass, under upstream's flag spelling.
@@ -53,12 +52,12 @@ pub fn eliminate_dead_symbols(program: &mut MirProgram, exports: &[String]) {
 
 /// [`eliminate_dead_symbols`] over the elaborator's concrete output.
 ///
-/// Every call there names its callee, so a constructor or an overload
-/// nothing names goes, as upstream removes any symbol nothing references.
-/// A live struct keeps its other methods and the constructors its member
-/// table names, which the backends run with no call naming them, but not a
-/// method only the comptime interpreter runs, whose signature has no LLVM
-/// type.
+/// Every call there names its callee, so a method, a constructor, or an
+/// overload nothing names goes, as upstream's `EliminateDeadSymbols` after
+/// elaboration removes any symbol nothing references. A live struct keeps
+/// only the lifecycle members its member table names that a live body's
+/// drops, copies, and moves run with no call naming them, the one lookup
+/// by type the backends make.
 pub fn eliminate_dead_concrete_symbols(program: &mut MirProgram, exports: &[String]) {
     eliminate(program, exports, Resolution::Concrete);
 }
@@ -68,9 +67,9 @@ pub fn eliminate_dead_concrete_symbols(program: &mut MirProgram, exports: &[Stri
 enum Resolution {
     /// The elaborator resolves a generic body's calls by overload family
     /// and by type, so a live function keeps its family and a live struct
-    /// its constructors.
+    /// its methods.
     Generic,
-    /// Every call names its callee.
+    /// Every call names its callee, so a live struct reaches no method.
     Concrete,
 }
 
@@ -121,7 +120,8 @@ struct Symbols<'p> {
     structs: HashMap<&'p str, &'p MirStructDeclaration>,
     /// Every own function and struct name: what a use may name.
     table: SymbolTable<'p>,
-    /// Each own struct's methods but its lifecycle members.
+    /// Each own struct's methods but its lifecycle members, which a live
+    /// struct reaches before elaboration.
     methods: HashMap<&'p str, Vec<&'p str>>,
     /// Each own struct's destructor, copy, and move constructors, by the
     /// struct and the member's name, as its member table names them.
@@ -169,13 +169,12 @@ impl<'p> Symbols<'p> {
         let mut methods: HashMap<_, Vec<_>> = HashMap::new();
         let mut families: HashMap<_, Vec<_>> = HashMap::new();
         let mut nested: HashMap<_, Vec<_>> = HashMap::new();
-        for (name, function) in &program.functions {
+        for (name, _) in &program.functions {
             let name = name.as_str();
-            if let Some((owner, method)) = split_method_symbol(name)
+            if resolution == Resolution::Generic
+                && let Some((owner, _)) = split_method_symbol(name)
                 && structs.contains_key(owner)
                 && !members.contains(name)
-                && (resolution == Resolution::Generic
-                    || !(is_constructor(method) || runs_only_at_compile_time(function)))
             {
                 methods.entry(owner).or_default().push(name);
             }
@@ -283,25 +282,6 @@ impl<'p> Symbols<'p> {
             .iter()
             .filter_map(move |&member| self.lifecycle.get(&(owner, member)).copied())
     }
-}
-
-/// Whether the struct method `method` is a constructor, under any
-/// overload or instance qualifier.
-fn is_constructor(method: &str) -> bool {
-    method.split('$').next() == Some("__init__")
-}
-
-/// Whether `function`'s signature mentions a type with no LLVM type (a
-/// `!kgen.deferred` result, such as `FastMathFlag._mlir_attr`'s): only the
-/// comptime interpreter runs it, so its struct's liveness does not keep it,
-/// as upstream's elaborator emits no such instance into the compiled
-/// module.
-fn runs_only_at_compile_time(function: &MirFunction) -> bool {
-    function
-        .param_types
-        .iter()
-        .chain(function.ret_ty.iter())
-        .any(|ty| mojito_types::types::mentions(ty, &|ty| has_no_llvm_type(ty.kind())))
 }
 
 /// The overload family `name` belongs to: its spelling before the overload

@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The concrete `eliminate-dead-symbols` keeps a struct method only where
+  something names it, as upstream's `EliminateDeadSymbols` removes any
+  symbol nothing references, so a method `automatic-inline` inlined into
+  every caller leaves the concrete program though its struct stays live
+  (R1939). A live struct still keeps the destructor, copy, and move
+  constructors its live bodies' drops, copies, and moves run.
+
 - `mir::verify` rejects a call naming a declared struct, and a converted
   default whose constructor target names one, as an unresolved
   construction, replacing the elaborator's rejection; the elaborator no

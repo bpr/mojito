@@ -5072,6 +5072,31 @@ fn automatic_inline_inlines_an_undecorated_capturing_nested_def() {
 }
 
 #[test]
+fn concrete_dead_symbols_removes_an_inlined_method_of_a_live_struct() {
+    // `P` stays live through `show`'s parameter, but the `get` that
+    // `automatic-inline` inlined into `main` is named by nothing, so the
+    // concrete `eliminate-dead-symbols` removes it, as upstream's
+    // `EliminateDeadSymbols` removes any symbol nothing references.
+    let source = "@fieldwise_init\nstruct P(Copyable):\n    var x: Int\n\n    def get(self) -> Int:\n        return self.x + 1\n\n@no_inline\ndef show(p: P):\n    print(p.x)\n\ndef main():\n    var p = P(3)\n    print(p.get())\n    show(p)\n";
+    let compiler = Compiler::default();
+    let program = compiler
+        .compile_source(
+            source,
+            std::path::Path::new("/tmp/mojito_dead_inlined_method.mojo"),
+        )
+        .expect("compile the inlined method");
+    assert_eq!(compiler.execute(&program).expect("run").output, "4\n3\n");
+    let functions = &program.concrete_mir().expect("elaborate").program.functions;
+    assert!(functions.iter().any(|(name, _)| name == "show"));
+    let methods: Vec<_> = functions
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| name.starts_with("P."))
+        .collect();
+    assert_eq!(methods, Vec::<&str>::new());
+}
+
+#[test]
 fn automatic_inline_prices_a_call_location_as_the_pin() {
     // Upstream's `kgen.source_loc` gives `(line, column, file)` as three
     // results, and the pin's count leaves the op out beyond the
