@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The `copy` method synthesized for a `Copyable` struct is
+  `@inline(.always)`, as upstream's `Copyable.copy` default is, so
+  `inline-parametric` inlines a generic struct's `.copy()` before
+  elaboration instead of keeping a call whose receiver type reads the
+  generator's parameters (R1275).
+
 - The concrete `eliminate-dead-symbols` keeps a struct method only where
   something names it, as upstream's `EliminateDeadSymbols` removes any
   symbol nothing references, so a method `automatic-inline` inlined into

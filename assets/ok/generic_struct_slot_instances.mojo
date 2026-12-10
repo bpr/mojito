@@ -6,8 +6,11 @@
 # an `@always_inline` constructor then leaves no read of the generator's
 # parameter, so `plain_nested[1/2/4]` is one instance, as on the pin; so is
 # `outer_nested`, whose `Outer[n]` holds an `Arr[n]` and splits over two
-# rounds. A trivially register-passable `V[n]` copies as its value, and a
-# `P[Int]` over a field `T` splits at its argument.
+# rounds. `copied_nested`'s `Held[n]` stores `arr.copy()`, the synthesized
+# `Copyable.copy` default, which is `@inline(.always)` as upstream's, so it
+# inlines before elaboration and is one instance too. A trivially
+# register-passable `V[n]` copies as its value, and a `P[Int]` over a field
+# `T` splits at its argument.
 # A slot over the generator's `n` whose construction asserts nothing: a
 # `SIMD[dt, n]` construction checks its width, which keeps `n` read.
 @fieldwise_init
@@ -30,6 +33,16 @@ struct Outer[n: Int](Copyable, Movable):
     @always_inline
     def __init__(out self, var arr: Arr[Self.n], k: Int):
         self.arr = arr^
+        self.k = k
+
+
+struct Held[n: Int](Copyable, Movable):
+    var arr: Arr[Self.n]
+    var k: Int
+
+    @always_inline
+    def __init__(out self, arr: Arr[Self.n], k: Int):
+        self.arr = arr.copy()
         self.k = k
 
 
@@ -60,6 +73,13 @@ def outer_nested[n: Int](y: Int) -> Int:
     return inner(Outer[n](Arr[n](Lane[n](3)), 5), y)
 
 
+def copied_nested[n: Int](y: Int) -> Int:
+    def inner(h: Held[n], y: Int) -> Int:
+        return y * 3
+
+    return inner(Held[n](Arr[n](Lane[n](3)), 5), y)
+
+
 def lanes_sum[n: Int](y: Int32) -> Int32:
     var v = V[n](SIMD[DType.int32, n](y))
     var w = v
@@ -75,5 +95,6 @@ def concrete() -> Int:
 def main():
     print(plain_nested[1](1), plain_nested[2](2), plain_nested[4](3))
     print(outer_nested[1](1), outer_nested[2](2), outer_nested[4](3))
+    print(copied_nested[1](1), copied_nested[2](2), copied_nested[4](3))
     print(lanes_sum[4](3), lanes_sum[8](2))
     print(concrete())

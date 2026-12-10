@@ -4390,6 +4390,8 @@ fn generic_struct_slots_leave_the_instance_key() {
         ("plain_nested$inner", 1),
         ("outer_nested", 1),
         ("outer_nested$inner", 1),
+        ("copied_nested", 1),
+        ("copied_nested$inner", 1),
         ("lanes_sum", 2),
     ] {
         assert_eq!(instances(template), count, "instances of `{template}`");

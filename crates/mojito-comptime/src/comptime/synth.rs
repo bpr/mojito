@@ -10,8 +10,8 @@ use mojito_ast::lang_items::LangItem;
 use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind};
 
 /// Materialize the `Copyable` trait's default `copy` method (current Mojo:
-/// `def copy(self) -> Self: return Self(copy=self)`; overriding it is not
-/// allowed). Mojito models the built-in traits structurally, so every struct
+/// `@inline(.always) def copy(self) -> Self: return Self(copy=self)`;
+/// overriding it is not allowed). Mojito models the built-in traits structurally, so every struct
 /// declaring `Copyable` — directly or through a trait refining it
 /// (`ImplicitlyCopyable`, `TrivialRegisterPassable`), whose parents the
 /// program's own trait declarations or the `installed` package's answer —
@@ -92,7 +92,7 @@ pub(super) fn synthesize_copyable_copy(
             self_origin: None,
             self_type: None,
             receiver_index: 0,
-            decorators: Vec::new(),
+            decorators: vec![inline_always(span)],
             params: Vec::new(),
             positional_only: None,
             keyword_only: None,
@@ -701,5 +701,24 @@ fn unapplied(annotation: &Expr) -> &Expr {
             unapplied(object)
         }
         _ => annotation,
+    }
+}
+
+/// Upstream's `@inline(.always)` decorator, as the parser reads it.
+fn inline_always(span: Span) -> mojito_ast::ast::Decorator {
+    let level = Expr::new(
+        ExprKind::Member {
+            object: Box::new(Expr::new(
+                ExprKind::Identifier(mojito_ast::ast::CONTEXTUAL_SENTINEL.to_string()),
+                span,
+            )),
+            field: "always".to_string(),
+        },
+        span,
+    );
+    mojito_ast::ast::Decorator {
+        path: vec!["inline".to_string()],
+        args: vec![level],
+        kwargs: Vec::new(),
     }
 }

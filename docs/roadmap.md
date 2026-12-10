@@ -319,28 +319,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on R3029, R3030, R3031.
   - Model: Fable, Planned.
 
-- [ ] **R1275 A struct's synthesized `copy` is not `@inline(.always)`, so
-  `inline-parametric` keeps the call before elaboration**
-
-  `synthesize_copyable_copy` (`mojito-comptime/src/comptime/synth.rs`)
-  gives the `copy` it adds to every `Copyable` struct no decorator, so its
-  inline level is `automatic`, where upstream's `Copyable.copy` default
-  (`std/traits/copyable.mojo`) is `@inline(.always)`.
-  - `inline-parametric` inlines only an `always`, `nodebug`, or `builtin`
-    callee before elaboration (`is_inlined_before_elaboration`), so a
-    `.copy()` of a generic struct stays a call whose receiver type reads
-    the generator's parameters.
-  - Lever: give the synthesized method upstream's `@inline(.always)`
-    decorator, then measure `benchmarks/instantiation.tsv`.
-  - Probe: `assets/ok/generic_struct_slot_instances.mojo` with `Outer`'s
-    constructor taking `arr: Arr[Self.n]` and storing `arr.copy()` keeps
-    three `outer_nested` instances, where the pin (`@no_inline` on
-    `outer_nested`, `mojo build --emit llvm`) defines one `_REMOVED_ARG`
-    instance.
-  - Found while landing R1266 (2026-10-22).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1351 `lower-arg-conventions` stores an owned argument of any size,
   where upstream leaves one over `mem-to-reg-size-limit` in memory**
 
