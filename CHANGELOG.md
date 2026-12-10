@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Splicing an `@always_inline` callee whose argument `remove-unused-params`
+  removed, because its body only passes it to a callee that ignores it, no
+  longer leaves an untyped register: retiring a lowered parameter keeps the
+  type of an entry register a call still passes, for the elaborator to drop
+  with the operand. So a statement call `forward(y)` of such a callee runs
+  on both backends (R3024).
+
 - `inline_cost` charges each splice a weight by what it leaves, where it
   charged one per splice after the first: a `None`-returning callee's
   splice and one carrying a surcharge one, a splice leaving an operation

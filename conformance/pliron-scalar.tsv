@@ -24,6 +24,7 @@ assets/ok/always_inline_builtin_parameter_fold.mojo	-	ineligible	no-scalar-entry
 assets/ok/always_inline_builtin_runtime_fold.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_builtin_self_method_fold.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_builtin_struct_static_fold.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/always_inline_forward_unused_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_lifted_parameter_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_nodebug_binders.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_nodebug_calls.mojo	-	ineligible	no-scalar-entry-shape

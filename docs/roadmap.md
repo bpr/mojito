@@ -66,23 +66,6 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3024 Splicing a `None`-returning `@always_inline` callee whose
-  argument `remove-unused-params` removed leaves an untyped register**
-
-  A statement call `H(y)` of a plain `@always_inline` `H(x: Float64)`
-  whose body only calls a `@no_inline` `sinkf(a: Float64)` that is `pass`
-  fails MIR verification after `inline-parametric` ("untyped register").
-  `sinkf`'s unused `a` is removed, and so, through it, is `H`'s `x`.
-  - Probe: `main` calling `H(1.0)` or `H(y)` fails. With `sinkf`
-    printing `a`, or with `H` returning `x`, it runs.
-  - Lever: the splice of a reduced generator (`reduced_generator`,
-    `inline_parametric/splice.rs`) with a `None` result
-    (`Returned::None`), and what `erase_removed_operands` leaves of the
-    dropped operand.
-  - Found while landing R3019 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3021 `rebind` is the checker builtin, where the pin's is a
   `builtin` library function its first run splices**
 

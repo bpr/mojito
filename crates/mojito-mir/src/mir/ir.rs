@@ -1295,7 +1295,10 @@ pub fn retire_slots(function: &mut MirFunction, retired: &BTreeSet<VarId>) {
 /// slot, and every slot above one moves down past it. A lowered body
 /// ([`MirFunction::is_lowered_only`]) has no slots: it loses each retired
 /// parameter's entry register instead, and the dead spill of each
-/// ([`crate::mir::erase_retired_spills`]).
+/// ([`crate::mir::erase_retired_spills`]). An entry register a direct call
+/// still passes for its callee's removed argument keeps its type: the
+/// call keeps that operand, with its register's type, for the elaborator
+/// to drop ([`crate::mir::with_removed_argument_forwards_erased`]).
 ///
 /// # Panics
 ///
@@ -1330,9 +1333,12 @@ pub fn retire_parameters(function: &mut MirFunction, retired: &BTreeSet<VarId>) 
             .filter_map(|&slot| function.entry_regs.get(slot as usize).copied())
             .collect();
         crate::mir::erase_retired_spills(function, &entries);
+        let reads = function_register_reads(function);
         for &slot in retired.iter().rev() {
             let reg = function.entry_regs.remove(slot as usize);
-            function.reg_types.remove(&reg.0);
+            if reads.get(reg.0 as usize) == Some(&0) {
+                function.reg_types.remove(&reg.0);
+            }
         }
     } else {
         retire(function, retired);

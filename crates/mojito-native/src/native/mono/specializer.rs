@@ -1183,7 +1183,7 @@ impl<'a> Specializer<'a> {
             },
         );
         let template = arguments.as_ref().map_or(template, |(view, _)| view);
-        let undefined_operands = arguments.as_ref().map(|(_, operands)| operands.clone());
+        let mut undefined_operands = arguments.as_ref().map(|(_, operands)| operands.clone());
         // The generator a direct call names has its unused arguments
         // removed, from its body and its declaration alike.
         let reduced = key
@@ -1197,6 +1197,19 @@ impl<'a> Specializer<'a> {
                     &template.removed_args,
                 )
             });
+        // A removed argument's entry register a call still passes keeps
+        // its type until the call drops it, as a kept operand does.
+        if let Some((view, _)) = &reduced {
+            undefined_operands.get_or_insert_with(Vec::new).extend(
+                template
+                    .entry_regs
+                    .iter()
+                    .filter(|reg| {
+                        !view.entry_regs.contains(reg) && view.reg_types.contains_key(&reg.0)
+                    })
+                    .copied(),
+            );
+        }
         let template = reduced.as_ref().map_or(template, |(view, _)| view);
         // Each call of a generator that removed a parameter passes it no
         // argument, as upstream's `RemoveUnusedParams` rewrote the call, so

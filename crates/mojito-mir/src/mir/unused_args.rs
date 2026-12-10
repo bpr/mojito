@@ -1182,4 +1182,37 @@ mod tests {
         // The read parameter's spill stays.
         assert_eq!(function.body.instrs.len(), 3);
     }
+
+    #[test]
+    fn retiring_a_forwarded_lowered_parameter_keeps_its_type() {
+        let mut function = MirFunction {
+            n_params: 1,
+            entry_regs: vec![Reg(0)],
+            param_types: vec![Ty::int()],
+            owned_params: vec![false],
+            deinit_params: vec![false],
+            ref_params: vec![false],
+            n_regs: 2,
+            reg_types: [(0, Ty::int()), (1, Ty::none())].into_iter().collect(),
+            body: MirBlock {
+                instrs: vec![MirInstr::Call {
+                    dest: Reg(1),
+                    func: crate::mir::FuncRef::named("g"),
+                    raises: None,
+                    args: vec![Reg(0)],
+                    capture_accesses: Vec::new(),
+                    param_arg_regs: Vec::new(),
+                    receiver: None,
+                    instantiated_args: Vec::new(),
+                    spread: None,
+                }],
+                term: MirTerm::Return(None),
+            },
+            ..MirFunction::default()
+        };
+        crate::mir::retire_parameters(&mut function, &BTreeSet::from([0]));
+        assert!(function.entry_regs.is_empty());
+        // The call keeps the operand for the elaborator to drop.
+        assert_eq!(function.reg_types.get(&0), Some(&Ty::int()));
+    }
 }
