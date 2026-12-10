@@ -204,24 +204,39 @@ impl Checker {
     }
 
     /// [`Self::reference_actual`], extended with upstream's temporary-lifetime
-    /// rule for borrow positions that accept an rvalue (`ref` constructor and
-    /// origin-annotated parameters, `ref` bindings): a non-place expression
-    /// materializes as an anonymous mutable owned binding — lowering stores it
-    /// in a hidden frame slot registered under the minted identity, so the
-    /// borrow roots at a real frame-local place and the temporary lives as
-    /// long as its borrower.
+    /// rule as a `ref` binding (`ref r = make()`) reads it: a non-place
+    /// expression materializes as an anonymous mutable owned binding —
+    /// lowering stores it in a hidden frame slot registered under the minted
+    /// identity, so the borrow roots at a real frame-local place and the
+    /// temporary lives as long as its borrower — and the binding owns that
+    /// temporary mutably, as the pin's `origin_of(r).mut` is `True`.
     pub(in crate::checker) fn materialized_reference_actual(
         &self,
         expr: &Expr,
     ) -> Result<mojito_types::origin::RefTy, TypeError> {
-        self.reference_actual_lending(expr, true)
+        self.reference_actual_lending(expr, true, mojito_types::origin::Mutability::Mutable)
+    }
+
+    /// The reference an argument bound to a `ref` parameter (a `ref [o]`
+    /// constructor or call parameter, a `ref self` receiver) supplies: a
+    /// place's own reference, and an rvalue's hidden materialized slot lent
+    /// immutably, before and after the slot is materialized alike. The pin
+    /// never lends an rvalue mutably to an argument: `Span(List(…))` is
+    /// `mut=False`, and a clause demanding a mutable reference rejects it
+    /// ("cannot bind an `RValue` to a reference").
+    pub(in crate::checker) fn argument_reference_actual(
+        &self,
+        expr: &Expr,
+    ) -> Result<mojito_types::origin::RefTy, TypeError> {
+        self.reference_actual_lending(expr, true, mojito_types::origin::Mutability::Immutable)
     }
 
     /// The reference a method's `ref[...] self` clause checks its receiver
-    /// as: [`Self::materialized_reference_actual`], except that an owned
+    /// as: [`Self::argument_reference_actual`], except that an owned
     /// temporary receiver raises its hidden slot's lend to mutable only under
     /// a clause that demands a mutable receiver, so a read receiver keeps
-    /// lending its slot immutably.
+    /// lending its slot immutably. The rvalue itself is lent immutably
+    /// either way.
     pub(in crate::checker) fn receiver_reference_actual(
         &self,
         object: &Expr,
@@ -231,23 +246,23 @@ impl Checker {
             signature.mutability,
             mojito_types::origin::SigMutability::Mutable
         );
-        self.reference_actual_lending(object, mutable)
+        self.reference_actual_lending(object, mutable, mojito_types::origin::Mutability::Immutable)
     }
 
     /// The reference the call's one solve reads for an argument bound to a
     /// `ref` clause naming a declared origin binder: a place's own
     /// reference, and an rvalue's hidden materialized slot, lent immutably
-    /// unless the clause demands a mutable reference, as the pin binds
-    /// `o.mut` to `False` for `S().peek()` and `by(S())`. A read of a
-    /// compile-time binding lends the slot its parameter constant
-    /// materializes into, the one the argument's own check reads
-    /// ([`Self::parameter_constant_reference`]).
+    /// ([`Self::receiver_reference_actual`]), as the pin binds `o.mut` to
+    /// `False` for `S().peek()` and `by(S())` and rejects a clause that
+    /// demands a mutable one. A read of a compile-time binding lends the
+    /// slot its parameter constant materializes into, the one the
+    /// argument's own check reads ([`Self::parameter_constant_reference`]).
     pub(in crate::checker) fn solving_reference_actual(
         &self,
         expr: &Expr,
         signature: &mojito_types::origin::RefSig,
     ) -> Option<mojito_types::origin::RefTy> {
-        use mojito_types::origin::{Mutability, Origin, RefTy, SigMutability};
+        use mojito_types::origin::{Origin, RefTy};
         // A `ref[o]` binding of the enclosing signature lends `o` itself
         // (`self.ptr()` in a `ref[origin] self` body).
         if let Some((id, mutability)) = self.clause_bound_place(expr) {
@@ -266,16 +281,7 @@ impl Checker {
                 ..reference
             });
         }
-        if let Some(reference) = self.parameter_constant_reference(expr) {
-            return reference.ok();
-        }
-        self.reference_actual(expr).ok().or_else(|| {
-            let mut reference = self.receiver_reference_actual(expr, signature).ok()?;
-            if !matches!(signature.mutability, SigMutability::Mutable) {
-                reference.mutability = Mutability::Immutable;
-            }
-            Some(reference)
-        })
+        self.receiver_reference_actual(expr, signature).ok()
     }
 
     /// The place a borrow of a non-place expression lends, as upstream's
@@ -1136,15 +1142,18 @@ impl Checker {
             if self.lookup_owner(name).is_some_and(|owner| self.comptime_binding_owners.contains(&owner)))
     }
 
-    /// [`Self::materialized_reference_actual`] with a non-place expression's
-    /// hidden slot lent mutably only when `lend_mutably`; the temporary
-    /// itself is an owned, mutable rvalue either way.
+    /// [`Self::reference_actual`] with a non-place expression materialized
+    /// into its hidden slot, lent mutably only when `lend_mutably`, and an
+    /// rvalue's reference (the slot minted for the expression or for its
+    /// field chain's root) reported at `rvalue`, whether or not the slot is
+    /// materialized yet.
     fn reference_actual_lending(
         &self,
         expr: &Expr,
         lend_mutably: bool,
+        rvalue: mojito_types::origin::Mutability,
     ) -> Result<mojito_types::origin::RefTy, TypeError> {
-        use mojito_types::origin::{Mutability, Origin, RefTy};
+        use mojito_types::origin::{Origin, RefTy};
         if let Some(reference) = self.parameter_constant_reference(expr) {
             return reference;
         }
@@ -1156,12 +1165,38 @@ impl Checker {
                 Ok(RefTy {
                     referent,
                     origin: Origin::Place(self.materialize_borrow_place(expr, lend_mutably)?),
-                    mutability: Mutability::Mutable,
+                    mutability: rvalue,
                     address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
                 })
             }
+            Ok(mut reference)
+                if matches!(&reference.origin, Origin::Place(place)
+                    if self.rvalue_slot(expr) == Some(place.root)) =>
+            {
+                reference.mutability = rvalue;
+                Ok(reference)
+            }
             other => other,
         }
+    }
+
+    /// The hidden slot minted for the rvalue `expr` reads: the fresh
+    /// temporary itself, or the root of a field chain over one (`V(1).xs`).
+    /// Read from the minted-slot table, which a probe's rollback keeps, so a
+    /// solve's reading and the committed one agree.
+    fn rvalue_slot(&self, expr: &Expr) -> Option<mojito_types::origin::OwnerId> {
+        let spelled = self.spelled_construction(expr);
+        let expr = spelled.as_ref().unwrap_or(expr);
+        let root = self
+            .temporary_field_chain(expr)
+            .map_or(expr, |(root, _)| root);
+        if !is_fresh_temporary(root) {
+            return None;
+        }
+        self.temporary_owners
+            .borrow()
+            .get(&root.source_span())
+            .copied()
     }
 
     /// The reference result of the `Pointer.__getitem__` a pointer

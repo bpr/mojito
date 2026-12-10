@@ -1371,7 +1371,7 @@ impl Checker {
         self.returned_reference_parameter_origin(expression)
             .map(|origin| (origin, None))
             .or_else(|| {
-                self.materialized_reference_actual(expression)
+                self.argument_reference_actual(expression)
                     .ok()
                     .map(|reference| (reference.origin, Some(reference.mutability)))
             })

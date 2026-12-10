@@ -55,7 +55,12 @@ arguments, error, and source passing, as upstream's
 `emitImplicitConversionToType` emits the constructor's call, where it was
 nine adjustments on the operand (R2710). A temporary a borrow holds in a
 hidden slot is a node too, `ImplicitOp::MaterializeTemporary` wrapping the
-held value, where its owner rode on eight adjustments (R2711). A copy of
+held value, where its owner rode on eight adjustments (R2711). An rvalue
+lent to a `ref` argument or receiver is lent immutably, before and after
+its slot is materialized, so a `Span` over a temporary `List` or display
+is `mut=False` at run time and as a compile-time argument, and a store
+through it is rejected, as at the pin; a `ref` binding owns its temporary
+mutably (R3036). A copy of
 a place into an owning context, a borrow of a place, and a compile-time
 initializer's uncopied load are nodes as well, `ImplicitOp::Copy`,
 `ImplicitOp::Borrow`, and `ImplicitOp::LoadNoCopy`, as upstream's

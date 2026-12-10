@@ -1542,6 +1542,7 @@ assets/ok/span_iteration.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_move_use.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_mutable_converts_to_immutable_view.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_of_list_survives_clear.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/span_over_temporary_immutable.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_parameter_from_list_display.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_pointer_construction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_temp_method_argument.mojo	-	ineligible	no-scalar-entry-shape

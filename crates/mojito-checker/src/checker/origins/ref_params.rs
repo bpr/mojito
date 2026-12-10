@@ -750,8 +750,7 @@ impl Checker {
                                     mojito_ast::call::ArgSlot::Default => continue,
                                 };
                                 if refs.get(index).is_some_and(Option::is_some) {
-                                    if let Ok(reference) =
-                                        self.materialized_reference_actual(argument)
+                                    if let Ok(reference) = self.argument_reference_actual(argument)
                                     {
                                         append_unique(&mut result, [reference.origin]);
                                     }

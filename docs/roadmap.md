@@ -4688,44 +4688,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3036 A compile-time `Span` over a construction temporary solves
-  its `_` origin mutable, so its own immutable type no longer matches**
-
-  At the pin `def g[c: Span[Int, _]]()` called as
-  `g[Span(List[Int](4, 5, 6, __list_literal__=None))]()` prints `3 5`.
-  Mojito reports "type mismatch for value parameter 'c': expected
-  Span[Int], found Span[Int]".
-  - The call's solve (`resolve_call_params` → `bracket_origin_places`)
-    types the argument first, inside a probe, and gets `Span[mut=True,
-    Place(t)]` over the `List(...)` temporary's owner `t`. Every later
-    typing (`compile_time_argument_ty`, the value-parameter arm of
-    `resolve_param_arg`) gets `Span[mut=False, Place(t)]`.
-  - Cause, read from the code (the owner reading was measured, the
-    branch was not instrumented): `Span.__init__(out self, ref
-    [Self.origin] list: List[Self.T],
-    /)` binds `origin` through `reference_argument` →
-    `materialized_reference_actual` → `reference_actual_lending`. Before
-    the temporary is materialized, that function's non-place branch
-    returns `Mutability::Mutable`. Once it is materialized,
-    `reference_actual` finds the place and returns
-    `owner_reference_mutability(t)`, which is `Immutable`.
-  - Lever: make both typings agree on the pin's rule, which
-    `solving_reference_actual` already states: an rvalue's hidden slot is
-    lent immutably unless the clause demands a mutable reference
-    (`S().peek()`, `by(S())` bind `o.mut = False`). Every caller of
-    `materialized_reference_actual` is a site (`reflection.rs`,
-    `receiver_effects.rs` twice, `statements.rs`, `ref_params.rs`,
-    `solve.rs`, `construct.rs`). Do not loosen `coerces_by_origins` to
-    accept the mismatch.
-  - Probe: `target/probes/r3029/src/span_param2.mojo` (the call above).
-  - Probe: `assets/ok/span_from_array.mojo` (`g[Span([4, 5, 6])]()`) and
-    `assets/ok/comptime_parameter_sibling_mut_binder.mojo`
-    (`mutable[Span([4, 5, 6])]()`) fail the same way once R3029 spells a
-    `List` display as `List(…, __list_literal__=None)`; they run today.
-  - Found while landing R3029 (2026-12-10).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2949 A call concatenating an unpacked pack into a `mut` pack
   checks neither its mutability nor its aliasing**
 
@@ -8397,6 +8359,11 @@ Track: `divergences`.
     call result (`ref r = make().n`, `ref q = make_vector().length`)
     already rejects, in the `RefDecl` arm, as a register-passable
     `MlirOpKind::ParamMember`.
+  - Probe: `ref s = Span(List[Int](1, 2, __list_literal__=None))` runs and
+    prints `s.mut` as `False`, where the pin rejects it: "value of type
+    'Span[…]' doesn't have a memory origin in 'ref' binding". The parameter
+    read form is already rejected
+    (`assets/type_error/span_ref_binding_register_passable.mojo`).
   - Ledger name: `ref-binding-register-value`.
   - Depends on R54, which wants the same fallback to materialize a literal
     for a `ref` parameter: the two must agree on what it may materialize.

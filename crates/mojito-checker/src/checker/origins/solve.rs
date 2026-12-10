@@ -350,7 +350,7 @@ impl Checker {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            let actual = self.materialized_reference_actual(expression)?;
+            let actual = self.argument_reference_actual(expression)?;
             check_ref_actual(signature, &actual, index).map_err(|error| match error {
                 TypeError::RefMutabilityMismatch { .. } => {
                     TypeError::ImmutableBinding("reference argument".to_string())

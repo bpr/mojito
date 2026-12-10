@@ -156,7 +156,7 @@ impl Checker {
         Ok(
             if resolved.self_convention == Some(ArgConvention::Ref)
                 && (resolved.ref_return.is_none()
-                    || self.materialized_reference_actual(object)?.mutability
+                    || self.argument_reference_actual(object)?.mutability
                         != mojito_types::origin::Mutability::Mutable)
             {
                 Some(ArgConvention::Imm)
@@ -513,7 +513,7 @@ impl Checker {
         // anonymous owned binding, as a temporary bound to a `ref`
         // parameter does: the result borrows that frame-local slot and
         // the temporary lives as long as the statement that chains on it.
-        let self_reference = self.materialized_reference_actual(object)?;
+        let self_reference = self.argument_reference_actual(object)?;
         let declared =
             self.bind_sig_pack_origin(&signature.origin, &resolved.positional_overflow, args)?;
         let origin =

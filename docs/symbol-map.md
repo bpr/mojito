@@ -1610,7 +1610,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   over the `field_types()` node, viewed through `opaque_element`).
   `infer_reflected_field_ref` types `field_ref[idx](s)` as upstream's
   static method returning `ref[s]` the field: the argument binds through
-  `materialized_reference_actual`, the result is a reference result with
+  `argument_reference_actual` (an rvalue lent immutably), the result is a reference result with
   the argument's origin and mutability, and beside it
   `NodeFacts::reflected_field` (`ReflectedFieldStep`) records the field's
   name once `reflected_fields` gives the subject's fields and the index

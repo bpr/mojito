@@ -1470,8 +1470,9 @@ deduces the clause's binders (`ref[o] self`, `ref[_, a] self`) from the
 reference the receiver lends beside the arguments', and
 `Checker::check_receiver_ref` checks the receiver against it
 (`receiver_reference_actual`: a temporary receiver's hidden slot is lent
-mutably only under a mutable clause, so a read clause's `o` binds an
-immutable origin, as at the pin); a
+mutably only under a mutable clause, and the rvalue itself is lent
+immutably either way, so a read clause's `o` binds an immutable origin
+and a mutable clause rejects it, as at the pin); a
 compiler builtin's binder
 (`applied_type`'s collection, pointer, `SIMD`, and storage types,
 `external_call`, `reflect`, the `Variant` storage methods, the
@@ -2300,7 +2301,10 @@ against its own element.
 
 Temporaries borrow for their statement through three anchors. A temporary
 receiver of a `ref[self]`-returning method is materialized like a temporary
-bound to a `ref` parameter (`materialized_reference_actual`, which records
+bound to a `ref` parameter (`argument_reference_actual`, which lends the
+rvalue immutably, before and after its slot is materialized, as the pin's
+`Span(List(…))` is `mut=False`; a `ref` binding's
+`materialized_reference_actual` owns it mutably; both record
 the slot as `NodeFacts::materialized_temporary` whatever other operation
 the occurrence carries; the seal wraps the occurrence's value, under any
 conversion of it, in an `ImplicitOp::MaterializeTemporary { owner, mutable }`
@@ -7020,7 +7024,7 @@ contributing arguments all carry one binder). A `ref[o]` over the callee's
 own `o: Origin[mut=m]`, the implicit pair included, binds in the call's one
 solve instead: `reference_solve_pair` reads the argument as the `!lit.ref`
 it lends (`solving_reference_actual`: a temporary lends its materialized
-slot, immutably unless the clause is `mut`), so `o` binds to its place and
+slot immutably, whatever the clause), so `o` binds to its place and
 `m` to its capability, which the
 recorded arguments carry, and the body's handle carries `o`'s `mut=`
 binder `m` as its `Mutability::Param` (`register_reference_binder`). A write through it

@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An rvalue bound to a `ref` argument or receiver is lent immutably both
+  before and after its hidden slot is materialized, as at the pin. A
+  compile-time `Span` over a construction temporary,
+  `g[Span(List[Int](4, 5, 6, __list_literal__=None))]()`, no longer
+  fails with "expected Span[Int], found Span[Int]". `Span(List(…))` and
+  `Span([…])` are now `mut=False` (they printed `True`), and a store
+  through such a view is rejected instead of running or failing MIR
+  verification (R3036).
 - An overloaded method or constructor types a display argument at each
   candidate's own parameter, as upstream converts a literal at each
   candidate's parameter type: the construction spelled for the display is

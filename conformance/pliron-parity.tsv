@@ -1543,6 +1543,7 @@ assets/ok/span_iteration.mojo	main	exe-differential	sanitized
 assets/ok/span_move_use.mojo	main	exe-differential	sanitized
 assets/ok/span_mutable_converts_to_immutable_view.mojo	main	exe-differential	sanitized
 assets/ok/span_of_list_survives_clear.mojo	main	exe-differential	sanitized
+assets/ok/span_over_temporary_immutable.mojo	main	exe-differential	sanitized
 assets/ok/span_parameter_from_list_display.mojo	main	exe-differential	sanitized
 assets/ok/span_pointer_construction.mojo	main	exe-differential	sanitized
 assets/ok/span_temp_method_argument.mojo	main	exe-differential	sanitized

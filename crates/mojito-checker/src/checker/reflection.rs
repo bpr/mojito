@@ -453,7 +453,7 @@ impl Checker {
             let ty = self.reflection_list_get(&list, &index)?;
             (ReflectedFieldStep::At(index), ty)
         };
-        let actual = self.materialized_reference_actual(argument)?;
+        let actual = self.argument_reference_actual(argument)?;
         if actual.referent != *subject {
             return Err(TypeError::BadCall {
                 func: "field_ref".to_string(),
