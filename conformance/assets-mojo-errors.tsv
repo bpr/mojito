@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1501
+# swept-count	1507
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -362,6 +362,8 @@ assets/type_error/always_inline_arm_field_read_priced_inlined.mojo	compile-rejec
 assets/type_error/always_inline_arm_field_read_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_binder_count_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_binder_count_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_bool_operator_splice_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_bool_operator_splice_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_builtin_arithmetic_fold_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'S[(v + w)]' value to 'S[(v * w)]'
 assets/type_error/always_inline_builtin_collector_argument.mojo	compile-reject	agree	error: '@always_inline("builtin")' does not support MLIR operation lit.ref.immut
 assets/type_error/always_inline_builtin_fieldwise_construction.mojo	compile-reject	agree	error: '@always_inline("builtin")' only supports calls to other '@always_inline("builtin")' functions
@@ -399,6 +401,8 @@ assets/type_error/always_inline_eq_condition_priced_inlined.mojo	compile-reject	
 assets/type_error/always_inline_eq_condition_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_equal_cases_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_equal_cases_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_forwarding_splice_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_forwarding_splice_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_fresh_splice_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_fresh_splice_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_generic_initializer_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
@@ -422,6 +426,8 @@ assets/type_error/always_inline_register_result_priced_inlined.mojo	compile-reje
 assets/type_error/always_inline_register_result_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_simd_comparison_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_simd_comparison_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_value_return_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/always_inline_value_return_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/and_or_operand_needs_boolable.mojo	compile-reject	agree	error: 'NoTruth' does not implement the '__bool__' method
 assets/type_error/anytype_no_len.mojo	compile-reject	agree	error: no matching function in call to 'len'
 assets/type_error/application_struct_parameter_identity.mojo	compile-reject	agree	error: cannot implicitly convert 'SIMD[.int8, mylen(Foo(n))]' value to 'SIMD[.int8, n]'

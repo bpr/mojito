@@ -391,19 +391,15 @@ fn inline_direct_call(
     } else {
         result_of(callee)
     };
-    let mut splice = fresh_splice(
-        (generator, callee),
+    let register_result = result_ty
+        .as_ref()
+        .filter(|ty| out.is_some() && declarations.register_passable(ty));
+    let splice = fresh_splice(
+        (generator, callee, declarations),
         (&addresses, &removed_addresses),
         &map,
-        result,
+        (result, register_result),
     );
-    if let Some((allocation, _)) = &out
-        && result_ty
-            .as_ref()
-            .is_some_and(|ty| declarations.register_passable(ty))
-    {
-        splice.register_results.push(*allocation);
-    }
     let mut blocks = callee.body.clone();
     mark_spliced_asserts(&mut blocks);
     if let Some((slot, storage)) = error {
@@ -559,38 +555,30 @@ fn inline_direct_call(
 /// address only a splice took and dropped, nor for its loads and stores
 /// ([`untouched_slots`]), nor for a register-passable initializer result
 /// a splice built and its traffic ([`register_results`]).
+///
+/// Before elaboration, cleaned or not, a body returning a value costs one
+/// less, and a `comptime assert` on a condition still naming a parameter
+/// ([`open_condition`]) one: the pin counts `return x` one below `pass`,
+/// and the `kgen.param.assert` stands until elaboration resolves it.
 pub(super) fn inline_cost(
     callee: &MirFunction,
     declarations: &MirDeclarations,
     elaborated: bool,
 ) -> usize {
-    let mut facts = BodyFacts {
-        elaborated,
-        fresh: !elaborated && !callee.fresh_splices.is_empty(),
-        ..BodyFacts::default()
-    };
-    source_loc_values(&callee.body, &mut facts.located);
-    read_registers(&callee.body, &mut facts.reads);
-    let mut error_slots: Vec<Reg> = callee
-        .error_slot
-        .and_then(ErrorSlot::address)
-        .into_iter()
-        .collect();
-    handler_error_slots(&callee.body, &mut error_slots);
-    allocation_addresses(&callee.body, callee, &error_slots, &mut facts);
-    facts.error_slots = error_slots.iter().map(|slot| slot.0).collect();
-    in_place_results(&callee.body, (callee, declarations), &mut facts.in_place);
-    if facts.fresh {
-        untouched_slots(callee, &mut facts);
-        register_results(callee, &mut facts);
-    }
+    let facts = body_facts(
+        callee,
+        declarations,
+        (elaborated, !elaborated && !callee.fresh_splices.is_empty()),
+        None,
+    );
     let error_returns = error_returns(&callee.body);
     let fresh = if facts.fresh {
         fresh_surcharge(callee)
     } else {
         0
     };
-    fresh
+    let value_offset = usize::from(!elaborated && result_of(callee) == Returned::Value);
+    (fresh
         + block_cost(
             &callee.body,
             (callee, declarations),
@@ -606,7 +594,8 @@ pub(super) fn inline_cost(
                     + usize::from(callee.ret_ty.as_ref().is_some_and(|ty| !ty.is_none_type()))
                     + exit_flags(&callee.body, error_returns)
             }
-        }
+        })
+    .saturating_sub(value_offset)
 }
 
 /// Mark each `comptime assert` of `block`, a callee's body being spliced,
@@ -630,9 +619,9 @@ fn mark_spliced_asserts(block: &mut MirBlock) {
 /// `removed` each address the call passed for an argument
 /// `remove-unused-params` removed.
 ///
-/// Its surcharge is its own splices' surcharges, but not the count
-/// [`fresh_surcharge`] gives a body for its further splices, as the pin's
-/// count of a callee's own nested splices is that of their cleaned code
+/// Its surcharge is its own splices' surcharges, but not the weights
+/// [`fresh_surcharge`] gives a body's own splices, as the pin's count of
+/// a callee's own nested splices is that of their cleaned code
 /// (`W(W(a).v).v` over a `builtin` callee costs what one `W` does), but
 /// for one more per splice of a `None`-returning callee into a callee
 /// itself returning `None`, which the pin counts as it does a further
@@ -645,13 +634,17 @@ fn mark_spliced_asserts(block: &mut MirBlock) {
 /// into place. It touches each address the callee loads or stores
 /// through, and drops each other one it takes, beside those its own fresh
 /// splices touched and dropped, and keeps its own splices'
-/// [`FreshSplice::register_results`]. `result` is what the call takes of
-/// the callee's exit.
+/// [`FreshSplice::register_results`], beside the caller's allocation for
+/// `register_result`, the type of a register-passable initializer result.
+/// It records whether the spliced code leaves an operation
+/// ([`leaves_operation`]), whether that result stays a `!kgen.struct`,
+/// and the constants the code holds, its own splices' included. `result`
+/// is what the call takes of the callee's exit.
 fn fresh_splice(
-    (generator, callee): (&MirFunction, &MirFunction),
+    (generator, callee, declarations): (&MirFunction, &MirFunction, &MirDeclarations),
     (addresses, removed): (&[(Reg, Reg, bool)], &[Reg]),
     map: &[Reg],
-    result: Returned,
+    (result, register_result): (Returned, Option<&Ty>),
 ) -> FreshSplice {
     let mut aliases: HashMap<u32, u32> = addresses
         .iter()
@@ -685,11 +678,13 @@ fn fresh_splice(
     let held = |bound: &[&(Reg, Reg, bool)]| -> Vec<Reg> {
         bound.iter().map(|(_, held, _)| *held).collect()
     };
-    let out_self = addresses
-        .iter()
-        .find(|(_, _, out)| *out)
+    let out = addresses.iter().find(|(_, _, out)| *out);
+    let out_self = out
         .and_then(|(entry, _, _)| callee.entry_regs.iter().position(|reg| reg == entry))
         .and_then(|at| generator.entry_regs.get(at).copied());
+    let result_storage = out.filter(|_| register_result.is_some());
+    let mut constants = Vec::new();
+    constant_keys(&callee.body, &mut constants);
     let returns_none = result == Returned::None;
     let nested_surcharge: usize = callee
         .fresh_splices
@@ -698,7 +693,14 @@ fn fresh_splice(
         .sum();
     FreshSplice {
         surcharge: nested_surcharge + binder_rebinds(generator, out_self) + computed_writes,
-        register_results: nested(|splice| &splice.register_results),
+        register_results: [
+            nested(|splice| &splice.register_results),
+            result_storage
+                .map(|(_, held, _)| *held)
+                .into_iter()
+                .collect(),
+        ]
+        .concat(),
         touched: [held(&touched), nested(|splice| &splice.touched)].concat(),
         dropped: [
             held(&dropped),
@@ -707,6 +709,44 @@ fn fresh_splice(
         ]
         .concat(),
         returns_none,
+        leaves_operation: leaves_operation(
+            callee,
+            declarations,
+            result_storage.map(|(entry, _, _)| *entry),
+        ),
+        opaque_result: register_result.is_some_and(|ty| !declarations.flattened_singleton(ty)),
+        constants,
+    }
+}
+
+/// Whether `callee`'s body, spliced, holds an operation [`block_cost`]
+/// prices, beside the storage and traffic of `out_self`, its entry register
+/// for a register-passable initializer result, and of its own splices'
+/// register results ([`register_results`]).
+fn leaves_operation(
+    callee: &MirFunction,
+    declarations: &MirDeclarations,
+    out_self: Option<Reg>,
+) -> bool {
+    let facts = body_facts(callee, declarations, (false, true), out_self);
+    block_cost(
+        &callee.body,
+        (callee, declarations),
+        &facts,
+        &mut BTreeSet::new(),
+    ) > 0
+}
+
+/// Add to `out` the key [`block_cost`] counts each constant of `block` and
+/// its regions by.
+fn constant_keys(block: &MirBlock, out: &mut Vec<String>) {
+    for instruction in &block.instrs {
+        if let MirInstr::Const { k, .. } = instruction {
+            out.push(format!("{k:?}"));
+        }
+        for region in instruction_regions(instruction) {
+            constant_keys(region, out);
+        }
     }
 }
 
@@ -1365,8 +1405,11 @@ fn block_cost(
                 {
                     0
                 }
-                MirInstr::ComptimeAssert { value, message, .. } if facts.fresh => {
-                    usize::from(closed_condition(value) && !verifier_assert(message.as_ref()))
+                MirInstr::ComptimeAssert { value, message, .. } if !facts.elaborated => {
+                    usize::from(
+                        (facts.fresh && closed_condition(value) || open_condition(value))
+                            && !verifier_assert(message.as_ref()),
+                    )
                 }
                 MirInstr::StackAllocation { dest, .. } if facts.empty_lists.contains(&dest.0) => {
                     usize::from(constants.insert(NULL_REFERENCE.to_owned()))
@@ -1620,6 +1663,39 @@ struct BodyFacts {
     register_results: BTreeSet<u32>,
 }
 
+/// What [`inline_cost`] reads of `callee`'s body, `elaborated` or not and
+/// `fresh` or not ([`BodyFacts`]), `out_self` holding the entry register
+/// of a register-passable initializer result whose storage and traffic
+/// count nothing, as a fresh splice's ([`register_results`]).
+fn body_facts(
+    callee: &MirFunction,
+    declarations: &MirDeclarations,
+    (elaborated, fresh): (bool, bool),
+    out_self: Option<Reg>,
+) -> BodyFacts {
+    let mut facts = BodyFacts {
+        elaborated,
+        fresh,
+        ..BodyFacts::default()
+    };
+    source_loc_values(&callee.body, &mut facts.located);
+    read_registers(&callee.body, &mut facts.reads);
+    let mut error_slots: Vec<Reg> = callee
+        .error_slot
+        .and_then(ErrorSlot::address)
+        .into_iter()
+        .collect();
+    handler_error_slots(&callee.body, &mut error_slots);
+    allocation_addresses(&callee.body, callee, &error_slots, &mut facts);
+    facts.error_slots = error_slots.iter().map(|slot| slot.0).collect();
+    in_place_results(&callee.body, (callee, declarations), &mut facts.in_place);
+    if facts.fresh {
+        untouched_slots(callee, &mut facts);
+        register_results(callee, out_self, &mut facts);
+    }
+    facts
+}
+
 /// Add to `facts` each allocation of `block` and its regions, a register
 /// of `callee`, but the `error_slots`: one of a zero-size array of
 /// references, the array an empty `VariadicList` is built over, to
@@ -1777,20 +1853,51 @@ fn instruction_reads(instruction: &MirInstr, reg: Reg) -> bool {
 }
 
 /// What the bodies spliced into `function` since its last `mem-2-reg`
-/// cost at the pin beyond their instructions here: one for each after the
-/// first spliced into `function` itself, as the pin's count of a body's
-/// first splice matches its cleaned one and each further one holds one
-/// more operation, beside each splice's own [`FreshSplice::surcharge`].
-/// The splices a callee's own body took count nothing, but a
-/// `None`-returning one's into a `None`-returning callee
-/// ([`fresh_splice`]).
+/// cost at the pin beyond their instructions here: each splice's own
+/// [`FreshSplice::surcharge`], its [`splice_weight`], and one for each
+/// copy of a constant beyond the first that the splices left, as each
+/// uncleaned splice holds its own (`sinkb(~b)` three times costs two more
+/// than three `pop.simd.xor`s with one `true`). The splices a callee's own
+/// body took count only through its surcharge ([`fresh_splice`]).
 fn fresh_surcharge(function: &MirFunction) -> usize {
-    function.fresh_splices.len().saturating_sub(1)
-        + function
-            .fresh_splices
-            .iter()
-            .map(|splice| splice.surcharge)
-            .sum::<usize>()
+    let splices = &function.fresh_splices;
+    let trigger = splices
+        .iter()
+        .any(|splice| splice.surcharge > 0 || !splice.constants.is_empty());
+    let mut copies: HashMap<&str, usize> = HashMap::new();
+    for key in splices.iter().flat_map(|splice| &splice.constants) {
+        *copies.entry(key).or_default() += 1;
+    }
+    splices
+        .iter()
+        .map(|splice| splice.surcharge + splice_weight(splice, trigger))
+        .sum::<usize>()
+        + copies.values().map(|copies| copies - 1).sum::<usize>()
+}
+
+/// What the pin's uncleaned `splice` holds beyond its instructions here
+/// and its surcharge, given whether a `trigger` splice, one with a
+/// surcharge or a constant, shares the body, read off the pin's prices of
+/// the first `InlineParametric` round (first matching rule):
+///
+/// - a `None`-returning callee's one (`c11(x)` over a `pass` body);
+/// - one with a surcharge one (`x * x`, `ceq1(x, x)`);
+/// - one otherwise leaving an operation nothing (`~b`, `a & b`, `bcmp(a,
+///   b)` over a concrete `Bool`);
+/// - one building a register-passable initializer result that stays a
+///   `!kgen.struct` one (`V(x)`, not a `@__transparent_wrapper`);
+/// - a pure forward, which leaves nothing and returns a value it was
+///   handed (`W(x)`, `Bool(mlir_value=..)`, `b.__bool__()`), one, or
+///   nothing beside a `trigger` (`sinkf(W(x).v)` then `sinkf(x * x)` costs
+///   what `sinkf(x * x)` beside a further splice does).
+fn splice_weight(splice: &FreshSplice, trigger: bool) -> usize {
+    if splice.returns_none || splice.surcharge > 0 {
+        1
+    } else if splice.leaves_operation {
+        0
+    } else {
+        usize::from(splice.opaque_result || !trigger)
+    }
 }
 
 /// What the pin's splice of `generator`, a body generic over compile-time
@@ -1925,19 +2032,21 @@ fn untouched_slots(callee: &MirFunction, facts: &mut BodyFacts) {
 
 /// Set [`BodyFacts::register_results`] to each allocation of `callee`
 /// holding a register-passable initializer result a fresh splice built
-/// ([`FreshSplice::register_results`]), and each address into it, when
-/// the body only loads and stores through those addresses.
+/// ([`FreshSplice::register_results`]), and `out_self`, the entry register
+/// of such a result `callee` itself builds, and each address into either,
+/// when the body only loads and stores through those addresses.
 ///
 /// Upstream builds such a result as the value its initializer returns, so
 /// the pin's uncleaned splice holds neither the storage nor its traffic:
 /// `sinkf(W(x).v)` over a `@__transparent_wrapper` `W` with a `builtin`
 /// initializer costs one there, the splice's own count. An address the
 /// body passes on keeps its storage priced.
-fn register_results(callee: &MirFunction, facts: &mut BodyFacts) {
+fn register_results(callee: &MirFunction, out_self: Option<Reg>, facts: &mut BodyFacts) {
     let mut roots: HashMap<u32, u32> = callee
         .fresh_splices
         .iter()
         .flat_map(|splice| &splice.register_results)
+        .chain(&out_self)
         .map(|reg| (reg.0, reg.0))
         .collect();
     let mut escaped = BTreeSet::new();
@@ -1968,6 +2077,15 @@ fn closed_condition(value: &Const) -> bool {
         Const::Param(condition) => condition.is_closed() && condition.as_bool() != Some(false),
         _ => false,
     }
+}
+
+/// Whether the `kgen.param.assert` condition `value` still names a
+/// parameter, so no fold reaches it before elaboration and the pin's body
+/// holds it as an operation, cleaned or not (`comptime assert k < 3` and
+/// `comptime assert k < 4` in a generic `M[k]` cost one more than the
+/// first alone).
+fn open_condition(value: &Const) -> bool {
+    matches!(value, Const::Param(condition) if !condition.is_closed())
 }
 
 /// Whether an assertion carrying `message` stands for a `pop` operation's

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3023**.
+Next free ID: **R3025**.
 
 ## Ordered Work
 
@@ -66,48 +66,22 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3019 `fresh_surcharge` charges one per splice after a body's
-  first, where the pin's count depends on what the splices leave**
+- [ ] **R3024 Splicing a `None`-returning `@always_inline` callee whose
+  argument `remove-unused-params` removed leaves an untyped register**
 
-  `fresh_surcharge` (`inline_parametric/splice.rs`) charges each splice
-  into a body after its first one. The pin's count is not that: a body
-  with no splice prices one above it, and so does a body whose splices
-  include an initializer that leaves no operation beside one that does.
-  - Harness: the M/H one (R3009), `target/probes/R3017/price.py`.
-  - Probes with no splice, pin then Mojito: `return x` -1 and 0, `sinkf(x)`
-    then `return x` 0 and 1, `sinkb(mkb(x))` over a `@no_inline` `mkb` 1
-    and 2, `sinkb(not mkb(x))` 3 and 4, a `builtin` `_bchk[1]()` holding
-    only two `comptime assert`s -1 and 0, a `builtin`
-    `_dchk[DType.float64]()` likewise -1 and 0.
-  - Probes with a `Bool(mlir_value=..)` splice beside a live one, pin then
-    Mojito: `sinkb(Bool(mlir_value=ceq1(x, x)._mlir_value))` over a
-    concrete `builtin` `ceq1` 4 and 5, the same over a generic `geq1[dt]`
-    7 and 8, over `gneb[dt]` (`pop.cmp<ne>` of one parameter) 6 and 7,
-    over `geq2b[dt, w]` 9 and 10, and `sinkb(Bool(mlir_value=
-    x.eq(x)._mlir_value))` 9 and 10.
-  - Probes with a register-result splice beside a live one, pin then
-    Mojito: `sinkf(W(x).v)` then `sinkf(x * x)` 10 and 11, and the `ceq1`
-    row then `sinkf(x * x)` 14 and 15.
-  - Probes over a concrete `Bool` splice, pin then Mojito: `sinkb(~mkb(x))`
-    3 and 4, and `sinkb(cnot(mkb(x)))` and `sinkb(cinv(mkb(x)))` over
-    `builtin` `not a` and `~a` 3 and 4.
-  - Exact twins to keep: `sinkf(W(x).v)` 1, two of them 3, `sinkf(x * x)`
-    9, two of them 19.
-  - A candidate rule fits every row but the concrete `Bool` ones: the
-    count is the number of splices leaving an operation less one, or,
-    with none, the number of initializer splices less one, so a body with
-    no splice counts -1. Check it against R2057's cleaned calibration
-    before adopting it.
-  - Probes over a `None`-returning `H` (`def H(x: Float64)`, `M`
-    calling `H(x)`, `target/probes/R3018/price_none.py`), pin then
-    Mojito: `c11(x)` over a `nodebug` `pass` body 1 and 0, `_ = c6(x)` 2
-    and 1, `cas[1](x)` 3 and 2, `nc11(x)` 2 and 1, `ncas(x)` 4 and 3,
-    `nnn(x)` 2 and 1, and with no splice 0 and 0. Every row with a splice
-    is one below the pin, the mirror of the value-returning rows above.
-  - Found while landing R3015 (2026-12-09), widened while landing R3017
-    and R3018.
+  A statement call `H(y)` of a plain `@always_inline` `H(x: Float64)`
+  whose body only calls a `@no_inline` `sinkf(a: Float64)` that is `pass`
+  fails MIR verification after `inline-parametric` ("untyped register").
+  `sinkf`'s unused `a` is removed, and so, through it, is `H`'s `x`.
+  - Probe: `main` calling `H(1.0)` or `H(y)` fails. With `sinkf`
+    printing `a`, or with `H` returning `x`, it runs.
+  - Lever: the splice of a reduced generator (`reduced_generator`,
+    `inline_parametric/splice.rs`) with a `None` result
+    (`Returned::None`), and what `erase_removed_operands` leaves of the
+    dropped operand.
+  - Found while landing R3019 (2026-12-09).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3021 `rebind` is the checker builtin, where the pin's is a
   `builtin` library function its first run splices**
@@ -119,7 +93,7 @@ stores in R2866–R2874, one entry per slice of
   `MirInstr::Rebind`, so `inline_cost` sees no splice and no rebinding to
   price.
   - Harness: the M/H one (R3009), `target/probes/R3018/price.py`.
-  - Probes, pin then Mojito: `sinkf(rebind[Float64](x))` 4 and 1, a
+  - Probes, pin then Mojito: `sinkf(rebind[Float64](x))` 4 and 0, a
     concrete `nodebug` `return rebind[Float64](a)` 4 and 1, the same over
     `[dt]` 7 and 4, `rebind[Scalar[dt]](a)` 6 and 2,
     `rebind[Scalar[dt]](rebind[Float64](a))` 11 and 2, a `nodebug`
@@ -129,6 +103,9 @@ stores in R2866–R2874, one entry per slice of
     read parameter and a computed result), which fits the first three
     rows. The pair rows fit no per-`rebind` count: Mojito folds the pair
     away and the pin does not.
+  - `sinkf(rebind[Float64](x))` holds no splice in Mojito, so it prices
+    as a plain body returning a value, one below its op count. Once
+    `rebind` is spliced, `fresh_surcharge`'s weights price it.
   - Lever: declare the pin's overloads in the bundled library and retire
     `checker/rebind.rs`'s special case. R2959's probe names the
     `@__unsafe_nested_origins_read_none` decorator they carry.
@@ -162,21 +139,38 @@ stores in R2866–R2874, one entry per slice of
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R3014 A spliced `return a` of a `mut` parameter costs one more in
-  `inline_cost` than at the pin's first run**
+- [ ] **R3023 `Bool == Bool` is a primitive compare, where the pin
+  splices `Bool.__eq__`**
 
-  `var s = x` passed to a `nodebug` `cget(mut a: Float64) -> Float64:
-  return a` prices one above the pin's first-run price of the same body,
-  however the result is used. A callee computing from the loaded value,
-  `return a + a`, prices as at the pin.
-  - Harness: R3017's.
-  - Probes, pin then Mojito: `return cget(s)` 4 and 5, `sinkf(cget(s))`
-    then `return x` 5 and 6, then `return s` 6 and 7. A generic
-    `gget[dt](mut a: Scalar[dt]) -> Scalar[dt]` 7 and 8.
-  - Lever: find the operation the pin's raw splice leaves out, by probing
-    a `read` and a `ref` parameter returned likewise, then price it in
-    `inline_cost` (`inline_parametric/splice.rs`).
-  - Found while closing R3009 (2026-12-09).
+  Mojito lowers `a == b` over two `Bool`s to one `BinOp Eq` with no
+  splice. The pin's `Bool.__eq__` is `@always_inline("builtin")`, `return
+  ~(self != rhs)`: two `pop.simd.xor`s and a `true`, whose splice
+  `inline_cost` would price by its weights.
+  - Harness: the M/H one (R3009), `target/probes/R3019/price.py`.
+  - Probe, pin then Mojito: `sinkb(mkb(x) == mkb(x))` over a `@no_inline`
+    `mkb` 5 and 3.
+  - Lever: find where the checker or MIR lowering folds a `Bool`
+    comparison to a primitive (`always_inline_builtin_comparison_fold` is
+    the related fixture), and call the declared dunder instead.
+  - Found while landing R3019 (2026-12-09).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3014 A generic callee returning its `mut` parameter's value
+  costs one more in `inline_cost` than at the pin's first run**
+
+  `var s = x` passed to a `nodebug` `gget[dt](mut a: Scalar[dt]) ->
+  Scalar[dt]: return a` prices one above the pin. Its concrete twin
+  `cget(mut a: Float64)` prices as at the pin, and so does `return a + a`.
+  - Harness: the M/H one (R3009), `target/probes/R3019/price.py`.
+  - Probe, pin then Mojito: `return gget(s)` 7 and 8.
+  - Suspect: `binder_rebinds` charges returning a loaded value as a
+    computed one, where the pin's splice may return the parameter's
+    value as it passes it through.
+  - Lever: probe a generic `return a` over a `read` and a `ref`
+    parameter, then price the loaded return in `binder_rebinds`
+    (`inline_parametric/splice.rs`).
+  - Found while closing R3009 (2026-12-09), narrowed by R3019.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 

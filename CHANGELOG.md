@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `inline_cost` charges each splice a weight by what it leaves, where it
+  charged one per splice after the first: a `None`-returning callee's
+  splice and one carrying a surcharge one, a splice leaving an operation
+  nothing, an opaque register-passable result one, and a pure forward
+  (`W(x)`) one unless a splice beside it carries a surcharge or a
+  constant; each constant the splices left again costs one more. Before
+  elaboration a body returning a value costs one less and a `comptime
+  assert` on an unresolved condition one, cleaned or not. So `return x`
+  costs -1, `sinkf(W(x).v)` then `sinkf(x * x)` 10, `sinkb(~mkb(x))` 3,
+  and a generic `M[k]` with two asserts one more than with one, each as
+  at the pin, and six `assets/type_error` twins pin three boundaries.
+  Concrete `cget` rows of R3014 now price as at the pin. `Bool == Bool`
+  (R3023) and an untyped register after splicing a reduced `None`
+  callee (R3024) are filed (R3019).
+
 - `inline_cost` prices a splice's rebinding as one per binder the spliced
   body reads, through a value's type or a compile-time value an operation
   carries (a fast-math flag, a `comptime assert` condition), a `comptime

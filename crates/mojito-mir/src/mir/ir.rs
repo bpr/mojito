@@ -4473,6 +4473,17 @@ pub struct FreshSplice {
     pub dropped: Vec<Reg>,
     /// Whether the spliced callee returns `None`.
     pub returns_none: bool,
+    /// Whether the spliced code holds an operation the body's price counts,
+    /// beyond the storage and traffic of a register-passable initializer
+    /// result, its own or its own splices'.
+    pub leaves_operation: bool,
+    /// Whether the splice built a register-passable initializer result of
+    /// a struct upstream's `LowerLIT` keeps a `!kgen.struct`, one that is
+    /// not a `@__transparent_wrapper` of one field.
+    pub opaque_result: bool,
+    /// The value of each constant the spliced code holds, its regions'
+    /// included, keyed as the body's price counts constants.
+    pub constants: Vec<String>,
 }
 
 /// A call's keyword operands by name, as the fill binds them.

@@ -168,19 +168,32 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// Before elaboration, a body holding bodies spliced since its last
 /// `mem-2-reg` ([`MirFunction::fresh_splices`]) is priced as the pin's
 /// `InlineParametric` measures it right after its own splices, before the
-/// round's cleanup: each splice into the body after its first costs one,
-/// beside what its callee's own splices cost, which is not their count
-/// but for one per splice of a `None`-returning callee into a callee
-/// itself returning `None`; a callee generic over compile-time parameters
-/// costs one per binder a value it reads, or a compile-time value an
-/// operation carries, names, one per parameter an operation reads, and
-/// one for returning such a value it computed; a value a callee computes
-/// and stores through a parameter's address one; and a `comptime assert`
-/// the splice closed, folded or not, one. A variable whose address only a splice took and
+/// round's cleanup. A splice of a `None`-returning callee costs one, and
+/// so does one carrying a surcharge below; one otherwise leaving an
+/// operation costs nothing; one building a register-passable initializer
+/// result that is not a `@__transparent_wrapper` costs one, and so does a
+/// pure forward of a value (`W(x)`) unless a splice beside it carries a
+/// surcharge or leaves a constant; and each copy of a constant the splices
+/// left beyond the first costs one. The surcharges: what a callee's own
+/// splices cost, which is not their weights but for one per splice of a
+/// `None`-returning callee into a callee itself returning `None`; a callee
+/// generic over compile-time parameters costs one per binder a value it
+/// reads, or a compile-time value an operation carries, names, one per
+/// parameter an operation reads, and one for returning such a value it
+/// computed; and a value a callee computes and stores through a
+/// parameter's address one. A `comptime assert` the splice closed, folded
+/// or not, costs one. A variable whose address only a splice took and
 /// dropped costs nothing, as the pin's uncleaned body holds none, and
 /// neither does a register-passable initializer result a splice built,
 /// nor its loads and stores, as upstream builds it as the value its
 /// initializer returns.
+///
+/// Before elaboration, whether cleaned or not, a body returning a value
+/// costs one less, and a `comptime assert` whose condition still names a
+/// parameter one, which elaboration alone resolves: at the pin `return x`
+/// costs one less than `pass`, a body of splices one less than its
+/// `None`-returning twin, and a generic `M[k]` asserting `k < 3` and `k <
+/// 4` one more than asserting `k < 3` alone, at either round.
 pub fn inline_cost(
     callee: &MirFunction,
     declarations: &MirDeclarations,

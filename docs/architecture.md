@@ -8949,10 +8949,29 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`PackageBodies::staged`) brings its own; it carries what the splice costs uncleaned beyond its
   instructions here, and the caller's addresses the spliced code touched
   (loaded or stored through) or dropped, and the caller's allocations of
-  a register-passable initializer result it built. `inline_cost` then
-  charges each splice into the body after its first one, beside each
+  a register-passable initializer result it built, whether the spliced
+  code leaves an operation, whether that result stays a `!kgen.struct`
+  (not a `@__transparent_wrapper`), and the constants the code holds.
+  `inline_cost` then charges each splice a weight (`splice::splice_weight`,
+  R3019), first rule matching: a `None`-returning callee's splice one; one
+  with a surcharge one; one otherwise leaving an operation nothing (a
+  concrete `Bool`'s `~b`, `a & b`); one building an opaque
+  register-passable result one (`V(x)`); and a pure forward (`W(x)`,
+  `Bool(mlir_value=..)`, `b.__bool__()`) one, or nothing beside a splice
+  with a surcharge or a constant. Each copy of a constant the splices
+  left beyond the first costs one, as each uncleaned splice holds its own
+  (`sinkb(~mkb(x))` 3 and twice 7 at the pin). Before elaboration, at
+  either round and cleaned or not, a body returning a value costs one
+  less (`return x` -1 at the pin, `pass` 0; `sinkf(W(x).v)` then
+  `sinkf(x * x)` 10, one below its `None`-returning twin), and a `comptime
+  assert` whose condition still names a parameter one, the
+  `kgen.param.assert` elaboration alone resolves (`splice::open_condition`:
+  a generic `M[k]` asserting `k < 3` and `k < 4` is kept from one
+  `sinkf` fewer than asserting `k < 3` alone, `k < 5` too from two
+  fewer). The R2057 `f[k]` twins hold one such assert and return a value,
+  so the two cancel there. Beside the weight comes each
   splice's surcharge: its callee's own fresh splices' surcharges, but not
-  their count (R3015: `W(W(a).v).v` over a `builtin` callee costs what
+  their weights (R3015: `W(W(a).v).v` over a `builtin` callee costs what
   one `W` does at the pin), except one per splice of a `None`-returning
   callee into a callee itself returning `None`, which the pin counts as
   a further top-level splice (R3018: a `nodebug` `ncas(a)` calling a
