@@ -722,6 +722,7 @@ assets/ok/list_contiguous_slice_strict.mojo	main	exe-differential	sanitized
 assets/ok/list_contiguous_slice_view.mojo	main	exe-differential	sanitized
 assets/ok/list_display_linear_elements.mojo	main	exe-differential	sanitized
 assets/ok/list_display_literal_constructor.mojo	main	exe-differential	sanitized
+assets/ok/list_display_nested_contextual_elements.mojo	main	exe-differential	sanitized
 assets/ok/list_element_view_method_result.mojo	main	exe-differential	sanitized
 assets/ok/list_fill_copies_once.mojo	main	exe-differential	sanitized
 assets/ok/list_from_iterable.mojo	main	exe-differential	sanitized

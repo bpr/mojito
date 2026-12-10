@@ -2253,6 +2253,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A list display at a `List` type is checked as its literal
+  constructor's call, `List[T](a, b, __list_literal__=None)`, through
+  ordinary overload resolution, as upstream's parser emits it, instead of
+  binding each element by hand beside the call binder. A mismatched
+  element now reports "no constructor overload matches" in place of "type
+  mismatch for collection display element" (R3029).
 - A keyword `@fieldwise_init` construction (`P(y=3, x=4)`) binds its
   keywords as any call does, by the parameter names of the synthesized
   `S.__init__` declaration, as upstream binds them against the selected

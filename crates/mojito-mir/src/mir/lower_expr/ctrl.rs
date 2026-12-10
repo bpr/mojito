@@ -18,8 +18,6 @@ pub(super) struct CollectionPlan<'n> {
     pub(super) target: &'n Ty,
     /// The exact lowered `__init__` the construction calls.
     pub(super) constructor: Option<&'n str>,
-    /// The literal keyword `constructor` is called with, bound to `None`.
-    pub(super) marker: Option<&'n str>,
     /// A comprehension's insertion method.
     pub(super) insert: Option<&'n str>,
 }
@@ -31,7 +29,6 @@ pub(super) fn collection_plan(node: &CheckedExpr) -> Option<CollectionPlan<'_>> 
         CheckedConstruction::Collection(collection) => Some(CollectionPlan {
             target: &collection.target,
             constructor: collection.constructor.as_deref(),
-            marker: collection.marker.as_deref(),
             insert: collection.insert.as_deref(),
         }),
         _ => None,

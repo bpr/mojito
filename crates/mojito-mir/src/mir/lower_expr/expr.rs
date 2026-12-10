@@ -519,16 +519,6 @@ impl<'a> Flatten<'a> {
             });
             return d;
         }
-        if let Some(CollectionPlan {
-            target,
-            constructor: Some(constructor),
-            marker,
-            insert: None,
-        }) = collection_plan(node.checked)
-        {
-            let values = self.display_elements(node, &elements);
-            return self.display_construction(node, target.clone(), constructor, marker, values);
-        }
         self.display_without_plan(node, "a list display")
     }
 
@@ -567,10 +557,9 @@ impl<'a> Flatten<'a> {
             CollectionPlan {
                 target,
                 constructor: Some(constructor),
-                marker,
                 insert: None,
             } if values.is_empty() => {
-                self.display_construction(node, target.clone(), constructor, marker, keys.to_vec())
+                self.constructor_call(node, constructor, target.clone(), keys.to_vec(), Vec::new())
             }
             _ => self.display_without_plan(node, "a brace display"),
         })
@@ -1102,30 +1091,6 @@ impl<'a> Flatten<'a> {
             vec![("keys".to_string(), keys), ("values".to_string(), values)],
             "__dict_literal__",
         )
-    }
-
-    /// Display `node` as one call of the constructor its check selected:
-    /// its `elements` positionally, then the literal `marker` keyword
-    /// bound to `None` when it has one.
-    fn display_construction(
-        &mut self,
-        node: Node<'a>,
-        target: Ty,
-        constructor: &str,
-        marker: Option<&str>,
-        elements: Vec<Reg>,
-    ) -> Reg {
-        match marker {
-            Some(marker) => self.literal_constructor_call(
-                node,
-                constructor,
-                target,
-                elements,
-                Vec::new(),
-                marker,
-            ),
-            None => self.constructor_call(node, constructor, target, elements, Vec::new()),
-        }
     }
 
     /// One call of a literal constructor `func` to a fresh register typed

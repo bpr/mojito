@@ -1489,16 +1489,11 @@ pub struct CollectionConstruction {
     /// `constructor` builds, as upstream's `emitComprehension` does.
     pub insert: Option<String>,
     /// The exact lowered `__init__` overload the construction calls: a
-    /// tuple display's collector (`var *args: *Ts`), a list or set
-    /// display's literal constructor (`__list_literal__`,
-    /// `__set_literal__`), or the empty one a comprehension, or an empty
-    /// `{}` whose literal constructor is unavailable, builds from. `None`
-    /// for a dictionary display built by `literal`.
+    /// tuple display's collector (`var *args: *Ts`), or the empty one a
+    /// comprehension, or an empty `{}` whose literal constructor is
+    /// unavailable, builds from. `None` for a dictionary display built by
+    /// `literal`.
     pub constructor: Option<String>,
-    /// The marker keyword a literal `constructor` is called with, bound to
-    /// `None` after the display's elements (`__list_literal__`,
-    /// `__set_literal__`); `None` for any other constructor.
-    pub marker: Option<String>,
     /// A dictionary display's literal constructor: the display is
     /// `Dict(keys=[k…], values=[v…], __dict_literal__=None)`, built from
     /// the key and value lists rather than by insertion.

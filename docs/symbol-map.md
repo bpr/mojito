@@ -632,10 +632,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   initializer list: `display_construction` spells `{}` / `{a, b}` (a
   `BraceLit`) or `{a, kw=b}` (the parser's `ExprKind::InitializerList`) at
   the contextual type as that type's construction under an identity derived
-  from the brace's, and a list display at a non-`List`, non-`Array` type
-  whose struct declares a `__list_literal__` initializer
-  (`inference.rs:list_literal_constructs`) as `T(a, b,
-  __list_literal__=None)`, and a set display, contextual or not
+  from the brace's, a list display at a `List` as `List[T](a, b,
+  __list_literal__=None)` bound to the instance (`instance_construction`),
+  and one at any other non-`Array` type whose struct declares a
+  `__list_literal__` initializer (`inference.rs:list_literal_constructs`)
+  as `T(a, b, __list_literal__=None)`, and a set display, contextual or not
   (`infer`'s `BraceLit` arm), at a type whose struct declares a
   `__set_literal__` initializer (`inference.rs:set_literal_constructs`) as
   `T(a, b, __set_literal__=None)` bound to the instance

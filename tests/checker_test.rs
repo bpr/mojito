@@ -4165,25 +4165,32 @@ fn conditional_under_contextual_type_converts_each_arm() {
 
 #[test]
 fn display_argument_to_generic_constructor_constructs_its_parameter() {
-    // The display is checked against the solved `List[String]` last, so its
-    // span records the collection construction, not the bare `Array`
-    // literal a solving inference would have left.
+    // The display is its literal constructor's call at the solved
+    // `List[String]`, checked against that type last, so the display's
+    // construction is `List[String](a, b, __list_literal__=None)`, not the
+    // bare `Array` literal a solving inference would have left.
     let source = "struct W[K: Copyable & Deinitable]:\n    var keys: List[Self.K]\n\n    def __init__(out self, var keys: List[Self.K], n: Optional[Int]):\n        self.keys = keys^\n\ndef main():\n    var w = W[String](['a', 'b'], None)\n    print(len(w.keys))\n";
     let checked = checked_with_std(source).expect("check");
-    let display = own_expressions(&checked)
-        .find(|expression| matches!(expression.op, mojito::checked::CheckedOp::ListLit(..)))
-        .expect("the display argument is checked");
-    let construction = display
-        .op
-        .callee()
-        .and_then(|callee| callee.construction.as_deref());
+    let constructions = own_expressions(&checked)
+        .filter(|expression| expression.op.callee().is_some_and(|callee| callee.display))
+        .map(|expression| {
+            (
+                expression
+                    .op
+                    .callee()
+                    .and_then(|callee| callee.target.clone()),
+                expression.ty.as_ref().map(ToString::to_string),
+            )
+        })
+        .collect::<Vec<_>>();
     assert!(
-        matches!(
-            construction,
-            Some(mojito::checked::CheckedConstruction::Collection(collection))
-                if collection.target.to_string() == "List[String]"
-        ),
-        "{construction:#?}"
+        constructions.iter().any(|(target, ty)| {
+            target
+                .as_deref()
+                .is_some_and(|target| target.starts_with("List.__init__"))
+                && ty.as_deref() == Some("List[String]")
+        }),
+        "{constructions:#?}"
     );
 }
 

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3039**.
+Next free ID: **R3040**.
 
 ## Ordered Work
 
@@ -71,39 +71,6 @@ this track's work. Those entries live in `measure` (prices and the
 unexplained first- and second-run rules) and `mojo-shape` (built-ins the pin
 spells as library calls). A session that finds a new price gap files it
 there, never here.
-
-- [ ] **R3029 A contextual `List` display is checked by hand, not as
-  `List(a, b, __list_literal__=None)`**
-
-  Upstream checks every list display as its literal constructor's call
-  through ordinary overload resolution, so each element binds the
-  collector's convention as any call argument does.
-  - Mojito records the constructor (`record_display_construction`) and
-    checks each element as consumed (`check_consuming`, "collection
-    display element"). MIR lowers the elements through `display_elements`.
-  - `List`'s collector is owning (`var *values`), so behaviour matches
-    the pin today. The gap is structural: two element binders beside the
-    call binder (invariant 6).
-  - Lever: in `display_construction`, send a `ListLit` at a `List` type
-    through `instance_construction` with the `__list_literal__` marker, as
-    set displays are, and drop `list_element(ty).is_some() ||` from
-    `list_literal_constructs`. std packages under that switch.
-  - Sites to delete: the `ListLit` branch of `infer_with_expected`'s
-    `elements` computation, its callable-element arm (no program reaches
-    it), the `list_element` branch of `record_display_construction`, and
-    MIR `list_literal`'s `collection_plan` arm. The list arm of
-    `infer_storage_value` becomes `infer_with_expected(expr, expected,
-    true)`.
-  - Under the switch, update `tests/checker_test.rs`
-    `display_argument_to_generic_constructor_constructs_its_parameter`
-    (it asserts the hand path's `CheckedConstruction::Collection`) and
-    `assets/type_error/collection_display_default_element_mismatch.mojo`'s
-    expected message ("no constructor overload matches").
-  - The plan is `R3029-a-contextual-list-display-is-checked-plan.md`
-    (repo root, untracked); its slices 1 and 2 landed on 2026-12-10.
-  - Found while landing R1414 (2026-12-09).
-  - Depends on R3036.
-  - Model: Fable, Planned.
 
 - [ ] **R3037 A `List[_]` or bare `List` display solves `T` by hand
   before its construction**
@@ -1086,18 +1053,16 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   At the pin, `@fieldwise_init struct Holder[o: MutOrigin]` with `var
   items: List[StringSlice[Self.o]]`, constructed as
   `Holder[origin_of(s)]([StringSlice(s), StringSlice(s)])`, prints `2
-  hello`. Mojito reports "type mismatch for collection display element:
-  expected StringSpan[true], found StringSpan[true]": the element's origin
-  is not identified with the field's `Self.o` as the bracket binds it.
+  hello`. Mojito reports "invalid call to 'List': no constructor overload
+  matches the supplied arguments": the element's origin is not identified
+  with the field's `Self.o` as the bracket binds it.
   - Probe: the `Holder` call above
     (`target/probes/r3029/src/fieldmut1.mojo`).
   - Probe: the `ImmOrigin` variants, and a `def show[o:
     ImmOrigin](xs: List[StringSlice[o]])` argument
-    (`target/probes/r3029/src/fieldref.mojo`, `slice_conv.mojo`), report
-    "expected StringSpan[false], found StringSpan[true]", where the pin
-    converts the mutable slice and prints `2 hello` and `1 hello`.
-  - Once R3029 lands the message becomes "no constructor overload
-    matches"; the cause is the same.
+    (`target/probes/r3029/src/fieldref.mojo`, `slice_conv.mojo`), are
+    rejected the same way, where the pin converts the mutable slice and
+    prints `2 hello` and `1 hello`.
   - Found while planning R3029 (2026-12-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -4667,6 +4632,36 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3039 A brace initializer list in a compile-time position is
+  typed as a `Set` display**
+
+  At the pin, `{a, b}` in a `comptime` binding or a value parameter
+  argument is the initializer list of the annotated or parameter type,
+  `T(a, b)`. Mojito types it as a set display and rejects the binding or
+  argument with "expected T, found Set[Int, …]".
+  - Two `assets/ok` fixtures fail at HEAD:
+    `initializer_list_keyword_entries.mojo` (`comptime t: Tuple[Int,
+    Int] = {n, n * 2}`) and `list_display_literal_constructor.mojo`
+    (`lanes[{7, 8}]()`).
+  - Probe: `comptime t: Tuple[Int, Int] = {1, 2}` in `main` prints `1 2`
+    at the pin (`target/probes/r3029x/brace1.mojo`).
+  - Probe: the same over a parameter, `{n, n * 2}` in `def f[n: Int]()`,
+    prints `6` (`brace2.mojo`).
+  - Probe: `g[{1, 2}]()` for `def g[p: P]()` with a fieldwise `P` prints
+    `2` (`brace3.mojo`), and `lanes[{7, 8}]()` at a `SIMD[DType.int32, 2]`
+    parameter prints `15` (`lanes.mojo`).
+  - The contextual check reaches `infer_with_expected` at the annotated
+    type, yet returns the `Set`. The likely cause is an earlier bare
+    typing of the brace, which since R1414 spells the set display's
+    construction under the same derived identity the initializer list's
+    construction takes, and which `infer_initializer_list`'s respelling
+    reset does not clear: in the comptime binding that typing is
+    `compile_dependent_ct_expr` (`statements.rs`, before
+    `infer_in_context`).
+  - Found while landing R3029 (2026-12-10); a regression since R1414.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2961 An out-of-range `Tuple` index types as an unresolved
   `Ts[i]` rather than failing `__getitem_param__`'s constraint**

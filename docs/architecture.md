@@ -3542,9 +3542,10 @@ the subscript arguments' kinds and keywords, and every adjustment from the
 node; the place builders, the subscript stores, and the projection
 predicates decide by the op too, and each operand (a slice bound, a
 subscript argument) is the handle of the id the op names. List, brace, and tuple displays and comprehensions dispatch
-the same way (`Flatten::display_family`): the constructor, its literal marker
-keyword, and a comprehension's insertion method come from the node's
-construction adjustment (an empty `{}` whose literal constructor's `where`
+the same way (`Flatten::display_family`): the constructor and a
+comprehension's insertion method come from the node's
+construction adjustment (a list or set display reaches lowering as the
+construction the check spelled for it, so none carries a literal marker) (an empty `{}` whose literal constructor's `where`
 clause fails calls the empty `__init__`, upstream's initializer-list
 fallback), each comprehension
 clause's kind, binder, and iterable come from the op, and a display without
@@ -8113,8 +8114,9 @@ current Mojo:
   argument's temporary binding move into the enclosing frame like a
   reference result's read (`setup_display`, `display_elements` starting the
   pending `SetupReference`'s read after the elements). A display the check
-  spelled as its type's construction (a set display, a list display at a
-  `__list_literal__` type, an initializer list: `CheckedCallee::display`) is
+  spelled as its type's construction (a set display, a list display at
+  `List` or another `__list_literal__` type, an initializer list:
+  `CheckedCallee::display`) is
   built the same way, `direct_call` starting the read after its arguments,
   while a construction written as a call is built where written. So
   `ha([a.t, 1], bump(a))` reads `a.t` after `bump` writes it and

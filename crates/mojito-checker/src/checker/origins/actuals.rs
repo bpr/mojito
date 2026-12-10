@@ -595,8 +595,14 @@ impl Checker {
     ) -> Result<mojito_types::origin::OwnerId, TypeError> {
         use mojito_checked::checked::{CheckedConstruction, ImplicitOp, MaterializedTemporary};
         // Sugar the checker spells as a construction (a value pack read as
-        // its `ParameterList`) materializes that construction.
+        // its `ParameterList`, a display) materializes that construction,
+        // in the slot a reading before the spelling minted for the sugar.
         if let Some(construction) = self.spelled_construction(expr) {
+            let mut owners = self.temporary_owners.borrow_mut();
+            if let Some(&owner) = owners.get(&expr.source_span()) {
+                owners.entry(construction.source_span()).or_insert(owner);
+            }
+            drop(owners);
             return self.materialize_borrow_owner(&construction, mutable);
         }
         let mut record = self.record_at(expr.source_span());

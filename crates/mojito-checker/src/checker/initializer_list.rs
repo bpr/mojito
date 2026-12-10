@@ -59,10 +59,10 @@ impl Checker {
     /// set-literal initializer's `where` clause fails is that initializer
     /// list, `expected()`. `None` for any other expression.
     ///
-    /// A set display binds the instance `expected` itself rather than a
-    /// spelling of it, as upstream applies the contextual type value: a
-    /// defaulted argument folded to a value (`Set`'s hasher) does not
-    /// round-trip through its spelling.
+    /// A list display at a `List` and a set display bind the instance
+    /// `expected` itself rather than a spelling of it, as upstream applies
+    /// the contextual type value: a defaulted argument folded to a value
+    /// (`Set`'s hasher) does not round-trip through its spelling.
     pub(super) fn display_construction(
         &self,
         expression: &Expr,
@@ -78,6 +78,21 @@ impl Checker {
             ),
         };
         let (args, kwargs) = match &expression.kind {
+            ExprKind::ListLit(values) if list_element(expected).is_some() => {
+                return Some(
+                    self.instance_construction(
+                        expression,
+                        expected,
+                        values.clone(),
+                        vec![marker("__list_literal__")],
+                    )
+                    .ok_or_else(|| {
+                        TypeError::InvariantViolation(format!(
+                            "list display at '{expected}' has no construction"
+                        ))
+                    }),
+                );
+            }
             ExprKind::ListLit(values) if self.list_literal_constructs(expected) => {
                 (values.clone(), vec![marker("__list_literal__")])
             }

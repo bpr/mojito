@@ -670,38 +670,17 @@ impl Checker {
                         .map(|(value, expected)| self.infer_storage_value(value, expected))
                         .collect::<Result<Vec<_>, _>>()
                         .map(nominal_tuple_type)?;
-                    self.record_display_construction(expr, expected, true)?;
+                    self.record_display_construction(expr, expected, true);
                     self.record_at(expr.source_span()).ty = Some(expected.clone());
                     return Ok(actual);
                 }
                 self.infer(expr)
             }
-            _ if list_element(expected).is_some() => {
-                let expected_element = list_element(expected).expect("list element");
-                let values = match &expr.kind {
-                    ExprKind::ListLit(values) => Some(values.as_slice()),
-                    ExprKind::Call { name, args, .. } if name == LangItem::List.linked() => {
-                        Some(args.as_slice())
-                    }
-                    _ => None,
-                };
-                if let Some(values) = values {
-                    for value in values {
-                        let actual = self.infer_storage_value(value, expected_element)?;
-                        if !Self::storage_value_coerces(&actual, expected_element) {
-                            return Err(TypeError::TypeMismatch {
-                                expected: expected_element.to_string(),
-                                found: actual.to_string(),
-                                context: "reference-valued list element".to_string(),
-                            });
-                        }
-                    }
-                    self.record_display_construction(expr, expected, true)?;
-                    self.record_at(expr.source_span()).ty = Some(expected.clone());
-                    return Ok(list_type(expected_element.clone()));
-                }
-                self.infer(expr)
-            }
+            // A list display is its literal constructor's call at `expected`.
+            _ if list_element(expected).is_some() => match expr.kind {
+                ExprKind::ListLit(_) => self.infer_with_expected(expr, expected, true),
+                _ => self.infer(expr),
+            },
             _ => {
                 let actual = self.infer(expr)?;
                 // A storage element that does not coerce may still convert
@@ -1109,7 +1088,7 @@ impl Checker {
                 }
                 let result = self.nominal_dict(key_ty, value_ty);
                 self.check_declared_application(&result)?;
-                self.record_display_construction(expr, &result, true)?;
+                self.record_display_construction(expr, &result, true);
                 self.record_dict_literal_construction(expr.source_span(), &result, false, true)?;
                 Ok(result)
             }
@@ -1473,7 +1452,7 @@ impl Checker {
                 }
                 let result = mojito_types::types::tuple_type(tys.clone());
                 self.check_tuple_literal_exclusivity(&result, elems, &tys)?;
-                self.record_display_construction(expr, &result, true)?;
+                self.record_display_construction(expr, &result, true);
                 Ok(result)
             }
             // A walrus types as the destination or the store
@@ -1895,29 +1874,6 @@ impl Checker {
         {
             return self.infer_initializer_list(expression, construction?, expected, record);
         }
-        // A list literal bound to callable-element storage checks each
-        // element with the storage rule: a capturing closure must not erase
-        // its environment into plain `def(...)` element storage.
-        if let ExprKind::ListLit(values) = &expression.kind
-            && let Some(element) = list_element(expected)
-            && matches!(element.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
-        {
-            for (index, value) in values.iter().enumerate() {
-                let actual = self.infer_with_expected(value, element, record)?;
-                if !Self::storage_value_coerces(&actual, element) {
-                    return Err(TypeError::TypeMismatch {
-                        expected: element.to_string(),
-                        found: actual.to_string(),
-                        context: format!("element {} of List", index + 1),
-                    });
-                }
-            }
-            self.record_display_construction(expression, expected, record)?;
-            if record {
-                self.record_at(expression.source_span()).ty = Some(expected.clone());
-            }
-            return Ok(expected.clone());
-        }
         // Current Mojo solves direct collection-annotation holes from the
         // literal initializer (`List[_]`, bare `List`, `Dict[String, _]`). The
         // solve is intentionally shallow: nested holes remain non-concrete.
@@ -2031,7 +1987,7 @@ impl Checker {
                 }
                 self.check_consuming(value, &actual, "Tuple display element")?;
             }
-            self.record_display_construction(expression, expected, record)?;
+            self.record_display_construction(expression, expected, record);
             if record {
                 self.record_at(expression.source_span()).ty = Some(expected.clone());
             }
@@ -2092,49 +2048,27 @@ impl Checker {
         if let Some(construction) = self.display_construction(expression, expected) {
             return self.infer_initializer_list(expression, construction?, expected, record);
         }
-        let elements: Option<Vec<(&Expr, &Ty, &'static str)>> =
-            if let (ExprKind::ListLit(values), Some(element)) =
-                (&expression.kind, list_element(expected))
-            {
-                Some(
-                    values
-                        .iter()
-                        .map(|value| (value, element, "collection display element"))
-                        .collect(),
-                )
-            } else if let (ExprKind::BraceLit(entries), Some((key, value))) =
-                (&expression.kind, dict_elements(expected))
-            {
-                (entries.is_empty() || entries.iter().all(|(_, value)| value.is_some())).then(
-                    || {
-                        entries
-                            .iter()
-                            .flat_map(|(actual_key, actual_value)| {
-                                [
-                                    (actual_key, key, "dictionary display key"),
-                                    (
-                                        actual_value
-                                            .as_ref()
-                                            .expect("contextual dictionary entry has a value"),
-                                        value,
-                                        "dictionary display value",
-                                    ),
-                                ]
-                            })
-                            .collect()
-                    },
-                )
-            } else {
-                None
-            };
-
-        let Some(elements) = elements else {
+        let (ExprKind::BraceLit(entries), Some((key, value))) =
+            (&expression.kind, dict_elements(expected))
+        else {
             return self.infer(expression);
         };
-        if dict_elements(expected).is_some() {
-            self.check_declared_application(expected)?;
+        if !(entries.is_empty() || entries.iter().all(|(_, value)| value.is_some())) {
+            return self.infer(expression);
         }
-
+        self.check_declared_application(expected)?;
+        let elements = entries.iter().flat_map(|(actual_key, actual_value)| {
+            [
+                (actual_key, key, "dictionary display key"),
+                (
+                    actual_value
+                        .as_ref()
+                        .expect("contextual dictionary entry has a value"),
+                    value,
+                    "dictionary display value",
+                ),
+            ]
+        });
         for (value, element, context) in elements {
             let actual = self.infer_with_expected(value, element, record)?;
             let compatible = if record {
@@ -2152,20 +2086,16 @@ impl Checker {
             }
             self.check_consuming(value, &actual, context)?;
         }
-        self.record_display_construction(expression, expected, record)?;
+        self.record_display_construction(expression, expected, record);
         if record {
             self.record_at(expression.source_span()).ty = Some(expected.clone());
         }
-        if let ExprKind::BraceLit(entries) = &expression.kind
-            && dict_elements(expected).is_some()
-        {
-            self.record_dict_literal_construction(
-                expression.source_span(),
-                expected,
-                entries.is_empty(),
-                record,
-            )?;
-        }
+        self.record_dict_literal_construction(
+            expression.source_span(),
+            expected,
+            entries.is_empty(),
+            record,
+        )?;
         Ok(expected.clone())
     }
 
@@ -2308,54 +2238,26 @@ impl Checker {
     }
 
     /// Record the construction display `display` of `target` lowers as, as
-    /// upstream's parser emits it: a list display is one call of its
-    /// literal constructor (`List(a, b, __list_literal__=None)`), whose
-    /// `where` clause must hold under `target`'s arguments, and a tuple
-    /// display is one call of its collector. A set display is checked as
-    /// its literal constructor's call ([`Self::display_construction`]), and
-    /// a dictionary display's constructor is recorded by
+    /// upstream's parser emits it: a tuple display is one call of its
+    /// collector. A list or set display is checked as its literal
+    /// constructor's call ([`Self::display_construction`]), and a
+    /// dictionary display's constructor is recorded by
     /// [`Self::record_dict_literal_construction`]. Only a `record` pass
-    /// attaches the construction; every pass checks it.
-    pub(super) fn record_display_construction(
-        &self,
-        display: &Expr,
-        target: &Ty,
-        record: bool,
-    ) -> Result<(), TypeError> {
+    /// attaches the construction.
+    pub(super) fn record_display_construction(&self, display: &Expr, target: &Ty, record: bool) {
         let Some((name, _)) = target.kind().as_non_pointer_struct() else {
-            return Ok(());
+            return;
         };
-        let literal = |is_literal, marker: &str| {
-            self.literal_constructor(target, is_literal)
-                .map(|(constructor, available)| {
-                    available.map(|()| (Some(constructor), Some(marker.to_string())))
-                })
-                .transpose()
-        };
-        let (constructor, marker) = if list_element(target).is_some() {
-            literal(
-                mojito_symbol::symbol::is_list_literal_constructor,
-                "__list_literal__",
-            )?
-            .unwrap_or_default()
-        } else if dict_elements(target).is_some() {
-            (None, None)
-        } else {
-            (self.collector_constructor(name), None)
-        };
+        let constructor = dict_elements(target)
+            .is_none()
+            .then(|| self.collector_constructor(name))
+            .flatten();
         if record {
             if let Some(constructor) = &constructor {
                 self.record_display_application(&display.source_span(), target, constructor);
             }
-            self.set_collection_construction(
-                display.source_span(),
-                target,
-                None,
-                constructor,
-                marker,
-            );
+            self.set_collection_construction(display.source_span(), target, None, constructor);
         }
-        Ok(())
     }
 
     /// The lowered `__init__` of the struct `name` that takes a display's
@@ -2395,7 +2297,7 @@ impl Checker {
             )));
         };
         let constructor = self.empty_constructor(target)?;
-        self.set_collection_construction(span, target, Some(insert), Some(constructor), None);
+        self.set_collection_construction(span, target, Some(insert), Some(constructor));
         Ok(())
     }
 
@@ -2449,10 +2351,10 @@ impl Checker {
 
     /// Whether a list display at `ty` is the construction `ty(a, b,
     /// __list_literal__=None)` the checker spells: `ty`'s struct (`SIMD`
-    /// for a vector) declares that initializer, and `ty` is no `List` or
-    /// `Array`, whose displays are their own collection constructions.
+    /// for a vector) declares that initializer, and `ty` is no `Array`,
+    /// whose display is its own construction.
     pub(super) fn list_literal_constructs(&self, ty: &Ty) -> bool {
-        if list_element(ty).is_some() || array_parts(ty).is_some() {
+        if array_parts(ty).is_some() {
             return false;
         }
         let name = match ty.kind() {
@@ -2560,7 +2462,6 @@ impl Checker {
         target: &Ty,
         insert: Option<String>,
         constructor: Option<String>,
-        marker: Option<String>,
     ) {
         self.record_construction(
             span,
@@ -2569,7 +2470,6 @@ impl Checker {
                     target: target.clone(),
                     insert,
                     constructor,
-                    marker,
                     literal: None,
                 },
             )),

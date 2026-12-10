@@ -5091,9 +5091,10 @@ impl Checker {
     /// checked; `None` for any other binding, which the ordinary path types. A brace
     /// annotated with any type but a set or dictionary is that type's
     /// initializer list (`comptime t: Tuple[Int, Int] = {1, 2}`), and a list
-    /// display annotated with a type that takes it but `List` or `Array` is
-    /// that type's literal construction (`comptime v: SIMD[DType.int32, 2]
-    /// = [1, 2]`), so the ordinary path types both too.
+    /// display annotated with a type that takes it but `Array` is that
+    /// type's literal construction (`comptime v: SIMD[DType.int32, 2] =
+    /// [1, 2]`, `comptime l: List[Int] = [1, 2]`), so the ordinary path
+    /// types both too.
     fn evaluated_display_binding(
         &self,
         value: &Expr,
