@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An overloaded method or constructor types a display argument at each
+  candidate's own parameter, as upstream converts a literal at each
+  candidate's parameter type: the construction spelled for the display is
+  memoized per spelling, and a respelling replaces the previous
+  candidate's ops and facts. `V([5, 6, 7, 8])` over `__init__(*ts:
+  Int)` and `__init__(elements: Count)` now selects the fixed overload, as
+  the pin does, instead of the variadic one declared first.
+- A display, initializer list, or leading-dot argument at a parameter the
+  brackets bind whole is typed against that bound type, so
+  `List[List[String]](["p"], [], __list_literal__=None)` and
+  `List[Set[Int]]({1}, {}, __list_literal__=None)` no longer fail to infer
+  an element type for the empty display.
 - A construction at a contextual type types its arguments under the
   parameters that type binds, as upstream's callee is the applied type's
   `__init__`: a nested display at a `Self.T` slot is built at the bound

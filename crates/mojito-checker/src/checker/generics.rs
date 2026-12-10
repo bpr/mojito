@@ -1928,14 +1928,16 @@ impl Checker {
     }
 
     /// The type an argument solves its parameter's binders from, before
-    /// they are solved. A list, set, or dictionary display against a
-    /// collection whose element (key, value) is one of `decls`' open binders
-    /// takes its element type from its own elements, as an annotation hole
-    /// (`List[_]`) does, so `f(["a"])` solves `K` in `List[K]`; `explicit`
-    /// substitutes the binders the brackets already bound first, and a
-    /// display against a collection naming none of `decls` is checked
-    /// against it. The solve is shallow, and anything else is inferred
-    /// bare.
+    /// they are solved. `explicit` substitutes the binders the brackets
+    /// already bound first. A display, initializer list, or leading-dot
+    /// chain against a parameter type naming none of `decls` is checked
+    /// against it, as upstream types an argument at its bound parameter
+    /// (`[[1, 2], []]` at a `Self.T` bound to `List[Int]`, `.red` at
+    /// `Color`). A list, set, or dictionary display against a collection
+    /// whose element (key, value) is one of `decls`' open binders takes
+    /// its element type from its own elements, as an annotation hole
+    /// (`List[_]`) does, so `f(["a"])` solves `K` in `List[K]`. The solve
+    /// is shallow, and anything else is inferred bare.
     pub(super) fn solving_argument_ty(
         &self,
         expression: &Expr,
@@ -1943,6 +1945,20 @@ impl Checker {
         decls: &[ParamDecl],
         explicit: &TySubst,
     ) -> Result<Ty, TypeError> {
+        let pattern = substitute(pattern, explicit);
+        let contextual = matches!(
+            expression.kind,
+            ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
+        ) || super::inference::contextual_root_span(expression).is_some();
+        if contextual
+            && !decls
+                .iter()
+                .any(|decl| mojito_types::types::names_binder(&pattern, &decl.binder()))
+        {
+            return self
+                .infer_with_expected(expression, &pattern, false)
+                .or_else(|_| self.infer(expression));
+        }
         let holes = match &expression.kind {
             ExprKind::ListLit(values) if !values.is_empty() => 1,
             ExprKind::BraceLit(entries)
@@ -1953,7 +1969,6 @@ impl Checker {
             ExprKind::BraceLit(entries) if !entries.is_empty() => 1,
             _ => return self.infer(expression),
         };
-        let pattern = substitute(pattern, explicit);
         let shaped = match holes {
             2 => dict_elements(&pattern).is_some(),
             _ => match &expression.kind {
@@ -1983,19 +1998,8 @@ impl Checker {
                 })
                 .collect(),
         ));
-        // A display against a collection the brackets bound whole is
-        // checked against it, as against any concrete parameter type
-        // (`Wrap[List[Int]]([[1], [2, 3]], [4])` for a `List[Self.C]`).
         if holed == pattern {
-            if decls
-                .iter()
-                .any(|decl| mojito_types::types::names_binder(&pattern, &decl.binder()))
-            {
-                return self.infer(expression);
-            }
-            return self
-                .infer_with_expected(expression, &pattern, false)
-                .or_else(|_| self.infer(expression));
+            return self.infer(expression);
         }
         // A display the hole rule cannot type is left to the solved
         // parameter's check, which reports it.

@@ -9,8 +9,18 @@
 //! A field projection, a call, and a tuple or list display open the memo
 //! too ([`Checker::infer`]), so the operand each of their consumers asks
 //! for is typed once.
+//!
+//! The construction the checker spells for a display or initializer list
+//! takes an identity derived from the sugar's whatever type it constructs,
+//! and each candidate spells it at its own parameter, as upstream converts
+//! a literal at each candidate's parameter type: its entry is keyed by the
+//! callee it names as well, so one candidate's construction (`Int(5, 6,
+//! __list_literal__=None)` under `*ts: Int`) is never another's (`Count(…)`
+//! under `elements: Count`), and a respelling forgets the entries the
+//! previous spelling left ([`Checker::forget_memoized`]).
 
 use super::Checker;
+use mojito_ast::ast::{Expr, ExprKind};
 use mojito_common::error::TypeError;
 use mojito_common::token::SourceSpan;
 use mojito_types::types::Ty;
@@ -47,13 +57,13 @@ impl Checker {
     /// is open.
     pub(super) fn memoized_infer(
         &self,
-        expr: &mojito_ast::ast::Expr,
+        expr: &Expr,
         infer: impl FnOnce() -> Result<Ty, TypeError>,
     ) -> Result<Ty, TypeError> {
         if self.argument_memo.borrow().depth == 0 {
             return infer();
         }
-        let key = self.memo_key(expr.source_span());
+        let key = self.memo_key(expr);
         if let Some(typed) = self.argument_memo.borrow().entries.get(&key) {
             return typed.clone();
         }
@@ -63,6 +73,14 @@ impl Checker {
             memo.log.push(key);
         }
         typed
+    }
+
+    /// Forget every entry typed at `span`, whose record a respelling of the
+    /// construction there clears.
+    pub(super) fn forget_memoized(&self, span: &SourceSpan) {
+        let mut memo = self.argument_memo.borrow_mut();
+        memo.entries.retain(|key, _| key.span != *span);
+        memo.log.retain(|key| key.span != *span);
     }
 
     /// The memo's position when a probe opens.
@@ -81,9 +99,18 @@ impl Checker {
         }
     }
 
-    fn memo_key(&self, span: SourceSpan) -> MemoKey {
+    fn memo_key(&self, expr: &Expr) -> MemoKey {
+        let span = expr.source_span();
+        let spelled = match &expr.kind {
+            ExprKind::Call { name, .. } if expr.syntax_id.derivation().is_some() => Some((
+                name.clone(),
+                self.spelled_instances.borrow().get(&span).cloned(),
+            )),
+            _ => None,
+        };
         MemoKey {
             span,
+            spelled,
             comptime_positions: self.comptime_positions.get(),
             lifting_positions: self.lifting_positions.get(),
             probing_literal: self.probing_literal.get(),
@@ -96,6 +123,9 @@ impl Checker {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct MemoKey {
     span: SourceSpan,
+    /// The callee a construction spelled for a sugar names, and the
+    /// instance it is bound to.
+    spelled: Option<(String, Option<Ty>)>,
     comptime_positions: usize,
     lifting_positions: usize,
     probing_literal: bool,

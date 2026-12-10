@@ -1210,7 +1210,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`checker/patterns.rs`), and `enter_construction` a spelled
   construction's (`Checker::record_spelled_construction`), keeping its
   syntax in `constructions` by node for the check's own reads
-  (`construction`, behind `Checker::spelled_construction`); each returns
+  (`construction`, behind `Checker::spelled_construction`); a respelling
+  under the same identity (overload ranking spells a display at each
+  candidate's parameter) re-emits the construction's ops, journaled so a
+  probe's roll-back restores them, and `respelled` tells
+  `Checker::infer_initializer_list` to clear the stale record; each returns
   the root's node, which the fact naming it holds, each node given its op once its subtree is allocated
   (the `Operations` walk over `checker/emit/ops.rs`'s `Ops`, which maps
   syntax to `CheckedOp`/`CheckedStmtOp`, the fields the check decides
@@ -1407,7 +1411,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   each expression once per compile-time, lifting, and literal-probe
   position (`memoized_infer`), as upstream emits each argument once. A
   probe forgets the entries typed under it (`roll_back_argument_memo`),
-  since it undid their facts.
+  since it undid their facts. A construction spelled for a sugar (a call
+  under a derived identity) is keyed by the callee it names too, since
+  each candidate spells it at its own parameter, and a respelling forgets
+  the span's entries (`forget_memoized`).
 - `checker/member_object_memo.rs` owns `Checker::with_member_object`:
   while `constraints.rs`'s `build_ct` builds a member read, the first
   silent build of its object, per compile-time, lifting, literal-probe,
@@ -2143,7 +2150,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`*b: *Self.Ts`) at a receiver as the runtime pack of its elements, a
   forwarded caller pack retyped with the struct pack's bounds.
   `solving_argument_ty` types an argument before its callee's binders are
-  solved: a display against `List[K]`/`Set[T]`/`Dict[K, V]` takes its open
+  solved: a display, initializer list, or leading-dot chain against a
+  parameter type naming none of the callee's binders is checked against
+  it; a display against `List[K]`/`Set[T]`/`Dict[K, V]` takes its open
   element binder from its own elements, the bracket bindings
   (`declarations.rs:explicit_type_args`) substituted first, each resolved
   argument kept for the call's binder (`resolve_explicit_use_params`),

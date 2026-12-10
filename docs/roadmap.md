@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3036**.
+Next free ID: **R3039**.
 
 ## Ordered Work
 
@@ -84,16 +84,46 @@ there, never here.
   - `List`'s collector is owning (`var *values`), so behaviour matches
     the pin today. The gap is structural: two element binders beside the
     call binder (invariant 6).
-  - Lever: spell it in `display_construction` through
-    `instance_construction`, as set displays are. The spelled head
-    (`source_call_head`) breaks std packaging at `StringSpan` ("unexpected
-    parameter").
-  - Sites: the `elements` list arm of `infer_with_expected`, its
-    callable-element arm, the list arm of `infer_storage_value`, and MIR
-    `list_literal`'s `collection_plan` arm.
+  - Lever: in `display_construction`, send a `ListLit` at a `List` type
+    through `instance_construction` with the `__list_literal__` marker, as
+    set displays are, and drop `list_element(ty).is_some() ||` from
+    `list_literal_constructs`. std packages under that switch.
+  - Sites to delete: the `ListLit` branch of `infer_with_expected`'s
+    `elements` computation, its callable-element arm (no program reaches
+    it), the `list_element` branch of `record_display_construction`, and
+    MIR `list_literal`'s `collection_plan` arm. The list arm of
+    `infer_storage_value` becomes `infer_with_expected(expr, expected,
+    true)`.
+  - Under the switch, update `tests/checker_test.rs`
+    `display_argument_to_generic_constructor_constructs_its_parameter`
+    (it asserts the hand path's `CheckedConstruction::Collection`) and
+    `assets/type_error/collection_display_default_element_mismatch.mojo`'s
+    expected message ("no constructor overload matches").
+  - The plan is `R3029-a-contextual-list-display-is-checked-plan.md`
+    (repo root, untracked); its slices 1 and 2 landed on 2026-12-10.
   - Found while landing R1414 (2026-12-09).
-  - Depends on R3028.
+  - Depends on R3036.
   - Model: Fable, Planned.
+
+- [ ] **R3037 A `List[_]` or bare `List` display solves `T` by hand
+  before its construction**
+
+  Upstream deduces a `List[_]` display's `T` through its literal
+  constructor's call. Mojito computes it first from the elements
+  (`infer_list_elem` in `infer_with_expected`'s `solved_expected`) and
+  then checks the display at the solved type.
+  - Removing the pre-solve and sending `List[Infer]` through the instance
+    construction fails with "no constructor overload matches": the
+    instance route does not yet solve an `Infer` slot from a variadic
+    collector.
+  - Probe: `var f: List[_] = [4, 5]`, `var g: List = [6, 7, 8]` and `var
+    h: List = ["a", "b"]` print `5 3 a` at the pin and today; they must
+    keep printing it with the pre-solve gone.
+  - Probe: `var c: List = [1, 2.5]` is rejected by both, with different
+    words.
+  - Found while planning R3029 (2026-12-10).
+  - Depends on R3029.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3030 An `Array` display is checked by hand, not as `Array(a, b,
   __list_literal__=None)`**
@@ -1047,6 +1077,28 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `origins/exclusivity.rs` judges only arguments with no syntactic
     place.
   - Found while landing R2903 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3038 A display of origin-carrying elements at a parametric
+  field's type is rejected**
+
+  At the pin, `@fieldwise_init struct Holder[o: MutOrigin]` with `var
+  items: List[StringSlice[Self.o]]`, constructed as
+  `Holder[origin_of(s)]([StringSlice(s), StringSlice(s)])`, prints `2
+  hello`. Mojito reports "type mismatch for collection display element:
+  expected StringSpan[true], found StringSpan[true]": the element's origin
+  is not identified with the field's `Self.o` as the bracket binds it.
+  - Probe: the `Holder` call above
+    (`target/probes/r3029/src/fieldmut1.mojo`).
+  - Probe: the `ImmOrigin` variants, and a `def show[o:
+    ImmOrigin](xs: List[StringSlice[o]])` argument
+    (`target/probes/r3029/src/fieldref.mojo`, `slice_conv.mojo`), report
+    "expected StringSpan[false], found StringSpan[true]", where the pin
+    converts the mutable slice and prints `2 hello` and `1 hello`.
+  - Once R3029 lands the message becomes "no constructor overload
+    matches"; the cause is the same.
+  - Found while planning R3029 (2026-12-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -4635,6 +4687,44 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R2917 (2026-12-07).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3036 A compile-time `Span` over a construction temporary solves
+  its `_` origin mutable, so its own immutable type no longer matches**
+
+  At the pin `def g[c: Span[Int, _]]()` called as
+  `g[Span(List[Int](4, 5, 6, __list_literal__=None))]()` prints `3 5`.
+  Mojito reports "type mismatch for value parameter 'c': expected
+  Span[Int], found Span[Int]".
+  - The call's solve (`resolve_call_params` → `bracket_origin_places`)
+    types the argument first, inside a probe, and gets `Span[mut=True,
+    Place(t)]` over the `List(...)` temporary's owner `t`. Every later
+    typing (`compile_time_argument_ty`, the value-parameter arm of
+    `resolve_param_arg`) gets `Span[mut=False, Place(t)]`.
+  - Cause, read from the code (the owner reading was measured, the
+    branch was not instrumented): `Span.__init__(out self, ref
+    [Self.origin] list: List[Self.T],
+    /)` binds `origin` through `reference_argument` →
+    `materialized_reference_actual` → `reference_actual_lending`. Before
+    the temporary is materialized, that function's non-place branch
+    returns `Mutability::Mutable`. Once it is materialized,
+    `reference_actual` finds the place and returns
+    `owner_reference_mutability(t)`, which is `Immutable`.
+  - Lever: make both typings agree on the pin's rule, which
+    `solving_reference_actual` already states: an rvalue's hidden slot is
+    lent immutably unless the clause demands a mutable reference
+    (`S().peek()`, `by(S())` bind `o.mut = False`). Every caller of
+    `materialized_reference_actual` is a site (`reflection.rs`,
+    `receiver_effects.rs` twice, `statements.rs`, `ref_params.rs`,
+    `solve.rs`, `construct.rs`). Do not loosen `coerces_by_origins` to
+    accept the mismatch.
+  - Probe: `target/probes/r3029/src/span_param2.mojo` (the call above).
+  - Probe: `assets/ok/span_from_array.mojo` (`g[Span([4, 5, 6])]()`) and
+    `assets/ok/comptime_parameter_sibling_mut_binder.mojo`
+    (`mutable[Span([4, 5, 6])]()`) fail the same way once R3029 spells a
+    `List` display as `List(…, __list_literal__=None)`; they run today.
+  - Found while landing R3029 (2026-12-10).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2949 A call concatenating an unpacked pack into a `mut` pack
   checks neither its mutability nor its aliasing**

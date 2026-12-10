@@ -64,6 +64,9 @@ pub struct Emitter {
     probes: u32,
     /// The syntax of each spelled construction, by its root's node.
     constructions: BTreeMap<CheckedNodeId, Expr>,
+    /// Each probed respelling's construction node and the spelling it
+    /// displaced, oldest first.
+    respellings: Vec<(CheckedNodeId, Expr)>,
     /// The module's root statements' nodes, in source order.
     roots: Vec<CheckedStmtId>,
     /// Each default wrapper's body's nodes, by the wrapper's position.
@@ -161,11 +164,40 @@ impl Emitter {
     }
 
     /// Emit the construction the check spelled for a sugar, keeping its
-    /// syntax beside its node: the node the sugar's record names.
+    /// syntax beside its node: the node the sugar's record names. Overload
+    /// ranking spells a sugar at each candidate's parameter under one
+    /// identity (`Int(…)` under `*ts: Int`, `List[Int](…)` under `elements:
+    /// List[Int]`) before the selected candidate binds it, so a respelling
+    /// re-emits the construction's ops and the latest spelling is kept; a
+    /// probe's roll-back restores the spelling it displaced.
     pub(super) fn enter_construction(&mut self, construction: Expr) -> Option<CheckedNodeId> {
         let id = self.enter_expression(&construction)?;
-        self.constructions.entry(id).or_insert(construction);
+        if self
+            .constructions
+            .get(&id)
+            .is_some_and(|spelled| *spelled != construction)
+        {
+            self.emit_spelling(&construction);
+            if let Some(displaced) = self.constructions.insert(id, construction)
+                && self.probes > 0
+            {
+                self.respellings.push((id, displaced));
+            }
+        } else {
+            self.constructions.entry(id).or_insert(construction);
+        }
         Some(id)
+    }
+
+    /// Whether the node at `construction`'s occurrence holds another
+    /// spelling than `construction`: overload ranking spelled the sugar at
+    /// another candidate's parameter there.
+    pub(super) fn respelled(&self, construction: &Expr) -> bool {
+        matches!(
+            self.index.get(&construction.source_span()),
+            Some(EmittedSlot::Expression(id))
+                if self.constructions.get(id).is_some_and(|spelled| spelled != construction)
+        )
     }
 
     /// The syntax of the construction the check spelled for the sugar at
@@ -290,6 +322,7 @@ impl Emitter {
             expressions: self.expressions.len(),
             log: self.log.len(),
             undo: self.undo.len(),
+            respellings: self.respellings.len(),
             pending: self.pending.open_probe(),
         }
     }
@@ -316,6 +349,19 @@ impl Emitter {
         }
         self.constructions
             .split_off(&CheckedNodeId(slot_position(mark.expressions)));
+        // A construction allocated before the probe and respelled inside it
+        // takes back its spelling and that spelling's ops.
+        for (id, displaced) in self
+            .respellings
+            .split_off(mark.respellings)
+            .into_iter()
+            .rev()
+        {
+            if (id.0 as usize) < mark.expressions {
+                self.emit_spelling(&displaced);
+                self.constructions.insert(id, displaced);
+            }
+        }
         self.log.truncate(mark.log);
         self.pending.roll_back(mark.pending);
         self.probes -= 1;
@@ -427,6 +473,20 @@ impl Emitter {
 
     /// The node counts of both arenas: a node at or past them was
     /// allocated since.
+    /// Allocate what `construction` names that no node holds, and set the
+    /// ops of every node it names from its syntax, over the ops an earlier
+    /// spelling under the same identities set.
+    fn emit_spelling(&mut self, construction: &Expr) {
+        visit::walk_expr(&mut Allocation(self), construction);
+        visit::walk_expr(
+            &mut Operations {
+                emitter: self,
+                start: Allocated::default(),
+            },
+            construction,
+        );
+    }
+
     const fn allocated(&self) -> Allocated {
         Allocated {
             statements: self.statements.len(),
@@ -513,6 +573,7 @@ pub(super) struct EmitProbe {
     expressions: usize,
     log: usize,
     undo: usize,
+    respellings: usize,
     pending: ProbeMark,
 }
 
@@ -527,7 +588,7 @@ enum ArenaKind {
 }
 
 /// Both arenas' node counts at one moment.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Allocated {
     statements: usize,
     expressions: usize,

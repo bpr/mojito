@@ -455,7 +455,9 @@ assets/ok/discard_slots_typed_per_statement.mojo	-	ineligible	no-scalar-entry-sh
 assets/ok/discarded_call_result_drop_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/discarded_result_destruction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/discarded_transfer_destroyed_in_place.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/display_argument_at_bound_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/display_argument_built_at_call_setup.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/display_argument_prefers_fixed_overload.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/display_argument_typed_by_instance_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/display_element_read_at_construction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/display_read_temporary_slot.mojo	-	ineligible	no-scalar-entry-shape

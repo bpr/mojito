@@ -19,7 +19,9 @@ impl Checker {
     /// which hands HIR the construction in the display's place. A display's
     /// construction is marked as one
     /// ([`mojito_checked::checked::CheckedCallee::display`]), which a slice
-    /// literal's is not.
+    /// literal's is not. Overload ranking spells the sugar at each
+    /// candidate's parameter under one identity, so a respelling starts
+    /// from an empty record.
     pub(super) fn infer_initializer_list(
         &self,
         expression: &Expr,
@@ -27,6 +29,14 @@ impl Checker {
         expected: &Ty,
         record: bool,
     ) -> Result<Ty, TypeError> {
+        // A construction spelled at another candidate's parameter under
+        // this identity left that typing's facts, which this one does not
+        // all overwrite.
+        if self.emitter.borrow().respelled(&construction) {
+            *self.record_at(construction.source_span()) =
+                mojito_checked::checked::NodeFacts::default();
+            self.forget_memoized(&construction.source_span());
+        }
         let ty = self.infer_with_expected(&construction, expected, record)?;
         if matches!(
             expression.kind,

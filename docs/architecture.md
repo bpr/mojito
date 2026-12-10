@@ -3426,7 +3426,12 @@ nest. While a construction ranks its `__init__` overloads, an
 expression is typed once (`checker/argument_memo.rs`), as upstream emits
 each argument before ranking, so a nest of constructions checks in time
 linear in its depth; a probe forgets the types it typed along with their
-facts. The compile-time builder likewise builds a member read's
+facts. The construction spelled for a display or initializer list is typed per
+spelling: each candidate spells it at its own parameter under one
+identity, as upstream converts a literal at each candidate's parameter
+type, so its entry is keyed by the callee it names, and a respelling
+replaces the previous spelling's ops, record, and entries
+(`Emitter::respelled`). The compile-time builder likewise builds a member read's
 object once for all the read's readers (`checker/member_object_memo.rs`),
 so a field chain `a.x.x…x` builds in time linear in its length. Every
 fact store the checker writes during a body is a logged store

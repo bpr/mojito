@@ -456,7 +456,9 @@ assets/ok/discard_slots_typed_per_statement.mojo	main	exe-differential	sanitized
 assets/ok/discarded_call_result_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/discarded_result_destruction.mojo	main	exe-differential	sanitized
 assets/ok/discarded_transfer_destroyed_in_place.mojo	main	exe-differential	sanitized
+assets/ok/display_argument_at_bound_parameter.mojo	main	exe-differential	sanitized
 assets/ok/display_argument_built_at_call_setup.mojo	main	exe-differential	sanitized
+assets/ok/display_argument_prefers_fixed_overload.mojo	main	exe-differential	sanitized
 assets/ok/display_argument_typed_by_instance_parameter.mojo	main	exe-differential	sanitized
 assets/ok/display_element_read_at_construction.mojo	main	exe-differential	sanitized
 assets/ok/display_read_temporary_slot.mojo	main	exe-differential	sanitized
