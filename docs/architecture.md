@@ -8941,16 +8941,32 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   encoded, so a package callee read at its own first run
   (`PackageBodies::staged`) brings its own; it carries what the splice costs uncleaned beyond its
   instructions here, and the caller's addresses the spliced code touched
-  (loaded or stored through) or dropped. `inline_cost` then charges each
-  splice after the body's first one, beside each splice's surcharge: its
-  callee's own fresh splices priced alike, one for a non-`builtin`,
-  non-initializer callee generic over a parameter that reads a value it
-  types, three when an operation reads one, and one per value the callee
-  computes and stores through a parameter's address. A `comptime assert`
+  (loaded or stored through) or dropped, and the caller's allocations of
+  a register-passable initializer result it built. `inline_cost` then
+  charges each splice into the body after its first one, beside each
+  splice's surcharge: its callee's own fresh splices' surcharges, but not
+  their count (R3015: `W(W(a).v).v` over a `builtin` callee costs what
+  one `W` does at the pin); one for a callee generic over a parameter
+  that reads a value it types, three when an operation reads one, and one
+  more when it reads a `!kgen.simd` over its binders, a `SIMD`'s
+  storage, a rule calibrated on the pin's prices whose upstream operation
+  is not yet known; and one per value the callee computes and stores
+  through a parameter's address. `builtin` callees and initializers pay
+  their rebinding too, but an initializer's store through its `out self`
+  only reads the value it builds (R3015: a generic `GW[dt]`'s `builtin`
+  initializer costs one more than its `Float64` twin, `builtin` `gid[dt]`
+  one more than its concrete twin). A `comptime assert`
   the splice closed to `True` costs one, as only the canonicalizer erases
   it, but for one standing for a `pop` verifier; a variable whose address
   only a splice took and dropped, promotable as it stands, costs nothing,
-  nor do its loads and stores (`splice::untouched_slots`). Calibrated on
+  nor do its loads and stores (`splice::untouched_slots`). Neither does a
+  register-passable initializer result a splice built, nor its field
+  addresses, loads, and stores, unless the body passes an address of it
+  on (`splice::register_results`): upstream builds such an initializer's
+  `out self` as the value it returns, so `sinkf(W(x).v)` over a
+  `@__transparent_wrapper` `W` costs one at the pin, the splice's own
+  count, where the slot Mojito's MIR keeps would cost six (R3015; the
+  slot itself is R3020). Calibrated on
   the M/H harness, a concrete `H` beneath a generic `M[k]` whose instance
   names which run admitted `H` (R3009: `var s = x; s += x` over `Float64`
   costs 22, `sinkf(x * x)` 9, `var s = x; nop(s)` 0, `return g5(x)` over a

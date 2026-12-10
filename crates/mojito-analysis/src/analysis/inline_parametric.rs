@@ -167,13 +167,17 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// Before elaboration, a body holding bodies spliced since its last
 /// `mem-2-reg` ([`MirFunction::fresh_splices`]) is priced as the pin's
 /// `InlineParametric` measures it right after its own splices, before the
-/// round's cleanup: each splice after the body's first costs one, beside
-/// what its callee's own splices cost; a non-`builtin` callee generic over
-/// compile-time parameters costs one for reading a value they type, three
-/// for operating on one; a value a callee computes and stores through a
-/// parameter's address one; and a `comptime assert` the splice closed to
-/// `True` one. A variable whose address only a splice took and dropped
-/// costs nothing, as the pin's uncleaned body holds none.
+/// round's cleanup: each splice into the body after its first costs one,
+/// beside what its callee's own splices cost, which is not their count; a
+/// callee generic over compile-time parameters costs one for reading a
+/// value they type, three for operating on one, and one more for reading
+/// a `SIMD`'s storage over them; a value a callee computes and stores
+/// through a parameter's address one; and a `comptime assert` the splice
+/// closed to `True` one. A variable whose address only a splice took and
+/// dropped costs nothing, as the pin's uncleaned body holds none, and
+/// neither does a register-passable initializer result a splice built,
+/// nor its loads and stores, as upstream builds it as the value its
+/// initializer returns.
 pub fn inline_cost(
     callee: &MirFunction,
     declarations: &MirDeclarations,

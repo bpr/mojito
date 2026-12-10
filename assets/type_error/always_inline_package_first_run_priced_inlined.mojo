@@ -1,10 +1,10 @@
 # expect: function instantiation of `gen` failed: constraint failed:
-# The twin of `always_inline_package_first_run_priced_kept` with two
+# The twin of `always_inline_package_first_run_priced_kept` with one
 # `sink(x)` more in `H`, which reaches the pin's size bound at its first
 # `InlineParametric`, so that run keeps `H`'s call in `M`, which is inlined
 # into `gen`, whose instance the failed constraint names. Read as the
 # finished package body, cleaned of its own splices, `SIMD.__ne__` would
-# leave `H` 6 cheaper and inlined.
+# leave `H` cheaper and inlined.
 
 
 @no_inline
@@ -19,7 +19,6 @@ def sinkb(a: Bool):
 
 @always_inline
 def H(x: Float64) -> Float64:
-    sink(x)
     sink(x)
     sink(x)
     sink(x)

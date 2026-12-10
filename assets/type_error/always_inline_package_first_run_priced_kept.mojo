@@ -1,14 +1,13 @@
 # expect: function instantiation of `M` failed: constraint failed:
 # A plain `@always_inline` `H` holding `sinkb(x != x)` beside its 11
 # `sink(x)` splices `SIMD.__ne__` at the first `InlineParametric` as the
-# package's own first run left that body, its `Bool` construction still
-# the `out` allocation of the spliced `Bool.__init__`, as the pin's pass
-# manager runs each pass over every generator before the next. `H` costs
-# 20 at the pin and 19 here, under the size bound either way, so `H` is
-# inlined into `M`, which then keeps its call from `gen`: the failed
-# constraint names `M`'s own instance. Two `sink(x)` more keep `H`
-# (`always_inline_package_first_run_priced_inlined`); the twins are two
-# apart, not one, for the price between (R3015).
+# package's own first run left that body, its splice of `Bool.__init__`
+# still uncleaned, as the pin's pass manager runs each pass over every
+# generator before the next. `H` costs 20 beside its `sink(x)` at the pin
+# and here, 31 in all, under the size bound, so `H` is inlined into `M`,
+# which then keeps its call from `gen`: the failed constraint names `M`'s
+# own instance. One `sink(x)` more keeps `H`
+# (`always_inline_package_first_run_priced_inlined`).
 
 
 @no_inline

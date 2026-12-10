@@ -88,7 +88,6 @@ use super::{
     structured_back_edges,
 };
 use mojito_ast::ast::ArgConvention;
-use mojito_checked::declaration::InlineLevel;
 use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::{
@@ -103,7 +102,7 @@ use mojito_types::param_expr::{ParamError, ParamExpr, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ArraySize, Ty, TyArg, TyKind, TyRewrite, erase_origins, is_operand_verification_message,
-    is_symbolic, mentions, rewrite_ty, struct_template, variadic_list_element,
+    is_symbolic, kgen_simd_slots, mentions, rewrite_ty, struct_template, variadic_list_element,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -383,12 +382,14 @@ fn inline_direct_call(
             }
         }
     }
-    let splice = fresh_splice(
-        (generator, callee),
-        declaration.inline,
-        (&addresses, &removed_addresses),
-        &map,
-    );
+    let mut splice = fresh_splice((generator, callee), (&addresses, &removed_addresses), &map);
+    if let Some((allocation, _)) = &out
+        && result_ty
+            .as_ref()
+            .is_some_and(|ty| declarations.register_passable(ty))
+    {
+        splice.register_results.push(*allocation);
+    }
     let mut blocks = callee.body.clone();
     if let Some((slot, storage)) = error {
         remove_allocation(&mut blocks, slot);
@@ -546,7 +547,8 @@ fn inline_direct_call(
 /// the splice closed to `True`, which only the canonicalizer erases, but
 /// for a `pop` operation's verifier, and nothing for a variable whose
 /// address only a splice took and dropped, nor for its loads and stores
-/// ([`untouched_slots`]).
+/// ([`untouched_slots`]), nor for a register-passable initializer result
+/// a splice built and its traffic ([`register_results`]).
 pub(super) fn inline_cost(
     callee: &MirFunction,
     declarations: &MirDeclarations,
@@ -570,6 +572,7 @@ pub(super) fn inline_cost(
     in_place_results(&callee.body, (callee, declarations), &mut facts.in_place);
     if facts.fresh {
         untouched_slots(callee, &mut facts);
+        register_results(callee, &mut facts);
     }
     let error_returns = error_returns(&callee.body);
     let fresh = if facts.fresh {
@@ -596,26 +599,28 @@ pub(super) fn inline_cost(
         }
 }
 
-/// The record of a splice of `generator`, instantiated as `callee` and
-/// declared `inline`, into a body whose registers `map` renumbers the
-/// callee's to ([`MirFunction::fresh_splices`]). `addresses` holds each
-/// entry register of the callee that takes an address, beside the caller's
-/// register holding that address and whether it is an initializer's `out
-/// self`; `removed` each address the call passed for an argument
+/// The record of a splice of `generator`, instantiated as `callee`, into
+/// a body whose registers `map` renumbers the callee's to
+/// ([`MirFunction::fresh_splices`]). `addresses` holds each entry register
+/// of the callee that takes an address, beside the caller's register
+/// holding that address and whether it is an initializer's `out self`;
+/// `removed` each address the call passed for an argument
 /// `remove-unused-params` removed.
 ///
-/// Its surcharge is what the callee's own fresh splices cost
-/// ([`fresh_surcharge`]), what rebinding its compile-time parameters costs
-/// ([`binder_rebinds`]) unless it is `builtin` or an initializer, whose
-/// binders type only the value it builds in the caller's storage, and one
-/// for each value the callee computes and
-/// stores through a parameter's address other than its `out self`, the
-/// temporary the pin's uncleaned splice moves into place. It touches each
-/// address the callee loads or stores through, and drops each other one
-/// it takes, beside those its own fresh splices touched and dropped.
+/// Its surcharge is its own splices' surcharges, but not the count
+/// [`fresh_surcharge`] gives a body for its further splices, as the pin's
+/// count of a callee's own nested splices is that of their cleaned code
+/// (`W(W(a).v).v` over a `builtin` callee costs what one `W` does); what
+/// rebinding its compile-time parameters costs ([`binder_rebinds`]),
+/// `builtin` callees and initializers included; and one for each value
+/// the callee computes and stores through a parameter's address other
+/// than its `out self`, the temporary the pin's uncleaned splice moves
+/// into place. It touches each address the callee loads or stores
+/// through, and drops each other one it takes, beside those its own fresh
+/// splices touched and dropped, and keeps its own splices'
+/// [`FreshSplice::register_results`].
 fn fresh_splice(
     (generator, callee): (&MirFunction, &MirFunction),
-    inline: InlineLevel,
     (addresses, removed): (&[(Reg, Reg, bool)], &[Reg]),
     map: &[Reg],
 ) -> FreshSplice {
@@ -651,14 +656,19 @@ fn fresh_splice(
     let held = |bound: &[&(Reg, Reg, bool)]| -> Vec<Reg> {
         bound.iter().map(|(_, held, _)| *held).collect()
     };
-    let initializer = addresses.iter().any(|(_, _, out)| *out);
-    let rebinds = if inline == InlineLevel::Builtin || initializer {
-        0
-    } else {
-        binder_rebinds(generator)
-    };
+    let out_self = addresses
+        .iter()
+        .find(|(_, _, out)| *out)
+        .and_then(|(entry, _, _)| callee.entry_regs.iter().position(|reg| reg == entry))
+        .and_then(|at| generator.entry_regs.get(at).copied());
+    let nested_surcharge: usize = callee
+        .fresh_splices
+        .iter()
+        .map(|splice| splice.surcharge)
+        .sum();
     FreshSplice {
-        surcharge: fresh_surcharge(callee) + rebinds + computed_writes,
+        surcharge: nested_surcharge + binder_rebinds(generator, out_self) + computed_writes,
+        register_results: nested(|splice| &splice.register_results),
         touched: [held(&touched), nested(|splice| &splice.touched)].concat(),
         dropped: [
             held(&dropped),
@@ -1292,6 +1302,16 @@ fn block_cost(
         .iter()
         .map(|instruction| {
             let own = match instruction {
+                MirInstr::StackAllocation { dest, .. } | MirInstr::StructGep { dest, .. }
+                    if facts.register_results.contains(&dest.0) =>
+                {
+                    0
+                }
+                MirInstr::PopLoad { pointer, .. } | MirInstr::PopStore { pointer, .. }
+                    if facts.register_results.contains(&pointer.0) =>
+                {
+                    0
+                }
                 MirInstr::StackAllocation { dest, .. } if facts.untouched.contains(&dest.0) => 0,
                 MirInstr::StackAllocation {
                     dest,
@@ -1554,6 +1574,10 @@ struct BodyFacts {
     /// would promote, and the pointer conversions of each
     /// ([`untouched_slots`]).
     untouched: BTreeSet<u32>,
+    /// The allocations of a register-passable initializer result a fresh
+    /// splice built, and the addresses into each, which upstream's splice
+    /// does not hold ([`register_results`]).
+    register_results: BTreeSet<u32>,
 }
 
 /// Add to `facts` each allocation of `block` and its regions, a register
@@ -1717,6 +1741,8 @@ fn instruction_reads(instruction: &MirInstr, reg: Reg) -> bool {
 /// first spliced into `function` itself, as the pin's count of a body's
 /// first splice matches its cleaned one and each further one holds one
 /// more operation, beside each splice's own [`FreshSplice::surcharge`].
+/// The splices a callee's own body took count nothing
+/// ([`fresh_splice`]).
 fn fresh_surcharge(function: &MirFunction) -> usize {
     function.fresh_splices.len().saturating_sub(1)
         + function
@@ -1730,17 +1756,27 @@ fn fresh_surcharge(function: &MirFunction) -> usize {
 /// parameters, holds for rebinding them: one when the body reads a value
 /// whose type names one, or a compile-time value naming one, and two more
 /// when an operation of the body, beside its terminator, reads such a
-/// value.
+/// value. Building an initializer's result through `out_self`, its `out
+/// self` entry register, only reads the value it stores, as upstream's
+/// initializer returns the value it builds. A body reading a
+/// `!kgen.simd` value whose dtype or width names a parameter, a `SIMD`'s
+/// storage over its binders, costs one more, a rule calibrated on the
+/// pin's prices whose upstream operation is not yet known.
 ///
 /// `return a` over a `nodebug` `g6[dt: DType](a: Scalar[dt])` costs one
 /// more there than its `Float64` twin, `return a * a` three more, a `mut a:
-/// Scalar[dt]` written three more, and an unused parameter nothing.
-fn binder_rebinds(generator: &MirFunction) -> usize {
-    let symbolic = |reg: &Reg| generator.reg_types.get(&reg.0).is_some_and(is_symbolic);
-    let mut operates = false;
-    let mut names = false;
-    symbolic_reads(&generator.body, &symbolic, &mut operates, &mut names);
-    2 * usize::from(operates) + usize::from(operates || names)
+/// Scalar[dt]` written three more, and an unused parameter nothing; the
+/// `builtin` initializer of a `@__transparent_wrapper` `GW[dt: DType]`
+/// over a `Scalar[dt]` one more than its `Float64` twin, and its twin over
+/// a `!kgen.simd` of its binders two more again.
+fn binder_rebinds(generator: &MirFunction, out_self: Option<Reg>) -> usize {
+    let mut built: HashMap<u32, u32> = out_self.iter().map(|reg| (reg.0, reg.0)).collect();
+    result_uses(&generator.body, &mut built, &mut BTreeSet::new());
+    let mut reads = SymbolicReads::default();
+    symbolic_reads(&generator.body, generator, &built, &mut reads);
+    2 * usize::from(reads.operates)
+        + usize::from(reads.operates || reads.names)
+        + usize::from(reads.storage)
 }
 
 /// Add to `aliases`, mapping each address register of `block` and its
@@ -1832,6 +1868,39 @@ fn untouched_slots(callee: &MirFunction, facts: &mut BodyFacts) {
         .collect();
 }
 
+/// Set [`BodyFacts::register_results`] to each allocation of `callee`
+/// holding a register-passable initializer result a fresh splice built
+/// ([`FreshSplice::register_results`]), and each address into it, when
+/// the body only loads and stores through those addresses.
+///
+/// Upstream builds such a result as the value its initializer returns, so
+/// the pin's uncleaned splice holds neither the storage nor its traffic:
+/// `sinkf(W(x).v)` over a `@__transparent_wrapper` `W` with a `builtin`
+/// initializer costs one there, the splice's own count. An address the
+/// body passes on keeps its storage priced.
+fn register_results(callee: &MirFunction, facts: &mut BodyFacts) {
+    let mut roots: HashMap<u32, u32> = callee
+        .fresh_splices
+        .iter()
+        .flat_map(|splice| &splice.register_results)
+        .map(|reg| (reg.0, reg.0))
+        .collect();
+    let mut escaped = BTreeSet::new();
+    result_uses(&callee.body, &mut roots, &mut escaped);
+    let mut terminators = Vec::new();
+    terminator_reads(&callee.body, &mut terminators);
+    escaped.extend(
+        terminators
+            .iter()
+            .filter_map(|reg| roots.get(&reg.0).copied()),
+    );
+    facts.register_results = roots
+        .into_iter()
+        .filter(|(_, root)| !escaped.contains(root))
+        .map(|(reg, _)| reg)
+        .collect();
+}
+
 /// Whether the `kgen.param.assert` condition `value` is the constant
 /// `True`, which upstream's canonicalizer erases
 /// ([`super::super::canonicalize`]).
@@ -1846,20 +1915,55 @@ fn verifier_assert(message: Option<&Const>) -> bool {
     matches!(message, Some(Const::Str(message)) if is_operand_verification_message(message))
 }
 
-/// Set `operates` when an instruction of `block` or its regions reads a
-/// register `symbolic` holds of, and `names` when a terminator does or an
-/// instruction carries a compile-time value naming a parameter.
+/// What [`symbolic_reads`] found a body to read.
+#[derive(Default)]
+struct SymbolicReads {
+    /// An operation reads a value whose type names a parameter.
+    operates: bool,
+    /// A terminator reads such a value, an operation carries a
+    /// compile-time value naming a parameter, or the body builds its
+    /// initializer result from such a value.
+    names: bool,
+    /// An operation or terminator reads a `!kgen.simd` value whose dtype
+    /// or width names a parameter.
+    storage: bool,
+}
+
+/// Record in `reads` what `block` and its regions, a body of `generator`,
+/// read of registers typed over its compile-time parameters, and of
+/// `!kgen.simd` registers whose dtype or width names one; an access
+/// through `built`, the initializer result's addresses, only names what
+/// it reads.
 fn symbolic_reads(
     block: &MirBlock,
-    symbolic: &dyn Fn(&Reg) -> bool,
-    operates: &mut bool,
-    names: &mut bool,
+    generator: &MirFunction,
+    built: &HashMap<u32, u32>,
+    reads: &mut SymbolicReads,
 ) {
+    let typed =
+        |reg: &Reg, holds: fn(&Ty) -> bool| generator.reg_types.get(&reg.0).is_some_and(holds);
+    let symbolic = |reg: &Reg| typed(reg, is_symbolic);
+    let storage = |reg: &Reg| typed(reg, symbolic_simd_storage);
     for instruction in &block.instrs {
         let mut operands = Vec::new();
         instruction_operand_regs(instruction, &mut operands);
-        *operates |= operands.iter().any(symbolic);
-        *names |= match instruction {
+        let builds = match instruction {
+            MirInstr::StructGep {
+                container: base, ..
+            }
+            | MirInstr::PointerConvert { value: base, .. }
+            | MirInstr::PointerBitcast { value: base, .. }
+            | MirInstr::PopStore { pointer: base, .. } => built.contains_key(&base.0),
+            _ => false,
+        };
+        let reads_symbolic = operands.iter().any(symbolic);
+        if builds {
+            reads.names |= reads_symbolic;
+        } else {
+            reads.operates |= reads_symbolic;
+        }
+        reads.storage |= operands.iter().any(storage);
+        reads.names |= match instruction {
             MirInstr::ComptimeAssert {
                 value: Const::Param(value),
                 ..
@@ -1871,10 +1975,63 @@ fn symbolic_reads(
             _ => false,
         };
         for region in instruction_regions(instruction) {
-            symbolic_reads(region, symbolic, operates, names);
+            symbolic_reads(region, generator, built, reads);
         }
     }
-    *names |= terminator_regs(&block.term).iter().any(symbolic);
+    let terminator = terminator_regs(&block.term);
+    reads.names |= terminator.iter().any(symbolic);
+    reads.storage |= terminator.iter().any(storage);
+}
+
+/// Whether `ty` is a `!kgen.simd` whose dtype or width names a
+/// compile-time parameter, a `SIMD`'s storage over its binders.
+fn symbolic_simd_storage(ty: &Ty) -> bool {
+    kgen_simd_slots(ty.kind())
+        .is_some_and(|(dtype, width)| dtype.is_symbolic() || width.is_symbolic())
+}
+
+/// Add to `roots`, mapping each address register of `block` and its
+/// regions to the allocation it addresses, a register `roots` already
+/// holds, each field address and pointer conversion or bitcast of one,
+/// and to `escaped` each allocation an instruction reads an address of
+/// other than to load or store through it.
+fn result_uses(block: &MirBlock, roots: &mut HashMap<u32, u32>, escaped: &mut BTreeSet<u32>) {
+    for instruction in &block.instrs {
+        let derived = match instruction {
+            MirInstr::StructGep {
+                dest, container, ..
+            } => Some((dest, container)),
+            MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value } => {
+                Some((dest, value))
+            }
+            _ => None,
+        };
+        if let Some((dest, base)) = derived
+            && let Some(&root) = roots.get(&base.0)
+        {
+            roots.insert(dest.0, root);
+        } else {
+            let mut operands = Vec::new();
+            instruction_operand_regs(instruction, &mut operands);
+            for reg in operands {
+                let Some(&root) = roots.get(&reg.0) else {
+                    continue;
+                };
+                let through = match instruction {
+                    MirInstr::PopLoad { pointer, .. } | MirInstr::PopStore { pointer, .. } => {
+                        *pointer == reg
+                    }
+                    _ => false,
+                };
+                if !through {
+                    escaped.insert(root);
+                }
+            }
+        }
+        for region in instruction_regions(instruction) {
+            result_uses(region, roots, escaped);
+        }
+    }
 }
 
 /// Add to `out` every register a terminator of `block` or its regions

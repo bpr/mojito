@@ -8,6 +8,22 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `inline_cost` prices a register-passable initializer's spliced result
+  as upstream's first `InlineParametric` holds it, as the value the
+  initializer returns: its allocation, field addresses, loads, and stores
+  cost nothing (`FreshSplice::register_results`). A callee's own splices
+  add only their surcharges, not their count. `builtin` callees and
+  initializers pay their binders' rebinding, an initializer's store
+  through `out self` counting as a read, and a body reading a `SIMD`'s
+  storage over its binders pays one more. So `sink(W(x).v)` over a
+  `@__transparent_wrapper` `W` costs 1 where it cost 7, a generic
+  wrapper's initializer 2, `geq` 12, `sinkf(1.0)` 10, and `x != x` 20, each
+  as at the pin, and six `assets/type_error` twins pin three boundaries.
+  This also closes R3012 and R3013. The `SIMD` comparison rows still
+  price one or two over the pin (R3017), nested generic splices one or two
+  under (R3018), an empty body one over (R3019), and the value form of a
+  register-passable `out self` in MIR is filed as R3020 (R3015).
+
 - A call-graph pass now reads a package callee as the callee's own run of
   the same pass left it, as upstream's pass manager runs each pass over
   every generator before the next: a package body's finish records it

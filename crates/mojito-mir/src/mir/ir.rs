@@ -4452,6 +4452,11 @@ pub struct FreshSplice {
     /// compile-time parameters, and each value it computed and stored
     /// through a parameter's address.
     pub surcharge: usize,
+    /// The body's allocations of a register-passable initializer result
+    /// the splice built, the callee's own splices' included: storage
+    /// upstream's splice does not hold, as upstream builds such an
+    /// initializer's `out self` as the value it returns.
+    pub register_results: Vec<Reg>,
     /// The registers of the body holding an address the spliced code loads
     /// or stores through, the callee's own splices' included.
     pub touched: Vec<Reg>,
