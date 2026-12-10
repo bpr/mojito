@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1510
+# swept-count	1511
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -665,6 +665,7 @@ assets/type_error/dict_view_index_rejected.mojo	compile-reject	agree	error: '_Di
 assets/type_error/dict_view_len_rejected.mojo	compile-reject	agree	error: no matching function in call to 'len'
 assets/type_error/discarded_linear_call_result.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: close me
 assets/type_error/discarded_type_parameter_call_result.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
+assets/type_error/display_argument_instance_parameter_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/dtype_compare_int_rejected.mojo	compile-reject	agree	error: invalid call to '__eq__': value passed to 'rhs' cannot be converted from 'IntLiteral[5]' to 'DType'
 assets/type_error/dtype_dynamic_comptime_if_rejected.mojo	compile-reject	agree	error: cannot use a dynamic value in 'comptime if' condition
 assets/type_error/dtype_dynamic_parameter_rejected.mojo	compile-reject	agree	error: cannot use a dynamic value in a parameter list

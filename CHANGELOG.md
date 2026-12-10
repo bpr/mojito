@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A construction at a contextual type types its arguments under the
+  parameters that type binds, as upstream's callee is the applied type's
+  `__init__`: a nested display at a `Self.T` slot is built at the bound
+  type, so `var s: Set[List[Int]] = {[1, 2], [3]}` and a display or
+  initializer list at a struct with an origin argument
+  (`OBag[List[Int], origin_of(x)] = [[1, 2], [3]]`) no longer fail with
+  "no constructor overload matches" (R3028).
 - An owned (`var`) argument of a register-passable type over 256 bytes
   stays behind its address, as upstream's `LowerArgConventions` leaves an
   `owned_in_mem` argument over `mem-to-reg-size-limit`: the callee binds

@@ -4173,6 +4173,8 @@ impl Checker {
         if let Some(instance) = constructed {
             bind_instance_origins(&mut bracket, info, instance);
         }
+        let argument_subst =
+            instance_argument_subst(info, name, constructed, &bracket.explicit.subst);
         // The initializer's own list of an explicit `T.__init__[ks](…)`:
         // the construction's bracket is always the type's.
         let own_args = self.spelled_initializer_args_at(span);
@@ -4520,7 +4522,7 @@ impl Checker {
                     .iter()
                     .zip(&params)
                     .map(|(argument, pattern)| {
-                        self.solving_argument_ty(argument, pattern, &decls, &explicit.subst)
+                        self.solving_argument_ty(argument, pattern, &decls, &argument_subst)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let arg_tys = self.bound_construction_arguments(name, sig, &bound_slots, solved)?;
@@ -4785,7 +4787,7 @@ impl Checker {
                     .enumerate()
                     .map(|(index, (expression, pattern, _))| match &forwarded {
                         Some(actual) if Some(index) == forwarded_index => Ok(actual.clone()),
-                        _ => self.solving_argument_ty(expression, pattern, &decls, &explicit.subst),
+                        _ => self.solving_argument_ty(expression, pattern, &decls, &argument_subst),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 // A run-time function value at a `def(...)` bound fails the
@@ -5340,7 +5342,7 @@ impl Checker {
                 } else if mojito_types::types::is_symbolic(field) {
                     // A field naming the struct's binders: the argument is
                     // checked against the solved field below.
-                    self.solving_argument_ty(argument, field, &decls, &explicit.subst)
+                    self.solving_argument_ty(argument, field, &decls, &argument_subst)
                 } else {
                     // Contextual: a display argument checks its elements
                     // against the field's element types, so a string literal
@@ -8409,6 +8411,35 @@ fn bind_instance_origins(
             *entry = origin.clone();
         }
     }
+}
+
+/// The substitution a construction of `name` types its arguments under:
+/// the bracket's `explicit` bindings, extended by each type argument the
+/// `constructed` instance binds that the bracket leaves open. Upstream's
+/// callee of a construction at a contextual type is that type's
+/// `__init__`, every struct parameter bound before an argument is checked,
+/// so a display argument at a `Self.T` slot is built at the bound type
+/// (`{[1, 2], [3]}` at `Set[List[Int]]`). The type counterpart of
+/// [`bind_instance_origins`]; an argument still holding `_` is the solve's.
+fn instance_argument_subst(
+    info: &StructInfo,
+    name: &str,
+    constructed: Option<&Ty>,
+    explicit: &TySubst,
+) -> TySubst {
+    let mut subst = explicit.clone();
+    let instance = constructed
+        .and_then(nominal_parts)
+        .filter(|(owner, _)| *owner == name);
+    if let Some((_, arguments)) = instance {
+        for (id, ty) in mojito_types::types::struct_argument_substitution(&info.params, &arguments)
+        {
+            if !mojito_types::types::contains_infer(&ty) {
+                subst.entry(id).or_insert(ty);
+            }
+        }
+    }
+    subst
 }
 
 /// `arguments` as the instance of `name` they spell holds them: a bridged

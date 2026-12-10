@@ -72,28 +72,6 @@ unexplained first- and second-run rules) and `mojo-shape` (built-ins the pin
 spells as library calls). A session that finds a new price gap files it
 there, never here.
 
-- [ ] **R3028 A display argument bound to a parametric collector element
-  is not typed by that element**
-
-  Upstream types a nested display by the parameter its argument binds, so
-  `[[1, 2], [3]]` at `List[List[Int]]` passes each inner display to
-  `List`'s `var *values: Self.T` typed `List[Int]`.
-  - Mojito types a display argument by a concrete collector element
-    (`var *elems: List[Int]`), but not by one spelled through the struct's
-    own parameter (`Self.T`).
-  - So `List` displays cannot yet be checked as their literal
-    constructor's call (R3029), where each inner display is such an
-    argument.
-  - Probe: route `List` through `display_construction`
-    (`checker/initializer_list.rs`, with `list_literal_constructs` no
-    longer excluding `List`, via `instance_construction`). Then `var zs:
-    List[List[Int]] = [[1, 2], [3]]` fails with "no constructor overload
-    matches", while the same shape over a user struct taking
-    `var *elems: List[Int], __list_literal__: NoneType = None` runs.
-  - Found while landing R1414 (2026-12-09).
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3029 A contextual `List` display is checked by hand, not as
   `List(a, b, __list_literal__=None)`**
 
