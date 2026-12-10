@@ -3053,10 +3053,9 @@ impl<'a> Specializer<'a> {
             if matches!(**arg, CheckedConst::Construct { .. }) {
                 continue;
             }
-            let Some(resolved) = self.constructed_default_target(target) else {
+            if !self.functions.contains_key(target.as_str()) {
                 continue;
-            };
-            *target = SymbolRef::new(resolved);
+            }
             let Some(param_ty) = declaration.param_types.get(index) else {
                 continue;
             };
@@ -3604,21 +3603,6 @@ impl<'a> Specializer<'a> {
             .map(|ty| (owner.to_string(), ty))
     }
 
-    /// The compiled constructor a default's conversion target names. The
-    /// checker records the selected constructor's symbol; a bare struct name,
-    /// which only hand-written MIR spells, resolves through the shared
-    /// callable-symbol policy over the single wrapped literal.
-    fn constructed_default_target(&self, target: &str) -> Option<String> {
-        if self.functions.contains_key(target) {
-            return Some(target.to_string());
-        }
-        let init = format!("{target}.__init__");
-        let resolved = mojito_symbol::symbol::resolve_callable_symbol(&self.functions, &init, 1);
-        self.functions
-            .contains_key(resolved.as_str())
-            .then_some(resolved)
-    }
-
     /// Whether a prefix operator on `ty` calls its declared `dunder`. A
     /// numeric literal's calls it only where the bundled library declares
     /// it: `FloatLiteral` declares no `__pos__`, as upstream's does not, so
@@ -3874,21 +3858,6 @@ impl<'a> Specializer<'a> {
                         func.0 = SymbolRef::new(template);
                     }
                     if !self.functions.contains_key(func.0.as_str()) {
-                        // Every construction names the `__init__` its
-                        // check selected, as upstream's call names the
-                        // constructor's symbol; a call naming a struct
-                        // was never resolved.
-                        if self.structs.contains_key(nominal_template(&func.0))
-                            && !self.instance_names.contains_key(func.0.as_str())
-                        {
-                            return Err(self.error(
-                                Some(owner),
-                                format!(
-                                    "call names struct `{}`, not the `__init__` its check selected",
-                                    func.0
-                                ),
-                            ));
-                        }
                         continue;
                     }
                     // A direct constructor call's destination is its

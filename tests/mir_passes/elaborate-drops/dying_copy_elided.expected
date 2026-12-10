@@ -165,7 +165,7 @@
               const { dest: %r0, value: int_literal(7) },
               literal.materialize { dest: %r8, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r8] },
-              call { dest: %r2, func: Box, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r2, func: "Box.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v0, src: %r2, binding_type: present(struct_type { name: Box, arguments: [] }), in_place: true },
               var.use { dest: %r4, var: $v0, mode: move },
               var.store { var: $v1, src: %r4, binding_type: present(struct_type { name: Box, arguments: [] }), in_place: false },

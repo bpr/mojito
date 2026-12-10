@@ -1,0 +1,2 @@
+1 artifact error(s) in inline-parametric/default_struct_named.mir
+  MIR declaration 'peek' default constructs by struct name 'Wrap', not the `__init__` its check selected

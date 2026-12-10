@@ -1,0 +1,4 @@
+3 artifact error(s) in sroa/struct_named_call.mir
+  MIR function 'nested': call names struct 'Pt', not the `__init__` its check selected
+  MIR function 'nested': call names struct 'Pt', not the `__init__` its check selected
+  MIR function 'nested': call names struct 'Seg', not the `__init__` its check selected

@@ -76,14 +76,14 @@
           bb0 {
             instructions: [
               const { dest: %r0, value: int(1) },
-              call { dest: %r1, func: Noisy, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r1, func: "Noisy.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v0, src: %r1, binding_type: absent, in_place: false },
               place.load { dest: %r3, place: place { root: $v0, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [], type: present(struct_type { name: Noisy, arguments: [] }), through: absent } },
               call { dest: %r4, func: print, raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               ref.make { dest: %r10, place: place { root: $v0, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [], type: present(struct_type { name: Noisy, arguments: [] }), through: absent } },
               call { dest: %r11, func: "Noisy.__deinit__", raises: absent, args: [%r10], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               const { dest: %r5, value: int(2) },
-              call { dest: %r6, func: Noisy, raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r6, func: "Noisy.__init__", raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v1, src: %r6, binding_type: absent, in_place: false },
               var.use { dest: %r7, var: $v1, mode: move },
               tuple.make { dest: %r8, elems: [%r7], element_types: present([struct_type { name: Noisy, arguments: [] }]) },

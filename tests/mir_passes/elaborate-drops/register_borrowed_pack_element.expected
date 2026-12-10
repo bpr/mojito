@@ -76,7 +76,7 @@
           bb0 {
             instructions: [
               const { dest: %r0, value: int(1) },
-              call { dest: %r1, func: Noisy, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r1, func: "Noisy.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v0, src: %r1, binding_type: absent, in_place: false },
               place.load { dest: %r2, place: place { root: $v0, root_type: present(struct_type { name: Noisy, arguments: [] }), projections: [], type: present(struct_type { name: Noisy, arguments: [] }), through: absent } },
               const { dest: %r3, value: string("elem") },

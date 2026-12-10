@@ -93,7 +93,7 @@ artifact {
               const { dest: %r0, value: int_literal(1) },
               literal.materialize { dest: %r4, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r4] },
-              call { dest: %r2, func: Noisy, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r2, func: "Noisy.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               drop.reg { reg: %r2, destructor: "Noisy.__deinit__" },
               call { dest: %r3, func: print, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],

@@ -10,6 +10,8 @@ artifact {
     struct { name: Seg, fields: [field { name: start, type: struct_type { name: Pt, arguments: [] } }, field { name: end, type: struct_type { name: Pt, arguments: [] } }], fieldwise_init: true, param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: TrivialRegisterPassable, conditions: [constraint_bool(true)] }, conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], register_passable: true }
   ],
   decls: [
+    decl { lowered_name: "Pt.__init__", param_names: [x, y], param_types: [Int, Int], defaults: [absent, absent], required: [true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(out), param_conventions: [absent, absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false], param_writes: [false, false], availability: [], enclosing: absent, region_binders: [] },
+    decl { lowered_name: "Seg.__init__", param_names: [start, end], param_types: [struct_type { name: Pt, arguments: [] }, struct_type { name: Pt, arguments: [] }], defaults: [absent, absent], required: [true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(out), param_conventions: [absent, absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false], param_writes: [false, false], availability: [], enclosing: absent, region_binders: [] },
     decl { lowered_name: nested, param_names: [a], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] }
   ],
   functions: [
@@ -41,15 +43,15 @@ artifact {
               literal.materialize { dest: %r17, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r17] },
               pop.load { dest: %r0, pointer: %r21 },
-              call { dest: %r3, func: Pt, raises: absent, args: [%r0, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r3, func: "Pt.__init__", raises: absent, args: [%r0, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               const { dest: %r4, value: int_literal(2) },
               literal.materialize { dest: %r18, value: %r4, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r5, fields: [%r18] },
               const { dest: %r6, value: int_literal(3) },
               literal.materialize { dest: %r19, value: %r6, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r7, fields: [%r19] },
-              call { dest: %r8, func: Pt, raises: absent, args: [%r5, %r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              call { dest: %r9, func: Seg, raises: absent, args: [%r3, %r8], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r8, func: "Pt.__init__", raises: absent, args: [%r5, %r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r9, func: "Seg.__init__", raises: absent, args: [%r3, %r8], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               pop.store { value: %r9, pointer: %r22 },
               kgen.struct.gep { dest: %r23, container: %r22, index: 1 },
               kgen.struct.gep { dest: %r24, container: %r23, index: 1 },

@@ -55,7 +55,7 @@
               const { dest: %r0, value: int_literal(5) },
               literal.materialize { dest: %r5, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r5] },
-              call { dest: %r2, func: Grid, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r2, func: "Grid.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               pop.store { value: %r2, pointer: %r7 },
               pointer.convert { dest: %r6, value: %r7 },
               const { dest: %r3, value: param(param_decl_ref { owner: "get_fwd", slot: 0, name: n, type: meta_value(Int) }) },

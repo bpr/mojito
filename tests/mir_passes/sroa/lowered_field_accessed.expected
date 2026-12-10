@@ -30,7 +30,7 @@
               struct.create { dest: %r2, fields: [%r12] },
               pop.load { dest: %r22, pointer: %r21 },
               struct.create { dest: %r0, fields: [%r22] },
-              call { dest: %r3, func: Pt, raises: absent, args: [%r0, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r3, func: "Pt.__init__", raises: absent, args: [%r0, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               field.get { dest: %r26, base: %r3, field: x },
               field.get { dest: %r33, base: %r26, field: _mlir_value },
               pop.store { value: %r33, pointer: %r28 },

@@ -59,8 +59,16 @@ pub(super) fn verify_call_instruction(
             spread,
             ..
         } => {
-            verify_capture_accesses(prefix, cx.function, capture_accesses, errors);
             let declaration = declared(cx.declarations, callee);
+            // Every construction names the `__init__` its check selected,
+            // as upstream's call names the constructor's symbol.
+            if declaration.is_none() && cx.declarations.structure(callee).is_some() {
+                errors.push(format!(
+                    "{prefix}: call names struct '{callee}', not the `__init__` its check selected"
+                ));
+                return;
+            }
+            verify_capture_accesses(prefix, cx.function, capture_accesses, errors);
             // A call of a method passes its receiver as operand 0, as
             // upstream's `kgen.call` passes `self`; the rest bind the
             // callee's call layout.
@@ -1177,6 +1185,16 @@ pub(super) fn verify_runtime_pack_abi(declarations: &MirDeclarations, errors: &m
             if found != parameter_count {
                 errors.push(format!(
                     "MIR declaration '{name}' has {found} parameter {description}, expected {parameter_count}"
+                ));
+            }
+        }
+        for default in declaration.defaults.iter().flatten() {
+            if let mojito_checked::checked::CheckedConst::Construct { target, .. } = default
+                && declarations.structure(target).is_some()
+            {
+                errors.push(format!(
+                    "MIR declaration '{name}' default constructs by struct name '{target}', not \
+                     the `__init__` its check selected"
                 ));
             }
         }

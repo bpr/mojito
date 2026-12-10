@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `mir::verify` rejects a call naming a declared struct, and a converted
+  default whose constructor target names one, as an unresolved
+  construction, replacing the elaborator's rejection; the elaborator no
+  longer resolves a default's bare struct name to its `__init__` by
+  arity, and the MIR pass cases name the `S.__init__` declarations
+  (R1416).
+
 - A set display is its type's `__set_literal__` constructor call through
   ordinary overload resolution, so its elements bind as that call's
   arguments: std `Set`'s read collector borrows them, so `{Token(5),

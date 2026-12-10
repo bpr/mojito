@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3034**.
+Next free ID: **R3035**.
 
 ## Ordered Work
 
@@ -318,28 +318,6 @@ stores in R2866–R2874, one entry per slice of
   - Found while landing R1414 (2026-12-09).
   - Depends on R3029, R3030, R3031.
   - Model: Fable, Planned.
-
-- [ ] **R1416 Hand-written MIR still constructs by struct name, resolved
-  by arity**
-
-  A `call` naming a struct is rejected by the elaborator, but two passes
-  still resolve one "for hand-written MIR", and no verifier rule rejects
-  it.
-  - `Specializer::constructed_default_target` (`native/mono/specializer.rs`)
-    and `inline_parametric`'s `DefaultValue::of`
-    (`analysis/inline_parametric.rs`) resolve a bare struct target to
-    `"{S}.__init__"` by arity.
-  - Pass cases still spell `call { func: Pt }` and the like: `sroa/nested`,
-    `sroa/whole_read`, `sroa/parameter_binding_kept`,
-    `inline-parametric/default_constructed`, and
-    `inline-parametric/owner_origin_argument` under `tests/mir_passes/`.
-  - Lever: name the `S.__init__` declarations in those cases, delete both
-    fallbacks, and add a `mir::verify` rule (`verify/calls.rs`,
-    `verify_call_instruction`) rejecting a call that names a declared
-    struct, which replaces the elaborator's rejection.
-  - Found while landing R1338 (2026-10-25).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R1939 Concrete `eliminate-dead-symbols` keeps every method of a
   live struct, where upstream removes any symbol nothing references**
@@ -12806,6 +12784,29 @@ follow-ups the landed producer stages filed come last.
   - Lever: a null `!lit.ref` constant in MIR, which the VM and the
     native backend then need to accept.
   - Found while landing R2994 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3034 `S(copy=x)` at a struct declaring no copy initializer
+  lowers as a call naming the struct**
+
+  Upstream's `S(copy=x)` calls the synthesized `__init__(out self, *,
+  copy: Self)` its check selects; Mojito's check records no constructor
+  for it, since the synthesized copy has no declaration to select.
+  - `Checker::infer_copy_construction` (`checker/declarations.rs`) types
+    the construction without a constructor symbol, so lowering emits
+    `call { func: S }` over the one `copy=` operand.
+  - `call_defaults.rs:is_struct_named_copy` exempts that call from
+    keyword placement, and `constructor_calls.rs:struct_named_copy`
+    rewrites it to the struct's copy before `mir::verify` runs, which
+    rejects any call naming a struct.
+  - Lever: declare the synthesized copy initializer as the struct's
+    `__init__` overload, select it in the check, and delete both
+    struct-named paths.
+  - Probe: `P(copy=x)` over `@fieldwise_init struct P(Copyable)` prints
+    its field; the lowered body before `name_constructors` holds no call
+    naming `P`.
+  - Found while landing R1416 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

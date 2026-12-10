@@ -55,7 +55,7 @@
               pop.store { value: %r5, pointer: %r6 },
               pop.stack_allocation { dest: %r7, name: v },
               pointer.convert { dest: %r0, value: %r6 },
-              call { dest: %r1, func: View, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(Int)], spread: absent },
+              call { dest: %r1, func: "View.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(Int), origin_arg(origin_place { root: $v128, path: [] })], spread: absent },
               pop.store { value: %r1, pointer: %r7 },
               pointer.convert { dest: %r3, value: %r7 },
               pointer.convert { dest: %r11, value: %r3 },

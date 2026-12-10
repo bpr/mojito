@@ -5955,10 +5955,10 @@ call carries no convention list of its own
 origin is statically mutable — is an exclusive write, while a place lent to
 any other slot — a read convention, or a `ref` under an immutable,
 parametric, or bare contract, which no body can write through (a
-borrowing-view constructor, `Named`) — is a shared read. A single-`__init__`
-construction calls its bare struct name and resolves to the
-`<name>.__init__` declaration; a callee without a declaration falls back to
-its function's `ref_params` mask. An indirect call reads its callee's
+borrowing-view constructor, `Named`) — is a shared read. A construction
+calls the `__init__` declaration its check selected, as any call names its
+callee; a callee without a declaration falls back to its function's
+`ref_params` mask. An indirect call reads its callee's
 function type for the slot's convention, and the `$write_formatted` and
 `$write_repr_formatted` pseudo-methods read their argument. A place whose slot's convention is
 recorded nowhere (a trait-dispatched or unresolved method, a keyword slot,
@@ -9359,8 +9359,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   constructor and a comprehension calls the empty `__init__` the check
   selected (`Checker::empty_constructor`), as upstream's
   `emitComprehension` does, so every construction names its `__init__`,
-  and the elaborator rejects a call naming a struct as an unresolved
-  construction. A constructor that removed one of its
+  and `mir::verify` rejects a call naming a declared struct, and a
+  converted default whose constructor target names one, as an unresolved
+  construction (`verify/calls.rs`), so no pass resolves one by arity. A constructor that removed one of its
   struct's parameters is owner-less like any other method, and the VM
   sizes the call's `out self` storage by the instance's own slot layout,
   so `Box[1](1)` and `Box[2](2)` share one `Box.__init__$mono`. No

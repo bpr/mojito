@@ -93,7 +93,7 @@ artifact {
               const { dest: %r0, value: int_literal(1) },
               literal.materialize { dest: %r27, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r27] },
-              call { dest: %r2, func: Res, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r2, func: "Res.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v1, src: %r2, binding_type: present(struct_type { name: Res, arguments: [] }), in_place: true },
               const { dest: %r3, value: int_literal(0) },
               literal.materialize { dest: %r28, value: %r3, target: kgen_simd { dtype: int, width: 1 } },
