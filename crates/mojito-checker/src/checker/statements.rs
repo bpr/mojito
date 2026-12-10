@@ -271,6 +271,13 @@ impl Checker {
                 } if mojito_ast::ast::is_nested_origins_read_only(decorators) => Some(name.clone()),
                 _ => None,
             }));
+        self.nested_origins_read_none_functions
+            .extend(stmts.iter().filter_map(|statement| match &statement.kind {
+                StmtKind::Def {
+                    name, decorators, ..
+                } if mojito_ast::ast::is_nested_origins_read_none(decorators) => Some(name.clone()),
+                _ => None,
+            }));
         // Every syntactic declaration set is filled before the constants fold:
         // a module constant's fold registers the shells, members, fields,
         // and builtin folds it reads, as upstream emits each at its first

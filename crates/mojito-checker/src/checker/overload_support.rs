@@ -815,27 +815,36 @@ pub(super) fn inferred_origin_count(params: &[Ty]) -> usize {
 /// while `h(String("t"))` selects the `var` one. The copy ranks below one
 /// conversion and below the variadic bit, and above the signature length.
 ///
+/// On a fixed-arity candidate, each argument a `ref` parameter binds ranks
+/// next, below a copy and above the signature length: the pin selects
+/// `f[T](x: T)` over `f(ref x: Int)` for `f(i)`, `f[S:
+/// TrivialRegisterPassable, //, D](x: S)` over `f[S: AnyType, //, D](ref x:
+/// S)` (upstream's two `rebind`s), and for a place `f(ref x: String)` over
+/// `f(var x: String)`, whose copy ranks higher; a conversion outranks it, so
+/// `ref x: Int` beats `x: Float64` for an `Int`.
+///
 /// The remaining terms decide between variadic candidates tied on every other
 /// rank term, in order: a collector that takes at least one argument (which
 /// outranks the copies); then more arguments bound by value; then fewer `ref`
-/// parameters. An argument is bound by value when a read parameter of a
-/// trivially register-passable type takes it, or a `var` parameter of any
-/// other type takes a non-literal rvalue. So `f(1, 2, 3)` selects
-/// `f(a, b: Int, *rest)` over `f(a, *rest)`, `f(1, 2)` selects
-/// `f(a, *rest)` because the other's collector would be empty, and
-/// `f(1, s, 3)` is ambiguous beside `f(a, b: String, *rest)`: a `String`
-/// binds by reference either way.
+/// parameters, which the pin ranks below the by-value term in a pack:
+/// `f(x, y, x, x)` selects `f(a, ref b, c, *rest)` over `f(a, *rest)`. An
+/// argument is bound by value when a read parameter of a trivially
+/// register-passable type takes it, or a `var` parameter of any other type
+/// takes a non-literal rvalue. So `f(1, 2, 3)` selects `f(a, b: Int, *rest)`
+/// over `f(a, *rest)`, `f(1, 2)` selects `f(a, *rest)` because the other's
+/// collector would be empty, and `f(1, s, 3)` is ambiguous beside `f(a, b:
+/// String, *rest)`: a `String` binds by reference either way.
 ///
-/// Those three stay variadic-only because the pin follows different rules
-/// outside a pack: it selects `h(var a: Int)` for `h(x + 1)` beside
-/// `h[T: Writable](a: T)`, where the by-value term would select the generic
-/// candidate, and it accepts `q(7)` beside a read overload, where the
-/// undecided rule would report ambiguity.
+/// The collector and by-value terms stay variadic-only because the pin
+/// follows different rules outside a pack: it selects `h(var a: Int)` for
+/// `h(x + 1)` beside `h[T: Writable](a: T)`, where the by-value term would
+/// select the generic candidate, and it accepts `q(7)` beside a read
+/// overload, where the undecided rule would report ambiguity.
 pub(super) struct ArgumentBinding {
     collector: Option<usize>,
     copies: usize,
     by_value: usize,
-    parametric_refs: usize,
+    refs: usize,
     undecided: bool,
 }
 
@@ -847,7 +856,7 @@ impl ArgumentBinding {
             collector,
             copies: 0,
             by_value: 0,
-            parametric_refs: 0,
+            refs: 0,
             undecided: false,
         }
     }
@@ -886,24 +895,27 @@ impl ArgumentBinding {
             Some(ArgConvention::Var) if !owned => self.copies += 1,
             Some(ArgConvention::Var) if trivial => self.undecided = true,
             Some(ArgConvention::Var) => self.by_value += usize::from(!literal),
-            Some(ArgConvention::Ref) => self.parametric_refs += 1,
+            Some(ArgConvention::Ref) => self.refs += 1,
             Some(ArgConvention::Mut | ArgConvention::Out | ArgConvention::Deinit) => {}
         }
     }
 
-    /// The rank this binding adds: the copies, which rank above the signature
-    /// length on every candidate, plus the collector, by-value and `ref`
-    /// terms a variadic candidate alone pays, below the signature length and
-    /// above the generic bit.
+    /// The rank this binding adds: the copies, which rank above the
+    /// signature length on every candidate; the `ref` bindings, which rank
+    /// there on a fixed-arity candidate and below the by-value term on a
+    /// variadic one; and the collector and by-value terms a variadic
+    /// candidate alone pays, below the signature length and above the
+    /// generic bit. The variadic bit already separates a variadic candidate
+    /// from a fixed-arity one, so the two placements never meet.
     pub(super) fn rank(&self) -> usize {
         const REFS_MAX: usize = 7;
         const BY_VALUE_MAX: usize = 31;
         const COPIES_MAX: usize = 31;
         let copies = self.copies.min(COPIES_MAX) * COPY_RANK;
+        let refs = self.refs.min(REFS_MAX);
         let Some(collector_len) = self.collector else {
-            return copies;
+            return copies + refs * REF_RANK;
         };
-        let refs = self.parametric_refs.min(REFS_MAX);
         let by_value = BY_VALUE_MAX - self.by_value.min(BY_VALUE_MAX);
         copies
             + (usize::from(collector_len == 0) * EMPTY_COLLECTOR_RANK)
@@ -1160,7 +1172,7 @@ pub(super) fn overload_candidates(existing: &Ty, new_ty: &Ty) -> Option<Vec<Ty>>
 const UNDECIDED_BINDING: usize = 1 << 1;
 
 /// The rank bits `ArgumentBinding::rank` owns below the signature length: the
-/// by-value, `ref`, undecided and generic terms.
+/// by-value, variadic `ref`, undecided and generic terms.
 const BINDING_RANK_MASK: usize = SIGNATURE_LENGTH_RANK - 1;
 
 /// Whether the candidates that tie with the best one on every term above the

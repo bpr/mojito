@@ -186,7 +186,7 @@ impl Checker {
                     | DecoratorSite::TraitMethod { .. },
                 ) => return Err(unmodeled(name, site)),
                 (
-                    "__unsafe_nested_origins_read_only",
+                    "__unsafe_nested_origins_read_only" | "__unsafe_nested_origins_read_none",
                     DecoratorSite::Function | DecoratorSite::Method { .. },
                 ) => {}
                 // A no-op wherever the receiver is `Self` (on a free
@@ -197,7 +197,10 @@ impl Checker {
                     | DecoratorSite::Method { .. }
                     | DecoratorSite::TraitMethod { .. },
                 ) => {}
-                ("__unsafe_nested_origins_read_only", DecoratorSite::TraitMethod { .. }) => {
+                (
+                    "__unsafe_nested_origins_read_only" | "__unsafe_nested_origins_read_none",
+                    DecoratorSite::TraitMethod { .. },
+                ) => {
                     return Err(unmodeled(name, site));
                 }
                 ("staticmethod", DecoratorSite::Method { .. }) => {}

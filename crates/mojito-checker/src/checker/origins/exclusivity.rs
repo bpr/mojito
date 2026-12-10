@@ -9,7 +9,9 @@
 //! RefBox[o]` this way, and `l.insert(0, Span(xs))` on a `List[Span[Int,
 //! origin_of(xs)]]` too. A callee decorated
 //! `@__unsafe_nested_origins_read_only` (`List.append`) reaches every origin
-//! its argument types carry immutably, so two such paths do not conflict.
+//! its argument types carry immutably, so two such paths do not conflict,
+//! and one decorated `@__unsafe_nested_origins_read_none` (`rebind_var`)
+//! reaches none of them: only its arguments' own places are judged.
 //! Two arguments' *own* places are the syntactic place rule's business
 //! (`check_call_aliasing`); this rule judges every pair with a carried origin
 //! on at least one side, and a read receiver's own place against every
@@ -37,11 +39,16 @@ pub(in crate::checker) enum NestedOrigins {
     /// `@__unsafe_nested_origins_read_only`: immutably, as is a `ref`
     /// argument's own place.
     ReadOnly,
+    /// `@__unsafe_nested_origins_read_none`: not at all; a `ref` argument's
+    /// own place is still reached immutably.
+    ReadNone,
 }
 
 impl NestedOrigins {
     pub(in crate::checker) fn of(decorators: &[mojito_ast::ast::Decorator]) -> Self {
-        if mojito_ast::ast::is_nested_origins_read_only(decorators) {
+        if mojito_ast::ast::is_nested_origins_read_none(decorators) {
+            Self::ReadNone
+        } else if mojito_ast::ast::is_nested_origins_read_only(decorators) {
             Self::ReadOnly
         } else {
             Self::AsDeclared
@@ -49,7 +56,11 @@ impl NestedOrigins {
     }
 
     fn read_only(self) -> bool {
-        self == Self::ReadOnly
+        self != Self::AsDeclared
+    }
+
+    fn reaches_carried(self) -> bool {
+        self != Self::ReadNone
     }
 }
 
@@ -325,7 +336,9 @@ impl Checker {
             parameter_names,
             declared,
             bound,
-            nested_origins: if self.nested_origins_read_only_functions.contains(name) {
+            nested_origins: if self.nested_origins_read_none_functions.contains(name) {
+                NestedOrigins::ReadNone
+            } else if self.nested_origins_read_only_functions.contains(name) {
                 NestedOrigins::ReadOnly
             } else {
                 NestedOrigins::AsDeclared
@@ -352,6 +365,7 @@ impl Checker {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<(), TypeError> {
+        let carried = callee.nested_origins.reaches_carried();
         let mut accesses: Vec<ArgumentAccess> = Vec::new();
         if let Some(receiver) = receiver {
             let mut access =
@@ -367,9 +381,11 @@ impl Checker {
             // exclusive one, and the pin rejects `self.bump(self.n)` over
             // `def bump(self, mut hits: Int)`.
             access.own_judged = matches!(receiver.convention, None | Some(ArgConvention::Imm));
-            self.record_carried_places(&mut access, receiver.declared, CarriedSlots::Declared);
-            self.record_carried_places(&mut access, receiver.bound, CarriedSlots::Declared);
-            self.record_held_sets(&mut access, receiver.object);
+            if carried {
+                self.record_carried_places(&mut access, receiver.declared, CarriedSlots::Declared);
+                self.record_carried_places(&mut access, receiver.bound, CarriedSlots::Declared);
+                self.record_held_sets(&mut access, receiver.object);
+            }
             accesses.push(access);
         }
         for (index, slot) in slots.iter().enumerate() {
@@ -394,13 +410,15 @@ impl Checker {
             );
             access.own_judged = crate::checker::places::place_path(argument).is_none()
                 && self.infer_reference_value(argument).is_some();
-            for parameter in [callee.declared.get(index), callee.bound.get(index)]
-                .into_iter()
-                .flatten()
-            {
-                self.record_carried_places(&mut access, parameter, CarriedSlots::Declared);
+            if carried {
+                for parameter in [callee.declared.get(index), callee.bound.get(index)]
+                    .into_iter()
+                    .flatten()
+                {
+                    self.record_carried_places(&mut access, parameter, CarriedSlots::Declared);
+                }
+                self.record_held_sets(&mut access, argument);
             }
-            self.record_held_sets(&mut access, argument);
             accesses.push(access);
         }
         if let Some(collected) = callee.collected {
@@ -416,10 +434,12 @@ impl Checker {
                     callee.nested_origins.read_only(),
                     true,
                 );
-                for ty in types {
-                    self.record_carried_places(&mut access, ty, CarriedSlots::Declared);
+                if carried {
+                    for ty in types {
+                        self.record_carried_places(&mut access, ty, CarriedSlots::Declared);
+                    }
+                    self.record_held_sets(&mut access, argument);
                 }
-                self.record_held_sets(&mut access, argument);
                 accesses.push(access);
             }
         }

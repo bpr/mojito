@@ -266,7 +266,7 @@ impl<'a> Flatten<'a> {
     /// `rebind[dest](e)` read as a value: `value` holds the operand at its
     /// own type, or already at `dest` when it was read through its rebound
     /// place ([`Self::rebound_place`]).
-    fn rebind_value(&mut self, e: Node<'a>, value: Reg, operand: Ty, dest: Ty) -> Reg {
+    pub(super) fn rebind_value(&mut self, e: Node<'a>, value: Reg, operand: Ty, dest: Ty) -> Reg {
         let source = self.f.reg_types.entry(value.0).or_insert(operand).clone();
         if source == dest {
             return value;

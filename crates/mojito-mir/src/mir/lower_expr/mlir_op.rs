@@ -6,6 +6,7 @@
 //! `pop.external_call`, lowered to `external_call`,
 //! `kgen.struct.extract`, lowered to a tuple-storage element read,
 //! `kgen.struct.load_indirect`, kept as `kgen.struct.load_indirect`,
+//! `kgen.rebind`, kept as `value.rebind`,
 //! `kgen.source_loc`, lowered to `kgen.source_loc` at the op's own site,
 //! `pop.simd.shuffle`, lowered to a two-operand `simd.shuffle`,
 //! `pop.array.repeat`, `pop.array.get`, `pop.array.replace`, and
@@ -61,6 +62,7 @@ impl<'a> Flatten<'a> {
                 self.lower_kgen_struct_extract(node, index, args)
             }
             MlirOpKind::StructLoadIndirect => self.lower_kgen_load_indirect(node, args),
+            MlirOpKind::Rebind => self.lower_kgen_rebind(node, args),
             MlirOpKind::SourceLoc { inline_count } => {
                 self.lower_kgen_source_loc(node, inline_count)
             }
@@ -582,6 +584,18 @@ impl<'a> Flatten<'a> {
 
     /// Lower the checked `kgen.struct.load_indirect` `call` over its one
     /// operand, a literal struct of pointers, to `kgen.struct.load_indirect`.
+    /// Lower ``kgen.rebind[_type=T](v)`` at `call` to `value.rebind` of `v`
+    /// at `T`.
+    fn lower_kgen_rebind(&mut self, call: Node<'a>, args: &[Node<'a>]) -> Reg {
+        let [operand] = args else {
+            unreachable!("a checked `kgen.rebind` has one operand")
+        };
+        let value = self.expr(*operand);
+        let source = operand.ty().expect("a checked operand has a type");
+        let dest = call.ty().expect("a checked `__mlir_op` has a type");
+        self.rebind_value(call, value, source, dest)
+    }
+
     fn lower_kgen_load_indirect(&mut self, call: Node<'a>, args: &[Node<'a>]) -> Reg {
         let [operand] = args else {
             unreachable!("a checked `kgen.struct.load_indirect` has one operand")

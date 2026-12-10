@@ -6998,7 +6998,7 @@ an instance by the storage (`mono::unify::declared_argument`,
 (`ast::is_ref_mutability_binder`): `Mutability::Param` names a binder
 without its type, so a raw binder declared in source as an origin's
 mutability is rejected (`docs/non-goals.md`). A function type's `def(ref x: T)` keeps an
-inferred clause. The overload rank leaves the pair out (R2518). A
+inferred clause. The overload rank leaves the pair out: a fixed-arity candidate's `ref` argument ranks through `ArgumentBinding`'s `ref` term instead (`REF_RANK`), below a copy and above the signature length. A
 heterogeneous `read` collector's
 `VariadicPack[origin=args, ...]` type carries the callable's implicit pack
 origin `OriginParamId::pack_binder()` above those, so `args[i]` names it, as

@@ -905,6 +905,7 @@ assets/ok/nested_index_store.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_method_unread_owner_instances.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_operands_type_once.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_origin_binder_not_captured.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/nested_origins_read_none_decorator.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_origins_read_only_decorator.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_overloaded_operator_folds.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_recursive_call.mojo	-	ineligible	no-scalar-entry-shape
@@ -1005,6 +1006,7 @@ assets/ok/os_dir_operations.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/os_path_functions.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overload_key_scalar_alias_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overload_nested_application_parameter.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/overload_read_over_ref.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overload_struct_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overload_transfer_effect_isolation.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overload_var_copy_beside_generic.mojo	-	ineligible	no-scalar-entry-shape

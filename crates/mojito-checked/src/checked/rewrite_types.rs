@@ -759,6 +759,7 @@ impl RewriteTypes for MlirOpKind {
             Self::ParamMember { value } => value.rewrite_types(rewrite),
             Self::Pointer(_)
             | Self::StructLoadIndirect
+            | Self::Rebind
             | Self::SimdShuffle { mask: _ }
             | Self::ArrayRepeat
             | Self::ArrayGep

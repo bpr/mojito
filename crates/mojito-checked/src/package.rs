@@ -230,6 +230,7 @@ pub enum InterfaceTable {
     CollectorNames,
     DeclaredStructs,
     NestedOriginsReadOnlyFunctions,
+    NestedOriginsReadNoneFunctions,
     ExplicitDestroy,
     Bindings,
     /// The module scope's compile-time facts, each under its binding's
@@ -258,6 +259,7 @@ impl InterfaceTable {
         Self::CollectorNames,
         Self::DeclaredStructs,
         Self::NestedOriginsReadOnlyFunctions,
+        Self::NestedOriginsReadNoneFunctions,
         Self::ExplicitDestroy,
         Self::Bindings,
         Self::ComptimeDtypes,

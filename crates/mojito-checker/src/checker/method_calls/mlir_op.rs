@@ -31,6 +31,7 @@ impl Checker {
     /// self` element by element. Every other
     /// spelling is an LLVM intrinsic call ([`Self::infer_llvm_intrinsic_op`]),
     /// the LLVM dialect's trap ([`Self::infer_llvm_trap_op`]),
+    /// a type rebind ([`Self::infer_kgen_rebind_op`]),
     /// a struct element read ([`Self::infer_kgen_struct_extract_op`]), an
     /// indirect struct load ([`Self::infer_kgen_load_indirect_op`]), a
     /// source location ([`Self::infer_kgen_source_loc_op`]), a language
@@ -58,6 +59,7 @@ impl Checker {
         const STRING_SIZE: &str = "pop.string.size";
         const STRING_ADDRESS: &str = "pop.string.address";
         const SOURCE_LOC: &str = "kgen.source_loc";
+        const REBIND: &str = "kgen.rebind";
         const LLVM_TRAP: &str = "llvm.intr.trap";
         if method == LLVM_INTRINSIC {
             return self.infer_llvm_intrinsic_op(span, method, call);
@@ -70,6 +72,9 @@ impl Checker {
         }
         if method == LOAD_INDIRECT {
             return self.infer_kgen_load_indirect_op(span, method, call);
+        }
+        if method == REBIND {
+            return self.infer_kgen_rebind_op(span, method, call);
         }
         if method == SIMD_SHUFFLE {
             return self.infer_simd_shuffle_op(span, method, call);
@@ -168,6 +173,65 @@ impl Checker {
             },
         );
         Ok(Ty::none())
+    }
+
+    /// Type ``__mlir_op.`kgen.rebind`[_type=T](v)``, recording it as
+    /// `MlirOpKind::Rebind`: `v` read at `T`, as upstream's `rebind` body
+    /// spells it. The check judges neither type: whether the two agree is
+    /// each instance's question, which the elaborator answers.
+    fn infer_kgen_rebind_op(
+        &self,
+        span: &SourceSpan,
+        name: &str,
+        call: MethodCallArguments<'_>,
+    ) -> Result<Ty, TypeError> {
+        let MethodCallArguments {
+            param_args,
+            args,
+            kwargs,
+            ..
+        } = call;
+        let invalid = |reason: String| TypeError::BadCall {
+            func: name.to_string(),
+            reason,
+        };
+        if !kwargs.is_empty() {
+            return Err(invalid("op operands are positional".to_string()));
+        }
+        let mut result = None;
+        for argument in param_args {
+            match argument {
+                mojito_ast::ast::ParamArg::Named {
+                    name: attribute,
+                    value,
+                } if attribute == "_type" => result = Some(value.as_ref()),
+                mojito_ast::ast::ParamArg::Named {
+                    name: attribute, ..
+                } => {
+                    return Err(invalid(format!(
+                        "attribute '{attribute}' is not an inherent attribute of '{name}'"
+                    )));
+                }
+                mojito_ast::ast::ParamArg::Value(_) => {
+                    return Err(invalid("op attributes are named".to_string()));
+                }
+            }
+        }
+        let result = result.ok_or_else(|| {
+            invalid(format!(
+                "unable to infer result type from MLIR operation '{name}'"
+            ))
+        })?;
+        let [operand] = args else {
+            return Err(invalid(format!(
+                "op expected 1 operand, but found {}",
+                args.len()
+            )));
+        };
+        let result = self.mlir_result_type(result)?;
+        self.infer(operand)?;
+        self.record_mlir_op(span.clone(), mojito_checked::checked::MlirOpKind::Rebind);
+        Ok(result)
     }
 
     /// Type ``__mlir_op.`kgen.struct.load_indirect`(p)``, recording it as

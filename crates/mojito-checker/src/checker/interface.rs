@@ -887,6 +887,11 @@ impl Checker {
             builtin.nested_origins_read_only_functions,
             Table::NestedOriginsReadOnlyFunctions
         );
+        export_set!(
+            self.nested_origins_read_none_functions,
+            builtin.nested_origins_read_none_functions,
+            Table::NestedOriginsReadNoneFunctions
+        );
         export_module_scope!(
             self.comptime_dtypes,
             builtin.comptime_dtypes,
@@ -1002,6 +1007,8 @@ impl Checker {
             .attach(installed, Table::DeclaredStructs);
         self.nested_origins_read_only_functions
             .attach(installed, Table::NestedOriginsReadOnlyFunctions);
+        self.nested_origins_read_none_functions
+            .attach(installed, Table::NestedOriginsReadNoneFunctions);
         self.overload_sets = Arc::new(mojito_checked::package::ProgramOverloads::importing(Some(
             installed.package_scope(),
         )));

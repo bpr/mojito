@@ -8,6 +8,25 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Overload resolution ranks each argument a fixed-arity candidate binds to
+  a `ref` parameter below a copy into `var` and above the signature
+  length, as the pin does: `f(i)` selects `f[T](x: T)` over `f(ref x:
+  Int)`, and upstream's two `rebind` overload shapes select the by-value
+  one for a `TrivialRegisterPassable` type and the `ref` one otherwise,
+  where Mojito called them ambiguous (R2518, part of R3021).
+
+- `@__unsafe_nested_origins_read_none` is admitted on a function or
+  method: its callee reaches none of the origins its argument types carry,
+  so they never conflict with another argument, as at the pin. The bundled
+  `rebind_var` carries it, as upstream's does (part of R3021).
+
+- ``__mlir_op.`kgen.rebind`[_type=T](v)``, the body of upstream's
+  by-value `rebind`, is admitted and lowers to `value.rebind`. A closed
+  mismatch an `@always_inline` splice brings into a concrete caller fails
+  that instance with the pin's "rebind input type ... does not match result
+  type ...", where the MIR verifier rejected it as an invariant violation
+  (part of R3021).
+
 - Splicing an `@always_inline` callee whose argument `remove-unused-params`
   removed, because its body only passes it to a callee that ignores it, no
   longer leaves an untyped register: retiring a lowered parameter keeps the

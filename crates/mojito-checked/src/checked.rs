@@ -1274,6 +1274,10 @@ pub enum MlirOpKind {
     /// the bundled `VariadicPack` loads its elements. MIR keeps it as
     /// `MirInstr::LoadIndirect`.
     StructLoadIndirect,
+    /// ``__mlir_op.`kgen.rebind`[_type=T](v)``: `v` read at `T`, the body
+    /// of upstream's by-value `rebind`. MIR keeps it as `MirInstr::Rebind`,
+    /// whose two types each instance asserts equal.
+    Rebind,
     /// ``__mlir_op.`kgen.source_loc`[inlineCount=n.__mlir_index__(), _type=…]()``:
     /// the `(line, column, file)` of the call site `inline_count` (the
     /// compile-time `Int` the attribute casts) inlined frames out from the
@@ -1385,6 +1389,7 @@ impl MlirOpKind {
             } => vec![dtype],
             Self::Pointer(_)
             | Self::StructLoadIndirect
+            | Self::Rebind
             | Self::ArrayRepeat
             | Self::ArrayGep
             | Self::ExternalCall { .. }

@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1507
+# swept-count	1509
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -95,6 +95,7 @@ assets/type_error/method_self_mut_origin_binder_symbolic_receiver.mojo	compile-r
 assets/type_error/mlir_origin_to_origin_slot.mojo	compile-reject	agree	error: value passed to 'o' cannot be converted from 'LITMutOrigin' to 'ImmOrigin', it depends on an unresolved parameter '$0'
 assets/type_error/module_alias_bracket_arity.mojo	compile-reject	agree	error: unexpected parameter
 assets/type_error/mut_origin_binder_generic_rejects_immutable_pointer.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'p' cannot be converted from 'Pointer[Int, origin_of(anonymous*)]' to 'Pointer[T, o]'
+assets/type_error/nested_origins_read_none_own_place.mojo	compile-reject	agree	error: aliasing values passed immutably to 'a' argument and passed mutably to 'b' argument in 'f' call
 assets/type_error/none_equality.mojo	compile-reject	agree	error: 'None' does not implement the '__eq__' method
 assets/type_error/none_literal_not_writable.mojo	compile-reject	agree	error: invalid call to 'print': an element of 'values' with type 'None' does not conform to trait 'Writable'; either prove the conformance with 'conforms_to', or add conformance
 assets/type_error/none_result_not_writable.mojo	compile-reject	agree	error: invalid call to 'print': an element of 'values' with type 'None' does not conform to trait 'Writable'; either prove the conformance with 'conforms_to', or add conformance
@@ -116,6 +117,7 @@ assets/type_error/origin_set_arguments_alias.mojo	compile-reject	agree	error: al
 assets/type_error/origin_unsafe_mut_cast_conversion.mojo	compile-reject	agree	error: cannot implicitly convert 'S[o]' value to 'S[origin_of(o)]'
 assets/type_error/origin_unsafe_mut_cast_ref_result_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/origin_value_to_mlir_origin_slot.mojo	compile-reject	agree	error: value passed to '_mlir_origin' cannot be converted from 'MutOrigin' to 'LITOrigin[$0]', it depends on an unresolved parameter '$0'
+assets/type_error/overload_equal_ref_bindings_ambiguous.mojo	compile-reject	agree	error: ambiguous call to 'f'
 assets/type_error/overloaded_function_value_binding.mojo	compile-reject	agree	error: cannot form a reference to overloaded declaration of 'f'
 assets/type_error/pack_concat_into_explicit_pack.mojo	compile-reject	agree	error: invalid call to 'count': element types '#kgen.param_list.concat(Int, Ts.values)' of the concatenated pack do not match the specified element types 'Int, Int, String, Float64'; operands are not converted when a pack is unpacked
 assets/type_error/pack_concat_into_homogeneous_collector.mojo	compile-reject	agree	error: invalid call to 'h': cannot unpack a value into a variadic argument

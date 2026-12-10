@@ -906,6 +906,7 @@ assets/ok/nested_index_store.mojo	main	exe-differential	sanitized
 assets/ok/nested_method_unread_owner_instances.mojo	main	exe-differential	sanitized
 assets/ok/nested_operands_type_once.mojo	main	exe-differential	sanitized
 assets/ok/nested_origin_binder_not_captured.mojo	main	exe-differential	sanitized
+assets/ok/nested_origins_read_none_decorator.mojo	main	exe-differential	sanitized
 assets/ok/nested_origins_read_only_decorator.mojo	main	exe-differential	sanitized
 assets/ok/nested_overloaded_operator_folds.mojo	main	exe-differential	sanitized
 assets/ok/nested_recursive_call.mojo	main	exe-differential	sanitized
@@ -1006,6 +1007,7 @@ assets/ok/os_dir_operations.mojo	main	exe-differential	sanitized
 assets/ok/os_path_functions.mojo	main	exe-differential	sanitized
 assets/ok/overload_key_scalar_alias_origin.mojo	main	exe-differential	sanitized
 assets/ok/overload_nested_application_parameter.mojo	main	exe-differential	sanitized
+assets/ok/overload_read_over_ref.mojo	main	exe-differential	sanitized
 assets/ok/overload_struct_argument.mojo	main	exe-differential	sanitized
 assets/ok/overload_transfer_effect_isolation.mojo	main	exe-differential	sanitized
 assets/ok/overload_var_copy_beside_generic.mojo	main	exe-differential	sanitized

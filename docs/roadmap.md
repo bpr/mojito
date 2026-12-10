@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3025**.
+Next free ID: **R3028**.
 
 ## Ordered Work
 
@@ -66,35 +66,68 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3021 `rebind` is the checker builtin, where the pin's is a
-  `builtin` library function its first run splices**
+- [ ] **R3025 A compile-time call of a `builtin` function cannot take a
+  parameter list's `values`**
 
-  The pin's two `rebind` overloads (`std/builtin/rebind.mojo`) are
-  `@always_inline("builtin")` functions over an inferred `SrcType` and a
-  `DestType`, returning `kgen.rebind[_type=DestType](src)`. Mojito's is
-  the checker builtin (`checker/rebind.rs`), lowered straight to
-  `MirInstr::Rebind`, so `inline_cost` sees no splice and no rebinding to
-  price.
-  - Harness: the M/H one (R3009), `target/probes/R3018/price.py`.
+  The bundled `VariadicPack._kgen_element_types` is a compile-time
+  `rebind[_MLIR.KGENParamListType[...]](Self.Ts.values)`. Once `rebind`
+  is upstream's `@always_inline("builtin")` library function (R3026), that
+  is a compile-time call of a `builtin` body over a parameter list, which
+  Mojito cannot evaluate.
+  - Probe: `target/probes/R3021b/c_fold_k.mojo`, a user `myrb` spelling
+    upstream's by-value `rebind` body (`kgen.rebind[_type=DestType](src)`)
+    and a struct `P[*Ts: AnyType]` whose `comptime` member applies it to
+    `Self.Ts.values`. The pin prints `3` and `ok`.
+  - First failure: "type 'KGENParamList[__TypeOfAllTypes]' for parameter
+    'DestType' does not conform to trait 'TrivialRegisterPassable'". The
+    pin's parameter list is register-passable
+    (`mojito-types/conformance.rs::modelled_trivial_register_passable`
+    lacks `TyKind::ParamList`).
+  - With that conformance added, the call fails with "compiler invariant
+    violated: member 'values' is not a value": the compile-time call path
+    does not bind a parameter-list binder's `values` as an argument, as
+    upstream's `foldInlineBuiltinFunction` substitutes it.
+  - Lever: `checker/comptime_validation.rs` and `checker/builtin_fold.rs`;
+    trace from "is not a value".
+  - Found while landing part of R3021 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3026 `rebind` is the checker builtin, where the pin's is two
+  library overloads its first run splices**
+
+  The pin's two `rebind` overloads (`std/builtin/rebind.mojo`) are an
+  `@always_inline("builtin")` by-value one over `TrivialRegisterPassable`
+  types, returning `kgen.rebind[_type=DestType](src)`, and an
+  `@inline(.nodebug)` `ref[src]` one over `AnyType`. Mojito's is the
+  checker builtin (`checker/rebind.rs`), erased to its operand before the
+  check, so `inline_cost` sees no splice and no rebinding to price.
+  - Ready: the `kgen.rebind` op (`MlirOpKind::Rebind`), the
+    `@__unsafe_nested_origins_read_none` decorator, the `ref` ranking the
+    two overloads need, and per-instance judging of a spliced closed
+    mismatch (`verify_rebind` is gone) all landed with R3021.
+  - Plan: `R3021-rebind-is-the-checker-builtin-where-plan.md`, slices S5
+    (declare the overloads verbatim, delete `erase_rebinds` and
+    `RebindTargets`, keep the refinement rebinds) and S6 (prices).
+  - Stale expectations S5 must update: the mismatch fixtures move to the
+    instance's "rebind input type 'X' does not match result type 'Y'",
+    `value_call_assignment_target.mojo` and the four
+    `rebind_register_passable_*` fixtures take the pin's "expression must
+    be mutable" wording, and the named tests in the plan's Verification
+    list.
+  - Probe: `rebind[T](i)` with `T: AnyType` is the pin's `ref` overload,
+    a place, where `rebinds_by_value` reads the operand alone.
+  - Harness: `target/probes/R3018/price_none.py`, keys `rbd`, `crb`,
+    `grb`, `grbs`, `grb2`, `gwvn`, `gwv1`.
   - Probes, pin then Mojito: `sinkf(rebind[Float64](x))` 4 and 0, a
     concrete `nodebug` `return rebind[Float64](a)` 4 and 1, the same over
     `[dt]` 7 and 4, `rebind[Scalar[dt]](a)` 6 and 2,
     `rebind[Scalar[dt]](rebind[Float64](a))` 11 and 2, a `nodebug`
     `W(rebind[Float64](a)).v` 7 and 4, and `sinkf(gwv(x))` over a generic
     `gwv(a)` returning `W(rebind[Float64](a)).v` 11 and 10.
-  - One `rebind` spliced costs its op plus R3017's rebinding (three for a
-    read parameter and a computed result), which fits the first three
-    rows. The pair rows fit no per-`rebind` count: Mojito folds the pair
-    away and the pin does not.
-  - `sinkf(rebind[Float64](x))` holds no splice in Mojito, so it prices
-    as a plain body returning a value, one below its op count. Once
-    `rebind` is spliced, `fresh_surcharge`'s weights price it.
-  - Lever: declare the pin's overloads in the bundled library and retire
-    `checker/rebind.rs`'s special case. R2959's probe names the
-    `@__unsafe_nested_origins_read_none` decorator they carry.
   - Found while landing R3018 (2026-12-09).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Depends on R3025.
+  - Model: Fable, Planned.
 
 - [ ] **R3022 A `FloatLiteral` argument costs one more at the pin's first
   run than in `inline_cost`**
@@ -1221,17 +1254,14 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 
 - [ ] **R2959 A function cannot declare which origins it accesses**
 
-  The pin's signatures state their accesses: a `__accesses(none
-  Self.origin)` clause after the result, and the new
-  `@__unsafe_nested_origins_read_none` decorator. Mojito parses neither, so
-  the bundled library keeps the older `@__unsafe_nested_origins_read_only`.
+  The pin's signatures state their accesses in a `__accesses(none
+  Self.origin)` clause after the result. Mojito does not parse it, so the
+  bundled library keeps the older `@__unsafe_nested_origins_read_only`.
+  The whole-signature `@__unsafe_nested_origins_read_none` decorator is
+  admitted (`NestedOrigins::ReadNone`), and `rebind_var` carries it.
   - Probe: the pin's `VariadicPack.__init__(out self, value:
     Self._mlir_type) __accesses(none Self.origin)`, where the bundled
     `stdlib/std/builtin/variadics.mojo` keeps the decorator.
-  - Probe: the pin's two `rebind` overloads and `rebind_var` carry
-    `@__unsafe_nested_origins_read_none`, which the checker rejects as an
-    unknown decorator (`checker/decorators.rs`). The two `rebind`
-    overloads are the `checker/rebind.rs` builtin.
   - The pin's library spells the clause 51 times, in `none`, `imm`, and
     multi-origin forms (`__accesses(none Self.origin, none rhs.origin)`),
     mostly on `Pointer` and `Span` members, whose headers
@@ -2693,24 +2723,33 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2518 Overload resolution ranks a `ref` candidate as concrete
-  as a by-value one**
+- [ ] **R3027 A free function cannot overload on `read` or `mut` versus
+  `ref` alone**
 
-  `g(y)` over `def g(ref x: Int)` beside `def g[T: AnyType](x: T)` calls
-  the `ref` overload, where the pin calls the generic one.
-  - The pin counts a `ref` parameter's implicit binders (R2516) in the
-    candidate's parametric rank, so `k[T](x: T)` also beats `k[o:
-    Origin](ref[o] x: Int)`. Mojito's free-call rank counts only the
-    argument view (`call_inference.rs`) and its method rank only declared
-    origin binders (`method_calls/selection.rs`).
-  - A place receiver still picks `m(ref self)` over `m(var self)`, and a
-    temporary the `var self` one, as the pin does: the rank must keep
-    that order once the implicit binders count.
-  - Probe: `f(s.v)` over `def f(ref x: Int)` beside `def f(x: Int)` is
-    rejected ("'f' is already declared in this scope"), where the pin
-    accepts the pair and calls the read one.
-  - Found while landing R2471 (2026-11-22).
-  - Depends on R2516.
+  The pin accepts two free functions that differ only in one parameter's
+  convention, `read` or `mut` against `ref`, and the `ref` ranking selects
+  between them. Mojito rejects the second as "'f' is already declared in
+  this scope", or declares both under one symbol.
+  - Probe: `f[T](x: T)` beside `f[T](ref x: T)`, and `f[S](x: S)` beside
+    `f[S](ref x: S)` over a `String` place and an rvalue: the pin prints
+    `read` each time (`target/probes/R3021/r_b.mojo`, `r_h.mojo`).
+  - Probe: `f[S](mut x: S)` beside `f[S](ref x: S)`, in either order: the
+    pin prints `mut` (`r_i.mojo`, `r_n.mojo`).
+  - Probe: `f(ref x: Int, y: Int)` beside `f(x: Int, ref y: Int)`: the pin
+    reports `f(i, i)` ambiguous (`r_k.mojo`).
+  - Probe: `f(s.v)` over `def f(ref x: Int)` beside `def f(x: Int)`: the
+    pin calls the read one.
+  - Probe: `f(x: Int)` beside `f(ref x: Int)` is admitted in either
+    order, but both lower to `f$ov$Int`. Read first runs the `ref` body
+    (`target/probes/R3021/r_e.mojo`). Ref first fails MIR verification
+    ("is received by address but passes a Int value",
+    `target/probes/R3021b/r_e2.mojo`). The pin prints `read` for both.
+  - Cause: the redeclaration check and the overload symbol
+    (`mojito-symbol/src/symbol.rs`) tell apart only an owned (`var`)
+    parameter, not a `ref` one.
+  - R64 is the same gap for methods.
+  - Found while landing R3021 (2026-12-09).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R2458 An explicit `_` call parameter for a defaulted parameter

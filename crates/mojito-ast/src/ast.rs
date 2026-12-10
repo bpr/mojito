@@ -113,6 +113,16 @@ pub fn is_nested_origins_read_only(decorators: &[Decorator]) -> bool {
     })
 }
 
+/// Whether a declaration carries `@__unsafe_nested_origins_read_none`.
+///
+/// The callee promises not even to read through the origins its argument
+/// types carry, so a call's exclusivity check counts no path through them.
+pub fn is_nested_origins_read_none(decorators: &[Decorator]) -> bool {
+    decorators.iter().any(|decorator| {
+        decorator.path.len() == 1 && decorator.path[0] == "__unsafe_nested_origins_read_none"
+    })
+}
+
 /// Whether a method carries `@__allow_legacy_custom_self_type`.
 ///
 /// Its `self` may be annotated with any application of the enclosing struct
@@ -148,12 +158,16 @@ pub fn trait_entry_names(entries: &[Expr]) -> impl Iterator<Item = &str> {
 }
 
 /// Whether a declaration carries a decorator that bears on its body or its
-/// identity. `@__unsafe_nested_origins_read_only` does not: it states a
-/// contract to the declaration's callers only.
+/// identity.
+///
+/// `@__unsafe_nested_origins_read_only` and
+/// `@__unsafe_nested_origins_read_none` do not: each states a contract to the
+/// declaration's callers only.
 pub fn has_body_decorator(decorators: &[Decorator]) -> bool {
-    decorators
-        .iter()
-        .any(|decorator| !is_nested_origins_read_only(std::slice::from_ref(decorator)))
+    decorators.iter().any(|decorator| {
+        let decorator = std::slice::from_ref(decorator);
+        !is_nested_origins_read_only(decorator) && !is_nested_origins_read_none(decorator)
+    })
 }
 
 /// The trait names of a trait-position expression: one identifier, or a `&`

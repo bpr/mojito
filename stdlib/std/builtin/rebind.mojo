@@ -11,6 +11,7 @@
 from std.memory.memory import forget_deinit
 
 
+@__unsafe_nested_origins_read_none
 @inline(.nodebug)
 def rebind_var[
     SrcType: AnyType,

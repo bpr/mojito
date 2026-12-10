@@ -835,6 +835,8 @@ pub struct Checker {
     /// Free functions decorated `@__unsafe_nested_origins_read_only`; see
     /// [`MethodSig::nested_origins`].
     nested_origins_read_only_functions: declaration_table::DeclarationSet,
+    /// Free functions decorated `@__unsafe_nested_origins_read_none`.
+    nested_origins_read_none_functions: declaration_table::DeclarationSet,
     /// The type binders bounded by a trait-valued sibling (`T: Tr`), each
     /// with that sibling: as upstream decides nothing of a `ParamType` over
     /// the trait metatype, a value of one is destroyed by the generic
@@ -1242,6 +1244,7 @@ impl Checker {
             enum_declaration: false,
             emitter: RefCell::new(Emitter::default()),
             nested_origins_read_only_functions: declaration_table::DeclarationSet::default(),
+            nested_origins_read_none_functions: declaration_table::DeclarationSet::default(),
             trait_bounded_binders: RefCell::new(HashMap::new()),
             call_bindings: RefCell::new(FactMap::default()),
             bound_direct_calls: RefCell::new(FactMap::default()),
@@ -4658,15 +4661,16 @@ pub enum StorageStrictness {
 /// significant term first, as the pinned Mojo orders them:
 ///
 /// ```text
-/// bits 31+   conversions            CONVERSION_UNIT units
-/// bits 25-30 literal materializations  LITERAL_DEFAULT_RANK
-/// bit  24    variadic use           VARIADIC_RANK
-/// bit  23    empty collector        EMPTY_COLLECTOR_RANK   (variadic only)
-/// bits 18-22 copies into `var`      COPY_RANK              (every candidate)
+/// bits 34+   conversions            CONVERSION_UNIT units
+/// bits 28-33 literal materializations  LITERAL_DEFAULT_RANK
+/// bit  27    variadic use           VARIADIC_RANK
+/// bit  26    empty collector        EMPTY_COLLECTOR_RANK   (variadic only)
+/// bits 21-25 copies into `var`      COPY_RANK              (every candidate)
+/// bits 18-20 `ref` parameters       REF_RANK               (fixed arity only)
 /// bits 10-17 signature length       SIGNATURE_LENGTH_RANK
 /// bits 0-9   ArgumentBinding's low word and the generic bit
 /// ```
-const LITERAL_DEFAULT_RANK: usize = 1 << 25;
+const LITERAL_DEFAULT_RANK: usize = 1 << 28;
 
 /// The units of a candidate's conversion cost, ranked from
 /// `LITERAL_DEFAULT_RANK` up: an argument converting to its parameter costs
@@ -4677,13 +4681,18 @@ const LITERAL_DEFAULT_RANK: usize = 1 << 25;
 /// literals than that ties with one converting once more.
 const CONVERSION_UNIT: usize = 1 << 6;
 
-const VARIADIC_RANK: usize = 1 << 24;
+const VARIADIC_RANK: usize = 1 << 27;
 
-const EMPTY_COLLECTOR_RANK: usize = 1 << 23;
+const EMPTY_COLLECTOR_RANK: usize = 1 << 26;
 
 /// Five bits: a candidate copying more than `COPIES_MAX` arguments ties with
 /// one copying that many, which loses an ordering rather than inverting it.
-const COPY_RANK: usize = 1 << 18;
+const COPY_RANK: usize = 1 << 21;
+
+/// Three bits: each argument a fixed-arity candidate's `ref` parameter binds,
+/// below a copy and above the signature length, as the pin ranks `f[T](x: T)`
+/// over `f(ref x: Int)`.
+const REF_RANK: usize = 1 << 18;
 
 /// Eight bits, above the low word `ArgumentBinding::rank` and the generic bit
 /// own.
