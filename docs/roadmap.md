@@ -66,163 +66,11 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3025 A compile-time call of a `builtin` function cannot take a
-  parameter list's `values`**
-
-  The bundled `VariadicPack._kgen_element_types` is a compile-time
-  `rebind[_MLIR.KGENParamListType[...]](Self.Ts.values)`. Once `rebind`
-  is upstream's `@always_inline("builtin")` library function (R3026), that
-  is a compile-time call of a `builtin` body over a parameter list, which
-  Mojito cannot evaluate.
-  - Probe: `target/probes/R3021b/c_fold_k.mojo`, a user `myrb` spelling
-    upstream's by-value `rebind` body (`kgen.rebind[_type=DestType](src)`)
-    and a struct `P[*Ts: AnyType]` whose `comptime` member applies it to
-    `Self.Ts.values`. The pin prints `3` and `ok`.
-  - First failure: "type 'KGENParamList[__TypeOfAllTypes]' for parameter
-    'DestType' does not conform to trait 'TrivialRegisterPassable'". The
-    pin's parameter list is register-passable
-    (`mojito-types/conformance.rs::modelled_trivial_register_passable`
-    lacks `TyKind::ParamList`).
-  - With that conformance added, the call fails with "compiler invariant
-    violated: member 'values' is not a value": the compile-time call path
-    does not bind a parameter-list binder's `values` as an argument, as
-    upstream's `foldInlineBuiltinFunction` substitutes it.
-  - Lever: `checker/comptime_validation.rs` and `checker/builtin_fold.rs`;
-    trace from "is not a value".
-  - Found while landing part of R3021 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
-- [ ] **R3026 `rebind` is the checker builtin, where the pin's is two
-  library overloads its first run splices**
-
-  The pin's two `rebind` overloads (`std/builtin/rebind.mojo`) are an
-  `@always_inline("builtin")` by-value one over `TrivialRegisterPassable`
-  types, returning `kgen.rebind[_type=DestType](src)`, and an
-  `@inline(.nodebug)` `ref[src]` one over `AnyType`. Mojito's is the
-  checker builtin (`checker/rebind.rs`), erased to its operand before the
-  check, so `inline_cost` sees no splice and no rebinding to price.
-  - Ready: the `kgen.rebind` op (`MlirOpKind::Rebind`), the
-    `@__unsafe_nested_origins_read_none` decorator, the `ref` ranking the
-    two overloads need, and per-instance judging of a spliced closed
-    mismatch (`verify_rebind` is gone) all landed with R3021.
-  - Plan: `R3021-rebind-is-the-checker-builtin-where-plan.md`, slices S5
-    (declare the overloads verbatim, delete `erase_rebinds` and
-    `RebindTargets`, keep the refinement rebinds) and S6 (prices).
-  - Stale expectations S5 must update: the mismatch fixtures move to the
-    instance's "rebind input type 'X' does not match result type 'Y'",
-    `value_call_assignment_target.mojo` and the four
-    `rebind_register_passable_*` fixtures take the pin's "expression must
-    be mutable" wording, and the named tests in the plan's Verification
-    list.
-  - Probe: `rebind[T](i)` with `T: AnyType` is the pin's `ref` overload,
-    a place, where `rebinds_by_value` reads the operand alone.
-  - Harness: `target/probes/R3018/price_none.py`, keys `rbd`, `crb`,
-    `grb`, `grbs`, `grb2`, `gwvn`, `gwv1`.
-  - Probes, pin then Mojito: `sinkf(rebind[Float64](x))` 4 and 0, a
-    concrete `nodebug` `return rebind[Float64](a)` 4 and 1, the same over
-    `[dt]` 7 and 4, `rebind[Scalar[dt]](a)` 6 and 2,
-    `rebind[Scalar[dt]](rebind[Float64](a))` 11 and 2, a `nodebug`
-    `W(rebind[Float64](a)).v` 7 and 4, and `sinkf(gwv(x))` over a generic
-    `gwv(a)` returning `W(rebind[Float64](a)).v` 11 and 10.
-  - Found while landing R3018 (2026-12-09).
-  - Depends on R3025.
-  - Model: Fable, Planned.
-
-- [ ] **R3022 A `FloatLiteral` argument costs one more at the pin's first
-  run than in `inline_cost`**
-
-  A call passing a `FloatLiteral` that the callee converts with
-  `pop.float_literal_convert` prices one below the pin, even through a
-  concrete `nodebug` callee, and `SIMD.__init__(FloatLiteral)` one more
-  beyond that.
-  - Harness: the M/H one (R3009), `target/probes/R3018/price.py`.
-  - Probes, pin then Mojito: a `nodebug` `flA(value: FloatLiteral) ->
-    Float64` building `Float64(mlir_value=
-    __mlir_attr[#pop<float_literal_convert<value.value>>])` 6 and 5; a
-    `@__transparent_wrapper` `FW` whose `nodebug` initializer does the
-    same 6 and 5; `flA` over `[dt]` 8 and 7.
-  - Probes through `SIMD.__init__(FloatLiteral)`, pin then Mojito:
-    `sinkf(1.0)` 10 and 8, `sinkf(x + 1.0)` 20 and 18, `sinkf(max(x,
-    1.0))` and `sinkf(min(x, 1.0))` 20 and 18.
-  - Ruled out: `_simd_construction_checks` (a generic `nodebug` calling
-    it prices 0 and 0) and the `self = Self(..)` storage (`FW` prices as
-    `flA` does).
-  - Lever: the operation the pin's splice keeps for the literal argument,
-    then `SIMD.__init__(FloatLiteral)`'s extra one, priced in
-    `inline_cost` (`inline_parametric/splice.rs`).
-  - Found while landing R3018 (2026-12-09).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
-- [ ] **R3023 `Bool == Bool` is a primitive compare, where the pin
-  splices `Bool.__eq__`**
-
-  Mojito lowers `a == b` over two `Bool`s to one `BinOp Eq` with no
-  splice. The pin's `Bool.__eq__` is `@always_inline("builtin")`, `return
-  ~(self != rhs)`: two `pop.simd.xor`s and a `true`, whose splice
-  `inline_cost` would price by its weights.
-  - Harness: the M/H one (R3009), `target/probes/R3019/price.py`.
-  - Probe, pin then Mojito: `sinkb(mkb(x) == mkb(x))` over a `@no_inline`
-    `mkb` 5 and 3.
-  - Lever: find where the checker or MIR lowering folds a `Bool`
-    comparison to a primitive (`always_inline_builtin_comparison_fold` is
-    the related fixture), and call the declared dunder instead.
-  - Found while landing R3019 (2026-12-09).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
-- [ ] **R3014 A generic callee returning its `mut` parameter's value
-  costs one more in `inline_cost` than at the pin's first run**
-
-  `var s = x` passed to a `nodebug` `gget[dt](mut a: Scalar[dt]) ->
-  Scalar[dt]: return a` prices one above the pin. Its concrete twin
-  `cget(mut a: Float64)` prices as at the pin, and so does `return a + a`.
-  - Harness: the M/H one (R3009), `target/probes/R3019/price.py`.
-  - Probe, pin then Mojito: `return gget(s)` 7 and 8.
-  - Suspect: `binder_rebinds` charges returning a loaded value as a
-    computed one, where the pin's splice may return the parameter's
-    value as it passes it through.
-  - Lever: probe a generic `return a` over a `read` and a `ref`
-    parameter, then price the loaded return in `binder_rebinds`
-    (`inline_parametric/splice.rs`).
-  - Found while closing R3009 (2026-12-09), narrowed by R3019.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
-- [ ] **R3010 A `copy()` at a built-in is no call of upstream's
-  `Copyable.copy`, so `inline_cost` prices it unlike the pin**
-
-  At the pin `x.copy()` at `Int` calls the trait default `Copyable.copy`
-  (`@inline(.always)`, `Self(copy=self)`, `std/traits/copyable.mojo`),
-  whether `x` is an `Int` or a binder bound to `Int`. A cleaned body still
-  holds nine operations for it there, by a rule not yet known.
-  - Mojito's check writes a concrete `x.copy()` at a built-in as a value
-    copy, which costs one.
-  - A dispatched `copy()` on a type binder the splice binds to `Int` stays
-    a `__trait_dispatch.copy` method call on the receiver's address until
-    elaboration rewrites it (`copy_builtin_receivers`,
-    `native/mono/substitute.rs`). So the receiver stays in memory.
-  - Harness: R3008's. Prices are pin then Mojito.
-  - Probe: `sink(x.copy())`: 10 and 2. `sink(Int(copy=x))` costs 1 at
-    both.
-  - Probe: `sink(g12(x))` over `nodebug g12[T: Copyable](a: T) -> T:
-    return a.copy()`: 10 and 19, as each padding `s += x` then reads `x`
-    through its slot.
-  - Probe: `var y = x.copy(); sink(y); sink(y)`: 12 and 3. Two
-    `sink(x.copy())` keep `f` at m = 0 at the pin, and price 4 in Mojito.
-  - Probe: `sinkb(Bool(x))` over `Float64`: 7 and 20 (M/H harness, R3017's).
-    `Bool.__init__[T: Boolable]`'s `value.__bool__()` stays a
-    `__trait_dispatch.__bool__` call on `x`'s slot, so each padding
-    `sinkf(x)` loads it.
-  - Probe: `sinkf(abs(x))` over `Float64`: 13 and 20 (M/H harness).
-    `abs[T: Absable]` dispatches `value.__abs__()` the same way.
-  - Lever: lower `copy()` as the call of the trait default the check
-    selects, as upstream does, then find the nine operations.
-  - Found while closing R2104 (2026-12-09).
-  - Depends on R1275 (`copy()` becomes upstream's `@inline(.always)`
-    `Copyable.copy` default first).
-  - Model: Fable, Not Planned.
+Matching the pin's `inline_cost` prices operation for operation is not
+this track's work. Those entries live in `measure` (prices and the
+unexplained first- and second-run rules) and `mojo-shape` (built-ins the pin
+spells as library calls). A session that finds a new price gap files it
+there, never here.
 
 - [ ] **R3028 A display argument bound to a parametric collector element
   is not typed by that element**
@@ -345,95 +193,6 @@ stores in R2866–R2874, one entry per slice of
   - Found while landing R1351 (2026-12-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R2107 The pin's first `InlineParametric` does not splice a
-  callee whose body calls a plain callee it refuses for size, by a rule not
-  yet known**
-
-  At the pin, a `nodebug` `other(x)` holding `sink(d2s(x))` stays a call in
-  the first-run body of the `leaf` that calls it, and so does a plain `P2`
-  holding two such calls. Mojito splices both there.
-  - Harness: R2108's. `d2s(x)` is `e1(x) + e1(x + 1)`, with `e1(x)` `x +
-    1`. The pin's first run refuses `d2s` for size, its second admits it.
-  - Evidence: `other` + `other2` (`sink(d2s(x + 5))`) in `leaf` is KEPT,
-    yet `other3` (three `sink(d2s(..))`) is INLINED at any size. Only if
-    the first run leaves `other`, `other2`, and `other3` unspliced does
-    the second run splice two sites into `leaf` in the one case and one
-    in the other.
-  - `leaf` itself is such a callee: the pin decides it only in its second
-    run, while Mojito's first run splices it into `gen` though it still
-    calls the refused `W`.
-  - The rule is not "a body still holding a refused call stays a call". A
-    `leaf` holding `sink(BIG(x))`, with `BIG` forty `s += x` refused by
-    both runs, is inlined in the second run. Wrapping it in a `nodebug`
-    `ob(x)` never counts as a site.
-  - So the rule separates `d2s` (refused once) from `BIG` (refused twice).
-    Either the first run splices `ob` but not `other`, or neither, and a
-    second-run splice bringing in no newly admitted body is not counted.
-  - Pin probes to tell these apart: a plain `leaf` priced just under the
-    bound in the second run holding one `ob` versus one `other`, `other`
-    around a callee refused for a cycle rather than for size, and `d2s`
-    reached through a `nodebug` intermediary.
-  - Lever: `Admission::admits` or `Callees::body`
-    (`inline_parametric.rs`, `pre_elaboration.rs`), given a record of what
-    the callee's own run refused. `Callees::body` reads a package callee
-    as its own first run left it (`PackageBodies::staged`), but no record
-    of what that run refused.
-  - Pin it with an `assets/type_error` fixture through R2108's trace.
-  - Depends on R3011 (a package body's first-run state).
-  - Model: Fable, Not Planned.
-
-- [ ] **R2108 The pin keeps a `nodebug` callee its second
-  `InlineParametric` spliced two plain callees into, when its caller
-  reaches a cycle, by a rule not yet known**
-
-  The pin keeps an instance of a `nodebug` `leaf[n]` that
-  `inline-parametric` inlines here. `leaf` reaches no cycle, so R924's
-  reach rule does not explain it. Only the pin's trace differs. No output
-  does.
-  - Skeleton: `@no_inline sink(a: Int)`. The `nodebug` `rec[t]` calls
-    `rec[1](x)` under `comptime if t == 0`. `leaf[k]` holds `comptime
-    assert k < 3`, then the body below. `gen[n]` holds `_ = rec[1](x)` and
-    `leaf[n](x)`, and `main` prints `gen[5](1)`. KEPT means the pin's trace
-    carries `("k": 5)`. Pin: `1.3.0.dev2026110105` (`docs/mojo-nightly.md`).
-  - Mojito's trace names `gen` in every probe because its first run
-    already splices `leaf` into `gen`, so its second run never decides
-    `leaf`. The pin decides it in its second run.
-  - Working rule, three conditions. (a) The second run splices at least
-    two call sites into `leaf`. (b) `leaf`'s price after those splices
-    reaches a threshold of about half `INLINE_SIZE_BOUND`. (c) `leaf`'s
-    caller reaches a cycle of followed calls and lies on none.
-  - Rows for (a) and (b), with `W(x)` `var s = 0; s += x + 1; return s`
-    and "+k" for k extra `sink(x)` in `leaf`. `sink(W(x + i))` ×3 is
-    KEPT, ×2 INLINED, ×2 +4 KEPT, ×2 +3 INLINED. `sink(W(x))` ×3 is
-    INLINED and ×3 +2 KEPT. `W` with `d2s` is INLINED at +0 and KEPT at
-    +1. `d2s` ×2 is KEPT. `W` ×1 is INLINED at +6, +10, +40.
-  - Fitting an additive size to those flips, in units of one `sink(x)`:
-    `sink(W(x + i))` costs 5, `sink(W(x))` 4, `sink(d2s(x + i))` 8, and
-    the threshold is about `leaf`'s base + 14.
-  - Rows for (c). `gen` reaching `rec` through a plain `@always_inline` or
-    `nodebug` intermediary, or holding it after `leaf[n]`, is KEPT, and so
-    is a `gen` itself `@always_inline` or `nodebug`. `rec` reached through
-    `@no_inline` or a self-recursive plain `def`, `gen` calling itself,
-    `rec` in `main`, or no `rec` is INLINED. A `gen` holding `_ = BIG(x)`,
-    refused for size, is INLINED: the condition is about cycles.
-  - R924's `print()` probe is this shape: `print`'s literal defaults are
-    plain `StaticString` conversions.
-  - Explain before matching. Only `-O3` shows the effect, and the pin's
-    IR is not observable. Its binary names `kgen.recursive_inlined_form`
-    and MLIR's `!inline_history`, which may carry condition (c). Its pass
-    timing shows `ApplyInliner` just before the second `InlineParametric`.
-  - Lever: `Callees::body`'s `Cycles::Reached` arm (`pre_elaboration.rs`).
-    It needs a caller-side reach set over every row, which
-    `bottom_up_order` lacks (its `reaching` holds followed rows only), and
-    a count of the sites spliced since the last `mem-2-reg`, the length of
-    `MirFunction::fresh_splices`.
-  - Fixture: an `assets/type_error` twin of
-    `always_inline_nodebug_reaches_cycle_kept.mojo` with `sink(W(x + i))`
-    ×2 +4, beside its INLINED counterpart at +3.
-  - Depends on R2107 (which sites the second run splices) and R2057
-    (second-run prices of cleaned bodies).
-  - Model: Fable, Not Planned.
 
 ### Measure Instantiation And Test The Passes That Shrink It
 
@@ -644,6 +403,139 @@ the `pmir` track, staged in
   - Found while landing R137 (2026-11-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3022 A `FloatLiteral` argument costs one more at the pin's first
+  run than in `inline_cost`**
+
+  A call passing a `FloatLiteral` that the callee converts with
+  `pop.float_literal_convert` prices one below the pin, even through a
+  concrete `nodebug` callee, and `SIMD.__init__(FloatLiteral)` one more
+  beyond that.
+  - Harness: the M/H one (R3009), `target/probes/R3018/price.py`.
+  - Probes, pin then Mojito: a `nodebug` `flA(value: FloatLiteral) ->
+    Float64` building `Float64(mlir_value=
+    __mlir_attr[#pop<float_literal_convert<value.value>>])` 6 and 5; a
+    `@__transparent_wrapper` `FW` whose `nodebug` initializer does the
+    same 6 and 5; `flA` over `[dt]` 8 and 7.
+  - Probes through `SIMD.__init__(FloatLiteral)`, pin then Mojito:
+    `sinkf(1.0)` 10 and 8, `sinkf(x + 1.0)` 20 and 18, `sinkf(max(x,
+    1.0))` and `sinkf(min(x, 1.0))` 20 and 18.
+  - Ruled out: `_simd_construction_checks` (a generic `nodebug` calling
+    it prices 0 and 0) and the `self = Self(..)` storage (`FW` prices as
+    `flA` does).
+  - Lever: the operation the pin's splice keeps for the literal argument,
+    then `SIMD.__init__(FloatLiteral)`'s extra one, priced in
+    `inline_cost` (`inline_parametric/splice.rs`).
+  - Found while landing R3018 (2026-12-09).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3014 A generic callee returning its `mut` parameter's value
+  costs one more in `inline_cost` than at the pin's first run**
+
+  `var s = x` passed to a `nodebug` `gget[dt](mut a: Scalar[dt]) ->
+  Scalar[dt]: return a` prices one above the pin. Its concrete twin
+  `cget(mut a: Float64)` prices as at the pin, and so does `return a + a`.
+  - Harness: the M/H one (R3009), `target/probes/R3019/price.py`.
+  - Probe, pin then Mojito: `return gget(s)` 7 and 8.
+  - Suspect: `binder_rebinds` charges returning a loaded value as a
+    computed one, where the pin's splice may return the parameter's
+    value as it passes it through.
+  - Lever: probe a generic `return a` over a `read` and a `ref`
+    parameter, then price the loaded return in `binder_rebinds`
+    (`inline_parametric/splice.rs`).
+  - Found while closing R3009 (2026-12-09), narrowed by R3019.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R2107 The pin's first `InlineParametric` does not splice a
+  callee whose body calls a plain callee it refuses for size, by a rule not
+  yet known**
+
+  At the pin, a `nodebug` `other(x)` holding `sink(d2s(x))` stays a call in
+  the first-run body of the `leaf` that calls it, and so does a plain `P2`
+  holding two such calls. Mojito splices both there.
+  - Harness: R2108's. `d2s(x)` is `e1(x) + e1(x + 1)`, with `e1(x)` `x +
+    1`. The pin's first run refuses `d2s` for size, its second admits it.
+  - Evidence: `other` + `other2` (`sink(d2s(x + 5))`) in `leaf` is KEPT,
+    yet `other3` (three `sink(d2s(..))`) is INLINED at any size. Only if
+    the first run leaves `other`, `other2`, and `other3` unspliced does
+    the second run splice two sites into `leaf` in the one case and one
+    in the other.
+  - `leaf` itself is such a callee: the pin decides it only in its second
+    run, while Mojito's first run splices it into `gen` though it still
+    calls the refused `W`.
+  - The rule is not "a body still holding a refused call stays a call". A
+    `leaf` holding `sink(BIG(x))`, with `BIG` forty `s += x` refused by
+    both runs, is inlined in the second run. Wrapping it in a `nodebug`
+    `ob(x)` never counts as a site.
+  - So the rule separates `d2s` (refused once) from `BIG` (refused twice).
+    Either the first run splices `ob` but not `other`, or neither, and a
+    second-run splice bringing in no newly admitted body is not counted.
+  - Pin probes to tell these apart: a plain `leaf` priced just under the
+    bound in the second run holding one `ob` versus one `other`, `other`
+    around a callee refused for a cycle rather than for size, and `d2s`
+    reached through a `nodebug` intermediary.
+  - Lever: `Admission::admits` or `Callees::body`
+    (`inline_parametric.rs`, `pre_elaboration.rs`), given a record of what
+    the callee's own run refused. `Callees::body` reads a package callee
+    as its own first run left it (`PackageBodies::staged`), but no record
+    of what that run refused.
+  - Pin it with an `assets/type_error` fixture through R2108's trace.
+  - Depends on R3011 (a package body's first-run state).
+  - Model: Fable, Not Planned.
+
+- [ ] **R2108 The pin keeps a `nodebug` callee its second
+  `InlineParametric` spliced two plain callees into, when its caller
+  reaches a cycle, by a rule not yet known**
+
+  The pin keeps an instance of a `nodebug` `leaf[n]` that
+  `inline-parametric` inlines here. `leaf` reaches no cycle, so R924's
+  reach rule does not explain it. Only the pin's trace differs. No output
+  does.
+  - Skeleton: `@no_inline sink(a: Int)`. The `nodebug` `rec[t]` calls
+    `rec[1](x)` under `comptime if t == 0`. `leaf[k]` holds `comptime
+    assert k < 3`, then the body below. `gen[n]` holds `_ = rec[1](x)` and
+    `leaf[n](x)`, and `main` prints `gen[5](1)`. KEPT means the pin's trace
+    carries `("k": 5)`. Pin: `1.3.0.dev2026110105` (`docs/mojo-nightly.md`).
+  - Mojito's trace names `gen` in every probe because its first run
+    already splices `leaf` into `gen`, so its second run never decides
+    `leaf`. The pin decides it in its second run.
+  - Working rule, three conditions. (a) The second run splices at least
+    two call sites into `leaf`. (b) `leaf`'s price after those splices
+    reaches a threshold of about half `INLINE_SIZE_BOUND`. (c) `leaf`'s
+    caller reaches a cycle of followed calls and lies on none.
+  - Rows for (a) and (b), with `W(x)` `var s = 0; s += x + 1; return s`
+    and "+k" for k extra `sink(x)` in `leaf`. `sink(W(x + i))` ×3 is
+    KEPT, ×2 INLINED, ×2 +4 KEPT, ×2 +3 INLINED. `sink(W(x))` ×3 is
+    INLINED and ×3 +2 KEPT. `W` with `d2s` is INLINED at +0 and KEPT at
+    +1. `d2s` ×2 is KEPT. `W` ×1 is INLINED at +6, +10, +40.
+  - Fitting an additive size to those flips, in units of one `sink(x)`:
+    `sink(W(x + i))` costs 5, `sink(W(x))` 4, `sink(d2s(x + i))` 8, and
+    the threshold is about `leaf`'s base + 14.
+  - Rows for (c). `gen` reaching `rec` through a plain `@always_inline` or
+    `nodebug` intermediary, or holding it after `leaf[n]`, is KEPT, and so
+    is a `gen` itself `@always_inline` or `nodebug`. `rec` reached through
+    `@no_inline` or a self-recursive plain `def`, `gen` calling itself,
+    `rec` in `main`, or no `rec` is INLINED. A `gen` holding `_ = BIG(x)`,
+    refused for size, is INLINED: the condition is about cycles.
+  - R924's `print()` probe is this shape: `print`'s literal defaults are
+    plain `StaticString` conversions.
+  - Explain before matching. Only `-O3` shows the effect, and the pin's
+    IR is not observable. Its binary names `kgen.recursive_inlined_form`
+    and MLIR's `!inline_history`, which may carry condition (c). Its pass
+    timing shows `ApplyInliner` just before the second `InlineParametric`.
+  - Lever: `Callees::body`'s `Cycles::Reached` arm (`pre_elaboration.rs`).
+    It needs a caller-side reach set over every row, which
+    `bottom_up_order` lacks (its `reaching` holds followed rows only), and
+    a count of the sites spliced since the last `mem-2-reg`, the length of
+    `MirFunction::fresh_splices`.
+  - Fixture: an `assets/type_error` twin of
+    `always_inline_nodebug_reaches_cycle_kept.mojo` with `sink(W(x + i))`
+    ×2 +4, beside its INLINED counterpart at +3.
+  - Depends on R2107 (which sites the second run splices) and R2057
+    (second-run prices of cleaned bodies).
+  - Model: Fable, Not Planned.
 
 ### Native Backend
 
@@ -12764,6 +12656,120 @@ follow-ups the landed producer stages filed come last.
   - Found while landing R1416 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3025 A compile-time call of a `builtin` function cannot take a
+  parameter list's `values`**
+
+  The bundled `VariadicPack._kgen_element_types` is a compile-time
+  `rebind[_MLIR.KGENParamListType[...]](Self.Ts.values)`. Once `rebind`
+  is upstream's `@always_inline("builtin")` library function (R3026), that
+  is a compile-time call of a `builtin` body over a parameter list, which
+  Mojito cannot evaluate.
+  - Probe: `target/probes/R3021b/c_fold_k.mojo`, a user `myrb` spelling
+    upstream's by-value `rebind` body (`kgen.rebind[_type=DestType](src)`)
+    and a struct `P[*Ts: AnyType]` whose `comptime` member applies it to
+    `Self.Ts.values`. The pin prints `3` and `ok`.
+  - First failure: "type 'KGENParamList[__TypeOfAllTypes]' for parameter
+    'DestType' does not conform to trait 'TrivialRegisterPassable'". The
+    pin's parameter list is register-passable
+    (`mojito-types/conformance.rs::modelled_trivial_register_passable`
+    lacks `TyKind::ParamList`).
+  - With that conformance added, the call fails with "compiler invariant
+    violated: member 'values' is not a value": the compile-time call path
+    does not bind a parameter-list binder's `values` as an argument, as
+    upstream's `foldInlineBuiltinFunction` substitutes it.
+  - Lever: `checker/comptime_validation.rs` and `checker/builtin_fold.rs`;
+    trace from "is not a value".
+  - Found while landing part of R3021 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3026 `rebind` is the checker builtin, where the pin's is two
+  library overloads its first run splices**
+
+  The pin's two `rebind` overloads (`std/builtin/rebind.mojo`) are an
+  `@always_inline("builtin")` by-value one over `TrivialRegisterPassable`
+  types, returning `kgen.rebind[_type=DestType](src)`, and an
+  `@inline(.nodebug)` `ref[src]` one over `AnyType`. Mojito's is the
+  checker builtin (`checker/rebind.rs`), erased to its operand before the
+  check, so `inline_cost` sees no splice and no rebinding to price.
+  - Ready: the `kgen.rebind` op (`MlirOpKind::Rebind`), the
+    `@__unsafe_nested_origins_read_none` decorator, the `ref` ranking the
+    two overloads need, and per-instance judging of a spliced closed
+    mismatch (`verify_rebind` is gone) all landed with R3021.
+  - Plan: `R3021-rebind-is-the-checker-builtin-where-plan.md`, slices S5
+    (declare the overloads verbatim, delete `erase_rebinds` and
+    `RebindTargets`, keep the refinement rebinds) and S6 (prices).
+  - Stale expectations S5 must update: the mismatch fixtures move to the
+    instance's "rebind input type 'X' does not match result type 'Y'",
+    `value_call_assignment_target.mojo` and the four
+    `rebind_register_passable_*` fixtures take the pin's "expression must
+    be mutable" wording, and the named tests in the plan's Verification
+    list.
+  - Probe: `rebind[T](i)` with `T: AnyType` is the pin's `ref` overload,
+    a place, where `rebinds_by_value` reads the operand alone.
+  - Harness: `target/probes/R3018/price_none.py`, keys `rbd`, `crb`,
+    `grb`, `grbs`, `grb2`, `gwvn`, `gwv1`.
+  - Probes, pin then Mojito: `sinkf(rebind[Float64](x))` 4 and 0, a
+    concrete `nodebug` `return rebind[Float64](a)` 4 and 1, the same over
+    `[dt]` 7 and 4, `rebind[Scalar[dt]](a)` 6 and 2,
+    `rebind[Scalar[dt]](rebind[Float64](a))` 11 and 2, a `nodebug`
+    `W(rebind[Float64](a)).v` 7 and 4, and `sinkf(gwv(x))` over a generic
+    `gwv(a)` returning `W(rebind[Float64](a)).v` 11 and 10.
+  - Found while landing R3018 (2026-12-09).
+  - Depends on R3025.
+  - Model: Fable, Planned.
+
+- [ ] **R3023 `Bool == Bool` is a primitive compare, where the pin
+  splices `Bool.__eq__`**
+
+  Mojito lowers `a == b` over two `Bool`s to one `BinOp Eq` with no
+  splice. The pin's `Bool.__eq__` is `@always_inline("builtin")`, `return
+  ~(self != rhs)`: two `pop.simd.xor`s and a `true`, whose splice
+  `inline_cost` would price by its weights.
+  - Harness: the M/H one (R3009), `target/probes/R3019/price.py`.
+  - Probe, pin then Mojito: `sinkb(mkb(x) == mkb(x))` over a `@no_inline`
+    `mkb` 5 and 3.
+  - Lever: find where the checker or MIR lowering folds a `Bool`
+    comparison to a primitive (`always_inline_builtin_comparison_fold` is
+    the related fixture), and call the declared dunder instead.
+  - Found while landing R3019 (2026-12-09).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3010 A `copy()` at a built-in is no call of upstream's
+  `Copyable.copy`, so `inline_cost` prices it unlike the pin**
+
+  At the pin `x.copy()` at `Int` calls the trait default `Copyable.copy`
+  (`@inline(.always)`, `Self(copy=self)`, `std/traits/copyable.mojo`),
+  whether `x` is an `Int` or a binder bound to `Int`. A cleaned body still
+  holds nine operations for it there, by a rule not yet known.
+  - Mojito's check writes a concrete `x.copy()` at a built-in as a value
+    copy, which costs one.
+  - A dispatched `copy()` on a type binder the splice binds to `Int` stays
+    a `__trait_dispatch.copy` method call on the receiver's address until
+    elaboration rewrites it (`copy_builtin_receivers`,
+    `native/mono/substitute.rs`). So the receiver stays in memory.
+  - Harness: R3008's. Prices are pin then Mojito.
+  - Probe: `sink(x.copy())`: 10 and 2. `sink(Int(copy=x))` costs 1 at
+    both.
+  - Probe: `sink(g12(x))` over `nodebug g12[T: Copyable](a: T) -> T:
+    return a.copy()`: 10 and 19, as each padding `s += x` then reads `x`
+    through its slot.
+  - Probe: `var y = x.copy(); sink(y); sink(y)`: 12 and 3. Two
+    `sink(x.copy())` keep `f` at m = 0 at the pin, and price 4 in Mojito.
+  - Probe: `sinkb(Bool(x))` over `Float64`: 7 and 20 (M/H harness, R3017's).
+    `Bool.__init__[T: Boolable]`'s `value.__bool__()` stays a
+    `__trait_dispatch.__bool__` call on `x`'s slot, so each padding
+    `sinkf(x)` loads it.
+  - Probe: `sinkf(abs(x))` over `Float64`: 13 and 20 (M/H harness).
+    `abs[T: Absable]` dispatches `value.__abs__()` the same way.
+  - Lever: lower `copy()` as the call of the trait default the check
+    selects, as upstream does, then find the nine operations.
+  - Found while closing R2104 (2026-12-09).
+  - Depends on R1275 (`copy()` becomes upstream's `@inline(.always)`
+    `Copyable.copy` default first).
+  - Model: Fable, Not Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*
 
