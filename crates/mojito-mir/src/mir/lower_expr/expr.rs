@@ -4,10 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::call_results::OperandBinding;
-use mojito_ast::lang_items::LangMethod;
-use mojito_checked::checked::{
-    CheckedExpr, CheckedNodeId, CheckedOp, CheckedParamArg, DictLiteral,
-};
+use mojito_checked::checked::{CheckedExpr, CheckedNodeId, CheckedOp, CheckedParamArg};
 use mojito_types::types::TyKind;
 
 /// What the checker dispatched one operator to: the selected dunder's
@@ -474,49 +471,6 @@ impl<'a> Flatten<'a> {
         self.display_without_plan(node, "a list display")
     }
 
-    /// Dictionary display `node`, whose entries are `entries`. A set display
-    /// or a brace initializer list reaches lowering as the construction the
-    /// check spelled for it.
-    pub(super) fn brace_literal(
-        &mut self,
-        node: Node<'a>,
-        entries: &[(CheckedNodeId, Option<CheckedNodeId>)],
-    ) -> Option<Reg> {
-        let Some(plan) = collection_plan(node.checked) else {
-            return Some(self.display_without_plan(node, "a brace display"));
-        };
-        // A dictionary display evaluates every key before any value, as its
-        // `keys` and `values` constructor arguments are.
-        let mut operands = entries
-            .iter()
-            .map(|(key, _)| node.operand_of(*key))
-            .collect::<Option<Vec<_>>>()?;
-        if dict_elements(plan.target).is_some() {
-            operands.extend(entries.iter().map(|(_, value)| {
-                value
-                    .and_then(|value| node.operand_of(value))
-                    .expect("checked dictionary display has paired values")
-            }));
-        }
-        let regs = self.display_elements(node, &operands);
-        let (keys, values) = regs.split_at(entries.len());
-        if let Some(literal) = dict_literal_plan(node.checked) {
-            return Some(self.dict_literal(node, plan.target, literal, keys, values));
-        }
-        // An empty `{}` whose dictionary literal constructor is unavailable,
-        // built by the empty constructor.
-        Some(match plan {
-            CollectionPlan {
-                target,
-                constructor: Some(constructor),
-                insert: None,
-            } if values.is_empty() => {
-                self.constructor_call(node, constructor, target.clone(), keys.to_vec(), Vec::new())
-            }
-            _ => self.display_without_plan(node, "a brace display"),
-        })
-    }
-
     /// Tuple display `node`: the checker spells every tuple display as its
     /// collector's call, `Tuple(a, b)`, so only an unplanned one reaches here.
     pub(super) fn tuple_literal(&mut self, node: Node<'a>) -> Reg {
@@ -666,7 +620,7 @@ impl<'a> Flatten<'a> {
     fn display_family(&mut self, node: Node<'a>) -> Option<Reg> {
         Some(match node.op() {
             CheckedOp::ListLit(..) => self.list_literal(node),
-            CheckedOp::BraceLit(entries, ..) => self.brace_literal(node, entries)?,
+            CheckedOp::BraceLit(..) => self.display_without_plan(node, "a brace display"),
             CheckedOp::InitializerList { .. } => {
                 self.display_without_plan(node, "an initializer list")
             }
@@ -970,83 +924,6 @@ impl<'a> Flatten<'a> {
                     receiver,
                 }
             },
-        )
-    }
-
-    /// Dictionary display `node` as upstream's
-    /// `Dict(keys=[k…], values=[v…], __dict_literal__=None)`: the key and
-    /// value registers become `List` literal constructions, which the `Dict`
-    /// literal constructor consumes.
-    fn dict_literal(
-        &mut self,
-        node: Node<'a>,
-        target: &Ty,
-        literal: &DictLiteral,
-        keys: &[Reg],
-        values: &[Reg],
-    ) -> Reg {
-        let (key_ty, value_ty) = dict_elements(target).expect("checked dictionary display target");
-        let (keys_ty, values_ty) = (
-            mojito_types::types::list_type(key_ty.clone()),
-            mojito_types::types::list_type(value_ty.clone()),
-        );
-        let keys = self.literal_constructor_call(
-            node,
-            &literal.list_constructor,
-            keys_ty,
-            keys.to_vec(),
-            Vec::new(),
-            "__list_literal__",
-        );
-        let values = self.literal_constructor_call(
-            node,
-            &literal.list_constructor,
-            values_ty,
-            values.to_vec(),
-            Vec::new(),
-            "__list_literal__",
-        );
-        self.literal_constructor_call(
-            node,
-            &literal.constructor,
-            target.clone(),
-            Vec::new(),
-            vec![("keys".to_string(), keys), ("values".to_string(), values)],
-            "__dict_literal__",
-        )
-    }
-
-    /// One call of a literal constructor `func` to a fresh register typed
-    /// `ty`, instantiated at `ty`'s arguments: `args` positionally, then
-    /// `kwargs`, then the `marker` keyword bound to `None`.
-    fn literal_constructor_call(
-        &mut self,
-        node: Node<'a>,
-        func: &str,
-        ty: Ty,
-        args: Vec<Reg>,
-        mut kwargs: Vec<(String, Reg)>,
-        marker: &str,
-    ) -> Reg {
-        let none = self.literal_marker(node);
-        kwargs.push((marker.to_string(), none));
-        self.constructor_call(node, func, ty, args, kwargs)
-    }
-
-    /// The `None` a display passes as its literal marker keyword, converted
-    /// to the marker's `NoneType` parameter as an argument converts.
-    fn literal_marker(&mut self, node: Node<'a>) -> Reg {
-        let none = self.fresh_typed(node.location(), None, Ty::none());
-        self.emit(MirInstr::Const {
-            dest: none,
-            k: Const::None,
-        });
-        self.constructor_call(
-            node,
-            LangMethod::NoneFromNone.symbol(),
-            Ty::none_type(),
-            vec![none],
-            Vec::new(),
         )
     }
 }

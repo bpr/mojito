@@ -5093,8 +5093,10 @@ impl Checker {
     /// initializer list (`comptime t: Tuple[Int, Int] = {1, 2}`), and a list
     /// display annotated with a type that takes it but `Array` is that
     /// type's literal construction (`comptime v: SIMD[DType.int32, 2] =
-    /// [1, 2]`, `comptime l: List[Int] = [1, 2]`), so the ordinary path
-    /// types both too.
+    /// [1, 2]`, `comptime l: List[Int] = [1, 2]`), and a dictionary display
+    /// annotated with any struct but `Dict` is that struct's
+    /// `__dict_literal__` construction, so the ordinary path types all three
+    /// too.
     fn evaluated_display_binding(
         &self,
         value: &Expr,

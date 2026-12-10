@@ -444,6 +444,7 @@ assets/ok/destructure_starred_slice.mojo	main	exe-differential	sanitized
 assets/ok/destructure_subscript_targets.mojo	main	exe-differential	sanitized
 assets/ok/destructure_swap_and_places.mojo	main	exe-differential	sanitized
 assets/ok/destructure_two_getter_targets.mojo	main	exe-differential	sanitized
+assets/ok/dict_display_contextual_literal_call.mojo	main	exe-differential	sanitized
 assets/ok/dict_display_literal_constructor.mojo	main	exe-differential	sanitized
 assets/ok/dict_hasher_forwarding.mojo	main	exe-differential	sanitized
 assets/ok/dict_insert_linear_capable.mojo	main	exe-differential	sanitized

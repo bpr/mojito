@@ -7,39 +7,30 @@ use super::*;
 use crate::mir::call_results::OperandBinding;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCompareLink, CheckedComprehensionClause, CheckedConstruction,
-    CheckedExpr, CheckedOp, DictLiteral, ImplicitOp,
+    CheckedExpr, CheckedOp, ImplicitOp,
 };
 use mojito_types::origin::Mutability;
 
-/// The construction the checker selected for display or comprehension
-/// `node`. Collection syntax is deliberately absent from this decision:
-/// lowering consumes the nominal plan just like any other resolved call.
+/// The construction the checker selected for comprehension `node`.
+/// Collection syntax is deliberately absent from this decision: lowering
+/// consumes the nominal plan just like any other resolved call.
 pub(super) struct CollectionPlan<'n> {
     pub(super) target: &'n Ty,
-    /// The exact lowered `__init__` the construction calls.
-    pub(super) constructor: Option<&'n str>,
-    /// A comprehension's insertion method.
-    pub(super) insert: Option<&'n str>,
+    /// The exact lowered empty `__init__` the construction calls.
+    pub(super) constructor: &'n str,
+    /// The insertion method.
+    pub(super) insert: &'n str,
 }
 
-/// Return the collection construction the checker selected for display or
+/// Return the collection construction the checker selected for
 /// comprehension `node`.
 pub(super) fn collection_plan(node: &CheckedExpr) -> Option<CollectionPlan<'_>> {
     match construction(node)? {
         CheckedConstruction::Collection(collection) => Some(CollectionPlan {
             target: &collection.target,
-            constructor: collection.constructor.as_deref(),
-            insert: collection.insert.as_deref(),
+            constructor: &collection.constructor,
+            insert: &collection.insert,
         }),
-        _ => None,
-    }
-}
-
-/// Return the literal constructors the checker selected for dictionary
-/// display `node`, when it is upstream's `__dict_literal__` construction.
-pub(super) fn dict_literal_plan(node: &CheckedExpr) -> Option<&DictLiteral> {
-    match construction(node)? {
-        CheckedConstruction::Collection(collection) => collection.literal.as_deref(),
         _ => None,
     }
 }
@@ -916,9 +907,8 @@ impl<'a> Flatten<'a> {
     ) -> Reg {
         let Some(CollectionPlan {
             target,
-            constructor: Some(constructor),
-            insert: Some(insert),
-            ..
+            constructor,
+            insert,
         }) = collection_plan(node.checked)
         else {
             return self.unsupported_value(

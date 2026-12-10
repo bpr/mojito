@@ -47,7 +47,7 @@ use mojito_types::param_expr::{ParamContext, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{
-    ConstraintOperand, GenericConstraint, ParamDecl, Ty, TyArg, dict_elements, tuple_elements,
+    ConstraintOperand, GenericConstraint, ParamDecl, Ty, TyArg, tuple_elements,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};

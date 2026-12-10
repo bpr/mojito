@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1517
+# swept-count	1518
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -661,6 +661,7 @@ assets/type_error/destructure_sequence_undeclared_target.mojo	compile-reject	agr
 assets/type_error/destructure_starred_discard_slices.mojo	compile-reject	agree	error: invalid call to '__getitem__': value passed to 'i' cannot be converted from slice literal to 'Int'
 assets/type_error/destructure_starred_tuple_target.mojo	compile-reject	agree	error: cannot unpack value of type 'Span[Int, origin_of(values["element"])]' into 2 values
 assets/type_error/destructure_undeclared_target.mojo	compile-reject	agree	error: implicit declaration of 'a' is not allowed; add 'var' to declare a new name
+assets/type_error/dict_display_at_optional.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/dict_display_int_value_then_float_literal.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/dict_display_requires_copyable_value.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/dict_display_symbolic_value_lacks_evidence.mojo	compile-reject	agree	error: invalid call to '__init__': lacking evidence to prove correctness, each candidate requires 1 implicit conversion, disambiguate with an explicit cast

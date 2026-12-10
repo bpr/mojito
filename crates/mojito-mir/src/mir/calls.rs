@@ -291,32 +291,6 @@ impl<'a> Flatten<'a> {
         }
     }
 
-    /// Lower `display`'s elements in order. A display is its constructor's
-    /// call, so each element is evaluated where written and read at that
-    /// call's setup, after the last element. When the display is itself a
-    /// bound operand awaiting its enclosing call's setup, its element reads
-    /// and the construction after them are that setup's work.
-    pub(super) fn display_elements(
-        &mut self,
-        display: Node<'a>,
-        elements: &[Node<'a>],
-    ) -> Vec<Reg> {
-        self.open_call_setup();
-        let regs = elements
-            .iter()
-            .map(|&element| {
-                self.lower_setup_operand(element, None, true, |this| this.expr(element))
-            })
-            .collect();
-        if self.awaits_setup_read(display)
-            && let Some(pending) = self.setup_reference.as_mut()
-        {
-            pending.read_start = Some(self.f.body.instrs.len());
-        }
-        self.close_call_setup(None);
-        regs
-    }
-
     /// Open a setup frame for the call whose operands are lowered next. Every
     /// opened frame is closed by [`Self::close_call_setup`] after the call's
     /// last operand and before anything consumes the operands' registers.
@@ -405,9 +379,8 @@ impl<'a> Flatten<'a> {
     /// [`Self::setup_reference`] whose lowering materialized one
     /// ([`Self::materialize_reference_result_place`]), or everything after
     /// the elements of a `bound` [`Self::setup_display`]
-    /// ([`Self::display_elements`], or a spelled construction's arguments);
-    /// an operand's region ops stay where
-    /// written while its read defers. Otherwise an operand whose lowering ends in a `UseVar`
+    /// (a spelled construction's arguments); an operand's region ops stay
+    /// where written while its read defers. Otherwise an operand whose lowering ends in a `UseVar`
     /// forward (a `^` transfer or a taken call-result slot) defers that forward to the frame's transfers; the slot it
     /// empties is defined where written, which dominates the call.
     fn defer_to_setup<R>(

@@ -16,5 +16,3 @@ mod expr_call;
 mod expr_method;
 mod mlir_op;
 mod variant_op;
-
-use ctrl::{CollectionPlan, collection_plan, dict_literal_plan};

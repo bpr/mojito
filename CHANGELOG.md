@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A dictionary display is checked as its contextual type's literal
+  constructor call, `T([k…], [v…], __dict_literal__=None)`, as at the pin,
+  instead of by a hand binder: its keys and values are two list displays
+  that call binds, and without a context it is that call at the unbound
+  `Dict`. A user struct with a `__dict_literal__` initializer now takes
+  `var p: Pairs = {1: "a"}` (it was a type mismatch), and `var x:
+  Optional[Dict[String, Int]] = {"a": 1}` is rejected as at the pin (it
+  ran). A function-valued key or value is still rejected early (R3043)
+  (R3032).
 - A tuple display is checked as the call of `Tuple`'s collector,
   `Tuple(a, b)`, as at the pin, instead of by a hand binder. In a storage
   context of matching arity each element is checked against its element

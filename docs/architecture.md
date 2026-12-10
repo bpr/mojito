@@ -3175,9 +3175,8 @@ are lifetime-check inputs `lower-lit` erases, so a list the elaborator builds
 the collector that a keyword fills moves to its position, so the shared
 matcher binds the collector operand alone (`call::bind_spread`). A tuple
 display names its variadic `__init__`, which the checker records on its
-op's callee (`CheckedConstruction::Collection`, the display being its
-constructor's call) as it records a list or set display's literal
-constructor (`List(a, b, __list_literal__=None)`, upstream's
+op's callee (the display being its constructor's call) as it records a
+list, set, or dictionary display's literal constructor (`List(a, b, __list_literal__=None)`, upstream's
 `InitializerUValue` lowering), and those, an
 array literal's, and a subscript (`index.multi` and `index.multi_set`,
 whose contract names the collector as one argument) build theirs the same
@@ -8106,22 +8105,23 @@ current Mojo:
   `close_call_setup` emits after every read, immediately before the call.
   So `two(x^, look(x))` and `owe(k.v, k^)` read the value before it moves,
   and a raise in a later operand finds every earlier owned operand still in
-  its slot, where the `try` cleanup destroys it. A display is its constructor's call, so it opens its
-  own frame (`display_elements`) over its elements, a dictionary display
-  lowering every key and then every value into it, before the collection is
-  built: `(u.t, bump(u))` reads `u.t` after `bump` writes it. A list, set,
+  its slot, where the `try` cleanup destroys it. A display is its
+  constructor's call, so its elements are that call's operands, read in
+  its frame before the collection is built: `(u.t, bump(u))` reads `u.t`
+  after `bump` writes it, and a dictionary display, spelled
+  `T([k…], [v…], __dict_literal__=None)`, lowers every key and then every
+  value. A list, set,
   dictionary, or array display at a bound position — a call argument, or an
   element of a bound display — is typed by its consumer's parameter, so it
   is built as that argument's conversion: its elements' lvalue work runs
   where written, and its element reads, its construction, and the
   argument's temporary binding move into the enclosing frame like a
-  reference result's read (`setup_display`, `display_elements` starting the
-  pending `SetupReference`'s read after the elements). A display the check
-  spelled as its type's construction (a set display, a list display at
-  `List`, `Array`, or another `__list_literal__` type or with no context,
-  an initializer list:
-  `CheckedCallee::display`) is
-  built the same way, `direct_call` starting the read after its arguments,
+  reference result's read (`setup_display`). A display the check spelled
+  as its type's construction (a set or dictionary display, a list display
+  at `List`, `Array`, or another `__list_literal__` type or with no
+  context, an initializer list: `CheckedCallee::display`) is built that
+  way, `direct_call` starting the pending `SetupReference`'s read after
+  its arguments,
   while a construction written as a call is built where written. So
   `ha([a.t, 1], bump(a))` reads `a.t` after `bump` writes it and
   `ha([lst[0], 1], set0(lst))` uses an invalidated interior reference. A

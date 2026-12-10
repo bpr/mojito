@@ -443,6 +443,7 @@ assets/ok/destructure_starred_slice.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_subscript_targets.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_swap_and_places.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/destructure_two_getter_targets.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/dict_display_contextual_literal_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_display_literal_constructor.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_hasher_forwarding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/dict_insert_linear_capable.mojo	-	ineligible	no-scalar-entry-shape

@@ -2260,10 +2260,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   in parameter order, reads before transfers, by `close_call_setup`; `lower_setup_operand` lowers one
   operator operand into the frame (its `bound` flag set for a call argument
   or display element, clear for a receiver or operator operand),
-  `display_elements` lowers a display's elements through a frame of their
-  own and, for a bound display that `setup_display` selects (a list or brace
-  display), hands its element reads and construction to the enclosing frame,
-  as `direct_call` does for a bound display's spelled construction
+  a bound display that `setup_display` selects (a list or brace display,
+  or the construction the check spelled for one) hands its element reads
+  and construction to the enclosing frame through `direct_call`
   (`begin_awaited_setup_read`),
   `outside_call_setup` keeps non-operand lowering out of it, and
   `setup_read` decides which places defer. `mir/call_results.rs` owns
@@ -2364,8 +2363,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   passes its contextual type as the merge's fourth step
   (`Checker::infer_conditional`). A list or set display merges its
   elements through the same `common_type` (`Checker::infer_list_elem`),
-  and a dictionary display binds `K`/`V` from its first entry instead
-  (`Checker::infer_dict_component`). The parameter-expression builder
+  and a dictionary display binds `K`/`V` through its literal constructor
+  call's two list displays instead (`Checker::display_construction`). The
+  parameter-expression builder
   (`Checker::build_ct`'s `IfExpr` arm, `checker/constraints.rs`) merges a
   compile-time conditional's arms with `common_type` too, and a
   compile-time `and`/`or` folds through `Checker::short_circuit_value`. A conditional whose op carries a
@@ -2408,7 +2408,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   subscripts, slices, multi-subscripts, and `Variant` projections
   (`access_family`), and for list, brace, and tuple displays and
   comprehensions (`display_family`, reading the construction through
-  `ctrl.rs`'s `collection_plan`/`dict_literal_plan`; a list or set display, an `Array` one included, is its literal constructor's spelled call, a tuple display is `Tuple`'s collector call `Tuple(a, b)`, so `tuple_literal` and `list_literal` are unplanned boundaries, a dict display is `Dict`'s `__dict_literal__` call over two `List` literal calls, a comprehension is its empty constructor's call plus one insertion per element (`begin_nominal_collection`), and an empty `{}` whose literal constructor is unavailable is the empty constructor's call), whose entry points take the node and read its
+  `ctrl.rs`'s `collection_plan`, a comprehension's only; a list, set, or dictionary display, an `Array` one included, is its literal constructor's spelled call, a dictionary display's over two spelled list displays, and a tuple display is `Tuple`'s collector call `Tuple(a, b)`, so `tuple_literal`, `list_literal`, and a brace display are unplanned boundaries (`display_without_plan`), while a comprehension is its empty constructor's call plus one insertion per element (`begin_nominal_collection`)), whose entry points take the node and read its
   attributes and adjustments, and for prefix and infix operators,
   comparison chains, ternaries, transfers, and lambdas (`operator_family`,
   reading the operator from the op; a spread, type value, or t-string
@@ -3103,14 +3103,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   mono's `Array` parameter-value construction), its set counterpart
   `is_set_literal_constructor` (the checker's `set_literal_constructs` and
   `display_construction`, which spells a set display as that constructor's
-  call; `record_display_construction` records the list-literal constructor
-  and its marker keyword on a list display's `CollectionConstruction`;
-  `record_comprehension_construction` records that empty constructor and
-  the insertion method for a comprehension), its dict counterpart
-  `is_dict_literal_constructor` (the checker's
-  `record_dict_literal_construction`, which records a `DictLiteral` on the
-  display's `CollectionConstruction`, or the empty constructor for an empty
-  `{}` the literal cannot build), and
+  call; `record_comprehension_construction` records the empty constructor
+  and the insertion method on a comprehension's `CollectionConstruction`),
+  its dict counterpart `is_dict_literal_constructor` (the checker's
+  `dict_literal_constructs` and `display_construction`, which spells a
+  dictionary display at any struct type, and an empty `{}` whose
+  initializer's `where` clause holds, as that constructor's call over two
+  list displays), and
   `materialized_pack_element`, the spelling a type pack's inferred
   element takes, its origins kept (`Specializer::witness` reads the member a call or subscript through a
   bound names from the receiver template's witness table, failing where

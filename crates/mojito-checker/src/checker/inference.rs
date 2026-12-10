@@ -1023,52 +1023,33 @@ impl Checker {
                         "set elements and dictionary key/value pairs cannot be mixed".to_string(),
                     ));
                 }
-                let keys = entries
-                    .iter()
-                    .map(|(key, _)| key.clone())
-                    .collect::<Vec<_>>();
-                let key_ty = if dictionary {
-                    self.infer_dict_component(&keys)?
-                } else {
-                    self.infer_list_elem(&keys)?
-                };
-                super::type_resolution::reject_stored_callable_type(
-                    &key_ty,
-                    "a collection display element",
-                )?;
-                // A set display is its literal constructor's call, which
-                // binds each element by that constructor's convention.
-                if !dictionary {
-                    let result = self.nominal_set(key_ty);
-                    self.check_declared_application(&result)?;
+                if dictionary {
+                    let result = self.nominal_dict(Ty::infer(), Ty::infer());
                     let construction =
                         self.display_construction(expr, &result).ok_or_else(|| {
                             TypeError::InvariantViolation(format!(
-                                "set display at '{result}' spells no construction"
+                                "dictionary display at '{result}' spells no construction"
                             ))
                         })?;
                     return self.infer_initializer_list(expr, construction?, &result, true);
                 }
-                for key in &keys {
-                    self.check_consuming(key, &key_ty, "collection display element")?;
-                }
-                let values = entries
+                let keys = entries
                     .iter()
-                    .filter_map(|(_, value)| value.clone())
+                    .map(|(key, _)| key.clone())
                     .collect::<Vec<_>>();
-                let value_ty = self.infer_dict_component(&values)?;
+                let key_ty = self.infer_list_elem(&keys)?;
                 super::type_resolution::reject_stored_callable_type(
-                    &value_ty,
+                    &key_ty,
                     "a collection display element",
                 )?;
-                for value in &values {
-                    self.check_consuming(value, &value_ty, "dictionary display value")?;
-                }
-                let result = self.nominal_dict(key_ty, value_ty);
+                let result = self.nominal_set(key_ty);
                 self.check_declared_application(&result)?;
-                self.record_display_construction(expr, &result, true);
-                self.record_dict_literal_construction(expr.source_span(), &result, false, true)?;
-                Ok(result)
+                let construction = self.display_construction(expr, &result).ok_or_else(|| {
+                    TypeError::InvariantViolation(format!(
+                        "set display at '{result}' spells no construction"
+                    ))
+                })?;
+                self.infer_initializer_list(expr, construction?, &result, true)
             }
             ExprKind::Comprehension { .. } => self
                 .fact(&expr.source_span(), |facts| facts.ty.as_ref())
@@ -1844,51 +1825,6 @@ impl Checker {
         {
             return self.infer_initializer_list(expression, construction?, expected, record);
         }
-        // A hole in a list or set display's contextual type is solved by that
-        // display's literal constructor call, as upstream's is. A dictionary
-        // display's holes are still solved here, ahead of its hand check,
-        // with upstream's first-entry rule; the solve is shallow, so nested
-        // holes remain non-concrete.
-        let solved_expected = match (&expression.kind, expected) {
-            (ExprKind::BraceLit(entries), expected)
-                if dict_elements(expected).is_some()
-                    && (entries.is_empty() || entries.iter().all(|(_, value)| value.is_some())) =>
-            {
-                let (expected_key, expected_value) =
-                    dict_elements(expected).expect("dictionary arguments");
-                if (expected_key == &TyKind::Infer || expected_value == &TyKind::Infer)
-                    && entries.is_empty()
-                {
-                    return Err(TypeError::CannotInferTypeParam {
-                        name: LangItem::Dict.name().to_string(),
-                        param: "K or V".to_string(),
-                    });
-                }
-                let actual_keys = entries
-                    .iter()
-                    .map(|(key, _)| key.clone())
-                    .collect::<Vec<_>>();
-                let actual_values = entries
-                    .iter()
-                    .filter_map(|(_, value)| value.clone())
-                    .collect::<Vec<_>>();
-                let key = if expected_key == &TyKind::Infer {
-                    self.infer_dict_component(&actual_keys)?
-                } else {
-                    expected_key.clone()
-                };
-                let value = if expected_value == &TyKind::Infer {
-                    self.infer_dict_component(&actual_values)?
-                } else {
-                    expected_value.clone()
-                };
-                (key != *expected_key || value != *expected_value)
-                    .then(|| self.nominal_dict(key, value))
-            }
-            _ => None,
-        };
-        let expected = solved_expected.as_ref().unwrap_or(expected);
-
         // A tuple display a storage site emits under a tuple type
         // ([`Self::infer_in_context`]) checks each element contextually, so
         // an element may convert implicitly (`var t: Tuple[Int8, Int8] =
@@ -1939,62 +1875,16 @@ impl Checker {
 
         // A list display at any other type whose struct declares a list
         // literal initializer is upstream's `T(a, b, __list_literal__=None)`,
-        // a set display at a type declaring a set literal initializer is
-        // `T(a, b, __set_literal__=None)`, and a brace at any other type but
-        // a dictionary is its initializer list `T(a, b)`: the construction
-        // of that type through ordinary overload resolution.
+        // a dictionary display at any struct type is `T([k…], [v…],
+        // __dict_literal__=None)`, a set display at a type declaring a set
+        // literal initializer is `T(a, b, __set_literal__=None)`, and a brace
+        // at any other type is its initializer list `T(a, b)`: the
+        // construction of that type through ordinary overload resolution,
+        // which solves any hole in the contextual type.
         if let Some(construction) = self.display_construction(expression, expected) {
             return self.infer_initializer_list(expression, construction?, expected, record);
         }
-        let (ExprKind::BraceLit(entries), Some((key, value))) =
-            (&expression.kind, dict_elements(expected))
-        else {
-            return self.infer(expression);
-        };
-        if !(entries.is_empty() || entries.iter().all(|(_, value)| value.is_some())) {
-            return self.infer(expression);
-        }
-        self.check_declared_application(expected)?;
-        let elements = entries.iter().flat_map(|(actual_key, actual_value)| {
-            [
-                (actual_key, key, "dictionary display key"),
-                (
-                    actual_value
-                        .as_ref()
-                        .expect("contextual dictionary entry has a value"),
-                    value,
-                    "dictionary display value",
-                ),
-            ]
-        });
-        for (value, element, context) in elements {
-            let actual = self.infer_with_expected(value, element, record)?;
-            let compatible = if record {
-                self.record_implicit_conversion(value, &actual, element)?
-            } else {
-                self.value_coerces(&actual, element)
-                    || self.implicit_conversion_target(&actual, element)?.is_some()
-            };
-            if !compatible {
-                return Err(TypeError::TypeMismatch {
-                    expected: element.to_string(),
-                    found: actual.to_string(),
-                    context: context.to_string(),
-                });
-            }
-            self.check_consuming(value, &actual, context)?;
-        }
-        self.record_display_construction(expression, expected, record);
-        if record {
-            self.record_at(expression.source_span()).ty = Some(expected.clone());
-        }
-        self.record_dict_literal_construction(
-            expression.source_span(),
-            expected,
-            entries.is_empty(),
-            record,
-        )?;
-        Ok(expected.clone())
+        self.infer(expression)
     }
 
     /// Infer a value emitted under a contextual type, as upstream emits a
@@ -2105,48 +1995,6 @@ impl Checker {
         Ok(element)
     }
 
-    /// The key or value type of a dictionary display, as upstream binds
-    /// `Dict`'s `K` or `V` from its constructor call rather than merging the
-    /// entries: the first entry's deduced type (a literal's
-    /// materialization), to which every entry must convert
-    /// (`{1: 2, 3: 4.5}` binds `V` to `Int`).
-    pub(super) fn infer_dict_component(&self, values: &[Expr]) -> Result<Ty, TypeError> {
-        let tys = values
-            .iter()
-            .map(|value| self.infer(value))
-            .collect::<Result<Vec<_>, _>>()?;
-        let first = tys.first().ok_or_else(|| {
-            TypeError::InvariantViolation(
-                "empty dictionary reached non-empty inference".to_string(),
-            )
-        })?;
-        let component = self.deduced_ty(first);
-        for (value, ty) in values.iter().zip(&tys) {
-            if *ty != component && !self.record_implicit_conversion(value, ty, &component)? {
-                return Err(TypeError::BadCall {
-                    func: LangItem::Dict.name().to_string(),
-                    reason: format!(
-                        "no matching function in initialization: an entry of type '{ty}' \
-                         does not convert to '{component}'"
-                    ),
-                });
-            }
-        }
-        Ok(component)
-    }
-
-    /// Record the construction a dictionary display `display` of `target`
-    /// lowers as; its constructor is recorded by
-    /// [`Self::record_dict_literal_construction`]. A tuple, list, or set
-    /// display is checked as its constructor's call instead
-    /// ([`Self::display_construction`]). Only a `record` pass attaches the
-    /// construction.
-    pub(super) fn record_display_construction(&self, display: &Expr, target: &Ty, record: bool) {
-        if record && target.kind().as_non_pointer_struct().is_some() {
-            self.set_collection_construction(display.source_span(), target, None, None);
-        }
-    }
-
     /// The lowered `__init__` of the struct `name` that takes a display's
     /// elements as its positional collector, as a tuple display's
     /// construction calls it (`Tuple(a, b)`).
@@ -2184,7 +2032,7 @@ impl Checker {
             )));
         };
         let constructor = self.empty_constructor(target)?;
-        self.set_collection_construction(span, target, Some(insert), Some(constructor));
+        self.set_collection_construction(span, target, insert, constructor);
         Ok(())
     }
 
@@ -2234,6 +2082,15 @@ impl Checker {
                     )
                 })
             })
+    }
+
+    /// Whether an empty `{}` at `ty` is the dictionary literal construction
+    /// `ty([], [], __dict_literal__=None)`, upstream's first choice for an
+    /// empty brace at an inferred type: `ty`'s struct declares that
+    /// initializer and its `where` clause holds under `ty`'s arguments.
+    pub(super) fn dict_literal_constructs(&self, ty: &Ty) -> bool {
+        self.literal_constructor(ty, mojito_symbol::symbol::is_dict_literal_constructor)
+            .is_some_and(|(_, available)| available.is_ok())
     }
 
     /// Whether a list display at `ty` is the construction `ty(a, b,
@@ -2292,15 +2149,15 @@ impl Checker {
         (constructed == *target).then_some(bound)
     }
 
-    /// Record that the display or comprehension at `span` builds `target`
-    /// by `constructor` (called with `marker`), then `insert` per element
+    /// Record that the comprehension at `span` builds `target` by
+    /// `constructor`, then `insert` per element
     /// ([`mojito_checked::checked::CheckedConstruction::Collection`]).
     fn set_collection_construction(
         &self,
         span: SourceSpan,
         target: &Ty,
-        insert: Option<String>,
-        constructor: Option<String>,
+        insert: String,
+        constructor: String,
     ) {
         self.record_construction(
             span,
@@ -2309,73 +2166,9 @@ impl Checker {
                     target: target.clone(),
                     insert,
                     constructor,
-                    literal: None,
                 },
             )),
         );
-    }
-
-    /// Check a dictionary display as upstream's
-    /// `Dict(keys=[k…], values=[v…], __dict_literal__=None)`: the literal
-    /// constructor's `where` clause must hold under `target`'s arguments, as
-    /// at that call. An `empty` display whose literal constructor is
-    /// unavailable is upstream's initializer list `C()` instead. When
-    /// `record`, also attach the exact lowered constructors to the display's
-    /// collection construction, which MIR lowers as those calls.
-    pub(super) fn record_dict_literal_construction(
-        &self,
-        span: SourceSpan,
-        target: &Ty,
-        empty: bool,
-        record: bool,
-    ) -> Result<(), TypeError> {
-        let Some((constructor, available)) =
-            self.literal_constructor(target, mojito_symbol::symbol::is_dict_literal_constructor)
-        else {
-            return Ok(());
-        };
-        let literal = match available {
-            Err(_) if empty => None,
-            available => {
-                available?;
-                Some(constructor)
-            }
-        };
-        if !record {
-            return Ok(());
-        }
-        let Some(adjustment) = (match literal {
-            Some(constructor) => dict_elements(target)
-                .and_then(|(key, _)| {
-                    self.literal_constructor(
-                        &mojito_types::types::list_type(key.clone()),
-                        mojito_symbol::symbol::is_list_literal_constructor,
-                    )
-                })
-                .map(|(list_constructor, _)| {
-                    DisplayConstructor::Literal(mojito_checked::checked::DictLiteral {
-                        constructor,
-                        list_constructor,
-                    })
-                }),
-            None => Some(DisplayConstructor::Empty(self.empty_constructor(target)?)),
-        }) else {
-            return Ok(());
-        };
-        if let Some(mojito_checked::checked::CheckedConstruction::Collection(collection)) =
-            self.record_at(span).construction.as_deref_mut()
-        {
-            let mojito_checked::checked::CollectionConstruction {
-                literal,
-                constructor,
-                ..
-            } = &mut **collection;
-            match adjustment {
-                DisplayConstructor::Literal(dict) => *literal = Some(Box::new(dict)),
-                DisplayConstructor::Empty(empty) => *constructor = Some(empty),
-            }
-        }
-        Ok(())
     }
 
     /// Type a `List` construction: `List[T](args)` (explicit element type) or
@@ -2904,13 +2697,6 @@ impl Checker {
         }
         Ok(ty)
     }
-}
-
-/// The constructor a dictionary display records: upstream's dict literal,
-/// or for an empty `{}` that cannot build one, its empty `__init__`.
-enum DisplayConstructor {
-    Literal(mojito_checked::checked::DictLiteral),
-    Empty(String),
 }
 
 /// The first member name after the leading dot, for diagnostics.

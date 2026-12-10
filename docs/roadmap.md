@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3043**.
+Next free ID: **R3044**.
 
 ## Ordered Work
 
@@ -71,23 +71,6 @@ this track's work. Those entries live in `measure` (prices and the
 unexplained first- and second-run rules) and `mojo-shape` (built-ins the pin
 spells as library calls). A session that finds a new price gap files it
 there, never here.
-
-- [ ] **R3032 A dictionary display is checked by hand, not as
-  `Dict(keys=[...], values=[...], __dict_literal__=None)`**
-
-  Upstream checks `{k: v}` as `Dict`'s literal constructor call over two
-  list displays.
-  - Mojito checks each key and value as consumed ("dictionary display
-    key/value"), records `dict_literal_plan`
-    (`record_dict_literal_construction`), and MIR `brace_literal` /
-    `dict_literal` builds the two lists.
-  - Once it lands, delete `display_elements`, the display arms of
-    `collection_plan`, `record_display_construction` (only dictionary
-    displays still call it), and every "collection display element"
-    `check_consuming` call.
-  - Found while landing R1414 (2026-12-09).
-  - Depends on R3029, R3030, R3031.
-  - Model: Fable, Planned.
 
 - [ ] **R3035 An owned argument of a memory-only type is passed as its
   value, where upstream keeps it behind the `owned_in_mem` address**
@@ -3748,6 +3731,29 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - `MirDeclarations::copy_is_identity` already answers yes for such a
     struct, since a thin function value is register-passable trivial.
   - Found while landing R1468 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3043 A function value's `copy()` in a generic body fails at
+  elaboration**
+
+  A collection of function values whose generic code copies an element
+  stops at elaboration, where the pin copies the function value.
+  - Probe: `var l: List[_] = [f]; var m = l.copy(); print(len(m),
+    m[0]())` prints `1 1` on the pin. Mojito reports
+    "`List.__copyinit__` … keeps the method call `copy`, which elaboration
+    names as the call of its method".
+  - Probe: the spelled `Dict(keys=[1], values=[f], __dict_literal__=None)`
+    fails the same way in `Dict.__init__`, whose `values[i].copy()`
+    copies each value.
+  - Probe: `var d = {1: f}` and `var d: Dict[Int, _] = {1: f}` print `1`
+    on the pin. Mojito rejects both early, by the callable check in
+    `infer_initializer_list` (`checker/initializer_list.rs`), which this
+    entry's landing deletes.
+  - Lever: a `def(...) thin` type's `copy` resolves to no method after
+    monomorphization; it needs the trivial copy a thin function value's
+    `Copyable` conformance provides.
+  - Found while planning R3032 (2026-12-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

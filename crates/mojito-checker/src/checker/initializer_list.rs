@@ -7,11 +7,11 @@
 use super::*;
 use mojito_ast::ast::KwArg;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::TyKind;
+use mojito_types::types::{TyKind, dict_elements};
 
 impl Checker {
-    /// Type an initializer list or a list display against the type its
-    /// context expects: the `construction` of that type
+    /// Type an initializer list or a display against the type its context
+    /// expects: the `construction` of that type
     /// [`Self::display_construction`] spelled for it under an identity
     /// derived from the display's, checked as any construction is, so the
     /// display keeps the type its context sees while the construction keeps
@@ -22,6 +22,11 @@ impl Checker {
     /// literal's is not. Overload ranking spells the sugar at each
     /// candidate's parameter under one identity, so a respelling starts
     /// from an empty record.
+    ///
+    /// A dictionary display whose `Dict` stores a callable key or value is
+    /// rejected here: `Dict`'s literal constructor copies each entry, and
+    /// the `copy()` of a function value in a generic body is the
+    /// unsupported boundary R3043 owns.
     pub(super) fn infer_initializer_list(
         &self,
         expression: &Expr,
@@ -31,6 +36,17 @@ impl Checker {
     ) -> Result<Ty, TypeError> {
         self.forget_respelled(&construction);
         let ty = self.infer_with_expected(&construction, expected, record)?;
+        if let (ExprKind::BraceLit(entries), Some(components)) =
+            (&expression.kind, dict_elements(&ty))
+            && entries.iter().any(|(_, value)| value.is_some())
+        {
+            for component in <[&Ty; 2]>::from(components) {
+                super::type_resolution::reject_stored_callable_type(
+                    component,
+                    "a collection display element",
+                )?;
+            }
+        }
         if matches!(
             expression.kind,
             ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
@@ -57,14 +73,19 @@ impl Checker {
     /// The construction of `expected` upstream's parser emits for the
     /// display `expression` at it: a list display at a type that takes one
     /// ([`Self::list_literal_constructs`]) is `expected(a, b,
-    /// __list_literal__=None)`, a set display at a type that takes one
-    /// ([`Self::set_literal_constructs`]) is `expected(a, b,
-    /// __set_literal__=None)`, and a brace initializer list at any other
-    /// type but a dictionary is `expected(a, kw=b)`. An empty `{}` whose
-    /// set-literal initializer's `where` clause fails is that initializer
-    /// list, `expected()`. `None` for any other expression.
+    /// __list_literal__=None)`; a dictionary display at any struct type is
+    /// `expected([k…], [v…], __dict_literal__=None)`, its keys and values
+    /// two list displays the call binds at its parameters; a set display at
+    /// a type that takes one ([`Self::set_literal_constructs`]) is
+    /// `expected(a, b, __set_literal__=None)`; and a brace initializer list
+    /// at any other type is `expected(a, kw=b)`. An empty `{}` tries those
+    /// in upstream's order: the dictionary call over two empty lists where
+    /// that initializer's `where` clause holds
+    /// ([`Self::dict_literal_constructs`]), then the set call, then the
+    /// initializer list `expected()`. `None` for any other expression.
     ///
-    /// A list display at a `List` or an `Array` and a set display bind the instance
+    /// A list display at a `List` or an `Array`, a dictionary display, and a
+    /// set display bind the instance
     /// `expected` itself rather than a spelling of it, as upstream applies
     /// the contextual type value: a defaulted argument folded to a value
     /// (`Set`'s hasher) does not round-trip through its spelling.
@@ -105,9 +126,41 @@ impl Checker {
             }
             ExprKind::InitializerList { args, kwargs } => (args.clone(), kwargs.clone()),
             ExprKind::BraceLit(entries)
-                if mojito_types::types::dict_elements(expected).is_none()
-                    && entries.iter().all(|(_, value)| value.is_none()) =>
+                if expected.kind().as_non_pointer_struct().is_some()
+                    && entries.iter().all(|(_, value)| value.is_some())
+                    && (!entries.is_empty() || self.dict_literal_constructs(expected)) =>
             {
+                let list = |ordinal, values: Vec<Expr>| {
+                    spelled_node(
+                        expression,
+                        ordinal,
+                        ExprKind::ListLit(values),
+                        expression.span,
+                    )
+                };
+                let keys = entries.iter().map(|(key, _)| key.clone()).collect();
+                let values = entries
+                    .iter()
+                    .filter_map(|(_, value)| value.clone())
+                    .collect();
+                return Some(
+                    self.instance_construction(
+                        expression,
+                        expected,
+                        vec![
+                            list(DICT_KEYS_ORDINAL, keys),
+                            list(DICT_VALUES_ORDINAL, values),
+                        ],
+                        vec![marker("__dict_literal__")],
+                    )
+                    .ok_or_else(|| {
+                        TypeError::InvariantViolation(format!(
+                            "dictionary display at '{expected}' has no construction"
+                        ))
+                    }),
+                );
+            }
+            ExprKind::BraceLit(entries) if entries.iter().all(|(_, value)| value.is_none()) => {
                 let keys: Vec<Expr> = entries.iter().map(|(key, _)| key.clone()).collect();
                 if self.set_literal_constructs(expected) {
                     let available = self
@@ -126,6 +179,26 @@ impl Checker {
                             .ok_or_else(|| {
                                 TypeError::InvariantViolation(format!(
                                     "set display at '{expected}' has no construction"
+                                ))
+                            }),
+                    );
+                }
+                // An empty `{}` whose dictionary literal initializer's
+                // `where` clause fails is the initializer list `expected()`,
+                // bound to the instance as the literal call would have been.
+                if keys.is_empty()
+                    && self
+                        .literal_constructor(
+                            expected,
+                            mojito_symbol::symbol::is_dict_literal_constructor,
+                        )
+                        .is_some()
+                {
+                    return Some(
+                        self.instance_construction(expression, expected, Vec::new(), Vec::new())
+                            .ok_or_else(|| {
+                                TypeError::InvariantViolation(format!(
+                                    "empty brace at '{expected}' has no construction"
                                 ))
                             }),
                     );
@@ -1377,11 +1450,21 @@ fn spelled_argument_value(argument: &mut mojito_ast::ast::ParamArg) -> &mut Expr
 const PACK_ELEMENT_CALLEE_ORDINAL: u32 = u32::MAX - 67;
 
 /// The ordinal of a display's literal marker (`__list_literal__=None`,
-/// `__set_literal__=None`) among the occurrences derived from the display,
+/// `__set_literal__=None`, `__dict_literal__=None`) among the occurrences derived from the display,
 /// past the construction's own (0) and its synthesized parameter arguments
 /// (1...), so every check of the display names the same marker and its
 /// `NoneType` conversion. A display carries one marker.
 const LITERAL_MARKER_ORDINAL: u32 = u32::MAX - 65;
+
+/// The ordinal of a dictionary display's synthesized key list display
+/// (`[k…]`, its literal constructor's first argument) among the
+/// occurrences derived from the display.
+const DICT_KEYS_ORDINAL: u32 = u32::MAX - 73;
+
+/// The ordinal of a dictionary display's synthesized value list display
+/// (`[v…]`, its literal constructor's second argument) among the
+/// occurrences derived from the display.
+const DICT_VALUES_ORDINAL: u32 = u32::MAX - 74;
 
 /// `expression` (a static call, a member read, or an applied member) over
 /// the receiver `receiver` gives for its own: the same read, spelled under

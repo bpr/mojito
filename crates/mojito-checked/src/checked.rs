@@ -1454,10 +1454,9 @@ pub enum TransferVerdict {
 /// the call of the initializer `T`'s witness provides.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CheckedConstruction {
-    /// A collection display or comprehension resolved to a nominal
-    /// constructor and insertion protocol. MIR lowers it as ordinary
-    /// construction plus exact method calls; it must not reconstruct a
-    /// native collection from syntax.
+    /// A comprehension resolved to a nominal constructor and insertion
+    /// protocol. MIR lowers it as ordinary construction plus exact method
+    /// calls; it must not reconstruct a native collection from syntax.
     Collection(Box<CollectionConstruction>),
     /// `T(…)` or `Self.T()`: construct the concrete type bound to the
     /// checked type parameter `param`.
@@ -1474,36 +1473,17 @@ pub enum CheckedConstruction {
     Type(Ty),
 }
 
-/// A collection display's or comprehension's construction
-/// ([`CheckedConstruction::Collection`]).
+/// A comprehension's construction ([`CheckedConstruction::Collection`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CollectionConstruction {
     pub target: Ty,
-    /// A comprehension's insertion method (`append`, `add`, or
-    /// `__setitem__`), called once per element on the empty collection
-    /// `constructor` builds, as upstream's `emitComprehension` does.
-    pub insert: Option<String>,
-    /// The exact lowered `__init__` overload the construction calls: a
-    /// tuple display's collector (`var *args: *Ts`), or the empty one a
-    /// comprehension, or an empty `{}` whose literal constructor is
-    /// unavailable, builds from. `None` for a dictionary display built by
-    /// `literal`.
-    pub constructor: Option<String>,
-    /// A dictionary display's literal constructor: the display is
-    /// `Dict(keys=[k…], values=[v…], __dict_literal__=None)`, built from
-    /// the key and value lists rather than by insertion.
-    pub literal: Option<Box<DictLiteral>>,
-}
-
-/// The constructors a dictionary display lowers through.
-///
-/// See [`CollectionConstruction::literal`]: the exact lowered symbols of
-/// `Dict`'s `__dict_literal__` overload and of `List`'s `__list_literal__`
-/// overload, which builds the key and value lists.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct DictLiteral {
+    /// The insertion method (`append`, `add`, or `__setitem__`), called
+    /// once per element on the empty collection `constructor` builds, as
+    /// upstream's `emitComprehension` does.
+    pub insert: String,
+    /// The exact lowered empty `__init__` overload the comprehension
+    /// builds from.
     pub constructor: String,
-    pub list_constructor: String,
 }
 
 /// One element of a tuple being destructured: how it is read from the
