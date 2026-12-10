@@ -42,7 +42,6 @@ use mojito_symbol::symbol::{
     split_method_symbol,
 };
 use mojito_types::type_section::{TypeSection, decoding_types};
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Deref, Range};
@@ -1303,24 +1302,6 @@ impl OverloadLookup for PackageScope {
     fn method_is_overloaded(&self, source_name: &str, arity: usize) -> bool {
         Self::overloaded(&self.arities(OverloadFamily::Method(source_name)), arity)
     }
-
-    fn fieldwise_parameters(&self, name: &str) -> Option<Cow<'_, [String]>> {
-        let position = self.package.struct_position(name)?;
-        let word = |column| {
-            self.package
-                .directory
-                .word(Section::Structs, position, column)
-        };
-        let entry = word(1) as usize;
-        if !self.reaches(entry) {
-            return None;
-        }
-        self.lowered(entry)?
-            .structs
-            .get(word(2) as usize)?
-            .fieldwise_parameters()
-            .map(Cow::Owned)
-    }
 }
 
 /// A program's overload sets: its own, and the package it imports, whose
@@ -1391,12 +1372,6 @@ impl OverloadLookup for ProgramOverloads {
                 .package
                 .as_ref()
                 .is_some_and(|package| package.method_is_overloaded(source_name, arity))
-    }
-
-    fn fieldwise_parameters(&self, name: &str) -> Option<Cow<'_, [String]>> {
-        self.own
-            .fieldwise_parameters(name)
-            .or_else(|| self.package.as_ref()?.fieldwise_parameters(name))
     }
 }
 

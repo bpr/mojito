@@ -658,9 +658,9 @@ pub(super) struct DeclarationInterface {
     comptime_values: Vec<(String, Expr)>,
     #[serde(with = "keyless")]
     origin_values: Vec<(String, OriginValueDecl)>,
-    /// The structs whose declared parameters, fields, fieldwise
-    /// initializer, and explicit-destruction facts the record leaves to
-    /// their lowered declarations, sorted by name.
+    /// The structs whose declared parameters, fields, and
+    /// explicit-destruction facts the record leaves to their lowered
+    /// declarations, sorted by name.
     projected_structs: Vec<ProjectedStruct>,
     /// The module-scope `def`s whose type the record leaves to their
     /// lowered declarations, sorted by name.
@@ -1229,7 +1229,6 @@ impl DeclarationInterface {
             }
             info.params = Vec::new();
             info.fields.replace(Vec::new());
-            info.fieldwise_init = false;
             info.explicit_destroy_message = None;
             info.explicit_destructors = HashMap::new();
             info.provided_defaults = Vec::new();
@@ -1313,7 +1312,6 @@ impl DeclarationInterface {
                 .ok_or_else(|| format!("struct `{name}` has no row"))?;
             info.params.clone_from(&declaration.param_decls);
             info.fields.replace(declaration.fields.clone());
-            info.fieldwise_init = declaration.fieldwise_init;
             info.explicit_destructors
                 .clone_from(&declaration.explicit_destructors);
             info.provided_defaults
@@ -1518,10 +1516,6 @@ fn struct_projection_differs(
             same_bytes(&info.params, &declaration.param_decls),
         ),
         ("fields", same_bytes(&info.fields, &declaration.fields)),
-        (
-            "fieldwise initializer",
-            info.fieldwise_init == declaration.fieldwise_init,
-        ),
         (
             "explicit-destroy message",
             info.explicit_destroy_message.as_ref()
@@ -2167,7 +2161,6 @@ mod tests {
             name: "S".to_string(),
             module: String::new(),
             fields: Vec::new(),
-            fieldwise_init: false,
             param_decls: Vec::new(),
             explicit_destructors: HashMap::new(),
             provided_defaults: Vec::new(),

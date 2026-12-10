@@ -554,7 +554,6 @@ mod tests {
                 .enumerate()
                 .map(|(index, ty)| (format!("f{index}"), ty))
                 .collect(),
-            fieldwise_init: false,
             param_decls: vec![decl],
             explicit_destructors: HashMap::new(),
             provided_defaults: Vec::new(),

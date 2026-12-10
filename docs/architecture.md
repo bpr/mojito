@@ -214,8 +214,9 @@ import (every compilation that links the bundled library):
   signature alone determines, is its own record under no module
   (`package::SYNTHESIZED_MODULE`), found by name and reached by no
   link — and strips from each struct row its parameters,
-  fields, fieldwise initializer, destructors, and explicit-destruction
-  obligation, from each method its signature apart from what MIR does not
+  fields, destructors, and explicit-destruction obligation (the row keeps
+  its fieldwise bit, the check's own until R218 makes the synthesized
+  initializer an overload, since no lowered fact restates it), from each method its signature apart from what MIR does not
   carry, and from a `def`'s type the same, after comparing each, byte for
   byte, with its MIR declaration: a difference refuses the package, so no
   two copies diverge. A compilation's check decodes a residue and joins
@@ -7697,7 +7698,11 @@ other (`OwnedMem`), whose body moves the argument in. The fieldwise tail of
 (`record_constructor_call` over `ConstructorBinding::fieldwise`), so a
 copied place is copied in the caller and moved in, a transfer or temporary
 is moved in once, as the pin runs them
-(`assets/ok/fieldwise_init_owned_arguments.mojo`). The constructor inlines like any `nodebug` one,
+(`assets/ok/fieldwise_init_owned_arguments.mojo`). MIR lowers the
+construction as any call, keeping its keyword operands, and
+`fill_omitted_arguments` places them by the parameter names of the
+`S.__init__` declaration, as upstream binds keywords against the selected
+`__init__`'s signature. The constructor inlines like any `nodebug` one,
 so `sroa` and `mem-2-reg` see its field stores and an unread struct
 parameter leaves the caller's instance key
 (`assets/ok/fieldwise_constructor_instances.mojo`).

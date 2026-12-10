@@ -744,8 +744,7 @@ pub fn overload_family(lowered_name: &str) -> Option<OverloadFamily<'_>> {
 /// typed signature.
 ///
 /// Definitions of non-overloaded names keep their plain source name, so
-/// lowering consults this before qualifying anything. The scan also keeps the
-/// parameter names of each synthesized `@fieldwise_init` constructor.
+/// lowering consults this before qualifying anything.
 ///
 /// Its encoding is sorted, so equal sets encode the same bytes.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -756,8 +755,6 @@ pub struct OverloadSets {
     all_functions: HashSet<String>,
     #[serde(serialize_with = "sorted_arities")]
     methods: HashMap<String, HashSet<usize>>,
-    #[serde(serialize_with = "sorted_map")]
-    fieldwise_constructors: HashMap<String, Vec<String>>,
 }
 
 /// What lowering a program asks of its overload sets, name by name.
@@ -777,11 +774,6 @@ pub trait OverloadLookup {
     /// Whether method `source_name` (`Type.method`) is overloaded and defines
     /// arity `arity` (`self` excluded, matching the declared parameter list).
     fn method_is_overloaded(&self, source_name: &str, arity: usize) -> bool;
-
-    /// The parameter names of struct `name`'s synthesized `@fieldwise_init`
-    /// constructor (its field names, in order); `None` when the struct has no
-    /// such constructor.
-    fn fieldwise_parameters(&self, name: &str) -> Option<Cow<'_, [String]>>;
 }
 
 impl OverloadSets {
@@ -796,7 +788,6 @@ impl OverloadSets {
     pub fn scan_more(&mut self, program: &[Stmt]) {
         let mut functions: HashMap<String, Vec<usize>> = HashMap::new();
         let mut methods: HashMap<String, Vec<usize>> = HashMap::new();
-        let fieldwise_constructors = &mut self.fieldwise_constructors;
         for stmt in program {
             match &stmt.kind {
                 StmtKind::Def { name, params, .. } => {
@@ -806,22 +797,8 @@ impl OverloadSets {
                         .push(params.len());
                 }
                 StmtKind::Struct {
-                    name,
-                    methods: ms,
-                    fields,
-                    fieldwise_init,
-                    ..
+                    name, methods: ms, ..
                 } => {
-                    if *fieldwise_init
-                        && !ms
-                            .iter()
-                            .any(|method| lifecycle_method_name(method) == "__init__")
-                    {
-                        fieldwise_constructors.insert(
-                            name.clone(),
-                            fields.iter().map(|field| field.name.clone()).collect(),
-                        );
-                    }
                     for method in ms {
                         let method_name = lifecycle_method_name(method);
                         methods
@@ -862,13 +839,9 @@ impl OverloadSets {
     }
 
     /// The sets the declarations `members` imply, each a function's
-    /// overload family and source arity, beside the parameter names of each
-    /// struct's synthesized fieldwise constructor: what [`Self::scan`] finds
-    /// of a program.
-    pub fn declared<'a>(
-        members: impl IntoIterator<Item = (OverloadFamily<'a>, usize)>,
-        fieldwise: impl IntoIterator<Item = (String, Vec<String>)>,
-    ) -> Self {
+    /// overload family and source arity: what [`Self::scan`] finds of a
+    /// program.
+    pub fn declared<'a>(members: impl IntoIterator<Item = (OverloadFamily<'a>, usize)>) -> Self {
         let mut functions: HashMap<String, Vec<usize>> = HashMap::new();
         let mut methods: HashMap<String, Vec<usize>> = HashMap::new();
         for (family, arity) in members {
@@ -882,7 +855,6 @@ impl OverloadSets {
             all_functions: functions.keys().cloned().collect(),
             functions: keep_overloaded(functions),
             methods: keep_overloaded(methods),
-            fieldwise_constructors: fieldwise.into_iter().collect(),
         }
     }
 
@@ -909,10 +881,6 @@ impl OverloadSets {
                     .cloned(),
             )
             .chain(differing(&self.methods, &other.methods))
-            .chain(differing(
-                &self.fieldwise_constructors,
-                &other.fieldwise_constructors,
-            ))
             .min()
     }
 }
@@ -932,12 +900,6 @@ impl OverloadLookup for OverloadSets {
         self.methods
             .get(source_name)
             .is_some_and(|arities| arities.contains(&arity))
-    }
-
-    fn fieldwise_parameters(&self, name: &str) -> Option<Cow<'_, [String]>> {
-        self.fieldwise_constructors
-            .get(name)
-            .map(|names| Cow::Borrowed(names.as_slice()))
     }
 }
 
@@ -1727,16 +1689,6 @@ fn erase_capture_environment(ty: &Ty) -> Ty {
         });
     }
     erased
-}
-
-fn sorted_map<V: serde::Serialize, S: serde::Serializer>(
-    map: &HashMap<String, V>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serde::Serialize::serialize(
-        &map.iter().collect::<std::collections::BTreeMap<_, _>>(),
-        serializer,
-    )
 }
 
 fn sorted_arities<S: serde::Serializer>(

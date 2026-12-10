@@ -1240,7 +1240,6 @@ mod tests {
                     name: "Point".to_string(),
                     module: String::new(),
                     fields: vec![("x".to_string(), Ty::int())],
-                    fieldwise_init: false,
                     param_decls: Vec::new(),
                     explicit_destructors: HashMap::new(),
                     provided_defaults: Vec::new(),

@@ -362,13 +362,13 @@ impl<'a> Flatten<'a> {
             && call.call_anchors_arguments();
         self.open_call_setup();
         self.bind_call_operands(call, 0, args, kwargs);
-        let (regs, arg_places) = self.lower_call_arguments(args);
+        let (mut regs, arg_places) = self.lower_call_arguments(args);
         self.allow_argument_anchors = saved_anchor_permission;
         let copy_construction = args.is_empty()
             && node.ty.as_ref().is_some_and(
                 |ty| matches!(ty.kind(), TyKind::Struct(constructed, _) if *constructed == *name),
             );
-        let (kw, kwarg_places) = copy_construction
+        let (kw, _) = copy_construction
             .then(|| self.copy_construction_keywords(kwargs))
             .flatten()
             .unwrap_or_else(|| self.lower_call_keywords(kwargs));
@@ -376,12 +376,6 @@ impl<'a> Flatten<'a> {
         // arguments, and is built, there.
         self.begin_awaited_setup_read(call);
         self.close_call_setup(Some(call));
-        // A fieldwise construction passes its keywords positionally.
-        let (mut regs, arg_places, kw, _) = match node.ty.clone().as_ref().map(Ty::kind) {
-            Some(TyKind::Struct(constructed, _)) if *constructed == *name => self
-                .fieldwise_keywords_positional(constructed, (regs, arg_places, kw, kwarg_places)),
-            _ => (regs, arg_places, kw, kwarg_places),
-        };
         let target = callable_target(&node.op)
             .unwrap_or_else(|| SymbolRef::new(self.overloaded_name(name, args.len())));
         let d = self.fresh(call.location(), None);

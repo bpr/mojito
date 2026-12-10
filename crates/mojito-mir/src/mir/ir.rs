@@ -5266,7 +5266,6 @@ mod tests {
                     .enumerate()
                     .map(|(at, ty)| (format!("f{at}"), ty))
                     .collect(),
-                fieldwise_init: true,
                 param_decls: Vec::new(),
                 explicit_destructors: HashMap::new(),
                 provided_defaults: Vec::new(),
@@ -5411,7 +5410,6 @@ mod tests {
                     fields: (0..fields)
                         .map(|at| (format!("f{at}"), Ty::int()))
                         .collect(),
-                    fieldwise_init: true,
                     param_decls: Vec::new(),
                     explicit_destructors: HashMap::new(),
                     provided_defaults: Vec::new(),
@@ -5482,7 +5480,6 @@ mod tests {
                 "f0".into(),
                 Ty::new(TyKind::Struct(SymbolRef::new("String"), Vec::new())),
             )],
-            fieldwise_init: true,
             param_decls: Vec::new(),
             explicit_destructors: HashMap::new(),
             provided_defaults: Vec::new(),
@@ -5571,7 +5568,6 @@ mod tests {
                 name: name.into(),
                 module: String::new(),
                 fields: Vec::new(),
-                fieldwise_init: false,
                 param_decls: vec![ParamDecl::Type {
                     id,
                     name: "T".into(),
@@ -5668,7 +5664,6 @@ mod tests {
                 name: LangItem::StringLiteral.linked().into(),
                 module: String::new(),
                 fields: Vec::new(),
-                fieldwise_init: false,
                 param_decls: Vec::new(),
                 explicit_destructors: HashMap::new(),
                 provided_defaults: Vec::new(),

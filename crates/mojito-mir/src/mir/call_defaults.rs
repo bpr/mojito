@@ -3456,7 +3456,6 @@ mod tests {
             name: "S".into(),
             module: String::new(),
             fields: Vec::new(),
-            fieldwise_init: false,
             param_decls: Vec::new(),
             explicit_destructors: HashMap::new(),
             provided_defaults: Vec::new(),

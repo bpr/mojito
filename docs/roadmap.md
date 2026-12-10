@@ -319,28 +319,6 @@ stores in R2866–R2874, one entry per slice of
   - Depends on R3029, R3030, R3031.
   - Model: Fable, Planned.
 
-- [ ] **R1415 A keyword `@fieldwise_init` construction binds by the
-  struct's field list, not by its synthesized `__init__`'s parameters**
-
-  Since R1278 the construction names the synthesized `S.__init__`, whose
-  declaration carries its parameter names, where upstream binds keywords
-  against the selected `__init__`'s signature like any call's.
-  - MIR's `fieldwise_keywords_positional` (`mir/calls.rs`) reorders the
-    keywords by `OverloadLookup::fieldwise_parameters`, which reads
-    `StructDeclaration::fieldwise_init`.
-  - `declared_overloads` (`mojito-checked/src/declaration.rs`) reads it
-    too, for a package's interface validation.
-  - Lever: bind the keywords through the callee declaration, then delete
-    `fieldwise_init` from `StructDeclaration` and `MirStructDeclaration`,
-    `fieldwise_parameters`, and its `OverloadLookup`/`PackageOverloads`
-    method (a MIR text bump: `text/write.rs`, `text/parse/decls.rs`).
-  - Verify first whether the elaborator binds a direct `S.__init__`
-    call's keywords by name with no fold.
-  - Probe: `P(y=3, x=4)` over `@fieldwise_init struct P` with `x` and `y`.
-  - Found while landing R1338 (2026-10-25).
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R1416 Hand-written MIR still constructs by struct name, resolved
   by arity**
 
@@ -13309,6 +13287,11 @@ residue found inside a task moves to the task that owns its fix.
   - The synthesized `S.__init__`
     (`CheckedProgram::synthesizes_fieldwise_constructor`) is the overload
     to add; its symbol must then be overload-qualified.
+  - Landing it also deletes the checker's last field-list binding:
+    `fieldwise_arguments`, `mojito_ast::call::match_fieldwise_slots`,
+    `fieldwise_initializer_sig`, and `StructInfo::fieldwise_init`, which a
+    package's checker residue still carries (MIR already binds the
+    construction's keywords through the `S.__init__` declaration).
   - Probe: the bundled `_VariadicListIter` writes its constructor out
     where upstream's declares `@fieldwise_init` beside one.
   - Depends on nothing.

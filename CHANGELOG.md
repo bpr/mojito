@@ -2199,6 +2199,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A keyword `@fieldwise_init` construction (`P(y=3, x=4)`) binds its
+  keywords as any call does, by the parameter names of the synthesized
+  `S.__init__` declaration, as upstream binds them against the selected
+  `__init__`'s signature, so MIR no longer reorders them by the struct's
+  field list and a struct declaration no longer records the decorator
+  (MIR text 1.275, `mojito-package 349`). No program's output changes
+  (R1415).
 - `stack-reuse` now ends with upstream's `optimizeReadOnlyMemory`: a slot
   whose one store, through its own address, stores an array constant of
   at least 1024 bytes of scalars or structs of them becomes a

@@ -266,7 +266,6 @@ impl Decoder {
         if self.minor < 199 {
             self.required(value, fields, "mut_self_methods")?;
         }
-        let fieldwise_init = self.req(value, fields, "fieldwise_init", Self::boolean)?;
         let mut param_decls =
             self.req(value, fields, "param_decls", |d, v| Some(d.param_decls(v)))?;
         // Schema 1.168 through 1.205 list the struct's origin parameter ids
@@ -535,6 +534,9 @@ impl Decoder {
             .iter()
             .copied()
             .filter(|field| self.minor < 199 || *field != "mut_self_methods")
+            // Schemas before 1.275 write a fieldwise struct's mark, which
+            // the reader ignores.
+            .filter(|field| self.minor < 275 || *field != "fieldwise_init")
             .filter(|field| self.minor < 206 || *field != "origin_params")
             .filter(|field| self.minor >= 271 || *field != "transparent_wrapper")
             .filter(|field| (225..241).contains(&self.minor) || *field != "ref_fields")
@@ -544,7 +546,6 @@ impl Decoder {
             name,
             module,
             fields: struct_fields,
-            fieldwise_init,
             param_decls,
             explicit_destructors,
             provided_defaults,

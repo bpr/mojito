@@ -33,7 +33,6 @@ pub struct StructDeclaration {
     /// qualifies its name in `reflect[T].name()`.
     pub module: String,
     pub fields: Vec<(String, Ty)>,
-    pub fieldwise_init: bool,
     pub param_decls: Vec<ParamDecl>,
     /// The struct's named destructors (`deinit self` methods), beside
     /// whether each raises.
@@ -258,13 +257,6 @@ impl StructDeclaration {
                 },
             );
         }
-    }
-
-    /// The parameter names of the struct's synthesized `@fieldwise_init`
-    /// constructor, its field names in order; `None` when it has none.
-    pub fn fieldwise_parameters(&self) -> Option<Vec<String>> {
-        self.fieldwise_init
-            .then(|| self.fields.iter().map(|(name, _)| name.clone()).collect())
     }
 
     /// The struct's explicit-destruction obligation, its destructors
@@ -1125,16 +1117,6 @@ pub fn declared_overloads(
                     .chain(&provided)
                     .map(|(name, arity)| (OverloadFamily::Method(name), *arity)),
             ),
-        structs
-            .iter()
-            .filter(|declaration| {
-                !mojito_symbol::symbol::is_closure_storage_name(&declaration.name)
-            })
-            .filter_map(|declaration| {
-                declaration
-                    .fieldwise_parameters()
-                    .map(|names| (declaration.name.clone(), names))
-            }),
     )
 }
 
@@ -1168,7 +1150,6 @@ mod tests {
             name: "Bag".into(),
             module: String::new(),
             fields: Vec::new(),
-            fieldwise_init: false,
             param_decls: origin_params
                 .into_iter()
                 .map(|origin| ParamDecl::Origin {

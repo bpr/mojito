@@ -1514,7 +1514,6 @@ pub(super) mod tests {
             name: "Box".into(),
             module: String::new(),
             fields: vec![("v".into(), Ty::int())],
-            fieldwise_init: false,
             param_decls: vec![value_decl("Box", 0, "n", Ty::int())],
             explicit_destructors: HashMap::new(),
             provided_defaults: Vec::new(),
@@ -1722,7 +1721,6 @@ pub(super) mod tests {
             name: "Bag".into(),
             module: String::new(),
             fields: Vec::new(),
-            fieldwise_init: false,
             param_decls: vec![ParamDecl::Type {
                 id: ParamId::new("Bag", 0),
                 name: "Ts".into(),

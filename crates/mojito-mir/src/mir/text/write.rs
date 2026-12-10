@@ -345,7 +345,6 @@ fn write_structs(output: &mut String, declarations: &[MirStructDeclaration]) {
         let mut entries = vec![
             ("name", symbol(&declaration.name)),
             ("fields", fields),
-            ("fieldwise_init", declaration.fieldwise_init.to_string()),
             (
                 "param_decls",
                 list(declaration.param_decls.iter().map(param_decl)),

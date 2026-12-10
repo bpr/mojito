@@ -737,13 +737,6 @@ mod tests {
             !imported.is_function("List.append"),
             "a method is no function"
         );
-        for name in ["StopIteration", "List", "String"] {
-            assert_eq!(
-                imported.fieldwise_parameters(name),
-                whole.fieldwise_parameters(name),
-                "`{name}`"
-            );
-        }
         for (method, arity) in [
             ("String.__init__", 1),
             ("List.__init__", 1),

@@ -1044,7 +1044,6 @@ fn lower_closure_storage(
         name: name.to_string(),
         module: String::new(),
         fields: storage.fields.clone(),
-        fieldwise_init: true,
         param_decls: storage.param_decls.clone(),
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),

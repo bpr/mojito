@@ -2280,7 +2280,6 @@ fn struct_declaration(
     let mojito_checked::checked::CheckedStruct {
         name,
         fields,
-        fieldwise_init,
         transparent_wrapper,
         ..
     } = &**declaration;
@@ -2304,7 +2303,6 @@ fn struct_declaration(
                 )
             })
             .collect(),
-        fieldwise_init: *fieldwise_init,
         param_decls: checked
             .generic_parameters_at(&GenericSite::Struct {
                 module: s.module.clone(),
@@ -2418,7 +2416,6 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<MirStructDecl
             name,
             module: String::new(),
             fields: Vec::new(),
-            fieldwise_init: false,
             explicit_destructors: HashMap::new(),
             provided_defaults: Vec::new(),
             explicit_destroy: None,

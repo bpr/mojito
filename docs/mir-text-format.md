@@ -1647,6 +1647,15 @@ calling `v.__gt__(0)`), as a lone operator's `CheckedOp::Reflected` does.
 The text is unchanged; the package format moves to `mojito-package 341`
 (R2901).
 
+Schema 1.275 drops a struct record's `fieldwise_init` field: a keyword
+construction of an `@fieldwise_init` struct binds its keywords by the
+parameter names of the synthesized `S.__init__` declaration, as any
+call's are, so no lowered fact marks the decorator. An older artifact's
+field is read and ignored. A package's checker residue keeps the
+struct's fieldwise bit until the check resolves the synthesized
+initializer as an overload (R218). The package format moves to
+`mojito-package 349` (R1415).
+
 Schema 1.273 gives `pop.stack_allocation` the optional `ends` field
 (`MirInstr::StackAllocation::ends`), written only when it differs from
 `lifetimes`: how many `lit.var.lifetime.end`s `CheckLifetimes` places
@@ -2661,7 +2670,6 @@ identity has already been resolved before MIR.
 struct {
   name: Box,
   fields: [field { name: value, type: Int }],
-  fieldwise_init: true,
   param_decls: [],
   explicit_destroy_message: absent,
   explicit_destructors: [],
@@ -3739,7 +3747,7 @@ mojito-package 82
   overload qualifier (format 23). The build refuses a residue
   whose names are not those its keys and lowered part imply, so the join
   restores each name from the string section. A struct's declared parameters, fields,
-  fieldwise initializer, destructors, and explicit-destruction obligation,
+  destructors, and explicit-destruction obligation,
   each method's signature apart from what MIR does not carry (its
   reference signatures, view-return and origin facts, and overload
   qualifier), its default attributes included, and a `def`'s type apart from its callable

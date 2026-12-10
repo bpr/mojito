@@ -2151,7 +2151,6 @@ fn declaration_metadata_reprints_byte_identically() {
         name: "Box".into(),
         module: String::new(),
         fields: vec![("value".into(), Ty::int()), ("tag".into(), Ty::bool())],
-        fieldwise_init: true,
         param_decls: vec![ParamDecl::Type {
             id: test_id("T"),
             name: "T".into(),
@@ -2286,7 +2285,6 @@ fn declaration_metadata_reprints_byte_identically() {
         name: "Zebra needs quoting!".into(),
         module: String::new(),
         fields: Vec::new(),
-        fieldwise_init: false,
         param_decls: Vec::new(),
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),
@@ -3653,7 +3651,6 @@ fn older_struct_instances_gain_their_mutability_arguments() {
         name: owner.into(),
         module: String::new(),
         fields: Vec::new(),
-        fieldwise_init: false,
         param_decls: vec![mutability.clone(), origin],
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),
@@ -4022,7 +4019,6 @@ fn associated_value_parameters_round_trip_and_older_rows_read_as_absent() {
         name: "Box".into(),
         module: String::new(),
         fields: Vec::new(),
-        fieldwise_init: false,
         param_decls: Vec::new(),
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),
@@ -6489,7 +6485,6 @@ fn an_artifact_older_than_1_225_with_a_ref_tagged_field_is_rejected() {
         name: owner.into(),
         module: String::new(),
         fields: vec![("x".into(), field)],
-        fieldwise_init: true,
         param_decls: vec![binder],
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),
@@ -6535,7 +6530,6 @@ fn ref_field_program() -> MirProgram {
             ("view".into(), TyKind::Ref(reference.clone()).into()),
             ("value".into(), Ty::lit_ref(reference)),
         ],
-        fieldwise_init: false,
         param_decls: Vec::new(),
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),
@@ -6590,7 +6584,7 @@ fn rejection(text: &str) -> String {
 #[test]
 fn a_1_240_struct_declaring_a_ref_field_is_rejected() {
     let text = ref_field_text(240, |text| {
-        text.replacen("fieldwise_init:", "ref_fields: [view], fieldwise_init:", 1)
+        text.replacen("param_decls:", "ref_fields: [view], param_decls:", 1)
     });
     let rejected = rejection(&text);
     assert!(
@@ -6602,7 +6596,7 @@ fn a_1_240_struct_declaring_a_ref_field_is_rejected() {
 #[test]
 fn a_1_241_struct_spelling_ref_fields_is_rejected() {
     let text = ref_field_text(241, |text| {
-        text.replacen("fieldwise_init:", "ref_fields: [view], fieldwise_init:", 1)
+        text.replacen("param_decls:", "ref_fields: [view], param_decls:", 1)
     });
     let rejected = rejection(&text);
     assert!(rejected.contains("ref_fields"), "{rejected}");
