@@ -620,9 +620,7 @@ impl Checker {
             _ if record.view_result.is_some() => Some(true),
             _ if record.param_constant().is_some() => Some(false),
             _ if let Some(construction) = record.construction.as_deref() => match construction {
-                CheckedConstruction::Collection(_) | CheckedConstruction::ArrayLiteral { .. } => {
-                    Some(true)
-                }
+                CheckedConstruction::Collection(_) => Some(true),
                 _ => return Err(non_place_reference()),
             },
             _ if record.spelled_construction.is_some() => {

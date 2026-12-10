@@ -1459,11 +1459,6 @@ pub enum CheckedConstruction {
     /// construction plus exact method calls; it must not reconstruct a
     /// native collection from syntax.
     Collection(Box<CollectionConstruction>),
-    /// A fixed-size list display resolved to `Array`'s variadic literal
-    /// constructor. MIR lowers it as one nominal constructor call carrying
-    /// the element registers and the concrete `length` parameter argument;
-    /// `constructor` is the exact lowered overload symbol.
-    ArrayLiteral { target: Ty, constructor: String },
     /// `T(…)` or `Self.T()`: construct the concrete type bound to the
     /// checked type parameter `param`.
     TypeParam(mojito_types::param_expr::ParamRef),

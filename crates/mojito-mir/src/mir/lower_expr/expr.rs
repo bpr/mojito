@@ -468,57 +468,9 @@ impl<'a> Flatten<'a> {
         dest
     }
 
-    /// List display `node`, whose operands are its elements in order.
+    /// List display `node`: the checker spells every list display as its
+    /// literal constructor's call, so only an unplanned one reaches here.
     pub(super) fn list_literal(&mut self, node: Node<'a>) -> Reg {
-        let elements: Vec<Node<'a>> = node.operands().collect();
-        if let Some((target, constructor)) = array_literal_plan(node.checked) {
-            // One nominal constructor call: the element registers are
-            // the variadic arguments, `__list_literal__` selects the
-            // literal overload, and the display's length binds both the
-            // instance's `length` and the constructor's own
-            // `__literal_size__`.
-            let mut regs = self.display_elements(node, &elements);
-            let none = self.literal_marker(node);
-            let length = mojito_types::types::array_parts(&target)
-                .map_or(elements.len() as i64, |(_, length)| length);
-            let length_reg = self.fresh_typed(node.location(), None, Ty::int());
-            self.emit(MirInstr::Const {
-                dest: length_reg,
-                k: Const::Int(length),
-            });
-            let d = self.fresh_typed(node.location(), None, target);
-            let keywords =
-                Self::append_keywords(&mut regs, vec![("__list_literal__".to_string(), none)]);
-            self.record_keyword_call(d, Some(SymbolRef::new(constructor.clone())), 0, keywords);
-            self.emit(MirInstr::Call {
-                dest: d,
-                func: FuncRef::named(&constructor),
-                raises: None,
-                args: regs,
-                capture_accesses: Vec::new(),
-                param_arg_regs: vec![
-                    MirParamArg {
-                        name: Some(mojito_types::types::ARRAY_ELEMENT_PARAM.to_string()),
-                        value: None,
-                        expr: None,
-                    },
-                    MirParamArg {
-                        name: Some(mojito_types::types::ARRAY_LENGTH_PARAM.to_string()),
-                        value: Some(length_reg),
-                        expr: None,
-                    },
-                    MirParamArg {
-                        name: Some(mojito_types::types::ARRAY_LITERAL_SIZE_PARAM.to_string()),
-                        value: Some(length_reg),
-                        expr: None,
-                    },
-                ],
-                receiver: None,
-                instantiated_args: node.instantiated_args(),
-                spread: None,
-            });
-            return d;
-        }
         self.display_without_plan(node, "a list display")
     }
 

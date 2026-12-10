@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A list display at an `Array` type, or one with no context, is checked as
+  the call of `Array`'s literal constructor, `Array[T, n](a, b,
+  __list_literal__=None)`, as at the pin, instead of by a hand binder. A
+  call passing `__list_literal__` binds a refined initializer's own
+  `__literal_size__` to its element count, and the instance the call or
+  context spells binds before the arguments: `Array[Int, 2](1, 2, 3,
+  __list_literal__=None)` is rejected (it ran), and `Array[Int8, 2](2,
+  3, __list_literal__=None)` and a user `S[n]` literal initializer run.
+  A brace initializer list in a `comptime` binding or parameter argument
+  is no longer typed as a `Set` display, a regression since R1414 found
+  while landing R3029. A generic initializer's argument diagnostic names
+  the argument's own position or keyword, not its packed slot, so a
+  display's element is no longer "argument 2" (R3030, R3039).
 - A hole in a list or set display's contextual type (`List[_]`, a bare
   `List`, `Set[_]`, `Set[_, H]`) is solved by the display's literal
   constructor call, as at the pin, instead of by merging the elements

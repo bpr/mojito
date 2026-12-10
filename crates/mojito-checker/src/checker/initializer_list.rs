@@ -59,7 +59,7 @@ impl Checker {
     /// set-literal initializer's `where` clause fails is that initializer
     /// list, `expected()`. `None` for any other expression.
     ///
-    /// A list display at a `List` and a set display bind the instance
+    /// A list display at a `List` or an `Array` and a set display bind the instance
     /// `expected` itself rather than a spelling of it, as upstream applies
     /// the contextual type value: a defaulted argument folded to a value
     /// (`Set`'s hasher) does not round-trip through its spelling.
@@ -78,7 +78,9 @@ impl Checker {
             ),
         };
         let (args, kwargs) = match &expression.kind {
-            ExprKind::ListLit(values) if list_element(expected).is_some() => {
+            ExprKind::ListLit(values)
+                if list_element(expected).is_some() || array_parts(expected).is_some() =>
+            {
                 return Some(
                     self.instance_construction(
                         expression,
@@ -137,7 +139,9 @@ impl Checker {
     /// else the construction of the type itself
     /// ([`Self::instance_construction`]). The entries keep their
     /// identities; the construction and the spelled arguments take ones
-    /// derived from the sugar's.
+    /// derived from the sugar's. A spelled construction's span names an
+    /// instance in `spelled_instances` only when this spelling bound one,
+    /// never one an earlier typing of the sugar at another type left there.
     pub(super) fn initializer_list_construction(
         &self,
         expression: &Expr,
@@ -225,7 +229,11 @@ impl Checker {
                 }
             },
         };
-        Ok(derived_construction(expression, kind))
+        let construction = derived_construction(expression, kind);
+        self.spelled_instances
+            .borrow_mut()
+            .remove(&construction.source_span());
+        Ok(construction)
     }
 
     /// Bind the local `comptime name = value` as a type alias of `ty`: the

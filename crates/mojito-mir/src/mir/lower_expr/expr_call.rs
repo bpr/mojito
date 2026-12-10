@@ -120,7 +120,7 @@ impl<'a> Flatten<'a> {
                 });
                 Some(dest)
             }
-            CheckedConstruction::Collection(_) | CheckedConstruction::ArrayLiteral { .. } => None,
+            CheckedConstruction::Collection(_) => None,
         }
     }
 

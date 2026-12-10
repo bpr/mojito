@@ -632,9 +632,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   initializer list: `display_construction` spells `{}` / `{a, b}` (a
   `BraceLit`) or `{a, kw=b}` (the parser's `ExprKind::InitializerList`) at
   the contextual type as that type's construction under an identity derived
-  from the brace's, a list display at a `List` as `List[T](a, b,
-  __list_literal__=None)` bound to the instance (`instance_construction`),
-  and one at any other non-`Array` type whose struct declares a
+  from the brace's, a list display at a `List` or an `Array`, contextual
+  or not (`infer`'s `ListLit` arm, after the element merge), as `List[T](a,
+  b, __list_literal__=None)` or `Array[T, n](a, b, __list_literal__=None)`
+  bound to the instance (`instance_construction`; a spelled construction
+  drops any `spelled_instances` entry an earlier typing of the sugar left
+  at its span, `initializer_list_construction`), and one at any other type whose struct declares a
   `__list_literal__` initializer (`inference.rs:list_literal_constructs`)
   as `T(a, b, __list_literal__=None)`, and a set display, contextual or not
   (`infer`'s `BraceLit` arm), at a type whose struct declares a
@@ -1847,8 +1850,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`literal_constructor`, `collector_constructor`) and binds a refined
   literal initializer's own parameters (`Array`'s `__literal_size__`)
   where its `out self` meets the display's type
-  (`Checker::refined_self_binding`, `checker/inference.rs`, which
-  `record_display_application` shares for the run-time call). A module display
+  (`Checker::refined_self_binding`, `checker/inference.rs`). A run-time
+  list display is its literal constructor's spelled call, whose
+  `__list_literal__` marker binds that `__literal_size__` to the element
+  count in `solve_refined_construction` (`checker/declarations.rs`). A module display
   constant is its lifted application at the initializer's own type
   (`module_lifted_application`), the `Array` its literal constructor
   builds, and each element, a construction included, is its own
@@ -2397,7 +2402,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   subscripts, slices, multi-subscripts, and `Variant` projections
   (`access_family`), and for list, brace, and tuple displays and
   comprehensions (`display_family`, reading the construction through
-  `ctrl.rs`'s `collection_plan`/`array_literal_plan`/`dict_literal_plan`; a list or set display is its literal constructor's call, a dict display is `Dict`'s `__dict_literal__` call over two `List` literal calls, a comprehension is its empty constructor's call plus one insertion per element (`begin_nominal_collection`), and an empty `{}` whose literal constructor is unavailable is the empty constructor's call), whose entry points take the node and read its
+  `ctrl.rs`'s `collection_plan`/`dict_literal_plan`; a list or set display, an `Array` one included, is its literal constructor's spelled call, a dict display is `Dict`'s `__dict_literal__` call over two `List` literal calls, a comprehension is its empty constructor's call plus one insertion per element (`begin_nominal_collection`), and an empty `{}` whose literal constructor is unavailable is the empty constructor's call), whose entry points take the node and read its
   attributes and adjustments, and for prefix and infix operators,
   comparison chains, ternaries, transfers, and lambdas (`operator_family`,
   reading the operator from the op; a spread, type value, or t-string

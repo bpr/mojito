@@ -44,19 +44,6 @@ pub(super) fn dict_literal_plan(node: &CheckedExpr) -> Option<&DictLiteral> {
     }
 }
 
-/// Return the fixed-size array literal constructor the checker selected for
-/// list display `node`: the concrete target type and the exact lowered
-/// `__init__` overload symbol of the variadic literal constructor.
-pub(super) fn array_literal_plan(node: &CheckedExpr) -> Option<(Ty, String)> {
-    match construction(node)? {
-        CheckedConstruction::ArrayLiteral {
-            target,
-            constructor,
-        } => Some((target.clone(), constructor.clone())),
-        _ => None,
-    }
-}
-
 impl<'a> Flatten<'a> {
     /// The `Bool` of scalar `value` (a numeric scalar, a numeric literal, a
     /// `Bool`): its `scalar.cast`, the folded body of the

@@ -8115,7 +8115,8 @@ current Mojo:
   reference result's read (`setup_display`, `display_elements` starting the
   pending `SetupReference`'s read after the elements). A display the check
   spelled as its type's construction (a set display, a list display at
-  `List` or another `__list_literal__` type, an initializer list:
+  `List`, `Array`, or another `__list_literal__` type or with no context,
+  an initializer list:
   `CheckedCallee::display`) is
   built the same way, `direct_call` starting the read after its arguments,
   while a construction written as a call is built where written. So

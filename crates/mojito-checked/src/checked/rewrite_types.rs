@@ -720,11 +720,7 @@ impl RewriteTypes for CheckedConstruction {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         match self {
             Self::Collection(collection) => collection.target.rewrite_types(rewrite),
-            Self::ArrayLiteral {
-                target,
-                constructor: _,
-            }
-            | Self::Type(target) => target.rewrite_types(rewrite),
+            Self::Type(target) => target.rewrite_types(rewrite),
             Self::TypeParam(_) | Self::PackElement(_) => {}
         }
     }

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3042**.
+Next free ID: **R3043**.
 
 ## Ordered Work
 
@@ -71,24 +71,6 @@ this track's work. Those entries live in `measure` (prices and the
 unexplained first- and second-run rules) and `mojo-shape` (built-ins the pin
 spells as library calls). A session that finds a new price gap files it
 there, never here.
-
-- [ ] **R3030 An `Array` display is checked by hand, not as `Array(a, b,
-  __list_literal__=None)`**
-
-  Upstream checks an uncontextualized or `Array`-typed list display as the
-  call of `Array`'s literal constructor, whose own `__literal_size__`
-  parameter the element count binds.
-  - Mojito records `CheckedConstruction::ArrayLiteral`
-    (`record_array_literal_construction`) and MIR builds it in
-    `list_literal`'s `array_literal_plan` arm, with each element checked
-    as consumed.
-  - The collector is owning (`var *elems`), so behaviour matches the pin.
-  - Sites: the `ListLit` arm of `infer`, the array arm of
-    `infer_with_expected`, and `array_display_construction` in
-    `native/mono/substitute.rs`.
-  - Found while landing R1414 (2026-12-09).
-  - Depends on R3028 (a nested display argument is typed by `Self.T`).
-  - Model: Fable, Planned.
 
 - [ ] **R3031 A tuple display is checked by hand, not as `Tuple(a, b)`**
 
@@ -2482,15 +2464,27 @@ Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2958 A list display binds its literal initializer's
-  `__literal_size__` only through an `out self` type**
+- [ ] **R2958 A call passing `__list_literal__` binds its callee's
+  `__literal_size__` only through a refined `out self` type**
 
-  The pin passes a display's element count to the literal initializer's
-  own `__literal_size__` parameter, whatever its signature. Mojito binds
-  it only where the initializer's `out self` type names it, as `Array`'s
-  does (`Array[Self.T, __literal_size__]`), so any other type's
+  At the pin, a call passing the keyword `__list_literal__` binds the
+  callee's own `__literal_size__` to its positional count, the receiver
+  included, overriding an explicit binding, whatever the callee's
+  signature. Mojito binds it only in `solve_refined_construction`, where
+  an initializer's `out self` type names it, as `Array`'s does
+  (`Array[Self.T, __literal_size__]`), so any other type's
   `__init__[*, __literal_size__: Int](out self, *elems: T,
   __list_literal__: NoneType)` matches no display.
+  - Probe (wrong result): `def k[*, __literal_size__: Int](*xs: Int,
+    __list_literal__: NoneType) -> Int: return __literal_size__`;
+    `k[__literal_size__=5](1, 2, 3, __list_literal__=None)` prints `3` at
+    the pin and `5` in Mojito (`target/probes/r3030/src/ls7.mojo`).
+  - Probe: the same `g(1, 2, 3, __list_literal__=None)` prints `3` at the
+    pin; Mojito cannot infer `__literal_size__` (`ls3.mojo`).
+  - Probe: a method `m[*, __literal_size__: Int](self, *xs: Int,
+    __list_literal__: NoneType)` called `w.m(1, 2, 3, 4,
+    __list_literal__=None)` prints `5` at the pin, counting the receiver;
+    Mojito matches no overload (`ls6.mojo`).
   - Probe: `var v: V = [1, 2, 3]` over a struct `V` declaring that
     initializer beside a plain `__init__(out self, *elems: Int)` prints
     `30` for `self.n = __literal_size__ * 10` at the pin, where Mojito
@@ -2504,10 +2498,31 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The pin prints the binding as a keyword of the initializer
     (`Array[__literal_size__=Int(2)](…)`), so it is a callee parameter
     the call binds, not a type argument.
-  - Sites: `Checker::display_construction`
-    (`checker/initializer_list.rs`) and the `out self` binding in
-    `checker/inference.rs`.
+  - Sites: the count pair `solve_refined_construction`
+    (`checker/declarations.rs`) puts first, which the unrefined
+    initializer, free-function, and method solves lack.
   - Found while landing R2917 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3042 A refined initializer does not solve a struct binder from
+  its collector's elements**
+
+  `Array(1, 2, 3, __list_literal__=None)` prints `3 3` at the pin, which
+  deduces `Self.T` from the `var *elems: Self.T` collector. Mojito reports
+  "cannot infer type parameter 'T' of 'Array' from the arguments".
+  - Probe: the line above, and `Array(s, String("y"),
+    __list_literal__=None)`, printing `x x` (`target/probes/r3030/src/m4.mojo`).
+  - Probe: a user `S2[T, n]` whose refined literal initializer takes
+    `var *elems: Self.T`, called `S2(7, 8, __list_literal__=None)`,
+    prints `2 2` (`p2.mojo`).
+  - `Array[Int](1, 2, 3, __list_literal__=None)` runs (`p1.mojo`), and no
+    display reaches the gap: an uncontextualized display merges its
+    elements and constructs at `Array[T, n]`.
+  - Site: `solve_refined_construction` (`checker/declarations.rs`). The
+    collector's overflow does reach its argument pairs, so the cause is
+    not yet located there.
+  - Found while landing R3030 (2026-12-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -4612,36 +4627,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
-
-- [ ] **R3039 A brace initializer list in a compile-time position is
-  typed as a `Set` display**
-
-  At the pin, `{a, b}` in a `comptime` binding or a value parameter
-  argument is the initializer list of the annotated or parameter type,
-  `T(a, b)`. Mojito types it as a set display and rejects the binding or
-  argument with "expected T, found Set[Int, …]".
-  - Two `assets/ok` fixtures fail at HEAD:
-    `initializer_list_keyword_entries.mojo` (`comptime t: Tuple[Int,
-    Int] = {n, n * 2}`) and `list_display_literal_constructor.mojo`
-    (`lanes[{7, 8}]()`).
-  - Probe: `comptime t: Tuple[Int, Int] = {1, 2}` in `main` prints `1 2`
-    at the pin (`target/probes/r3029x/brace1.mojo`).
-  - Probe: the same over a parameter, `{n, n * 2}` in `def f[n: Int]()`,
-    prints `6` (`brace2.mojo`).
-  - Probe: `g[{1, 2}]()` for `def g[p: P]()` with a fieldwise `P` prints
-    `2` (`brace3.mojo`), and `lanes[{7, 8}]()` at a `SIMD[DType.int32, 2]`
-    parameter prints `15` (`lanes.mojo`).
-  - The contextual check reaches `infer_with_expected` at the annotated
-    type, yet returns the `Set`. The likely cause is an earlier bare
-    typing of the brace, which since R1414 spells the set display's
-    construction under the same derived identity the initializer list's
-    construction takes, and which `infer_initializer_list`'s respelling
-    reset does not clear: in the comptime binding that typing is
-    `compile_dependent_ct_expr` (`statements.rs`, before
-    `infer_in_context`).
-  - Found while landing R3029 (2026-12-10); a regression since R1414.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2961 An out-of-range `Tuple` index types as an unresolved
   `Ts[i]` rather than failing `__getitem_param__`'s constraint**

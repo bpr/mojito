@@ -4841,13 +4841,19 @@ impl Checker {
                             .filter(|(index, _)| Some(*index) != forwarded_index)
                             .map(|(_, (pattern, actual))| (pattern.clone(), actual.clone()))
                             .collect::<Vec<_>>();
+                        // A call passing the `__list_literal__` marker binds
+                        // `__literal_size__` to its positional count.
+                        let literal_size = kwargs
+                            .iter()
+                            .any(|kwarg| kwarg.name == "__list_literal__")
+                            .then_some(args.len());
                         self.solve_refined_construction(
                             name,
                             (sig, &own_args),
                             refined,
                             param_args,
                             constructed,
-                            &bound,
+                            (&bound, literal_size),
                         )
                         .map(|(parameters, own)| {
                             refined_own = Some(own);
@@ -5125,18 +5131,27 @@ impl Checker {
                 }
                 // Rebuild the packed bound used during scoring: regular slots in
                 // slot order (skipping defaults), then variadic overflow. The
-                // `expected` indices address into this same layout. Overflow
-                // carries no consuming convention here (see the scoring note).
-                let mut bound: Vec<(&Expr, Option<ArgConvention>)> = slots
+                // `expected` indices address into this same layout, and each
+                // entry names its argument as the call spells it.
+                let mut bound: Vec<(&Expr, Option<ArgConvention>, String)> = slots
                     .iter()
                     .enumerate()
                     .filter_map(|(index, slot)| {
-                        let expression = match slot {
-                            ArgSlot::Positional(position) => &args[*position],
-                            ArgSlot::Keyword(position) => &kwargs[*position].value,
+                        let (expression, argument) = match slot {
+                            ArgSlot::Positional(position) => {
+                                (&args[*position], format!("argument {}", position + 1))
+                            }
+                            ArgSlot::Keyword(position) => (
+                                &kwargs[*position].value,
+                                format!("argument '{}'", kwargs[*position].name),
+                            ),
                             ArgSlot::Default => return None,
                         };
-                        Some((expression, sig.conventions.get(index).copied().flatten()))
+                        Some((
+                            expression,
+                            sig.conventions.get(index).copied().flatten(),
+                            argument,
+                        ))
                     })
                     .collect();
                 // A forwarded pack was bound whole while scoring, its
@@ -5144,14 +5159,20 @@ impl Checker {
                 bound.extend(
                     overflow
                         .iter()
-                        .map(|position| &args[*position])
-                        .filter(|argument| self.forwarded_pack(argument).is_none())
-                        .map(|argument| (argument, sig.variadic_convention)),
+                        .map(|position| (&args[*position], position))
+                        .filter(|(argument, _)| self.forwarded_pack(argument).is_none())
+                        .map(|(argument, position)| {
+                            (
+                                argument,
+                                sig.variadic_convention,
+                                format!("argument {}", position + 1),
+                            )
+                        }),
                 );
                 // Each argument's last inference is the contextual one against
                 // its solved parameter, so a display keeps that collection.
                 for (index, expected) in &expected {
-                    let Some(&(expression, convention)) = bound.get(*index) else {
+                    let Some((expression, convention, argument)) = bound.get(*index) else {
                         continue;
                     };
                     let actual = self.infer_with_expected(expression, expected, true)?;
@@ -5161,14 +5182,14 @@ impl Checker {
                         return Err(TypeError::TypeMismatch {
                             expected: expected.to_string(),
                             found: actual.to_string(),
-                            context: format!("argument {} to '{name}.__init__'", index + 1),
+                            context: format!("{argument} to '{name}.__init__'"),
                         });
                     }
                     if let Some(ArgConvention::Var | ArgConvention::Deinit) = convention {
                         self.check_consuming_as(
                             expression,
                             &actual,
-                            &format!("argument {} to '{}'", index + 1, name),
+                            &format!("{argument} to '{name}'"),
                             super::traits::ConsumeKind::Forward,
                         )?;
                     }
@@ -6961,6 +6982,9 @@ impl Checker {
     /// `bound` pairs each argument's solve pattern with its actual as
     /// [`Self::reference_solve_pairs`] gives them, so a `ref[o]` parameter
     /// binds `o` and its `mut=` binder from the place it lends.
+    /// `literal_size` is the positional count of a call passing
+    /// `__list_literal__`, which binds the initializer's own
+    /// `__literal_size__` ahead of the instance and the arguments.
     fn solve_refined_construction(
         &self,
         name: &str,
@@ -6968,7 +6992,7 @@ impl Checker {
         refined: &Ty,
         param_args: &[mojito_ast::ast::ParamArg],
         constructed: Option<&Ty>,
-        bound: &[(Ty, Ty)],
+        (bound, literal_size): (&[(Ty, Ty)], Option<usize>),
     ) -> Result<(BoundParameters, OwnParameters), TypeError> {
         let unregistered = || {
             TypeError::InvariantViolation(format!("refined initializer of unregistered '{name}'"))
@@ -7043,14 +7067,40 @@ impl Checker {
             )
             .into()
         };
-        let own_patterns: Vec<(Ty, Ty)> = bound
-            .iter()
-            .map(|(pattern, actual)| {
+        // The element count a literal call binds `__literal_size__` to comes
+        // first, then the instance the brackets or context spell, then the
+        // arguments: an earlier pair's binding wins, and a later conflicting
+        // one fails the agreement check below (the pin's
+        // `identical(__literal_size__, length)`).
+        let counted = literal_size
+            .zip(
+                sig.declared
+                    .iter()
+                    .find(|decl| decl.name() == mojito_types::types::ARRAY_LITERAL_SIZE_PARAM),
+            )
+            .map(|(count, size_decl)| {
+                let own = std::slice::from_ref(size_decl);
+                let mask: Vec<Option<TyArg>> = refinement
+                    .iter()
+                    .map(|argument| mentioned_binder(argument, own).map(|_| argument.clone()))
+                    .collect();
+                let count = TyArg::Val(mojito_types::param_expr::ParamExpr::of_value(
+                    CtValue::Int(count as i64),
+                ));
+                let counted: Vec<TyArg> = mask
+                    .iter()
+                    .map(|slot| match slot {
+                        Some(_) => count.clone(),
+                        None => TyArg::Ty(Ty::none()),
+                    })
+                    .collect();
                 (
-                    substitute_assoc(pattern, &defining(&refinement_view)),
-                    actual.clone(),
+                    masked_known(&refinement, &mask),
+                    masked_known(&counted, &mask),
                 )
-            })
+            });
+        let own_patterns: Vec<(Ty, Ty)> = counted
+            .into_iter()
             .chain(known.iter().map(|known| {
                 let spelled: Vec<TyArg> = known
                     .iter()
@@ -7059,6 +7109,12 @@ impl Checker {
                 (
                     masked_known(&refinement, known),
                     masked_known(&spelled, known),
+                )
+            }))
+            .chain(bound.iter().map(|(pattern, actual)| {
+                (
+                    substitute_assoc(pattern, &defining(&refinement_view)),
+                    actual.clone(),
                 )
             }))
             .collect();

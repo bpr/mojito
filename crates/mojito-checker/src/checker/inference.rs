@@ -677,10 +677,12 @@ impl Checker {
                 self.infer(expr)
             }
             // A list display is its literal constructor's call at `expected`.
-            _ if list_element(expected).is_some() => match expr.kind {
-                ExprKind::ListLit(_) => self.infer_with_expected(expr, expected, true),
-                _ => self.infer(expr),
-            },
+            _ if list_element(expected).is_some() || array_parts(expected).is_some() => {
+                match expr.kind {
+                    ExprKind::ListLit(_) => self.infer_with_expected(expr, expected, true),
+                    _ => self.infer(expr),
+                }
+            }
             _ => {
                 let actual = self.infer(expr)?;
                 // A storage element that does not coerce may still convert
@@ -1412,27 +1414,19 @@ impl Checker {
                 name: LangItem::Array.name().to_string(),
                 param: "T".to_string(),
             }),
-            // An uncontextualized display materializes as the fixed-size
-            // `Array[T, len]`; an expected type with a list-literal constructor
-            // (notably `List[T]`) still controls contextual materialization.
+            // An uncontextualized display merges its elements' types, then is
+            // the literal constructor's call at the fixed-size `Array[T, len]`,
+            // `Array[T, len](a, b, __list_literal__=None)`, as at the pin.
             ExprKind::ListLit(elems) => {
                 let element = self.infer_list_elem(elems)?;
                 Self::check_callable_display_element(&element)?;
-                if !self.is_movable(&element) {
-                    return Err(TypeError::TraitNotSatisfied {
-                        param: "T".to_string(),
-                        ty: element.to_string(),
-                        trait_name: "Movable".to_string(),
-                        reason: self.trait_failure_reason(&element, "Movable"),
-                    });
-                }
                 let result = array_type(element, elems.len() as i64);
-                for value in elems {
-                    let actual = self.infer(value)?;
-                    self.check_consuming(value, &actual, "collection display element")?;
-                }
-                self.record_array_literal_construction(expr.source_span(), &result)?;
-                Ok(result)
+                let construction = self.display_construction(expr, &result).ok_or_else(|| {
+                    TypeError::InvariantViolation(format!(
+                        "list display at '{result}' spells no construction"
+                    ))
+                })?;
+                self.infer_initializer_list(expr, construction?, &result, true)
             }
             // A tuple literal types each element by its deduction, a literal
             // materialized, as upstream's `Tuple.__init__(var *args: *Ts)`
@@ -1969,51 +1963,6 @@ impl Checker {
             return Ok(expected.clone());
         }
 
-        if let (ExprKind::ListLit(values), Some((element, length))) =
-            (&expression.kind, array_parts(expected))
-        {
-            if values.len() as i64 != length {
-                return Err(TypeError::TypeMismatch {
-                    expected: expected.to_string(),
-                    found: format!("a {}-element list display", values.len()),
-                    context: "fixed-size array display".to_string(),
-                });
-            }
-            if !self.is_movable(element) {
-                return Err(TypeError::TraitNotSatisfied {
-                    param: "T".to_string(),
-                    ty: element.to_string(),
-                    trait_name: "Movable".to_string(),
-                    reason: self.trait_failure_reason(element, "Movable"),
-                });
-            }
-            let element = element.clone();
-            for value in values {
-                let actual = self.infer_with_expected(value, &element, record)?;
-                let compatible = if record {
-                    self.record_implicit_conversion(value, &actual, &element)?
-                } else {
-                    self.value_coerces(&actual, &element)
-                        || self
-                            .implicit_conversion_target(&actual, &element)?
-                            .is_some()
-                };
-                if !compatible {
-                    return Err(TypeError::TypeMismatch {
-                        expected: element.to_string(),
-                        found: actual.to_string(),
-                        context: "collection display element".to_string(),
-                    });
-                }
-                self.check_consuming(value, &actual, "collection display element")?;
-            }
-            if record {
-                self.record_array_literal_construction(expression.source_span(), expected)?;
-                self.record_at(expression.source_span()).ty = Some(expected.clone());
-            }
-            return Ok(expected.clone());
-        }
-
         // A list display at any other type whose struct declares a list
         // literal initializer is upstream's `T(a, b, __list_literal__=None)`,
         // a set display at a type declaring a set literal initializer is
@@ -2326,12 +2275,8 @@ impl Checker {
 
     /// Whether a list display at `ty` is the construction `ty(a, b,
     /// __list_literal__=None)` the checker spells: `ty`'s struct (`SIMD`
-    /// for a vector) declares that initializer, and `ty` is no `Array`,
-    /// whose display is its own construction.
+    /// for a vector) declares that initializer.
     pub(super) fn list_literal_constructs(&self, ty: &Ty) -> bool {
-        if array_parts(ty).is_some() {
-            return false;
-        }
         let name = match ty.kind() {
             struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => name.as_str(),
             kind if kind.is_simd() => LangItem::Simd.linked(),
@@ -2352,8 +2297,7 @@ impl Checker {
 
     /// Record the compile-time application the construction of `target` by
     /// `constructor` a display at `span` lowers as carries, as the written
-    /// construction (`Tuple(a, b)`, `Array[T, n](a, b, __list_literal__=None)`)
-    /// records it: the constructed instance's arguments as the struct
+    /// construction (`Tuple(a, b)`) records it: the constructed instance's arguments as the struct
     /// prefix, then the constructor's own.
     fn record_display_application(&self, span: &SourceSpan, target: &Ty, constructor: &str) {
         let Some((name, arguments)) = target.kind().as_non_pointer_struct() else {
@@ -2511,50 +2455,6 @@ impl Checker {
                 DisplayConstructor::Empty(empty) => *constructor = Some(empty),
             }
         }
-        Ok(())
-    }
-
-    /// Record a fixed-size list display's resolution to `Array`'s variadic
-    /// literal constructor, carrying the exact lowered overload symbol so MIR
-    /// emits one nominal constructor call.
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "TODO: drop the Result once callers stop using ?"
-    )]
-    pub(super) fn record_array_literal_construction(
-        &self,
-        span: SourceSpan,
-        target: &Ty,
-    ) -> Result<(), TypeError> {
-        let Some((name, _)) = target.kind().as_non_pointer_struct() else {
-            return Ok(());
-        };
-        let constructor = self
-            .structs
-            .get(name)
-            .and_then(|info| info.methods.get("__init__"))
-            .and_then(|sigs| {
-                sigs.iter().find(|sig| {
-                    mojito_symbol::symbol::is_list_literal_constructor(
-                        &sig.names,
-                        sig.variadic.is_some(),
-                    )
-                })
-            })
-            .map_or_else(
-                || format!("{name}.__init__"),
-                |sig| {
-                    method_lowered_name(name, "__init__", sig, self.self_instance_ty(name).as_ref())
-                },
-            );
-        self.record_display_application(&span, target, &constructor);
-        self.record_construction(
-            span,
-            mojito_checked::checked::CheckedConstruction::ArrayLiteral {
-                target: target.clone(),
-                constructor,
-            },
-        );
         Ok(())
     }
 

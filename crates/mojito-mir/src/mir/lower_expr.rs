@@ -17,4 +17,4 @@ mod expr_method;
 mod mlir_op;
 mod variant_op;
 
-use ctrl::{CollectionPlan, array_literal_plan, collection_plan, dict_literal_plan};
+use ctrl::{CollectionPlan, collection_plan, dict_literal_plan};
