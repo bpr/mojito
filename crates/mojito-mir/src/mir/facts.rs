@@ -440,6 +440,12 @@ impl<'a> Node<'a> {
             .is_some_and(|callee| callee.receiver_value_result)
     }
 
+    /// Whether this call is the construction a display was spelled as
+    /// ([`mojito_checked::checked::CheckedCallee::display`]).
+    pub(super) fn display_construction(self) -> bool {
+        self.selected_callee().is_some_and(|callee| callee.display)
+    }
+
     /// Whether this call's checked result is a borrowing view of its
     /// arguments ([`Self::view_result`]): the caller-side loans lend the place
     /// arguments to the result, so a read-convention place argument must

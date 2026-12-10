@@ -1423,6 +1423,7 @@ assets/ok/self_member_alias_construction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/sequence_starred_evaluation_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/sequence_starred_forms.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/sequence_starred_temporary_lifetime.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/set_display_borrows_elements.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/set_methods_growth.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/set_variadic_constructor.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/shadowed_local_callable_call.mojo	-	ineligible	no-scalar-entry-shape

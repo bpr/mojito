@@ -635,7 +635,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   from the brace's, and a list display at a non-`List`, non-`Array` type
   whose struct declares a `__list_literal__` initializer
   (`inference.rs:list_literal_constructs`) as `T(a, b,
-  __list_literal__=None)`; `infer_initializer_list` checks it, a parameter
+  __list_literal__=None)`, and a set display, contextual or not
+  (`infer`'s `BraceLit` arm), at a type whose struct declares a
+  `__set_literal__` initializer (`inference.rs:set_literal_constructs`) as
+  `T(a, b, __set_literal__=None)` bound to the instance
+  (`instance_construction`), or `T()` for an empty `{}` whose
+  set-literal `where` clause fails; `infer_initializer_list` checks it,
+  marks a display's construction `NodeFacts::display_construction`
+  (`CheckedCallee::display`, MIR's `Node::display_construction`), a parameter
   argument resolves it in the display's place (`resolve_param_arg`), and it
   records
   `NodeFacts::spelled_construction`, naming the construction's
@@ -2233,6 +2240,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `display_elements` lowers a display's elements through a frame of their
   own and, for a bound display that `setup_display` selects (a list or brace
   display), hands its element reads and construction to the enclosing frame,
+  as `direct_call` does for a bound display's spelled construction
+  (`begin_awaited_setup_read`),
   `outside_call_setup` keeps non-operand lowering out of it, and
   `setup_read` decides which places defer. `mir/call_results.rs` owns
   call-result storage, upstream's `ByRefResult` argument: `CValue` (a
@@ -3069,11 +3078,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   wrap MIR emits), the list-literal initializer predicate
   `is_list_literal_constructor` (the checker's display construction and
   mono's `Array` parameter-value construction), its set counterpart
-  `is_set_literal_constructor` (both read by the checker's
-  `record_display_construction`, which records the literal constructor and
-  its marker keyword on a list or set display's `CollectionConstruction`, and
-  falls back to `Checker::empty_constructor`, upstream's `C()`, for an empty
-  `{}` whose literal constructor is unavailable;
+  `is_set_literal_constructor` (the checker's `set_literal_constructs` and
+  `display_construction`, which spells a set display as that constructor's
+  call; `record_display_construction` records the list-literal constructor
+  and its marker keyword on a list display's `CollectionConstruction`;
   `record_comprehension_construction` records that empty constructor and
   the insertion method for a comprehension), its dict counterpart
   `is_dict_literal_constructor` (the checker's

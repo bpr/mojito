@@ -8098,7 +8098,11 @@ current Mojo:
   where written, and its element reads, its construction, and the
   argument's temporary binding move into the enclosing frame like a
   reference result's read (`setup_display`, `display_elements` starting the
-  pending `SetupReference`'s read after the elements). So
+  pending `SetupReference`'s read after the elements). A display the check
+  spelled as its type's construction (a set display, a list display at a
+  `__list_literal__` type, an initializer list: `CheckedCallee::display`) is
+  built the same way, `direct_call` starting the read after its arguments,
+  while a construction written as a call is built where written. So
   `ha([a.t, 1], bump(a))` reads `a.t` after `bump` writes it and
   `ha([lst[0], 1], set0(lst))` uses an invalidated interior reference. A
   tuple display, a comprehension, a display used as a receiver or operator

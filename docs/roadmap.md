@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3028**.
+Next free ID: **R3034**.
 
 ## Ordered Work
 
@@ -224,33 +224,99 @@ stores in R2866–R2874, one entry per slice of
     `Copyable.copy` default first).
   - Model: Fable, Not Planned.
 
-- [ ] **R1414 A display's elements are not bound as its literal
-  constructor's arguments**
+- [ ] **R3028 A display argument bound to a parametric collector element
+  is not typed by that element**
 
-  Upstream checks `[a, b]` as the call `C(a, b, __list_literal__=None)`
-  through ordinary overload resolution (`emitConstructorCall`), so each
-  element binds the collector's convention like any call argument.
-  - Mojito calls the literal constructor the check selected
-    (`record_display_construction`), but checks each element by hand as
-    consumed (`check_consuming`, "collection display element").
-  - MIR's `display_elements` (`mir/calls.rs`) lowers each element as a
-    plain value, without the facts a call argument carries
-    (the `ImplicitOp::Read` that passes a read argument in place, and
-    the conventions `bind_call_operands` binds a call's operands by).
-  - So only an owning collector (`var *values`) works. A read collector
-    (`*ts`) leaks each element temporary and copies each place element.
-  - Lever: bind the elements through the call-argument recording
-    (`record_call_places` over the literal constructor's slots and
-    conventions), and lower them through `lower_call_arguments`.
-  - Probe: give std `Set` upstream's
-    `__init__(out self, *ts: Self.T, __set_literal__: NoneType = None)`
-    and `var s: Set[Token] = {Token(5), Token(6)}` destroys `Token` twice
-    where the pin destroys it four times.
-  - Probe: with that constructor, `{x, y}` over locals of a type that is
-    not `ImplicitlyCopyable` is rejected as an implicit copy where the pin
-    borrows them.
-  - Found while landing R1338 (2026-10-25).
+  Upstream types a nested display by the parameter its argument binds, so
+  `[[1, 2], [3]]` at `List[List[Int]]` passes each inner display to
+  `List`'s `var *values: Self.T` typed `List[Int]`.
+  - Mojito types a display argument by a concrete collector element
+    (`var *elems: List[Int]`), but not by one spelled through the struct's
+    own parameter (`Self.T`).
+  - So `List` displays cannot yet be checked as their literal
+    constructor's call (R3029), where each inner display is such an
+    argument.
+  - Probe: route `List` through `display_construction`
+    (`checker/initializer_list.rs`, with `list_literal_constructs` no
+    longer excluding `List`, via `instance_construction`). Then `var zs:
+    List[List[Int]] = [[1, 2], [3]]` fails with "no constructor overload
+    matches", while the same shape over a user struct taking
+    `var *elems: List[Int], __list_literal__: NoneType = None` runs.
+  - Found while landing R1414 (2026-12-09).
   - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3029 A contextual `List` display is checked by hand, not as
+  `List(a, b, __list_literal__=None)`**
+
+  Upstream checks every list display as its literal constructor's call
+  through ordinary overload resolution, so each element binds the
+  collector's convention as any call argument does.
+  - Mojito records the constructor (`record_display_construction`) and
+    checks each element as consumed (`check_consuming`, "collection
+    display element"). MIR lowers the elements through `display_elements`.
+  - `List`'s collector is owning (`var *values`), so behaviour matches
+    the pin today. The gap is structural: two element binders beside the
+    call binder (invariant 6).
+  - Lever: spell it in `display_construction` through
+    `instance_construction`, as set displays are. The spelled head
+    (`source_call_head`) breaks std packaging at `StringSpan` ("unexpected
+    parameter").
+  - Sites: the `elements` list arm of `infer_with_expected`, its
+    callable-element arm, the list arm of `infer_storage_value`, and MIR
+    `list_literal`'s `collection_plan` arm.
+  - Found while landing R1414 (2026-12-09).
+  - Depends on R3028.
+  - Model: Fable, Planned.
+
+- [ ] **R3030 An `Array` display is checked by hand, not as `Array(a, b,
+  __list_literal__=None)`**
+
+  Upstream checks an uncontextualized or `Array`-typed list display as the
+  call of `Array`'s literal constructor, whose own `__literal_size__`
+  parameter the element count binds.
+  - Mojito records `CheckedConstruction::ArrayLiteral`
+    (`record_array_literal_construction`) and MIR builds it in
+    `list_literal`'s `array_literal_plan` arm, with each element checked
+    as consumed.
+  - The collector is owning (`var *elems`), so behaviour matches the pin.
+  - Sites: the `ListLit` arm of `infer`, the array arm of
+    `infer_with_expected`, and `array_display_construction` in
+    `native/mono/substitute.rs`.
+  - Found while landing R1414 (2026-12-09).
+  - Depends on R3028 (a nested display argument is typed by `Self.T`).
+  - Model: Fable, Planned.
+
+- [ ] **R3031 A tuple display is checked by hand, not as `Tuple(a, b)`**
+
+  Upstream checks `(a, b)` as the call of `Tuple`'s collector
+  constructor.
+  - Mojito records the collector (`record_display_construction`), checks
+    each element as consumed ("Tuple display element"), and lowers it in
+    MIR `tuple_literal` over `display_elements`.
+  - The collector is owning (`var *args`), so behaviour matches the pin.
+  - Sites: the `TupleLit` arm of `infer`, the storage-context tuple arm of
+    `infer_with_expected`, and the tuple arm of `infer_storage_value`.
+  - A tuple display keeps its natural type, so it stays built where
+    written, never at its consumer's setup.
+  - Found while landing R1414 (2026-12-09).
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3032 A dictionary display is checked by hand, not as
+  `Dict(keys=[...], values=[...], __dict_literal__=None)`**
+
+  Upstream checks `{k: v}` as `Dict`'s literal constructor call over two
+  list displays.
+  - Mojito checks each key and value as consumed ("dictionary display
+    key/value"), records `dict_literal_plan`
+    (`record_dict_literal_construction`), and MIR `brace_literal` /
+    `dict_literal` builds the two lists.
+  - Once it lands, delete `display_elements`, the display arms of
+    `collection_plan` and `record_display_construction`, and every
+    "collection display element" `check_consuming` call.
+  - Found while landing R1414 (2026-12-09).
+  - Depends on R3029, R3030, R3031.
   - Model: Fable, Planned.
 
 - [ ] **R1415 A keyword `@fieldwise_init` construction binds by the
@@ -7421,6 +7487,24 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3033 A local `comptime` set or dictionary binding passed as a
+  parameter argument is rejected as a dynamic value**
+
+  The pin binds `f[S]()` over `comptime S = {4, 5}` and `def f[s:
+  Set[Int]]()`, and Mojito stops with "cannot use a dynamic value in a
+  parameter list".
+  - The binding is a compile-time value (`CtValue::Set`/`CtValue::Dict`),
+    but the parameter-argument resolution does not read it as one.
+  - A display written in the bracket (`f[{1, 2, 2}]()`) binds, and so
+    does a `comptime` `List` binding.
+  - Probe: `comptime S = {4, 5}` or `comptime S: Set[Int] = {4, 5}`, then
+    `f[S]()` printing `comptime n = len(s)`: the pin prints `2`.
+  - Probe: `comptime D = {"a": 1, "b": 2}` passed to `def f[d:
+    Dict[String, Int]]()`: the pin prints `2`.
+  - Found while landing R1414 (2026-12-09).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 ### Behavioral Divergences From The Pinned Mojo *(recurring — reopens at every nightly re-pin)*
 
 Track: `divergences`.
@@ -12365,28 +12449,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the checker's element peels over an aggregate element type (`indexing.rs`'s element arms, `infer_reference_value`'s `Index` arm, `statements.rs`'s element read) fire on no corpus fixture. Once `!lit.ref` merges into `TyKind::Ref` (R2511) they would read through a `!lit.ref` alias element.
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R695 `Set`'s literal constructor moves its elements in, where
-  upstream's borrows them and copies each**
-
-  Upstream's `Set.__init__(out self, *ts: Self.T, __set_literal__:
-  NoneType = None) where Copyable and Deinitable` adds `t.copy()` per
-  element, where std's takes `var *values` and requires only `Deinitable`.
-  - A set display calls this constructor since R1338, so its shape is the
-    display's.
-  - Probe: `var s: Set[M] = {M(1), M(2)}` over a `Movable`-only `M` runs
-    here and is rejected at the pin (no viable `Set.__init__`).
-  - Probe: `{x, y}` over locals that are not `ImplicitlyCopyable` is
-    rejected here and borrowed at the pin.
-  - Probe: `{Token(3), Token(3)}` destroys `3` twice here and four times
-    on the pin
-    (`tests/vm_test.rs::discarded_set_elements_and_replaced_dictionary_values_are_destroyed`).
-  - Lever: give `stdlib/std/collections/set.mojo` upstream's constructor,
-    update that test's count, and add the `Movable`-only display as a
-    `type_error` fixture.
-  - Depends on R1414 (the display must bind its elements to a read
-    collector).
-  - Model: Opus, Not Planned.
 
 - [ ] **R751 Explicit-destruction obligations are checked by an AST walk
   where upstream checks them in its CFG lifetime pass**

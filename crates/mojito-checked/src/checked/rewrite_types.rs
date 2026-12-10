@@ -700,6 +700,7 @@ impl RewriteTypes for CheckedCallee {
             borrowed_arguments: _,
             view_result: _,
             receiver_value_result: _,
+            display: _,
             interior_reference: _,
             construction,
         } = self;

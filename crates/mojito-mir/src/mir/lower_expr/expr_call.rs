@@ -372,6 +372,9 @@ impl<'a> Flatten<'a> {
             .then(|| self.copy_construction_keywords(kwargs))
             .flatten()
             .unwrap_or_else(|| self.lower_call_keywords(kwargs));
+        // A display's construction awaiting its consumer's setup reads its
+        // arguments, and is built, there.
+        self.begin_awaited_setup_read(call);
         self.close_call_setup(Some(call));
         // A fieldwise construction passes its keywords positionally.
         let (mut regs, arg_places, kw, _) = match node.ty.clone().as_ref().map(Ty::kind) {

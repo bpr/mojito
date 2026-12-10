@@ -16,7 +16,10 @@ impl Checker {
     /// derived from the display's, checked as any construction is, so the
     /// display keeps the type its context sees while the construction keeps
     /// its own facts. The construction is recorded for the checked arena,
-    /// which hands HIR the construction in the display's place.
+    /// which hands HIR the construction in the display's place. A display's
+    /// construction is marked as one
+    /// ([`mojito_checked::checked::CheckedCallee::display`]), which a slice
+    /// literal's is not.
     pub(super) fn infer_initializer_list(
         &self,
         expression: &Expr,
@@ -25,6 +28,13 @@ impl Checker {
         record: bool,
     ) -> Result<Ty, TypeError> {
         let ty = self.infer_with_expected(&construction, expected, record)?;
+        if matches!(
+            expression.kind,
+            ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
+        ) {
+            self.record_at(construction.source_span())
+                .display_construction = true;
+        }
         self.record_spelled_construction(expression, construction, &ty)?;
         Ok(ty)
     }
@@ -32,37 +42,63 @@ impl Checker {
     /// The construction of `expected` upstream's parser emits for the
     /// display `expression` at it: a list display at a type that takes one
     /// ([`Self::list_literal_constructs`]) is `expected(a, b,
-    /// __list_literal__=None)`, and a brace initializer list at any type
-    /// but a set or dictionary is `expected(a, kw=b)`. `None` for any other
-    /// expression.
+    /// __list_literal__=None)`, a set display at a type that takes one
+    /// ([`Self::set_literal_constructs`]) is `expected(a, b,
+    /// __set_literal__=None)`, and a brace initializer list at any other
+    /// type but a dictionary is `expected(a, kw=b)`. An empty `{}` whose
+    /// set-literal initializer's `where` clause fails is that initializer
+    /// list, `expected()`. `None` for any other expression.
+    ///
+    /// A set display binds the instance `expected` itself rather than a
+    /// spelling of it, as upstream applies the contextual type value: a
+    /// defaulted argument folded to a value (`Set`'s hasher) does not
+    /// round-trip through its spelling.
     pub(super) fn display_construction(
         &self,
         expression: &Expr,
         expected: &Ty,
     ) -> Option<Result<Expr, TypeError>> {
+        let marker = |name: &str| KwArg {
+            name: name.to_string(),
+            value: spelled_node(
+                expression,
+                LITERAL_MARKER_ORDINAL,
+                ExprKind::None,
+                expression.span,
+            ),
+        };
         let (args, kwargs) = match &expression.kind {
             ExprKind::ListLit(values) if self.list_literal_constructs(expected) => {
-                let marker = KwArg {
-                    name: "__list_literal__".to_string(),
-                    value: spelled_node(
-                        expression,
-                        LIST_LITERAL_MARKER_ORDINAL,
-                        ExprKind::None,
-                        expression.span,
-                    ),
-                };
-                (values.clone(), vec![marker])
+                (values.clone(), vec![marker("__list_literal__")])
             }
             ExprKind::InitializerList { args, kwargs } => (args.clone(), kwargs.clone()),
             ExprKind::BraceLit(entries)
-                if mojito_types::types::set_element(expected).is_none()
-                    && mojito_types::types::dict_elements(expected).is_none()
+                if mojito_types::types::dict_elements(expected).is_none()
                     && entries.iter().all(|(_, value)| value.is_none()) =>
             {
-                (
-                    entries.iter().map(|(key, _)| key.clone()).collect(),
-                    Vec::new(),
-                )
+                let keys: Vec<Expr> = entries.iter().map(|(key, _)| key.clone()).collect();
+                if self.set_literal_constructs(expected) {
+                    let available = self
+                        .literal_constructor(
+                            expected,
+                            mojito_symbol::symbol::is_set_literal_constructor,
+                        )
+                        .is_some_and(|(_, available)| available.is_ok());
+                    let kwargs = if keys.is_empty() && !available {
+                        Vec::new()
+                    } else {
+                        vec![marker("__set_literal__")]
+                    };
+                    return Some(
+                        self.instance_construction(expression, expected, keys, kwargs)
+                            .ok_or_else(|| {
+                                TypeError::InvariantViolation(format!(
+                                    "set display at '{expected}' has no construction"
+                                ))
+                            }),
+                    );
+                }
+                (keys, Vec::new())
             }
             _ => return None,
         };
@@ -1302,11 +1338,12 @@ fn spelled_argument_value(argument: &mut mojito_ast::ast::ParamArg) -> &mut Expr
 /// past the construction's own and its parameter arguments'.
 const PACK_ELEMENT_CALLEE_ORDINAL: u32 = u32::MAX - 67;
 
-/// The ordinal of a list display's `__list_literal__=None` marker among the
-/// occurrences derived from the display, past the construction's own (0)
-/// and its synthesized parameter arguments (1...), so every check of the
-/// display names the same marker and its `NoneType` conversion.
-const LIST_LITERAL_MARKER_ORDINAL: u32 = u32::MAX - 65;
+/// The ordinal of a display's literal marker (`__list_literal__=None`,
+/// `__set_literal__=None`) among the occurrences derived from the display,
+/// past the construction's own (0) and its synthesized parameter arguments
+/// (1...), so every check of the display names the same marker and its
+/// `NoneType` conversion. A display carries one marker.
+const LITERAL_MARKER_ORDINAL: u32 = u32::MAX - 65;
 
 /// `expression` (a static call, a member read, or an applied member) over
 /// the receiver `receiver` gives for its own: the same read, spelled under

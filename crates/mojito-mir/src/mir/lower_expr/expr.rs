@@ -532,7 +532,9 @@ impl<'a> Flatten<'a> {
         self.display_without_plan(node, "a list display")
     }
 
-    /// Brace display `node`, whose entries are `entries`.
+    /// Dictionary display `node`, whose entries are `entries`. A set display
+    /// or a brace initializer list reaches lowering as the construction the
+    /// check spelled for it.
     pub(super) fn brace_literal(
         &mut self,
         node: Node<'a>,
@@ -559,7 +561,8 @@ impl<'a> Flatten<'a> {
         if let Some(literal) = dict_literal_plan(node.checked) {
             return Some(self.dict_literal(node, plan.target, literal, keys, values));
         }
-        // A set display, or an empty `{}` built by the empty constructor.
+        // An empty `{}` whose dictionary literal constructor is unavailable,
+        // built by the empty constructor.
         Some(match plan {
             CollectionPlan {
                 target,

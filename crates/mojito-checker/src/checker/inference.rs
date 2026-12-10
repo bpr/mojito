@@ -1079,14 +1079,21 @@ impl Checker {
                     &key_ty,
                     "a collection display element",
                 )?;
-                for key in &keys {
-                    self.check_consuming(key, &key_ty, "collection display element")?;
-                }
+                // A set display is its literal constructor's call, which
+                // binds each element by that constructor's convention.
                 if !dictionary {
                     let result = self.nominal_set(key_ty);
                     self.check_declared_application(&result)?;
-                    self.record_display_construction(expr, &result, true)?;
-                    return Ok(result);
+                    let construction =
+                        self.display_construction(expr, &result).ok_or_else(|| {
+                            TypeError::InvariantViolation(format!(
+                                "set display at '{result}' spells no construction"
+                            ))
+                        })?;
+                    return self.infer_initializer_list(expr, construction?, &result, true);
+                }
+                for key in &keys {
+                    self.check_consuming(key, &key_ty, "collection display element")?;
                 }
                 let values = entries
                     .iter()
@@ -2078,9 +2085,10 @@ impl Checker {
 
         // A list display at any other type whose struct declares a list
         // literal initializer is upstream's `T(a, b, __list_literal__=None)`,
-        // and a brace at any type but a set or dictionary is its initializer
-        // list `T(a, b)`: the construction of that type through ordinary
-        // overload resolution.
+        // a set display at a type declaring a set literal initializer is
+        // `T(a, b, __set_literal__=None)`, and a brace at any other type but
+        // a dictionary is its initializer list `T(a, b)`: the construction
+        // of that type through ordinary overload resolution.
         if let Some(construction) = self.display_construction(expression, expected) {
             return self.infer_initializer_list(expression, construction?, expected, record);
         }
@@ -2094,15 +2102,6 @@ impl Checker {
                         .map(|value| (value, element, "collection display element"))
                         .collect(),
                 )
-            } else if let (ExprKind::BraceLit(entries), Some(element)) =
-                (&expression.kind, set_element(expected))
-            {
-                entries.iter().all(|(_, value)| value.is_none()).then(|| {
-                    entries
-                        .iter()
-                        .map(|(value, _)| (value, element, "collection display element"))
-                        .collect()
-                })
             } else if let (ExprKind::BraceLit(entries), Some((key, value))) =
                 (&expression.kind, dict_elements(expected))
             {
@@ -2132,7 +2131,7 @@ impl Checker {
         let Some(elements) = elements else {
             return self.infer(expression);
         };
-        if set_element(expected).is_some() || dict_elements(expected).is_some() {
+        if dict_elements(expected).is_some() {
             self.check_declared_application(expected)?;
         }
 
@@ -2309,12 +2308,12 @@ impl Checker {
     }
 
     /// Record the construction display `display` of `target` lowers as, as
-    /// upstream's parser emits it: a list or set display is one call of its
+    /// upstream's parser emits it: a list display is one call of its
     /// literal constructor (`List(a, b, __list_literal__=None)`), whose
     /// `where` clause must hold under `target`'s arguments, and a tuple
-    /// display is one call of its collector. An empty set display whose
-    /// literal constructor is unavailable is upstream's initializer list
-    /// `C()`. A dictionary display's constructor is recorded by
+    /// display is one call of its collector. A set display is checked as
+    /// its literal constructor's call ([`Self::display_construction`]), and
+    /// a dictionary display's constructor is recorded by
     /// [`Self::record_dict_literal_construction`]. Only a `record` pass
     /// attaches the construction; every pass checks it.
     pub(super) fn record_display_construction(
@@ -2325,11 +2324,6 @@ impl Checker {
     ) -> Result<(), TypeError> {
         let Some((name, _)) = target.kind().as_non_pointer_struct() else {
             return Ok(());
-        };
-        let empty = match &display.kind {
-            ExprKind::ListLit(values) | ExprKind::TupleLit(values) => values.is_empty(),
-            ExprKind::BraceLit(entries) => entries.is_empty(),
-            _ => false,
         };
         let literal = |is_literal, marker: &str| {
             self.literal_constructor(target, is_literal)
@@ -2344,14 +2338,6 @@ impl Checker {
                 "__list_literal__",
             )?
             .unwrap_or_default()
-        } else if set_element(target).is_some() {
-            match literal(
-                mojito_symbol::symbol::is_set_literal_constructor,
-                "__set_literal__",
-            ) {
-                Err(_) if empty => (Some(self.empty_constructor(target)?), None),
-                literal => literal?.unwrap_or_default(),
-            }
         } else if dict_elements(target).is_some() {
             (None, None)
         } else {
@@ -2441,6 +2427,24 @@ impl Checker {
         let constructor =
             method_lowered_name(name, "__init__", sig, self.self_instance_ty(name).as_ref());
         Some((constructor, available))
+    }
+
+    /// Whether a set display at `ty` is the construction `ty(a, b,
+    /// __set_literal__=None)` the checker spells: `ty`'s struct declares
+    /// that initializer.
+    pub(super) fn set_literal_constructs(&self, ty: &Ty) -> bool {
+        ty.kind()
+            .as_non_pointer_struct()
+            .and_then(|(name, _)| self.structs.get(name))
+            .and_then(|info| info.methods.get("__init__"))
+            .is_some_and(|sigs| {
+                sigs.iter().any(|sig| {
+                    mojito_symbol::symbol::is_set_literal_constructor(
+                        &sig.names,
+                        sig.variadic.is_some(),
+                    )
+                })
+            })
     }
 
     /// Whether a list display at `ty` is the construction `ty(a, b,

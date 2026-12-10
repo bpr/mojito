@@ -178,9 +178,9 @@ fn discarded_set_elements_and_replaced_dictionary_values_are_destroyed() {
     // destroyed, as on the pin.
     assert_eq!(output.lines().filter(|line| *line == "drop 1").count(), 3);
     assert_eq!(output.lines().filter(|line| *line == "drop 2").count(), 3);
-    // The set display moves its elements in; the pin's `__set_literal__`
-    // constructor copies them, and destroys `3` twice more (R695).
-    assert_eq!(output.lines().filter(|line| *line == "drop 3").count(), 2);
+    // The `__set_literal__` constructor borrows and copies each element, as
+    // on the pin: both temporaries, the duplicate copy, and the kept one die.
+    assert_eq!(output.lines().filter(|line| *line == "drop 3").count(), 4);
 }
 
 #[test]

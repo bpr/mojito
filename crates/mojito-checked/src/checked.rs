@@ -1692,6 +1692,14 @@ pub struct CheckedCallee {
     /// the receiver's value holds, and lends no place of the receiver, as
     /// upstream keeps alive only the storage a value's type names.
     pub receiver_value_result: bool,
+    /// The call is the construction a display was spelled as: a list
+    /// display at a type declaring a `__list_literal__` initializer
+    /// (`T(a, b, __list_literal__=None)`), or a brace display or
+    /// initializer list (`T(a, b)`, `T(a, kw=b)`). Like any display, it is
+    /// built as its consumer's argument conversion, at that call's setup,
+    /// where a construction written as a call (`List[Int](a, b,
+    /// __list_literal__=None)`) is built where written.
+    pub display: bool,
     /// The named owned-interior region of a container the reference the
     /// call returns points into (`xs[i]` into `xs`'s `element`), as the
     /// origin of upstream's `!lit.ref` result. The full stable path is a
@@ -7059,6 +7067,7 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
         borrowed_arguments: facts.borrowed_arguments.clone(),
         view_result: facts.view_result.clone(),
         receiver_value_result: facts.receiver_value_result,
+        display: facts.display_construction,
         interior_reference: facts.interior_reference.clone(),
         construction: facts.construction.clone(),
     };
@@ -7342,6 +7351,9 @@ node_facts! {
         implicitly_copied_consuming_receiver,
         /// See [`CheckedCallee::receiver_value_result`].
         receiver_value_result,
+        /// The construction a display sugar was spelled as
+        /// ([`CheckedCallee::display`]).
+        display_construction,
         truthiness_condition,
         /// A conditional expression's or `and`/`or`'s result proven
         /// register-passable ([`ResultConvention::Direct`]).

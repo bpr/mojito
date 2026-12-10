@@ -2,7 +2,9 @@
 # by the parameter it binds, so it is built as that argument's conversion, at
 # the call's setup: its elements' reads and its construction run after every
 # argument is evaluated, as the pinned Mojo builds it, and a later argument's
-# write to an element's place is seen by the display. An element's own call
+# write to an element's place is seen by the display. So is a list display at
+# a user type taking `__list_literal__`, a brace list, and an initializer list
+# with a keyword entry, each its type's construction. An element's own call
 # still runs where written. A tuple display, a comprehension, a display inside
 # a nested call or used as a receiver or subscript base, and the spelled
 # `List` constructor keep their natural types and are built where written.
@@ -33,6 +35,39 @@ struct S(Movable):
 
     def m(self, var l: List[Int], z: Int) -> Int:
         return l[0]
+
+
+struct L(Movable):
+    var first: Int
+
+    def __init__(out self, *elems: Int, __list_literal__: NoneType = None):
+        self.first = elems[0]
+
+
+struct W(Movable):
+    var first: Int
+
+    def __init__(out self, a: Int, *, k: Int):
+        self.first = a
+
+
+struct P(Movable):
+    var first: Int
+
+    def __init__(out self, a: Int, b: Int):
+        self.first = a
+
+
+def hv(v: L, z: Int) -> Int:
+    return v.first
+
+
+def hw(v: W, z: Int) -> Int:
+    return v.first
+
+
+def hp(v: P, z: Int) -> Int:
+    return v.first
 
 
 def bump(mut a: A) -> Int:
@@ -131,6 +166,12 @@ def main() raises:
     print(two(a.t, [a.t, 1], bump(a)))
     a = A(5)
     print(ha([a.t, 1], bump(a)), ha([a.t, 2], bump(a)))
+    a = A(5)
+    print(hv([a.t, 1], bump(a)))
+    a = A(5)
+    print(hw({a.t, k=1}, bump(a)))
+    a = A(5)
+    print(hp({a.t, 1}, bump(a)))
     var c = C(3)
     print(hc([c, C(4)], say("arg")))
     print(c.v)

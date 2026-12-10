@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A set display is its type's `__set_literal__` constructor call through
+  ordinary overload resolution, so its elements bind as that call's
+  arguments: std `Set`'s read collector borrows them, so `{Token(5),
+  Token(6)}` destroys both temporaries, `{x, y}` over locals that are not
+  `ImplicitlyCopyable` borrows them, and a `Movable`-only element is
+  rejected, each as at the pin. A brace display at a user struct
+  declaring `__set_literal__`, `{}` included, selects that initializer
+  (R1414, R695).
+
+- A display spelled as its type's construction (a set display, a list
+  display at a user `__list_literal__` type, a brace initializer list)
+  passed as an argument is built at the call's setup, after every other
+  argument, as at the pin: `hv([a.t, 1], bump(a))` sees `bump`'s write.
+
 - An `@inline(.always)` initializer taking `ref[Self.o]`, applied at an
   explicit `ImmAnyOrigin` or `MutAnyOrigin`, splices and runs as at the
   pin: `Named[Int, ImmAnyOrigin]("k", x)` prints `k=5`, where a

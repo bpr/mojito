@@ -1424,6 +1424,7 @@ assets/ok/self_member_alias_construction.mojo	main	exe-differential	sanitized
 assets/ok/sequence_starred_evaluation_order.mojo	main	exe-differential	sanitized
 assets/ok/sequence_starred_forms.mojo	main	exe-differential	sanitized
 assets/ok/sequence_starred_temporary_lifetime.mojo	main	exe-differential	sanitized
+assets/ok/set_display_borrows_elements.mojo	main	exe-differential	sanitized
 assets/ok/set_methods_growth.mojo	main	exe-differential	sanitized
 assets/ok/set_variadic_constructor.mojo	main	exe-differential	sanitized
 assets/ok/shadowed_local_callable_call.mojo	main	exe-differential	sanitized

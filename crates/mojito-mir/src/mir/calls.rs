@@ -414,7 +414,8 @@ impl<'a> Flatten<'a> {
     /// [`Self::setup_reference`] whose lowering materialized one
     /// ([`Self::materialize_reference_result_place`]), or everything after
     /// the elements of a `bound` [`Self::setup_display`]
-    /// ([`Self::display_elements`]); an operand's region ops stay where
+    /// ([`Self::display_elements`], or a spelled construction's arguments);
+    /// an operand's region ops stay where
     /// written while its read defers. Otherwise an operand whose lowering ends in a `UseVar`
     /// forward (a `^` transfer or a taken call-result slot) defers that forward to the frame's transfers; the slot it
     /// empties is defined where written, which dominates the call.
@@ -588,14 +589,16 @@ impl<'a> Flatten<'a> {
 
     /// Whether `expression` is a collection display, which a bound position
     /// types by its consumer's parameter: a list, set, dictionary, or array
-    /// display is built as its argument's conversion, at setup, while a tuple
-    /// display or a comprehension has a natural type and is built where
-    /// written.
-    const fn setup_display(expression: Node<'a>) -> bool {
+    /// display, or the construction the check spelled a display or an
+    /// initializer list as ([`Node::display_construction`]), is built as its
+    /// argument's conversion, at setup, while a tuple display, a
+    /// comprehension, or a construction written as a call has a natural type
+    /// and is built where written.
+    fn setup_display(expression: Node<'a>) -> bool {
         matches!(
             expression.op(),
             CheckedOp::ListLit(..) | CheckedOp::BraceLit(..)
-        )
+        ) || expression.display_construction()
     }
 
     /// `source` names the argument for its setup read's parameter order.

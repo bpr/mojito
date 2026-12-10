@@ -3801,11 +3801,11 @@ impl Checker {
                 self.infer_with_expected(expr, ty, true)?;
                 Ok(resolved)
             }
-            // A list display at a type that takes it, or a brace at a type
-            // with no set or dictionary display, is the construction
+            // A list or set display at a type that takes it, or a brace at
+            // any other type but a dictionary, is the construction
             // upstream's parser emits for it (`T(a, b,
-            // __list_literal__=None)`, `T(a, b)`): the argument is that
-            // construction's value.
+            // __list_literal__=None)`, `T(a, b, __set_literal__=None)`,
+            // `T(a, b)`): the argument is that construction's value.
             ParamDecl::Value { ty, .. }
                 if let ParamArg::Value(expr) = arg
                     && let Some(construction) = self.display_construction(expr, ty) =>
