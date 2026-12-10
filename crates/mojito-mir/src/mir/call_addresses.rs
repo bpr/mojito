@@ -242,10 +242,11 @@ pub fn parameter_bindings(
 /// [`by_address_parameter`] states for its callers, as upstream's parameter
 /// of a by-address convention is the caller's `!lit.ref`.
 ///
-/// A `mut` or `ref` parameter and a `read` one of a memory-only type are
-/// addresses; an owned (`var`, `deinit`) or register-passable `read` one is
-/// the value. A parameter declared of reference type holds that reference
-/// as its value, not an address of it.
+/// A `mut` or `ref` parameter, a `read` one of a memory-only type, and an
+/// owned (`var`) one [`owned_in_memory`] keeps in memory are addresses;
+/// any other owned (`var`, `deinit`) or register-passable `read` one is the
+/// value. A parameter declared of reference type holds that reference as
+/// its value, not an address of it.
 #[must_use]
 pub fn address_parameters(function: &MirFunction, declarations: &MirDeclarations) -> Vec<bool> {
     (0..function.n_params)
@@ -265,9 +266,85 @@ pub fn address_parameters(function: &MirFunction, declarations: &MirDeclarations
                 ArgConvention::Imm
             });
             crate::mir::verify::reference_record(ty).is_none()
-                && by_address(convention, reference, ty, declarations).is_some()
+                && (by_address(convention, reference, ty, declarations).is_some()
+                    || owned && owned_in_memory(ty, declarations))
         })
         .collect()
+}
+
+/// The store size, in bytes, up to which upstream's `LowerArgConventions`
+/// passes an owned argument in a register: its `mem-to-reg-size-limit`
+/// option (`maxInlineSize`).
+pub const MEM_TO_REG_SIZE_LIMIT: u64 = 256;
+
+/// Whether an owned (`var`) argument of type `ty` stays behind its address
+/// once upstream's `LowerArgConventions` has lowered it.
+///
+/// It does for a register-passable type whose store size on the target
+/// exceeds [`MEM_TO_REG_SIZE_LIMIT`], where `lowerPointerType` keeps the
+/// `owned_in_mem` pointer the caller's temporary passes.
+///
+/// The size is the native layout's on the one supported target triple. A
+/// type no layout closes (a type parameter before elaboration) is passed
+/// as its value until an instance closes it.
+#[must_use]
+pub fn owned_in_memory(ty: &Ty, declarations: &MirDeclarations) -> bool {
+    if !declarations.register_passable(ty) || matches!(ty.kind(), TyKind::Ref(_)) {
+        return false;
+    }
+    let target = mojito_native_core::target::NativeTarget::new(
+        mojito_native_core::target::Triple::X86_64UnknownLinuxGnu,
+    );
+    let structs = crate::mir::struct_field_index_reaching(declarations, ty);
+    mojito_native_core::layout::LayoutCx {
+        target: &target,
+        structs: &structs,
+    }
+    .layout_of(ty)
+    .is_ok_and(|layout| layout.size > MEM_TO_REG_SIZE_LIMIT)
+}
+
+/// Pass each owned operand [`owned_in_memory`] keeps in memory as a
+/// reference to a temporary; returns whether any operand moved.
+///
+/// `function` is a lowered body. Upstream's caller passes such an operand
+/// `owned_in_mem`, and `LowerArgConventions` leaves that temporary for a
+/// type over [`MEM_TO_REG_SIZE_LIMIT`].
+///
+/// The temporary is a `pop.stack_allocation` the value is stored into,
+/// passed through a `pointer.convert` ([`crate::mir::spill_to_allocation`]),
+/// one per operand, so two operands holding one value never share it. The
+/// callee owns the temporary's value: it binds the parameter to the
+/// address ([`parameter_bindings`]) and destroys it there. A body not
+/// lowered yet keeps its operands, which its lowering passes so.
+pub fn store_owned_in_memory_operands(
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+) -> bool {
+    if !function.is_lowered() {
+        return false;
+    }
+    let callees = Callees::of(declarations);
+    let mut next = function.n_regs;
+    let mut types = Vec::new();
+    let changed = store_in_blocks(
+        &mut function.body,
+        &function.reg_types,
+        &mut StoreContext {
+            declarations,
+            callees: &callees,
+            next: &mut next,
+            types: &mut types,
+        },
+    );
+    function.n_regs = next;
+    for (register, ty, from) in types {
+        function.reg_types.insert(register, ty);
+        if let Some(span) = function.spans.0.get(&from).cloned() {
+            function.spans.0.insert(register, span);
+        }
+    }
+    changed
 }
 
 /// How a method receives its receiver, of type `receiver_ty` at the call,
@@ -2049,6 +2126,102 @@ fn load_in_blocks(
         index += inserted + 1;
     }
     changed
+}
+
+/// [`store_owned_in_memory_operands`]' walk: the declarations it reads and
+/// the registers it mints, with each one's type and the register whose
+/// location it takes.
+struct StoreContext<'a, 'b> {
+    declarations: &'a MirDeclarations,
+    callees: &'a Callees<'b>,
+    next: &'a mut u32,
+    types: &'a mut Vec<(u32, Ty, u32)>,
+}
+
+fn store_in_blocks(
+    block: &mut MirBlock,
+    reg_types: &HashMap<u32, Ty>,
+    context: &mut StoreContext<'_, '_>,
+) -> bool {
+    let mut changed = false;
+    let mut index = 0;
+    while index < block.instrs.len() {
+        for region in instruction_regions_mut(&mut block.instrs[index]) {
+            changed |= store_in_blocks(region, reg_types, context);
+        }
+        let owned = bound_call(&block.instrs[index], context.callees, reg_types)
+            .filter(|bound| !matches!(bound.contract, Contract::Required(_)))
+            .map(|bound| {
+                let operands: Vec<bool> = bound
+                    .operands
+                    .iter()
+                    .map(|(_, parameter)| {
+                        parameter.is_some_and(|parameter| bound.contract.owned(parameter))
+                    })
+                    .collect();
+                (
+                    bound.receiver.is_some() && bound.contract.owned_receiver(),
+                    bound.receiver_operand(&block.instrs[index]),
+                    operands,
+                )
+            });
+        let mut stores = Vec::new();
+        if let Some((receiver, receiver_operand, operands)) = owned {
+            let (receiver_register, registers) =
+                operand_registers_mut(&mut block.instrs[index], receiver_operand);
+            let owned_registers = receiver_register.filter(|_| receiver).into_iter().chain(
+                registers
+                    .into_iter()
+                    .zip(operands)
+                    .filter_map(|(register, owned)| owned.then_some(register)),
+            );
+            for register in owned_registers {
+                store_owned_operand(register, reg_types, context, &mut stores);
+            }
+        }
+        let inserted = stores.len();
+        changed |= inserted > 0;
+        block.instrs.splice(index..index, stores);
+        index += inserted + 1;
+    }
+    changed
+}
+
+/// Store the owned operand `register` into a temporary of its own when
+/// [`owned_in_memory`] keeps its type in memory, the spill going to
+/// `stores` and the operand becoming a mutable reference to it.
+fn store_owned_operand(
+    register: &mut Reg,
+    reg_types: &HashMap<u32, Ty>,
+    context: &mut StoreContext<'_, '_>,
+    stores: &mut Vec<MirInstr>,
+) {
+    let Some(ty) = reg_types.get(&register.0) else {
+        return;
+    };
+    if ty.kind().address_parts().is_some() || !owned_in_memory(ty, context.declarations) {
+        return;
+    }
+    let from = register.0;
+    let mut fresh = |ty: Ty| {
+        let minted = Reg(*context.next);
+        *context.next += 1;
+        context.types.push((minted.0, ty, from));
+        minted
+    };
+    let reference = fresh(
+        TyKind::Ref(RefTy {
+            referent: ty.clone(),
+            origin: mojito_types::origin::Origin::Untracked { mutable: true },
+            mutability: Mutability::Mutable,
+            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+        })
+        .into(),
+    );
+    stores.extend(crate::mir::spill_to_allocation(
+        *register, ty, reference, &mut fresh,
+    ));
+    *register = reference;
 }
 
 /// Take a `deinit` receiver an instance makes register-passable out of

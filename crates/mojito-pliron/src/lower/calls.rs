@@ -547,10 +547,14 @@ impl FnLowering<'_> {
                 self.reg_span(dest),
             )?;
             let convention = conventions.get(index).copied().flatten();
+            // An owned parameter `lower-arg-conventions` keeps in memory
+            // passes the pointer to the caller's temporary.
             let by_ref = matches!(
                 convention,
                 Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out)
-            ) || ref_params.get(index).is_some_and(Option::is_some);
+            ) || ref_params.get(index).is_some_and(Option::is_some)
+                || convention == Some(ArgConvention::Var)
+                    && mojito_mir::mir::owned_in_memory(ty, self.mir_declarations);
             let owned = matches!(convention, Some(ArgConvention::Var | ArgConvention::Deinit));
             match &lowered {
                 _ if by_ref => param_handles.push(ptr_ty),

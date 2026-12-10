@@ -528,7 +528,9 @@ fn inline_direct_call(
 /// operand is a call's memory-only result, which that call writes in
 /// place ([`in_place_results`]). Once `elaborated`, `LowerArgConventions`
 /// has passed a register-passable one as the value, and `Mem2Reg` has
-/// promoted its temporary, so only a memory-only operand costs one.
+/// promoted its temporary, so only a memory-only operand costs one. One it
+/// keeps in memory (`mir::owned_in_memory`) is the reference to its
+/// temporary, whose allocation and store the body prices itself.
 ///
 /// A raising instruction costs [`RAISING_CALL_COST`] beyond its call and
 /// the `if` on its flag, and one more when the body reads its result, as
@@ -1525,11 +1527,9 @@ fn owned_temporaries_cost(
     owned_operands(instruction, callee, declarations)
         .into_iter()
         .filter(|operand| {
-            !facts.elaborated
-                || callee
-                    .reg_types
-                    .get(&operand.0)
-                    .is_none_or(|ty| !declarations.register_passable(ty))
+            let ty = callee.reg_types.get(&operand.0);
+            !ty.is_some_and(is_address)
+                && (!facts.elaborated || ty.is_none_or(|ty| !declarations.register_passable(ty)))
         })
         .map(|operand| OWNED_TEMPORARY_COST - usize::from(facts.in_place.contains(&operand.0)))
         .sum()

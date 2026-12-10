@@ -65,13 +65,14 @@ pub use bound_calls::{
 };
 mod call_addresses;
 pub use call_addresses::{
-    BoundOperand, ByAddressOperand, CallByAddress, ParameterBinding, address_parameters,
-    addressed_operand, addressed_receiver, addressed_registers, by_address_parameter,
-    by_address_receiver, call_by_address_operands, call_operand_parameters, is_initializer,
-    load_register_passable_operands, method_operand_parameters, owned_operands, parameter_bindings,
-    passes_receiver, read_addressed_operands, receiver_value_ty, requirement_by_address_parameter,
-    requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
-    signature_operand_parameters, subscript_operand_parameters,
+    BoundOperand, ByAddressOperand, CallByAddress, MEM_TO_REG_SIZE_LIMIT, ParameterBinding,
+    address_parameters, addressed_operand, addressed_receiver, addressed_registers,
+    by_address_parameter, by_address_receiver, call_by_address_operands, call_operand_parameters,
+    is_initializer, load_register_passable_operands, method_operand_parameters, owned_in_memory,
+    owned_operands, parameter_bindings, passes_receiver, read_addressed_operands,
+    receiver_value_ty, requirement_by_address_parameter, requirement_by_address_receiver,
+    requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
+    store_owned_in_memory_operands, subscript_operand_parameters,
     subscript_requirement_operand_parameters,
 };
 mod call_operands;

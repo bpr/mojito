@@ -519,7 +519,9 @@ pub(super) fn bound_operands(
 /// parameter's type in `param_types`, a borrowed one (any convention in
 /// `conventions` but `var`, `deinit`, or `out`, at a non-reference type)
 /// compared by its referent, since a parameter received by address takes
-/// a reference to the caller's storage (`Flatten::address_operand`).
+/// a reference to the caller's storage (`Flatten::address_operand`). So is
+/// an owned one `lower-arg-conventions` keeps in memory, which takes a
+/// reference to the caller's temporary (`mir::owned_in_memory`).
 ///
 /// `callee` names the callee in the message, `operands` lists each
 /// operand, in its callee's layout.
@@ -538,17 +540,20 @@ pub(super) fn verify_operand_types(
         else {
             continue;
         };
+        let convention = conventions.get(parameter).copied().flatten();
         let borrowed = !matches!(
-            conventions.get(parameter).copied().flatten(),
+            convention,
             Some(
                 mojito_ast::ast::ArgConvention::Var
                     | mojito_ast::ast::ArgConvention::Deinit
                     | mojito_ast::ast::ArgConvention::Out
             )
         );
+        let in_memory = convention == Some(mojito_ast::ast::ArgConvention::Var)
+            && crate::mir::owned_in_memory(expected, cx.declarations);
         let found = cx.reg_ty(operand.register).map(|found| {
             crate::mir::addressed_operand(found, expected)
-                .filter(|_| borrowed)
+                .filter(|_| borrowed || in_memory)
                 .map_or(found, |reference| &reference.referent)
         });
         if let Some(found) = found

@@ -30,7 +30,7 @@ use mojito_mir::mir::{
     Const, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirInstr, MirTerm, Reg,
     RegionFrame, instruction_regions, instruction_regions_mut, load_register_passable_operands,
     loop_continues_mut, match_nexts_mut, region_exit, replace_register_reads, resolve_replacements,
-    try_raises_mut,
+    store_owned_in_memory_operands, try_raises_mut,
 };
 use mojito_types::types::Ty;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -153,21 +153,26 @@ pub fn mem_2_reg(_name: &str, function: &mut MirFunction, _declarations: &MirDec
 }
 
 /// The caller half of upstream's `LowerArgConventions` over `function`;
-/// returns whether it loaded any operand.
+/// returns whether it loaded or stored any operand.
 ///
 /// Each call operand passing a reference where the instance's callee takes
 /// the parameter by value — a `read x: T` at `T = Int` — is loaded through
-/// with a `pop.load` ([`load_register_passable_operands`]).
+/// with a `pop.load` ([`load_register_passable_operands`]), and each owned
+/// operand of a register-passable type over `mem-to-reg-size-limit` is
+/// stored into a temporary whose address it passes
+/// ([`store_owned_in_memory_operands`]).
 ///
 /// The callee half is `lower-lit`'s: it stores each by-value entry
 /// register into an allocation of its own at the entry, which `sroa` and
-/// `mem-2-reg` take from there.
+/// `mem-2-reg` take from there, and binds a parameter kept in memory to
+/// its address.
 pub fn lower_arg_conventions(
     _name: &str,
     function: &mut MirFunction,
     declarations: &MirDeclarations,
 ) -> bool {
-    load_register_passable_operands(function, declarations)
+    let loaded = load_register_passable_operands(function, declarations);
+    store_owned_in_memory_operands(function, declarations) || loaded
 }
 
 /// A location the walk promotes: an allocation, by its register's number.

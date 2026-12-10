@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3035**.
+Next free ID: **R3036**.
 
 ## Ordered Work
 
@@ -319,33 +319,30 @@ stores in R2866–R2874, one entry per slice of
   - Depends on R3029, R3030, R3031.
   - Model: Fable, Planned.
 
-- [ ] **R1351 `lower-arg-conventions` stores an owned argument of any size,
-  where upstream leaves one over `mem-to-reg-size-limit` in memory**
+- [ ] **R3035 An owned argument of a memory-only type is passed as its
+  value, where upstream keeps it behind the `owned_in_mem` address**
 
-  Upstream's `lowerPointerType` (`LowerArgConventions.cpp`) lowers an
-  `owned_in_mem` argument to a register only when the target's store size
-  of its type is at most `maxInlineSize` (256 bytes); a larger one stays
-  behind its address, so `SROA` and `Mem2Reg` never see a temporary for it.
-  - `lower-lit`'s entry spill (`mir/lower_memory.rs`, by
-    `mir::parameter_bindings`) has no size test, so a large
-    register-passable owned argument is stored into an allocation, split
-    by `sroa`, and promoted.
-  - Lever: give that spill the target's store size (the layout
-    `crates/mojito-native-core` owns) and keep an owned parameter over
-    256 bytes behind its address; a `read` one stays a value, since
-    upstream's parser passes every register-passable `read` argument as
-    `imm`.
-  - Probe: `@no_inline def f(var b: Big) -> Int: return b.n + 1`, over a
-    `TrivialRegisterPassable` `Big` of a `SIMD[DType.float64, 64]` and an
-    `Int` (520 bytes), reads `b.n` as a `field.get` of `b`'s whole value
-    in concrete `f`, where the pin keeps `b` behind its pointer argument
-    and loads the field through it.
-  - Probe: after elaboration `inline_cost` prices a call's register-passable
-    owned operand as its value whatever its size
-    (`splice::owned_temporaries_cost`), where the pin keeps the caller's
-    `owned_in_mem` temporary for one over 256 bytes; give that test the
-    same store size.
-  - Found while landing R1268 (2026-10-24).
+  Upstream's caller passes every `var` argument `owned_in_mem`, and
+  `LowerArgConventions` lowers it to a register only for a
+  register-passable type within `mem-to-reg-size-limit`. A memory-only one
+  stays behind its address.
+  - `mir::owned_in_memory` (`mir/call_addresses.rs`) answers only for a
+    register-passable type over 256 bytes. A memory-only `var` parameter is
+    still bound as its value, so `lower-lit`'s entry spill stores it and
+    `mem-2-reg` promotes it.
+  - Lever: answer `true` for a memory-only type too. The callee binding
+    (`mir::parameter_bindings`), the caller's temporary
+    (`mir::store_owned_in_memory_operands`), the verifier's operand types,
+    and Pliron's signatures already follow that one predicate.
+  - Sites to check: an `in_place` call result passed owned
+    (`splice::in_place_results` prices it one less), Pliron's owned
+    `String` materialized from a literal (`materialize_string_argument`),
+    and the `var` parameters of fieldwise initializers.
+  - Probe: `@no_inline def g(var p: Pt) -> Int: return p.x + 1`, over a
+    memory-only `Pt(Copyable, Movable)` of two `Int`s, reads `p.x` as a
+    `field.get` of `p`'s whole value in concrete `g`, where the pin loads
+    the field through `p`'s pointer argument.
+  - Found while landing R1351 (2026-12-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

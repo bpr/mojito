@@ -8938,7 +8938,10 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   a register-passable one, as `LowerArgConventions` passes it as the
   value and `Mem2Reg` promotes the temporary (R3007: over a `@no_inline`
   `take(var a: Int)`, `s += take(x)` prices 6, `take2(x, x)` 10, and
-  `P(x).eat()` over a `var self` method 6, as at the pin),
+  `P(x).eat()` over a `var self` method 6, as at the pin), and nothing
+  for one `mir::owned_in_memory` keeps in memory, whose explicit
+  temporary (allocation, store, and lifetime markers) the body prices as
+  its own ops,
   a call's `VariadicPack` three plus two for a nonempty `!lit.ref.pack`
   (`VARIADIC_PACK_COST`, `PACK_ELEMENTS_COST`), and its `VariadicList`
   constructor eight (`VARIADIC_LIST_COST`), an empty list's array slot
@@ -9871,9 +9874,22 @@ with no elifs whose `else` arm cannot
 optimization pipeline after elaboration runs `LowerArgConventions` and then
 `Mem2Reg` on every function: a register-passable `read` or owned argument
 is stored into a callee-side temporary, which `SROA` splits and `Mem2Reg`
-promotes, while a `mut` one is not, nor a memory-only struct, which
-`lowerPointerType` leaves behind its address, nor an initializer's `out
-self`, a `byref_result` upstream makes the function's result.
+promotes, while a `mut` one is not, nor a memory-only struct, nor an
+owned argument whose store size exceeds `mem-to-reg-size-limit` (256
+bytes), both of which `lowerPointerType` leaves behind their address, nor
+an initializer's `out self`, a `byref_result` upstream makes the
+function's result. Mojito keeps such an owned argument in memory by
+`mir::owned_in_memory` (R1351): a register-passable type whose native
+layout on the target is over `mir::MEM_TO_REG_SIZE_LIMIT` bytes.
+`mir::parameter_bindings` binds that parameter to its address, so
+`lower-lit` gives it no entry spill and the body loads its fields through
+the pointer argument, and the pass's caller half
+(`mir::store_owned_in_memory_operands`) stores each such operand into a
+temporary of its own and passes that temporary's reference, upstream's
+`owned_in_mem` operand. The verifier's operand types accept that
+reference at the `var` parameter, and Pliron passes it as a pointer, as
+it passes a `mut` one. A memory-only owned argument is still passed as its
+value (R3035).
 `lower-arg-conventions` (`analysis::LOWER_ARG_CONVENTIONS`,
 `analysis/mem2reg.rs`, R787, R1268) is that callee half: each `read` or
 owned parameter of a register-passable type

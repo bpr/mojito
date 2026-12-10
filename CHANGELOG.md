@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An owned (`var`) argument of a register-passable type over 256 bytes
+  stays behind its address, as upstream's `LowerArgConventions` leaves an
+  `owned_in_mem` argument over `mem-to-reg-size-limit`: the callee binds
+  the parameter to its pointer argument and loads fields through it
+  instead of storing, splitting, and promoting the whole value, and the
+  caller passes a temporary of its own per operand (R1351).
+
 - The `copy` method synthesized for a `Copyable` struct is
   `@inline(.always)`, as upstream's `Copyable.copy` default is, so
   `inline-parametric` inlines a generic struct's `.copy()` before

@@ -5099,6 +5099,81 @@ fn concrete_dead_symbols_removes_an_inlined_method_of_a_live_struct() {
 }
 
 #[test]
+fn an_owned_argument_over_the_mem_to_reg_limit_stays_behind_its_address() {
+    // Upstream's `LowerArgConventions` lowers an `owned_in_mem` argument to
+    // a register only up to `mem-to-reg-size-limit` (256 bytes): `f`'s
+    // 520-byte `Big` stays behind its pointer argument, whose field it
+    // loads, and `main` passes a temporary of its own, while `g`'s 16-byte
+    // `Small` is the value.
+    let source = "@fieldwise_init\nstruct Big(TrivialRegisterPassable):\n    var v: SIMD[DType.float64, 64]\n    var n: Int\n\n@fieldwise_init\nstruct Small(TrivialRegisterPassable):\n    var a: Int\n    var n: Int\n\n@no_inline\ndef f(var b: Big) -> Int:\n    b.n += 1\n    return b.n\n\n@no_inline\ndef g(var s: Small) -> Int:\n    return s.n + 1\n\ndef main():\n    var b = Big(SIMD[DType.float64, 64](1.0), 41)\n    print(f(b), b.n)\n    print(g(Small(1, 2)))\n";
+    let compiler = Compiler::default();
+    let program = compiler
+        .compile_source(
+            source,
+            std::path::Path::new("/tmp/mojito_owned_in_memory.mojo"),
+        )
+        .expect("compile the owned-in-memory probe");
+    assert_eq!(
+        compiler.execute(&program).expect("run").output,
+        "42 41\n3\n"
+    );
+    let functions = &program.concrete_mir().expect("elaborate").program.functions;
+    let function = |name: &str| {
+        &functions
+            .iter()
+            .find(|(found, _)| found == name)
+            .unwrap_or_else(|| panic!("concrete {name}"))
+            .1
+    };
+    let entry_ty = |name: &str| {
+        let function = function(name);
+        function.reg_types[&function.entry_regs[0].0].clone()
+    };
+    assert!(
+        matches!(
+            entry_ty("f").kind(),
+            mojito::types::TyKind::KgenPointer { .. }
+        ),
+        "{}",
+        entry_ty("f")
+    );
+    assert!(
+        !matches!(
+            entry_ty("g").kind(),
+            mojito::types::TyKind::KgenPointer { .. }
+        ),
+        "{}",
+        entry_ty("g")
+    );
+    let f = function("f");
+    assert!(
+        !f.body.instrs.iter().any(|instruction| matches!(
+            instruction,
+            mojito::mir::MirInstr::StackAllocation { .. }
+        )),
+        "f stores its argument"
+    );
+    let main = function("main");
+    let operand = main
+        .body
+        .instrs
+        .iter()
+        .find_map(|instruction| match instruction {
+            mojito::mir::MirInstr::Call { func, args, .. } if func.0 == "f" => Some(args[0]),
+            _ => None,
+        })
+        .expect("main calls f");
+    assert!(
+        matches!(
+            main.reg_types[&operand.0].kind(),
+            mojito::types::TyKind::Ref(_)
+        ),
+        "{}",
+        main.reg_types[&operand.0]
+    );
+}
+
+#[test]
 fn automatic_inline_prices_a_call_location_as_the_pin() {
     // Upstream's `kgen.source_loc` gives `(line, column, file)` as three
     // results, and the pin's count leaves the op out beyond the

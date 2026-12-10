@@ -320,6 +320,18 @@ pub fn declare_function(
         param_handles.push(PointerType::get(ctx, 0).into());
     }
     let mut ref_params = func.ref_params.clone();
+    // An owned parameter `lower-arg-conventions` keeps in memory passes as
+    // the pointer to its caller's temporary, as a `mut` one passes its
+    // caller's storage.
+    let bindings = mojito_mir::mir::parameter_bindings(name, func, declarations);
+    for (index, owned) in func.owned_params.iter().enumerate() {
+        if *owned
+            && bindings.get(index) == Some(&mojito_mir::mir::ParameterBinding::Address)
+            && let Some(by_reference) = ref_params.get_mut(index)
+        {
+            *by_reference = true;
+        }
+    }
     // An `out self` receiver held as a scalar (a `SIMD`) is the caller's
     // result storage, as an aggregate one is: its writes reach the caller.
     let out_receiver = mojito_symbol::symbol::lifecycle_constructor(name).is_some()
