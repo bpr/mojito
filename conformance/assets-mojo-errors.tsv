@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1514
+# swept-count	1517
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -131,6 +131,7 @@ assets/type_error/parametric_function_callable_parameter.mojo	compile-reject	agr
 assets/type_error/parametric_function_empty_bracket_value.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
 assets/type_error/parametric_function_implicit_constructor_argument.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
 assets/type_error/parametric_function_returned.mojo	compile-reject	agree	error: cannot implicitly convert 'def as_int[T: Intable](x: T) thin -> Int' value to 'def(Int) thin -> Int' in return value
+assets/type_error/parametric_function_type_binder_argument.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
 assets/type_error/parametric_function_value_assignment.mojo	compile-reject	agree	error: cannot implicitly convert 'def h[b: Int = Int(3)](y: Int) thin -> Int' value to 'def(y: Int) thin -> Int' in assignment
 assets/type_error/parametric_function_value_binding.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
 assets/type_error/parametric_nested_function_value_binding.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
@@ -1449,6 +1450,8 @@ assets/type_error/tuple_default_element_not_defaultable.mojo	compile-reject	agre
 assets/type_error/tuple_deinit_with_abandoned_element.mojo	compile-reject	agree	error: 'element' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/type_error/tuple_display_argument_deduces_before_conversion.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 't' cannot be converted from 'Tuple[Int, Float64]' to 'Tuple[Int8, Float32]'
 assets/type_error/tuple_display_materializes_before_implicit_conversion.mojo	compile-reject	agree	error: cannot implicitly convert 'Tuple[Int, Int]' value to 'Optional[Tuple[Int8, Int8]]'
+assets/type_error/tuple_display_non_movable_element.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/tuple_display_storage_non_movable_element.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/tuple_element_passed_mut_beside_tuple.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'take' call
 assets/type_error/tuple_folded_alias_element_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 assets/type_error/tuple_literal_elements_share_mutable_origin.mojo	compile-reject	agree	error: aliasing values passed mutably to 'args' argument and passed mutably to 'args' argument in 'Tuple[Span[Int, origin_of(xs)], Span[Int, origin_of(xs)]]' initializer call

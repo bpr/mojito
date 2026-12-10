@@ -22,6 +22,15 @@ pub(super) fn unify(
         // A `_` in the type the pattern meets leaves the parameter for the
         // call's arguments to deduce, as upstream's unbound parameter does.
         TyKind::Param { .. } if *actual.kind() == TyKind::Infer => Ok(()),
+        // A parametric function leaving its own parameters unbound is no
+        // runtime value, so it solves no type binder; only a callable
+        // binder (`F: def(Int) -> Int`) takes a function as its value.
+        TyKind::Param {
+            callable_bound: None,
+            ..
+        } if super::is_unbound_parametric_function(actual) => {
+            Err(super::parametric_runtime_closure(actual))
+        }
         TyKind::Param { binder, .. } => {
             // An argument binds the type it materializes to, as the pin's
             // deduction materializes a `@__nonmaterializable` struct.

@@ -4895,6 +4895,7 @@ impl Checker {
                             TypeError::TraitNotSatisfied { .. }
                                 | TypeError::CannotInferTypeParam { .. }
                                 | TypeError::UnresolvedArgumentParameter { .. }
+                                | TypeError::ParametricRuntimeClosure { .. }
                         ))
                     && bound_failure.is_none()
                 {
@@ -5667,6 +5668,11 @@ impl Checker {
             if let TyKind::Param { binder, bounds, .. } = pat.kind()
                 && binder.name.starts_with('*')
             {
+                // A parametric function leaving its own parameters unbound
+                // is no runtime value, so it is no pack element.
+                if super::is_unbound_parametric_function(act) {
+                    return Err(super::parametric_runtime_closure(act));
+                }
                 // An element binds, and meets the bounds as, the type it
                 // materializes to: a literal is checked as its `Int` or
                 // `String`, as upstream deduces a parameter's materialized

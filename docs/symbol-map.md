@@ -644,7 +644,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `__set_literal__` initializer (`inference.rs:set_literal_constructs`) as
   `T(a, b, __set_literal__=None)` bound to the instance
   (`instance_construction`), or `T()` for an empty `{}` whose
-  set-literal `where` clause fails; `infer_initializer_list` checks it,
+  set-literal `where` clause fails, and a tuple display in a storage
+  context of matching arity (`infer_with_expected`'s tuple arm, after each
+  element is checked against its element type) as `Tuple(a, b)` bound to
+  the contextual tuple (`instance_construction`, `pub(super)` for it), a
+  natural one (`infer`'s `TupleLit` arm) as the bare `Tuple(a, b)`, typed
+  by ordinary overload resolution; `forget_respelled` clears what an
+  earlier spelling under the sugar's identity left; `infer_initializer_list` checks it,
   marks a display's construction `NodeFacts::display_construction`
   (`CheckedCallee::display`, MIR's `Node::display_construction`), a parameter
   argument resolves it in the display's place (`resolve_param_arg`), and it
@@ -1846,7 +1852,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   at its contextual type or its natural one, then the slot's `@implicit`
   conversion; `aggregate_application` rebuilds a module display
   constant's raw list the same way), both through `literal_application`,
-  which selects the constructor `record_display_construction` records
+  which selects the literal constructor
   (`literal_constructor`, `collector_constructor`) and binds a refined
   literal initializer's own parameters (`Array`'s `__literal_size__`)
   where its `out self` meets the display's type
@@ -2402,7 +2408,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   subscripts, slices, multi-subscripts, and `Variant` projections
   (`access_family`), and for list, brace, and tuple displays and
   comprehensions (`display_family`, reading the construction through
-  `ctrl.rs`'s `collection_plan`/`dict_literal_plan`; a list or set display, an `Array` one included, is its literal constructor's spelled call, a dict display is `Dict`'s `__dict_literal__` call over two `List` literal calls, a comprehension is its empty constructor's call plus one insertion per element (`begin_nominal_collection`), and an empty `{}` whose literal constructor is unavailable is the empty constructor's call), whose entry points take the node and read its
+  `ctrl.rs`'s `collection_plan`/`dict_literal_plan`; a list or set display, an `Array` one included, is its literal constructor's spelled call, a tuple display is `Tuple`'s collector call `Tuple(a, b)`, so `tuple_literal` and `list_literal` are unplanned boundaries, a dict display is `Dict`'s `__dict_literal__` call over two `List` literal calls, a comprehension is its empty constructor's call plus one insertion per element (`begin_nominal_collection`), and an empty `{}` whose literal constructor is unavailable is the empty constructor's call), whose entry points take the node and read its
   attributes and adjustments, and for prefix and infix operators,
   comparison chains, ternaries, transfers, and lambdas (`operator_family`,
   reading the operator from the op; a spread, type value, or t-string

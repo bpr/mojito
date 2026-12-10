@@ -185,6 +185,7 @@ const fn substituted(op: &CheckedOp) -> bool {
         CheckedOp::BraceLit(..)
             | CheckedOp::InitializerList { .. }
             | CheckedOp::ListLit(..)
+            | CheckedOp::TupleLit(..)
             | CheckedOp::TString { .. }
             | CheckedOp::Identifier(..)
             | CheckedOp::Member { .. }

@@ -72,22 +72,6 @@ unexplained first- and second-run rules) and `mojo-shape` (built-ins the pin
 spells as library calls). A session that finds a new price gap files it
 there, never here.
 
-- [ ] **R3031 A tuple display is checked by hand, not as `Tuple(a, b)`**
-
-  Upstream checks `(a, b)` as the call of `Tuple`'s collector
-  constructor.
-  - Mojito records the collector (`record_display_construction`), checks
-    each element as consumed ("Tuple display element"), and lowers it in
-    MIR `tuple_literal` over `display_elements`.
-  - The collector is owning (`var *args`), so behaviour matches the pin.
-  - Sites: the `TupleLit` arm of `infer`, the storage-context tuple arm of
-    `infer_with_expected`, and the tuple arm of `infer_storage_value`.
-  - A tuple display keeps its natural type, so it stays built where
-    written, never at its consumer's setup.
-  - Found while landing R1414 (2026-12-09).
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R3032 A dictionary display is checked by hand, not as
   `Dict(keys=[...], values=[...], __dict_literal__=None)`**
 
@@ -98,8 +82,9 @@ there, never here.
     (`record_dict_literal_construction`), and MIR `brace_literal` /
     `dict_literal` builds the two lists.
   - Once it lands, delete `display_elements`, the display arms of
-    `collection_plan` and `record_display_construction`, and every
-    "collection display element" `check_consuming` call.
+    `collection_plan`, `record_display_construction` (only dictionary
+    displays still call it), and every "collection display element"
+    `check_consuming` call.
   - Found while landing R1414 (2026-12-09).
   - Depends on R3029, R3030, R3031.
   - Model: Fable, Planned.
@@ -1801,24 +1786,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - The same read on a `RefBox` built directly runs.
   - Not yet checked against the pin, which is expected to print the element.
   - Found while closing `List.pop`'s view-result disagreement (2026-09-27).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R101 An initializer call is not judged by argument aliasing**
-
-  Problem: `Tuple(Span(xs), Span(xs))` over a `var xs` runs and prints
-  `3`; the pin rejects it with "aliasing values passed mutably to 'args'
-  argument and passed mutably to 'args' argument in 'Tuple[...]'
-  initializer call".
-  - Neither the place rule (`check_call_aliasing`) nor the carried-origin
-    rule (`check_argument_origin_exclusivity`) runs on a constructor call;
-    both run on free calls, methods, and static methods.
-  - A tuple literal is judged as its initializer's call already
-    (`check_tuple_literal_exclusivity`).
-  - `conformance/probes/initializer_arguments_share_mutable_origin.mojo`
-    pins it.
-  - Found while judging variadic elements in argument exclusivity
-    (2026-09-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

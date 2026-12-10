@@ -29,14 +29,7 @@ impl Checker {
         expected: &Ty,
         record: bool,
     ) -> Result<Ty, TypeError> {
-        // A construction spelled at another candidate's parameter under
-        // this identity left that typing's facts, which this one does not
-        // all overwrite.
-        if self.emitter.borrow().respelled(&construction) {
-            *self.record_at(construction.source_span()) =
-                mojito_checked::checked::NodeFacts::default();
-            self.forget_memoized(&construction.source_span());
-        }
+        self.forget_respelled(&construction);
         let ty = self.infer_with_expected(&construction, expected, record)?;
         if matches!(
             expression.kind,
@@ -47,6 +40,18 @@ impl Checker {
         }
         self.record_spelled_construction(expression, construction, &ty)?;
         Ok(ty)
+    }
+
+    /// Clear what an earlier spelling of `construction` under its identity
+    /// left: a construction spelled at another candidate's parameter, or in
+    /// another context, left that typing's facts, which this one does not
+    /// all overwrite.
+    pub(super) fn forget_respelled(&self, construction: &Expr) {
+        if self.emitter.borrow().respelled(construction) {
+            *self.record_at(construction.source_span()) =
+                mojito_checked::checked::NodeFacts::default();
+            self.forget_memoized(&construction.source_span());
+        }
     }
 
     /// The construction of `expected` upstream's parser emits for the
@@ -1260,7 +1265,7 @@ impl Checker {
     /// the struct's call, bound to the instance it constructs, as upstream
     /// constructs the contextual type itself. `None` for a type that is no
     /// struct.
-    fn instance_construction(
+    pub(super) fn instance_construction(
         &self,
         expression: &Expr,
         instance: &Ty,

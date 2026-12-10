@@ -92,27 +92,13 @@ pub(in crate::checker) struct CollectedArguments<'a> {
     pub(in crate::checker) elements: Vec<(&'a Expr, Vec<Ty>)>,
 }
 
-impl<'a> CollectedArguments<'a> {
+impl CollectedArguments<'_> {
     /// No collector: a callee that gathers no arguments.
     pub(in crate::checker) const fn none() -> Self {
         Self {
             name: "args",
             convention: None,
             elements: Vec::new(),
-        }
-    }
-
-    /// A tuple literal's elements, gathered by `Tuple.__init__(out self, var
-    /// *args: *element_types)`, each bound to its own type.
-    pub(in crate::checker) fn tuple_literal(elements: &'a [Expr], types: &[Ty]) -> Self {
-        Self {
-            name: "args",
-            convention: Some(ArgConvention::Var),
-            elements: elements
-                .iter()
-                .zip(types)
-                .map(|(element, ty)| (element, vec![ty.clone()]))
-                .collect(),
         }
     }
 }
@@ -292,34 +278,6 @@ impl Checker {
             convention: sig.variadic_convention,
             elements: self.gathered_elements(sig.variadic.as_ref(), positions, args, resolve),
         }
-    }
-
-    /// Reject a tuple literal two of whose elements reach overlapping caller
-    /// storage with at least one mutable path, as its initializer's call.
-    pub(in crate::checker) fn check_tuple_literal_exclusivity(
-        &self,
-        tuple: &Ty,
-        elements: &[Expr],
-        types: &[Ty],
-    ) -> Result<(), TypeError> {
-        let name = tuple.to_string();
-        let collected = CollectedArguments::tuple_literal(elements, types);
-        self.check_argument_origin_exclusivity(
-            &ExclusivityCallee {
-                name: &name,
-                parameter_names: &[],
-                declared: &[],
-                bound: &[],
-                nested_origins: NestedOrigins::AsDeclared,
-                collected: Some(&collected),
-                initializer: true,
-            },
-            None,
-            &[],
-            &[],
-            &[],
-            &[],
-        )
     }
 
     /// A free function's side of the exclusivity rule.
@@ -629,7 +587,10 @@ impl Checker {
 
     /// Each gathered argument at `positions` with the types its access
     /// carries origins through: a pack element binds to its argument's own
-    /// type, a homogeneous element to the type `resolve` gives it.
+    /// checked type, a homogeneous element to the type `resolve` gives it.
+    /// A checked argument is read, not retyped: a display argument typed
+    /// at its element (`[1, 2]` at `List[Int]`) would otherwise respell
+    /// its natural construction.
     fn gathered_elements<'a>(
         &self,
         element: Option<&Ty>,
@@ -643,7 +604,9 @@ impl Checker {
                 .iter()
                 .map(|&position| {
                     let bound = if pack {
-                        self.infer(&args[position]).ok()
+                        self.fact(&args[position].source_span(), |facts| facts.ty.as_ref())
+                            .map_or_else(|| self.infer(&args[position]), Ok)
+                            .ok()
                     } else {
                         resolve(element).ok()
                     };

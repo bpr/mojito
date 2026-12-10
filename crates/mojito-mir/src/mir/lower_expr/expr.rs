@@ -517,38 +517,9 @@ impl<'a> Flatten<'a> {
         })
     }
 
-    /// Tuple display `node`, whose operands are its elements in order. Its
-    /// constructor's owned collector (`Tuple.__init__(var *args)`) takes
-    /// each element as an owned call argument, so a `^` transfer hands its
-    /// slot over without the move initializer.
+    /// Tuple display `node`: the checker spells every tuple display as its
+    /// collector's call, `Tuple(a, b)`, so only an unplanned one reaches here.
     pub(super) fn tuple_literal(&mut self, node: Node<'a>) -> Reg {
-        if let Some(CollectionPlan {
-            target,
-            constructor: Some(constructor),
-            insert: None,
-            ..
-        }) = collection_plan(node.checked)
-        {
-            let elements: Vec<Node<'a>> = node.operands().collect();
-            for &element in &elements {
-                self.bind_operand(element, Some(OperandBinding::Owned));
-            }
-            let regs = self.display_elements(node, &elements);
-            let dest = self.fresh_typed(node.location(), None, target.clone());
-            self.record_call(dest, Some(SymbolRef::new(constructor.to_string())), 0);
-            self.emit(MirInstr::Call {
-                dest,
-                func: FuncRef::named(constructor),
-                raises: None,
-                args: regs,
-                capture_accesses: Vec::new(),
-                param_arg_regs: Vec::new(),
-                receiver: None,
-                instantiated_args: node.instantiated_args(),
-                spread: None,
-            });
-            return dest;
-        }
         self.display_without_plan(node, "a tuple display")
     }
 

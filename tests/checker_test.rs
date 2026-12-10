@@ -3965,7 +3965,7 @@ fn accepts_tuple_annotated_inferred_and_indexed() {
 #[test]
 fn tuple_element_coercion_materializes_literals() {
     // `(1, 2)` fits `Tuple[Float64, Float64]` element-wise.
-    ok("var t: Tuple[Float64, Float64] = (1, 2)\n");
+    ok_std("var t: Tuple[Float64, Float64] = (1, 2)\n");
 }
 
 #[test]
@@ -4425,7 +4425,7 @@ fn rejects_bad_typed_tuple_construction() {
 
 #[test]
 fn rejects_tuple_wrong_element_type() {
-    let e = err("var t: Tuple[Int, Int] = (1, True)\n");
+    let e = err_std("var t: Tuple[Int, Int] = (1, True)\n");
     assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
 }
 
@@ -4444,7 +4444,7 @@ fn rejects_runtime_tuple_index() {
 
 #[test]
 fn rejects_out_of_range_tuple_index() {
-    let e = err("var t: Tuple[Int, Int] = (1, 2)\nvar y = t[5]\n");
+    let e = err("var t = (1, 2)\nvar y = t[5]\n");
     assert!(
         matches!(&e, TypeError::TypeMismatch { context, .. } if context == "tuple index"),
         "got {e:?}"
@@ -4454,7 +4454,7 @@ fn rejects_out_of_range_tuple_index() {
 #[test]
 fn rejects_tuple_element_write() {
     // Tuples are immutable — no element assignment.
-    let e = err("var t: Tuple[Int, Int] = (1, 2)\nt[0] = 9\n");
+    let e = err("var t = (1, 2)\nt[0] = 9\n");
     assert!(
         matches!(
             e,

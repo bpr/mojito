@@ -1916,6 +1916,7 @@ assets/ok/tuple_comparison_dunder_call.mojo	main	exe-differential	sanitized
 assets/ok/tuple_consume_elements_discard.mojo	main	exe-differential	sanitized
 assets/ok/tuple_consume_elements_len.mojo	main	exe-differential	sanitized
 assets/ok/tuple_consume_elements_print.mojo	main	exe-differential	sanitized
+assets/ok/tuple_display_collector_call.mojo	main	exe-differential	sanitized
 assets/ok/tuple_display_converts_at_storage_sites.mojo	main	exe-differential	sanitized
 assets/ok/tuple_elements_passed_mut.mojo	main	exe-differential	sanitized
 assets/ok/tuple_hashable_dict_key.mojo	main	exe-differential	sanitized

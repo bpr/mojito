@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A tuple display is checked as the call of `Tuple`'s collector,
+  `Tuple(a, b)`, as at the pin, instead of by a hand binder. In a storage
+  context of matching arity each element is checked against its element
+  type and the call binds the converted values; at another arity the
+  natural tuple converts whole. `(P(1), 2)` for a `not Movable` `P` is
+  rejected (it ran), and `var t: Tuple[Int, Int] = (1, 2, 3)` reports the
+  tuple's conversion instead of an arity mismatch. A generic function whose
+  own parameters are unbound no longer solves a type parameter or a pack
+  element: `h(id)` over `h[T](x: T)` is rejected (it ran) and `g(id, 1)`
+  over `*Ts` is rejected at the check instead of failing elaboration. A
+  pack collector's exclusivity check no longer retypes a display argument,
+  which had rebuilt `[1, 2]` at `Tuple[Int, List[Int]]` as an `Array`
+  (R3031).
 - A list display at an `Array` type, or one with no context, is checked as
   the call of `Array`'s literal constructor, `Array[T, n](a, b,
   __list_literal__=None)`, as at the pin, instead of by a hand binder. A

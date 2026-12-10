@@ -2617,8 +2617,8 @@ expression beside its pattern. A subscript is a call of its accessor: its contra
 application comes from the checked contract, and a tuple destructuring's
 element read records the element's index as its accessor's argument
 (`Checker::tuple_unpack_plan`). A
-display's construction records its application as the written
-construction does (`Checker::record_display_application`), a pack
+display spelled as its constructor's call (a tuple, list, or set display)
+records its application as that call, a pack
 struct's copy or move restates its pack as its construction binds it, and
 a checked method-call contract carries its application
 (`CheckedCallContract::instantiated_args`). Each
@@ -6361,7 +6361,10 @@ operand), as upstream's generator type is, and concrete MIR may carry it
 there. No value of it has a runtime form, so the concrete verifier still
 rejects one as the type of a parameter, a result, a variable slot, or a
 register, and the checker rejects a runtime binding of one with the pin's
-"cannot use parametric function as a runtime closure". A `comptime` alias
+"cannot use parametric function as a runtime closure", as it does one
+deduced into a type parameter or a pack element (`generics::unify`'s
+`Param` arm, which a callable-bounded binder is exempt from, and
+`infer_use_params`' pack arm). A `comptime` alias
 of a function type with its own binders lowers through
 `Checker::lower_anonymous_callable_type`, as a callable bound does.
 

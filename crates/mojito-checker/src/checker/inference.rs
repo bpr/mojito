@@ -647,35 +647,11 @@ impl Checker {
     /// contain references.
     pub(super) fn infer_storage_value(&self, expr: &Expr, expected: &Ty) -> Result<Ty, TypeError> {
         match expected.kind() {
-            _ if tuple_elements(expected).is_some() => {
-                let expected_elements = tuple_elements(expected).expect("tuple elements");
-                let values = match &expr.kind {
-                    ExprKind::TupleLit(values) => Some(values.as_slice()),
-                    ExprKind::Call { name, args, .. } if name == LangItem::Tuple.linked() => {
-                        Some(args.as_slice())
-                    }
-                    _ => None,
-                };
-                if let Some(values) = values {
-                    if values.len() != expected_elements.len() {
-                        return Err(TypeError::ArityMismatch {
-                            name: LangItem::Tuple.name().to_string(),
-                            expected: expected_elements.len(),
-                            got: values.len(),
-                        });
-                    }
-                    let actual = values
-                        .iter()
-                        .zip(expected_elements)
-                        .map(|(value, expected)| self.infer_storage_value(value, expected))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map(nominal_tuple_type)?;
-                    self.record_display_construction(expr, expected, true);
-                    self.record_at(expr.source_span()).ty = Some(expected.clone());
-                    return Ok(actual);
-                }
-                self.infer(expr)
-            }
+            // A tuple display is its collector's call at `expected`.
+            _ if tuple_elements(expected).is_some() => match expr.kind {
+                ExprKind::TupleLit(_) => self.infer_in_context(expr, expected, true),
+                _ => self.infer(expr),
+            },
             // A list display is its literal constructor's call at `expected`.
             _ if list_element(expected).is_some() || array_parts(expected).is_some() => {
                 match expr.kind {
@@ -1428,26 +1404,26 @@ impl Checker {
                 })?;
                 self.infer_initializer_list(expr, construction?, &result, true)
             }
-            // A tuple literal types each element by its deduction, a literal
-            // materialized, as upstream's `Tuple.__init__(var *args: *Ts)`
-            // deduces `Ts`.
+            // A tuple display is the call of `Tuple`'s collector, `Tuple(a,
+            // b)`, deducing `Ts` from its elements through ordinary overload
+            // resolution, as upstream's parser emits it.
             ExprKind::TupleLit(elems) => {
-                let tys = elems
-                    .iter()
-                    .map(|e| self.recorded_element_ty(e))
-                    .collect::<Result<Vec<_>, _>>()?;
-                for (value, ty) in elems.iter().zip(&tys) {
-                    // A generic `def` is no runtime value until specialized,
-                    // as the pin reports for a display element.
-                    if super::is_unbound_parametric_function(ty) {
-                        return Err(super::parametric_runtime_closure(ty));
-                    }
-                    self.check_consuming(value, ty, "Tuple display element")?;
-                }
-                let result = mojito_types::types::tuple_type(tys.clone());
-                self.check_tuple_literal_exclusivity(&result, elems, &tys)?;
-                self.record_display_construction(expr, &result, true);
-                Ok(result)
+                let construction = super::initializer_list::derived_construction(
+                    expr,
+                    ExprKind::Call {
+                        name: LangItem::Tuple.linked().to_string(),
+                        param_args: Vec::new(),
+                        args: elems.clone(),
+                        kwargs: Vec::new(),
+                    },
+                );
+                self.spelled_instances
+                    .borrow_mut()
+                    .remove(&construction.source_span());
+                self.forget_respelled(&construction);
+                let ty = self.infer(&construction)?;
+                self.record_spelled_construction(expr, construction, &ty)?;
+                Ok(ty)
             }
             // A walrus types as the destination or the store
             // `register_named_bindings` checked.
@@ -1932,35 +1908,33 @@ impl Checker {
                 mojito_types::types::pack_spread(std::slice::from_ref(*element)).is_some()
             })
         {
+            // A display of another arity is natural, the whole tuple then
+            // converting at its consumer.
             if values.len() != expected_elements.len() {
-                return Err(TypeError::ArityMismatch {
-                    name: LangItem::Tuple.name().to_string(),
-                    expected: expected_elements.len(),
-                    got: values.len(),
-                });
+                return self.infer(expression);
             }
-            for (value, element) in values.iter().zip(expected_elements) {
-                let actual = self.infer_with_expected(value, element, record)?;
-                let compatible = if record {
-                    self.record_implicit_conversion(value, &actual, element)?
-                } else {
-                    self.value_coerces(&actual, element)
-                        || self.implicit_conversion_target(&actual, element)?.is_some()
-                };
-                if !compatible {
+            // Each element is emitted converted to its element type before
+            // the collector's call, which binds the converted values.
+            for (value, element) in values.iter().zip(&expected_elements) {
+                let actual = self.infer_with_expected(value, element, false)?;
+                if !self.value_coerces(&actual, element)
+                    && self.implicit_conversion_target(&actual, element)?.is_none()
+                {
                     return Err(TypeError::TypeMismatch {
                         expected: element.to_string(),
                         found: actual.to_string(),
                         context: "Tuple display element".to_string(),
                     });
                 }
-                self.check_consuming(value, &actual, "Tuple display element")?;
             }
-            self.record_display_construction(expression, expected, record);
-            if record {
-                self.record_at(expression.source_span()).ty = Some(expected.clone());
-            }
-            return Ok(expected.clone());
+            let construction = self
+                .instance_construction(expression, expected, values.clone(), Vec::new())
+                .ok_or_else(|| {
+                    TypeError::InvariantViolation(format!(
+                        "tuple display at '{expected}' has no construction"
+                    ))
+                })?;
+            return self.infer_initializer_list(expression, construction, expected, record);
         }
 
         // A list display at any other type whose struct declares a list
@@ -2161,26 +2135,15 @@ impl Checker {
         Ok(component)
     }
 
-    /// Record the construction display `display` of `target` lowers as, as
-    /// upstream's parser emits it: a tuple display is one call of its
-    /// collector. A list or set display is checked as its literal
-    /// constructor's call ([`Self::display_construction`]), and a
-    /// dictionary display's constructor is recorded by
-    /// [`Self::record_dict_literal_construction`]. Only a `record` pass
-    /// attaches the construction.
+    /// Record the construction a dictionary display `display` of `target`
+    /// lowers as; its constructor is recorded by
+    /// [`Self::record_dict_literal_construction`]. A tuple, list, or set
+    /// display is checked as its constructor's call instead
+    /// ([`Self::display_construction`]). Only a `record` pass attaches the
+    /// construction.
     pub(super) fn record_display_construction(&self, display: &Expr, target: &Ty, record: bool) {
-        let Some((name, _)) = target.kind().as_non_pointer_struct() else {
-            return;
-        };
-        let constructor = dict_elements(target)
-            .is_none()
-            .then(|| self.collector_constructor(name))
-            .flatten();
-        if record {
-            if let Some(constructor) = &constructor {
-                self.record_display_application(&display.source_span(), target, constructor);
-            }
-            self.set_collection_construction(display.source_span(), target, None, constructor);
+        if record && target.kind().as_non_pointer_struct().is_some() {
+            self.set_collection_construction(display.source_span(), target, None, None);
         }
     }
 
@@ -2293,49 +2256,6 @@ impl Checker {
                     )
                 })
             })
-    }
-
-    /// Record the compile-time application the construction of `target` by
-    /// `constructor` a display at `span` lowers as carries, as the written
-    /// construction (`Tuple(a, b)`) records it: the constructed instance's arguments as the struct
-    /// prefix, then the constructor's own.
-    fn record_display_application(&self, span: &SourceSpan, target: &Ty, constructor: &str) {
-        let Some((name, arguments)) = target.kind().as_non_pointer_struct() else {
-            return;
-        };
-        let Some(info) = self.structs.get(name) else {
-            return;
-        };
-        let self_ty = self.self_instance_ty(name);
-        let Some(sig) = info.methods.get("__init__").and_then(|sigs| {
-            sigs.iter().find(|sig| {
-                method_lowered_name(name, "__init__", sig, self_ty.as_ref()) == constructor
-            })
-        }) else {
-            return;
-        };
-        let view = info.view_arguments(arguments);
-        let struct_arguments =
-            super::comptime_validation::positional_pack_arguments(&info.decls(), &view);
-        let own = sig
-            .refined_self
-            .as_ref()
-            .filter(|_| !sig.declared.is_empty())
-            .and_then(|refined| {
-                let own: Vec<ParamDecl> = ParamDecl::argument_binders(&sig.declared)
-                    .cloned()
-                    .collect();
-                self.refined_self_binding(name, &own, refined, target)
-            })
-            .map(|bound| bound.arguments)
-            .unwrap_or_default();
-        self.record_construction_instantiation(
-            span,
-            name,
-            (&info.params, &[]),
-            &sig.declared,
-            (&struct_arguments, &own),
-        );
     }
 
     /// A refined initializer's own parameters `own` (`Array`'s
