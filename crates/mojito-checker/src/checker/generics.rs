@@ -19,6 +19,9 @@ pub(super) fn unify(
     deduce: &dyn Fn(&Ty) -> Ty,
 ) -> Result<(), TypeError> {
     match pattern.kind() {
+        // A `_` in the type the pattern meets leaves the parameter for the
+        // call's arguments to deduce, as upstream's unbound parameter does.
+        TyKind::Param { .. } if *actual.kind() == TyKind::Infer => Ok(()),
         TyKind::Param { binder, .. } => {
             // An argument binds the type it materializes to, as the pin's
             // deduction materializes a `@__nonmaterializable` struct.

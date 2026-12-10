@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3040**.
+Next free ID: **R3042**.
 
 ## Ordered Work
 
@@ -71,26 +71,6 @@ this track's work. Those entries live in `measure` (prices and the
 unexplained first- and second-run rules) and `mojo-shape` (built-ins the pin
 spells as library calls). A session that finds a new price gap files it
 there, never here.
-
-- [ ] **R3037 A `List[_]` or bare `List` display solves `T` by hand
-  before its construction**
-
-  Upstream deduces a `List[_]` display's `T` through its literal
-  constructor's call. Mojito computes it first from the elements
-  (`infer_list_elem` in `infer_with_expected`'s `solved_expected`) and
-  then checks the display at the solved type.
-  - Removing the pre-solve and sending `List[Infer]` through the instance
-    construction fails with "no constructor overload matches": the
-    instance route does not yet solve an `Infer` slot from a variadic
-    collector.
-  - Probe: `var f: List[_] = [4, 5]`, `var g: List = [6, 7, 8]` and `var
-    h: List = ["a", "b"]` print `5 3 a` at the pin and today; they must
-    keep printing it with the pre-solve gone.
-  - Probe: `var c: List = [1, 2.5]` is rejected by both, with different
-    words.
-  - Found while planning R3029 (2026-12-10).
-  - Depends on R3029.
-  - Model: Fable, Not Planned.
 
 - [ ] **R3030 An `Array` display is checked by hand, not as `Array(a, b,
   __list_literal__=None)`**
@@ -9737,6 +9717,45 @@ Track: `divergences`.
     result on `type_carries_loans`.
   - No fixture or library type spells it.
   - Found while landing R2922 (2026-12-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3040 A value at a holed non-collection struct annotation does
+  not solve the hole, where the pin solves it from the value's type**
+
+  `var c: Optional[_] = Optional(1)` is rejected with "cannot infer type
+  parameter 'T' of 'Optional' from the arguments". The pin binds `T` from
+  the initializer's type and prints `1`.
+  - A list or set display's holes are solved by its literal constructor
+    call (R3037), and `var d: List[_] = c^` over a `List[Int]` runs, so
+    the gap is the other struct annotations: the hole is handed to a
+    constructor solve instead of taking the value's own type arguments.
+  - The rejecting route was not traced; the error is one of the
+    constructor-solve `CannotInferTypeParam` sites in `declarations.rs`.
+  - Probe: `var c: Optional[_] = Optional(1)`, and `var c = Optional(1)`
+    then `var d: Optional[_] = c`, print `1` at the pin.
+  - Probe: `var a: Optional[_] = {1}` prints `1` at the pin.
+  - Probe: a user `@fieldwise_init struct W[T: Copyable & Deinitable]`
+    with `var c = W(1)` then `var d: W[_] = c^` prints `1` at the pin.
+  - Found while planning R3037 (2026-12-10).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3041 A `_` nested in a type argument is accepted in an
+  annotation, where the pin rejects it**
+
+  `var x: List[List[_]] = List[List[Int]]()` prints `0` here. The pin
+  rejects the annotation itself: "'List' parameter 'T' has 'AnyType'
+  type, but value has type 'AnyStruct[List[_]]'".
+  - A type argument must be a concrete type at the pin; only a direct
+    hole in the annotated type is solved from the initializer.
+  - `tests/checker_test.rs`
+    `collection_display_holes_solve_through_the_literal_constructor`
+    asserts that `var nested: List[List[_]] = [[1, 2]]` is rejected only
+    through its construction miss; tighten it to the type-level error
+    when this lands.
+  - Probe: `var x: List[List[_]] = List[List[Int]]()` is rejected.
+  - Found while planning R3037 (2026-12-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

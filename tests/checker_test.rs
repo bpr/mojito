@@ -3493,20 +3493,27 @@ fn infers_list_element_type_with_widening() {
 }
 
 #[test]
-fn collection_literal_annotations_solve_only_direct_type_holes() {
+fn collection_display_holes_solve_through_the_literal_constructor() {
     ok_std(
-        "from std.collections.set import Set\nvar inferred_list: List[_] = [1, 2]\nvar bare_list: List = [3, 4]\nvar inferred_set: Set[_] = {1, 2}\nvar inferred_dict: Dict[_, _] = {\"one\": 1}\nvar value_hole: Dict[String, _] = {\"two\": 2}\n",
+        "from std.collections.set import Set\nvar inferred_list: List[_] = [1, 2]\nvar bare_list: List = [3, 4]\nvar first_deduces: List[_] = [1.5, 2]\nvar inferred_set: Set[_] = {1, 2}\nvar first_set: Set[_] = {1.5, 2}\nvar inferred_dict: Dict[_, _] = {\"one\": 1}\nvar value_hole: Dict[String, _] = {\"two\": 2}\n",
     );
 
-    assert!(matches!(
-        err_std("var empty: List[_] = []\n"),
-        TypeError::CannotInferTypeParam { .. }
-    ));
+    let empty = err_std("var empty: List[_] = []\n");
+    assert!(
+        matches!(&empty, TypeError::BadCall { func, reason }
+            if func == "List" && reason.contains("cannot infer type parameter 'T'")),
+        "got {empty:?}"
+    );
+    let converted = err_std("var k: List = [2, Int8(1)]\n");
+    assert!(
+        matches!(&converted, TypeError::BadCall { func, .. } if func == "List"),
+        "got {converted:?}"
+    );
+    // The pin rejects the nested hole at the annotation itself (R3041);
+    // here the display's construction misses.
     let nested = err_std("var nested: List[List[_]] = [[1, 2]]\n");
     assert!(
-        nested.to_string().contains("Infer")
-            || nested.to_string().contains("concrete")
-            || nested.to_string().contains('_'),
+        matches!(&nested, TypeError::BadCall { func, .. } if func == "List"),
         "got {nested:?}"
     );
 }

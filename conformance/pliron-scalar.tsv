@@ -163,6 +163,7 @@ assets/ok/closure_witness_forwards_owned_argument.mojo	-	ineligible	no-scalar-en
 assets/ok/closures.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/codepoint_from_string.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collection_display_default.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/collection_display_hole_deduction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collection_fill_with_raising.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collection_handler_closure_traits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collection_truthiness.mojo	-	ineligible	no-scalar-entry-shape

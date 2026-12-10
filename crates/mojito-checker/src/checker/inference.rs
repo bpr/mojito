@@ -1874,37 +1874,12 @@ impl Checker {
         {
             return self.infer_initializer_list(expression, construction?, expected, record);
         }
-        // Current Mojo solves direct collection-annotation holes from the
-        // literal initializer (`List[_]`, bare `List`, `Dict[String, _]`). The
-        // solve is intentionally shallow: nested holes remain non-concrete.
+        // A hole in a list or set display's contextual type is solved by that
+        // display's literal constructor call, as upstream's is. A dictionary
+        // display's holes are still solved here, ahead of its hand check,
+        // with upstream's first-entry rule; the solve is shallow, so nested
+        // holes remain non-concrete.
         let solved_expected = match (&expression.kind, expected) {
-            (ExprKind::ListLit(values), expected)
-                if list_element(expected).is_some_and(|element| *element == TyKind::Infer) =>
-            {
-                if values.is_empty() {
-                    return Err(TypeError::CannotInferTypeParam {
-                        name: LangItem::List.name().to_string(),
-                        param: "T".to_string(),
-                    });
-                }
-                Some(list_type(self.infer_list_elem(values)?))
-            }
-            (ExprKind::BraceLit(entries), expected)
-                if set_element(expected).is_some_and(|element| *element == TyKind::Infer)
-                    && entries.iter().all(|(_, value)| value.is_none()) =>
-            {
-                if entries.is_empty() {
-                    return Err(TypeError::CannotInferTypeParam {
-                        name: LangItem::Set.name().to_string(),
-                        param: "T".to_string(),
-                    });
-                }
-                let keys = entries
-                    .iter()
-                    .map(|(key, _)| key.clone())
-                    .collect::<Vec<_>>();
-                Some(self.nominal_set(self.infer_list_elem(&keys)?))
-            }
             (ExprKind::BraceLit(entries), expected)
                 if dict_elements(expected).is_some()
                     && (entries.is_empty() || entries.iter().all(|(_, value)| value.is_some())) =>

@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A hole in a list or set display's contextual type (`List[_]`, a bare
+  `List`, `Set[_]`, `Set[_, H]`) is solved by the display's literal
+  constructor call, as at the pin, instead of by merging the elements
+  first. `var a: List[_] = [1.5, 2]` and `var a: Set[_] = {1.5, 2}` now
+  run instead of reporting an ambiguous merge, `var k: List = [2,
+  Int8(1)]` is rejected as the pin rejects it, and a `Set[_, H]` keeps its
+  hasher (R3037).
 - An rvalue bound to a `ref` argument or receiver is lent immutably both
   before and after its hidden slot is materialized, as at the pin. A
   compile-time `Span` over a construction temporary,
