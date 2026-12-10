@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An `@inline(.always)` initializer taking `ref[Self.o]`, applied at an
+  explicit `ImmAnyOrigin` or `MutAnyOrigin`, splices and runs as at the
+  pin: `Named[Int, ImmAnyOrigin]("k", x)` prints `k=5`, where a
+  `ref.make` once got a `Pointer` register and failed MIR verification;
+  a fixture now pins it (R2436).
+
 - Overload resolution ranks each argument a fixed-arity candidate binds to
   a `ref` parameter below a copy into `var` and above the signature
   length, as the pin does: `f(i)` selects `f[T](x: T)` over `f(ref x:

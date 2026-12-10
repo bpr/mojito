@@ -15,6 +15,7 @@ assets/ok/access_beside_live_ref_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/add.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/address_space_constants.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/allocation_tracked_unsafe_ptr.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/always_inline_any_origin_ref_initializer.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_builtin_alias_conversion_fold.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_builtin_arithmetic_fold.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_builtin_comparison_fold.mojo	-	ineligible	no-scalar-entry-shape

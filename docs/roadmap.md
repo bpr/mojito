@@ -224,24 +224,6 @@ stores in R2866–R2874, one entry per slice of
     `Copyable.copy` default first).
   - Model: Fable, Not Planned.
 
-- [ ] **R2436 `inline-parametric` splicing an `@inline(.always)`
-  initializer applied to an explicit `AnyOrigin` gives a `ref.make` a
-  `Pointer` register**
-
-  `Named[Int, ImmAnyOrigin]("k", x)` over a local `x` fails MIR
-  verification with "MakeRef destination has non-reference-capability type
-  Pointer[Int, ImmUnsafeAnyOrigin]", where the pin prints `k=5` for
-  `print(n)`.
-  - The same struct without `@inline(.always)` on its `__init__` runs, and
-    so does `Named[Int, origin_of(x)]`, so the gap is in how the splice
-    substitutes an any-origin argument into the callee's `ref[Self.o]`
-    registers.
-  - Probe: a local copy of the bundled `Named` (`std/format/_utils.mojo`)
-    with `@inline(.always)` on `__init__` fails the same way.
-  - Found while landing R2424 (2026-11-20).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1414 A display's elements are not bound as its literal
   constructor's arguments**
 
