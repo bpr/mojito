@@ -87,7 +87,7 @@ use super::{
     references_and_returns, result_of, retype_reference_results, scoped_declaration, splice_region,
     structured_back_edges,
 };
-use mojito_ast::ast::ArgConvention;
+use mojito_ast::ast::{ArgConvention, PrefixOp};
 use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::{
@@ -102,7 +102,7 @@ use mojito_types::param_expr::{ParamError, ParamExpr, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ArraySize, Ty, TyArg, TyKind, TyRewrite, erase_origins, is_operand_verification_message,
-    is_symbolic, kgen_simd_slots, mentions, rewrite_ty, struct_template, variadic_list_element,
+    is_symbolic, mentions, referenced_binders, rewrite_ty, struct_template, variadic_list_element,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -391,6 +391,7 @@ fn inline_direct_call(
         splice.register_results.push(*allocation);
     }
     let mut blocks = callee.body.clone();
+    mark_spliced_asserts(&mut blocks);
     if let Some((slot, storage)) = error {
         remove_allocation(&mut blocks, slot);
         map[slot.0 as usize] = storage;
@@ -597,6 +598,19 @@ pub(super) fn inline_cost(
                     + exit_flags(&callee.body, error_returns)
             }
         }
+}
+
+/// Mark each `comptime assert` of `block`, a callee's body being spliced,
+/// and of its regions as spliced ([`MirInstr::ComptimeAssert`]).
+fn mark_spliced_asserts(block: &mut MirBlock) {
+    for instruction in &mut block.instrs {
+        if let MirInstr::ComptimeAssert { spliced, .. } = instruction {
+            *spliced = true;
+        }
+        for region in instruction_regions_mut(instruction) {
+            mark_spliced_asserts(region);
+        }
+    }
 }
 
 /// The record of a splice of `generator`, instantiated as `callee`, into
@@ -871,7 +885,7 @@ fn instance<'c>(
             compile_time,
             callables: &callables,
         },
-        declarations,
+        (declarations, caller),
     )
 }
 
@@ -1287,6 +1301,12 @@ fn renumber(block: &mut MirBlock, map: &[Reg]) {
 /// it.
 const NULL_REFERENCE: &str = "null reference";
 
+/// What a `not` costs at the pin: what a spliced `Bool.__invert__`
+/// holds, a `pop.simd.xor` of the operand and a `#kgen.simd<true>`, so
+/// `sinkb(not b)` and `sinkb(~b)` cost the same there, and `sinkb(not (x
+/// != x))` two more than `sinkb(x != x)`, whose `SIMD.__ne__` holds one.
+const NOT_COST: usize = 2;
+
 /// What the instructions of `block`, a body of `callee`, and its regions
 /// cost ([`inline_cost`]), beside `facts`, what the pricing reads of
 /// `callee`'s body, and `constants`, the constant values counted so far.
@@ -1328,7 +1348,7 @@ fn block_cost(
                 {
                     0
                 }
-                MirInstr::ComptimeAssert { value, message } if facts.fresh => {
+                MirInstr::ComptimeAssert { value, message, .. } if facts.fresh => {
                     usize::from(closed_true(value) && !verifier_assert(message.as_ref()))
                 }
                 MirInstr::StackAllocation { dest, .. } if facts.empty_lists.contains(&dest.0) => {
@@ -1342,6 +1362,9 @@ fn block_cost(
                     0
                 }
                 MirInstr::Const { k, .. } => usize::from(constants.insert(format!("{k:?}"))),
+                MirInstr::UnOp {
+                    op: PrefixOp::Not, ..
+                } => NOT_COST,
                 MirInstr::MakeStruct { dest, .. } if variadic_list(callee.0, *dest) => {
                     VARIADIC_LIST_COST
                 }
@@ -1753,30 +1776,44 @@ fn fresh_surcharge(function: &MirFunction) -> usize {
 }
 
 /// What the pin's splice of `generator`, a body generic over compile-time
-/// parameters, holds for rebinding them: one when the body reads a value
-/// whose type names one, or a compile-time value naming one, and two more
-/// when an operation of the body, beside its terminator, reads such a
-/// value. Building an initializer's result through `out_self`, its `out
-/// self` entry register, only reads the value it stores, as upstream's
-/// initializer returns the value it builds. A body reading a
-/// `!kgen.simd` value whose dtype or width names a parameter, a `SIMD`'s
-/// storage over its binders, costs one more, a rule calibrated on the
-/// pin's prices whose upstream operation is not yet known.
+/// parameters, holds for rebinding them, per parameter: one when the body
+/// reads a value whose type names one, or a compile-time value naming
+/// one; one for each entry parameter so typed that an operation of the
+/// body reads, beside its terminator; one when its terminator returns
+/// such a value it computed, not an entry parameter it passes through;
+/// and one when a value it reads has a type naming two or more of them.
+/// Building an initializer's result through `out_self`, its `out self`
+/// entry register, only reads the value it stores, as upstream's
+/// initializer returns the value it builds. A rule read off the pin's
+/// prices of program-defined twins whose upstream operation is not yet
+/// known.
 ///
-/// `return a` over a `nodebug` `g6[dt: DType](a: Scalar[dt])` costs one
-/// more there than its `Float64` twin, `return a * a` three more, a `mut a:
-/// Scalar[dt]` written three more, and an unused parameter nothing; the
-/// `builtin` initializer of a `@__transparent_wrapper` `GW[dt: DType]`
-/// over a `Scalar[dt]` one more than its `Float64` twin, and its twin over
-/// a `!kgen.simd` of its binders two more again.
+/// Over `[dt: DType]`, `return a` costs one more at the pin than its
+/// `Float64` twin, `pop.neg` of `a` three, `pop.mul` of `a` and `b` four
+/// (an unused third parameter nothing), and `pop.cmp` of `a` and `b` to a
+/// `Scalar[DType.bool]` three; each over `[dt, w: SIMDLength]` one more,
+/// as `SIMD`'s own members cost; and the `builtin` initializer of a
+/// `@__transparent_wrapper` `GW[dt: DType]` over a `Scalar[dt]` one more
+/// than its `Float64` twin, its twin storing a `!kgen.simd` of two
+/// binders two more.
 fn binder_rebinds(generator: &MirFunction, out_self: Option<Reg>) -> usize {
     let mut built: HashMap<u32, u32> = out_self.iter().map(|reg| (reg.0, reg.0)).collect();
     result_uses(&generator.body, &mut built, &mut BTreeSet::new());
-    let mut reads = SymbolicReads::default();
+    let mut reads = SymbolicReads {
+        entries: generator
+            .entry_regs
+            .iter()
+            .filter(|reg| Some(**reg) != out_self)
+            .filter(|reg| generator.reg_types.get(&reg.0).is_some_and(is_symbolic))
+            .map(|reg| (reg.0, reg.0))
+            .collect(),
+        ..SymbolicReads::default()
+    };
     symbolic_reads(&generator.body, generator, &built, &mut reads);
-    2 * usize::from(reads.operates)
-        + usize::from(reads.operates || reads.names)
-        + usize::from(reads.storage)
+    usize::from(reads.any)
+        + reads.read_params.len()
+        + usize::from(reads.computed_result)
+        + usize::from(reads.multi_binder)
 }
 
 /// Add to `aliases`, mapping each address register of `block` and its
@@ -1918,20 +1955,25 @@ fn verifier_assert(message: Option<&Const>) -> bool {
 /// What [`symbolic_reads`] found a body to read.
 #[derive(Default)]
 struct SymbolicReads {
-    /// An operation reads a value whose type names a parameter.
-    operates: bool,
-    /// A terminator reads such a value, an operation carries a
-    /// compile-time value naming a parameter, or the body builds its
-    /// initializer result from such a value.
-    names: bool,
-    /// An operation or terminator reads a `!kgen.simd` value whose dtype
-    /// or width names a parameter.
-    storage: bool,
+    /// Each entry register typed over the parameters, the body's
+    /// initializer result aside, and each address derived from one, keyed
+    /// to the entry register it derives from.
+    entries: HashMap<u32, u32>,
+    /// The body reads a value whose type names a parameter, or carries a
+    /// compile-time value naming one.
+    any: bool,
+    /// The entry registers of [`Self::entries`] an operation reads, beside
+    /// its terminator and building the initializer result.
+    read_params: BTreeSet<u32>,
+    /// A terminator returns a value typed over the parameters that the body
+    /// computed, no entry register passed through.
+    computed_result: bool,
+    /// The body reads a value whose type names two or more parameters.
+    multi_binder: bool,
 }
 
 /// Record in `reads` what `block` and its regions, a body of `generator`,
-/// read of registers typed over its compile-time parameters, and of
-/// `!kgen.simd` registers whose dtype or width names one; an access
+/// read of registers typed over its compile-time parameters; an access
 /// through `built`, the initializer result's addresses, only names what
 /// it reads.
 fn symbolic_reads(
@@ -1943,7 +1985,9 @@ fn symbolic_reads(
     let typed =
         |reg: &Reg, holds: fn(&Ty) -> bool| generator.reg_types.get(&reg.0).is_some_and(holds);
     let symbolic = |reg: &Reg| typed(reg, is_symbolic);
-    let storage = |reg: &Reg| typed(reg, symbolic_simd_storage);
+    let multi_binder = |reg: &Reg| {
+        !built.contains_key(&reg.0) && typed(reg, |ty| referenced_binders(ty).len() > 1)
+    };
     for instruction in &block.instrs {
         let mut operands = Vec::new();
         instruction_operand_regs(instruction, &mut operands);
@@ -1956,14 +2000,29 @@ fn symbolic_reads(
             | MirInstr::PopStore { pointer: base, .. } => built.contains_key(&base.0),
             _ => false,
         };
-        let reads_symbolic = operands.iter().any(symbolic);
-        if builds {
-            reads.names |= reads_symbolic;
-        } else {
-            reads.operates |= reads_symbolic;
+        let derived = match instruction {
+            MirInstr::StructGep {
+                dest, container, ..
+            } => Some((dest, container)),
+            MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value } => {
+                Some((dest, value))
+            }
+            _ => None,
+        };
+        reads.any |= operands.iter().any(symbolic);
+        reads.multi_binder |= operands.iter().any(multi_binder);
+        if let Some((dest, base)) = derived
+            && let Some(&entry) = reads.entries.get(&base.0)
+        {
+            reads.entries.insert(dest.0, entry);
+        } else if !builds {
+            let read: Vec<u32> = operands
+                .iter()
+                .filter_map(|reg| reads.entries.get(&reg.0).copied())
+                .collect();
+            reads.read_params.extend(read);
         }
-        reads.storage |= operands.iter().any(storage);
-        reads.names |= match instruction {
+        reads.any |= match instruction {
             MirInstr::ComptimeAssert {
                 value: Const::Param(value),
                 ..
@@ -1979,15 +2038,12 @@ fn symbolic_reads(
         }
     }
     let terminator = terminator_regs(&block.term);
-    reads.names |= terminator.iter().any(symbolic);
-    reads.storage |= terminator.iter().any(storage);
-}
-
-/// Whether `ty` is a `!kgen.simd` whose dtype or width names a
-/// compile-time parameter, a `SIMD`'s storage over its binders.
-fn symbolic_simd_storage(ty: &Ty) -> bool {
-    kgen_simd_slots(ty.kind())
-        .is_some_and(|(dtype, width)| dtype.is_symbolic() || width.is_symbolic())
+    reads.any |= terminator.iter().any(symbolic);
+    reads.multi_binder |= terminator.iter().any(multi_binder);
+    reads.computed_result |= matches!(block.term, MirTerm::Return(_))
+        && terminator.iter().any(|reg| {
+            symbolic(reg) && !generator.entry_regs.contains(reg) && !built.contains_key(&reg.0)
+        });
 }
 
 /// Add to `roots`, mapping each address register of `block` and its

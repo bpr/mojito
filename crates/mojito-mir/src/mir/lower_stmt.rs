@@ -252,7 +252,11 @@ impl<'a> Flatten<'a> {
                     Some(mojito_types::ct::CtValue::Str(text)) => Const::Str(text.clone()),
                     _ => Const::Param(message.clone()),
                 });
-                self.emit(MirInstr::ComptimeAssert { value, message });
+                self.emit(MirInstr::ComptimeAssert {
+                    value,
+                    message,
+                    spliced: false,
+                });
             }
             HirInstr::Loop { label, body } => {
                 let body = self.hir_region(body);

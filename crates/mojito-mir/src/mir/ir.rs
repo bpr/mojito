@@ -3194,6 +3194,13 @@ pub enum MirInstr {
     ComptimeAssert {
         value: Const,
         message: Option<Const>,
+        /// Whether a call graph pass spliced the assertion in with its
+        /// callee's body. A `comptime if` arm that leaves drops it with the
+        /// tail after the op unjudged, as the pin judges only the tail's
+        /// own assertions there: `SIMD.__round__`'s dead `self * exp` at a
+        /// `bool` instance never reports `SIMD.__mul__`'s.
+        #[serde(default)]
+        spliced: bool,
     },
     /// `hlcf.match`: run `cases` in order until one completes. A case
     /// region tests its pattern, binds, and runs its body: a failed test or

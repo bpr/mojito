@@ -5101,14 +5101,17 @@ fn structured_region_ops_and_terminators_reprint() {
         MirInstr::ComptimeAssert {
             value: Const::Bool(true),
             message: None,
+            spliced: false,
         },
         MirInstr::ComptimeAssert {
             value: Const::Param(bool_parameter("$test:flag", 0, "flag")),
             message: Some(Const::Str("positive".to_string())),
+            spliced: true,
         },
         MirInstr::ComptimeAssert {
             value: Const::Bool(false),
             message: Some(Const::Param(int_parameter("$test:msg", 0, "msg"))),
+            spliced: false,
         },
         MirInstr::Match {
             results: vec![Reg(3)],

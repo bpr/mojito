@@ -48,7 +48,7 @@ impl Specializer<'_> {
                 }
                 Ok(Some(0))
             }
-            MirInstr::ComptimeAssert { value, message } => {
+            MirInstr::ComptimeAssert { value, message, .. } => {
                 if self.decide_comptime_test(template, value, bindings)? {
                     block.instrs.remove(index);
                     return Ok(Some(0));
@@ -191,10 +191,19 @@ fn dead_loop_binders(block: &MirBlock, binders: &mut Vec<mojito_types::param_exp
 /// regions, never those under a `comptime if` or `comptime for` the tail
 /// holds, which are never elaborated, nor those of a callee
 /// `inline-parametric` spliced into it, whose dead call the pin never
-/// instantiates.
+/// instantiates, whether its scope is still a loop or was folded into the
+/// tail ([`MirInstr::ComptimeAssert`]'s `spliced`), nor one standing for
+/// a `pop` operation's verifier
+/// ([`mojito_types::types::is_operand_verification_message`]), which
+/// upstream runs only over the operations the instance keeps.
 fn tail_asserts(instructions: &[MirInstr], asserts: &mut Vec<MirInstr>) {
     for instruction in instructions {
         match instruction {
+            MirInstr::ComptimeAssert { spliced: true, .. } => {}
+            MirInstr::ComptimeAssert {
+                message: Some(Const::Str(message)),
+                ..
+            } if mojito_types::types::is_operand_verification_message(message) => {}
             MirInstr::ComptimeAssert { .. } => asserts.push(instruction.clone()),
             MirInstr::ComptimeIf { .. }
             | MirInstr::ComptimeFor { .. }

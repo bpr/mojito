@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `SIMD` member's first `inline-parametric` run now splices its sibling
+  members on `Self`, its own `Self(mlir_value=..)` initializer, and calls
+  on `Self._Mask`, as the pin's does: a value argument that is the
+  caller's own binder binds it to itself. `inline_cost` prices a generic
+  callee's rebinding per parameter an operation reads, plus one for a
+  computed symbolic result and one for a value naming two binders, and a
+  `not` as two operations. So `sinkb(x < x)` costs 20, `x == x` 14, `-x`
+  9, and `x != x` 20, each as at the pin, and four `assets/type_error`
+  twins pin two boundaries. An arm that leaves a `comptime if` no longer
+  judges a spliced callee's assertions in the dead tail
+  (`ComptimeAssert::spliced`, MIR schema 1.274). This also closes R3016
+  (R3017).
+
 - `inline_cost` prices a register-passable initializer's spliced result
   as upstream's first `InlineParametric` holds it, as the value the
   initializer returns: its allocation, field addresses, loads, and stores

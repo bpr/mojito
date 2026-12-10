@@ -66,82 +66,66 @@ MIR's slot ops lower to upstream's stack allocations, GEPs, loads, and
 stores in R2866–R2874, one entry per slice of
 [`docs/memory-lowering-plan.md`](memory-lowering-plan.md).
 
-- [ ] **R3017 `inline_cost` prices a body splicing a `SIMD` comparison
-  one or two above the pin's first run**
-
-  Since R3015, every program-defined twin of a construction prices as at
-  the pin, but a body calling the stdlib comparisons of a `Float64` still
-  prices above it. The rows sit one above for `==` and two above for `<`
-  and `<=`, whether the result is read or not.
-  - Harness: the M/H one (R3009, `docs/architecture.md`'s `inline_cost`
-    paragraph). A plain `@always_inline` `H(x: Float64)` holds m padding
-    `sinkf(x)`, the shape, and `return x`. `M[k]` holds `comptime assert
-    k < 3`, 30 `sinkf(x)`, and `return H(x)`. `gen[n]` returns
-    `M[n](x)`, and `main` prints `gen[5](1.0)`. `M`'s instance failing
-    means the first run admitted `H`, so its price is 32 less the fewest
-    m keeping `H`.
-  - Probes, pin then Mojito: `sinkb(x == x)` 14 and 15, `sinkb(x == 0)`
-    15 and 16, `if x == x: sinkf(x)` 17 and 18, `if x == 0: sinkf(x)` 18
-    and 19.
-  - Probes with the result unread, pin then Mojito: `if x == x: return x`
-    then `return x` 13 and 14, `if x == 0: return x` then `return x` 14
-    and 15.
-  - Probes, pin then Mojito: `sinkb(x < x)` 20 and 22, `sinkb(x <= 0)` 21
-    and 23, `sinkf(-x)` 9 and 10, and a user-spelled
-    `Bool(mlir_value=x.eq(x)._mlir_value)` 9 and 10. `sinkb(x != x)` is 20
-    at both.
-  - Lever: compare the pin's first-run body of `SIMD.__eq__` and
-    `SIMD.__lt__` with `PackageBodies::staged`'s, operation by operation.
-    `binder_rebinds`' `SIMD` storage read (`inline_parametric/splice.rs`)
-    is calibrated, not derived, and is the first suspect.
-  - Found while landing R3015 (2026-12-09).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3018 A callee's own splices count nothing in `inline_cost`, where
-  the pin counts one for some of them**
+  the pin counts one or more for some of them**
 
   R3015 made a callee's nested splices add only their surcharges, which
-  is right for `builtin` wrappers and concrete `nodebug` callees, but
-  bodies whose callee splices a generic member price one or two below the
-  pin. Counting one per nested splice of a generic callee fixes `ncas` and
-  overshoots `c5`, `g5`, `bump5`, and `beq` by one, so the rule is
-  narrower than that.
-  - Harness: R3017's.
-  - Probes one below, pin then Mojito: `return c5(x)` over a `nodebug` `c5(a:
-    Float64): return a * a` 8 and 7, `cbump5(s, x)` over a `nodebug` `a =
-    a + b` 17 and 16, `sinkb(beq(x, x))` over a `nodebug`
-    `Bool(mlir_value=pop.simd.reduce_and(a.eq(b)._mlir_value))` 9 and 8,
-    a generic `nodebug` `gwv(a)` returning `W(rebind[Float64](a)).v` 11
-    and 10, and a `nodebug` `ncas(a)` calling a `nodebug` `cas[1](a)` that
-    holds one `comptime assert` 3 and 2.
-  - Probes two below, pin then Mojito: `sinkf(min(x, x))` 10 and 8,
-    `sinkf(max(x, 1.0))` 20 and 18, `sinkf(x.fma(x, x))` 12 and 10.
-  - Exact twins to keep: `return g5(x)` over a generic `nodebug` `a * a`
-    11, `bump5` 20, `W(W(a).v).v` over a `nodebug` or `builtin` callee 1,
-    and `c6(c6(a))` over a concrete `nodebug` `c6` 1.
+  is right for `builtin` wrappers, concrete `nodebug` callees, and (since
+  R3017 made `SIMD` members splice their own calls) `SIMD`'s operators,
+  but some bodies whose callee splices a generic body still price below
+  the pin.
+  - Harness: the M/H one (R3009, `docs/architecture.md`'s `inline_cost`
+    paragraph), `target/probes/R3017/price.py`.
+  - Probes one below, pin then Mojito: a generic `nodebug` `gwv(a)`
+    returning `W(rebind[Float64](a)).v` 11 and 10, a `nodebug` `ncas(a)`
+    calling a `nodebug` `cas[1](a)` that holds one `comptime assert` 3
+    and 2, `sinkf(min(x, x))` 10 and 9, and `sinkf(x.fma(x, x))` 12 and
+    11.
+  - Probe four below: `sinkf(max(x, 1.0))` 20 and 16. It was 18 before
+    R3017, so the `FloatLiteral` conversion's splices are the place to
+    start.
+  - Exact twins to keep: `return c5(x)` over a `nodebug` `a * a` 8,
+    `cbump5(s, x)` 17, `sinkb(beq(x, x))` 9, `return g5(x)` over a generic
+    `nodebug` `a * a` 11, `bump5` 20, `W(W(a).v).v` over a `builtin`
+    callee 1, and `c6(c6(a))` over a concrete `nodebug` `c6` 1.
   - Lever: `fresh_splice`'s nested surcharge (`inline_parametric/splice.rs`).
   - Found while landing R3015 (2026-12-09).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R3019 A body whose splices leave no operation prices one above the
-  pin's first run**
+- [ ] **R3019 `fresh_surcharge` charges one per splice after a body's
+  first, where the pin's count depends on what the splices leave**
 
-  A plain `@always_inline` `H` holding only padding and `return x` prices
-  one above the pin in the M/H harness, though every row with a spliced
-  operation (`sinkf(W(x).v)`, `sinkf(x * x)`) matches it. So either the
-  pin's count of a body with no live splice is one lower, or its first
-  splice costs one that `fresh_surcharge` leaves out and some other rule
-  makes up.
-  - Harness: R3017's.
-  - Probes, pin then Mojito: `return x` -1 and 0, `sinkf(x)` then `return
-    x` 0 and 1, a `builtin` `_bchk[1]()` holding only two `comptime
-    assert`s -1 and 0, a `builtin` `_dchk[DType.float64]()` likewise -1
-    and 0.
-  - Lever: check against R2057's cleaned calibration before choosing a
-    rule in `inline_cost` (`inline_parametric/splice.rs`).
-  - Found while landing R3015 (2026-12-09).
+  `fresh_surcharge` (`inline_parametric/splice.rs`) charges each splice
+  into a body after its first one. The pin's count is not that: a body
+  with no splice prices one above it, and so does a body whose splices
+  include an initializer that leaves no operation beside one that does.
+  - Harness: the M/H one (R3009), `target/probes/R3017/price.py`.
+  - Probes with no splice, pin then Mojito: `return x` -1 and 0, `sinkf(x)`
+    then `return x` 0 and 1, `sinkb(mkb(x))` over a `@no_inline` `mkb` 1
+    and 2, `sinkb(not mkb(x))` 3 and 4, a `builtin` `_bchk[1]()` holding
+    only two `comptime assert`s -1 and 0, a `builtin`
+    `_dchk[DType.float64]()` likewise -1 and 0.
+  - Probes with a `Bool(mlir_value=..)` splice beside a live one, pin then
+    Mojito: `sinkb(Bool(mlir_value=ceq1(x, x)._mlir_value))` over a
+    concrete `builtin` `ceq1` 4 and 5, the same over a generic `geq1[dt]`
+    7 and 8, over `gneb[dt]` (`pop.cmp<ne>` of one parameter) 6 and 7,
+    over `geq2b[dt, w]` 9 and 10, and `sinkb(Bool(mlir_value=
+    x.eq(x)._mlir_value))` 9 and 10.
+  - Probes with a register-result splice beside a live one, pin then
+    Mojito: `sinkf(W(x).v)` then `sinkf(x * x)` 10 and 11, and the `ceq1`
+    row then `sinkf(x * x)` 14 and 15.
+  - Probes over a concrete `Bool` splice, pin then Mojito: `sinkb(~mkb(x))`
+    3 and 4, and `sinkb(cnot(mkb(x)))` and `sinkb(cinv(mkb(x)))` over
+    `builtin` `not a` and `~a` 3 and 4.
+  - Exact twins to keep: `sinkf(W(x).v)` 1, two of them 3, `sinkf(x * x)`
+    9, two of them 19.
+  - A candidate rule fits every row but the concrete `Bool` ones: the
+    count is the number of splices leaving an operation less one, or,
+    with none, the number of initializer splices less one, so a body with
+    no splice counts -1. Check it against R2057's cleaned calibration
+    before adopting it.
+  - Found while landing R3015 (2026-12-09), widened while landing R3017.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -162,28 +146,6 @@ stores in R2866–R2874, one entry per slice of
   - Found while closing R3009 (2026-12-09).
   - Depends on nothing.
   - Model: Fable, Not Planned.
-
-- [ ] **R3016 A generic `SIMD` member's first `inline-parametric` run
-  keeps its call of a sibling member on `Self`, where the pin's
-  `InlineParametric` splices it**
-
-  `owner_instance`'s arm for a struct at its own parameters reads
-  `as_non_simd_struct`, so `SIMD[dtype, length]` falls to
-  `Owner::Applied`, which `Instantiation::new` refuses
-  (`inline_parametric.rs`).
-  - Probes: `SIMD.__eq__`'s first-run body (`PackageBodies::staged`) keeps
-    its call of `self.eq(rhs)`, and `SIMD.eq` its `Self._Mask(..)`.
-  - Lever: read the owner through `nominal_parts` in that arm. A probe
-    that did so spliced `eq` into `__eq__`, and `sinkb(x == x)`'s price
-    did not move.
-  - Under R3015's rule a callee's own splices add no count, so splicing
-    the sibling inside the member's first run moves its count out of the
-    priced body. Landing this must rerun R3017's and R3018's rows and
-    recalibrate the `SIMD` storage read of `binder_rebinds`
-    (`inline_parametric/splice.rs`).
-  - Found while landing R3011 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3010 A `copy()` at a built-in is no call of upstream's
   `Copyable.copy`, so `inline_cost` prices it unlike the pin**

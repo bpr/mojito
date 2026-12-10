@@ -1222,12 +1222,17 @@ impl Decoder {
                 if self.minor <= 166 {
                     return self.legacy_comptime_assert(value, fields);
                 }
-                self.unknown(fields, &["value", "message"]);
+                self.unknown(fields, &["value", "message", "spliced"]);
                 Some(MirInstr::ComptimeAssert {
                     value: self.req(value, fields, "value", Self::constant)?,
                     message: self.req(value, fields, "message", |d, v| {
                         Some(d.option_value(Some(v)).and_then(|v| d.constant(v)))
                     })?,
+                    spliced: self
+                        .field(fields, "spliced")
+                        .ok()
+                        .and_then(|found| self.boolean(found))
+                        .unwrap_or(false),
                 })
             }
             "match" => Some(MirInstr::Match {
@@ -2036,7 +2041,11 @@ impl Decoder {
             .ok()
             .and_then(|v| self.constant(v));
         let value = written.or_else(|| self.legacy_condition_const(value.span, &cond))?;
-        Some(MirInstr::ComptimeAssert { value, message })
+        Some(MirInstr::ComptimeAssert {
+            value,
+            message,
+            spliced: false,
+        })
     }
 
     /// The `Bool` value constant of the legacy condition `cond`, or an

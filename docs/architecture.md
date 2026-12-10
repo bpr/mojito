@@ -1233,6 +1233,13 @@ it with the instance's `comptime if`s — so an unrolled `comptime for` copy
 decides it at its own index — dropping one that holds and failing the
 instance at one that does not, if the instance reaches it
 (`failure::discharge_comptime_asserts`), as `constraint failed: MESSAGE`.
+A `comptime if` arm that leaves drops the tail after the op unelaborated,
+save the tail's own assertions, which the instance still judges as the pin
+does (R1587), but neither one a call graph pass spliced in with its callee
+(`MirInstr::ComptimeAssert::spliced`), nor one standing for a `pop` op's
+verifier, which the pin runs only over the operations the instance keeps
+(R3017: `SIMD.__round__(ndigits)` at a `bool` instance never judges its
+dead `self * exp`'s spliced `SIMD.__mul__`).
 The message is any compile-time string, as upstream's
 `emitStringExprAsDataToStr` makes it the op's string attribute: the
 checker records the parameter expression it denotes, a t-string being the
@@ -8946,16 +8953,25 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   charges each splice into the body after its first one, beside each
   splice's surcharge: its callee's own fresh splices' surcharges, but not
   their count (R3015: `W(W(a).v).v` over a `builtin` callee costs what
-  one `W` does at the pin); one for a callee generic over a parameter
-  that reads a value it types, three when an operation reads one, and one
-  more when it reads a `!kgen.simd` over its binders, a `SIMD`'s
-  storage, a rule calibrated on the pin's prices whose upstream operation
-  is not yet known; and one per value the callee computes and stores
+  one `W` does at the pin); what rebinding a generic callee's parameters
+  costs (`splice::binder_rebinds`), read per parameter: one when the
+  body reads a value they type, one per entry parameter so typed that an
+  operation reads (not a terminator), one when it returns such a value
+  it computed rather than a parameter it passes through, and one when a
+  value it reads has a type naming two or more of its binders, a rule
+  read off program-defined twins whose upstream operation is not yet
+  known (R3017, over `[dt: DType]`: `return a` costs one more than its
+  `Float64` twin, `pop.neg` of `a` three, `pop.mul` of `a` and `b` four,
+  `pop.cmp` of `a` and `b` to a `Scalar[DType.bool]` three, and each
+  over `[dt, w: SIMDLength]` one more, which is what `SIMD`'s own
+  members cost); and one per value the callee computes and stores
   through a parameter's address. `builtin` callees and initializers pay
   their rebinding too, but an initializer's store through its `out self`
   only reads the value it builds (R3015: a generic `GW[dt]`'s `builtin`
   initializer costs one more than its `Float64` twin, `builtin` `gid[dt]`
-  one more than its concrete twin). A `comptime assert`
+  one more than its concrete twin). A `not` costs two, the `pop.simd.xor`
+  with `true` a spliced `Bool.__invert__` holds (R3017: `sinkb(not
+  b)` and `sinkb(~b)` cost the same at the pin). A `comptime assert`
   the splice closed to `True` costs one, as only the canonicalizer erases
   it, but for one standing for a `pop` verifier; a variable whose address
   only a splice took and dropped, promotable as it stands, costs nothing,
@@ -8998,7 +9014,13 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   The callee's compile-time parameters, its own and its struct's, are
   bound first (`instantiated`), as upstream substitutes the call's
   parameter application through MLIR's `AttrTypeReplacer`: an argument
-  over the caller's binders stays symbolic for the elaborator, a read of a
+  over the caller's binders stays symbolic for the elaborator, a value
+  argument that is a binder's own reference, the binder in scope in the
+  caller (a member of the callee's struct: its own and its struct's
+  binders, `caller_scope`), binds it to itself, so a `SIMD` member's
+  first run splices its sibling members on `Self`, its own
+  `Self(mlir_value=..)` initializer, and calls on `Self._Mask` (`SIMD[
+  DType.bool, Self.length]`), as the pin's does (R3017), a read of a
   value binder (`Self.k` included) becomes its argument as a constant, a
   callable value binder binds to the function the call's register names,
   and a construction of a bound type binder is the bound type's own

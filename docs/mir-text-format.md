@@ -1659,6 +1659,14 @@ counts it, and `inline_cost` prices each end apart from each start. An
 older artifact reads it as `lifetimes`, one end per value. The package
 format moves to `mojito-package 347` (R3006).
 
+Schema 1.274 gives `comptime.assert` the optional `spliced` field
+(`MirInstr::ComptimeAssert::spliced`), written only when `true`: a call
+graph pass spliced the assertion in with its callee's body. A `comptime
+if` arm that leaves drops such an assertion with the tail after the op
+unjudged, as the pin judges only the tail's own assertions there. An
+older artifact reads it as `false`. The package format moves to
+`mojito-package 348` (R3017).
+
 Schema 1.272 gives `pop.stack_allocation` the optional `lifetimes`
 field (`MirInstr::StackAllocation::lifetimes`), written only when it is
 not 1: how many values `CheckLifetimes` brackets in the storage, each by

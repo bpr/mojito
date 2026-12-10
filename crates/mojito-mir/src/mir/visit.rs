@@ -466,7 +466,7 @@ macro_rules! type_visitor {
                     visitor.visit_param_ref(binder)?;
                     visitor.visit_sequence(source)
                 }
-                I::ComptimeAssert { value, message } => {
+                I::ComptimeAssert { value, message, .. } => {
                     visitor.visit_constant(value)?;
                     $helpers::visit_opt_constant(visitor, opt_ref!($($m)? message))
                 }

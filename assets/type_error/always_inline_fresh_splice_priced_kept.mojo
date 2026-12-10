@@ -4,8 +4,9 @@
 # which prices `H` right after its own splices, uncleaned: the splice of
 # `__iadd__`, with `__add__` and the `SIMD` construction already spliced
 # into it, two `comptime assert`s the splice closed, the rebinding of the
-# members' parameters and their reads of `SIMD` storage over them, and the
-# sum it stores through `mut self`, where its cleaned body costs 14. So `H` is inlined into `M`, which then keeps its call from `gen`:
+# members' parameters, priced per parameter an operation reads, and the
+# sum it stores through `mut self`, where its cleaned body costs 14. So
+# `H` is inlined into `M`, which then keeps its call from `gen`:
 # the failed constraint names `M`'s own instance. One `sink(x)` more keeps
 # `H` (`always_inline_fresh_splice_priced_inlined`).
 

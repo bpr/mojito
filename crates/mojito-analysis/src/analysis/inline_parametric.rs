@@ -153,8 +153,9 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// `comptime for` costs one, and each operation of its body five, as the
 /// pin weighs the body it has not yet unrolled. A raising call
 /// costs six beyond its call and the `if` on its flag, and one more when
-/// its result is read; a raise out of the function costs one, and a
-/// raising body with none two, for its error result. An escaping
+/// its result is read; a `not` two, the `pop.simd.xor` with `true` the
+/// pin's `Bool.__invert__` holds; a raise out of the function costs one,
+/// and a raising body with none two, for its error result. An escaping
 /// variable costs two beyond its allocation for the lifetime markers of
 /// each value stored in it, its definition and each reassignment, and
 /// a variadic list or pack a call builds what upstream's call lowering
@@ -170,8 +171,9 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// round's cleanup: each splice into the body after its first costs one,
 /// beside what its callee's own splices cost, which is not their count; a
 /// callee generic over compile-time parameters costs one for reading a
-/// value they type, three for operating on one, and one more for reading
-/// a `SIMD`'s storage over them; a value a callee computes and stores
+/// value they type, one per parameter an operation reads, one for
+/// returning such a value it computed, and one for reading a value whose
+/// type names two of them; a value a callee computes and stores
 /// through a parameter's address one; and a `comptime assert` the splice
 /// closed to `True` one. A variable whose address only a splice took and
 /// dropped costs nothing, as the pin's uncleaned body holds none, and
@@ -973,20 +975,7 @@ fn scoped_declaration<'d>(
     name: &str,
 ) -> Option<&'d MirFunctionDeclaration> {
     let declaration = declarations.function(name)?;
-    let mut caller_scope: Vec<&ParamId> = Vec::new();
-    let mut link = Some(caller);
-    while let Some(current) = link {
-        let scope = declarations.function(current);
-        if let Some(scope) = scope {
-            caller_scope.extend(
-                scope
-                    .argument_binders()
-                    .chain(&scope.region_binders)
-                    .map(ParamDecl::id),
-            );
-        }
-        link = scope.and_then(|scope| scope.enclosing.as_deref());
-    }
+    let caller_scope = caller_scope(declarations, caller);
     let mut link = Some(declaration);
     while let Some(current) = link {
         if !current
@@ -1003,6 +992,32 @@ fn scoped_declaration<'d>(
             .and_then(|name| declarations.function(name));
     }
     Some(declaration)
+}
+
+/// The binders in scope everywhere in `caller`'s body: those of the
+/// regions it, and each declaration it is nested in, is declared in, and
+/// of the struct each is a member of.
+fn caller_scope<'d>(declarations: &'d MirDeclarations, caller: &str) -> Vec<&'d ParamId> {
+    let mut scope = Vec::new();
+    let mut link = Some(caller);
+    while let Some(current) = link {
+        if let Some(structure) = mojito_symbol::symbol::split_method_symbol(current)
+            .and_then(|(owner, _)| declarations.structure(owner))
+        {
+            scope.extend(structure.param_decls.iter().map(ParamDecl::id));
+        }
+        let declaration = declarations.function(current);
+        if let Some(declaration) = declaration {
+            scope.extend(
+                declaration
+                    .argument_binders()
+                    .chain(&declaration.region_binders)
+                    .map(ParamDecl::id),
+            );
+        }
+        link = declaration.and_then(|declaration| declaration.enclosing.as_deref());
+    }
+    scope
 }
 
 /// The struct whose method `callee` is, instantiated at `ty`, the type of
@@ -1043,13 +1058,12 @@ fn owner_instance<'d>(
             .is_some_and(|(owner, _)| owner == template);
     match ty.kind() {
         // `Self` in a body of the struct's own member, the struct at its
-        // own parameters, binds them to themselves: they are the callee's
-        // too.
-        struct_ty
-            if let Some((name, arguments)) = struct_ty.as_non_simd_struct()
-                && name == template
-                && member_of
-                && *arguments == ParamDecl::self_arguments(&structure.param_decls) =>
+        // own parameters (`SIMD[dtype, length]` included), binds them to
+        // themselves: they are the callee's too.
+        _ if let Some((name, arguments)) = nominal_parts(ty)
+            && name == template
+            && member_of
+            && *arguments == *ParamDecl::self_arguments(&structure.param_decls) =>
         {
             Some(Owner::Unbound)
         }
@@ -1074,7 +1088,7 @@ fn instantiated<'c>(
     declaration: &MirFunctionDeclaration,
     owner: Option<&OwnerInstance<'_>>,
     arguments: &Arguments<'_>,
-    declarations: &MirDeclarations,
+    (declarations, caller): (&MirDeclarations, &str),
 ) -> Option<Cow<'c, MirFunction>> {
     if owner.is_none()
         && declaration.argument_binders().next().is_none()
@@ -1088,7 +1102,8 @@ fn instantiated<'c>(
             .is_empty()
             .then_some(Cow::Borrowed(callee));
     }
-    let mut instantiation = Instantiation::new(declaration, owner, arguments, declarations)?;
+    let mut instantiation =
+        Instantiation::new(declaration, owner, arguments, (declarations, caller))?;
     let mut function = callee.clone();
     // A body's `Pointer[mut=m, T, o.unsafe_mut_cast[m]()]` registers take
     // the binder's mutability, as the call's own result type does: an
@@ -1558,8 +1573,19 @@ impl<'d> Instantiation<'d> {
         declaration: &MirFunctionDeclaration,
         owner: Option<&OwnerInstance<'_>>,
         arguments: &Arguments<'_>,
-        declarations: &'d MirDeclarations,
+        (declarations, caller): (&'d MirDeclarations, &str),
     ) -> Option<Self> {
+        let caller_scope = caller_scope(declarations, caller);
+        // An argument that is the binder's own reference, where the binder
+        // is in scope in the caller, names the caller's binder: the caller
+        // is a member of the callee's struct, at its own parameters or at
+        // another instance keeping one of them (`SIMD[DType.bool, length]`
+        // in a `SIMD` member). The binding is the identity, as upstream's
+        // substitution of a declaration's parameters by references to
+        // themselves is, so the body keeps naming it.
+        let identity = |decl: &ParamDecl, argument: &TyArg| {
+            argument.leaves_open(decl) && caller_scope.contains(&decl.id())
+        };
         let decls = &declaration.argument_view();
         let covered = owner.map_or(0, |owner| restated_owner_binders(&owner.decls, decls));
         let own = &decls[covered..];
@@ -1615,6 +1641,9 @@ impl<'d> Instantiation<'d> {
                 }
             }
             for (decl, argument) in owner.decls.iter().zip(owner_arguments.iter()) {
+                if identity(decl, argument) {
+                    continue;
+                }
                 match instantiation.bind(decl, argument, None)? {
                     Bound::Value(value)
                         if !owner.fields.iter().any(|(field, _)| field == decl.name()) =>
@@ -1627,6 +1656,9 @@ impl<'d> Instantiation<'d> {
             }
         }
         for (decl, (argument, callable)) in own.iter().zip(own_arguments) {
+            if identity(decl, argument) {
+                continue;
+            }
             instantiation.bind(decl, argument, *callable)?;
         }
         for (decl, argument) in &mutabilities {

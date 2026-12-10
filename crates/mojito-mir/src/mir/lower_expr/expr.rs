@@ -72,6 +72,7 @@ impl<'a> Flatten<'a> {
             self.emit(MirInstr::ComptimeAssert {
                 value,
                 message: Some(Const::Str(message.to_owned())),
+                spliced: false,
             });
         }
         if let Some(value) = self

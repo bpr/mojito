@@ -1889,13 +1889,20 @@ fn instruction_value(instruction: &MirInstr) -> String {
             ]);
             record(tag, &fields)
         }
-        MirInstr::ComptimeAssert { value, message } => record(
-            tag,
-            &[
+        MirInstr::ComptimeAssert {
+            value,
+            message,
+            spliced,
+        } => {
+            let mut fields = vec![
                 ("value", const_value(value)),
                 ("message", option(message.as_ref().map(const_value))),
-            ],
-        ),
+            ];
+            if *spliced {
+                fields.push(("spliced", "true".into()));
+            }
+            record(tag, &fields)
+        }
         MirInstr::Match {
             results,
             cases,
