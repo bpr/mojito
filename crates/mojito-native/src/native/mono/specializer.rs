@@ -106,8 +106,7 @@ impl<'a> Specializer<'a> {
             .declarations
             .imported
             .as_ref()
-            .map(mojito_mir::mir::link::ImportedDeclarations::failures)
-            .unwrap_or_default();
+            .map_or_default(mojito_mir::mir::link::ImportedDeclarations::failures);
         if !failures.is_empty() {
             return Err(MonoError {
                 kind: MonoErrorKind::Decode,
@@ -692,8 +691,7 @@ impl<'a> Specializer<'a> {
                 let decls = self
                     .structs
                     .get(owner_template.as_str())
-                    .map(|owner| owner.param_decls.as_slice())
-                    .unwrap_or_default();
+                    .map_or_default(|owner| owner.param_decls.as_slice());
                 arguments = ParamDecl::instance_binders(decls)
                     .filter(|decl| !removed.contains(decl.id()))
                     .map(|decl| owner_argument(decl, decls, &bindings, template))
@@ -720,8 +718,7 @@ impl<'a> Specializer<'a> {
                 let decls = self
                     .structs
                     .get(owner_template.as_str())
-                    .map(|owner| owner.param_decls.as_slice())
-                    .unwrap_or_default();
+                    .map_or_default(|owner| owner.param_decls.as_slice());
                 arguments = ParamDecl::instance_binders(decls)
                     .map(|decl| owner_argument(decl, decls, &bindings, template))
                     .chain(arguments.into_iter().map(Ok))
@@ -2144,8 +2141,7 @@ impl<'a> Specializer<'a> {
         }
         let owner = mojito_symbol::symbol::split_method_symbol(root)
             .and_then(|(owner, _)| self.structs.get(owner))
-            .map(|owner| owner.argument_view().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|owner| owner.argument_view().into_owned());
         let mut scope: Vec<ParamDecl> = self
             .trait_owner_binders(function)
             .unwrap_or_default()
@@ -3648,13 +3644,12 @@ impl<'a> Specializer<'a> {
                 instruction,
                 &self.source.declarations,
             )
-            .map(|call| {
+            .map_or_default(|call| {
                 call.operands
                     .iter()
                     .map(|operand| operand.by_address.is_some())
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
         )
     }
     /// Whether the instance `name` is of a method taking a receiver.

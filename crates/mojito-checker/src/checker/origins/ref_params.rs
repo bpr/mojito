@@ -288,15 +288,14 @@ impl Checker {
             .transfer_frames
             .borrow()
             .last()
-            .map(|frame| {
+            .map_or_default(|frame| {
                 frame
                     .param_owners
                     .iter()
                     .copied()
                     .chain(frame.self_owner)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         self.clause_binders_at_parameters(origin, owners)
     }
 
@@ -616,8 +615,7 @@ impl Checker {
                     Some(handle) if let Some(reference) = handle.pointer_or_lit_ref() => reference
                         .origin
                         .pointer_loan_origin()
-                        .map(|origin| vec![origin])
-                        .unwrap_or_default(),
+                        .map_or_default(|origin| vec![origin]),
                     Some(TyKind::Func(_) | TyKind::GenericFunc(_)) => self
                         .capture_origins_in_type(found.expect("matched a callable"))
                         .into_iter()
@@ -630,8 +628,7 @@ impl Checker {
                         .collect(),
                     _ => self
                         .lookup_reference_parameter(name)
-                        .map(|reference| vec![reference.origin])
-                        .unwrap_or_default(),
+                        .map_or_default(|reference| vec![reference.origin]),
                 }
             }
             ExprKind::Member { object, field } => {
@@ -641,8 +638,7 @@ impl Checker {
                 let aggregate = self.aggregate_origins(object);
                 if aggregate.is_empty() {
                     self.infer_reference_value(expression)
-                        .map(|reference| vec![reference.origin])
-                        .unwrap_or_default()
+                        .map_or_default(|reference| vec![reference.origin])
                 } else {
                     aggregate
                 }

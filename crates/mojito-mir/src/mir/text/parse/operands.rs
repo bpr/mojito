@@ -202,14 +202,12 @@ impl Decoder {
 
     pub(super) fn places_option(&mut self, value: &Value) -> Vec<Option<MirPlace>> {
         self.list(value)
-            .map(|values| values.iter().map(|v| self.option_place(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|values| values.iter().map(|v| self.option_place(v)).collect())
     }
 
     pub(super) fn loans(&mut self, value: &Value) -> Vec<MirLoan> {
         self.list(value)
-            .map(|values| values.iter().filter_map(|v| self.loan(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|values| values.iter().filter_map(|v| self.loan(v)).collect())
     }
 
     pub(super) fn loan(&mut self, value: &Value) -> Option<MirLoan> {
@@ -248,14 +246,12 @@ impl Decoder {
     }
 
     pub(super) fn mir_capture_accesses(&mut self, value: &Value) -> Vec<MirCaptureAccess> {
-        self.list(value)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|v| self.mir_capture_access(v))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.list(value).map_or_default(|values| {
+            values
+                .iter()
+                .filter_map(|v| self.mir_capture_access(v))
+                .collect()
+        })
     }
 
     pub(super) fn mir_capture_access(&mut self, value: &Value) -> Option<MirCaptureAccess> {
@@ -268,14 +264,12 @@ impl Decoder {
     }
 
     pub(super) fn mir_param_args(&mut self, value: &Value) -> Vec<MirParamArg> {
-        self.list(value)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|v| self.mir_param_arg(v))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.list(value).map_or_default(|values| {
+            values
+                .iter()
+                .filter_map(|v| self.mir_param_arg(v))
+                .collect()
+        })
     }
 
     pub(super) fn mir_param_arg(&mut self, value: &Value) -> Option<MirParamArg> {
@@ -310,14 +304,12 @@ impl Decoder {
     }
 
     pub(super) fn subscript_args(&mut self, value: &Value) -> Vec<MirSubscriptArg> {
-        self.list(value)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|v| self.subscript_arg(v))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.list(value).map_or_default(|values| {
+            values
+                .iter()
+                .filter_map(|v| self.subscript_arg(v))
+                .collect()
+        })
     }
 
     pub(super) fn subscript_arg(&mut self, value: &Value) -> Option<MirSubscriptArg> {
@@ -374,8 +366,7 @@ impl Decoder {
         let instantiated_args = self
             .field(fields, "instantiated_args")
             .ok()
-            .map(|found| self.ty_args(found))
-            .unwrap_or_default();
+            .map_or_default(|found| self.ty_args(found));
         self.unknown(
             fields,
             &[
@@ -411,14 +402,12 @@ impl Decoder {
     }
 
     pub(super) fn call_arguments(&mut self, value: &Value) -> Vec<CheckedCallArgument> {
-        self.list(value)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|v| self.call_argument(v))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.list(value).map_or_default(|values| {
+            values
+                .iter()
+                .filter_map(|v| self.call_argument(v))
+                .collect()
+        })
     }
 
     pub(super) fn call_argument(&mut self, value: &Value) -> Option<CheckedCallArgument> {
@@ -557,8 +546,7 @@ impl Decoder {
 
     pub(super) fn regs(&mut self, value: &Value) -> Vec<Reg> {
         self.list(value)
-            .map(|values| values.iter().filter_map(|v| self.reg(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|values| values.iter().filter_map(|v| self.reg(v)).collect())
     }
 
     pub(super) fn option_reg(&mut self, value: &Value) -> Option<Reg> {

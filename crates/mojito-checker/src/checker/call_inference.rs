@@ -1318,8 +1318,7 @@ impl Checker {
                         .function_symbol_signature(&function.symbol)
                         .as_ref()
                         .and_then(Ty::as_generic_func)
-                        .map(|generic| generic.decls.clone())
-                        .unwrap_or_default();
+                        .map_or_default(|generic| generic.decls.clone());
                     contract.instantiated_args.clone_from(&arguments);
                 }
             }
@@ -2426,10 +2425,10 @@ impl Checker {
                 (ParamDecl::Type { .. }, TyArg::Ty(ty)) => {
                     values.push(CtValue::Type(ty.clone()));
                 }
-                (ParamDecl::Value { .. }, TyArg::Val(_)) => match argument.as_value() {
-                    Some(value) => values.push(value.clone()),
-                    None => return None,
-                },
+                (ParamDecl::Value { .. }, TyArg::Val(_)) => {
+                    let value = argument.as_value()?;
+                    values.push(value.clone());
+                }
                 _ => return None,
             }
         }

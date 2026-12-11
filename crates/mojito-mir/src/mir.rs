@@ -1442,8 +1442,7 @@ pub fn lower_unit(
                         module: node.module.clone(),
                         declaration: declaration.name.clone(),
                     })
-                    .map(<[ParamDecl]>::to_vec)
-                    .unwrap_or_default();
+                    .map_or_default(<[ParamDecl]>::to_vec);
                 lower_fieldwise_constructor(declaration, &parameters, functions, declarations);
             }
         }
@@ -1518,8 +1517,7 @@ pub fn lower_unit(
                         module: node.module.clone(),
                         declaration: declaration.name.clone(),
                     })
-                    .map(<[ParamDecl]>::to_vec)
-                    .unwrap_or_default();
+                    .map_or_default(<[ParamDecl]>::to_vec);
                 lower_synthesized_member(
                     (&declaration.name, &parameters),
                     &fields,
@@ -2309,8 +2307,7 @@ fn struct_declaration(
                 module: s.module.clone(),
                 declaration: name.clone(),
             })
-            .map(<[ParamDecl]>::to_vec)
-            .unwrap_or_default(),
+            .map_or_default(<[ParamDecl]>::to_vec),
         explicit_destructors: checked
             .struct_destructors()
             .get(name)
@@ -2754,8 +2751,7 @@ fn lower_struct_member<P: DeclaredParam>(
                 module,
                 declaration: name.to_string(),
             })
-            .map(<[ParamDecl]>::to_vec)
-            .unwrap_or_default();
+            .map_or_default(<[ParamDecl]>::to_vec);
         param_decls = struct_decls.into_iter().chain(param_decls).collect();
     }
     let struct_declared = &structure.binders();
@@ -2999,8 +2995,7 @@ impl<'a> StructLowering<'a> {
                 module: self.module.cloned(),
                 declaration: self.name.to_string(),
             })
-            .map(<[ParamDecl]>::to_vec)
-            .unwrap_or_default()
+            .map_or_default(<[ParamDecl]>::to_vec)
     }
 }
 
@@ -5502,8 +5497,7 @@ fn lower_cfg_nested(
         let prologue = captures
             .storage
             .as_ref()
-            .map(|storage| fl.capture_storage_prologue(storage))
-            .unwrap_or_default();
+            .map_or_default(|storage| fl.capture_storage_prologue(storage));
         fl.f.body = fl.hir_region(&cfg.root);
         fl.f.body.instrs.splice(0..0, prologue);
         fl.f.n_regs = fl.next_reg;
@@ -6176,8 +6170,7 @@ fn member_defaults(
             }) if arguments.is_empty() => {
                 let binders = declarations
                     .function(function)
-                    .map(|thunk| thunk.application_view())
-                    .unwrap_or_default();
+                    .map_or_default(|thunk| thunk.application_view());
                 let arguments = binders
                     .iter()
                     .map(|binder| {

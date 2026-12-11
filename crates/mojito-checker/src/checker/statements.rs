@@ -5358,8 +5358,7 @@ fn closure_call_method(
         declared: contract
             .kind()
             .as_generic_func()
-            .map(|generic| generic.decls.clone())
-            .unwrap_or_default(),
+            .map_or_default(|generic| generic.decls.clone()),
         names: func.names.clone(),
         required: func.required.clone(),
         defaults: func

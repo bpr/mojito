@@ -71,9 +71,7 @@ impl CollectorParams {
     /// not declare.
     pub fn of<'a>(structure: impl Fn(&str) -> Option<&'a [ParamDecl]>) -> Self {
         let params = |item: mojito_ast::lang_items::LangItem| {
-            structure(item.linked())
-                .map(<[ParamDecl]>::to_vec)
-                .unwrap_or_default()
+            structure(item.linked()).map_or_default(<[ParamDecl]>::to_vec)
         };
         Self {
             list: params(mojito_ast::lang_items::LangItem::VariadicList),

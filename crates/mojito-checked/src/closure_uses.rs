@@ -417,8 +417,7 @@ impl CheckedProgram {
                 module: module.clone(),
                 declaration: declaration.to_string(),
             })
-            .map(ParamDecl::argument_decls)
-            .unwrap_or_default()
+            .map_or_default(ParamDecl::argument_decls)
         };
         match unit {
             LoweringUnit::Function { root } => {

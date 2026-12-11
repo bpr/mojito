@@ -667,8 +667,7 @@ impl<'a> Flatten<'a> {
         let instantiated_args = literal
             .kind()
             .as_non_simd_struct()
-            .map(|(_, text)| text.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_, text)| text.clone());
         let nominal = self.fresh_typed(
             e.location(),
             None,

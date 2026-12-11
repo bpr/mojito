@@ -136,18 +136,15 @@ impl Decoder {
     }
     pub(super) fn types(&mut self, value: &Value) -> Vec<Ty> {
         self.list(value)
-            .map(|v| v.iter().filter_map(|v| self.ty(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|v| v.iter().filter_map(|v| self.ty(v)).collect())
     }
     pub(super) fn strings(&mut self, value: &Value) -> Vec<String> {
         self.list(value)
-            .map(|v| v.iter().filter_map(|v| self.symbol(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|v| v.iter().filter_map(|v| self.symbol(v)).collect())
     }
     pub(super) fn bools(&mut self, value: &Value) -> Vec<bool> {
         self.list(value)
-            .map(|v| v.iter().filter_map(|v| self.boolean(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|v| v.iter().filter_map(|v| self.boolean(v)).collect())
     }
     pub(super) fn option_ty(&mut self, value: Option<&Value>) -> Option<Ty> {
         self.option_value(value).and_then(|v| self.ty(v))

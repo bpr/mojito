@@ -146,8 +146,7 @@ impl Checker {
         let candidates: Vec<_> = info
             .methods
             .get(method)
-            .map(|sigs| sigs.iter().filter(|sig| sig.ref_return.is_some()).collect())
-            .unwrap_or_default();
+            .map_or_default(|sigs| sigs.iter().filter(|sig| sig.ref_return.is_some()).collect());
         let [callee] = candidates.as_slice() else {
             return Err(TypeError::Unsupported(format!(
                 "a delegated-call origin expression requires exactly one \
@@ -1177,7 +1176,7 @@ pub(in crate::checker) fn origin_construction(
     })?;
     let node = |kind| Expr {
         source: at.and_then(|at| at.source.clone()),
-        ..Expr::new(kind, at.map(|at| at.span).unwrap_or_default())
+        ..Expr::new(kind, at.map_or_default(|at| at.span))
     };
     let attribute = node(ExprKind::Index {
         object: Box::new(node(ExprKind::Identifier("__mlir_attr".to_string()))),

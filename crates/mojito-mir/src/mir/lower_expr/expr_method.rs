@@ -337,8 +337,7 @@ impl<'a> Flatten<'a> {
         // explicit `method[...]` value arguments to lower.
         let param_decls = call
             .call_contract()
-            .map(|contract| contract.param_decls)
-            .unwrap_or_default();
+            .map_or_default(|contract| contract.param_decls);
         // A value parameter the call leaves to inference travels in its
         // solved arguments, as a generic `def`'s does; a per-call clone has
         // baked every parameter and takes none.

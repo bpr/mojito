@@ -449,10 +449,7 @@ impl Checker {
                     // Compose the actual's own interior path with the
                     // effect's: `feed(t.a, ...)` storing into its param's
                     // `.items` lands at `t.a.items`.
-                    let mut path = self
-                        .origin_place(expr)
-                        .map(|place| place.path)
-                        .unwrap_or_default();
+                    let mut path = self.origin_place(expr).map_or_default(|place| place.path);
                     path.extend(effect_path.iter().cloned());
                     (
                         place_root_name(expr).and_then(|root| self.lookup_owner(root)),
@@ -738,8 +735,7 @@ impl Checker {
         // effect, so call sites can install domain-precise loans.
         let dest_path = self
             .origin_place(place)
-            .map(|destination| destination.path)
-            .unwrap_or_default();
+            .map_or_default(|destination| destination.path);
         let dest = if Some(owner) == frame.self_owner {
             SigOrigin::Self_
         } else if let Some(index) = frame

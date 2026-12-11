@@ -1,6 +1,6 @@
 # Minimum Supported Rust Version (MSRV)
 # Prevents Clippy from suggesting fixes that require newer Rust features
-msrv = "1.96.1"
+msrv = "1.100.1"
 
 # Code Complexity and Sizes
 cognitive-complexity-threshold = 45       # Max cognitive complexity score before warning

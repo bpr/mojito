@@ -3388,8 +3388,7 @@ impl Checker {
         let struct_names: HashSet<&str> = self
             .nominal_struct(base)
             .and_then(|(struct_name, _)| self.structs.get(struct_name))
-            .map(|info| info.params.iter().map(ParamDecl::name).collect())
-            .unwrap_or_default();
+            .map_or_default(|info| info.params.iter().map(ParamDecl::name).collect());
         let mut origins = HashMap::new();
         let mut supplied = HashSet::new();
         for (index, (param, arg)) in member.params.iter().zip(args).enumerate() {

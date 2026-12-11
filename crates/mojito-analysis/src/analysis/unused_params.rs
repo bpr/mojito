@@ -220,18 +220,16 @@ pub fn remove_unused_params(
             let callee_removals = |callee: &str| removals.get(callee).copied();
             let nested_removals = |body: &str| nested.get(body).copied();
             let unread = |body: &MirFunction| {
-                declaration
-                    .map(|declaration| {
-                        unread_parameters_of(
-                            name,
-                            body,
-                            declaration,
-                            declarations,
-                            &nested_removals,
-                            &callee_removals,
-                        )
-                    })
-                    .unwrap_or_default()
+                declaration.map_or_default(|declaration| {
+                    unread_parameters_of(
+                        name,
+                        body,
+                        declaration,
+                        declarations,
+                        &nested_removals,
+                        &callee_removals,
+                    )
+                })
             };
             let view = without_removed_forwards(name, body, declarations, &callee_removals);
             let (unread, mut discounted): (_, Vec<(String, Vec<ParamId>)>) = match &view {

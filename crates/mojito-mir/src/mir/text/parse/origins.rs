@@ -6,8 +6,7 @@ use super::*;
 impl Decoder {
     pub(super) fn origin_path(&mut self, value: &Value) -> Vec<OriginSeg> {
         self.list(value)
-            .map(|values| values.iter().filter_map(|v| self.origin_seg(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|values| values.iter().filter_map(|v| self.origin_seg(v)).collect())
     }
 
     pub(super) fn origin_seg(&mut self, value: &Value) -> Option<OriginSeg> {
@@ -66,15 +65,12 @@ impl Decoder {
                 "origin_of_param" => self.uint32(inner).map(|v| Origin::Of(OriginParamId(v))),
                 "origin_immutable" => self.origin(inner).map(Origin::immutable),
                 "origin_union" => {
-                    let members = self
-                        .list(inner)
-                        .map(|values| {
-                            values
-                                .iter()
-                                .filter_map(|v| self.origin(v))
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
+                    let members = self.list(inner).map_or_default(|values| {
+                        values
+                            .iter()
+                            .filter_map(|v| self.origin(v))
+                            .collect::<Vec<_>>()
+                    });
                     Some(Origin::union(members))
                 }
                 other => {
@@ -264,14 +260,12 @@ impl Decoder {
     }
 
     pub(super) fn ref_sigs(&mut self, value: &Value) -> Vec<Option<RefSig>> {
-        self.list(value)
-            .map(|values| {
-                values
-                    .iter()
-                    .map(|v| self.option_value(Some(v)).and_then(|v| self.ref_sig(v)))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.list(value).map_or_default(|values| {
+            values
+                .iter()
+                .map(|v| self.option_value(Some(v)).and_then(|v| self.ref_sig(v)))
+                .collect()
+        })
     }
 
     pub(super) fn ref_sig(&mut self, value: &Value) -> Option<RefSig> {
@@ -297,15 +291,12 @@ impl Decoder {
                 "sig_bound" => self.origin(inner).map(SigOrigin::Bound),
                 "sig_carried" => self.ty(inner).map(SigOrigin::Carried),
                 "sig_union" => {
-                    let members = self
-                        .list(inner)
-                        .map(|values| {
-                            values
-                                .iter()
-                                .filter_map(|v| self.sig_origin(v))
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
+                    let members = self.list(inner).map_or_default(|values| {
+                        values
+                            .iter()
+                            .filter_map(|v| self.sig_origin(v))
+                            .collect::<Vec<_>>()
+                    });
                     Some(SigOrigin::Union(members))
                 }
                 other => {
@@ -432,13 +423,11 @@ impl Decoder {
     }
 
     pub(super) fn conventions(&mut self, value: &Value) -> Vec<Option<ArgConvention>> {
-        self.list(value)
-            .map(|values| {
-                values
-                    .iter()
-                    .map(|v| self.option_value(Some(v)).and_then(|v| self.convention(v)))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.list(value).map_or_default(|values| {
+            values
+                .iter()
+                .map(|v| self.option_value(Some(v)).and_then(|v| self.convention(v)))
+                .collect()
+        })
     }
 }

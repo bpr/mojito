@@ -727,8 +727,7 @@ impl Checker {
                 .structs
                 .get(name)
                 .and_then(|info| info.explicit_destroy_message.clone())
-                .map(|message| format!(" ({message})"))
-                .unwrap_or_default(),
+                .map_or_default(|message| format!(" ({message})")),
             _ => String::new(),
         }
     }

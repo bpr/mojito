@@ -81,13 +81,12 @@ impl Decoder {
             .field(fields, "traits")
             .ok()
             .and_then(|value| self.list(value).ok())
-            .map(|values| {
+            .map_or_default(|values| {
                 values
                     .iter()
                     .filter_map(|value| self.trait_declaration(value))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         self.unknown(
             fields,
             &[
@@ -220,14 +219,12 @@ impl Decoder {
     }
 
     pub(super) fn struct_declarations(&mut self, value: &Value) -> Vec<MirStructDeclaration> {
-        self.list(value)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|v| self.struct_declaration(v))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.list(value).map_or_default(|values| {
+            values
+                .iter()
+                .filter_map(|v| self.struct_declaration(v))
+                .collect()
+        })
     }
 
     pub(super) fn struct_declaration(&mut self, value: &Value) -> Option<MirStructDeclaration> {
@@ -323,7 +320,7 @@ impl Decoder {
             .field(fields, "explicit_destroy_fields")
             .ok()
             .and_then(|entries| self.list(entries).ok())
-            .map(|entries| {
+            .map_or_default(|entries| {
                 entries
                     .iter()
                     .filter_map(|entry| {
@@ -334,8 +331,7 @@ impl Decoder {
                         Some((name?, owner?))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let explicit_destroy = explicit_destroy_message.map(|message| {
             mojito_checked::declaration::ExplicitDestroyObligation {
                 message,
@@ -352,7 +348,7 @@ impl Decoder {
             .field(fields, "associated_types")
             .ok()
             .and_then(|members| self.list(members).ok())
-            .map(|members| {
+            .map_or_default(|members| {
                 members
                     .iter()
                     .filter_map(|member| {
@@ -363,27 +359,25 @@ impl Decoder {
                         Some((name?, ty?))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         // Schema 1.46 carries the parameterized members; an older artifact
         // has none.
         let parameterized_associated_types = self
             .field(fields, "parameterized_associated_types")
             .ok()
             .and_then(|members| self.list(members).ok())
-            .map(|members| {
+            .map_or_default(|members| {
                 members
                     .iter()
                     .filter_map(|member| self.parameterized_associated_type(member))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         // Schema 1.36 carries the value members; an older artifact has none.
         let associated_values = self
             .field(fields, "associated_values")
             .ok()
             .and_then(|members| self.list(members).ok())
-            .map(|members| {
+            .map_or_default(|members| {
                 members
                     .iter()
                     .filter_map(|member| {
@@ -394,15 +388,14 @@ impl Decoder {
                         Some((name?, value?))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         // Schema 1.80 carries the parameterized value members; an older
         // artifact, or a struct that declares none, has none.
         let parameterized_associated_values = self
             .field(fields, "parameterized_associated_values")
             .ok()
             .and_then(|members| self.list(members).ok())
-            .map(|members| {
+            .map_or_default(|members| {
                 members
                     .iter()
                     .filter_map(|member| {
@@ -421,15 +414,14 @@ impl Decoder {
                         })
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         // Schema 1.65 carries the member table; an artifact without one
         // owns no lifecycle member.
         let members = self
             .field(fields, "members")
             .ok()
             .and_then(|entries| self.list(entries).ok())
-            .map(|entries| {
+            .map_or_default(|entries| {
                 entries
                     .iter()
                     .filter_map(|entry| {
@@ -443,8 +435,7 @@ impl Decoder {
                         })
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         // Schema 1.89 carries the witness tables; an older artifact, or a
         // struct that declares no conformance with method requirements, has
         // none.
@@ -452,13 +443,12 @@ impl Decoder {
             .field(fields, "witness_tables")
             .ok()
             .and_then(|tables| self.list(tables).ok())
-            .map(|tables| {
+            .map_or_default(|tables| {
                 tables
                     .iter()
                     .filter_map(|table| self.witness_table(table))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         // Schema 1.225 through 1.240 name the fields declared `ref`, and an
         // older artifact's are the fields the `ref` type tag types. Schema
         // 1.241 removed the `ref` field, which upstream has no form of, and
@@ -470,8 +460,7 @@ impl Decoder {
             self.field(fields, "ref_fields")
                 .ok()
                 .and_then(|names| self.list(names).ok())
-                .map(|names| names.iter().filter_map(|name| self.symbol(name)).collect())
-                .unwrap_or_default()
+                .map_or_default(|names| names.iter().filter_map(|name| self.symbol(name)).collect())
         } else {
             Vec::new()
         };
@@ -704,14 +693,12 @@ impl Decoder {
     }
 
     pub(super) fn function_declarations(&mut self, value: &Value) -> Vec<MirFunctionDeclaration> {
-        self.list(value)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|v| self.function_declaration(v))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.list(value).map_or_default(|values| {
+            values
+                .iter()
+                .filter_map(|v| self.function_declaration(v))
+                .collect()
+        })
     }
 
     pub(super) fn function_declaration(&mut self, value: &Value) -> Option<MirFunctionDeclaration> {
@@ -720,16 +707,12 @@ impl Decoder {
         let param_names = self.req(value, fields, "param_names", |d, v| Some(d.strings(v)))?;
         let param_types = self.req(value, fields, "param_types", |d, v| Some(d.types(v)))?;
         let defaults = self.req(value, fields, "defaults", |d, v| {
-            Some(
-                d.list(v)
-                    .map(|values| {
-                        values
-                            .iter()
-                            .map(|v| d.option_value(Some(v)).and_then(|v| d.checked_const(v)))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-            )
+            Some(d.list(v).map_or_default(|values| {
+                values
+                    .iter()
+                    .map(|v| d.option_value(Some(v)).and_then(|v| d.checked_const(v)))
+                    .collect::<Vec<_>>()
+            }))
         })?;
         let required = self.req(value, fields, "required", |d, v| Some(d.bools(v)))?;
         let variadic = self.req(value, fields, "variadic", |d, v| Some(d.option_ty(Some(v))))?;
@@ -774,8 +757,7 @@ impl Decoder {
         // has none.
         let availability = self
             .field(fields, "availability")
-            .map(|value| self.constraints(value))
-            .unwrap_or_default();
+            .map_or_default(|value| self.constraints(value));
         // Schema 1.32 names a nested function's enclosing declaration.
         let enclosing = self
             .field(fields, "enclosing")
@@ -785,8 +767,7 @@ impl Decoder {
         // is declared in.
         let region_binders = self
             .field(fields, "region_binders")
-            .map(|value| self.param_decls(value))
-            .unwrap_or_default();
+            .map_or_default(|value| self.param_decls(value));
         // Schema 1.61 records an inline level other than `automatic`.
         let inline = self
             .field(fields, "inline")
@@ -799,7 +780,7 @@ impl Decoder {
             .field(fields, "reference_binders")
             .ok()
             .and_then(|value| self.list(value).ok())
-            .map(|values| {
+            .map_or_default(|values| {
                 values
                     .iter()
                     .map(|value| {
@@ -812,8 +793,7 @@ impl Decoder {
                         }
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         // Schema 1.70 marks a function the compiler synthesized.
         let provenance = if self
             .field(fields, "synthesized")
@@ -952,8 +932,7 @@ impl Decoder {
                 // application; an older artifact's has none.
                 let instantiated_args = self
                     .field(fields, "arguments")
-                    .map(|value| self.ty_args(value))
-                    .unwrap_or_default();
+                    .map_or_default(|value| self.ty_args(value));
                 Some(CheckedConst::Construct {
                     target,
                     arg: Box::new(arg),
@@ -1020,7 +999,7 @@ impl Decoder {
             .field(fields, "requirements")
             .ok()
             .and_then(|rows| self.list(rows).ok())
-            .map(|rows| {
+            .map_or_default(|rows| {
                 rows.iter()
                     .filter_map(|row| {
                         let row_fields = self.record(row, "requirement").ok()?;
@@ -1033,16 +1012,13 @@ impl Decoder {
                             .unwrap_or_default();
                         let param_names = self
                             .field(row_fields, "param_names")
-                            .map(|value| self.strings(value))
-                            .unwrap_or_default();
+                            .map_or_default(|value| self.strings(value));
                         let param_types = self
                             .field(row_fields, "param_types")
-                            .map(|value| self.types(value))
-                            .unwrap_or_default();
+                            .map_or_default(|value| self.types(value));
                         let param_conventions = self
                             .field(row_fields, "param_conventions")
-                            .map(|value| self.conventions(value))
-                            .unwrap_or_default();
+                            .map_or_default(|value| self.conventions(value));
                         let variadic_index = self
                             .field(row_fields, "variadic_index")
                             .ok()
@@ -1086,8 +1062,7 @@ impl Decoder {
                             .and_then(|value| self.convention(value));
                         let requirement_decls = self
                             .field(row_fields, "param_decls")
-                            .map(|value| self.param_decls(value))
-                            .unwrap_or_default();
+                            .map_or_default(|value| self.param_decls(value));
                         let return_type = self
                             .field(row_fields, "return_type")
                             .ok()
@@ -1153,8 +1128,7 @@ impl Decoder {
                         })
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         self.unknown(fields, &["name", "param_decls", "refines", "requirements"]);
         let name = name?;
         Some(TraitDeclaration {
@@ -1175,7 +1149,7 @@ impl Decoder {
         self.field(fields, field)
             .ok()
             .and_then(|rows| self.list(rows).ok())
-            .map(|rows| {
+            .map_or_default(|rows| {
                 rows.iter()
                     .filter_map(|row| {
                         let row_fields = self.record(row, "conformance").ok()?;
@@ -1190,7 +1164,6 @@ impl Decoder {
                     })
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     fn inline_level(&mut self, value: &Value) -> Option<mojito_checked::declaration::InlineLevel> {

@@ -162,37 +162,35 @@ impl<'a> ArgumentPassing<'a> {
         match instruction {
             MirInstr::Call {
                 func, args, spread, ..
-            } => Callee::direct(self.declarations, &func.0)
-                .map(|callee| {
-                    let mut loaded = Vec::new();
-                    // A call of a method passes its receiver as operand 0.
-                    let (receiver, arguments) = CallArguments::of_call(
-                        args,
-                        operands,
-                        *spread,
-                        self.declarations.function(&func.0),
-                    );
-                    if let Some(receiver) = receiver
-                        && receiver.place.is_none()
-                    {
-                        callee_receiver_by_value(
-                            self.declarations,
-                            callee,
-                            receiver.reg,
-                            register_types,
-                            &mut loaded,
-                        );
-                    }
-                    arguments_by_value(
+            } => Callee::direct(self.declarations, &func.0).map_or_default(|callee| {
+                let mut loaded = Vec::new();
+                // A call of a method passes its receiver as operand 0.
+                let (receiver, arguments) = CallArguments::of_call(
+                    args,
+                    operands,
+                    *spread,
+                    self.declarations.function(&func.0),
+                );
+                if let Some(receiver) = receiver
+                    && receiver.place.is_none()
+                {
+                    callee_receiver_by_value(
                         self.declarations,
-                        &arguments,
-                        &callee.contract(),
-                        usize::from(receiver.is_some()),
+                        callee,
+                        receiver.reg,
+                        register_types,
                         &mut loaded,
                     );
-                    loaded
-                })
-                .unwrap_or_default(),
+                }
+                arguments_by_value(
+                    self.declarations,
+                    &arguments,
+                    &callee.contract(),
+                    usize::from(receiver.is_some()),
+                    &mut loaded,
+                );
+                loaded
+            }),
             MirInstr::MethodCall {
                 recv,
                 resolved,
@@ -212,7 +210,7 @@ impl<'a> ArgumentPassing<'a> {
                             .map(|bound| bound.traits.as_slice()),
                     )
                 })
-                .map(|callee| {
+                .map_or_default(|callee| {
                     let mut loaded = Vec::new();
                     if operands.receiver.is_none() {
                         callee_receiver_by_value(
@@ -232,8 +230,7 @@ impl<'a> ArgumentPassing<'a> {
                         &mut loaded,
                     );
                     loaded
-                })
-                .unwrap_or_default(),
+                }),
             MirInstr::BinOp {
                 a,
                 b,
@@ -248,7 +245,7 @@ impl<'a> ArgumentPassing<'a> {
                     .as_deref()
                     .map(|bound| bound.traits.as_slice()),
             )
-            .map(|callee| {
+            .map_or_default(|callee| {
                 let mut loaded = Vec::new();
                 callee_receiver_by_value(
                     self.declarations,
@@ -269,8 +266,7 @@ impl<'a> ArgumentPassing<'a> {
                     &mut loaded,
                 );
                 loaded
-            })
-            .unwrap_or_default(),
+            }),
             MirInstr::CallIndirect {
                 callee,
                 resolved,
@@ -319,7 +315,7 @@ impl<'a> ArgumentPassing<'a> {
                 receiver_ty(*base, register_types),
                 call.refined_bound.as_deref(),
             )
-            .map(|callee| {
+            .map_or_default(|callee| {
                 let mut loaded = Vec::new();
                 if operands.receiver.is_none() {
                     callee_receiver_by_value(
@@ -336,8 +332,7 @@ impl<'a> ArgumentPassing<'a> {
                     loaded.push((index.0, 1));
                 }
                 loaded
-            })
-            .unwrap_or_default(),
+            }),
             MirInstr::MultiIndex {
                 object,
                 args,
@@ -349,7 +344,7 @@ impl<'a> ArgumentPassing<'a> {
                 receiver_ty(*object, register_types),
                 call.refined_bound.as_deref(),
             )
-            .map(|callee| {
+            .map_or_default(|callee| {
                 let mut loaded = Vec::new();
                 if operands.receiver.is_none() {
                     callee_receiver_by_value(
@@ -368,8 +363,7 @@ impl<'a> ArgumentPassing<'a> {
                     &mut loaded,
                 );
                 loaded
-            })
-            .unwrap_or_default(),
+            }),
             // A setter loads its plain indices like a getter; the receiver
             // is its `mut self` place, and the assigned value is evaluated
             // after every index.
@@ -385,7 +379,7 @@ impl<'a> ArgumentPassing<'a> {
                 receiver_ty(*receiver, register_types),
                 call.refined_bound.as_deref(),
             )
-            .map(|callee| {
+            .map_or_default(|callee| {
                 let mut loaded = Vec::new();
                 subscript_indices_loaded(
                     self.declarations,
@@ -395,8 +389,7 @@ impl<'a> ArgumentPassing<'a> {
                     &mut loaded,
                 );
                 loaded
-            })
-            .unwrap_or_default(),
+            }),
             // The rest run callee code or consume a whole value: none loads a
             // scalar operand.
             MirInstr::Try { .. } => Vec::new(),
@@ -1373,7 +1366,7 @@ impl ForwardObserver<DropFactsState> for DropFactsObserver<'_> {
             .scan
             .values
             .register_refs(self.scan.ends.consumed_by(&block.term));
-        let ended = end.map(|state| state.ended.clone()).unwrap_or_default();
+        let ended = end.map_or_default(|state| state.ended.clone());
         let end = end.map(|state| {
             let mut owners = BTreeSet::new();
             for value in handed_values(&block.term) {
@@ -1421,10 +1414,7 @@ fn named_storage(ty: Option<&Ty>) -> Vec<NamedStorage> {
         }
     }
     let mut storage = Vec::new();
-    for origin in ty
-        .map(mojito_types::types::named_origins)
-        .unwrap_or_default()
-    {
+    for origin in ty.map_or_default(mojito_types::types::named_origins) {
         flatten(&origin, &mut storage);
     }
     storage

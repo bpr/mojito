@@ -93,9 +93,7 @@ impl<'a> Flatten<'a> {
         kwargs: &[(&'a str, Node<'a>)],
         call_site_invalidations: bool,
     ) -> Reg {
-        let param_decls = callable_ty
-            .map(generic_callable_param_decls)
-            .unwrap_or_default();
+        let param_decls = callable_ty.map_or_default(generic_callable_param_decls);
         let saved_anchor_permission = self.allow_argument_anchors;
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.open_call_setup();
@@ -175,8 +173,7 @@ impl<'a> Flatten<'a> {
         let param_arg_regs = self.param_arg_regs(call);
         let param_decls = callable_ty
             .as_ref()
-            .map(generic_callable_param_decls)
-            .unwrap_or_default();
+            .map_or_default(generic_callable_param_decls);
         let saved_anchor_permission = self.allow_argument_anchors;
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.open_call_setup();
@@ -381,8 +378,7 @@ impl<'a> Flatten<'a> {
                 param_decls: info
                     .contract
                     .as_ref()
-                    .map(generic_callable_param_decls)
-                    .unwrap_or_default(),
+                    .map_or_default(generic_callable_param_decls),
                 instantiated_args,
                 spread: Self::spread_position(args),
                 refined_bound: None,

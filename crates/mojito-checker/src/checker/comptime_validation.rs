@@ -393,7 +393,7 @@ impl ApplicableFunction {
             None => (false, SelfSlot::None),
         };
         Some(Self {
-            owner: fold.map(|fold| fold.owner.clone()).unwrap_or_default(),
+            owner: fold.map_or_default(|fold| fold.owner.clone()),
             site: None,
             symbol: Some(declaration.lowered_name.clone()),
             enclosing: Vec::new(),
@@ -617,8 +617,7 @@ impl Checker {
             .nested_scopes
             .last()
             .filter(|scope| scope.depth == depth)
-            .map(|scope| scope.mutability.clone())
-            .unwrap_or_default()
+            .map_or_default(|scope| scope.mutability.clone())
             .into_iter()
             .chain(ParamDecl::mutability_binders(&declared).map(|decl| decl.id().clone()))
             .collect();

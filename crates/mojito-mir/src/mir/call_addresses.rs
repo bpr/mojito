@@ -1890,7 +1890,7 @@ fn address_remaining_in(
             .is_some_and(|bound| bound.receiver_operand(instruction));
         let remaining: Vec<LegacyAddressed> = places
             .zip(bound)
-            .map(|(places, bound)| {
+            .map_or_default(|(places, bound)| {
                 by_address_operands(
                     &bound,
                     places,
@@ -1900,7 +1900,6 @@ fn address_remaining_in(
                     context.operands,
                 )
             })
-            .unwrap_or_default()
             .into_iter()
             .filter(is_value)
             .collect();

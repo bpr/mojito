@@ -1254,15 +1254,14 @@ impl PackageScope {
                         .iter()
                         .find(|declaration| declaration.name == owner)
                 })
-                .map(|declaration| {
+                .map_or_default(|declaration| {
                     declaration
                         .requirements
                         .iter()
                         .filter(|requirement| requirement.name == method)
                         .map(|requirement| requirement.arity)
                         .collect()
-                })
-                .unwrap_or_default();
+                });
         }
         let directory = &self.package.directory;
         directory

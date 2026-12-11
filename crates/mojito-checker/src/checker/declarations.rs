@@ -1287,8 +1287,7 @@ impl Checker {
                 .find_map(|bound| self.trait_binder(&decls, bound));
             let mut trait_bounds = trait_param
                 .as_ref()
-                .map(|(_, declared)| declared.clone())
-                .unwrap_or_default();
+                .map_or_default(|(_, declared)| declared.clone());
             for (position, member) in tp.bounds.iter().enumerate() {
                 let ExprKind::Identifier(bound) = &member.kind else {
                     return Err(self.composition_member_error(&tp.bounds[..position], member));
@@ -2332,8 +2331,7 @@ impl Checker {
             .get(declaration)
             .and_then(|info| info.methods.get(lifecycle_method_name(m)))
             .and_then(|methods| methods.get(overload_index))
-            .map(|signature| signature.availability.clone())
-            .unwrap_or_default();
+            .map_or_default(|signature| signature.availability.clone());
         // Transfer summaries belong to the same callable identity as
         // dispatch. Same-name overloads may have different loan behavior,
         // so a bare method key would merge unrelated effects according to
@@ -3669,8 +3667,7 @@ impl Checker {
         let struct_params = self
             .structs
             .get(name)
-            .map(|info| info.params.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|info| info.params.as_slice());
         if struct_params.is_empty() && own.is_empty() {
             return;
         }
@@ -3707,11 +3704,10 @@ impl Checker {
         self.spelled_initializer_args
             .borrow()
             .get(span)
-            .map(|(arguments, bound)| {
+            .map_or_default(|(arguments, bound)| {
                 bound.set(true);
                 arguments.clone()
             })
-            .unwrap_or_default()
     }
 
     /// The exact lowered `__init__` a zero-argument construction of `target`
@@ -5456,7 +5452,7 @@ impl Checker {
                     context: format!("field {} of '{}'", i + 1, name),
                 });
             }
-            bound.push(expected.clone());
+            bound.push(expected);
             // A constructor stores each argument in a field by value — a consuming
             // position.
             self.check_consuming(&args[i], aty, &format!("field {} of '{}'", i + 1, name))?;
@@ -6669,8 +6665,7 @@ impl Checker {
         let struct_params = self
             .structs
             .get(name)
-            .map(|info| info.params.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|info| info.params.as_slice());
         let struct_binder = |id| super::struct_origin_decl(struct_params, id).is_some();
         let own_binder =
             |id| super::origins::declared_origin_binders(&sig.declared).any(|own| own == id);
@@ -7007,11 +7002,9 @@ impl Checker {
         let decls = &info.decls();
         let instance = self.self_instance_ty(name).ok_or_else(unregistered)?;
         let binders = mojito_types::types::nominal_parts(&instance)
-            .map(|(_, arguments)| info.view_arguments(&arguments).into_owned())
-            .unwrap_or_default();
+            .map_or_default(|(_, arguments)| info.view_arguments(&arguments).into_owned());
         let refinement = mojito_types::types::nominal_parts(refined)
-            .map(|(_, arguments)| arguments.into_owned())
-            .unwrap_or_default();
+            .map_or_default(|(_, arguments)| arguments.into_owned());
         let refinement_view = info.view_arguments(&refinement).into_owned();
         let defined: Vec<bool> = decls
             .iter()
@@ -7172,8 +7165,7 @@ impl Checker {
         )?;
         let solved = own.apply(self, refined)?;
         let solved_refinement = mojito_types::types::nominal_parts(&solved)
-            .map(|(_, arguments)| info.view_arguments(&arguments).into_owned())
-            .unwrap_or_default();
+            .map_or_default(|(_, arguments)| info.view_arguments(&arguments).into_owned());
         // The defined positions bind as the solved refinement spells them;
         // a free one is solved as an unrefined construction solves it.
         let masked = |arguments: &[TyArg]| -> Ty {
@@ -8541,7 +8533,7 @@ fn inferred_dependency_error(
 
 /// The names `tp`'s value-type annotation reads.
 fn type_param_reads(tp: &mojito_ast::ast::TypeParam) -> Vec<String> {
-    tp.value_type.as_ref().map(expr_reads).unwrap_or_default()
+    tp.value_type.as_ref().map_or_default(expr_reads)
 }
 
 /// The names `expr` reads.

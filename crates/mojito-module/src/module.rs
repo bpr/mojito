@@ -717,11 +717,7 @@ fn remove_bound_names(body: &[Stmt], names: &mut HashMap<String, String>) {
             }
             StmtKind::If { branches, orelse } | StmtKind::ComptimeIf { branches, orelse } => {
                 for (condition, block) in branches {
-                    for (name, _) in condition
-                        .pattern()
-                        .map(|p| p.bindings())
-                        .unwrap_or_default()
-                    {
+                    for (name, _) in condition.pattern().map_or_default(|p| p.bindings()) {
                         names.remove(name);
                     }
                     remove_bound_names(block, names);
@@ -731,7 +727,7 @@ fn remove_bound_names(body: &[Stmt], names: &mut HashMap<String, String>) {
                 }
             }
             StmtKind::While { cond, body, orelse } => {
-                for (name, _) in cond.pattern().map(|p| p.bindings()).unwrap_or_default() {
+                for (name, _) in cond.pattern().map_or_default(|p| p.bindings()) {
                     names.remove(name);
                 }
                 remove_bound_names(body, names);
@@ -740,7 +736,7 @@ fn remove_bound_names(body: &[Stmt], names: &mut HashMap<String, String>) {
                 }
             }
             StmtKind::Guard { cond, orelse, .. } => {
-                for (name, _) in cond.pattern().map(|p| p.bindings()).unwrap_or_default() {
+                for (name, _) in cond.pattern().map_or_default(|p| p.bindings()) {
                     names.remove(name);
                 }
                 remove_bound_names(orelse, names);

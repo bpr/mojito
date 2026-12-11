@@ -422,8 +422,7 @@ impl Decoder {
     pub(super) fn transfer_set(&mut self, value: &Value) -> TransferSet {
         TransferSet(
             self.list(value)
-                .map(|values| values.iter().filter_map(|v| self.transfer(v)).collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.iter().filter_map(|v| self.transfer(v)).collect()),
         )
     }
 
@@ -444,8 +443,7 @@ impl Decoder {
 
     pub(super) fn ty_args(&mut self, value: &Value) -> Vec<TyArg> {
         self.list(value)
-            .map(|values| values.iter().filter_map(|v| self.ty_arg(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|values| values.iter().filter_map(|v| self.ty_arg(v)).collect())
     }
 
     pub(super) fn ty_arg(&mut self, value: &Value) -> Option<TyArg> {
@@ -492,15 +490,12 @@ impl Decoder {
                 .deferred_slot(inner)
                 .map(|binder| TyArg::expr(undecided_reference(&binder))),
             "ct_tuple" => {
-                let elements = self
-                    .list(inner)
-                    .map(|values| {
-                        values
-                            .iter()
-                            .filter_map(|element| self.value_argument(element))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
+                let elements = self.list(inner).map_or_default(|values| {
+                    values
+                        .iter()
+                        .filter_map(|element| self.value_argument(element))
+                        .collect::<Vec<_>>()
+                });
                 TyArg::value_list(elements).or_else(|| {
                     self.error(value.span, "a value list holds an unlisted element");
                     None
@@ -516,8 +511,7 @@ impl Decoder {
     pub(super) fn param_decls(&mut self, value: &Value) -> Vec<ParamDecl> {
         let mut decls: Vec<ParamDecl> = self
             .list(value)
-            .map(|values| values.iter().flat_map(|v| self.param_decl(v)).collect())
-            .unwrap_or_default();
+            .map_or_default(|values| values.iter().flat_map(|v| self.param_decl(v)).collect());
         self.order_upgraded(&mut decls);
         decls
             .iter()
@@ -722,8 +716,7 @@ impl Decoder {
 
     pub(super) fn constraints(&mut self, value: &Value) -> Vec<GenericConstraint> {
         self.list(value)
-            .map(|values| values.iter().filter_map(|v| self.constraint(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|values| values.iter().filter_map(|v| self.constraint(v)).collect())
     }
 
     pub(super) fn constraint(&mut self, value: &Value) -> Option<GenericConstraint> {
@@ -1600,8 +1593,7 @@ impl Decoder {
 
     pub(super) fn ct_values(&mut self, value: &Value) -> Vec<CtValue> {
         self.list(value)
-            .map(|values| values.iter().filter_map(|v| self.ct_value(v)).collect())
-            .unwrap_or_default()
+            .map_or_default(|values| values.iter().filter_map(|v| self.ct_value(v)).collect())
     }
 
     /// The binder of an older artifact's deferred slot: the `binder`

@@ -581,8 +581,7 @@ fn explicit_error<T>(var: &Var, problem: &str) -> Result<T, TypeError> {
         message: var
             .linear
             .as_ref()
-            .map(|linear| linear.message.clone())
-            .unwrap_or_default(),
+            .map_or_default(|linear| linear.message.clone()),
         problem: problem.to_string(),
     })
 }

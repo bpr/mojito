@@ -333,12 +333,11 @@ impl Checker {
         facts
             .get(&stmt.source_span())
             .and_then(|facts| facts.match_plan.as_ref())
-            .map(|plan| StmtReach {
+            .map_or_default(|plan| StmtReach {
                 concluded: plan.concluded,
                 unreachable: plan.unreachable.clone(),
                 ..StmtReach::default()
             })
-            .unwrap_or_default()
     }
 
     /// Require `ty` to declare `Sized`, the gate upstream's list patterns
@@ -1001,10 +1000,7 @@ impl Checker {
             .iter()
             .map(|(condition, _)| condition.as_ref().map(|condition| synth.refresh(condition)))
             .collect::<Option<Vec<_>>>();
-        let first = compiled
-            .first()
-            .map(|(_, first)| first.clone())
-            .unwrap_or_default();
+        let first = compiled.first().map_or_default(|(_, first)| first.clone());
         let mut names = Vec::new();
         // Each alternative's value is typed only to compare its type: the
         // merged binding holds refreshed copies.

@@ -2,7 +2,7 @@
 name = "mojito-runtime"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.96.1"
+rust-version = "1.100.1"
 description = "Mojito's versioned native runtime: the C-ABI library native backends link"
 license = "MIT"
 repository = "https://github.com/bpr/mojito"

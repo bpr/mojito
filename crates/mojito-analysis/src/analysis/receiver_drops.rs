@@ -26,8 +26,7 @@ pub(super) fn refine_receiver_drops(
         Some(struct_ty) if let Some((struct_name, _)) = struct_ty.as_non_simd_struct() => {
             declarations
                 .structure(struct_name)
-                .map(|decl| decl.fields.clone())
-                .unwrap_or_default()
+                .map_or_default(|decl| decl.fields.clone())
         }
         _ => Vec::new(),
     };

@@ -1077,8 +1077,7 @@ impl Checker {
             receivers: self
                 .self_ty
                 .as_ref()
-                .map(|self_ty| named(&|ty| ty == self_ty))
-                .unwrap_or_default(),
+                .map_or_default(|self_ty| named(&|ty| ty == self_ty)),
             methods,
             owner,
             float_literals: named(&Ty::is_float_literal),

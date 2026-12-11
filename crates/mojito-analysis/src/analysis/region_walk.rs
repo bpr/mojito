@@ -780,14 +780,13 @@ impl<S: BackwardScan> BackWalk<'_, S> {
                     .iter()
                     .rev()
                     .find(|frame| target.names(frame.kind))
-                    .map(|frame| {
+                    .map_or_default(|frame| {
                         if resume {
                             frame.resume.clone()
                         } else {
                             frame.leave.clone()
                         }
                     })
-                    .unwrap_or_default()
             }
         }
     }

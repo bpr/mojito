@@ -394,8 +394,7 @@ impl Checker {
                 let prior = before
                     .invalidations
                     .get(&value_source)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
+                    .map_or_default(Vec::as_slice);
                 let call_invalidations = facts
                     .interior_invalidations
                     .iter()
@@ -424,11 +423,7 @@ impl Checker {
                 )
             }))
             .collect();
-        let prior = before
-            .invalidations
-            .get(span)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let prior = before.invalidations.get(span).map_or_default(Vec::as_slice);
         let call_invalidations = records
             .get(span)
             .and_then(|facts| facts.interior_invalidations.as_ref())
@@ -793,13 +788,10 @@ pub(in crate::checker) fn call_value_adjustments(
             }])
             .collect()
     } else {
-        facts
-            .literal_materialization()
-            .map(|target| {
-                vec![CheckedCallValueAdjustment::MaterializeLiteral {
-                    target: target.clone(),
-                }]
-            })
-            .unwrap_or_default()
+        facts.literal_materialization().map_or_default(|target| {
+            vec![CheckedCallValueAdjustment::MaterializeLiteral {
+                target: target.clone(),
+            }]
+        })
     }
 }

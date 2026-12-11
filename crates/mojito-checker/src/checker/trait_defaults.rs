@@ -386,16 +386,12 @@ impl Checker {
             TypeError::InvariantViolation(format!("struct '{name}' is not in scope"))
         })?;
         // The struct's own members, which its registered wrappers follow.
-        let spelled: HashMap<String, usize> = self
-            .structs
-            .get(name)
-            .map(|info| {
-                info.methods
-                    .iter()
-                    .map(|(method, own)| (method.clone(), own.len()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let spelled: HashMap<String, usize> = self.structs.get(name).map_or_default(|info| {
+            info.methods
+                .iter()
+                .map(|(method, own)| (method.clone(), own.len()))
+                .collect()
+        });
         let mut ids = None;
         let mut survivors: Vec<(String, String, MethodSig)> = Vec::new();
         let mut suppressed = Vec::new();

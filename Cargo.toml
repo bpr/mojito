@@ -2,7 +2,7 @@
 name = "mojito"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.96.1"
+rust-version = "1.100.1"
 description = "A compact compiler and register VM for a CPU-focused subset of Mojo"
 license = "MIT"
 repository = "https://github.com/bpr/mojito"
@@ -89,7 +89,7 @@ needless_continue = "allow"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.96.1"
+rust-version = "1.100.1"
 
 [workspace.dependencies]
 half = "2.7.1"
@@ -216,3 +216,11 @@ debug = "line-tables-only"
 [profile.profiling]
 inherits = "release"
 debug = true
+
+# Pliron fixes Mojito made, used until a Pliron release carries them
+# (AGENTS.md, docs/pliron-future.md "Pliron-side work"): the owner's Pliron
+# checkout, built from whatever branch it has checked out.
+[patch.crates-io]
+pliron = { path = "../../repos/pliron" }
+pliron-derive = { path = "../../repos/pliron/pliron-derive" }
+pliron-llvm = { path = "../../repos/pliron/pliron-llvm" }

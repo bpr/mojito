@@ -984,8 +984,7 @@ fn build_keyword_collector(
     let insert = LangMethod::StringDictInsert.symbol();
     let insert_decls = declarations
         .function(insert)
-        .map(|declaration| declaration.param_decls.clone())
-        .unwrap_or_default();
+        .map_or_default(|declaration| declaration.param_decls.clone());
     for &index in &collected {
         let (keyword, value) = site.kwargs[index].clone();
         let key_ty = Ty::string_literal_of(&keyword);
@@ -993,8 +992,7 @@ fn build_keyword_collector(
         let instantiated_args = key_ty
             .kind()
             .as_non_simd_struct()
-            .map(|(_, text)| text.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_, text)| text.clone());
         let key = fresh_register(function, key_ty, location);
         prelude.push(MirInstr::Const {
             dest: key,
@@ -2746,14 +2744,13 @@ fn requirement_self_bindings(
                 .iter()
                 .any(|own| std::ptr::eq(own, requirement))
         })
-        .map(|declaration| {
+        .map_or_default(|declaration| {
             declaration
                 .param_decls
                 .iter()
                 .map(|decl| (decl.clone(), TyArg::Ty(receiver.clone())))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// The binders in scope around `callee`, the function `name`, beside its

@@ -1598,7 +1598,7 @@ fn value_key_raw(value: Option<&CtValue>, residual: Option<&ParamExpr>, mode: Ke
 
 /// The display of a residual argument, empty for none.
 fn spell_residual(residual: Option<&ParamExpr>) -> String {
-    residual.map(ToString::to_string).unwrap_or_default()
+    residual.map_or_default(ToString::to_string)
 }
 
 /// The longest argument spelling [`instance_symbol`] keeps verbatim.

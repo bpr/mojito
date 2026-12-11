@@ -128,11 +128,7 @@ impl Checker {
             .and_then(|sigs| sigs.iter().find(nullary))
             .ok_or_else(no_enter)?;
         let enter_consumes = enter.self_convention == Some(ArgConvention::Var);
-        let exits = info
-            .methods
-            .get("__exit__")
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let exits = info.methods.get("__exit__").map_or_default(Vec::as_slice);
         let plain_exit = exits.iter().any(|sig| nullary(&sig));
         let error_exit = exits.iter().any(|sig| {
             sig.has_self

@@ -403,10 +403,10 @@ impl Checker {
                     slots: scored.slots,
                     positional_overflow: scored.positional_overflow,
                     keyword_overflow: scored.keyword_overflow,
-                    variadic_element: variadic.clone(),
+                    variadic_element: variadic,
                     variadic_convention: sig.variadic_convention,
                     variadic_name: sig.variadic_name.clone(),
-                    keyword_element: kw_variadic.clone(),
+                    keyword_element: kw_variadic,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
                     // A pack element closes under the receiver's and the
@@ -477,8 +477,8 @@ impl Checker {
                     ref_return: ref_return.map(|signature| {
                         super::super::call_inference::close_ref_space(signature, &close_space)
                     }),
-                    instantiation: instantiation.clone(),
-                    declared_instantiation: declared_instantiation.clone(),
+                    instantiation,
+                    declared_instantiation,
                     parameter_names: sig.names.clone(),
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
@@ -649,10 +649,10 @@ impl Checker {
                 slots: scored.slots,
                 positional_overflow: scored.positional_overflow,
                 keyword_overflow: scored.keyword_overflow,
-                variadic_element: variadic.clone(),
+                variadic_element: variadic,
                 variadic_convention: sig.variadic_convention,
                 variadic_name: sig.variadic_name.clone(),
-                keyword_element: kw_variadic.clone(),
+                keyword_element: kw_variadic,
                 conventions: sig.conventions.clone(),
                 self_convention: sig.self_convention,
                 return_type: receiver_origin.as_ref().map_or_else(

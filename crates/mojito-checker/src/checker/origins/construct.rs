@@ -995,8 +995,7 @@ impl Checker {
             return Ok(());
         };
         let refined = mojito_types::types::nominal_parts(refined)
-            .map(|(_, arguments)| arguments.into_owned())
-            .unwrap_or_default();
+            .map_or_default(|(_, arguments)| arguments.into_owned());
         let own: Vec<OriginParamId> = declared_origin_binders(&sig.declared).collect();
         for (defined, decl) in refined.iter().zip(&info.params) {
             let (

@@ -1354,26 +1354,24 @@ impl<'a> Flatten<'a> {
             .call_contract()
             .map(|contract| contract.captures)
             .or_else(|| node.selected_callee()?.capture_accesses.clone());
-        captures
-            .map(|captures| {
-                captures
-                    .into_iter()
-                    .filter_map(|capture| {
-                        let mojito_types::origin::Origin::Place(place) = capture.origin else {
-                            return None;
-                        };
-                        self.owner_vars
-                            .get(&place.root)
-                            .copied()
-                            .map(|root| MirCaptureAccess {
-                                root,
-                                path: place.path,
-                                access: capture.access,
-                            })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        captures.map_or_default(|captures| {
+            captures
+                .into_iter()
+                .filter_map(|capture| {
+                    let mojito_types::origin::Origin::Place(place) = capture.origin else {
+                        return None;
+                    };
+                    self.owner_vars
+                        .get(&place.root)
+                        .copied()
+                        .map(|root| MirCaptureAccess {
+                            root,
+                            path: place.path,
+                            access: capture.access,
+                        })
+                })
+                .collect()
+        })
     }
 
     /// The loans an aggregate expression carries, ignoring a materialized
@@ -1741,8 +1739,7 @@ impl<'a> Flatten<'a> {
             // type names it is.
             CheckedOp::Member { .. } if node.ty().is_some_and(|ty| carries_references(&ty)) => node
                 .object()
-                .map(|object| self.aggregate_borrows(object))
-                .unwrap_or_default(),
+                .map_or_default(|object| self.aggregate_borrows(object)),
             _ => Vec::new(),
         }
     }
@@ -1907,8 +1904,7 @@ impl<'a> Flatten<'a> {
     /// ([`Self::view_type_interior_loans`] over its type).
     fn node_interior_loans(&mut self, node: Node<'a>, receiver: Option<VarId>) -> Vec<MirLoan> {
         node.ty()
-            .map(|ty| self.view_type_interior_loans(&ty, receiver))
-            .unwrap_or_default()
+            .map_or_default(|ty| self.view_type_interior_loans(&ty, receiver))
     }
 }
 

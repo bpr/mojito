@@ -224,8 +224,7 @@ fn check_program_carrying(
     let mut rounds = 0;
     let checker = loop {
         let _round = timing::round("transfer.round", rounds);
-        let (transfer_seed, call_through_seed) =
-            previous.as_ref().map(PassCarry::seeds).unwrap_or_default();
+        let (transfer_seed, call_through_seed) = previous.as_ref().map_or_default(PassCarry::seeds);
         let mut checker = Checker::new_seeded(transfer_seed, call_through_seed);
         if let Some(installed) = &context.installed {
             checker.attach_interfaces(installed)?;
@@ -1543,8 +1542,7 @@ impl Checker {
         }
         ty.callable()
             .and_then(|func| func.environment.captures())
-            .map(|captures| captures.0.clone())
-            .unwrap_or_default()
+            .map_or_default(|captures| captures.0.clone())
     }
 
     /// Whether `ty` is a struct conforming to a callable contract: a
@@ -1657,8 +1655,7 @@ impl Checker {
     /// empty when every argument is a run-time value.
     fn recorded_bracket_attributes(&self, span: &SourceSpan) -> Vec<Option<TyArg>> {
         self.fact(span, |facts| facts.parameter_attributes.as_ref())
-            .map(|binding| binding.source_order())
-            .unwrap_or_default()
+            .map_or_default(|binding| binding.source_order())
     }
 
     fn declared_error(
@@ -2505,8 +2502,7 @@ impl Checker {
         let decls = self
             .structs
             .get(name)
-            .map(|info| info.params.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|info| info.params.as_slice());
         // The `mut=` value `to` holds beside its origin at `index`: an
         // origin at an immutable slot is that origin's `ImmOrigin` cast.
         let slot_mutability = |index: usize| match decls.get(index) {

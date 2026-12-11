@@ -953,7 +953,7 @@ impl<'a> Seal<'a> {
                 CheckedStmtOp::Match {
                     anchor: Self::anchor(plan),
                     cases: self.cases(cases, plan),
-                    emission: plan.map(|plan| plan.emission.clone()).unwrap_or_default(),
+                    emission: plan.map_or_default(|plan| plan.emission.clone()),
                 }
             }
             CheckedStmtOp::ComptimeMatch { cases, .. } => {
@@ -1024,9 +1024,7 @@ impl<'a> Seal<'a> {
                         .collect(),
                     orelse: optional(orelse),
                     finalbody: optional(finalbody),
-                    routes: handling
-                        .map(|handling| handling.routes.clone())
-                        .unwrap_or_default(),
+                    routes: handling.map_or_default(|handling| handling.routes.clone()),
                     reraise_conversion: facts.raise_conversion.clone(),
                 }
             }

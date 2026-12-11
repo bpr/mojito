@@ -322,8 +322,7 @@ impl InstalledInterfaces {
                     .iter()
                     .find(|(struct_name, _)| struct_name == name)
             })
-            .map(|(_, info)| info.params.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|(_, info)| info.params.as_slice());
         let defaulted_as_struct = |argument: &mojito_ast::ast::ParamArg| {
             let mojito_ast::ast::ParamArg::Named {
                 name: keyword,
@@ -1127,16 +1126,13 @@ impl Checker {
             ),
             (
                 "reference bindings",
-                self.owner_scopes
-                    .first()
-                    .map(|scope| {
-                        scope
-                            .iter()
-                            .filter(|(_, owner)| self.ref_bindings.contains(owner))
-                            .map(|(name, _)| name.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                self.owner_scopes.first().map_or_default(|scope| {
+                    scope
+                        .iter()
+                        .filter(|(_, owner)| self.ref_bindings.contains(owner))
+                        .map(|(name, _)| name.clone())
+                        .collect()
+                }),
             ),
         ];
         for (table, names) in uncarried {
@@ -1979,8 +1975,7 @@ fn module_scope<V: Clone>(stack: &[HashMap<String, V>]) -> HashMap<String, V> {
 fn scope_names<V>(stack: &[HashMap<String, V>]) -> Vec<String> {
     stack
         .first()
-        .map(|scope| scope.keys().cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|scope| scope.keys().cloned().collect())
 }
 
 /// Refuse a library fact no library declaration owns, naming each.

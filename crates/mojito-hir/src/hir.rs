@@ -886,8 +886,7 @@ impl Lower {
         let expressions = self
             .checked
             .statement(id)
-            .map(|node| checked_statement_roots(&node.op))
-            .unwrap_or_default()
+            .map_or_default(|node| checked_statement_roots(&node.op))
             .into_iter()
             .map(|expression| self.tree(expression))
             .collect();

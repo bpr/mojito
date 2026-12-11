@@ -101,12 +101,9 @@ pub fn unread_parameters<'a>(
     nested: &Removals<'a>,
     callees: &Removals<'a>,
 ) -> UnreadParameters {
-    declarations
-        .function(name)
-        .map(|declaration| {
-            unread_parameters_of(name, function, declaration, declarations, nested, callees)
-        })
-        .unwrap_or_default()
+    declarations.function(name).map_or_default(|declaration| {
+        unread_parameters_of(name, function, declaration, declarations, nested, callees)
+    })
 }
 
 /// [`unread_parameters`] of `name` so declared.
@@ -848,10 +845,9 @@ fn removed_forwards_view<'a>(
     if discounted.is_empty() {
         return None;
     }
-    let callables = declarations
-        .function(name)
-        .map(|declaration| callable_parameter_slots(function, declaration.argument_binders()))
-        .unwrap_or_default();
+    let callables = declarations.function(name).map_or_default(|declaration| {
+        callable_parameter_slots(function, declaration.argument_binders())
+    });
     erase_forward_chains(
         &mut view,
         declarations,
@@ -1973,18 +1969,15 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         else {
             return false;
         };
-        let own: Vec<&ParamDecl> = declarations
-            .function(callee)
-            .map(|declaration| {
-                declaration
-                    .argument_binders()
-                    .filter(|decl| {
-                        mojito_symbol::symbol::owns_binder(callee, &decl.id().owner)
-                            && !removed.contains(decl.id())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let own: Vec<&ParamDecl> = declarations.function(callee).map_or_default(|declaration| {
+            declaration
+                .argument_binders()
+                .filter(|decl| {
+                    mojito_symbol::symbol::owns_binder(callee, &decl.id().owner)
+                        && !removed.contains(decl.id())
+                })
+                .collect()
+        });
         if !own_recorded(&own) {
             return false;
         }

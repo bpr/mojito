@@ -1312,8 +1312,7 @@ impl<'a> Flatten<'a> {
             .arguments
             .iter()
             .find(|argument| argument.source == source)
-            .map(|argument| argument.adjustments.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|argument| argument.adjustments.as_slice());
         self.apply_call_value_adjustments(adjustments, parameter_ty, raw, site)
     }
 

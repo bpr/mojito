@@ -4944,8 +4944,7 @@ fn module_symbol_path(stamped: Option<&str>) -> Vec<String> {
     if !super::overload_support::is_bundled_module_source(Some(source)) {
         return path
             .file_stem()
-            .map(|stem| vec![stem.to_string_lossy().into_owned()])
-            .unwrap_or_default();
+            .map_or_default(|stem| vec![stem.to_string_lossy().into_owned()]);
     }
     let mut segments: Vec<String> = path
         .with_extension("")

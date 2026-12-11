@@ -136,8 +136,7 @@ fn constant_tuple(function: &mut MirFunction, dest: Reg, point: &SourcePoint) ->
         .reg_types
         .get(&dest.0)
         .and_then(|ty| tuple_elements(ty.kind()))
-        .map(|elements| elements.into_iter().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_default(|elements| elements.into_iter().cloned().collect::<Vec<_>>());
     let CtValue::Tuple(values) = point.value() else {
         unreachable!("a source location is a tuple")
     };

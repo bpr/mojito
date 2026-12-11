@@ -287,8 +287,7 @@ impl<'a> Flatten<'a> {
         // call's solved arguments, as a spelled method call's does.
         let param_decls = node
             .call_contract()
-            .map(|contract| contract.param_decls)
-            .unwrap_or_default();
+            .map_or_default(|contract| contract.param_decls);
         let instantiated_args = if param_decls.is_empty() {
             Vec::new()
         } else {

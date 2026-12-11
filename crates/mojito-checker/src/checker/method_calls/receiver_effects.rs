@@ -30,10 +30,9 @@ impl Checker {
         let bindings = resolved
             .instantiation
             .as_deref()
-            .map(|arguments| {
+            .map_or_default(|arguments| {
                 struct_subst(&ParamDecl::argument_view(&resolved.param_decls), arguments)
-            })
-            .unwrap_or_default();
+            });
         if let Some((struct_name, _)) = obj_ty.kind().as_non_pointer_struct() {
             let method_key = format!("{struct_name}.{method}");
             let effect_key = selected_target.unwrap_or(&method_key);

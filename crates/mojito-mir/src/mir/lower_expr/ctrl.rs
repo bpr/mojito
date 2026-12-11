@@ -137,9 +137,7 @@ impl<'a> Flatten<'a> {
         a: Node<'a>,
         b: Node<'a>,
     ) -> Reg {
-        let (truthiness, tested) = a
-            .truthiness()
-            .map_or((None, a), |(call, tested)| (call, tested));
+        let (truthiness, tested) = a.truthiness().unwrap_or((None, a));
         let value_result = (a.truthiness().is_some() || converts_left_operand(tested))
             && !node.ty().is_some_and(|ty| ty.is_bool());
         if value_result && !node.register_passable_result() {

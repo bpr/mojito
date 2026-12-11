@@ -32,11 +32,9 @@ impl Decoder {
         // Before 1.224 a slot bound a reference exactly when its type was
         // written as a `ref` record; a `lit_ref` one bound nothing.
         let ref_bindings = match self.field(fields, "ref_bindings").ok() {
-            Some(value) => self
-                .list(value)
-                .ok()
-                .map(|values| values.iter().filter_map(|value| self.var(value)).collect())
-                .unwrap_or_default(),
+            Some(value) => self.list(value).ok().map_or_default(|values| {
+                values.iter().filter_map(|value| self.var(value)).collect()
+            }),
             None if self.minor < 224 => self.slots_written_as_ref(var_type_rows),
             None => std::collections::BTreeSet::new(),
         };
@@ -76,24 +74,20 @@ impl Decoder {
         let removed_params = self
             .field(fields, "removed_params")
             .ok()
-            .map(|value| self.param_ids(value))
-            .unwrap_or_default();
+            .map_or_default(|value| self.param_ids(value));
         let callee_removed_params = self
             .field(fields, "callee_removed_params")
             .ok()
-            .map(|value| self.callee_params(value))
-            .unwrap_or_default();
+            .map_or_default(|value| self.callee_params(value));
         let removed_args = self
             .field(fields, "removed_args")
             .ok()
             .and_then(|value| self.list(value).ok())
-            .map(|values| values.iter().filter_map(|value| self.var(value)).collect())
-            .unwrap_or_default();
+            .map_or_default(|values| values.iter().filter_map(|value| self.var(value)).collect());
         let callee_removed_args = self
             .field(fields, "callee_removed_args")
             .ok()
-            .map(|value| self.callee_args(value))
-            .unwrap_or_default();
+            .map_or_default(|value| self.callee_args(value));
         if var_names.len() != n_vars {
             self.error(
                 value.span,
@@ -151,8 +145,7 @@ impl Decoder {
             entry_regs: self
                 .field(fields, "entry_registers")
                 .ok()
-                .map(|regs| self.regs(regs))
-                .unwrap_or_default(),
+                .map_or_default(|regs| self.regs(regs)),
             param_types,
             owned_params,
             deinit_params,
@@ -399,8 +392,7 @@ impl Decoder {
             places.keyword = self
                 .field(fields, "kwarg_places")
                 .ok()
-                .map(|found| self.places_option(found))
-                .unwrap_or_default();
+                .map_or_default(|found| self.places_option(found));
         }
         if let Some(name) = trailing {
             places.trailing = self.req(value, fields, name, |d, v| Some(d.option_place(v)))?;
@@ -473,15 +465,13 @@ impl Decoder {
                 captured: self
                     .field(fields, "captured")
                     .ok()
-                    .map(|captured| self.regs(captured))
-                    .unwrap_or_default(),
+                    .map_or_default(|captured| self.regs(captured)),
                 // Schema 1.189 records the arguments a bracket bound to a
                 // generic nested `def`; an older artifact carries none.
                 arguments: self
                     .field(fields, "arguments")
                     .ok()
-                    .map(|found| self.ty_args(found))
-                    .unwrap_or_default(),
+                    .map_or_default(|found| self.ty_args(found)),
             }),
             "lifetime.keep_alive" => Some(MirInstr::KeepAlive {
                 var: self.req(value, fields, "var", Self::var)?,
@@ -531,8 +521,7 @@ impl Decoder {
                 let kwargs = self
                     .field(fields, "kwargs")
                     .ok()
-                    .map(|found| self.kwargs(found))
-                    .unwrap_or_default();
+                    .map_or_default(|found| self.kwargs(found));
                 // Schema 1.21 records a pack element's index; an older
                 // artifact constructs a type parameter alone.
                 let element = self
@@ -666,11 +655,10 @@ impl Decoder {
                         .field(fields, "instantiated_args")
                         .ok()
                         .map(|found| self.ty_args(found))
-                        .map(|args| match &func_name {
+                        .map_or_default(|args| match &func_name {
                             Some(name) => self.upgraded_named_arguments(name, args),
                             None => args,
-                        })
-                        .unwrap_or_default(),
+                        }),
                     // Schema 1.17 records the position of a whole pack spread
                     // into the callee's collector; an older artifact carries
                     // none.
@@ -778,8 +766,7 @@ impl Decoder {
                     instantiated_args: self
                         .field(fields, "instantiated_args")
                         .ok()
-                        .map(|found| self.ty_args(found))
-                        .unwrap_or_default(),
+                        .map_or_default(|found| self.ty_args(found)),
                     // Schema 1.24 records the position of a whole pack spread
                     // into the method's collector; an older artifact carries
                     // none.

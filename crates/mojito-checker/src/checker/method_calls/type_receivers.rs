@@ -560,10 +560,10 @@ impl Checker {
                     slots: scored.slots,
                     positional_overflow: scored.positional_overflow,
                     keyword_overflow: scored.keyword_overflow,
-                    variadic_element: variadic.clone(),
+                    variadic_element: variadic,
                     variadic_convention: sig.variadic_convention,
                     variadic_name: sig.variadic_name.clone(),
-                    keyword_element: kw_variadic.clone(),
+                    keyword_element: kw_variadic,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
                     return_type: self.close_method_values(
@@ -697,8 +697,7 @@ impl Checker {
         if let Some(instance) = self.alias_application_instance(object) {
             let instance = instance?;
             let arguments = mojito_types::types::nominal_parts(&instance)
-                .map(|(_, arguments)| arguments.into_owned())
-                .unwrap_or_default();
+                .map_or_default(|(_, arguments)| arguments.into_owned());
             if record {
                 self.record_at(object.source_span()).ty = Some(instance);
             }

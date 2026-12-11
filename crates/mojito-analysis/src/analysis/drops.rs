@@ -626,8 +626,7 @@ impl Splice<'_> {
         self.plan
             .blocks
             .get(&std::ptr::from_ref(region))
-            .map(|plan| self.effective(&plan.live_in, state))
-            .unwrap_or_default()
+            .map_or_default(|plan| self.effective(&plan.live_in, state))
     }
 
     /// Place the drops of every block of a region.

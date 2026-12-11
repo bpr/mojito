@@ -167,7 +167,10 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
 - Dependencies name released versions (`pliron = "0.20.0"`), never a git
   URL, revision, or branch. A direct pointer to a repository is for testing
   an unreleased fix only, and it goes back to a numbered release before the
-  test's task is reported complete.
+  test's task is reported complete. The one exception is Pliron: a fix
+  Mojito makes to Pliron may be used from its branch in the owner's Pliron
+  checkout until a Pliron release carries it (`docs/pliron-future.md`,
+  "Pliron-side work").
 - Add positive and negative tests at the phase that owns the rule.
 - Parser support is not semantic support. Keep those states distinct in code,
   diagnostics, and `docs/features.md`.

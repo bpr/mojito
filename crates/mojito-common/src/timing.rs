@@ -111,8 +111,7 @@ pub fn report() -> String {
             Event::Enter { name, round, at } => {
                 let mut path = stack
                     .last()
-                    .map(|open| format!("{}.", open.path))
-                    .unwrap_or_default();
+                    .map_or_default(|open| format!("{}.", open.path));
                 path.push_str(name);
                 if let Some(n) = round {
                     let _ = write!(path, "[{n}]");

@@ -113,19 +113,17 @@ pub(super) fn verify_scope(
     // (`_REMOVED_ARG`) as upstream's generator spells it, and its slot is
     // read by nothing.
     if !function.removed_params.is_empty() {
-        let unread = declaration
-            .map(|declaration| {
-                crate::mir::unread_parameters_of(
-                    name,
-                    function,
-                    declaration,
-                    declarations,
-                    &snapshot,
-                    &snapshot,
-                )
-                .params
-            })
-            .unwrap_or_default();
+        let unread = declaration.map_or_default(|declaration| {
+            crate::mir::unread_parameters_of(
+                name,
+                function,
+                declaration,
+                declarations,
+                &snapshot,
+                &snapshot,
+            )
+            .params
+        });
         for id in &function.removed_params {
             if let Some(kind) = scope.kinds.remove(id) {
                 scope.erased.insert(id.clone(), kind);
@@ -1010,8 +1008,7 @@ impl TypeVisitor for ScopeCx<'_> {
         let mut nested: Vec<(ParamId, MetaTy)> = self
             .callee
             .as_deref()
-            .map(|callee| Scope::of_function(callee, self.declarations).kinds)
-            .unwrap_or_default()
+            .map_or_default(|callee| Scope::of_function(callee, self.declarations).kinds)
             .into_iter()
             .collect();
         self.param_decls(role, decls, &mut nested);

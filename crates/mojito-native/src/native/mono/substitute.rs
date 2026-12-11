@@ -1406,9 +1406,8 @@ fn declared_associated_type(
     let Some(instance) = struct_instance(instance_ty, bindings)? else {
         return Ok(None);
     };
-    let arguments = mojito_types::types::nominal_parts(instance_ty)
-        .map(|(_, arguments)| arguments)
-        .unwrap_or_default();
+    let arguments =
+        mojito_types::types::nominal_parts(instance_ty).map_or_default(|(_, arguments)| arguments);
     let args = args
         .iter()
         .map(|arg| substitute_arg(arg, bindings))

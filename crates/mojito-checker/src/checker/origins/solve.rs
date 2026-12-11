@@ -471,8 +471,7 @@ impl Checker {
                 let ty = expression
                     .map(|expression| self.infer(expression))
                     .transpose()?
-                    .map(|ty| ty.to_string())
-                    .unwrap_or_default();
+                    .map_or_default(|ty| ty.to_string());
                 return Err(TypeError::RefOriginMismatch {
                     slot: index,
                     ty,
