@@ -45,8 +45,7 @@ fn temp_sibling(dest: &Path) -> PathBuf {
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let ext = dest
         .extension()
-        .map(|ext| format!(".{}", ext.to_string_lossy()))
-        .unwrap_or_default();
+        .map_or_default(|ext| format!(".{}", ext.to_string_lossy()));
     dest.with_file_name(format!(".{name}.{}.{unique}.tmp{ext}", std::process::id()))
 }
 

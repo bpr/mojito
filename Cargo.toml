@@ -216,11 +216,3 @@ debug = "line-tables-only"
 [profile.profiling]
 inherits = "release"
 debug = true
-
-# Pliron fixes Mojito made, used until a Pliron release carries them
-# (AGENTS.md, docs/pliron-future.md "Pliron-side work"): the owner's Pliron
-# checkout, built from whatever branch it has checked out.
-[patch.crates-io]
-pliron = { path = "../../repos/pliron" }
-pliron-derive = { path = "../../repos/pliron/pliron-derive" }
-pliron-llvm = { path = "../../repos/pliron/pliron-llvm" }

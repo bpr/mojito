@@ -198,7 +198,6 @@ pub fn compile(
     verify_module(&context, module)?;
 
     pliron::builtin::given_names::erase_given_names(&context, module.get_operation());
-    let canonical_text = module.get_operation().disp(&context).to_string();
     // Collected after the cleanup pipeline: passes may delete calls and
     // unreachable blocks, and correlation must see the final IR.
     let debug_table = debug::DebugTable::collect(&context, module, &locator);
@@ -206,7 +205,6 @@ pub fn compile(
     Ok(NativeModule {
         context,
         module,
-        canonical_text,
         functions,
         entries: specialized.entries.clone(),
         target: options.target.clone(),
@@ -296,7 +294,6 @@ pub fn runtime_declarations() -> String {
 pub struct NativeModule {
     context: Context,
     module: ModuleOp,
-    canonical_text: String,
     functions: HashMap<String, FnMeta>,
     entries: HashMap<String, String>,
     target: NativeTarget,
@@ -309,10 +306,28 @@ pub struct NativeModule {
 }
 
 impl NativeModule {
-    /// Canonical Pliron textual IR (byte-stable across compilations; cached
-    /// before any executable wrapper is synthesized).
-    pub fn plir_text(&self) -> &str {
-        &self.canonical_text
+    /// Canonical Pliron textual IR: the module cloned into a fresh context
+    /// and printed, so the text depends only on the IR, not on the passes
+    /// that built it. It includes the executable wrapper once
+    /// [`Self::ensure_exe_wrapper`] has added it.
+    pub fn plir_text(&self) -> Result<String, PlironError> {
+        let fresh = &mut Context::new();
+        let mut rewriter = pliron::irbuild::rewriter::IRRewriter::<
+            pliron::irbuild::listener::DummyListener,
+        >::default();
+        let copy = pliron::irbuild::cloning::clone_operation_into_context(
+            self.module.get_operation(),
+            &self.context,
+            fresh,
+            &mut rewriter,
+            &mut pliron::irbuild::cloning::IrMapping::new(),
+        )
+        .map_err(|error| PlironError {
+            function: None,
+            kind: PlironErrorKind::Emit(error.disp(&self.context).to_string()),
+            location: None,
+        })?;
+        Ok(copy.disp(fresh).to_string())
     }
 
     /// Textual LLVM IR of the converted module.

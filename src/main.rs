@@ -573,7 +573,7 @@ fn run_compile(file: Option<&str>, cli: &CliArgs) -> Result<(), String> {
     };
     let output_path = || Path::new(cli.output.as_deref().expect("checked for binary kinds"));
     match emit {
-        pliron::EmitKind::Plir => write_text(module.plir_text()),
+        pliron::EmitKind::Plir => write_text(&module.plir_text().map_err(|e| e.to_string())?),
         pliron::EmitKind::LlvmIr => {
             // Include the synthesized C `main` wrapper so the emitted IR can
             // be hand-linked against the runtime exactly like `--emit exe`

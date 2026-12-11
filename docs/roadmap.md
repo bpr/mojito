@@ -646,9 +646,10 @@ change that needs a new `MJRT_ABI_VERSION`.
   - A dead op with one block argument as two operands, or a dead argument
     an erased op exposes whose edges repeat a block argument, still
     panics.
-  - The fix runs a DCE that skips an already-erased argument, as pliron's
-    does for an erased op, until a pliron release dedups its queue; draft
-    the upstream report as a local file.
+  - Pliron `master` still panics. The upstream fix is the owner's
+    branch `dce-block-arg-twice` (`fadca00`), raised on Discord.
+  - Done when a Pliron release carries the fix and Mojito moves to it.
+    The entry then asks whether `EraseDeadBlockArgs` is still needed.
   - Found while landing R927 (2026-10-21).
   - Depends on nothing.
   - Model: Opus, Not Planned.

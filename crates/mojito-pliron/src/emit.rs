@@ -438,8 +438,7 @@ fn clang_from_bitcode(
     let link_inputs: Vec<PathBuf> = toolchain
         .runtime
         .as_ref()
-        .map(|runtime| vec![runtime.path.clone()])
-        .unwrap_or_default();
+        .map_or_default(|runtime| vec![runtime.path.clone()]);
     let bitcode = temp_bitcode_path(path);
     let prepared = emit_bitcode(ctx, module, target, &bitcode, debug)
         .and_then(|()| optimize_bitcode(&bitcode, toolchain))

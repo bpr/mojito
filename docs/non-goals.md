@@ -56,12 +56,12 @@ scheduled.
   the pin, or the pinned printer and parser are several times faster, and the
   same focused lane then passes. That fix is the first step of the reopened
   investigation.
-- The first half holds on a local Pliron branch since 2026-12-11: a
-  print-order name scheme makes one print canonical, about 24 times
-  cheaper than A1's print-and-parse phase on Mojito's own modules, which
-  projects Gate ×64 near 1.14
-  ([`docs/pliron-future.md`](pliron-future.md), "Pliron-side work"). It is
-  not upstream yet, and the lane itself has not been rerun.
+- The first half holds at Pliron 0.20.0 (2026-12-11). Canonical text is a
+  clone into a fresh context and one print (#309), and equality needs no
+  text (`operation_hash`). Hashing instead of the per-compile round trip
+  projects Gate ×64 near 1.13
+  ([`docs/pliron-future.md`](pliron-future.md), "Pliron-side work"). The
+  lane itself has not been rerun.
 
 ### Mapping patterns
 

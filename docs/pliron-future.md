@@ -42,10 +42,11 @@ budget on the canonical-text round trip
 ([`docs/non-goals.md`](non-goals.md)). The reopened investigation therefore
 starts there, in this order:
 
-1. A canonical form without a reparse: positional value and block numbering
-   in Pliron's printer and a block-label parser fix, proposed upstream; then
-   the same focused lane against the 0.20.0 release, plus the corpus
-   aggregate A1 did not measure.
+1. A canonical form without a reparse. Pliron 0.20.0 already has one: clone
+   into a fresh context, then print (#309). Equality checks need no text at
+   all (`operation_hash`). See "Pliron-side work" below. What remains is the
+   same focused lane rerun on that recipe, plus the corpus aggregate A1 did
+   not measure.
 2. An `hlcf`-shaped dialect from MIR's region ops and the uniqued
    parameter-expression attribute ([`docs/notes/param-expr-attributes.md`](notes/param-expr-attributes.md)),
    as a shadow beside MIR checked by round trip.
@@ -68,80 +69,69 @@ has roadmap entries, and until a stage lands, the MIR waist contract in
 
 Mojito's Pliron fixes are made in the owner's Pliron checkout
 (`~/src/rust/repos/pliron`), one branch per fix on upstream `master`, and
-proposed upstream from that branch. Until a Pliron release carries a fix,
-Mojito builds against it through the `[patch.crates-io]` table in the root
-`Cargo.toml`, which names that checkout: Mojito builds whatever branch it
-has checked out. The owner's steps are in the checkout's untracked
-`.mojito/upstreaming-steps.md`. Mojito's toolchain follows what Pliron `master`
-needs: Rust 1.100.1 (`rust-toolchain.toml`), the stable release Pliron's CI
-uses.
+proposed upstream from that branch. The owner's steps are in the
+checkout's untracked `.mojito/upstreaming-steps.md`. While Mojito needs a
+fix no release carries, it builds against the checkout through a
+`[patch.crates-io]` table in the root `Cargo.toml`. None is needed today:
+Mojito builds against the 0.20.0 release. Its toolchain follows what Pliron
+`master` needs, Rust 1.100.1 (`rust-toolchain.toml`).
 
-The work, in order:
+**Canonical text needs no Pliron change.** A print-order naming scheme was
+built and dropped on 2026-12-11. Pliron issue #203 records that names
+deliberately stay stable across transforms, so IR can be compared before and
+after a pass, and Pliron already has the tools:
+- **Canonical text.** Clone into a fresh context
+  (`irbuild::cloning::clone_operation_into_context`, #309, in 0.20.0), then
+  print. Equal IR prints identically, whatever built it. `NativeModule::plir_text`
+  (`crates/mojito-pliron/src/lib.rs`) does this, on demand rather than on
+  every compile.
+- **Equality.** `irbuild::equivalence::operation_hash` with
+  `IGNORE_LOC_NAMES`, or `operation_eq`. No text at all.
 
-1. **Print-order names.** Done on branch `print-order-names` (`097018e`).
-   Not yet proposed upstream.
-   - `printable::State::set_name_scheme(NameScheme::PrintOrder)` prints
-     values as `v<n>` and blocks as `bb<n>`, numbered in print order.
-   - Value numbers restart in each region of an op isolated from above,
-     and block numbers in each region: the parser's own name scopes.
-   - Given names, and their `builtin_given_names` attribute, are not
-     printed.
-   - So one print is canonical. Parsing it into the same context, given
-     names kept, prints the same text: no fresh context, no
-     `erase_given_names`, no second print. This is the "canonical form
-     without a reparse" of step 1 above. The default scheme is unchanged.
-   - Every printer that names a value or block goes through a new
-     `PrintedName` trait, the LLVM dialect's hand-written `cond_br`,
-     `switch`, and `indirect_br` printers included. A dialect printer that
-     calls `unique_name` itself bypasses the scheme, which is how they first
-     failed on Mojito's IR.
-   - Pliron's suite passes on Rust 1.100.1, Clippy clean. `ir_construct`'s
-     `func_ops_roundtrip` pins the numbering and the same-context
-     fixpoint, and pliron-llvm's `parse_op_verify` checks the fixpoint of
-     every input it parses.
-   - **Measured.** Release build, Rust 1.100.1, median of seven runs, on the
-     `--emit plir` modules of the compile benchmarks, given names erased
-     first. "Old canonical" is A1's recipe: print, parse into a fresh
-     context, print. "A1 phase" adds the one more parse A1's
-     canonicalize-plus-parse phase did per compile.
+Measured on the `--emit plir` modules of the compile benchmarks: release
+build, Rust 1.100.1, median of seven runs, given names erased first. "Old
+canonical" is A1's recipe: print, parse into a fresh context, print.
 
-     | Input | Ops | Print ms | Parse ms | Print-order ms | Old canonical ms | A1 phase ms | A1 phase / print-order |
-     |---|---|---|---|---|---|---|---|
-     | `hello` | 458 | 0.39 | 3.72 | 0.28 | 3.98 | 7.70 | 27.9 |
-     | `generic` | 977 | 0.62 | 6.71 | 0.59 | 8.12 | 14.83 | 25.2 |
-     | `tstring` | 1,381 | 0.85 | 8.92 | 0.85 | 11.09 | 20.01 | 23.6 |
-     | `tuple` | 1,840 | 1.15 | 12.31 | 1.13 | 14.69 | 27.00 | 23.8 |
-     | `stdlib_heavy` | 9,745 | 5.99 | 63.71 | 5.97 | 76.46 | 140.17 | 23.5 |
-     | `collections_many` | 57,478 | 37.14 | 392.16 | 36.86 | 493.21 | 885.37 | 24.0 |
+| Input | Ops | Print ms | Parse ms | Old canonical ms | Clone + print ms | `operation_hash` ms |
+|---|---|---|---|---|---|---|
+| `hello` | 458 | 0.28 | 3.06 | 3.71 | 1.56 | 0.15 |
+| `generic` | 977 | 0.61 | 6.64 | 7.82 | 3.27 | 0.34 |
+| `tstring` | 1,381 | 0.84 | 8.72 | 10.56 | 4.47 | 0.48 |
+| `tuple` | 1,840 | 1.12 | 11.79 | 14.25 | 5.95 | 0.64 |
+| `stdlib_heavy` | 9,745 | 5.91 | 61.69 | 75.33 | 29.75 | 3.38 |
+| `collections_many` | 57,478 | 35.19 | 387.60 | 483.23 | 187.06 | 20.67 |
 
-     The print-order text was a fixpoint on all six. A print costs about
-     0.65 µs per operation in either scheme and a parse 6.5 to 8, so
-     the canonical text costs one print instead of two prints and two
-     parses: about 24 times less. A1's own debug diagnostic split its phase
-     the same way, a parse near ten prints (§Findings 5 of
-     [`docs/notes/pliron-a1.md`](notes/pliron-a1.md)).
-   - **What it would do to A1's budget.** Applying that factor to A1's
-     phase medians: Gate ×64's 1,230 ms phase becomes about 51 ms, so the
-     shadow adds about 373 ms to 2,605, a ratio near 1.14 against the 1.20
-     limit. `stdlib_heavy` goes from 1.45 to about 1.09. This holds only if
-     the shadow prints once per compile and leaves the reparse to tests:
-     keeping one parse per compile leaves Gate ×64 near 1.36. It is a
-     projection from A1's dialect onto the LLVM dialect's print and parse
-     costs, not a rerun of A1's lane, whose code is removed.
-2. **A public enumeration of a dialect's operations** (A1 finding 2:
-   `Dialect::ops` is crate-private).
-3. **The DCE crash on a block argument queued twice** (roadmap R1265).
-   Check first whether `master`'s DCE changes since 0.20.0 (`c468fd2`,
-   `9ba61fa`) already fix it.
-4. **Conversion legality:** a conversion target and an
+Clone-and-print text was identical whichever context history it was cloned
+from, on all six. A clone costs about four prints and a hash about half of
+one.
+
+What this would do to A1's budget, applied to its phase medians (a
+projection, not a rerun: A1's code is removed):
+- Clone and print on every compile: Gate ×64 near 1.22, just over the 1.20
+  limit, and `stdlib_heavy` near 1.15.
+- Hash on every compile: Gate ×64 near 1.13, and `stdlib_heavy` near 1.08.
+- So A1's mistake was doing text work on every compile. Compare by hash,
+  and print canonical text only when an artifact is emitted.
+
+The remaining work, in order:
+
+1. **A public enumeration of a dialect's operations** (A1 finding 2:
+   `Dialect::ops` is crate-private). Done on branch
+   `dialect-op-enumeration` (`92b3a14`): `Context::get_dialect`, and
+   `Dialect::op_ids`, `type_ids`, and `attr_ids`, each sorted. Pushed to
+   the owner's fork. Mojito has no dialect of its own since A1's removal,
+   so nothing here uses it yet.
+2. **The DCE crash on a block argument queued twice** (roadmap R1265).
+   It still panics on `master`. Fixed on branch `dce-block-arg-twice`
+   (`fadca00`): `dce` skips an argument already erased, through
+   `Value::try_find_index`. Pushed to the owner's fork and raised on
+   Discord.
+3. **Conversion legality:** a conversion target and an
    `unrealized_conversion_cast`. `dialect_conversion` still documents "no
-   unrealized conversion casts". Taken up depending on how 1–3 go.
+   unrealized conversion casts". Taken up depending on how 1 and 2 go.
 
-Two facts bear on the canonical-text question and are not yet used:
-- Pliron 0.20.0 ships `irbuild::equivalence`: structural equality of IR
-  and a hash stable across builds. Tests can compare IR without text.
-- A1 finding 3 (the string printer and parser disagreeing on escapes)
-  looks fixed in 0.20.0's parser. The printer side is unchecked.
+A1 finding 3 (the string printer and parser disagreeing on escapes) looks
+fixed in 0.20.0's parser. The printer side is unchecked.
 
 The rest of this document is the assessment as recorded before that
 reopening; its first two recommendations have landed.

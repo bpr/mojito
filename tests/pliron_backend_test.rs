@@ -108,22 +108,22 @@ fn fib_lowers_verifies_and_prints_canonically() {
                 llvm.br ^block3v1()
 
               ^block3v1():
-                v1 = llvm.constant <builtin.integer <2: i64>> : builtin.integer i64;
-                v2 = llvm.constant <builtin.integer <1: i64>> : builtin.integer i64;
-                v3 = llvm.sub v0, v2 <{nsw=false,nuw=false}>: builtin.integer i64 !0;
-                v4 = llvm.sub v0, v1 <{nsw=false,nuw=false}>: builtin.integer i64 !1;
-                v5 = llvm.icmp v0 <SLT> v1 : builtin.integer i1 !2;
-                llvm.cond_br if v5 ^block5v1() else ^block6v1() !3
+                v2 = llvm.constant <builtin.integer <2: i64>> : builtin.integer i64;
+                v3 = llvm.constant <builtin.integer <1: i64>> : builtin.integer i64;
+                v4 = llvm.sub v0, v3 <{nsw=false,nuw=false}>: builtin.integer i64 !0;
+                v5 = llvm.sub v0, v2 <{nsw=false,nuw=false}>: builtin.integer i64 !1;
+                v6 = llvm.icmp v0 <SLT> v2 : builtin.integer i1 !2;
+                llvm.cond_br if v6 ^block5v1() else ^block6v1() !3
 
-              ^block4v1(v6: builtin.integer i64):
-                llvm.return v6 !4
+              ^block4v1(v1: builtin.integer i64):
+                llvm.return v1 !4
 
               ^block5v1():
                 llvm.br ^block4v1(v0)
 
               ^block6v1():
-                v7 = llvm.call @mj_fib (v3) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !5;
-                v8 = llvm.call @mj_fib (v4) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !6;
+                v7 = llvm.call @mj_fib (v4) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !5;
+                v8 = llvm.call @mj_fib (v5) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !6;
                 v9 = llvm.add v7, v8 <{nsw=false,nuw=false}>: builtin.integer i64 !7;
                 llvm.br ^block4v1(v9)
             } !8;
@@ -158,7 +158,7 @@ fn fib_lowers_verifies_and_prints_canonically() {
         !11 = @["pliron_fixture.mojo": line: 7, column: 12], []
         !12 = @["pliron_fixture.mojo": line: 7, column: 12], []
         !13 = [llvm_func_attrs = llvm.attributes ["target-cpu" = "x86-64", "target-features" = "+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"]]
-    "#]].assert_eq(module.plir_text());
+    "#]].assert_eq(&canonical(&module));
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn backend_monomorphizes_one_generic_function_at_multiple_types() {
         module.jit_value("bool_value", OptLevel::O0).unwrap(),
         JitValue::Bool(true)
     );
-    let text = module.plir_text();
+    let text = canonical(&module);
     assert!(text.contains("identity_24mono_24TInt"), "{text}");
     assert!(text.contains("identity_24mono_24TBool"), "{text}");
 }
@@ -712,7 +712,7 @@ fn compilation_is_deterministic() {
     for program in [FIB, SIMD_SURFACE] {
         let first = native_compile(program, &["compute"]);
         let second = native_compile(program, &["compute"]);
-        assert_eq!(first.plir_text(), second.plir_text());
+        assert_eq!(canonical(&first), canonical(&second));
         assert_eq!(
             first.llvm_ir(OptLevel::O0).expect("LLVM conversion"),
             second.llvm_ir(OptLevel::O0).expect("LLVM conversion"),
@@ -732,31 +732,43 @@ fn canonical_text_round_trips() {
     }
 }
 
-fn round_trip_module(module: &NativeModule) {
+/// `module`'s canonical Pliron text.
+fn canonical(module: &NativeModule) -> String {
+    module.plir_text().expect("canonical Pliron text")
+}
+
+/// Parse `text` into a fresh context and print it canonically: with given
+/// names erased, cloned into another fresh context.
+fn reprint(text: &str) -> String {
+    use pliron::irbuild::cloning::{IrMapping, clone_operation_into_context};
+    use pliron::irbuild::listener::DummyListener;
+    use pliron::irbuild::rewriter::IRRewriter;
     use pliron::irfmt::parsers::spaced;
     use pliron::operation::Operation;
     use pliron::parsable::parse_from_str;
     use pliron::printable::Printable;
     use pliron::result::ExpectOk;
 
-    let ctx1 = &mut pliron::context::Context::new();
-    let round1 = parse_from_str(
-        spaced(Operation::top_level_parser()),
-        ctx1,
-        module.plir_text(),
+    let parsed_ctx = &mut pliron::context::Context::new();
+    let parsed = parse_from_str(spaced(Operation::top_level_parser()), parsed_ctx, text)
+        .expect_ok(parsed_ctx);
+    pliron::operation::verify_operation(parsed, parsed_ctx).expect_ok(parsed_ctx);
+    pliron::builtin::given_names::erase_given_names(parsed_ctx, parsed);
+    let fresh = &mut pliron::context::Context::new();
+    let copy = clone_operation_into_context(
+        parsed,
+        parsed_ctx,
+        fresh,
+        &mut IRRewriter::<DummyListener>::default(),
+        &mut IrMapping::new(),
     )
-    .expect_ok(ctx1);
-    pliron::operation::verify_operation(round1, ctx1).expect_ok(ctx1);
-    pliron::builtin::given_names::erase_given_names(ctx1, round1);
-    let round1_text = round1.disp(ctx1).to_string();
+    .expect_ok(fresh);
+    copy.disp(fresh).to_string()
+}
 
-    let ctx2 = &mut pliron::context::Context::new();
-    let round2 =
-        parse_from_str(spaced(Operation::top_level_parser()), ctx2, &round1_text).expect_ok(ctx2);
-    pliron::operation::verify_operation(round2, ctx2).expect_ok(ctx2);
-    pliron::builtin::given_names::erase_given_names(ctx2, round2);
-    let round2_text = round2.disp(ctx2).to_string();
-
+fn round_trip_module(module: &NativeModule) {
+    let round1_text = reprint(&canonical(module));
+    let round2_text = reprint(&round1_text);
     assert_eq!(
         round1_text, round2_text,
         "canonical text must be a parse -> print fixpoint from the first reparse"
@@ -992,7 +1004,7 @@ def main():
     print(\"ab\" == \"a\" + \"b\")
 ";
     let module = native_compile(src, &["main"]);
-    let text = module.plir_text();
+    let text = canonical(&module);
     for needle in [
         "llvm.global @mjstr_0",
         "llvm.linkage PrivateLinkage",
@@ -1044,7 +1056,7 @@ def main():
     print(g.inner.a, g.inner.b, g.scale, o.inner.a)
 ";
     let module = native_compile(src, &["main"]);
-    let text = module.plir_text();
+    let text = canonical(&module);
     let start = text
         .find("llvm.func @mj_grown")
         .unwrap_or_else(|| panic!("no `grown` body:\n{text}"));
@@ -1229,7 +1241,7 @@ def compute() -> Float64:
 #[test]
 fn stage2_surface_prints_canonically() {
     let module = native_compile(STAGE2_SURFACE, &["compute"]);
-    let text = module.plir_text();
+    let text = canonical(&module);
     // The full snapshot lives in the FIB test; here the load-bearing Stage 2
     // shapes are pinned structurally so unrelated numbering churn does not
     // invalidate the pin.
@@ -1268,9 +1280,10 @@ fn locations_render_in_canonical_text() {
     assert!(
         module
             .plir_text()
+            .expect("canonical Pliron text")
             .contains("@[\"pliron_fixture.mojo\": line: 2, column: 8]"),
         "{}",
-        module.plir_text()
+        canonical(&module)
     );
 }
 
