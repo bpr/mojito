@@ -63,7 +63,7 @@
       },
       fn {
         name: "Box.take",
-        registers: 5,
+        registers: 4,
         vars: 0,
         var_names: [],
         params: 1,
@@ -77,16 +77,14 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: Box, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Box", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Box, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Box", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 206, end: 212, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 206, end: 212, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Box, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Box", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 206, end: 212, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 206, end: 212, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         removed_params: [param_id { owner: "Box", slot: 0 }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r3, name: self },
-              pop.store { value: %r2, pointer: %r3 },
-              kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
-              pop.load { dest: %r0, pointer: %r4 },
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
+              pop.load { dest: %r0, pointer: %r3 },
               value.copy { dest: %r1, value: %r0 }
             ],
             terminator: return { value: present(%r1) }
@@ -375,7 +373,7 @@
       },
       fn {
         name: "Wrap.__init__",
-        registers: 6,
+        registers: 5,
         vars: 0,
         var_names: [],
         params: 2,
@@ -389,18 +387,16 @@
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r2, type: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r5, type: kgen_pointer { element: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 877, end: 879, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 877, end: 879, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         removed_params: [param_id { owner: "Wrap", slot: 0 }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r3, name: d },
-              pop.store { value: %r2, pointer: %r3 },
-              pop.load { dest: %r4, pointer: %r3 },
-              value.move { dest: %r0, value: %r4 },
-              kgen.struct.gep { dest: %r5, container: %r1, index: 0 },
-              pop.store { value: %r0, pointer: %r5 }
+              pop.load { dest: %r3, pointer: %r2 },
+              value.move { dest: %r0, value: %r3 },
+              kgen.struct.gep { dest: %r4, container: %r1, index: 0 },
+              pop.store { value: %r0, pointer: %r4 }
             ],
             terminator: return { value: absent }
           }
@@ -439,7 +435,7 @@
       },
       fn {
         name: "Wrap.take",
-        registers: 9,
+        registers: 8,
         vars: 0,
         var_names: [],
         params: 1,
@@ -453,21 +449,19 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: Wrap, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }, reg_type { reg: %r6, type: ref { referent: struct_type { name: Wrap, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: None }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 978, end: 986, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 978, end: 986, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Wrap, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: DBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }, reg_type { reg: %r5, type: ref { referent: struct_type { name: Wrap, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: None }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 978, end: 986, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 978, end: 986, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
         removed_params: [param_id { owner: "Wrap", slot: 0 }],
         callee_removed_params: [callee_params { callee: "DBox.__deinit__", params: [param_id { owner: "DBox", slot: 0 }] }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r3, name: self },
-              pop.store { value: %r2, pointer: %r3 },
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
               kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
-              kgen.struct.gep { dest: %r5, container: %r4, index: 0 },
-              pop.load { dest: %r0, pointer: %r5 },
-              pointer.convert { dest: %r6, value: %r3 },
-              const { dest: %r7, value: int(0) },
-              pointer.destroy { dest: %r8, pointer: %r6, index: %r7, element: struct_type { name: Wrap, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } },
+              pop.load { dest: %r0, pointer: %r4 },
+              pointer.convert { dest: %r5, value: %r2 },
+              const { dest: %r6, value: int(0) },
+              pointer.destroy { dest: %r7, pointer: %r5, index: %r6, element: struct_type { name: Wrap, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Wrap", slot: 0, name: n, type: meta_value(Int) }))] } },
               value.copy { dest: %r1, value: %r0 }
             ],
             terminator: return { value: present(%r1) }

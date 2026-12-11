@@ -5174,6 +5174,72 @@ fn an_owned_argument_over_the_mem_to_reg_limit_stays_behind_its_address() {
 }
 
 #[test]
+fn an_owned_memory_only_argument_stays_behind_its_address() {
+    // Upstream's caller passes a `var` argument `owned_in_mem`, which
+    // `LowerArgConventions` lowers to a register only for a
+    // register-passable type: `g`'s memory-only `Pt` and `count`'s owned
+    // keyword collector stay behind their pointer arguments, `g` loads
+    // `p.x` through its own, and `main` passes a temporary of its own.
+    let source = "@fieldwise_init\nstruct Pt(Copyable, Movable):\n    var x: Int\n    var y: Int\n\n@no_inline\ndef g(var p: Pt) -> Int:\n    return p.x + 1\n\n@no_inline\ndef count(var **kwargs: Int) -> Int:\n    return len(kwargs)\n\ndef main():\n    var p = Pt(1, 2)\n    print(g(p.copy()), p.y)\n    print(count(a=1, b=2))\n";
+    let compiler = Compiler::default();
+    let program = compiler
+        .compile_source(
+            source,
+            std::path::Path::new("/tmp/mojito_owned_memory_only.mojo"),
+        )
+        .expect("compile the owned memory-only probe");
+    assert_eq!(compiler.execute(&program).expect("run").output, "2 2\n2\n");
+    let functions = &program.concrete_mir().expect("elaborate").program.functions;
+    let function = |name: &str| {
+        &functions
+            .iter()
+            .find(|(found, _)| found == name)
+            .unwrap_or_else(|| panic!("concrete {name}"))
+            .1
+    };
+    for name in ["g", "count"] {
+        let callee = function(name);
+        let entry = &callee.reg_types[&callee.entry_regs[0].0];
+        assert!(
+            matches!(entry.kind(), mojito::types::TyKind::KgenPointer { .. }),
+            "{name}: {entry}"
+        );
+    }
+    let g = function("g");
+    let argument = g.entry_regs[0];
+    assert!(
+        !g.body.instrs.iter().any(|instruction| matches!(
+            instruction,
+            mojito::mir::MirInstr::StackAllocation { .. }
+        ) || matches!(
+            instruction,
+            mojito::mir::MirInstr::GetField { base, .. } if *base == argument
+        )),
+        "g stores its argument or reads its whole value"
+    );
+    let main = function("main");
+    for callee in ["g", "count"] {
+        let operand = main
+            .body
+            .instrs
+            .iter()
+            .find_map(|instruction| match instruction {
+                mojito::mir::MirInstr::Call { func, args, .. } if func.0 == callee => Some(args[0]),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("main calls {callee}"));
+        assert!(
+            matches!(
+                main.reg_types[&operand.0].kind(),
+                mojito::types::TyKind::Ref(_)
+            ),
+            "{callee}: {}",
+            main.reg_types[&operand.0]
+        );
+    }
+}
+
+#[test]
 fn automatic_inline_prices_a_call_location_as_the_pin() {
     // Upstream's `kgen.source_loc` gives `(line, column, file)` as three
     // results, and the pin's count leaves the op out beyond the

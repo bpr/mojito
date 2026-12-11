@@ -5,7 +5,7 @@
         vars: 0,
         var_names: [],
         params: 1,
-        entry_registers: [%r0],
+        entry_registers: [%r1],
         param_types: [param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent }],
         owned_params: [true],
         deinit_params: [false],
@@ -15,13 +15,11 @@
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent } }, reg_type { reg: %r1, type: kgen_pointer { element: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent } } }, reg_type { reg: %r2, type: ref { referent: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: None }],
+        register_types: [reg_type { reg: %r1, type: kgen_pointer { element: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent } } }, reg_type { reg: %r2, type: ref { referent: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: None }],
         locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r1, name: x },
-              pop.store { value: %r0, pointer: %r1 },
               pointer.convert { dest: %r2, value: %r1 },
               const { dest: %r3, value: int(0) },
               pointer.destroy { dest: %r4, pointer: %r2, index: %r3, element: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent } }
@@ -47,7 +45,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: S, arguments: [] } }, reg_type { reg: %r2, type: struct_type { name: S, arguments: [] } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }, reg_type { reg: %r6, type: kgen_pointer { element: struct_type { name: S, arguments: [] } } }, reg_type { reg: %r8, type: kgen_pointer { element: struct_type { name: S, arguments: [] } } }, reg_type { reg: %r9, type: ref { referent: struct_type { name: S, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: None }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 252, end: 253, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 250, end: 254, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 250, end: 254, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 252, end: 253, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 250, end: 254, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 250, end: 254, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 245, end: 255, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
@@ -58,7 +56,7 @@
               call { dest: %r1, func: "S.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               pop.store { value: %r1, pointer: %r6 },
               pop.load { dest: %r2, pointer: %r6 },
-              pop.stack_allocation { dest: %r8, name: x },
+              pop.stack_allocation { dest: %r8 },
               pop.store { value: %r2, pointer: %r8 },
               pointer.convert { dest: %r9, value: %r8 },
               const { dest: %r10, value: int(0) },

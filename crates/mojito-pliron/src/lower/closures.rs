@@ -126,12 +126,12 @@ impl FnLowering<'_> {
         }
         let mut lowered = Vec::with_capacity(abi.params.len());
         for (index, (argument, expected)) in args.iter().zip(&abi.params).enumerate() {
-            if abi.kw_pack_index == Some(index) {
+            let by_ref = abi.ref_params.get(index).copied().unwrap_or(false);
+            if abi.kw_pack_index == Some(index) && !by_ref {
                 let owned = abi.owned_params.get(index).copied().unwrap_or(true);
                 lowered.push(self.arg_value(ctx, *argument, expected, owned, dest)?);
                 continue;
             }
-            let by_ref = abi.ref_params.get(index).copied().unwrap_or(false);
             if !expected.has_slot(by_ref) {
                 continue;
             }

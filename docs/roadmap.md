@@ -72,33 +72,6 @@ unexplained first- and second-run rules) and `mojo-shape` (built-ins the pin
 spells as library calls). A session that finds a new price gap files it
 there, never here.
 
-- [ ] **R3035 An owned argument of a memory-only type is passed as its
-  value, where upstream keeps it behind the `owned_in_mem` address**
-
-  Upstream's caller passes every `var` argument `owned_in_mem`, and
-  `LowerArgConventions` lowers it to a register only for a
-  register-passable type within `mem-to-reg-size-limit`. A memory-only one
-  stays behind its address.
-  - `mir::owned_in_memory` (`mir/call_addresses.rs`) answers only for a
-    register-passable type over 256 bytes. A memory-only `var` parameter is
-    still bound as its value, so `lower-lit`'s entry spill stores it and
-    `mem-2-reg` promotes it.
-  - Lever: answer `true` for a memory-only type too. The callee binding
-    (`mir::parameter_bindings`), the caller's temporary
-    (`mir::store_owned_in_memory_operands`), the verifier's operand types,
-    and Pliron's signatures already follow that one predicate.
-  - Sites to check: an `in_place` call result passed owned
-    (`splice::in_place_results` prices it one less), Pliron's owned
-    `String` materialized from a literal (`materialize_string_argument`),
-    and the `var` parameters of fieldwise initializers.
-  - Probe: `@no_inline def g(var p: Pt) -> Int: return p.x + 1`, over a
-    memory-only `Pt(Copyable, Movable)` of two `Int`s, reads `p.x` as a
-    `field.get` of `p`'s whole value in concrete `g`, where the pin loads
-    the field through `p`'s pointer argument.
-  - Found while landing R1351 (2026-12-10).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Measure Instantiation And Test The Passes That Shrink It
 
 Track: `measure`.

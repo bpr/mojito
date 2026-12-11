@@ -32,7 +32,7 @@
       },
       fn {
         name: fav,
-        registers: 5,
+        registers: 4,
         vars: 0,
         var_names: [],
         params: 1,
@@ -46,15 +46,13 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(3))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fav", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fav", slot: 0, name: n, type: meta_value(Int) }))] } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 213, end: 214, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 213, end: 214, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 213, end: 214, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(3))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fav", slot: 0, name: n, type: meta_value(Int) }))] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 213, end: 214, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 213, end: 214, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 213, end: 214, origin: absent }) }, reg_loc { reg: %r3, location: absent }],
         removed_params: [param_id { owner: "fav", slot: 0 }],
         removed_args: [$v0],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r4, name: a },
-              pop.store { value: %r3, pointer: %r4 },
               const { dest: %r0, value: int_literal(3) },
               literal.materialize { dest: %r2, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r2] }

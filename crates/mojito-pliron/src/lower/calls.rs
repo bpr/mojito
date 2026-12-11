@@ -585,7 +585,9 @@ impl FnLowering<'_> {
             param_handles.push(ptr_ty);
             lowered_params.push(lowered);
             owned_params.push(true);
-            by_reference.push(false);
+            // The owned collector `lower-arg-conventions` keeps in memory
+            // passes the pointer to the caller's temporary.
+            by_reference.push(mojito_mir::mir::owned_in_memory(&ty, self.mir_declarations));
             Some(index)
         } else {
             None

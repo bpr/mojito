@@ -9894,17 +9894,27 @@ owned argument whose store size exceeds `mem-to-reg-size-limit` (256
 bytes), both of which `lowerPointerType` leaves behind their address, nor
 an initializer's `out self`, a `byref_result` upstream makes the
 function's result. Mojito keeps such an owned argument in memory by
-`mir::owned_in_memory` (R1351): a register-passable type whose native
-layout on the target is over `mir::MEM_TO_REG_SIZE_LIMIT` bytes.
+`mir::owned_in_memory` (R1351, R3035): a memory-only type, or a
+register-passable one whose native layout on the target is over
+`mir::MEM_TO_REG_SIZE_LIMIT` bytes, but never a collector's pack, which
+upstream's register-passable `VariadicPack` passes as its value.
 `mir::parameter_bindings` binds that parameter to its address, so
 `lower-lit` gives it no entry spill and the body loads its fields through
-the pointer argument, and the pass's caller half
-(`mir::store_owned_in_memory_operands`) stores each such operand into a
-temporary of its own and passes that temporary's reference, upstream's
-`owned_in_mem` operand. The verifier's operand types accept that
-reference at the `var` parameter, and Pliron passes it as a pointer, as
-it passes a `mut` one. A memory-only owned argument is still passed as its
-value (R3035).
+the pointer argument; a generic body's parameter of a memory-only type
+parameter is bound so too, and `lower-memory` rebinds an instance that
+closes it register-passable (`rebind_entry_registers`). The pass's caller
+half (`mir::store_owned_in_memory_operands`) stores each such operand —
+one an owned regular parameter, receiver, or `var **kwargs` collector
+binds — into a temporary of its own and passes that temporary's
+reference, upstream's `owned_in_mem` operand; before elaboration a call
+still passes the value, which `inline-parametric` stores into a fresh
+allocation when it splices the call (`EntryBinding::Stored`). The
+verifier's operand types accept that reference at the `var` parameter,
+and Pliron passes it as a pointer, as it passes a `mut` one, a keyword
+collector through a function value included. `inline_cost` prices the
+temporary as the ops it is, the store of a call's in-place result into it
+nothing, as upstream's call writes that result into the `owned_in_mem`
+temporary itself.
 `lower-arg-conventions` (`analysis::LOWER_ARG_CONVENTIONS`,
 `analysis/mem2reg.rs`, R787, R1268) is that callee half: each `read` or
 owned parameter of a register-passable type

@@ -62,7 +62,7 @@
       },
       fn {
         name: fn_,
-        registers: 8,
+        registers: 7,
         vars: 0,
         var_names: [],
         params: 1,
@@ -76,18 +76,16 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: NBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fn_", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: NBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fn_", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }, reg_type { reg: %r5, type: ref { referent: struct_type { name: NBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fn_", slot: 0, name: n, type: meta_value(Int) }))] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: None }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1091, end: 1094, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1091, end: 1094, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: NBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fn_", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: NBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fn_", slot: 0, name: n, type: meta_value(Int) }))] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: None }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1091, end: 1094, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1091, end: 1094, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r3, name: b },
-              pop.store { value: %r2, pointer: %r3 },
-              kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
-              pop.load { dest: %r0, pointer: %r4 },
-              pointer.convert { dest: %r5, value: %r3 },
-              const { dest: %r6, value: int(0) },
-              pointer.destroy { dest: %r7, pointer: %r5, index: %r6, element: struct_type { name: NBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fn_", slot: 0, name: n, type: meta_value(Int) }))] }, destructor: "NBox.__deinit__" },
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
+              pop.load { dest: %r0, pointer: %r3 },
+              pointer.convert { dest: %r4, value: %r2 },
+              const { dest: %r5, value: int(0) },
+              pointer.destroy { dest: %r6, pointer: %r4, index: %r5, element: struct_type { name: NBox, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fn_", slot: 0, name: n, type: meta_value(Int) }))] }, destructor: "NBox.__deinit__" },
               value.copy { dest: %r1, value: %r0 }
             ],
             terminator: return { value: present(%r1) }

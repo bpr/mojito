@@ -1,7 +1,7 @@
   functions: [
       fn {
         name: kept,
-        registers: 4,
+        registers: 3,
         vars: 0,
         var_names: [],
         params: 1,
@@ -15,14 +15,12 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: M, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: M, arguments: [] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: M, arguments: [] } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 600, end: 601, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 600, end: 612, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: M, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: M, arguments: [] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 600, end: 601, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 600, end: 612, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r3, name: m },
-              pop.store { value: %r2, pointer: %r3 },
-              pointer.convert { dest: %r0, value: %r3 },
+              pointer.convert { dest: %r0, value: %r2 },
               call.method { dest: %r1, recv: %r0, method: consume, resolved: present("M.consume"), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }

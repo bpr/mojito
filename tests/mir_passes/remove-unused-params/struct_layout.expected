@@ -121,7 +121,7 @@
       },
       fn {
         name: fv,
-        registers: 5,
+        registers: 4,
         vars: 0,
         var_names: [],
         params: 1,
@@ -135,16 +135,14 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: Box, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fv", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Box, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fv", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1023, end: 1026, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1023, end: 1026, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Box, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fv", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 1023, end: 1026, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 1023, end: 1026, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         removed_params: [param_id { owner: "fv", slot: 0 }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r3, name: b },
-              pop.store { value: %r2, pointer: %r3 },
-              kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
-              pop.load { dest: %r0, pointer: %r4 },
+              kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
+              pop.load { dest: %r0, pointer: %r3 },
               value.copy { dest: %r1, value: %r0 }
             ],
             terminator: return { value: present(%r1) }

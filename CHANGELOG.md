@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An owned (`var`) argument of a memory-only type stays behind its
+  address, as upstream's `LowerArgConventions` leaves an `owned_in_mem`
+  argument that is not register-passable: the callee binds the parameter
+  to its pointer argument and loads fields through it instead of storing
+  and promoting the whole value, and the caller passes a temporary of its
+  own, a `var **kwargs` collector included. A `*args` pack is still passed
+  as its value, as upstream's register-passable `VariadicPack` is, and an
+  in-place call result stored into the temporary is priced as the pin
+  prices it (R3035).
 - A dictionary display is checked as its contextual type's literal
   constructor call, `T([k…], [v…], __dict_literal__=None)`, as at the pin,
   instead of by a hand binder: its keys and values are two list displays

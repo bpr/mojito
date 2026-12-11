@@ -280,17 +280,30 @@ pub const MEM_TO_REG_SIZE_LIMIT: u64 = 256;
 /// Whether an owned (`var`) argument of type `ty` stays behind its address
 /// once upstream's `LowerArgConventions` has lowered it.
 ///
-/// It does for a register-passable type whose store size on the target
-/// exceeds [`MEM_TO_REG_SIZE_LIMIT`], where `lowerPointerType` keeps the
-/// `owned_in_mem` pointer the caller's temporary passes.
+/// Upstream's caller passes every owned argument `owned_in_mem`, and
+/// `LowerArgConventions` lowers it to a register only for a
+/// register-passable type whose store size on the target is at most
+/// [`MEM_TO_REG_SIZE_LIMIT`]. So it does for a memory-only type, and for a
+/// register-passable one over that size, where `lowerPointerType` keeps
+/// the `owned_in_mem` pointer the caller's temporary passes. A collector's
+/// pack is upstream's `VariadicPack`, a register-passable struct of one
+/// `!lit.ref.pack`, so it is passed as its value.
 ///
 /// The size is the native layout's on the one supported target triple. A
-/// type no layout closes (a type parameter before elaboration) is passed
-/// as its value until an instance closes it.
+/// register-passable type no layout closes (a type parameter bound by
+/// `RegisterPassable`, before elaboration) is passed as its value until an
+/// instance closes it.
 #[must_use]
 pub fn owned_in_memory(ty: &Ty, declarations: &MirDeclarations) -> bool {
-    if !declarations.register_passable(ty) || matches!(ty.kind(), TyKind::Ref(_)) {
+    if matches!(
+        ty.kind(),
+        TyKind::Ref(_) | TyKind::VariadicPack(_) | TyKind::RuntimePack(_)
+    ) || mojito_types::types::variadic_pack_owned(ty.kind()).is_some()
+    {
         return false;
+    }
+    if !declarations.register_passable(ty) {
+        return true;
     }
     let target = mojito_native_core::target::NativeTarget::new(
         mojito_native_core::target::Triple::X86_64UnknownLinuxGnu,
@@ -309,7 +322,9 @@ pub fn owned_in_memory(ty: &Ty, declarations: &MirDeclarations) -> bool {
 ///
 /// `function` is a lowered body. Upstream's caller passes such an operand
 /// `owned_in_mem`, and `LowerArgConventions` leaves that temporary for a
-/// type over [`MEM_TO_REG_SIZE_LIMIT`].
+/// memory-only type or one over [`MEM_TO_REG_SIZE_LIMIT`]. An owned
+/// operand is one an owned regular parameter, receiver, or keyword
+/// collector (`var **kwargs`) binds.
 ///
 /// The temporary is a `pop.stack_allocation` the value is stored into,
 /// passed through a `pointer.convert` ([`crate::mir::spill_to_allocation`]),
@@ -831,14 +846,14 @@ pub fn addressed_registers_in(
 }
 
 /// Each operand `instruction`, a call of `function`'s, passes to an owned
-/// (`var`) parameter or receiver of its callee's contract, once per slot
-/// it fills.
+/// (`var`) parameter, receiver, or keyword collector of its callee's
+/// contract, once per slot it fills.
 ///
 /// Upstream's caller passes such an operand `owned_in_mem` until
 /// `LowerArgConventions` lowers it, in a temporary it materializes, as it
 /// materializes one for a `ref` operand that is no place; MIR passes the
 /// value itself. A `deinit` receiver is the storage it destroys, and a
-/// collector's operand binds no parameter.
+/// positional collector's operand binds no parameter.
 #[must_use]
 pub fn owned_operands(
     instruction: &MirInstr,
@@ -858,10 +873,8 @@ pub fn owned_operands(
                 bound
                     .operands
                     .iter()
-                    .filter(|(_, parameter)| {
-                        parameter.is_some_and(|parameter| bound.contract.owned(parameter))
-                    })
-                    .map(|(register, _)| *register),
+                    .zip(bound.owned_operands())
+                    .filter_map(|((register, _), owned)| owned.then_some(*register)),
             )
             .collect()
     })
@@ -1001,6 +1014,19 @@ impl<'a> Contract<'a> {
             Self::Copy => &[],
         };
         conventions.get(parameter).copied().flatten() == Some(ArgConvention::Var)
+    }
+
+    /// Whether the callee takes a keyword collector owned: a declared
+    /// `var **kwargs`, or any a function type collects, `var` being the
+    /// one convention a keyword collector is spelled with.
+    fn owned_kw_collector(self) -> bool {
+        match self {
+            Self::Declared(declaration) => {
+                declaration.kw_variadic_convention == Some(ArgConvention::Var)
+            }
+            Self::Signature(signature) => signature.kw_variadic.is_some(),
+            Self::Required(_) | Self::Copy => false,
+        }
     }
 
     /// Whether the callee takes its receiver owned (`var`).
@@ -1159,6 +1185,27 @@ impl BoundCall<'_> {
     /// method passes it ([`passes_receiver`]).
     const fn receiver_operand(&self, instruction: &MirInstr) -> bool {
         self.receiver.is_some() && matches!(instruction, MirInstr::Call { .. })
+    }
+
+    /// Whether each of [`Self::operands`] is owned: it binds an owned
+    /// (`var`) regular parameter, or the keyword collector of a callee
+    /// that takes it owned (`var **kwargs`).
+    fn owned_operands(&self) -> Vec<bool> {
+        let kw_collector = self
+            .contract
+            .owned_kw_collector()
+            .then(|| self.contract.shape())
+            .flatten()
+            .map(|shape| shape.layout);
+        self.operands
+            .iter()
+            .enumerate()
+            .map(|(index, (_, parameter))| match parameter {
+                Some(parameter) => self.contract.owned(*parameter),
+                None => kw_collector
+                    .is_some_and(|layout| layout.slot(index) == Some(LayoutSlot::KwVariadic)),
+            })
+            .collect()
     }
 }
 
@@ -2152,17 +2199,10 @@ fn store_in_blocks(
         let owned = bound_call(&block.instrs[index], context.callees, reg_types)
             .filter(|bound| !matches!(bound.contract, Contract::Required(_)))
             .map(|bound| {
-                let operands: Vec<bool> = bound
-                    .operands
-                    .iter()
-                    .map(|(_, parameter)| {
-                        parameter.is_some_and(|parameter| bound.contract.owned(parameter))
-                    })
-                    .collect();
                 (
                     bound.receiver.is_some() && bound.contract.owned_receiver(),
                     bound.receiver_operand(&block.instrs[index]),
-                    operands,
+                    bound.owned_operands(),
                 )
             });
         let mut stores = Vec::new();

@@ -21,7 +21,7 @@ artifact {
         vars: 0,
         var_names: [],
         params: 1,
-        entry_registers: [%r0],
+        entry_registers: [%r1],
         param_types: [param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent }],
         owned_params: [true],
         deinit_params: [false],
@@ -31,13 +31,11 @@ artifact {
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent } }, reg_type { reg: %r1, type: kgen_pointer { element: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent } } }, reg_type { reg: %r2, type: ref { referent: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: None }],
+        register_types: [reg_type { reg: %r1, type: kgen_pointer { element: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent } } }, reg_type { reg: %r2, type: ref { referent: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: None }],
         locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r1, name: x },
-              pop.store { value: %r0, pointer: %r1 },
               pointer.convert { dest: %r2, value: %r1 },
               const { dest: %r3, value: int(0) },
               pointer.destroy { dest: %r4, pointer: %r2, index: %r3, element: param { owner: "take", slot: 0, name: T, bounds: [Movable, Deinitable], callable_bound: absent } }

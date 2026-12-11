@@ -529,8 +529,10 @@ fn inline_direct_call(
 /// place ([`in_place_results`]). Once `elaborated`, `LowerArgConventions`
 /// has passed a register-passable one as the value, and `Mem2Reg` has
 /// promoted its temporary, so only a memory-only operand costs one. One it
-/// keeps in memory (`mir::owned_in_memory`) is the reference to its
-/// temporary, whose allocation and store the body prices itself.
+/// keeps in memory (`mir::owned_in_memory`: a memory-only one, or one over
+/// `mem-to-reg-size-limit`) is the reference to its temporary, whose
+/// allocation and store the body prices itself, the store of an in-place
+/// result nothing ([`owned_temporaries`]).
 ///
 /// A raising instruction costs [`RAISING_CALL_COST`] beyond its call and
 /// the `if` on its flag, and one more when the body reads its result, as
@@ -1418,7 +1420,8 @@ fn block_cost(
                 }
                 MirInstr::PopStore { pointer, .. } if facts.empty_lists.contains(&pointer.0) => 0,
                 MirInstr::PopStore { value, pointer }
-                    if facts.error_slots.contains(&pointer.0)
+                    if (facts.error_slots.contains(&pointer.0)
+                        || facts.owned_temporaries.contains(&pointer.0))
                         && facts.in_place.contains(&value.0) =>
                 {
                     0
@@ -1594,6 +1597,58 @@ fn in_place_results(
     }
 }
 
+/// Add to `out` each allocation of `callee` whose address, converted, a
+/// call passes as an owned operand: the temporary `lower-arg-conventions`
+/// stores an operand `mir::owned_in_memory` keeps in memory into. Upstream's
+/// call writes a memory-only result straight into the `owned_in_mem`
+/// temporary it passes, so storing an in-place result there costs nothing.
+fn owned_temporaries(
+    callee: &MirFunction,
+    declarations: &MirDeclarations,
+    out: &mut BTreeSet<u32>,
+) {
+    let mut conversions = HashMap::new();
+    let mut operands = Vec::new();
+    collect_owned_addresses(
+        &callee.body,
+        callee,
+        declarations,
+        &mut conversions,
+        &mut operands,
+    );
+    out.extend(
+        operands
+            .into_iter()
+            .filter_map(|operand| conversions.get(&operand).copied()),
+    );
+}
+
+/// [`owned_temporaries`]' walk of `block` and its regions: each pointer
+/// conversion's source by its result into `conversions`, and each owned
+/// operand of a call that is an address into `operands`.
+fn collect_owned_addresses(
+    block: &MirBlock,
+    callee: &MirFunction,
+    declarations: &MirDeclarations,
+    conversions: &mut HashMap<u32, u32>,
+    operands: &mut Vec<u32>,
+) {
+    for instruction in &block.instrs {
+        if let MirInstr::PointerConvert { dest, value } = instruction {
+            conversions.insert(dest.0, value.0);
+        }
+        operands.extend(
+            owned_operands(instruction, callee, declarations)
+                .into_iter()
+                .filter(|operand| callee.reg_types.get(&operand.0).is_some_and(is_address))
+                .map(|operand| operand.0),
+        );
+        for region in instruction_regions(instruction) {
+            collect_owned_addresses(region, callee, declarations, conversions, operands);
+        }
+    }
+}
+
 /// How many of the `true` and `false` flags a raising body's exits return
 /// stay at the pin, beside the `raises` out of its body.
 ///
@@ -1647,6 +1702,9 @@ struct BodyFacts {
     error_slots: BTreeSet<u32>,
     /// The results a call returns in memory ([`in_place_results`]).
     in_place: BTreeSet<u32>,
+    /// The temporaries `lower-arg-conventions` stores an owned operand
+    /// into, whose address the call passes ([`owned_temporaries`]).
+    owned_temporaries: BTreeSet<u32>,
     /// Whether the body is an instance `LowerArgConventions` has run
     /// over.
     elaborated: bool,
@@ -1689,6 +1747,7 @@ fn body_facts(
     allocation_addresses(&callee.body, callee, &error_slots, &mut facts);
     facts.error_slots = error_slots.iter().map(|slot| slot.0).collect();
     in_place_results(&callee.body, (callee, declarations), &mut facts.in_place);
+    owned_temporaries(callee, declarations, &mut facts.owned_temporaries);
     if facts.fresh {
         untouched_slots(callee, &mut facts);
         register_results(callee, out_self, &mut facts);

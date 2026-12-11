@@ -32,7 +32,7 @@
       },
       fn {
         name: fav,
-        registers: 5,
+        registers: 4,
         vars: 0,
         var_names: [],
         params: 1,
@@ -46,15 +46,13 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(5))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fav", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fav", slot: 0, name: n, type: meta_value(Int) }))] } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 225, end: 226, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 225, end: 226, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 225, end: 226, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(5))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fav", slot: 0, name: n, type: meta_value(Int) }))] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 225, end: 226, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 225, end: 226, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 225, end: 226, origin: absent }) }, reg_loc { reg: %r3, location: absent }],
         removed_params: [param_id { owner: "fav", slot: 0 }],
         removed_args: [$v0],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r4, name: a },
-              pop.store { value: %r3, pointer: %r4 },
               const { dest: %r0, value: int_literal(5) },
               literal.materialize { dest: %r2, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r2] }
@@ -137,7 +135,7 @@
       },
       fn {
         name: fmove,
-        registers: 8,
+        registers: 7,
         vars: 0,
         var_names: [],
         params: 1,
@@ -151,8 +149,8 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fmove", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(2))] } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r6, type: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fmove", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r7, type: kgen_pointer { element: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fmove", slot: 0, name: n, type: meta_value(Int) }))] } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 436, end: 438, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 432, end: 439, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 442, end: 443, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 442, end: 443, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 432, end: 443, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 442, end: 443, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fmove", slot: 0, name: n, type: meta_value(Int) }))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(2))] } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r6, type: kgen_pointer { element: struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fmove", slot: 0, name: n, type: meta_value(Int) }))] } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 436, end: 438, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 432, end: 439, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 442, end: 443, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 442, end: 443, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 432, end: 443, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 442, end: 443, origin: absent }) }, reg_loc { reg: %r6, location: absent }],
         removed_params: [param_id { owner: "fmove", slot: 0 }],
         callee_removed_params: [callee_params { callee: "fav", params: [param_id { owner: "fav", slot: 0 }] }],
         removed_args: [$v0],
@@ -160,9 +158,7 @@
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r7, name: a },
-              pop.store { value: %r6, pointer: %r7 },
-              pop.load { dest: %r0, pointer: %r7 },
+              pop.load { dest: %r0, pointer: %r6 },
               call { dest: %r1, func: fav, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "fmove", slot: 0, name: n, type: meta_value(Int) }))], spread: absent },
               const { dest: %r2, value: int_literal(2) },
               literal.materialize { dest: %r5, value: %r2, target: kgen_simd { dtype: int, width: 1 } },
