@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3044**.
+Next free ID: **R3052**.
 
 ## Ordered Work
 
@@ -904,6 +904,145 @@ change that needs a new `MJRT_ABI_VERSION`.
     the loop body, with no free.
   - Found while landing R1641 (2026-10-29).
   - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+### Pliron Dialects Shaped Like Upstream's
+
+Track: `dialect`.
+
+Step 2 of `docs/pliron-future.md`: Pliron dialects shaped like upstream's
+`hlcf`, `kgen`, `lit`, and `pop`, built from `CompiledProgram::elaborated_mir`
+as a shadow beside MIR and checked by round trip. The plan is
+`/home/bpr/claude/plans/mojito/hlcf-dialect-plan.md`. The decisions and exit
+criteria go in `docs/notes/hlcf-dialect.md` (R3044).
+
+- [ ] **R3044 No crate holds Pliron dialects for MIR**
+
+  Step 2 needs an LLVM-free crate for the dialects, and its decisions are
+  written down nowhere.
+  - Add `crates/mojito-dialect`. It depends on `pliron = "0.20.0"`,
+    `mojito-types`, `mojito-checked`, and `mojito-mir`.
+  - Make it optional, reached only through a new root feature
+    `pliron-dialect`. `tests/backend_isolation_test.rs` must stay green.
+  - Add its line to the AGENTS.md crate list directly after `mojito-mir`,
+    and update `docs/architecture.md` §Workspace Layout and
+    `docs/symbol-map.md`.
+  - `register(ctx)` registers five empty dialects: `hlcf`, `kgen`, `lit`,
+    `pop`, and `mojito` (MIR forms with no upstream op).
+  - Write `docs/notes/hlcf-dialect.md` with the plan's decisions and exit
+    criteria, and link it from step 2 of `docs/pliron-future.md`.
+  - `docs/architecture.md:741-748` forbids a second MIR operation set
+    except as a migration bridge. Say there that this is that bridge.
+  - Fix stale Pliron text: `docs/notes/pliron-a1.md:832-834` ("Removal.
+    Not done"), `docs/pliron-future.md:321` ("0.17 behind a git pin"), its
+    compile-time bullet at `:329-334`, and the NO decision at
+    `docs/pliron-backend-pivot-plan.md:5-12`, which should point to the
+    reopening.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3045 Nothing counts which MIR forms the dialects must cover**
+
+  The dialect slices after R3048 cannot be sized or ordered without a
+  census of `elaborated_mir` over the corpus.
+  - Add a root example `examples/dialect_census.rs` that runs
+    `CompiledProgram::elaborated_mir` over `assets/ok/**` and
+    `benchmarks/compile/*`.
+  - Count per fixture: `MirInstr` and `MirTerm` kinds, `TyKind`,
+    `ParamKind` and `ParamOp`, `Const`, `Proj`, and declaration kinds.
+  - Check the SSA precondition: every register defined once, every use
+    dominated by its definition across regions. Fix or file each violation.
+  - Write a greedy order: which op family unlocks the most fixtures next.
+  - Put the tables in `docs/notes/hlcf-dialect.md`, then file one entry per
+    op family in this track, in that order, each depending on R3049. Add
+    their IDs to R3050's Depends bullet.
+  - Depends on R3044 (the note).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3046 Parameter expressions have no Pliron attribute**
+
+  `ParamExpr` must become a uniqued `kgen` attribute before any type or op
+  can carry one.
+  - Port `params.rs` from the removed A1 code
+    (`git show 86a25b67a^:crates/mojito-pliron/src/a1/params.rs`) to today's
+    `ParamKind` and `ParamOp`.
+  - The attribute is a `#[pliron_attr]` over
+    `UniquedKey<ParamExprPayload>`, interned with `uniqued_any::save`, as
+    `docs/notes/param-expr-attributes.md` §Re-homing into a parametric
+    dialect lays out.
+  - Export rebuilds without folding (A1 finding 8).
+  - Tests: every kind round-trips, equal expressions share one key, a
+    cross-context clone re-interns, and print and parse agree.
+  - Depends on R3044.
+  - Model: Opus, Planned.
+
+- [ ] **R3047 MIR types have no Pliron types**
+
+  Every `TyKind` that `elaborated_mir` holds needs a Pliron type, named
+  after upstream's (`!kgen.param`, `!pop.scalar`, `!lit.ref`, and so on).
+  - Import and export each, and round-trip every type R3045's census
+    counts.
+  - If the census shows more than one session's work, land the most used
+    half and file the rest.
+  - A1's `types.rs` is the pattern
+    (`git show 86a25b67a^:crates/mojito-pliron/src/a1/types.rs`).
+  - Depends on R3045 (the type census) and R3046 (types carry parameter
+    expressions).
+  - Model: Fable, Planned.
+
+- [ ] **R3048 MIR modules, functions, and declarations do not round-trip
+  through Pliron**
+
+  The importer, exporter, and round-trip driver do not exist.
+  - Ops for the module, functions, and struct, trait, and function
+    declarations.
+  - Locations from MIR spans, with identity carried in the location as A1's
+    `provenance.rs` did.
+  - A closed op registry with named refusals, as A1's `ops.rs` and
+    `inventory.rs` did.
+  - Round trip: import into a fresh context, verify, export, and require
+    `mojito_mir::mir::text::disassemble` byte-equal to the input's. Also
+    require `operation_hash` (`IGNORE_LOC_NAMES`) equal across
+    `clone_operation_into_context`.
+  - Green on `benchmarks/compile/empty.mojo`.
+  - Depends on R3045 (the SSA precondition) and R3047.
+  - Model: Fable, Planned.
+
+- [ ] **R3049 MIR's region ops have no `hlcf` ops**
+
+  `if`, `loop`, `match`, `comptime.if`, `comptime.for`, and `try` need
+  their upstream ops: `hlcf.if`, `hlcf.loop`, `hlcf.match`,
+  `hlcf.comptime.if`, `hlcf.comptime.for`, and `lit.try`.
+  - Add their terminators too: the yields, `if.elifcond.yield`, `break`,
+    `continue`, `match.next`, `match.complete`, the comptime yields and
+    breaks, `try.yield`, `try.raise`, `return`, `error_return`, and
+    `unreachable`.
+  - Use Pliron 0.20.0's `RegionBranchOpInterface`,
+    `SingleBlockRegionInterface`, and `IsTerminatorInterface`.
+  - Verifiers match `crates/mojito-mir/src/mir/verify/structure.rs`, label
+    targets included. Each op gets malformed-op diagnostic tests.
+  - Depends on R3048.
+  - Model: Opus, Planned.
+
+- [ ] **R3050 No sweep checks that the corpus round-trips through the
+  dialects**
+
+  Add a round-trip sweep over `assets/ok` to `tests/heavy/`, with a ratchet
+  (`round_trips == N`) and zero named refusals as the target.
+  - Depends on R3049 and every op-family entry R3045 files.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
+
+  Step 2's budget is A1's: below 1.20 time and 1.30 peak memory, on the
+  focused lane and the corpus aggregate.
+  - Port A1's harness (`measure.rs`, `examples/pliron_a1.rs`,
+    `scripts/bench-pliron-a1`, all at `86a25b67a^`) as
+    `examples/pliron_dialect.rs` and `scripts/bench-pliron-dialect`.
+  - Per compile: import, verify, `operation_hash`, export. No text.
+  - Record the result and the step 2 decision in
+    `docs/notes/hlcf-dialect.md` and `docs/pliron-future.md`.
+  - Depends on every other entry in this track.
   - Model: Opus, Not Planned.
 
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction

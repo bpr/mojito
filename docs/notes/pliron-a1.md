@@ -563,6 +563,34 @@ What the numbers say:
   to 2,300, about 1.12. That is arithmetic on the phase medians, not a
   measurement, and the plan does not let it stand in for one.
 
+### Focused lane rerun, 2026-12-11
+
+A1's code was rebuilt from `86a25b67a^` in a scratch export and run with
+the same pin (`477e6b0`), inputs (`focused-inputs.tsv`, `71570cf26e7b9dc2`),
+script, and settings. One switch was added to `measure::shadow`: the
+*hash* recipe replaces canonicalize and the fresh parse with one
+`operation_hash` (`IGNORE_LOC_NAMES`) of the live module and exports from
+it. The pin already has `operation_hash`; it lacks #309, so clone-and-print
+was not run. Exported MIR verified under both recipes. Different machine
+state from September (baselines about 0.8 s, not 1.9 s; `powersave`
+governor, load 1–3), so compare ratios, not times.
+
+| Input | Text recipe ratio (lower) | Hash recipe ratio (lower) | Canonicalize + parse ms, text / hash | Added ms, text / hash |
+|---|---|---|---|---|
+| `stdlib_heavy` | **1.393 (1.381)** fails | 1.022 (1.006) | 431 / 9.4 | 518 / 94 |
+| Gate ×16 | 1.119 (1.094) | 0.975 (0.959) | 125 / 3.7 | 155 / 34 |
+| Gate ×64 | **1.540 (1.515)** fails | 1.091 (1.063) | 472 / 13.6 | 610 / 148 |
+| All ten, summed | 1.118 (1.113) | 0.974 (0.956) | | |
+
+- The text recipe reproduces September's verdict (1.62 and 1.46 then).
+- The hash recipe passes every row, with `shadow-opt` too (Gate ×64 1.110,
+  `stdlib_heavy` 1.034). The other seven inputs are at or below 1.0 under
+  both recipes.
+- With hashing, the added time is construction, three verifications,
+  normalization, specialization, and export; the hash is 9% of it.
+- Canonical text is then made only when asked for, as
+  `NativeModule::plir_text` does. The rerun does not measure that.
+
 **Boundary alone** (`--phase artifact`: both modes load the frozen v1 text of
 the whole compiled program, `target/pliron-a1/artifacts/`, so the front end
 is a 0.23 to 0.37 s load). Reported, never the budget:

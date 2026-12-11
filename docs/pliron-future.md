@@ -44,9 +44,11 @@ starts there, in this order:
 
 1. A canonical form without a reparse. Pliron 0.20.0 already has one: clone
    into a fresh context, then print (#309). Equality checks need no text at
-   all (`operation_hash`). See "Pliron-side work" below. What remains is the
-   same focused lane rerun on that recipe, plus the corpus aggregate A1 did
-   not measure.
+   all (`operation_hash`). See "Pliron-side work" below. A1's focused lane,
+   rerun with a hash in place of the round trip, passes every row: Gate ×64
+   1.09, `stdlib_heavy` 1.02 (2026-12-11,
+   [`docs/notes/pliron-a1.md`](notes/pliron-a1.md), "Focused lane rerun").
+   The corpus aggregate A1 did not measure remains.
 2. An `hlcf`-shaped dialect from MIR's region ops and the uniqued
    parameter-expression attribute ([`docs/notes/param-expr-attributes.md`](notes/param-expr-attributes.md)),
    as a shadow beside MIR checked by round trip.
@@ -105,11 +107,13 @@ Clone-and-print text was identical whichever context history it was cloned
 from, on all six. A clone costs about four prints and a hash about half of
 one.
 
-What this would do to A1's budget, applied to its phase medians (a
-projection, not a rerun: A1's code is removed):
-- Clone and print on every compile: Gate ×64 near 1.22, just over the 1.20
-  limit, and `stdlib_heavy` near 1.15.
-- Hash on every compile: Gate ×64 near 1.13, and `stdlib_heavy` near 1.08.
+What this does to A1's budget:
+- Clone and print on every compile, projected from A1's phase medians:
+  Gate ×64 near 1.22, just over the 1.20 limit, and `stdlib_heavy` near
+  1.15. Not measured: A1's pin lacks #309.
+- Hash on every compile, measured by rerunning A1's focused lane
+  (2026-12-11): Gate ×64 1.09 and `stdlib_heavy` 1.02, where the round trip
+  gave 1.54 and 1.39 in the same run. Every row passes.
 - So A1's mistake was doing text work on every compile. Compare by hash,
   and print canonical text only when an artifact is emitted.
 

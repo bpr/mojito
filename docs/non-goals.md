@@ -58,10 +58,11 @@ scheduled.
   investigation.
 - The first half holds at Pliron 0.20.0 (2026-12-11). Canonical text is a
   clone into a fresh context and one print (#309), and equality needs no
-  text (`operation_hash`). Hashing instead of the per-compile round trip
-  projects Gate ×64 near 1.13
-  ([`docs/pliron-future.md`](pliron-future.md), "Pliron-side work"). The
-  lane itself has not been rerun.
+  text (`operation_hash`). The focused lane, rerun with a hash instead of
+  the per-compile round trip, passes: Gate ×64 1.09, `stdlib_heavy` 1.02
+  ([`docs/notes/pliron-a1.md`](notes/pliron-a1.md), "Focused lane rerun").
+  The bridge's retry condition is met; a new bridge would be the
+  `hlcf`-shaped dialect of `docs/pliron-future.md`'s step 2.
 
 ### Mapping patterns
 
