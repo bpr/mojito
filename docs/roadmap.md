@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3075**.
+Next free ID: **R3077**.
 
 ## Ordered Work
 
@@ -917,25 +917,11 @@ as a shadow beside MIR and checked by round trip. The plan is
 criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
 LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
 
-- [ ] **R3068 MIR origins carry no `!lit.origin<m>` type**
-
-  Upstream types every origin attribute by `!lit.origin<m>`, but MIR's
-  `Origin` holds a mutability only for a cast, an untracked origin, and an
-  unsafe-any origin, so the other `lit` origin nodes cross untyped
-  (`crates/mojito-dialect/src/lit/origin.rs`).
-  - Probe: `TyArg::Origin(_, OriginKind::Origin)` keeps no mutability for
-    its slot, where upstream's struct argument is `:origin<m> #lit…`, so
-    `PayloadTyArg::Origin` holds only its kind.
-  - Probe: a union member and a projection's base have no type of their
-    own, where upstream's `#lit.origin.union` and projections type each
-    operand.
-  - Probe: `Origin::Param` names its binder by number, where upstream's
-    `#kgen.param.decl.ref<"o"> : !lit.origin<m>` names the declaration
-    whose `Origin[mut=m]` gives the type.
-  - Then type every `OriginPayload` node and register the origin
-    attribute as a typed Pliron attribute.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+The round trip needs only that MIR crosses and comes back unchanged. Where
+MIR's shape differs from upstream's, a dialect session carries the
+difference as a `mojito` op, type, or attribute and lists it in the note's
+§Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
+never this one, unless the round trip cannot pass without it.
 
 - [ ] **R3048 MIR modules, functions, and declarations do not round-trip
   through Pliron**
@@ -1150,118 +1136,6 @@ LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
     R3059, R3060, R3061, R3062, and R1263 (operands no instruction
     defines).
   - Model: Opus, Not Planned.
-
-- [ ] **R3069 A `ref` argument's or result's contract is function-type
-  metadata, not a `!lit.ref` argument**
-
-  Upstream types a `ref` argument `!lit.ref<T, o>` over the function's own
-  implicit origin declarations, but MIR's `FuncTy` keeps the argument's
-  type bare and its contract (`RefSig`) beside it, naming argument slots.
-  - `kgen.func` holds the contracts in its `#lit.fn_origin_metadata` as
-    `PayloadRefArg` (`crates/mojito-dialect/src/lit/signature.rs`), a
-    Mojito half with no upstream slot.
-  - Probe: a `ref` result is `refresult` over a `!lit.ref` result upstream.
-    MIR keeps `ref_return` and a bare result type.
-  - Probe: a typed `raises` crosses as an implicit `__error__`
-    `byref_error` argument typed by the error itself, where upstream's is
-    `!lit.ref<E, mut *[0,0]>` beside a `__result__` `byref_result`
-    argument.
-  - Probe: `numImplicitOriginDecls` has no MIR field, since `SigOrigin`
-    names argument slots rather than origin declarations.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
-- [ ] **R3070 MIR's function type keeps argument facts upstream resolves or
-  keeps elsewhere**
-
-  `!kgen.func`'s conventions and argument list hold resolved facts where
-  MIR's `FuncTy` holds source spellings, so `kgen.func` carries Mojito
-  values in upstream's slots (`crates/mojito-dialect/src/kgen/func.rs`).
-  - Probe: an unspelled convention crosses as `Unspelled`, where
-    upstream's parser resolves it to `imm` or `imm_mem` by
-    register-passability.
-  - Probe: `required` crosses as the pog default `Elided`, where upstream's
-    pog holds the default value.
-  - Probe: a collector has no name and no convention in MIR, where
-    upstream's pog is named and its convention is the list's
-    `origVariadicConvention` or the pack's argument convention.
-  - Probe: a capture's write access and the `Default`/`Thin` environment
-    have no slot in upstream's `captureOrigins`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3071 MIR's generator types are not upstream's one
-  `!kgen.generator`**
-
-  `ParamDecl`, `GenericFuncTy`, and `GeneratorTy` keep fields and a kind
-  split upstream's generator type has no room for, so `kgen.generator`
-  holds a Mojito `DeclExtra` per declaration
-  (`crates/mojito-dialect/src/kgen/pog.rs`).
-  - Probe: a binder's owner and slot, an origin binder's number, `lit`,
-    and `mlir_origin` have no slot. Upstream names a declaration by its
-    position.
-  - Probe: a type binder bounded by a trait binder or a callable contract
-    has input type `!lit.trait<bounds>`, where upstream's is the
-    `!kgen.param<…>` or function type itself.
-  - Probe: a `Generator` yielding a `Func` is refused by the dialect, since
-    upstream's `!kgen.generator<…, !kgen.func>` is the one type a
-    `GenericFunc` already crosses as. The corpus holds none.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3072 A `where` constraint is a structured `GenericConstraint`, not
-  upstream's `#kgen.constraint`**
-
-  Upstream's `#kgen.constraint` holds an `i1` parameter expression, a
-  location, and an optional message, but MIR keeps the proposition's
-  structure and no location, so `kgen.generator`'s body constraints hold a
-  `ConstraintPayload` (`crates/mojito-dialect/src/kgen/pog.rs`).
-  - Probe: each body constraint carries the index of its declaration
-    (`BodyConstraint::decl`), where upstream's list holds the constraints
-    alone.
-  - Probe: `assets/ok/function_type_where_bound.mojo`
-    (`dialect_census --types`).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3073 A frozen pointer, a stored reference, a function symbol, and
-  a removed argument do not carry their types**
-
-  Upstream types each of these constants, but `CtValue::Pointer`,
-  `StoreToMem`, `FuncSymbol`, and `RemovedArg` hold no type, so
-  `MetaTy::of_value` gives them `Value(Infer)` and their
-  `kgen.param_expr` attribute is typed by the gap type `mojito.infer`
-  (`crates/mojito-dialect/src/mojito.rs`).
-  - Probe: a frozen pointer is upstream's `!kgen.pointer<T>`, but the
-    pointer keeps its memory and offset, not its element type.
-  - Probe: `#lit.store_to_mem<value>` is a `!lit.ref<T, …>`, but
-    `StoreToMem` keeps only the referent's value.
-  - Probe: `#kgen.func.symbol<@f>` is typed by `f`'s function type
-    (`param_list<(!kgen.pointer<i8>) -> ()> = <[@impl]>` in the pin's
-    `elaborate.mlir`), but `FuncSymbolRef` keeps no signature.
-  - Probe: `_REMOVED_ARG` is typed by the slot it stands in, but
-    `RemovedArg` stands in value and type slots alike.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3074 A compile-time tuple, list, dictionary, or set is typed one
-  meta-type per element, not as its library struct**
-
-  Upstream types a compile-time aggregate as its struct (`Tuple[*Ts]`,
-  `List[T]`, `Dict[K, V]`, `Set[T]`), but `MetaTy::Tuple`, `List`, `Dict`,
-  and `Set` keep one meta-type per element, so their `kgen.param_expr`
-  attributes are typed by the gap types `mojito.meta_tuple`,
-  `mojito.meta_list`, `mojito.meta_dict`, and `mojito.meta_set`
-  (`crates/mojito-dialect/src/mojito.rs`).
-  - Probe: `comptime xs = [1, 2]` is a `MetaTy::List` of two distinct
-    `IntLiteral` types, where upstream's value is a `List[Int]`.
-  - Probe: `ParamContext::value_list` types a list literal whose elements
-    differ in meta-type as `MetaTy::Tuple`, a heterogeneous parameter list
-    upstream's `!kgen.param_list<T>` cannot type.
-  - Probe: a `MetaTy::Tuple` element may be `Type`, where `Tuple[*Ts]`
-    holds values only.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
 
 - [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
 
@@ -13157,6 +13031,138 @@ follow-ups the landed producer stages filed come last.
     `Copyable.copy` default first).
   - Model: Fable, Not Planned.
 
+- [ ] **R3068 MIR origins carry no `!lit.origin<m>` type**
+
+  Upstream types every origin attribute by `!lit.origin<m>`, but MIR's
+  `Origin` holds a mutability only for a cast, an untracked origin, and an
+  unsafe-any origin, so the other `lit` origin nodes cross untyped
+  (`crates/mojito-dialect/src/lit/origin.rs`).
+  - Probe: `TyArg::Origin(_, OriginKind::Origin)` keeps no mutability for
+    its slot, where upstream's struct argument is `:origin<m> #lit…`, so
+    `PayloadTyArg::Origin` holds only its kind.
+  - Probe: a union member and a projection's base have no type of their
+    own, where upstream's `#lit.origin.union` and projections type each
+    operand.
+  - Probe: `Origin::Param` names its binder by number, where upstream's
+    `#kgen.param.decl.ref<"o"> : !lit.origin<m>` names the declaration
+    whose `Origin[mut=m]` gives the type.
+  - Then type every `OriginPayload` node and register the origin
+    attribute as a typed Pliron attribute.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3069 A `ref` argument's or result's contract is function-type
+  metadata, not a `!lit.ref` argument**
+
+  Upstream types a `ref` argument `!lit.ref<T, o>` over the function's own
+  implicit origin declarations, but MIR's `FuncTy` keeps the argument's
+  type bare and its contract (`RefSig`) beside it, naming argument slots.
+  - `kgen.func` holds the contracts in its `#lit.fn_origin_metadata` as
+    `PayloadRefArg` (`crates/mojito-dialect/src/lit/signature.rs`), a
+    Mojito half with no upstream slot.
+  - Probe: a `ref` result is `refresult` over a `!lit.ref` result upstream.
+    MIR keeps `ref_return` and a bare result type.
+  - Probe: a typed `raises` crosses as an implicit `__error__`
+    `byref_error` argument typed by the error itself, where upstream's is
+    `!lit.ref<E, mut *[0,0]>` beside a `__result__` `byref_result`
+    argument.
+  - Probe: `numImplicitOriginDecls` has no MIR field, since `SigOrigin`
+    names argument slots rather than origin declarations.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3070 MIR's function type keeps argument facts upstream resolves or
+  keeps elsewhere**
+
+  `!kgen.func`'s conventions and argument list hold resolved facts where
+  MIR's `FuncTy` holds source spellings, so `kgen.func` carries Mojito
+  values in upstream's slots (`crates/mojito-dialect/src/kgen/func.rs`).
+  - Probe: an unspelled convention crosses as `Unspelled`, where
+    upstream's parser resolves it to `imm` or `imm_mem` by
+    register-passability.
+  - Probe: `required` crosses as the pog default `Elided`, where upstream's
+    pog holds the default value.
+  - Probe: a collector has no name and no convention in MIR, where
+    upstream's pog is named and its convention is the list's
+    `origVariadicConvention` or the pack's argument convention.
+  - Probe: a capture's write access and the `Default`/`Thin` environment
+    have no slot in upstream's `captureOrigins`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3071 MIR's generator types are not upstream's one
+  `!kgen.generator`**
+
+  `ParamDecl`, `GenericFuncTy`, and `GeneratorTy` keep fields and a kind
+  split upstream's generator type has no room for, so `kgen.generator`
+  holds a Mojito `DeclExtra` per declaration
+  (`crates/mojito-dialect/src/kgen/pog.rs`).
+  - Probe: a binder's owner and slot, an origin binder's number, `lit`,
+    and `mlir_origin` have no slot. Upstream names a declaration by its
+    position.
+  - Probe: a type binder bounded by a trait binder or a callable contract
+    has input type `!lit.trait<bounds>`, where upstream's is the
+    `!kgen.param<…>` or function type itself.
+  - Probe: a `Generator` yielding a `Func` is refused by the dialect, since
+    upstream's `!kgen.generator<…, !kgen.func>` is the one type a
+    `GenericFunc` already crosses as. The corpus holds none.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3072 A `where` constraint is a structured `GenericConstraint`, not
+  upstream's `#kgen.constraint`**
+
+  Upstream's `#kgen.constraint` holds an `i1` parameter expression, a
+  location, and an optional message, but MIR keeps the proposition's
+  structure and no location, so `kgen.generator`'s body constraints hold a
+  `ConstraintPayload` (`crates/mojito-dialect/src/kgen/pog.rs`).
+  - Probe: each body constraint carries the index of its declaration
+    (`BodyConstraint::decl`), where upstream's list holds the constraints
+    alone.
+  - Probe: `assets/ok/function_type_where_bound.mojo`
+    (`dialect_census --types`).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3073 A frozen pointer, a stored reference, a function symbol, and
+  a removed argument do not carry their types**
+
+  Upstream types each of these constants, but `CtValue::Pointer`,
+  `StoreToMem`, `FuncSymbol`, and `RemovedArg` hold no type, so
+  `MetaTy::of_value` gives them `Value(Infer)` and their
+  `kgen.param_expr` attribute is typed by the gap type `mojito.infer`
+  (`crates/mojito-dialect/src/mojito.rs`).
+  - Probe: a frozen pointer is upstream's `!kgen.pointer<T>`, but the
+    pointer keeps its memory and offset, not its element type.
+  - Probe: `#lit.store_to_mem<value>` is a `!lit.ref<T, …>`, but
+    `StoreToMem` keeps only the referent's value.
+  - Probe: `#kgen.func.symbol<@f>` is typed by `f`'s function type
+    (`param_list<(!kgen.pointer<i8>) -> ()> = <[@impl]>` in the pin's
+    `elaborate.mlir`), but `FuncSymbolRef` keeps no signature.
+  - Probe: `_REMOVED_ARG` is typed by the slot it stands in, but
+    `RemovedArg` stands in value and type slots alike.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3074 A compile-time tuple, list, dictionary, or set is typed one
+  meta-type per element, not as its library struct**
+
+  Upstream types a compile-time aggregate as its struct (`Tuple[*Ts]`,
+  `List[T]`, `Dict[K, V]`, `Set[T]`), but `MetaTy::Tuple`, `List`, `Dict`,
+  and `Set` keep one meta-type per element, so their `kgen.param_expr`
+  attributes are typed by the gap types `mojito.meta_tuple`,
+  `mojito.meta_list`, `mojito.meta_dict`, and `mojito.meta_set`
+  (`crates/mojito-dialect/src/mojito.rs`).
+  - Probe: `comptime xs = [1, 2]` is a `MetaTy::List` of two distinct
+    `IntLiteral` types, where upstream's value is a `List[Int]`.
+  - Probe: `ParamContext::value_list` types a list literal whose elements
+    differ in meta-type as `MetaTy::Tuple`, a heterogeneous parameter list
+    upstream's `!kgen.param_list<T>` cannot type.
+  - Probe: a `MetaTy::Tuple` element may be `Type`, where `Tuple[*Ts]`
+    holds values only.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
 ### Grow The CPU Standard Library *(demand-first)*
 
 Track: `stdlib`.
@@ -14358,6 +14364,54 @@ Track: `tooling`.
     `package_bodies_decoded`.
   - `emit-mir` shows the spans because it decodes on the main thread.
   - Found while landing R584 (2026-10-10).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3075 Building the std package peaks at 362 MB, most of it reached
+  during the checker's first two transfer rounds**
+
+  A cold `MOJITO_CACHE_DIR` makes any command build the package first, so
+  a first `run` of `benchmarks/compile/stdlib_heavy.mojo` peaks at 412 MB
+  against 181 MB warm.
+  - Probe: sampling RSS over `mojito check benchmarks/compile/empty.mojo`
+    with a fresh cache shows 130 MB at 0.5 s and 350 MB at 4 s, which is
+    rounds 0 and 1 of `check_program`. Then it is flat to 362 MB through
+    lowering and the package write (7.2 s in all).
+  - Probe: the check works on its own clone of the linked statements
+    (`expanded = stmts.to_vec()`, `crates/mojito-checker/src/checker.rs`)
+    while `build` keeps `linked` (`src/package.rs`).
+  - Probe: round N's `PassCarry` lives beside round N+1's checker until
+    `check_program` returns (`checker.previous`).
+  - Probe: after lowering, `build` holds the checked tree, a clone of
+    every function (`program`), and a second lowering of the whole library
+    (`packaged_units`).
+  - Upstream's eb7bbd966 frees each statement's expression tree once it is
+    emitted, which shrank `std`'s parser memory from 19.5 to 13.9 MiB.
+  - Name what holds the peak first (a heap profiler, or RSS logged at each
+    `timing` span). Then free each structure once the build has used it.
+  - Done when the cold-cache peak is measurably lower, with the
+    before and after recorded here or in `docs/usage.md`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3076 A compile keeps the checked tree and every earlier MIR copy
+  alive while the program runs**
+
+  `CompiledProgram` holds the checked program, parametric MIR, elaborated
+  MIR, the joined copies, and the concrete program (`src/compiler.rs`), and
+  `run_program` runs the VM with all of them alive (`src/main.rs`).
+  - `elaborated_mir` starts from a full clone of the parametric MIR.
+  - After lowering, only declaration facts are read from the checked
+    program: warnings, overloads, constants, and conformances
+    (`src/package.rs`). Its body tables (`CheckedTables`) are not.
+  - Probe: `stdlib_heavy.mojo` peaks at 181 MB warm, but its own program is
+    9 functions, so the elaborator's output sets that peak, not these
+    copies. The saving grows with the program's own size. Measure it on
+    the largest `assets/ok` fixture before and after.
+  - Lever: split `CheckedProgram` into declaration facts that stay and body
+    tables that drop after lowering, and give each stage its input by value
+    once nothing else asks for it. The CLI's `emit-mir` and inspect paths
+    must ask for their view before it is dropped.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
