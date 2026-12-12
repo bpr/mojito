@@ -135,3 +135,48 @@ fn a_programs_calls_round_trip() {
         .unwrap_or_else(|error| panic!("{path}: {error}"));
     }
 }
+
+/// A program's constants cross whole: each body cut to its registered
+/// part (its calls, region ops, and constant ops), beside the program's
+/// declarations, round-trips byte-exact, its source locations, interpreter
+/// tests, literal materializations, and stores to compile-time memory
+/// included.
+#[test]
+fn a_programs_constants_round_trip() {
+    use mojito::dialect::inventory::registered_part;
+    use mojito::mir::text::instruction_mnemonic;
+
+    let mut mnemonics = std::collections::BTreeSet::new();
+    for path in [
+        "assets/ok/reflection_source_location.mojo",
+        "assets/ok/comptime_application_argument.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let mut program = compiled.elaborated_mir().clone();
+        for (name, function) in &mut program.functions {
+            *function = registered_part(function)
+                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
+            mnemonics.extend(
+                mojito::mir::nested_instructions(&function.body)
+                    .into_iter()
+                    .map(instruction_mnemonic),
+            );
+        }
+        let imported = program.declarations.imported.clone();
+        round_trip(&program, &|span| compiled.source_point(span), &|name| {
+            imported.clone().filter(|_| name == STD_PACKAGE)
+        })
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+    for mnemonic in [
+        "const",
+        "literal.materialize",
+        "store_to_mem",
+        "is_run_in_comptime_interpreter",
+        "kgen.source_loc",
+    ] {
+        assert!(mnemonics.contains(mnemonic), "{mnemonic}");
+    }
+}

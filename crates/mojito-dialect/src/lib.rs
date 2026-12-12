@@ -1,5 +1,6 @@
-//! Pliron dialects shaped like upstream Mojo's `hlcf`, `kgen`, `lit`, and
-//! `pop`, plus a `mojito` dialect for the MIR forms no upstream op names.
+//! Pliron dialects shaped like upstream Mojo's `hlcf`, `kgen`, `lit`, `pop`,
+//! and `interp`, plus a `mojito` dialect for the MIR forms no upstream op
+//! names.
 //! They are step 2 of `docs/pliron-future.md`: a shadow beside
 //! `CompiledProgram::elaborated_mir`, checked by round trip, and the one
 //! migration bridge `docs/architecture.md` admits as a second MIR operation
@@ -14,7 +15,9 @@
 //! A program crosses as a `builtin.module` ([`import`], [`export`]): each
 //! body a `kgen.generator` carrying its declaration ([`kgen::decl`]), its
 //! structured regions `hlcf` and `lit` region ops ([`hlcf`],
-//! [`lit::ops`]), with MIR spans as locations ([`location`]).
+//! [`lit::ops`]), its constants `kgen.param_constant` and its kin
+//! ([`kgen::constant`], [`mojito::constant`]), with MIR spans as locations
+//! ([`location`]).
 //! The closed registry ([`inventory`]) refuses every form no op holds yet
 //! by name, and [`round_trip`] checks a program by decision 6.
 //!
@@ -24,6 +27,7 @@
 pub mod export;
 pub mod hlcf;
 pub mod import;
+pub mod interp;
 pub mod inventory;
 pub mod kgen;
 pub mod lit;
@@ -53,12 +57,15 @@ pub const LIT: &str = "lit";
 /// Upstream's primitive operations: scalars, SIMD, memory (`pop.load`,
 /// `pop.select`, `pop.stack_allocation`).
 pub const POP: &str = "pop";
+/// Upstream's compile-time interpreter: the attributes of its memory model
+/// (`#interp.uninitmem`).
+pub const INTERP: &str = "interp";
 /// MIR forms with no upstream op. Each one is a gap the census in
 /// `docs/notes/hlcf-dialect.md` lists.
 pub const MOJITO: &str = "mojito";
 
 /// Every dialect `register` adds, in registration order.
-pub const DIALECTS: [&str; 5] = [HLCF, KGEN, LIT, POP, MOJITO];
+pub const DIALECTS: [&str; 6] = [HLCF, KGEN, LIT, POP, INTERP, MOJITO];
 
 /// Register every dialect in `DIALECTS` with `ctx`. Registering again is a
 /// no-op, as Pliron's `Dialect::register` is.

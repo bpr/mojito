@@ -584,4 +584,4 @@ fn collect_calls(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<CallOp>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

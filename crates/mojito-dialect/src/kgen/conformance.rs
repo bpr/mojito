@@ -43,8 +43,8 @@ pliron::dict_key!(
     "constraint"
 );
 pliron::dict_key!(
-    /// The key of a `kgen.witness`'s member symbol, a string, and of a
-    /// `lit.alias_decl`'s value.
+    /// The key of a `kgen.witness`'s member symbol, a string, of a
+    /// `lit.alias_decl`'s value, and of a `kgen.param_constant`'s.
     ATTR_KEY_VALUE,
     "value"
 );

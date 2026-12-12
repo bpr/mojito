@@ -2697,7 +2697,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `mojito::dialect`; LLVM-free) owns the Pliron dialects shaped like
   upstream's, the step 2 shadow beside `CompiledProgram::elaborated_mir`
   (`docs/notes/hlcf-dialect.md`): `register` adds the `hlcf`, `kgen`, `lit`,
-  `pop`, and `mojito` dialects (`DIALECTS`, one `&str` constant each) to a
+  `pop`, `interp`, and `mojito` dialects (`DIALECTS`, one `&str` constant each) to a
   Pliron `Context`, and the crate re-exports `pliron`.
   `kgen::param::{ParamAttr, ParamPayload, ParamKey, PayloadNode,
   import_param, export_param}` is the uniqued `kgen.param_expr` attribute a
@@ -2745,7 +2745,17 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `kgen::ops::FunctionLikeInterface` (upstream's `KGEN::FunctionLike`)
   runs on each generator. `kgen::constant::{import_const, export_const,
   constant_bool}` maps a compile-time test's `Const` to and from its
-  `kgen.param_expr`, and `kgen::param::ParamDeclAttr` is
+  `kgen.param_expr`; a body's constants are
+  `kgen::constant::{ParamConstantOp, IsRunInComptimeInterpreterOp,
+  SourceLocOp}` (`kgen.param_constant`,
+  `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`), whose
+  `Constant`/`ConstantAttr` value `import_constant` and `export_constant`
+  map to and from a `Const` (a `kgen.param_expr` or
+  `interp::UninitMemAttr`, `#interp.uninitmem`), and
+  `mojito::constant::{StoreToMemOp, LiteralMaterializeOp, ConstFormAttr,
+  SourceSitesAttr}` hold the `store_to_mem` and `literal.materialize`
+  gaps, the form a constant's value alone does not say, and a source
+  location's call sites; and `kgen::param::ParamDeclAttr` is
   `#kgen.param.decl`. `kgen::decl::{import_declaration,
   export_declaration}` maps a `FunctionDeclaration` to and from its
   generator's signature (`funcTypeGenerator`, `inlineLevel`) and the

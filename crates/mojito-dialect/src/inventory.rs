@@ -186,6 +186,31 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`call.method`",
         entry: "R3052",
     },
+    DialectOp {
+        name: "kgen.param_constant",
+        form: "`const`",
+        entry: "R3053",
+    },
+    DialectOp {
+        name: "mojito.literal_materialize",
+        form: "`literal.materialize`",
+        entry: "R3053",
+    },
+    DialectOp {
+        name: "mojito.store_to_mem",
+        form: "`store_to_mem`",
+        entry: "R3053",
+    },
+    DialectOp {
+        name: "kgen.is_run_in_comptime_interpreter",
+        form: "`is_run_in_comptime_interpreter`",
+        entry: "R3053",
+    },
+    DialectOp {
+        name: "kgen.source_loc",
+        form: "`kgen.source_loc`",
+        entry: "R3053",
+    },
 ];
 
 /// One registered op.
@@ -205,8 +230,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// `kgen.param.constant` and its kin (R3053).
-    Constants,
     /// Allocation, loads, stores, and address arithmetic (R3054).
     Memory,
     /// Struct construction and field reads (R3055).
@@ -236,7 +259,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Constants => "R3053",
             Self::Memory => "R3054",
             Self::Aggregates => "R3055",
             Self::Scalar => "R3056",
@@ -250,8 +272,8 @@ impl Family {
     }
 }
 
-/// The family of `instruction`: the region instructions and the calls are
-/// registered.
+/// The family of `instruction`: the region instructions, the calls, and
+/// the constants are registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -262,12 +284,12 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::Try { .. }
         | MirInstr::Call { .. }
         | MirInstr::CallIndirect { .. }
-        | MirInstr::MethodCall { .. } => Family::Registered,
-        MirInstr::Const { .. }
+        | MirInstr::MethodCall { .. }
+        | MirInstr::Const { .. }
         | MirInstr::MaterializeLiteral { .. }
         | MirInstr::SourceLoc { .. }
         | MirInstr::IsRunInComptimeInterpreter { .. }
-        | MirInstr::StoreToMem { .. } => Family::Constants,
+        | MirInstr::StoreToMem { .. } => Family::Registered,
         MirInstr::StackAllocation { .. }
         | MirInstr::PopLoad { .. }
         | MirInstr::PopStore { .. }
@@ -516,8 +538,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("const", Family::Constants),
-            "`const` has no dialect op until R3053"
+            refusal("pop.load", Family::Memory),
+            "`pop.load` has no dialect op until R3054"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

@@ -1,31 +1,437 @@
-//! A compile-time test's MIR constant as a typed `kgen.param_expr`.
+//! MIR's constants as upstream KGEN's constant ops (`KGENOps.td`), and a
+//! compile-time test's MIR constant as a typed `kgen.param_expr`.
+//!
+//! - `kgen.param_constant` ([`ParamConstantOp`]) is `const`, upstream's
+//!   `kgen.param.constant`. Its `value` is a typed attribute whose type is
+//!   its result's, as upstream's verifier requires ([`import_constant`]): a
+//!   closed constant is a constant node typed by the result, a
+//!   `Const::Param` its own expression, and `Const::UninitMem`
+//!   `#interp.uninitmem`.
+//! - `kgen.is_run_in_comptime_interpreter`
+//!   ([`IsRunInComptimeInterpreterOp`]) is the MIR instruction of its name.
+//! - `kgen.source_loc` ([`SourceLocOp`]) is MIR's `kgen.source_loc`, its
+//!   `inlineCount` a constant as `value` is.
 //!
 //! An `hlcf.comptime_if` condition is upstream's `!kgen.scalar<bool>`
-//! typed attribute. A closed [`Const::Bool`] crosses as upstream's
-//! `#kgen.simd<b> : !kgen.scalar<bool>`, a constant node of that type; a
-//! symbolic [`Const::Param`] crosses as its expression, typed by its
-//! meta-type (`Bool`, a gap the note lists). Every other kind waits for
-//! the constants' own ops (R3053).
+//! typed attribute ([`import_const`]). A closed [`Const::Bool`] crosses as
+//! upstream's `#kgen.simd<b> : !kgen.scalar<bool>`, a constant node of that
+//! type; a symbolic [`Const::Param`] crosses as its expression, typed by
+//! its meta-type (`Bool`, a gap the note lists).
 
-use pliron::context::Context;
+use pliron::builtin::attr_interfaces::TypedAttrInterface;
+use pliron::builtin::op_interfaces::{
+    NOpdsInterface, NRegionsInterface, NResultsInterface, OneResultInterface,
+};
+use pliron::builtin::types::IndexType;
+use pliron::common_traits::Verify;
+use pliron::context::{Context, Ptr};
+use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::identifier::Identifier;
 use pliron::input_err_noloc;
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::opts::dce::SideEffects;
+use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
+use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
+use mojito_common::token::SourceSpan;
 use mojito_mir::mir::Const;
-use mojito_types::param_expr::ParamContext;
+use mojito_types::ct::{CtValue, FuncSymbolRef};
+use mojito_types::param_expr::{ParamContext, ParamKind};
+use mojito_types::types::Ty;
 
-use super::param::value::PayloadValue;
+use super::conformance::ATTR_KEY_VALUE;
+use super::param::value::{PayloadValue, export_value, import_value};
 use super::param::{ParamAttr, ParamPayload, PayloadNode, export_param, import_param};
-use super::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
-use crate::hlcf::ops::is_bool_scalar;
-use crate::types::PayloadDtype;
+use super::pog::OptionalType;
+use super::types::{GeneratorType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType};
+use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
+use crate::interp::UninitMemAttr;
+use crate::lit::types::StructType;
+use crate::mojito::constant::{
+    ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_SOURCE_SITES,
+    ConstFormAttr, PayloadConstForm, SourceSitesAttr,
+};
+use crate::types::{PayloadDtype, PayloadTyArg, export_type, import_type, read};
 
-/// The attribute standing for `value`. A `Const::Param` that is itself a
-/// `!kgen.scalar<bool>` constant is refused, as export would read it back
-/// as a `Const::Bool`.
+pliron::dict_key!(
+    /// The key of a `kgen.source_loc`'s inline count ([`ConstantAttr`]).
+    ATTR_KEY_INLINE_COUNT,
+    "inlineCount"
+);
+
+/// A constant's typed value attribute, with the MIR form it stands for
+/// where the value alone reads as another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Constant {
+    pub value: ConstantAttr,
+    pub form: Option<ConstFormAttr>,
+}
+
+/// The typed attributes a constant op's value is: upstream's
+/// `TypedAttrInterface` slot, narrowed to the two MIR spells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstantAttr {
+    /// A constant node or a parameter expression.
+    Param(ParamAttr),
+    /// `#interp.uninitmem`.
+    UninitMem(UninitMemAttr),
+}
+
+impl ConstantAttr {
+    /// The attribute's type.
+    pub fn ty(&self, ctx: &Context) -> TypeHandle {
+        match self {
+            Self::Param(attr) => attr.get_type(ctx),
+            Self::UninitMem(attr) => attr.get_type(ctx),
+        }
+    }
+}
+
+/// The value attribute standing for `k` at the type `ty`, and the form gap
+/// when the attribute alone reads as another form.
+///
+/// A closed constant is a constant node typed `ty`: `Const::Int`,
+/// `Const::Float` (its bits), the literals, `Const::Bool`, `Const::Str`,
+/// `Const::Dtype`, and `Const::None` are the [`CtValue`] of their name, a
+/// function and a function instance a `#kgen.func.symbol`, and
+/// `Const::Value` its value. `Const::Param` is its expression, typed by its
+/// meta-type, and `Const::UninitMem` is `#interp.uninitmem : ty`.
+///
+/// The value alone reads as `Const::Value` unless a closed form spells it,
+/// and an expression that is a constant node reads as that form's value.
+/// The gap ([`PayloadConstForm`]) records `Const::Value` of a value a
+/// closed form spells, `Const::Param` of a constant node, and a function
+/// instance with a receiver or no arguments.
+pub fn import_constant(ctx: &Context, k: &Const, ty: TypeHandle) -> Result<Constant> {
+    let form = match k {
+        Const::Value(value) if closed_form(value) => Some(PayloadConstForm::Value),
+        Const::Param(expr) if matches!(expr.kind(), ParamKind::Constant(_)) => {
+            Some(PayloadConstForm::Param)
+        }
+        Const::FunctionInstance {
+            arguments,
+            receiver,
+            ..
+        } if receiver.is_some() || arguments.is_empty() => {
+            Some(PayloadConstForm::FunctionInstance(match receiver {
+                Some(receiver) => OptionalType::Some(import_type(ctx, receiver)?),
+                None => OptionalType::Absent,
+            }))
+        }
+        _ => None,
+    };
+    let value = match k {
+        Const::Param(expr) => ConstantAttr::Param(import_param(ctx, expr)?),
+        Const::UninitMem => ConstantAttr::UninitMem(UninitMemAttr { ty }),
+        closed => {
+            let value = closed_value(closed).map_or_else(
+                || input_err_noloc!("a closed constant has a value"),
+                |value| import_value(ctx, &value),
+            )?;
+            ConstantAttr::Param(ParamAttr(Uniqued::new(
+                ctx,
+                ParamPayload {
+                    ty,
+                    node: PayloadNode::Constant(value),
+                },
+            )))
+        }
+    };
+    Ok(Constant {
+        value,
+        form: form.map(ConstFormAttr),
+    })
+}
+
+/// The constant `constant` stands for, the inverse of [`import_constant`].
+pub fn export_constant(ctx: &Context, params: &ParamContext, constant: &Constant) -> Result<Const> {
+    let form = constant.form.as_ref().map(|form| &form.0);
+    let attr = match &constant.value {
+        ConstantAttr::UninitMem(_) => {
+            return match form {
+                None => Ok(Const::UninitMem),
+                Some(_) => {
+                    input_err_noloc!("`#interp.uninitmem` stands for no other constant form")
+                }
+            };
+        }
+        ConstantAttr::Param(attr) => attr,
+    };
+    let value = match &attr.payload(ctx).node {
+        PayloadNode::Constant(value) => Some(value),
+        _ => None,
+    };
+    match (form, value) {
+        (Some(PayloadConstForm::Param), _) | (None, None) => {
+            export_param(ctx, params, attr).map(Const::Param)
+        }
+        (Some(_), None) => input_err_noloc!("a constant form gap rides on a constant node"),
+        (None, Some(value)) => export_value(ctx, params, value).map(read_closed),
+        (Some(PayloadConstForm::Value), Some(value)) => {
+            export_value(ctx, params, value).map(Const::Value)
+        }
+        (Some(PayloadConstForm::FunctionInstance(receiver)), Some(value)) => {
+            let CtValue::FuncSymbol(FuncSymbolRef { symbol, arguments }) =
+                export_value(ctx, params, value)?
+            else {
+                return input_err_noloc!("a function instance's value is a function symbol");
+            };
+            Ok(Const::FunctionInstance {
+                function: symbol,
+                arguments,
+                receiver: match receiver {
+                    OptionalType::Some(receiver) => Some(export_type(ctx, params, *receiver)?),
+                    OptionalType::Absent => None,
+                },
+            })
+        }
+    }
+}
+
+/// `kgen.param_constant`: upstream's `kgen.param.constant`, materializing
+/// its typed `value` attribute as its one result.
+#[pliron_op(
+    name = "kgen.param_constant",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<0>,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct ParamConstantOp;
+
+impl ParamConstantOp {
+    /// The constant `constant` as a value of `result`.
+    pub fn new(ctx: &mut Context, constant: Constant, result: TypeHandle) -> Self {
+        let op: Self = new_op(ctx, vec![result], Vec::new(), 0);
+        set_constant(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_VALUE,
+            &ATTR_KEY_MOJITO_CONST_FORM,
+            constant,
+        );
+        op
+    }
+
+    /// The value and its form gap; `None` without a value.
+    pub fn constant(&self, ctx: &Context) -> Option<Constant> {
+        constant_of(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_VALUE,
+            &ATTR_KEY_MOJITO_CONST_FORM,
+        )
+    }
+}
+
+/// Upstream's op is `Pure`.
+#[op_interface_impl]
+impl SideEffects for ParamConstantOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        false
+    }
+}
+
+impl Verify for ParamConstantOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let Some(constant) = self.constant(ctx) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.param_constant` requires a `kgen.param_expr` or `interp.uninitmem` value"
+            );
+        };
+        let value = constant.value.ty(ctx);
+        let result = self.result_type(ctx);
+        if value != result {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.param_constant`'s parameter type {} does not match result type {}",
+                value.disp(ctx),
+                result.disp(ctx)
+            );
+        }
+        let ConstantAttr::Param(attr) = &constant.value else {
+            return Ok(());
+        };
+        let PayloadNode::Constant(value) = &attr.payload(ctx).node else {
+            return Ok(());
+        };
+        let expected = match value {
+            PayloadValue::KgenString(_) if read::<StringType>(ctx, result).is_none() => {
+                "`!kgen.string`"
+            }
+            PayloadValue::Index(_) if !result.deref(ctx).is::<IndexType>() => "`index`",
+            PayloadValue::Generator { .. } if read::<GeneratorType>(ctx, result).is_none() => {
+                "a `!kgen.generator`"
+            }
+            _ => return Ok(()),
+        };
+        verify_err!(
+            self.loc(ctx),
+            "`kgen.param_constant`'s value is read at {expected}, not {}",
+            result.disp(ctx)
+        )
+    }
+}
+
+/// `kgen.is_run_in_comptime_interpreter`: true while the compile-time
+/// interpreter runs the function, false in the compiled program.
+#[pliron_op(
+    name = "kgen.is_run_in_comptime_interpreter",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<0>,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct IsRunInComptimeInterpreterOp;
+
+impl IsRunInComptimeInterpreterOp {
+    /// The test, typed `result`.
+    pub fn new(ctx: &mut Context, result: TypeHandle) -> Self {
+        new_op(ctx, vec![result], Vec::new(), 0)
+    }
+}
+
+/// Upstream's op is not `Pure`: its answer depends on who runs it.
+#[op_interface_impl]
+impl SideEffects for IsRunInComptimeInterpreterOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        true
+    }
+}
+
+impl Verify for IsRunInComptimeInterpreterOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let result = self.result_type(ctx);
+        if !is_condition(ctx, result) {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.is_run_in_comptime_interpreter` yields a `!kgen.scalar<bool>`, not {}",
+                result.disp(ctx)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `kgen.source_loc`: the `(line, column, file)` of the call site
+/// `inlineCount` frames out along its call-site chain. Upstream yields the
+/// three as results; MIR yields one `Tuple[index, index, !kgen.string]`,
+/// and keeps the chain as a gap ([`SourceSitesAttr`]).
+#[pliron_op(
+    name = "kgen.source_loc",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<0>,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct SourceLocOp;
+
+impl SourceLocOp {
+    /// The location `inline_count` frames out along `sites`, typed
+    /// `result`.
+    pub fn new(
+        ctx: &mut Context,
+        inline_count: Constant,
+        sites: &[SourceSpan],
+        result: TypeHandle,
+    ) -> Self {
+        let op: Self = new_op(ctx, vec![result], Vec::new(), 0);
+        set_constant(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_INLINE_COUNT,
+            &ATTR_KEY_MOJITO_INLINE_COUNT_FORM,
+            inline_count,
+        );
+        op.get_operation().deref_mut(ctx).attributes.set(
+            ATTR_KEY_MOJITO_SOURCE_SITES.clone(),
+            SourceSitesAttr::import(sites),
+        );
+        op
+    }
+
+    /// The inline count and its form gap.
+    pub fn inline_count(&self, ctx: &Context) -> Option<Constant> {
+        constant_of(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_INLINE_COUNT,
+            &ATTR_KEY_MOJITO_INLINE_COUNT_FORM,
+        )
+    }
+
+    /// The call-site chain.
+    pub fn sites(&self, ctx: &Context) -> Option<SourceSitesAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<SourceSitesAttr>(&ATTR_KEY_MOJITO_SOURCE_SITES)
+            .cloned()
+    }
+}
+
+/// Upstream's op is `Pure`.
+#[op_interface_impl]
+impl SideEffects for SourceLocOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        false
+    }
+}
+
+impl Verify for SourceLocOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let Some(ConstantAttr::Param(count)) = self.inline_count(ctx).map(|count| count.value)
+        else {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.source_loc` requires a `kgen.param_expr` `inlineCount`"
+            );
+        };
+        let count = count.get_type(ctx);
+        let int = import_type(ctx, &Ty::int())?;
+        if !count.deref(ctx).is::<IndexType>() && count != int {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.source_loc`'s `inlineCount` is an `index`, not {}",
+                count.disp(ctx)
+            );
+        }
+        if self.sites(ctx).is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.source_loc` carries its `mojito_source_sites`"
+            );
+        }
+        let result = self.result_type(ctx);
+        if !is_location_tuple(ctx, result) {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.source_loc` yields a `Tuple[index, index, !kgen.string]`, not {}",
+                result.disp(ctx)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The attribute standing for the compile-time condition `value`. A
+/// `Const::Param` that is itself a `!kgen.scalar<bool>` constant is
+/// refused, as export would read it back as a `Const::Bool`.
 pub fn import_const(ctx: &Context, value: &Const) -> Result<ParamAttr> {
     match value {
         Const::Bool(value) => Ok(ParamAttr(Uniqued::new(
@@ -44,15 +450,7 @@ pub fn import_const(ctx: &Context, value: &Const) -> Result<ParamAttr> {
             }
             Ok(attr)
         }
-        other => {
-            let kind = format!("{other:?}");
-            let kind = kind
-                .split(['(', ' ', '{'])
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            input_err_noloc!("the constant `{kind}` has no dialect attribute until R3053")
-        }
+        other => input_err_noloc!("the constant `{other:?}` is no compile-time condition"),
     }
 }
 
@@ -85,3 +483,130 @@ pub fn bool_scalar(ctx: &Context) -> TypeHandle {
     )
     .into()
 }
+
+/// Set `constant` on `op` under `value_key`, its form gap, if any, under
+/// `form_key`.
+fn set_constant(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    value_key: &Identifier,
+    form_key: &Identifier,
+    constant: Constant,
+) {
+    let attributes = &mut op.deref_mut(ctx).attributes;
+    match constant.value {
+        ConstantAttr::Param(attr) => attributes.set(value_key.clone(), attr),
+        ConstantAttr::UninitMem(attr) => attributes.set(value_key.clone(), attr),
+    }
+    if let Some(form) = constant.form {
+        attributes.set(form_key.clone(), form);
+    }
+}
+
+/// The constant `op` holds under `value_key`, with its form gap under
+/// `form_key`.
+fn constant_of(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    value_key: &Identifier,
+    form_key: &Identifier,
+) -> Option<Constant> {
+    let op = op.deref(ctx);
+    let value = match op.attributes.get::<ParamAttr>(value_key) {
+        Some(attr) => ConstantAttr::Param(attr.clone()),
+        None => ConstantAttr::UninitMem(op.attributes.get::<UninitMemAttr>(value_key)?.clone()),
+    };
+    Some(Constant {
+        value,
+        form: op.attributes.get::<ConstFormAttr>(form_key).cloned(),
+    })
+}
+
+/// The value a closed constant form holds; `None` for `Const::Param` and
+/// `Const::UninitMem`.
+fn closed_value(k: &Const) -> Option<CtValue> {
+    Some(match k {
+        Const::Int(value) => CtValue::Int(*value),
+        Const::Float(value) => CtValue::Float(value.to_bits()),
+        Const::IntLiteral(value) => CtValue::IntLiteral(value.clone()),
+        Const::FloatLiteral(value) => CtValue::FloatLiteral(value.clone()),
+        Const::Bool(value) => CtValue::Bool(*value),
+        Const::Str(value) => CtValue::Str(value.clone()),
+        Const::Function(symbol) => CtValue::FuncSymbol(FuncSymbolRef {
+            symbol: symbol.clone(),
+            arguments: Vec::new(),
+        }),
+        Const::FunctionInstance {
+            function,
+            arguments,
+            ..
+        } => CtValue::FuncSymbol(FuncSymbolRef {
+            symbol: function.clone(),
+            arguments: arguments.clone(),
+        }),
+        Const::Dtype(dtype) => CtValue::Dtype(*dtype),
+        Const::None => CtValue::None,
+        Const::Value(value) => value.clone(),
+        Const::Param(_) | Const::UninitMem => return None,
+    })
+}
+
+/// Whether a closed form other than `Const::Value` spells `value`.
+const fn closed_form(value: &CtValue) -> bool {
+    matches!(
+        value,
+        CtValue::Int(_)
+            | CtValue::Float(_)
+            | CtValue::IntLiteral(_)
+            | CtValue::FloatLiteral(_)
+            | CtValue::Bool(_)
+            | CtValue::Str(_)
+            | CtValue::FuncSymbol(_)
+            | CtValue::Dtype(_)
+            | CtValue::None
+    )
+}
+
+/// The closed constant `value` reads as without a form gap: the form that
+/// spells it, else `Const::Value`.
+fn read_closed(value: CtValue) -> Const {
+    match value {
+        CtValue::Int(value) => Const::Int(value),
+        CtValue::Float(bits) => Const::Float(f64::from_bits(bits)),
+        CtValue::IntLiteral(value) => Const::IntLiteral(value),
+        CtValue::FloatLiteral(value) => Const::FloatLiteral(value),
+        CtValue::Bool(value) => Const::Bool(value),
+        CtValue::Str(value) => Const::Str(value),
+        CtValue::FuncSymbol(reference) if reference.is_bare() => Const::Function(reference.symbol),
+        CtValue::FuncSymbol(FuncSymbolRef { symbol, arguments }) => Const::FunctionInstance {
+            function: symbol,
+            arguments,
+            receiver: None,
+        },
+        CtValue::Dtype(dtype) => Const::Dtype(dtype),
+        CtValue::None => Const::None,
+        other => Const::Value(other),
+    }
+}
+
+/// Whether `ty` is `Tuple[index, index, !kgen.string]`.
+fn is_location_tuple(ctx: &Context, ty: TypeHandle) -> bool {
+    let Some(tuple) = read::<StructType>(ctx, ty) else {
+        return false;
+    };
+    let [
+        PayloadTyArg::Ty(line),
+        PayloadTyArg::Ty(column),
+        PayloadTyArg::Ty(file),
+    ] = tuple.args.as_slice()
+    else {
+        return false;
+    };
+    tuple.symbol == "Tuple"
+        && line.deref(ctx).is::<IndexType>()
+        && column.deref(ctx).is::<IndexType>()
+        && read::<StringType>(ctx, *file).is_some()
+}
+
+#[cfg(test)]
+mod tests;

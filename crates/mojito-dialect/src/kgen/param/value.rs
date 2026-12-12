@@ -92,7 +92,7 @@ pub enum PayloadValue {
     /// Frozen compile-time memory and a pointer's element offset into it.
     #[format("`<` $memory `, ` $offset `>`")]
     Pointer { memory: PayloadMemory, offset: i64 },
-    /// `#lit.store_to_mem`: the referent, exactly one element.
+    /// `#interp.store_to_mem`: the referent, exactly one element.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     StoreToMem(Vec<Self>),
     /// `#kgen.type`.

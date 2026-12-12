@@ -56,7 +56,7 @@ starts there, in this order:
    [`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md), its slices in the
    roadmap's `dialect` track, and its code in the LLVM-free
    `crates/mojito-dialect` (feature `pliron-dialect`), which registers the
-   `hlcf`, `kgen`, `lit`, `pop`, and `mojito` dialects. A program's
+   `hlcf`, `kgen`, `lit`, `pop`, `interp`, and `mojito` dialects. A program's
    module, its `kgen.generator` bodies, their declarations, and
    `hlcf.return` round-trip; every other form is refused naming its slice
    (2026-12-11).

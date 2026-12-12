@@ -55,7 +55,8 @@ migration stage lands (step 5 of `docs/pliron-future.md`).
      `pop` IR before elaboration. A1 shadowed concrete MIR after `mono`.
    - Package bodies are out of scope; they belong to step 4 (bytecode).
 3. **Dialect and op names follow upstream.**
-   - Dialects: `hlcf`, `kgen`, `lit`, and `pop`.
+   - Dialects: `hlcf`, `kgen`, `lit`, and `pop`, and `interp` for the
+     interpreter attribute a constant can be (`#interp.uninitmem`, R3053).
    - An op is named after the upstream op its `MirInstr` or `MirTerm` doc
      comment names: `hlcf.if`, `lit.try`, `kgen.param.assert`, `pop.select`.
    - A MIR form with no upstream counterpart goes in a fifth dialect,
@@ -121,7 +122,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Region ops | R3049 (landed 2026-12-11) | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, `lit.try`, and their terminators, with upstream's control-flow interfaces and verifier (§Region ops). |
 | Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
 | Calls | R3052 (landed 2026-12-11) | `kgen.call`, `kgen.call_indirect`, and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
-| Plain op families | R3053–R3062 | In census order (§Greedy order). |
+| Constants | R3053 (landed 2026-12-11) | `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`, and the `mojito.store_to_mem` and `mojito.literal_materialize` gaps, with `#interp.uninitmem` and the constant-form gap (§Constants). |
+| Plain op families | R3054–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -187,7 +189,8 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
 
 Decision 3 puts each in the `mojito` dialect, inside its family's entry, as a
 gap to close: `call.method`, `closure.make`, `drop.reg`, `index.get`,
-`index.multi`, `index.multi_set`, `pointer.destroy`, `store_to_mem`,
+`index.multi`, `index.multi_set`, `literal.materialize`,
+`pointer.destroy`, `store_to_mem`,
 `type.construct`, `type.construct_expr`, `value.copy`, and `value.move`.
 `field.get` and `pointer.convert` are gaps only in part: one of their forms
 is an upstream op. `binary`, `unary`, `pop`, and `atomic` are one op per
@@ -277,6 +280,15 @@ generators hold more (§Module and functions):
   `mojito.call_indirect`'s binding of a generic callable, which upstream
   does with `lit.bind_params` first (R3088); and the `Bool` raise flag
   (R3079).
+- **Constants** (§Constants). `mojito.literal_materialize`, a literal
+  register converted where upstream converts the literal type's parameter
+  (R3090); `mojito.store_to_mem`, a register moved into compile-time
+  memory where upstream's `#interp.store_to_mem` is a constant's
+  attribute (R3091); `kgen.source_loc`'s one tuple result and its
+  `mojito.source_sites` chain, where upstream yields three results and
+  reads the chain off a `callsite` location (R3092); `mojito.const_form`,
+  the `Const` form a value alone does not say (R3093); and
+  `kgen.is_run_in_comptime_interpreter`'s `Bool` result (R3079).
 
 Two origin forms have no upstream attribute (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -325,7 +337,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `if` | region | `hlcf.if` (R3049) | 43040 | 1242 |
 | `value.rebind` | params | `kgen.rebind` | 43718 | 1240 |
 | `simd.select` | simd | `pop.simd.select` | 14667 | 1195 |
-| `literal.materialize` | constants | `kgen.param.constant` at the scalar type | 7449 | 1144 |
+| `literal.materialize` | constants | gap (R3053): upstream converts the literal type's parameter, `#pop.int_literal_convert` in a `kgen.param.constant` | 7449 | 1144 |
 | `simd.cast` | simd | `pop.cast` | 13804 | 1106 |
 | `unary` | scalar | one `pop` op per operator | 6895 | 1053 |
 | `is_run_in_comptime_interpreter` | constants | `kgen.is_run_in_comptime_interpreter` | 6562 | 1009 |
@@ -340,7 +352,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `value.move` | lifecycle | gap: a `kgen.call` of its `__moveinit__` | 669 | 274 |
 | `drop.reg` | lifecycle | gap: destructor insertion calls `__del__` | 1482 | 203 |
 | `struct.extract` | aggregates | `kgen.struct.extract` | 1644 | 185 |
-| `store_to_mem` | constants | gap: upstream's `#lit.store_to_mem` is an attribute | 585 | 181 |
+| `store_to_mem` | constants | gap: upstream's `#interp.store_to_mem` is an attribute | 585 | 181 |
 | `simd.insert` | simd | `pop.simd.insertelement` | 532 | 161 |
 | `index.get` | subscripts | gap: upstream calls `__getitem__` | 437 | 127 |
 | `index.multi_set` | subscripts | gap: upstream calls `__setitem__` | 170 | 62 |
@@ -984,7 +996,8 @@ identifier after the dialect, so an upstream mnemonic's inner `.` is `_`.
 - **Compile-time conditions.** A closed `Const::Bool` crosses as
   upstream's `#kgen.simd<b> : !kgen.scalar<bool>` (a constant node of that
   type), and a symbolic `Const::Param` as its own expression, typed `Bool`
-  (R3079); `kgen::constant` refuses every other kind until R3053.
+  (R3079); `kgen::constant` refuses every other kind, which no
+  `comptime.if` value is. The constant ops' own values are §Constants'.
 - **Verifiers.** Each op's verifier is upstream's, with MIR's structure:
   an even number of elif regions, at least one `match` case and one
   `except` region, `comptime_if` regions one more than its conditions,
@@ -1110,6 +1123,81 @@ or changed. The census also counted:
   1,378 results unlike it (R3085).
 
 `tests/dialect_test.rs` round-trips two fixtures' calls through
+`Compiler`.
+
+## Constants
+
+R3053 landed MIR's constant family (`crates/mojito-dialect`:
+`kgen::constant`, `mojito::constant`, `interp`, and the constant arms of
+`import` and `export`).
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `kgen.param_constant` | `KGEN_ParamConstantOp` | `const` | `value`, a `kgen.param_expr` or `interp.uninitmem` typed as the result; `mojito_const_form` where needed |
+| `kgen.is_run_in_comptime_interpreter` | `KGEN_IsRunInComptimeInterpreterOp` | `is_run_in_comptime_interpreter` | — |
+| `kgen.source_loc` | `KGEN_SourceLocOp` | `kgen.source_loc` | `inlineCount`, a constant as `value` is (closed ones typed `index`); `mojito_source_sites`; `mojito_inline_count_form` where needed |
+| `mojito.store_to_mem` | none: `#interp.store_to_mem` is an attribute | `store_to_mem` | — |
+| `mojito.literal_materialize` | none: upstream converts the literal type's parameter | `literal.materialize` | —; the target is the result's type |
+
+- **A constant's value is typed as its result**, as upstream's builder
+  and `verifyParamValueOp` require. A closed constant is a constant node
+  of the result's type: `Int`, `Float` (its bits), the literals, `Bool`,
+  `Str`, `Dtype`, and `None` are the `CtValue` of their name, a function
+  and a function instance a `#kgen.func.symbol`, and `Const::Value` its
+  value. A `Const::Param` is its own expression, typed by its meta-type,
+  and `Const::UninitMem` is upstream's `#interp.uninitmem : T`, which
+  brings in the `interp` dialect.
+- **The form gap.** A value alone reads as the closed form that spells
+  it, else as `Const::Value`, and an expression as `Const::Param`.
+  `mojito.const_form` rides only where MIR spelled it otherwise:
+  `Const::Value` of a value a closed form spells, `Const::Param` of a
+  constant node (5,895 in 1,166 fixtures), and a function instance with
+  a receiver (12 in 3) or no arguments. Upstream's one attribute is the
+  value (R3093).
+- **Effects** (decision 4). `kgen.param_constant`, `kgen.source_loc`, and
+  `mojito.literal_materialize` declare none, as upstream's `Pure` ops;
+  `kgen.is_run_in_comptime_interpreter` and `mojito.store_to_mem` do.
+- **Import refuses** a literal materialized into a register its target
+  does not type (R1958), since export reads the target from the result;
+  the corpus holds none.
+
+Each op verifies upstream's rule where upstream has one, and MIR's
+(`verify/instr.rs`) otherwise. Each rule has a malformed-op test in
+`kgen/constant/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| P1 | `kgen.param_constant` | the value is a `kgen.param_expr` or an `interp.uninitmem` |
+| P2 | `kgen.param_constant` | the value's type is the result's (`verifyParamValueOp`) |
+| P3 | `kgen.param_constant` | a `!kgen.string` value is read at `!kgen.string`, an `index` at `index`, a generator at a `!kgen.generator` |
+| C1 | `kgen.is_run_in_comptime_interpreter` | the result is a condition: `!kgen.scalar<bool>`, or `Bool` (R3079) |
+| L1 | `kgen.source_loc` | the `inlineCount` is a `kgen.param_expr` |
+| L2 | `kgen.source_loc` | the `inlineCount` is an `index`, or an `Int` expression |
+| L3 | `kgen.source_loc` | the op carries its call sites |
+| L4 | `kgen.source_loc` | the result is `Tuple[index, index, !kgen.string]` |
+| S1 | `mojito.store_to_mem` | the result is a `!lit.ref` |
+| S2 | `mojito.store_to_mem` | the reference's referent is the operand's type |
+| M1 | `mojito.literal_materialize` | the result is a `!kgen.simd` storage |
+| M2 | `mojito.literal_materialize` | the operand is an `IntLiteral` or `FloatLiteral` |
+
+On 2026-12-11, `dialect_census --calls`, its registered parts now
+holding the constants, round-tripped 18,117 of the 18,186 bodies of the
+2085 counted fixtures exactly: 115,596 of 116,059 `const`s, 7,432 of
+7,449 `literal.materialize`s, 578 of 585 `store_to_mem`s, 6,546 of 6,562
+`is_run_in_comptime_interpreter`s, and all 5 `kgen.source_loc`s. None was
+refused or changed. 36 bodies (16 fixtures) are cut-window inputs MIR's
+text verifier rejects, as under §Calls. The other 33 bodies (19 fixtures)
+fail P2 on 41 parameter constants whose meta-type is not their
+register's type:
+
+- a compile-time string list read at the `Array[String, N]` it
+  materializes as, 28 in 13 fixtures (R3089);
+- a call's kept compile-time register typed by the callee's parameter: a
+  `ParamList[T]` at `$variadic[T]` (9 in 4), and a `Span` keeping the
+  callee's origin binder where the value has the static origin (4 in 2)
+  (R2327).
+
+`tests/dialect_test.rs` round-trips two fixtures' constants through
 `Compiler`.
 
 ## Verification per slice

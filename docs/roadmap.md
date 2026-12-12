@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3089**.
+Next free ID: **R3094**.
 
 ## Ordered Work
 
@@ -923,22 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3053 MIR's constant ops have no dialect ops**
-
-  Nearly every fixture holds a `const`, so no fixture round-trips until the
-  constant family has ops.
-  - `const` (116062 in 2083 fixtures) and `literal.materialize` (7448 in
-    1143) are `kgen.param.constant`, the second at its scalar type.
-  - `is_run_in_comptime_interpreter` (6562 in 1009) and `kgen.source_loc`
-    (5 in 1) are the `kgen` ops of their names.
-  - `store_to_mem` (585 in 181) is a gap: upstream's `#lit.store_to_mem`
-    is an attribute, so the op is `mojito.store_to_mem`.
-  - Each `Const` kind the census counts becomes an attribute: `Param` is
-    R3046's, and the rest are `kgen` constants.
-  - Each op gets malformed-op diagnostic tests.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3054 MIR's memory ops have no dialect ops**
 
   Every fixture allocates, loads, and stores, so no fixture round-trips
@@ -1080,14 +1064,33 @@ never this one, unless the round trip cannot pass without it.
   - Depends on R3049.
   - Model: Opus, Not Planned.
 
+- [ ] **R3089 A compile-time string list is read at the `Array[String,
+  N]` it materializes as, where the constant's own type is the list**
+
+  A `const` whose value is a `ComptimeTuple` or a
+  `ParamList[!kgen.string]` writes an `Array[String, N]` register, so the
+  dialect's `kgen.param_constant` fails upstream's rule that the value's
+  type is the result's (P2 in the note's §Constants).
+  - Probe: 28 constants in 13 fixtures, 21 read by a `pop.store` and 6
+    by a `store_to_mem` (`dialect_census --calls`), among them
+    `assets/ok/reflection_field_name_materialize.mojo` and
+    `assets/ok/list_reflected_fields.mojo`.
+  - Lever: find how the pin materializes such a list (its `--emit
+    mlir` of the probe fixtures), then either type the constant at the
+    list and convert explicitly, or give it the `Array` value upstream's
+    attribute spells.
+  - Found while landing R3053 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3050 No sweep checks that the corpus round-trips through the
   dialects**
 
   Add a round-trip sweep over `assets/ok` to `tests/heavy/`, with a ratchet
   (`round_trips == N`) and zero named refusals as the target.
   - Depends on R3049, R3052, R3053, R3054, R3055, R3056, R3057, R3058,
-    R3059, R3060, R3061, R3062, R3077, R3078, R3082, and R1263 (operands
-    no instruction defines).
+    R3059, R3060, R3061, R3062, R3077, R3078, R3082, R3089, R2327, and
+    R1263 (operands no instruction defines).
   - Model: Opus, Not Planned.
 
 - [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
@@ -10155,6 +10158,14 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the dialect carries each kept register as a trailing operand
     of the call op: 1,297 `call`s in 324 fixtures, 128 `call.method`s in
     45, and 9 `call.indirect`s in 4 (`dialect_census --calls`).
+  - Probe: a kept compile-time register is typed by the callee's
+    parameter, so its `kgen.param_constant` fails P2: a `ParamList[T]`
+    at `$variadic[T]` (9 in 4 fixtures, e.g.
+    `assets/ok/value_pack_bracket_spread.mojo`), and a `Span` keeping
+    the callee's origin binder where the value has the static origin (4
+    in 2, `assets/ok/math_polynomial_evaluate.mojo`,
+    `assets/ok/comptime_slice_application.mojo`) (`dialect_census
+    --calls`, R3053).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -13101,7 +13112,7 @@ follow-ups the landed producer stages filed come last.
   (`crates/mojito-dialect/src/mojito.rs`).
   - Probe: a frozen pointer is upstream's `!kgen.pointer<T>`, but the
     pointer keeps its memory and offset, not its element type.
-  - Probe: `#lit.store_to_mem<value>` is a `!lit.ref<T, …>`, but
+  - Probe: `#interp.store_to_mem<value>` is a `!lit.ref<T, …>`, but
     `StoreToMem` keeps only the referent's value.
   - Probe: `#kgen.func.symbol<@f>` is typed by `f`'s function type
     (`param_list<(!kgen.pointer<i8>) -> ()> = <[@impl]>` in the pin's
@@ -13147,6 +13158,10 @@ follow-ups the landed producer stages filed come last.
   - Probe: every call's raise flag (1,108 edges) is a `Bool` register,
     which `RaiseEdgeInterface` accepts through `is_condition`
     (`dialect_census --calls`).
+  - Probe: every `is_run_in_comptime_interpreter` (6,562 in 1,009
+    fixtures) yields a `Bool` register, which
+    `kgen.is_run_in_comptime_interpreter` accepts through `is_condition`
+    where upstream yields a `BoolScalar` (`dialect_census --calls`).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -13279,6 +13294,76 @@ follow-ups the landed producer stages filed come last.
   - Lever: split the binding into its own instruction, then narrow
     `CallIndirectOp`'s callee to `!kgen.func`.
   - Found while landing R3052 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3090 MIR converts a literal at run time, where upstream converts
+  the literal type's parameter**
+
+  `literal.materialize` reads an `IntLiteral` or `FloatLiteral` register
+  and writes its storage. Upstream's literal types carry their value as a
+  parameter, and the conversion is a `kgen.param.constant` of
+  `#pop.int_literal_convert` (or its float form) at the storage type, with
+  no operand, so the dialect carries the op as the gap
+  `mojito.literal_materialize`.
+  - Probe: 7,449 `literal.materialize`s in 1,144 fixtures
+    (`dialect_census --calls`).
+  - Lever: lower each materialization of a literal whose value the
+    literal's type parameter holds to a `const` of the converted
+    parameter, and keep the register form only where no parameter holds
+    it.
+  - Found while landing R3053 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3091 MIR moves a value into compile-time memory with an
+  instruction, where upstream's `#interp.store_to_mem` is an attribute**
+
+  `store_to_mem` takes a register and yields a reference into
+  compile-time memory. Upstream's `#interp.store_to_mem<value>` is a
+  typed attribute a `kgen.param.constant` carries, so the dialect carries
+  the instruction as the gap `mojito.store_to_mem`.
+  - Probe: 585 `store_to_mem`s in 181 fixtures (`dialect_census
+    --calls`).
+  - Lever: when the stored register is a `const`, fold the pair into one
+    `const` of a `CtValue` spelling the stored value, and give the
+    dialect `#interp.store_to_mem`.
+  - Found while landing R3053 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3092 MIR's `kgen.source_loc` yields one tuple and carries its
+  call sites, where upstream's yields three values and reads a location**
+
+  Upstream's `kgen.source_loc` yields `line` and `col` as `index` and
+  `fileName` as `!kgen.string`, and finds the call site `inlineCount`
+  frames up its op's `callsite` location chain. MIR's yields one
+  `Tuple[index, index, !kgen.string]` register, carries the chain as
+  `location` sites (the dialect's `mojito_source_sites`), and types a
+  closed inline count `Int`.
+  - Probe: 5 `kgen.source_loc`s in
+    `assets/ok/reflection_source_location.mojo`, 3 with an `Int`-typed
+    parameter inline count (`dialect_census --calls`).
+  - Lever: split the result into three registers and type the inline
+    count `index`. The sites wait for MIR locations that chain call
+    sites.
+  - Found while landing R3053 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3093 MIR spells one constant in several `Const` forms, where
+  upstream's constant is its attribute alone**
+
+  A closed value can be `Const::Param` of a constant node, a closed
+  variant (`Int`, `Bool`, `Str`, …), or `Const::Value`, and a function
+  instance can carry a receiver. Upstream's `kgen.param.constant` has one
+  attribute, so the dialect records the spelling in `mojito.const_form`.
+  - Probe: 5,895 `Const::Param`s of a constant node in 1,166 fixtures,
+    and 12 function instances with a receiver in 3 (`dialect_census
+    --calls`).
+  - Lever: normalize each constant to its value's one spelling where
+    lowering builds it, then drop `mojito.const_form`.
+  - Found while landing R3053 (2026-12-11).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

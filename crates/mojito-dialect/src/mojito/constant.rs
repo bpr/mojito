@@ -1,0 +1,262 @@
+//! Gaps of the constant family: what MIR's constants keep beyond the
+//! `kgen` constant ops' slots ([`crate::kgen::constant`]), and the two
+//! constant forms upstream has no op for.
+//!
+//! - [`ConstFormAttr`] says which MIR `Const` form a `kgen.param_constant`
+//!   value stands for where the value alone reads as another: MIR spells
+//!   one value several ways (`Const::Int` and `Const::Value` of an `Int`,
+//!   `Const::Value` and `Const::Param` of a constant expression), where
+//!   upstream's one attribute is the value.
+//! - [`SourceSitesAttr`] is a `kgen.source_loc`'s call-site chain, which
+//!   upstream reads off the op's `callsite` location.
+//! - `mojito.store_to_mem` ([`StoreToMemOp`]) moves a run-time register
+//!   into compile-time memory. Upstream's `#interp.store_to_mem` is an
+//!   attribute over a compile-time value, materialized by a
+//!   `kgen.param.constant`.
+//! - `mojito.literal_materialize` ([`LiteralMaterializeOp`]) converts a
+//!   literal register to its scalar. Upstream converts the literal type's
+//!   parameter, `#pop.int_literal_convert` or `float_literal_convert`, in a
+//!   `kgen.param.constant`, and reads no register.
+
+use pliron::builtin::op_interfaces::{
+    NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
+};
+use pliron::common_traits::Verify;
+use pliron::context::Context;
+use pliron::derive::{
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
+    pliron_attr, pliron_op,
+};
+use pliron::op::Op;
+use pliron::opts::dce::SideEffects;
+use pliron::printable::Printable;
+use pliron::result::Result;
+use pliron::r#type::{TypeHandle, Typed};
+use pliron::value::Value;
+use pliron::verify_err;
+
+use mojito_common::token::SourceSpan;
+
+use super::OptionalName;
+use crate::hlcf::ops::new_op;
+use crate::kgen::pog::OptionalType;
+use crate::kgen::types::SimdType;
+use crate::lit::types::{RefType, StructType};
+use crate::pop::types::{FloatLiteralType, IntLiteralType};
+use crate::types::read;
+
+pliron::dict_key!(
+    /// The key of a `kgen.param_constant`'s [`ConstFormAttr`].
+    ATTR_KEY_MOJITO_CONST_FORM,
+    "mojito_const_form"
+);
+pliron::dict_key!(
+    /// The key of a `kgen.source_loc`'s inline count's [`ConstFormAttr`].
+    ATTR_KEY_MOJITO_INLINE_COUNT_FORM,
+    "mojito_inline_count_form"
+);
+pliron::dict_key!(
+    /// The key of a `kgen.source_loc`'s [`SourceSitesAttr`].
+    ATTR_KEY_MOJITO_SOURCE_SITES,
+    "mojito_source_sites"
+);
+
+/// `mojito.const_form<…>`: the MIR `Const` form a constant value stands
+/// for, present only where the value alone reads as another form
+/// ([`crate::kgen::constant::import_constant`]).
+#[pliron_attr(name = "mojito.const_form", format = "`<` $0 `>`", verifier = "succ")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct ConstFormAttr(pub PayloadConstForm);
+
+/// A MIR `Const` form a value alone does not say.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub enum PayloadConstForm {
+    /// `Const::Value` of a value a closed form spells too (an `Int`, a
+    /// `Bool`, a function symbol, …).
+    Value,
+    /// `Const::Param` of a constant expression.
+    Param,
+    /// `Const::FunctionInstance`, with the spelled receiver whose struct
+    /// instance the function is a member of: upstream's symbol reference
+    /// names the struct's specialization and the method's together.
+    FunctionInstance(OptionalType),
+}
+
+/// `mojito.source_sites<[…]>`: a `kgen.source_loc`'s call-site chain.
+///
+/// The chain is innermost first, as MIR's `SourceLoc::location` holds it. Upstream's
+/// chain is the op's `callsite(callee at caller)` location; a Pliron op's
+/// location here is its result register's span, as every op's is.
+#[pliron_attr(
+    name = "mojito.source_sites",
+    format = "`<[` vec($0, CharSpace(`,`)) `]>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct SourceSitesAttr(pub Vec<PayloadSite>);
+
+impl SourceSitesAttr {
+    /// The chain `sites`.
+    pub fn import(sites: &[SourceSpan]) -> Self {
+        Self(
+            sites
+                .iter()
+                .map(|site| PayloadSite {
+                    path: site.source.as_deref().map_or(OptionalName::Absent, |path| {
+                        OptionalName::Some(path.to_string())
+                    }),
+                    start: site.span.0 as u64,
+                    end: site.span.1 as u64,
+                })
+                .collect(),
+        )
+    }
+
+    /// The chain, as MIR spells it; `None` when an offset does not fit
+    /// the host.
+    pub fn export(&self) -> Option<Vec<SourceSpan>> {
+        self.0
+            .iter()
+            .map(|site| {
+                let path = match &site.path {
+                    OptionalName::Some(path) => Some(path.clone()),
+                    OptionalName::Absent => None,
+                };
+                Some(SourceSpan::new(
+                    path,
+                    (
+                        usize::try_from(site.start).ok()?,
+                        usize::try_from(site.end).ok()?,
+                    ),
+                ))
+            })
+            .collect()
+    }
+}
+
+/// One call site: its file, when MIR names one, and its byte offsets.
+#[format("`<` $path `, ` $start `, ` $end `>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct PayloadSite {
+    pub path: OptionalName,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// `mojito.store_to_mem`: move operand 0 into compile-time memory and
+/// yield a `!lit.ref` to it, as MIR's `store_to_mem` does.
+#[pliron_op(
+    name = "mojito.store_to_mem",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<1>,
+        OneOpdInterface,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct StoreToMemOp;
+
+impl StoreToMemOp {
+    /// The store of `value`, yielding a `result`.
+    pub fn new(ctx: &mut Context, value: Value, result: TypeHandle) -> Self {
+        new_op(ctx, vec![result], vec![value], 0)
+    }
+}
+
+/// Compile-time memory is written, so the op is not dead when its result
+/// is.
+#[op_interface_impl]
+impl SideEffects for StoreToMemOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        true
+    }
+}
+
+impl Verify for StoreToMemOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let stored = self.get_operand(ctx).get_type(ctx);
+        let result = self.get_result(ctx).get_type(ctx);
+        match read::<RefType>(ctx, result) {
+            Some(reference) if reference.referent == stored => Ok(()),
+            Some(reference) => verify_err!(
+                self.loc(ctx),
+                "`mojito.store_to_mem` of a {} yields a reference to {}",
+                stored.disp(ctx),
+                reference.referent.disp(ctx)
+            ),
+            None => verify_err!(
+                self.loc(ctx),
+                "`mojito.store_to_mem` yields a `!lit.ref`, not {}",
+                result.disp(ctx)
+            ),
+        }
+    }
+}
+
+/// `mojito.literal_materialize`: convert the numeric literal operand 0 to
+/// its `!kgen.simd` result, as MIR's `literal.materialize` does, its
+/// target the result's type.
+#[pliron_op(
+    name = "mojito.literal_materialize",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<1>,
+        OneOpdInterface,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct LiteralMaterializeOp;
+
+impl LiteralMaterializeOp {
+    /// The conversion of `literal` to `target`.
+    pub fn new(ctx: &mut Context, literal: Value, target: TypeHandle) -> Self {
+        new_op(ctx, vec![target], vec![literal], 0)
+    }
+}
+
+#[op_interface_impl]
+impl SideEffects for LiteralMaterializeOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        false
+    }
+}
+
+impl Verify for LiteralMaterializeOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let target = self.get_result(ctx).get_type(ctx);
+        if read::<SimdType>(ctx, target).is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.literal_materialize` targets a `!kgen.simd` storage, not {}",
+                target.disp(ctx)
+            );
+        }
+        let literal = self.get_operand(ctx).get_type(ctx);
+        if !is_numeric_literal(ctx, literal) {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.literal_materialize` converts an `IntLiteral` or a `FloatLiteral`, not {}",
+                literal.disp(ctx)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Whether `ty` is a numeric literal's type: the `IntLiteral` and
+/// `FloatLiteral` structs, or their attributes' `!pop` types.
+fn is_numeric_literal(ctx: &Context, ty: TypeHandle) -> bool {
+    read::<StructType>(ctx, ty)
+        .is_some_and(|literal| matches!(literal.symbol.as_str(), "IntLiteral" | "FloatLiteral"))
+        || read::<IntLiteralType>(ctx, ty).is_some()
+        || read::<FloatLiteralType>(ctx, ty).is_some()
+}

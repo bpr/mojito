@@ -9,7 +9,8 @@
 //! [`StructDeclAttr`] and [`ConditionsAttr`] what a `lit.struct_decl` and
 //! its `kgen.conformance` tables carry beyond theirs ([`crate::lit::structs`]),
 //! and [`TraitFnAttr`] what a trait requirement's `lit.fn` carries beyond
-//! its own ([`crate::lit::traits`]).
+//! its own ([`crate::lit::traits`]). The calls' gaps are in [`call`], and
+//! the constants' in [`constant`].
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -22,6 +23,7 @@ use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::pog::{ConstraintKey, OptionalNumber, OptionalType};
 
 pub mod call;
+pub mod constant;
 
 pliron::dict_key!(
     /// The key of a `kgen.generator`'s or `kgen.extern.generator`'s MIR

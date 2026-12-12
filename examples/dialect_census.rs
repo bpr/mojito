@@ -55,15 +55,17 @@
 //! mismatches.
 //!
 //! `--calls`, in the same build, round-trips each body's registered part
-//! (`mojito_dialect::inventory::registered_part`: its calls and region
-//! ops, every register another instruction defines made an entry
-//! register) through `mojito_dialect::round_trip`, with the program's
-//! declarations. It
-//! counts each outcome per body and per call mnemonic, keeps the first
-//! failures, and counts the call fields the call ops carry: callee
-//! origins, raise edges, compile-time registers, method-call resolution,
-//! and each `call`'s operands and result against its callee's declared
-//! signature by imported Pliron handle (upstream's identity).
+//! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
+//! and constant ops, every register another instruction defines made an
+//! entry register) through `mojito_dialect::round_trip`, with the
+//! program's declarations. It counts each outcome per body and per call
+//! and constant mnemonic, keeps the first failures, and counts the call
+//! fields the call ops carry: callee origins, raise edges, compile-time
+//! registers, method-call resolution, and each `call`'s operands and
+//! result against its callee's declared signature by imported Pliron
+//! handle (upstream's identity). It counts the constant forms the
+//! `mojito` gaps carry too, and each parameter constant whose meta-type
+//! is not its register's type, which `kgen.param_constant` refuses.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -236,8 +238,8 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The families every fixture has since R3049 and R3052 landed.
-const BASELINE: &[&str] = &["region", "calls"];
+/// The families every fixture has since R3049, R3052, and R3053 landed.
+const BASELINE: &[&str] = &["region", "calls", "constants"];
 
 const CATEGORIES: &[(&str, &str)] = &[
     ("instr", "Instructions"),
@@ -1060,6 +1062,16 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
             const NONE: &Vec<String> = &Vec::new();
             NONE
         });
+        round_trip_table(
+            &mut text,
+            &counted,
+            "constant_facts",
+            "Constant forms",
+            |_| {
+                const NONE: &Vec<String> = &Vec::new();
+                NONE
+            },
+        );
     }
     text
 }
@@ -2176,6 +2188,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     }
     let program = compiled.elaborated_mir();
     count_call_facts(census, program);
+    count_constant_facts(census, program);
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
@@ -2214,7 +2227,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
         census.add("call_round_trip", format!("{label}: body"));
         for instruction in mojito::mir::nested_instructions(&part.1.body) {
             let mnemonic = instruction_mnemonic(instruction);
-            if family_of(mnemonic) == "calls" {
+            if matches!(family_of(mnemonic), "calls" | "constants") {
                 census.add("call_round_trip", format!("{label}: {mnemonic}"));
             }
         }
@@ -2401,6 +2414,92 @@ fn count_call_facts(census: &mut Census, program: &MirProgram) {
                     if refined_bound.is_some() {
                         census.add("call_facts", "call.method: refined bound");
                     }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Count, per constant-family instruction, the forms the `mojito` gaps
+/// carry: a `Const` form the value alone does not say, a parameter
+/// expression whose meta-type is not its register's type (upstream's
+/// `kgen.param.constant` requires the two equal), and a literal
+/// materialized into a register its target does not type.
+#[cfg(feature = "pliron-dialect")]
+fn count_constant_facts(census: &mut Census, program: &MirProgram) {
+    use mojito::CtValue;
+    use mojito::dialect::kgen::param::import_param;
+    use mojito::dialect::pliron::builtin::attr_interfaces::TypedAttrInterface;
+    use mojito::dialect::types::import_type;
+
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    if mojito::dialect::register(&mut ctx).is_err() {
+        return;
+    }
+    let constant = |census: &mut Census, site: &str, k: &Const, ty: Option<&Ty>| {
+        let kind = match k {
+            Const::Value(
+                CtValue::Int(_)
+                | CtValue::Float(_)
+                | CtValue::IntLiteral(_)
+                | CtValue::FloatLiteral(_)
+                | CtValue::Bool(_)
+                | CtValue::Str(_)
+                | CtValue::FuncSymbol(_)
+                | CtValue::Dtype(_)
+                | CtValue::None,
+            ) => "value a closed form spells",
+            Const::Param(expr) if matches!(expr.kind(), ParamKind::Constant(_)) => {
+                "parameter of a constant node"
+            }
+            Const::FunctionInstance { receiver, .. } if receiver.is_some() => {
+                "function instance with a receiver"
+            }
+            Const::FunctionInstance { arguments, .. } if arguments.is_empty() => {
+                "function instance without arguments"
+            }
+            _ => "",
+        };
+        if !kind.is_empty() {
+            census.add("constant_facts", format!("{site}: form gap: {kind}"));
+        }
+        if let (Const::Param(expr), Some(ty)) = (k, ty) {
+            let meta = import_param(&ctx, expr).map(|attr| attr.get_type(&ctx));
+            match (meta, import_type(&ctx, ty)) {
+                (Ok(meta), Ok(ty)) if meta == ty => {}
+                (Ok(_), Ok(_)) => {
+                    let mut meta_text = String::new();
+                    let _ = write!(meta_text, "{} read at {ty}", expr.meta());
+                    census.add(
+                        "constant_facts",
+                        format!(
+                            "{site}: parameter meta-type unlike its register: {}",
+                            elide_symbols(&meta_text)
+                        ),
+                    );
+                }
+                _ => census.add("constant_facts", format!("{site}: parameter refused")),
+            }
+        }
+    };
+    for (_, function) in &program.functions {
+        for instruction in mojito::mir::nested_instructions(&function.body) {
+            match instruction {
+                MirInstr::Const { dest, k } => {
+                    census.add("constant_facts", "const");
+                    constant(census, "const", k, function.reg_types.get(&dest.0));
+                }
+                MirInstr::SourceLoc { inline_count, .. } => {
+                    constant(census, "kgen.source_loc", inline_count, None);
+                }
+                MirInstr::MaterializeLiteral { dest, target, .. }
+                    if function.reg_types.get(&dest.0) != Some(target) =>
+                {
+                    census.add(
+                        "constant_facts",
+                        "literal.materialize: target unlike its register (R1958)",
+                    );
                 }
                 _ => {}
             }

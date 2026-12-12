@@ -11,6 +11,9 @@
 //! whose `else` region is upstream's stub, passing its arguments on, is a
 //! MIR `try` without an `else`.
 //!
+//! A constant op's one result defines its register; a literal
+//! materialization's target is its result's type.
+//!
 //! A call op's results define its raise flag, when it raises, and its
 //! value; the raise edge's error type is its error slot's pointee, and a
 //! method call's reference result its value result's `!lit.ref`.
@@ -52,7 +55,9 @@ use crate::hlcf::ops::{
 use crate::kgen::call::{
     CallIndirectOp, CallOp, CallOpInterface, CallOperands, RaiseEdgeInterface,
 };
-use crate::kgen::constant::export_const;
+use crate::kgen::constant::{
+    IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, export_const, export_constant,
+};
 use crate::kgen::decl::export_declaration;
 use crate::kgen::func::export_generator;
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
@@ -68,6 +73,7 @@ use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::lit::traits::{TraitDeclOp, export_trait};
 use crate::location::{RegSpan, argument_spans, location_span};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
+use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
 };
@@ -465,6 +471,9 @@ impl BodyExport<'_> {
         if let Some(call) = self.call_instruction(op, &results)? {
             return Ok(call);
         }
+        if let Some(constant) = self.constant_instruction(op, &results)? {
+            return Ok(constant);
+        }
         input_err_noloc!(
             "`{}` holds a `{}` op, which no MIR instruction stands for",
             self.name,
@@ -563,6 +572,71 @@ impl BodyExport<'_> {
                     instantiated_args: export_ty_args(ctx, params, &gap.instantiated_args)?,
                     spread: spread_position(&gap.spread),
                     refined_bound: gap.refined_bound.export(),
+                }
+            } else {
+                return Ok(None);
+            },
+        ))
+    }
+
+    /// The constant-family instruction `op` stands for, with `results`;
+    /// `None` when `op` is no constant op.
+    fn constant_instruction(
+        &self,
+        op: Ptr<Operation>,
+        results: &[Reg],
+    ) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let [dest] = results else {
+            return Ok(None);
+        };
+        let dest = *dest;
+        let operand = || match self.operands(op)?.as_slice() {
+            [operand] => Ok(*operand),
+            _ => input_err_noloc!(
+                "a `{}` of `{}` takes one operand",
+                Operation::get_opid(op, ctx),
+                self.name
+            ),
+        };
+        Ok(Some(
+            if let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) {
+                let Some(k) = constant.constant(ctx) else {
+                    return input_err_noloc!("a `kgen.param_constant` carries its value");
+                };
+                MirInstr::Const {
+                    dest,
+                    k: export_constant(ctx, self.params, &k)?,
+                }
+            } else if Operation::is_op::<LiteralMaterializeOp>(op, ctx) {
+                let Some(target) = self.reg_types.get(&dest.0).cloned() else {
+                    return input_err_noloc!("a literal materialization's result is typed");
+                };
+                MirInstr::MaterializeLiteral {
+                    dest,
+                    value: operand()?,
+                    target,
+                }
+            } else if Operation::is_op::<StoreToMemOp>(op, ctx) {
+                MirInstr::StoreToMem {
+                    dest,
+                    src: operand()?,
+                }
+            } else if Operation::is_op::<IsRunInComptimeInterpreterOp>(op, ctx) {
+                MirInstr::IsRunInComptimeInterpreter { dest }
+            } else if let Some(source_loc) = Operation::get_op::<SourceLocOp>(op, ctx) {
+                let (Some(count), Some(location)) = (
+                    source_loc.inline_count(ctx),
+                    source_loc.sites(ctx).and_then(|sites| sites.export()),
+                ) else {
+                    return input_err_noloc!(
+                        "a `kgen.source_loc` carries its inline count and call sites"
+                    );
+                };
+                MirInstr::SourceLoc {
+                    dest,
+                    inline_count: export_constant(ctx, self.params, &count)?,
+                    location,
                 }
             } else {
                 return Ok(None);

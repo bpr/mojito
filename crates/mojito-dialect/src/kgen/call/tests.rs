@@ -45,7 +45,7 @@ use crate::round_trip::{RoundTripError, round_trip};
 use crate::types::{PayloadOriginKind, PayloadTyArg, import_type};
 
 /// A declaration of `name(params) -> ret`, its parameters named `x0`, ….
-fn declaration(name: &str, params: &[Ty], ret: Ty) -> FunctionDeclaration {
+pub fn declaration(name: &str, params: &[Ty], ret: Ty) -> FunctionDeclaration {
     let count = params.len();
     FunctionDeclaration {
         lowered_name: name.to_string(),
@@ -81,7 +81,7 @@ fn declaration(name: &str, params: &[Ty], ret: Ty) -> FunctionDeclaration {
 }
 
 /// The value parameter `n: Int` of `owner`.
-fn value_param(owner: &str) -> ParamDecl {
+pub fn value_param(owner: &str) -> ParamDecl {
     ParamDecl::Value {
         id: ParamId::new(owner, 0),
         name: "n".into(),
@@ -95,38 +95,9 @@ fn value_param(owner: &str) -> ParamDecl {
     }
 }
 
-fn three() -> TyArg {
-    TyArg::Val(
-        ParamContext::detached()
-            .constant(CtValue::Int(3))
-            .expect("a constant"),
-    )
-}
-
-fn func_ty(params: Vec<Ty>, ret: Ty) -> FuncTy {
-    let count = params.len();
-    FuncTy {
-        environment: CallableEnvironment::default(),
-        params,
-        names: vec![String::new(); count],
-        ret,
-        required: vec![true; count],
-        variadic: None,
-        kw_variadic: None,
-        positional_only: None,
-        keyword_only: None,
-        raises: false,
-        error: None,
-        conventions: vec![None; count],
-        ref_params: vec![None; count],
-        ref_return: None,
-        transfers: TransferSet::default(),
-    }
-}
-
 /// The body `f` with entry registers `entry` and other registers
 /// `defined`, each with its type, holding `instrs` and `term`.
-fn body(
+pub fn body(
     entry: &[(u32, Ty)],
     defined: &[(u32, Ty)],
     instrs: Vec<MirInstr>,
@@ -157,7 +128,7 @@ fn body(
 }
 
 /// `function` as the program's body `f`, beside `callees`.
-fn program(function: MirFunction, callees: Vec<FunctionDeclaration>) -> MirProgram {
+pub fn program(function: MirFunction, callees: Vec<FunctionDeclaration>) -> MirProgram {
     let mut program = MirProgram {
         functions: vec![("f".into(), function)],
         declarations: mojito_mir::mir::MirDeclarations::default(),
@@ -167,12 +138,14 @@ fn program(function: MirFunction, callees: Vec<FunctionDeclaration>) -> MirProgr
     program
 }
 
-fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {
+pub fn unplaced(
+    _: &mojito_common::token::SourceSpan,
+) -> Option<mojito_mir::mir::SourcePoint> {
     None
 }
 
 /// Round-trip a program MIR's verifier accepts, and count its ops.
-fn crosses(program: &MirProgram) -> usize {
+pub fn crosses(program: &MirProgram) -> usize {
     assert_eq!(
         mojito_mir::mir::verify::verify(program),
         Vec::<String>::new()
@@ -183,7 +156,7 @@ fn crosses(program: &MirProgram) -> usize {
 }
 
 /// The import refusal of `program`, which must hold `expected`.
-fn refused(program: &MirProgram, expected: &str) {
+pub fn refused(program: &MirProgram, expected: &str) {
     let error = round_trip(program, &unplaced, &|_| None).unwrap_err();
     let RoundTripError::Refused(message) = &error else {
         panic!("expected a refusal `{expected}`, got {error}");
@@ -192,7 +165,7 @@ fn refused(program: &MirProgram, expected: &str) {
 }
 
 /// `program` imported into a fresh context, unverified.
-fn module(program: &MirProgram) -> (Context, ModuleOp) {
+pub fn module(program: &MirProgram) -> (Context, ModuleOp) {
     let mut ctx = Context::new();
     crate::register(&mut ctx).unwrap();
     let module = import_program(&mut ctx, program, &unplaced).unwrap();
@@ -200,7 +173,7 @@ fn module(program: &MirProgram) -> (Context, ModuleOp) {
 }
 
 /// The first op of `T` beneath `op`.
-fn first<T: Op>(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>> {
+pub fn first<T: Op>(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>> {
     if Operation::is_op::<T>(op, ctx) {
         return Some(op);
     }
@@ -215,12 +188,41 @@ fn first<T: Op>(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>> {
 }
 
 /// The verifier's finding on `module`, which must hold `expected`.
-fn invalid(ctx: &Context, module: ModuleOp, expected: &str) {
+pub fn invalid(ctx: &Context, module: ModuleOp, expected: &str) {
     let error = verify_operation(module.get_operation(), ctx)
         .and_then(|()| verify_symbol_uses(ctx, module))
         .unwrap_err();
     let message = error.disp(ctx).to_string();
     assert!(message.contains(expected), "`{expected}` not in {message}");
+}
+
+pub fn three() -> TyArg {
+    TyArg::Val(
+        ParamContext::detached()
+            .constant(CtValue::Int(3))
+            .expect("a constant"),
+    )
+}
+
+pub fn func_ty(params: Vec<Ty>, ret: Ty) -> FuncTy {
+    let count = params.len();
+    FuncTy {
+        environment: CallableEnvironment::default(),
+        params,
+        names: vec![String::new(); count],
+        ret,
+        required: vec![true; count],
+        variadic: None,
+        kw_variadic: None,
+        positional_only: None,
+        keyword_only: None,
+        raises: false,
+        error: None,
+        conventions: vec![None; count],
+        ref_params: vec![None; count],
+        ref_return: None,
+        transfers: TransferSet::default(),
+    }
 }
 
 fn call(dest: u32, callee: &str, args: &[u32]) -> MirInstr {

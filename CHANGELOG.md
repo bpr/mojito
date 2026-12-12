@@ -4105,6 +4105,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's constants import into and export from upstream's constant ops
+  (`pliron-dialect` feature): `const` is `kgen.param_constant`, its value
+  typed as its result, `is_run_in_comptime_interpreter` and
+  `kgen.source_loc` are the `kgen` ops of their names, uninitialized
+  memory is `#interp.uninitmem` in the new `interp` dialect, and
+  `literal.materialize` and `store_to_mem` are `mojito` gaps. Each op
+  verifies upstream's rule, and `dialect_census --calls` round-trips all
+  but 33 bodies' constants, whose parameter types differ from their
+  registers' (R3053; filed as R3089 and on R2327).
+
 - MIR's calls import into and export from upstream's call ops
   (`pliron-dialect` feature): `call` is `kgen.call` of a
   `#kgen.func_symbol` callee, `call.indirect` is `kgen.call_indirect`, and

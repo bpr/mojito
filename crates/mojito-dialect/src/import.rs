@@ -18,6 +18,10 @@
 //! one span per result, and a region block's one per argument
 //! ([`arguments_location`]); a terminator's is unknown.
 //!
+//! A constant is a `kgen.param_constant` typed by its register, and the
+//! rest of the constant family the `kgen` op of its name or its `mojito`
+//! gap ([`crate::kgen::constant`], [`crate::mojito::constant`]).
+//!
 //! A call is a `kgen.call`, a `kgen.call_indirect`, or a
 //! `mojito.call_method` ([`crate::kgen::call`]), its results its raise
 //! flag, when it raises, and its value. A `kgen.call`'s callee is typed by
@@ -32,7 +36,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
-use pliron::builtin::types::FunctionType;
+use pliron::builtin::types::{FunctionType, IndexType};
 use pliron::context::{Context, Ptr};
 use pliron::identifier::{Identifier, Legaliser};
 use pliron::input_err_noloc;
@@ -58,7 +62,9 @@ use crate::hlcf::ops::{
 };
 use crate::inventory::instruction_refusal;
 use crate::kgen::call::{CallIndirectOp, CallOp, FuncSymbolAttr};
-use crate::kgen::constant::import_const;
+use crate::kgen::constant::{
+    IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, import_const, import_constant,
+};
 use crate::kgen::decl::import_declaration;
 use crate::kgen::func::{import_func, import_generator};
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
@@ -77,6 +83,7 @@ use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, MethodCallAttr, OptionalBound, OptionalConvention,
     PayloadResultAdapter, import_param_args, import_spread, optional_name,
 };
+use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
     PayloadParamId, TryErrorSlotsAttr,
@@ -605,9 +612,78 @@ fn import_instruction(
         MirInstr::Call { .. } | MirInstr::CallIndirect { .. } | MirInstr::MethodCall { .. } => {
             return import_call(ctx, body, instruction);
         }
+        MirInstr::Const { .. }
+        | MirInstr::MaterializeLiteral { .. }
+        | MirInstr::StoreToMem { .. }
+        | MirInstr::IsRunInComptimeInterpreter { .. }
+        | MirInstr::SourceLoc { .. } => return import_constant_instruction(ctx, body, instruction),
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, results)
+}
+
+/// The op standing for the constant-family `instruction`, its one result
+/// typed by its register.
+fn import_constant_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let (op, dest) = match instruction {
+        MirInstr::Const { dest, k } => {
+            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let constant = import_constant(ctx, k, ty)?;
+            (
+                ParamConstantOp::new(ctx, constant, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::MaterializeLiteral {
+            dest,
+            value,
+            target,
+        } => {
+            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            if import_type(ctx, target)? != ty {
+                return input_err_noloc!(
+                    "`{}` materializes a literal at {target} into %r{}, typed otherwise (R1958)",
+                    body.name,
+                    dest.0
+                );
+            }
+            let literal = body.operand(*value)?;
+            (
+                LiteralMaterializeOp::new(ctx, literal, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::StoreToMem { dest, src } => {
+            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let value = body.operand(*src)?;
+            (StoreToMemOp::new(ctx, value, ty).get_operation(), dest)
+        }
+        MirInstr::IsRunInComptimeInterpreter { dest } => {
+            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            (
+                IsRunInComptimeInterpreterOp::new(ctx, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::SourceLoc {
+            dest,
+            inline_count,
+            location,
+        } => {
+            let ty = register_type(ctx, body.name, body.function, *dest)?;
+            let count = import_constant(ctx, inline_count, IndexType::get(ctx).into())?;
+            (
+                SourceLocOp::new(ctx, count, location, ty).get_operation(),
+                dest,
+            )
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
 }
 
 /// Locate `op` by `results` and define each register after its result.
