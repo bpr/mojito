@@ -355,6 +355,14 @@ pub(crate) fn is_unbound_parametric_function(ty: &Ty) -> bool {
     first_unbound_parameter(ty).is_some()
 }
 
+/// Whether `ty` is a generic function that leaves a declared parameter
+/// unbound, which is no run-time value. A generator read unapplied
+/// (`Add[1, _]`) is one: upstream's trivial register value of
+/// `!kgen.generator` type.
+pub(crate) fn is_unbound_generic_function(ty: &Ty) -> bool {
+    matches!(ty.kind(), TyKind::GenericFunc(_)) && is_unbound_parametric_function(ty)
+}
+
 /// A static type checker over the parsed AST.
 ///
 /// Top-level struct and trait declarations register order-independently

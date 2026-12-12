@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A generator read as a run-time value (`var x = Add[1, _]`) again passes
+  to a generic function (`id(x)`, `cp(x)`) and fills a pack element, as at
+  the pin. The rule that a generic function leaving its own parameters
+  unbound solves no type binder had also caught a generator value, which
+  is upstream's trivial register value of `!kgen.generator` type.
+
 - An owned (`var`) argument of a memory-only type stays behind its
   address, as upstream's `LowerArgConventions` leaves an `owned_in_mem`
   argument that is not register-passable: the callee binds the parameter
@@ -4088,6 +4094,15 @@ to evolve under the `0.x` compatibility rules.
   program's behavior changes.
 
 ### Added
+
+- `examples/dialect_census.rs` counts the MIR forms
+  `CompiledProgram::elaborated_mir` holds over `assets/ok` and the compile
+  benchmarks: instructions, terminators, types, parameter expressions,
+  constants, projections, and declarations, per fixture. It checks the SSA
+  precondition of the Pliron dialect shadow and orders the op families by
+  how many fixtures each completes. The tables, and the 12 forms with no
+  single upstream op, are in `docs/notes/hlcf-dialect.md`, and the
+  roadmap's `dialect` track gains one entry per op family (R3045).
 
 - A new LLVM-free crate, `mojito-dialect`, reached only through the root
   `pliron-dialect` feature, registers empty Pliron dialects shaped like

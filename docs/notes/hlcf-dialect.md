@@ -6,7 +6,7 @@ MIR's region ops and the uniqued parameter-expression attribute, as a shadow
 beside MIR checked by round trip. This note holds the decisions, the exit
 criteria, and the slices. The `dialect` track of
 [`docs/roadmap.md`](../roadmap.md) schedules the slices; the census tables
-R3045 produces go here too.
+R3045 produced are in §Census.
 
 Code anchor: `crates/mojito-dialect` (`register`, `DIALECTS`), reached from
 the root only through the `pliron-dialect` feature and re-exported as
@@ -104,14 +104,374 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Slice | Entry | Content |
 |---|---|---|
 | Scaffold | R3044 (landed 2026-12-11) | The crate, the `pliron-dialect` feature, `register` for the five empty dialects, and this note. |
-| Census | R3045 | `examples/dialect_census.rs` over `elaborated_mir`: `MirInstr`/`MirTerm`, `TyKind`, `ParamKind`/`ParamOp`, `Const`, `Proj`, and declaration kinds per fixture; the SSA precondition; a greedy op-family order; the op-family entries filed from it. |
+| Census | R3045 (landed 2026-12-11) | `examples/dialect_census.rs` over `elaborated_mir`: `MirInstr`/`MirTerm`, `TyKind`, `ParamKind`/`ParamOp`, `Const`, `Proj`, and declaration kinds per fixture; the SSA precondition; a greedy op-family order; the op-family entries filed from it. |
 | `kgen` parameter attribute | R3046 | A1's `params.rs` ported to today's `ParamKind`/`ParamOp`. |
 | Types | R3047 | A Pliron type per `TyKind`, named after upstream's (`!kgen.param`, `!pop.scalar`, `!lit.ref`). |
 | Module, functions, declarations | R3048 | Ops, locations from MIR spans, the closed-registry importer and exporter, and the round-trip driver, green on `benchmarks/compile/empty.mojo`. |
 | Region ops | R3049 | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime.if`, `hlcf.comptime.for`, `lit.try`, and their terminators. |
-| Plain op families | filed by R3045 | In census order. |
+| Plain op families | R3052–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
+
+## Census
+
+R3045 counted what `elaborated_mir` holds, with `examples/dialect_census.rs`:
+
+```text
+cargo run --release --example dialect_census -- [--jobs N] [--tsv PATH] [PATH...]
+```
+
+It compiles every `.mojo` file under the paths (by default `assets/ok` and
+`benchmarks/compile`) with `Compiler::default()`, counts each program's
+`elaborated_mir`, and prints the tables below. `--tsv` writes the counts per
+fixture. The run took 12 seconds on 10 threads. The numbers are from
+2026-12-11.
+
+### What it covers
+
+- 2086 inputs: the 2075 `assets/ok` fixtures and the 11 compile
+  benchmarks.
+- 2085 were counted, holding 18186 bodies and 1,497,525 instructions, with
+  no verifier finding.
+- `assets/ok/collection_fill_with_raising.mojo` does not compile, a
+  checker regression filed as R3063. The census also found
+  `generator_runtime_value.mojo` failing, which R3045 fixed.
+- Only a program's own bodies are counted. A std package body is step 4's
+  (decision 2). So no `variant.*` op appears, though 14 fixtures hold a
+  `Variant`: the ops that build and read one are in package bodies.
+- `lower-memory` has run on every body. No slot op (`var.*`, `place.*`),
+  reference op (`ref.*`), ownership marker, or `lit.ref.pack.*` op is left,
+  and no `MirPlace` carries a projection, so `Proj` needs no attribute.
+- Absent mnemonics need no op for the round trip, only a named refusal:
+  `consume.var`, `drop.place`, `drop.var`, `interiors.invalidate`,
+  `lifetime.keep_alive`, `lit.ref.pack.concat`, `lit.ref.pack.create`,
+  `loans.establish`, `ownership.mark_destroyed`,
+  `ownership.mark_initialized`, `param_list.address`, `place.load`,
+  `place.move`, `place.store`, `place.store_ref`, `pointer.take`,
+  `pop.global_constant`, `pop.variant.bitcast`, `pop.variant.discr_gep`,
+  `ref.make`, `ref.read`, `ref.write`, `scalar.cast`, `tuple.make`,
+  `unsupported`, `var.declare`, `var.store`, `var.use`, and the six
+  `variant.*` ops.
+
+### SSA precondition
+
+- No register is defined twice, and no use sits outside the scope of its
+  definition.
+- 49 uses in 11 fixtures name a register no instruction defines. Each is an
+  operand a call keeps for an argument its callee removed, which R1263
+  owns. Two are direct calls (`sink` in
+  `always_inline_forward_unused_argument.mojo`), and 47 are receivers of
+  `StringLiteral.byte_length`, `StringLiteral.ptr`, and
+  `IntLiteral.__neg__`, whose receiver the package's `RemoveUnusedParams`
+  removed.
+- The round trip cannot import such a register as a Pliron value, so the
+  corpus sweep (R3050) waits for R1263. R3048's input,
+  `benchmarks/compile/empty.mojo`, holds none.
+
+### Gaps: forms with no single upstream op
+
+Decision 3 puts each in the `mojito` dialect, inside its family's entry, as a
+gap to close: `call.method`, `closure.make`, `drop.reg`, `index.get`,
+`index.multi`, `index.multi_set`, `pointer.destroy`, `store_to_mem`,
+`type.construct`, `type.construct_expr`, `value.copy`, and `value.move`.
+`field.get` and `pointer.convert` are gaps only in part: one of their forms
+is an upstream op. `binary`, `unary`, `pop`, and `atomic` are one op per
+operator, named after the `pop` op each operator is.
+
+### Greedy order
+
+From the region ops, each step adds the family that completes the most
+fixtures, ties broken by how many fixtures use it. The first five families
+are needed together: almost every fixture holds a call, a constant, an
+allocation, a struct, and a `pop` op. The entries are filed in this order.
+
+| Step | Family | Entry | Fixtures using it | Completed by it | Complete after |
+|---:|---|---|---:|---:|---:|
+| 0 | region | R3049 | — | — | 2 |
+| 1 | calls | R3052 | 2083 | 0 | 2 |
+| 2 | constants | R3053 | 2083 | 0 | 2 |
+| 3 | memory | R3054 | 2083 | 0 | 2 |
+| 4 | aggregates | R3055 | 2082 | 0 | 2 |
+| 5 | scalar | R3056 | 2082 | 322 | 324 |
+| 6 | lifecycle | R3057 | 743 | 86 | 410 |
+| 7 | subscripts | R3058 | 847 | 170 | 580 |
+| 8 | arrays | R3059 | 521 | 134 | 714 |
+| 9 | params | R3060 | 1294 | 61 | 775 |
+| 10 | simd | R3061 | 1287 | 265 | 1040 |
+| 11 | foreign | R3062 | 1045 | 1045 | 2085 |
+
+### Instructions
+
+| Mnemonic | Family | Dialect op | Occurrences | Fixtures |
+|---|---|---|---:|---:|
+| `pointer.convert` | memory | `lit.ref.to_pointer`; gap for the `Pointer` wrap and unwrap | 158456 | 2083 |
+| `const` | constants | `kgen.param.constant` | 116062 | 2083 |
+| `pop.store` | memory | `pop.store` | 104611 | 2083 |
+| `pop.stack_allocation` | memory | `pop.stack_allocation` | 94031 | 2083 |
+| `struct.create` | aggregates | `kgen.struct.create` | 241572 | 2082 |
+| `field.get` | aggregates | `kgen.struct.extract`; gap: read by field name | 138540 | 2082 |
+| `pop` | scalar | one `pop` op per `PopOp` | 60719 | 2082 |
+| `call` | calls | `kgen.call` | 44878 | 2082 |
+| `call.method` | calls | gap: upstream calls the resolved method by symbol | 59965 | 1822 |
+| `pop.load` | memory | `pop.load` | 63184 | 1790 |
+| `kgen.struct.gep` | memory | `kgen.struct.gep` | 59774 | 1765 |
+| `binary` | scalar | one `pop` op per operator; a resolved one is a `kgen.call` of its dunder | 75380 | 1721 |
+| `pointer.bitcast` | memory | `pop.pointer.bitcast` | 31780 | 1480 |
+| `builtin.cast` | scalar | `pop.cast_to_builtin`, `pop.cast_from_builtin` | 12092 | 1458 |
+| `comptime.if` | region | `hlcf.comptime.if` (R3049) | 37687 | 1334 |
+| `loop` | region | `hlcf.loop` (R3049) | 15142 | 1266 |
+| `comptime.assert` | params | `kgen.param.assert` | 16020 | 1255 |
+| `if` | region | `hlcf.if` (R3049) | 43040 | 1242 |
+| `value.rebind` | params | `kgen.rebind` | 43718 | 1240 |
+| `simd.select` | simd | `pop.simd.select` | 14667 | 1195 |
+| `literal.materialize` | constants | `kgen.param.constant` at the scalar type | 7449 | 1144 |
+| `simd.cast` | simd | `pop.cast` | 13804 | 1106 |
+| `unary` | scalar | one `pop` op per operator | 6895 | 1053 |
+| `is_run_in_comptime_interpreter` | constants | `kgen.is_run_in_comptime_interpreter` | 6562 | 1009 |
+| `atomic` | foreign | `pop.atomic.rmw`, `pop.fence`, atomic `pop.load` and `pop.store` | 13110 | 1007 |
+| `pointer.destroy` | subscripts | gap: compiler-private `Pointer` storage; upstream's `destroy_pointee` is a library body | 3651 | 798 |
+| `array.gep` | memory | `pop.array.gep` | 1929 | 524 |
+| `array.create` | arrays | `pop.array.create` | 1831 | 519 |
+| `value.copy` | lifecycle | gap: the value, or a `kgen.call` of its `__copyinit__` | 1013 | 518 |
+| `comptime.for` | region | `hlcf.comptime.for` (R3049) | 1239 | 382 |
+| `select` | scalar | `pop.select` | 813 | 375 |
+| `try` | region | `lit.try` (R3049) | 770 | 324 |
+| `value.move` | lifecycle | gap: a `kgen.call` of its `__moveinit__` | 669 | 274 |
+| `drop.reg` | lifecycle | gap: destructor insertion calls `__del__` | 1482 | 203 |
+| `struct.extract` | aggregates | `kgen.struct.extract` | 1644 | 185 |
+| `store_to_mem` | constants | gap: upstream's `#lit.store_to_mem` is an attribute | 585 | 181 |
+| `simd.insert` | simd | `pop.simd.insertelement` | 532 | 161 |
+| `index.get` | subscripts | gap: upstream calls `__getitem__` | 437 | 127 |
+| `index.multi_set` | subscripts | gap: upstream calls `__setitem__` | 170 | 62 |
+| `call.indirect` | calls | `kgen.call_indirect` | 198 | 58 |
+| `simd.extract` | simd | `pop.simd.extractelement` | 146 | 58 |
+| `simd.make` | simd | `pop.simd.splat`, or `kgen.param.constant` | 107 | 44 |
+| `external_call` | foreign | `pop.external_call` | 123 | 42 |
+| `array.get` | arrays | `pop.array.get` | 333 | 41 |
+| `match` | region | `hlcf.match` (R3049) | 201 | 41 |
+| `type.construct` | params | gap: upstream calls the bound's initializer | 67 | 37 |
+| `index.multi` | subscripts | gap: upstream calls `__getitem__` | 96 | 34 |
+| `simd.shuffle` | simd | `pop.simd.shuffle` | 52 | 15 |
+| `llvm.intrinsic` | foreign | `pop.call_llvm_intrinsic` | 76 | 13 |
+| `simd.reduce` | simd | `pop.simd.reduce_and`, `pop.simd.reduce_or` | 67 | 13 |
+| `kgen.struct.load_indirect` | aggregates | `kgen.struct.load_indirect` | 71 | 11 |
+| `array.repeat` | arrays | `pop.array.repeat` | 22 | 10 |
+| `closure.make` | aggregates | gap: `kgen.struct.create` of the captured addresses | 18 | 8 |
+| `simd.bitcast` | simd | `pop.bitcast` | 20 | 5 |
+| `type.construct_expr` | params | gap: upstream calls the `Defaultable` initializer | 5 | 4 |
+| `array.replace` | arrays | `pop.array.replace` | 4 | 4 |
+| `kgen.struct.concat` | aggregates | `kgen.struct.concat` | 11 | 1 |
+| `kgen.source_loc` | constants | `kgen.source_loc` | 5 | 1 |
+
+### Operators
+
+| Kind | Occurrences | Fixtures |
+|---|---:|---:|
+| `pop StringSize` | 25457 | 2081 |
+| `pop StringAddress` | 25455 | 2081 |
+| `binary Add` | 9007 | 1473 |
+| `pop Offset` | 9260 | 1344 |
+| `binary Eq` | 8527 | 1239 |
+| `binary Ne` | 21250 | 1173 |
+| `binary Sub` | 6902 | 1108 |
+| `binary BitAnd` | 20406 | 1050 |
+| `unary Not` | 6837 | 1035 |
+| `binary Shl` | 6618 | 1021 |
+| `atomic Rmw` | 6556 | 1007 |
+| `atomic Fence` | 6554 | 1007 |
+| `binary Mul` | 907 | 471 |
+| `binary Lt` | 798 | 394 |
+| `binary Ge` | 282 | 149 |
+| `binary Gt` | 231 | 144 |
+| `pop DtypeToUi8` | 429 | 68 |
+| `binary BitXor` | 131 | 53 |
+| `binary Div` | 107 | 52 |
+| `unary Neg` | 58 | 36 |
+| `binary FloorDiv` | 83 | 33 |
+| `binary Le` | 36 | 22 |
+| `binary BitOr` | 39 | 20 |
+| `binary Shr` | 47 | 15 |
+| `pop PointerToIndex` | 32 | 10 |
+| `pop Fma` | 21 | 8 |
+| `pop Max` | 15 | 5 |
+| `pop Min` | 13 | 5 |
+| `pop Rem` | 10 | 5 |
+| `binary Lt (resolved)` | 8 | 4 |
+| `pop Abs` | 6 | 4 |
+| `pop Ceil` | 4 | 4 |
+| `pop Floor` | 4 | 3 |
+| `pop Round` | 4 | 3 |
+| `pop Trunc` | 3 | 2 |
+| `pop DtypeFromUi8` | 2 | 2 |
+| `binary Gt (resolved)` | 1 | 1 |
+| `pop Uge` | 1 | 1 |
+| `pop Ugt` | 1 | 1 |
+| `pop Ule` | 1 | 1 |
+| `pop Ult` | 1 | 1 |
+
+### Terminators
+
+All are R3049's.
+
+| Kind | Occurrences | Fixtures |
+|---|---:|---:|
+| `return` | 18522 | 2085 |
+| `break` | 58348 | 1263 |
+| `unreachable` | 10247 | 1248 |
+| `yield` | 84110 | 1242 |
+| `comptime.yield` | 36519 | 1221 |
+| `comptime.for.break` | 1250 | 382 |
+| `comptime.for.continue` | 1244 | 382 |
+| `try.yield` | 1077 | 317 |
+| `try.raise` | 791 | 315 |
+| `continue` | 543 | 287 |
+| `error_return` | 657 | 210 |
+| `match.next` | 329 | 41 |
+| `match.complete` | 358 | 40 |
+| `if.elifcond.yield` | 51 | 20 |
+
+### Types
+
+R3047 covers them. A nested type is counted at each level.
+
+| Kind | Occurrences | Fixtures |
+|---|---:|---:|
+| `None` | 49310 | 2085 |
+| `Struct` | 1303040 | 2083 |
+| `KgenPointer` | 266364 | 2083 |
+| `Ref` | 143546 | 2083 |
+| `KgenSimd` | 316454 | 2082 |
+| `LitRefPack` | 13639 | 2082 |
+| `KgenString` | 25526 | 2081 |
+| `Index` | 11165 | 1434 |
+| `Param` | 23186 | 769 |
+| `PopArray` | 19144 | 533 |
+| `Tuple` | 4222 | 288 |
+| `I1` | 558 | 170 |
+| `Dependent` | 2596 | 115 |
+| `Func` | 798 | 86 |
+| `Never` | 144 | 73 |
+| `KgenDtype` | 467 | 69 |
+| `Ui8` | 432 | 68 |
+| `PopIntLiteral` | 115 | 40 |
+| `GenericFunc` | 231 | 33 |
+| `PopFloatLiteral` | 68 | 19 |
+| `Variant` | 106 | 14 |
+| `Assoc` | 90 | 13 |
+| `ParamList` | 15 | 9 |
+| `RuntimePack` | 7 | 6 |
+| `VariadicPack` | 9 | 4 |
+| `KgenDeferred` | 16 | 3 |
+| `Generator` | 20 | 1 |
+| `Trait` | 2 | 1 |
+| `TypeType` | 1 | 1 |
+
+### Parameter expressions
+
+R3046 covers them.
+
+| Kind | Occurrences | Fixtures |
+|---|---:|---:|
+| `Constant` | 2287074 | 2083 |
+| `Apply` | 146382 | 2081 |
+| `DeclRef` | 29359 | 1060 |
+| `Op` | 12750 | 455 |
+| `TypeShape` | 3200 | 399 |
+| `StructValue` | 5743 | 351 |
+| `Field` | 3520 | 238 |
+| `ListTabulate` | 941 | 207 |
+| `PackQuery` | 356 | 112 |
+| `Select` | 1475 | 106 |
+| `ListGet` | 1600 | 103 |
+| `IndexRef` | 261 | 83 |
+| `Conforms` | 190 | 41 |
+| `TypeMember` | 195 | 30 |
+| `Reflect` | 295 | 28 |
+| `ListLiteral` | 70 | 20 |
+| `BindParams` | 28 | 8 |
+| `ListConcat` | 35 | 2 |
+| `Trivial` | 4 | 2 |
+| `Origin` | 4 | 1 |
+| `Identical` | 2 | 1 |
+
+| Kind | Occurrences | Fixtures |
+|---|---:|---:|
+| `Eq` | 2485 | 182 |
+| `CastToBuiltin` | 2343 | 124 |
+| `Lt` | 523 | 118 |
+| `Add` | 948 | 88 |
+| `BoolXor` | 1104 | 69 |
+| `IntLiteralConvert` | 166 | 69 |
+| `Le` | 361 | 68 |
+| `Mul` | 903 | 65 |
+| `Cond` | 1741 | 50 |
+| `BitAnd` | 268 | 50 |
+| `DtypeToUi8` | 237 | 47 |
+| `BoolAnd` | 101 | 40 |
+| `BoolOr` | 124 | 39 |
+| `StoreToMem` | 433 | 29 |
+| `SimdSplat` | 94 | 24 |
+| `CastFromBuiltin` | 381 | 19 |
+| `LoadFromMem` | 201 | 18 |
+| `Cast` | 54 | 17 |
+| `FloatLiteralConvert` | 27 | 14 |
+| `Div` | 10 | 6 |
+| `Neg` | 28 | 5 |
+| `DataToStr` | 8 | 5 |
+| `Sub` | 22 | 4 |
+| `TargetGetField` | 6 | 4 |
+| `BitXor` | 6 | 3 |
+| `FloorDiv` | 125 | 2 |
+| `IntToFloatLiteral` | 8 | 2 |
+| `BitOr` | 7 | 2 |
+| `Shl` | 5 | 2 |
+| `SimdCmpEq` | 5 | 2 |
+| `SimdCmpLt` | 12 | 1 |
+| `SimdCmpLe` | 4 | 1 |
+| `SimdReduceAnd` | 4 | 1 |
+| `Mod` | 2 | 1 |
+| `Shr` | 2 | 1 |
+| `StringConcat` | 2 | 1 |
+
+### Constants
+
+| Kind | Occurrences | Fixtures |
+|---|---:|---:|
+| `Param` | 102385 | 2081 |
+| `Value(KgenString)` | 25442 | 2081 |
+| `Bool` | 11595 | 2081 |
+| `Int` | 36032 | 1990 |
+| `Value(Simd)` | 29874 | 1282 |
+| `Str` | 15974 | 1254 |
+| `IntLiteral` | 3315 | 1152 |
+| `Value(MlirAttr)` | 13775 | 1098 |
+| `Value(Index)` | 1012 | 517 |
+| `Float` | 893 | 314 |
+| `Value(Struct)` | 636 | 231 |
+| `None` | 414 | 229 |
+| `UninitMem` | 638 | 225 |
+| `FloatLiteral` | 171 | 74 |
+| `Value(UInt)` | 73 | 32 |
+| `Function` | 51 | 19 |
+| `FunctionInstance` | 41 | 14 |
+| `Value(Bool)` | 76 | 13 |
+| `Value(Int)` | 2 | 1 |
+
+### Declarations
+
+R3048 covers them.
+
+| Kind | Occurrences | Fixtures |
+|---|---:|---:|
+| `body` | 16101 | 2085 |
+| `function` | 4321 | 2085 |
+| `body: module initializer` | 2085 | 2085 |
+| `method` | 5911 | 1184 |
+| `function (generic)` | 3183 | 1020 |
+| `struct` | 1386 | 877 |
+| `method (generic)` | 2686 | 868 |
+| `struct (generic)` | 1213 | 751 |
+| `trait` | 172 | 130 |
 
 ## Verification per slice
 

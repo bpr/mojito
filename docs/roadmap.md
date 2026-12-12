@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3052**.
+Next free ID: **R3064**.
 
 ## Ordered Work
 
@@ -917,24 +917,6 @@ as a shadow beside MIR and checked by round trip. The plan is
 criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
 LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
 
-- [ ] **R3045 Nothing counts which MIR forms the dialects must cover**
-
-  The dialect slices after R3048 cannot be sized or ordered without a
-  census of `elaborated_mir` over the corpus.
-  - Add a root example `examples/dialect_census.rs` that runs
-    `CompiledProgram::elaborated_mir` over `assets/ok/**` and
-    `benchmarks/compile/*`.
-  - Count per fixture: `MirInstr` and `MirTerm` kinds, `TyKind`,
-    `ParamKind` and `ParamOp`, `Const`, `Proj`, and declaration kinds.
-  - Check the SSA precondition: every register defined once, every use
-    dominated by its definition across regions. Fix or file each violation.
-  - Write a greedy order: which op family unlocks the most fixtures next.
-  - Put the tables in `docs/notes/hlcf-dialect.md`, then file one entry per
-    op family in this track, in that order, each depending on R3049. Add
-    their IDs to R3050's Depends bullet.
-  - Depends on R3044 (the note).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3046 Parameter expressions have no Pliron attribute**
 
   `ParamExpr` must become a uniqued `kgen` attribute before any type or op
@@ -1005,12 +987,181 @@ LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
   - Depends on R3048.
   - Model: Opus, Planned.
 
+- [ ] **R3052 MIR's call ops have no dialect ops**
+
+  Nearly every fixture holds a call, so no fixture round-trips until
+  `call`, `call.method`, and `call.indirect` have ops.
+  - `call` is `kgen.call` (44878 in 2082 fixtures) and `call.indirect` is
+    `kgen.call_indirect` (198 in 58).
+  - `call.method` (59965 in 1822) has no upstream op, since upstream calls
+    the resolved method by its symbol. It is `mojito.call.method`, a gap
+    the note's §Gaps lists.
+  - Each op carries its raise edge (the flag result and the error slot's
+    address) and its compile-time arguments as R3046's attributes.
+  - Verifiers match `crates/mojito-mir/src/mir/verify/calls.rs`. Each op
+    gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Planned.
+
+- [ ] **R3053 MIR's constant ops have no dialect ops**
+
+  Nearly every fixture holds a `const`, so no fixture round-trips until the
+  constant family has ops.
+  - `const` (116062 in 2083 fixtures) and `literal.materialize` (7448 in
+    1143) are `kgen.param.constant`, the second at its scalar type.
+  - `is_run_in_comptime_interpreter` (6562 in 1009) and `kgen.source_loc`
+    (5 in 1) are the `kgen` ops of their names.
+  - `store_to_mem` (585 in 181) is a gap: upstream's `#lit.store_to_mem`
+    is an attribute, so the op is `mojito.store_to_mem`.
+  - Each `Const` kind the census counts becomes an attribute: `Param` is
+    R3046's, and the rest are `kgen` constants.
+  - Each op gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3054 MIR's memory ops have no dialect ops**
+
+  Every fixture allocates, loads, and stores, so no fixture round-trips
+  until the memory family has ops.
+  - `pop.stack_allocation` (94031 in 2083 fixtures), `pop.store` (104595
+    in 2082), `pop.load` (63184 in 1790), `kgen.struct.gep` (59767 in
+    1764), and `array.gep` (1929 in 524, `pop.array.gep`) are the upstream
+    ops of their names.
+  - `pointer.bitcast` (31780 in 1480) is `pop.pointer.bitcast`.
+  - `pointer.convert` (158456 in 2083) is `lit.ref.to_pointer` only from a
+    reference. Its `Pointer` wrap and unwrap are upstream's
+    `kgen.struct.create` and `kgen.struct.extract`, so that part is a gap,
+    `mojito.pointer.convert`.
+  - Each op declares its memory effects from its core row
+    (`crates/mojito-mir/src/mir/core.rs`) and gets malformed-op diagnostic
+    tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3055 MIR's aggregate ops have no dialect ops**
+
+  Nearly every fixture builds and reads structs, so no fixture round-trips
+  until the aggregate family has ops.
+  - `struct.create` (241572 in 2082 fixtures) is `kgen.struct.create`, and
+    `struct.extract` (1644 in 185) is `kgen.struct.extract`.
+  - `kgen.struct.load_indirect` (71 in 11) and `kgen.struct.concat` (11
+    in 1) are the upstream ops of their names.
+  - `field.get` (138540 in 2082) reads a field by name. Upstream's
+    `kgen.struct.extract` takes an index, so the op is a gap,
+    `mojito.field.get`, until MIR names the index.
+  - `closure.make` (18 in 8) is a gap: upstream builds the closure with a
+    `kgen.struct.create` of the captured addresses.
+  - Each op gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3056 MIR's scalar ops have no dialect ops**
+
+  With the four families before it, the scalar family completes 322
+  fixtures, the first the round trip covers whole.
+  - `pop` (60719 in 2082 fixtures) is one `pop` op per `PopOp`, named
+    after it. The census lists 19 in use, led by `pop.string.size`,
+    `pop.string.address`, and `pop.offset`.
+  - `binary` (75380 in 1721) and `unary` (6895 in 1053) are one `pop` op
+    per operator (`pop.add`, `pop.cmp`, `pop.xor`, ...). A resolved one,
+    a dunder call, is a `kgen.call` instead.
+  - `builtin.cast` (12092 in 1458) is `pop.cast_to_builtin` or
+    `pop.cast_from_builtin`, and `select` (813 in 375) is `pop.select`.
+  - Each op gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3057 MIR's lifecycle ops have no dialect ops**
+
+  `value.copy`, `value.move`, and `drop.reg` have no upstream op, and 743
+  fixtures hold one.
+  - Upstream's destructor insertion leaves calls: a copy is the value or a
+    `kgen.call` of its `__copyinit__`, a move a call of its
+    `__moveinit__`, and a drop a call of its `__del__`.
+  - The ops are `mojito.value.copy` (1013 in 518 fixtures),
+    `mojito.value.move` (669 in 274), and `mojito.drop.reg` (1482 in 203),
+    gaps the note's §Gaps lists.
+  - Each op gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3058 MIR's subscript and pointer-storage ops have no dialect ops**
+
+  `index.get`, `index.multi`, `index.multi_set`, and `pointer.destroy` have
+  no upstream op, and 847 fixtures hold one.
+  - Upstream calls `__getitem__` and `__setitem__`, so the subscripts are
+    `mojito.index.get` (437 in 127 fixtures), `mojito.index.multi` (96 in
+    34), and `mojito.index.multi_set` (170 in 62).
+  - `pointer.destroy` (3651 in 798) destroys an element of compiler-private
+    `Pointer` storage, where upstream's `destroy_pointee` is a library body.
+    It is `mojito.pointer.destroy`.
+  - Each carries its checked call (`MirSubscriptCall`) as attributes, and
+    gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3059 MIR's array ops have no dialect ops**
+
+  `!pop.array` values are built and read in 521 fixtures.
+  - `array.create` (1831 in 519 fixtures), `array.get` (333 in 41),
+    `array.repeat` (22 in 10), and `array.replace` (4 in 4) are
+    `pop.array.create`, `pop.array.get`, `pop.array.repeat`, and
+    `pop.array.replace`.
+  - Each op gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3060 MIR's compile-time ops have no dialect ops**
+
+  `value.rebind`, `comptime.assert`, `type.construct`, and
+  `type.construct_expr` hold parameter values, and 1294 fixtures hold one.
+  - `value.rebind` (43718 in 1240 fixtures) is `kgen.rebind`, and
+    `comptime.assert` (16020 in 1255) is `kgen.param.assert`, its value
+    and message R3046's attributes.
+  - `type.construct` (67 in 37) and `type.construct_expr` (5 in 4) are
+    gaps: upstream calls the initializer the checker selected. They are
+    `mojito.type.construct` and `mojito.type.construct_expr`.
+  - Each op gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3061 MIR's SIMD ops have no dialect ops**
+
+  The SIMD family completes 265 fixtures once the families before it land.
+  - `simd.select` (14667 in 1195 fixtures), `simd.cast` (13804 in 1106),
+    `simd.insert` (532 in 161), `simd.extract` (146 in 58), `simd.make`
+    (107 in 44), `simd.shuffle` (52 in 15), `simd.reduce` (67 in 13), and
+    `simd.bitcast` (20 in 5) need ops.
+  - They are `pop.simd.select`, `pop.cast`, `pop.simd.insertelement`,
+    `pop.simd.extractelement`, `pop.simd.splat` (or a constant),
+    `pop.simd.shuffle`, `pop.simd.reduce_and` and `reduce_or`, and
+    `pop.bitcast`.
+  - Each op gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3062 MIR's atomic, external-call, and LLVM-intrinsic ops have no
+  dialect ops**
+
+  The last family completes the remaining 1045 fixtures: 1007 hold an
+  atomic.
+  - `atomic` (13110 in 1007 fixtures) is one op per `AtomicOp`:
+    `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, and an atomic
+    `pop.load` or `pop.store`, each carrying its ordering.
+  - `external_call` (123 in 42) is `pop.external_call`, and
+    `llvm.intrinsic` (76 in 13) is `pop.call_llvm_intrinsic`.
+  - Each op gets malformed-op diagnostic tests.
+  - Depends on R3049.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3050 No sweep checks that the corpus round-trips through the
   dialects**
 
   Add a round-trip sweep over `assets/ok` to `tests/heavy/`, with a ratchet
   (`round_trips == N`) and zero named refusals as the target.
-  - Depends on R3049 and every op-family entry R3045 files.
+  - Depends on R3049, R3052, R3053, R3054, R3055, R3056, R3057, R3058,
+    R3059, R3060, R3061, R3062, and R1263 (operands no instruction
+    defines).
   - Model: Opus, Not Planned.
 
 - [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
@@ -2507,6 +2658,23 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3063 An explicitly applied struct's initializer leaves its own
+  error binder unsolved in the raised type**
+
+  `Array[Int, 4](fill_with=f)` over a `def f(i: Int) raises FillError ->
+  Int` raises `E`, the initializer's own binder, where the pin raises
+  `FillError`. An `except e:` around it then cannot print `e`: "an element
+  of 'values' with type 'E' does not conform to trait 'Writable'".
+  - The inferred form, `List(length=4, fill_with=f)`, raises `FillError`
+    and runs.
+  - `assets/ok/collection_fill_with_raising.mojo` fails this way. It ran
+    at 13e90bb2f and fails since 14e8aade6 (a 75-file merge of checker
+    changes), found by bisection while landing R3045 (2026-12-11).
+  - Probe: the fixture, and a five-line `try` holding the `Array` call
+    above with `print("caught", e)` in its `except e:`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2958 A call passing `__list_literal__` binds its callee's
   `__literal_size__` only through a refined `out self` type**
@@ -12504,6 +12672,19 @@ follow-ups the landed producer stages filed come last.
   - Probes: `assets/ok/comptime_for_nested_unused_argument_instances.mojo`
     and `value_parameter_inferred_from_argument_type.mojo` run only with
     the unroller's `dangling` set.
+  - Such a register breaks the SSA precondition of the dialect round trip
+    (`docs/notes/hlcf-dialect.md` §SSA precondition), which cannot import
+    a value nothing defines.
+  - Probe: `cargo run --release --example dialect_census -- FILE` reports
+    "never defined" uses in `main` of 11 `assets/ok` fixtures. The direct
+    call is `sink` in `always_inline_forward_unused_argument.mojo`.
+  - Probe: the removed receivers of `StringLiteral.byte_length`,
+    `StringLiteral.ptr`, and `IntLiteral.__neg__`, in
+    `always_inline_nodebug_collectors`, `closure_storage_call_collectors`,
+    `constructor_reads_no_struct_parameter`, `function_typed_kwargs`,
+    `kwargs`, `kwargs_keyed_read`, `nominal_string_split_forms`,
+    `string_literal_slice_members`, `string_span_methods`, and
+    `trait_default_wrapper_conventions`.
   - The fix rewrites each direct call of a reduced generator to name it
     and pass no operand for the removed argument, as upstream's pass
     rewrites the caller.

@@ -5664,9 +5664,9 @@ impl Checker {
             if let TyKind::Param { binder, bounds, .. } = pat.kind()
                 && binder.name.starts_with('*')
             {
-                // A parametric function leaving its own parameters unbound
-                // is no runtime value, so it is no pack element.
-                if super::is_unbound_parametric_function(act) {
+                // A generic function leaving its own parameters unbound is
+                // no runtime value, so it is no pack element.
+                if super::is_unbound_generic_function(act) {
                     return Err(super::parametric_runtime_closure(act));
                 }
                 // An element binds, and meets the bounds as, the type it

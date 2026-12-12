@@ -1,0 +1,1068 @@
+//! The dialect census: which MIR forms the Pliron dialects of
+//! `docs/notes/hlcf-dialect.md` must cover, and in what order.
+//!
+//! ```text
+//! cargo run --release --example dialect_census -- [--jobs N] [--tsv PATH] [PATH...]
+//! ```
+//!
+//! Each `.mojo` file under the given paths (by default `assets/ok` and
+//! `benchmarks/compile`) is compiled with `Compiler::default()`, and its
+//! `CompiledProgram::elaborated_mir` is counted: instruction and terminator
+//! mnemonics, `TyKind`s (nested ones included), `ParamKind`s and
+//! `ParamOp`s, `Const` and `Proj` kinds, and declaration kinds. The SSA
+//! precondition is checked per function: every register defined once, and
+//! every use dominated by its definition across regions. The Markdown
+//! tables go to stdout, with a greedy order of op families: from the region
+//! ops R3049 covers, which family completes the most fixtures next.
+//! `--tsv` writes the per-fixture counts, one `fixture category kind count`
+//! row each.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::{self, Write as _};
+use std::io::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use mojito::Compiler;
+use mojito::mir::text::{instruction_mnemonic, terminator_mnemonic};
+use mojito::mir::verify::{instruction_operand_regs, instruction_result_regs};
+use mojito::mir::visit::{
+    ParamArgSite, ParamDeclSite, TySite, TypeVisitor, walk_function, walk_instruction, walk_place,
+};
+use mojito::mir::{
+    Const, MirBlock, MirFunction, MirInstr, MirParamArg, MirPlace, MirProgram, Proj, Reg,
+    direct_call_target, nested_instructions, terminator_regs,
+};
+use mojito::param_expr::{ParamExpr, ParamKind};
+use mojito::types::{
+    AddressSpaceSlot, ArraySize, DependentType, LaneMask, ParamDecl, SimdDtype, SimdWidth, Ty,
+    TyArg, TyKind,
+};
+
+/// The op families a dialect slice covers, each a closed list of MIR
+/// mnemonics. `region` is R3049's; the greedy order ranks the rest.
+const FAMILIES: &[(&str, &[&str])] = &[
+    (
+        "region",
+        &["if", "loop", "match", "comptime.if", "comptime.for", "try"],
+    ),
+    (
+        "constants",
+        &[
+            "const",
+            "literal.materialize",
+            "param_list.address",
+            "pop.global_constant",
+            "kgen.source_loc",
+            "is_run_in_comptime_interpreter",
+            "store_to_mem",
+        ],
+    ),
+    ("calls", &["call", "call.indirect", "call.method"]),
+    ("foreign", &["external_call", "llvm.intrinsic", "atomic"]),
+    (
+        "scalar",
+        &[
+            "unary",
+            "binary",
+            "pop",
+            "scalar.cast",
+            "builtin.cast",
+            "select",
+        ],
+    ),
+    (
+        "simd",
+        &[
+            "simd.make",
+            "simd.cast",
+            "simd.bitcast",
+            "simd.shuffle",
+            "simd.select",
+            "simd.extract",
+            "simd.insert",
+            "simd.reduce",
+        ],
+    ),
+    (
+        "memory",
+        &[
+            "pop.stack_allocation",
+            "pop.load",
+            "pop.store",
+            "kgen.struct.gep",
+            "array.gep",
+            "pointer.bitcast",
+            "pointer.convert",
+        ],
+    ),
+    (
+        "aggregates",
+        &[
+            "struct.create",
+            "struct.extract",
+            "tuple.make",
+            "field.get",
+            "kgen.struct.concat",
+            "kgen.struct.load_indirect",
+            "closure.make",
+        ],
+    ),
+    (
+        "arrays",
+        &["array.create", "array.repeat", "array.get", "array.replace"],
+    ),
+    (
+        "refs",
+        &[
+            "ref.make",
+            "ref.read",
+            "ref.write",
+            "lit.ref.pack.create",
+            "lit.ref.pack.concat",
+        ],
+    ),
+    (
+        "variants",
+        &[
+            "variant.make",
+            "variant.is",
+            "variant.tag",
+            "variant.get",
+            "variant.take",
+            "variant.copy",
+            "pop.variant.bitcast",
+            "pop.variant.discr_gep",
+        ],
+    ),
+    (
+        "slots",
+        &[
+            "var.use",
+            "var.store",
+            "var.declare",
+            "place.load",
+            "place.store",
+            "place.store_ref",
+            "place.move",
+        ],
+    ),
+    (
+        "subscripts",
+        &[
+            "index.get",
+            "index.multi",
+            "index.multi_set",
+            "pointer.take",
+            "pointer.destroy",
+        ],
+    ),
+    (
+        "lifecycle",
+        &[
+            "value.copy",
+            "value.move",
+            "drop.reg",
+            "drop.var",
+            "consume.var",
+            "drop.place",
+            "ownership.mark_initialized",
+            "ownership.mark_destroyed",
+            "loans.establish",
+            "interiors.invalidate",
+            "lifetime.keep_alive",
+        ],
+    ),
+    (
+        "params",
+        &[
+            "value.rebind",
+            "type.construct",
+            "type.construct_expr",
+            "comptime.assert",
+        ],
+    ),
+    ("unsupported", &["unsupported"]),
+];
+
+/// The family every fixture is assumed to have once R3049 lands.
+const BASELINE: &str = "region";
+
+const CATEGORIES: &[(&str, &str)] = &[
+    ("instr", "Instructions"),
+    (
+        "operator",
+        "Operators of `pop`, `binary`, `unary`, and `atomic`",
+    ),
+    ("term", "Terminators"),
+    ("type", "Types (`TyKind`, nested included)"),
+    ("param", "Parameter expressions (`ParamKind`)"),
+    ("param_op", "Parameter operators (`ParamOp`)"),
+    ("const", "Constants (`Const`)"),
+    ("proj", "Place projections (`Proj`)"),
+    ("decl", "Declarations"),
+];
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("dialect_census: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// What one fixture holds.
+#[derive(Default)]
+struct Census {
+    counts: BTreeMap<(&'static str, String), usize>,
+    families: BTreeSet<&'static str>,
+    violations: Vec<Violation>,
+    functions: usize,
+    invariant_errors: usize,
+}
+
+impl Census {
+    fn add(&mut self, category: &'static str, kind: impl Into<String>) {
+        *self.counts.entry((category, kind.into())).or_default() += 1;
+    }
+}
+
+/// One break of the SSA precondition.
+struct Violation {
+    function: String,
+    register: u32,
+    /// `defined more than once`, `not dominated (defined by …)`, or
+    /// `never defined`.
+    shape: String,
+    /// The mnemonic of the use, or of the definitions.
+    site: String,
+    /// The callee of a call that uses the register.
+    callee: Option<String>,
+}
+
+/// A fixture's census, or why it has none.
+enum Outcome {
+    Counted(Box<Census>),
+    Failed(String),
+}
+
+fn run() -> Result<(), String> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let mut jobs = 8;
+    let mut tsv = None;
+    let mut roots = Vec::new();
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "--jobs" => {
+                jobs = rest
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .ok_or("--jobs takes a number")?;
+            }
+            "--tsv" => tsv = Some(PathBuf::from(rest.next().ok_or("--tsv takes a path")?)),
+            path => roots.push(PathBuf::from(path)),
+        }
+    }
+    if roots.is_empty() {
+        roots = vec!["assets/ok".into(), "benchmarks/compile".into()];
+    }
+    let mut paths = Vec::new();
+    for root in &roots {
+        collect(root, &mut paths).map_err(|error| format!("{}: {error}", root.display()))?;
+    }
+    paths.sort();
+    let outcomes = census_all(&paths, jobs);
+    if let Some(tsv) = tsv {
+        std::fs::write(&tsv, per_fixture_rows(&paths, &outcomes))
+            .map_err(|error| format!("{}: {error}", tsv.display()))?;
+    }
+    print!("{}", report(&paths, &outcomes));
+    Ok(())
+}
+
+fn collect(path: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            collect(&entry?.path(), out)?;
+        }
+    } else if path
+        .extension()
+        .is_some_and(|extension| extension == "mojo")
+    {
+        out.push(path.to_path_buf());
+    }
+    Ok(())
+}
+
+fn census_all(paths: &[PathBuf], jobs: usize) -> Vec<Outcome> {
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let outcomes: Mutex<Vec<Option<Outcome>>> =
+        Mutex::new(std::iter::repeat_with(|| None).take(paths.len()).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.max(1) {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(scope, || {
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = paths.get(index) else { break };
+                        let outcome = census_path(path);
+                        outcomes.lock().expect("no worker panics holding the lock")[index] =
+                            Some(outcome);
+                        let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                        eprint!("\r\x1b[2K[{finished}/{}] {}", paths.len(), path.display());
+                        let _ = std::io::stderr().flush();
+                    }
+                })
+                .expect("spawn a census worker");
+        }
+    });
+    eprintln!();
+    outcomes
+        .into_inner()
+        .expect("every worker finished")
+        .into_iter()
+        .map(|outcome| outcome.unwrap_or_else(|| Outcome::Failed("not reached".into())))
+        .collect()
+}
+
+fn census_path(path: &Path) -> Outcome {
+    let counted = catch_unwind(AssertUnwindSafe(|| {
+        Compiler::default()
+            .compile_path(path)
+            .map(|compiled| census_program(compiled.elaborated_mir()))
+            .map_err(|error| error.to_string())
+    }));
+    match counted {
+        Ok(Ok(census)) => Outcome::Counted(Box::new(census)),
+        Ok(Err(error)) => Outcome::Failed(first_line(&error)),
+        Err(_) => Outcome::Failed("panicked".into()),
+    }
+}
+
+fn first_line(text: &str) -> String {
+    text.lines().next().unwrap_or_default().to_string()
+}
+
+fn census_program(program: &MirProgram) -> Census {
+    let mut census = Census {
+        functions: program.functions.len(),
+        invariant_errors: program.invariant_errors.len(),
+        ..Census::default()
+    };
+    for (name, function) in &program.functions {
+        let Ok(()) = walk_function(&mut Sites(&mut census), function);
+        census_terminators(&function.body, &mut census);
+        check_ssa(name, function, &mut census.violations);
+    }
+    let declarations = &program.declarations;
+    for structure in &declarations.structs {
+        let generic = if structure.param_decls.is_empty() {
+            ""
+        } else {
+            " (generic)"
+        };
+        census.add("decl", format!("struct{generic}"));
+    }
+    for function in &declarations.functions {
+        let kind = if function.has_receiver {
+            "method"
+        } else {
+            "function"
+        };
+        let generic = if function.param_decls.is_empty() {
+            ""
+        } else {
+            " (generic)"
+        };
+        census.add("decl", format!("{kind}{generic}"));
+    }
+    for _ in &declarations.traits {
+        census.add("decl", "trait");
+    }
+    for (name, _) in &program.functions {
+        let kind = if name == mojito::mir::MODULE_INITIALIZER {
+            "body: module initializer"
+        } else {
+            "body"
+        };
+        census.add("decl", kind);
+    }
+    census
+}
+
+fn census_terminators(block: &MirBlock, census: &mut Census) {
+    for instruction in &block.instrs {
+        for region in mojito::mir::instruction_regions(instruction) {
+            census_terminators(region, census);
+        }
+    }
+    census.add("term", terminator_mnemonic(&block.term));
+}
+
+/// The census's [`TypeVisitor`]: every type, parameter, constant, and place
+/// site of a body.
+struct Sites<'a>(&'a mut Census);
+
+impl TypeVisitor for Sites<'_> {
+    type Error = std::convert::Infallible;
+
+    fn visit_ty(&mut self, ty: &Ty, _: TySite) -> Result<(), Self::Error> {
+        census_ty(ty, self.0);
+        Ok(())
+    }
+
+    fn visit_ty_arg(&mut self, arg: &TyArg) -> Result<(), Self::Error> {
+        census_ty_arg(arg, self.0);
+        Ok(())
+    }
+
+    fn visit_variant_alternatives(&mut self, alternatives: &[Ty]) -> Result<(), Self::Error> {
+        for ty in alternatives {
+            census_ty(ty, self.0);
+        }
+        Ok(())
+    }
+
+    fn visit_variant_index(&mut self, _: &mojito::types::VariantIndex) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn visit_field_index(&mut self, _: &mojito::types::FieldIndex) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn visit_field_step(&mut self, step: &Proj, _: Option<&Ty>) -> Result<(), Self::Error> {
+        if let Proj::FieldAt(expr) = step {
+            census_param(expr, self.0);
+        }
+        Ok(())
+    }
+
+    fn visit_lane_mask(&mut self, mask: &LaneMask) -> Result<(), Self::Error> {
+        if let LaneMask::Attribute(expr) = mask {
+            census_param(expr, self.0);
+        }
+        Ok(())
+    }
+
+    fn visit_param_arg(&mut self, arg: &MirParamArg, _: ParamArgSite) -> Result<(), Self::Error> {
+        if let Some(expr) = &arg.expr {
+            census_param(expr, self.0);
+        }
+        Ok(())
+    }
+
+    fn visit_param_decls(
+        &mut self,
+        decls: &[ParamDecl],
+        _: ParamDeclSite,
+    ) -> Result<(), Self::Error> {
+        for decl in decls {
+            if let ParamDecl::Value { ty, .. } = decl {
+                census_ty(ty, self.0);
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_constant(&mut self, constant: &Const) -> Result<(), Self::Error> {
+        let kind = match constant {
+            Const::Value(value) => format!("Value({})", variant_name(value)),
+            other => variant_name(other),
+        };
+        self.0.add("const", kind);
+        match constant {
+            Const::Param(expr) => census_param(expr, self.0),
+            Const::FunctionInstance {
+                arguments,
+                receiver,
+                ..
+            } => {
+                for argument in arguments {
+                    census_ty_arg(argument, self.0);
+                }
+                if let Some(receiver) = receiver {
+                    census_ty(receiver, self.0);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn visit_param_ref(&mut self, _: &mojito::param_expr::ParamRef) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn visit_sequence(&mut self, _: &mojito::checked::ComptimeSequence) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn visit_instruction(&mut self, instruction: &MirInstr) -> Result<(), Self::Error> {
+        let mnemonic = instruction_mnemonic(instruction);
+        self.0.add("instr", mnemonic);
+        self.0.families.insert(family_of(mnemonic));
+        let operator = match instruction {
+            MirInstr::Pop { op, .. } => Some(variant_name(op)),
+            MirInstr::BinOp { op, resolved, .. } => {
+                let dunder = if resolved.is_some() {
+                    " (resolved)"
+                } else {
+                    ""
+                };
+                Some(format!("{}{dunder}", variant_name(op)))
+            }
+            MirInstr::UnOp { op, .. } => Some(variant_name(op)),
+            MirInstr::Atomic { op, .. } => Some(variant_name(op)),
+            _ => None,
+        };
+        if let Some(operator) = operator {
+            self.0.add("operator", format!("{mnemonic} {operator}"));
+        }
+        walk_instruction(self, instruction)
+    }
+
+    fn visit_place(&mut self, place: &MirPlace) -> Result<(), Self::Error> {
+        for projection in &place.proj {
+            self.0.add("proj", variant_name(projection));
+        }
+        walk_place(self, place)
+    }
+}
+
+fn family_of(mnemonic: &str) -> &'static str {
+    FAMILIES
+        .iter()
+        .find(|(_, mnemonics)| mnemonics.contains(&mnemonic))
+        .map_or("unclassified", |(family, _)| family)
+}
+
+fn census_ty(ty: &Ty, census: &mut Census) {
+    census.add("type", variant_name(ty.kind()));
+    match ty.kind() {
+        TyKind::Func(func) => func.types().for_each(|ty| census_ty(ty, census)),
+        TyKind::GenericFunc(generic) => generic.func.types().for_each(|ty| census_ty(ty, census)),
+        TyKind::Overload(tys)
+        | TyKind::Tuple(tys)
+        | TyKind::RuntimePack(tys)
+        | TyKind::Variant(tys)
+        | TyKind::LitRefPack { elements: tys, .. } => {
+            for ty in tys {
+                census_ty(ty, census);
+            }
+        }
+        TyKind::Param {
+            callable_bound: Some(bound),
+            ..
+        } => census_ty(bound, census),
+        TyKind::Assoc { base, args, .. } => {
+            census_ty(base, census);
+            for arg in args {
+                census_ty_arg(arg, census);
+            }
+        }
+        TyKind::Dependent(DependentType::Parameter(expr)) => census_param(expr, census),
+        TyKind::Struct(_, args) => args.iter().for_each(|arg| census_ty_arg(arg, census)),
+        TyKind::ComptimeList(ty)
+        | TyKind::ParamList(ty)
+        | TyKind::AnyStruct(ty)
+        | TyKind::VariadicPack(ty) => census_ty(ty, census),
+        TyKind::Generator(generator) => census_ty(&generator.result, census),
+        TyKind::KgenSimd { dtype, width } => {
+            if let SimdDtype::Expr(expr) = dtype {
+                census_param(expr, census);
+            }
+            if let SimdWidth::Expr(expr) = width {
+                census_param(expr, census);
+            }
+        }
+        TyKind::KgenAddressSimd {
+            width: SimdWidth::Expr(expr),
+        } => census_param(expr, census),
+        TyKind::PopArray { size, element } => {
+            if let ArraySize::Expr(expr) = size {
+                census_param(expr, census);
+            }
+            census_ty(element, census);
+        }
+        TyKind::KgenPointer {
+            element,
+            address_space,
+        } => {
+            census_ty(element, census);
+            census_address_space(address_space, census);
+        }
+        TyKind::Ref(reference) => {
+            census_ty(&reference.referent, census);
+            census_address_space(&reference.address_space, census);
+        }
+        _ => {}
+    }
+}
+
+fn census_ty_arg(arg: &TyArg, census: &mut Census) {
+    match arg {
+        TyArg::Ty(ty) => census_ty(ty, census),
+        TyArg::Val(expr) => census_param(expr, census),
+        TyArg::Origin(..) => {}
+    }
+}
+
+fn census_address_space(slot: &AddressSpaceSlot, census: &mut Census) {
+    if let AddressSpaceSlot::Expr(expr) = slot {
+        census_param(expr, census);
+    }
+}
+
+fn census_param(expr: &ParamExpr, census: &mut Census) {
+    expr.visit(&mut |node| {
+        census.add("param", variant_name(node.kind()));
+        if let ParamKind::Op { op, .. } = node.kind() {
+            census.add("param_op", variant_name(op));
+        }
+        for ty in node.embedded_types() {
+            census_ty(ty, census);
+        }
+    });
+}
+
+/// The name of an enum value's variant, read from its derived `Debug`
+/// output, which stops at the first character past the name.
+fn variant_name(value: &impl fmt::Debug) -> String {
+    struct Name(String);
+    impl fmt::Write for Name {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            let end = text
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(text.len());
+            self.0.push_str(&text[..end]);
+            if end < text.len() {
+                Err(fmt::Error)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let mut name = Name(String::new());
+    // The writer fails on purpose once the name ends.
+    let _ = write!(name, "{value:?}");
+    name.0
+}
+
+/// Check the SSA precondition of `function`: each register defined once
+/// (an entry register, an instruction result, or a region argument), and
+/// each use inside the scope of its definition, as an MLIR region that is
+/// not isolated from above sees the values defined before its op.
+fn check_ssa(name: &str, function: &MirFunction, out: &mut Vec<Violation>) {
+    let mut definitions: HashMap<u32, Vec<&'static str>> = HashMap::new();
+    for reg in &function.entry_regs {
+        definitions.entry(reg.0).or_default().push("entry");
+    }
+    for instruction in nested_instructions(&function.body) {
+        let mut defined = Vec::new();
+        instruction_result_regs(instruction, &mut defined);
+        for reg in defined {
+            definitions
+                .entry(reg.0)
+                .or_default()
+                .push(instruction_mnemonic(instruction));
+        }
+    }
+    let mut repeated: Vec<_> = definitions
+        .iter()
+        .filter(|(_, sites)| sites.len() > 1)
+        .collect();
+    repeated.sort_by_key(|(reg, _)| **reg);
+    for (reg, sites) in repeated {
+        let mut sites = sites.clone();
+        sites.sort_unstable();
+        sites.dedup();
+        out.push(Violation {
+            function: name.to_string(),
+            register: *reg,
+            shape: "defined more than once".into(),
+            site: sites.join("+"),
+            callee: None,
+        });
+    }
+    let mut scope: HashSet<u32> = function.entry_regs.iter().map(|reg| reg.0).collect();
+    let mut walk = ScopeWalk {
+        function: name,
+        definitions: &definitions,
+        out,
+        reported: HashSet::new(),
+    };
+    walk.block(&function.body, &mut scope);
+}
+
+struct ScopeWalk<'a> {
+    function: &'a str,
+    definitions: &'a HashMap<u32, Vec<&'static str>>,
+    out: &'a mut Vec<Violation>,
+    reported: HashSet<u32>,
+}
+
+impl ScopeWalk<'_> {
+    fn block(&mut self, block: &MirBlock, scope: &mut HashSet<u32>) {
+        let mut added = Vec::new();
+        for instruction in &block.instrs {
+            let site = instruction_mnemonic(instruction);
+            let mut operands = Vec::new();
+            instruction_operand_regs(instruction, &mut operands);
+            let callee = direct_call_target(instruction);
+            for reg in operands {
+                self.use_of(reg, site, callee, scope);
+            }
+            let regions = regions_with_args(instruction);
+            let arguments: HashSet<u32> = regions
+                .iter()
+                .flat_map(|(args, _)| args.iter().map(|reg| reg.0))
+                .collect();
+            for (args, region) in regions {
+                let entered: Vec<u32> = args
+                    .iter()
+                    .map(|reg| reg.0)
+                    .filter(|reg| scope.insert(*reg))
+                    .collect();
+                self.block(region, scope);
+                for reg in entered {
+                    scope.remove(&reg);
+                }
+            }
+            let mut results = Vec::new();
+            instruction_result_regs(instruction, &mut results);
+            for reg in results {
+                if !arguments.contains(&reg.0) && scope.insert(reg.0) {
+                    added.push(reg.0);
+                }
+            }
+        }
+        let mnemonic = terminator_mnemonic(&block.term);
+        for reg in terminator_regs(&block.term) {
+            self.use_of(reg, mnemonic, None, scope);
+        }
+        for reg in added {
+            scope.remove(&reg);
+        }
+    }
+
+    fn use_of(&mut self, reg: Reg, site: &str, callee: Option<&str>, scope: &HashSet<u32>) {
+        if scope.contains(&reg.0) || !self.reported.insert(reg.0) {
+            return;
+        }
+        let shape = match self.definitions.get(&reg.0) {
+            Some(sites) => format!("not dominated (defined by {})", sites.join("+")),
+            None => "never defined".into(),
+        };
+        self.out.push(Violation {
+            function: self.function.to_string(),
+            register: reg.0,
+            shape,
+            site: site.to_string(),
+            callee: callee.map(str::to_string),
+        });
+    }
+}
+
+/// Each region of `instruction` with the arguments it defines on entry.
+fn regions_with_args(instruction: &MirInstr) -> Vec<(&[Reg], &MirBlock)> {
+    match instruction {
+        MirInstr::If {
+            then,
+            elifs,
+            else_args,
+            orelse,
+            ..
+        } => std::iter::once((&[][..], &**then))
+            .chain(elifs.iter().flat_map(|elif| {
+                [
+                    (elif.cond_args.as_slice(), &elif.cond),
+                    (elif.then_args.as_slice(), &elif.then),
+                ]
+            }))
+            .chain(std::iter::once((else_args.as_slice(), &**orelse)))
+            .collect(),
+        MirInstr::Loop { args, body, .. } => vec![(args.as_slice(), &**body)],
+        MirInstr::ComptimeIf { arms, orelse, .. } => arms
+            .iter()
+            .chain(std::iter::once(&**orelse))
+            .map(|arm| (&[][..], arm))
+            .collect(),
+        MirInstr::ComptimeFor {
+            args, body, orelse, ..
+        } => vec![(args.as_slice(), &**body), (&[][..], &**orelse)],
+        MirInstr::Match {
+            cases,
+            else_args,
+            orelse,
+            ..
+        } => cases
+            .iter()
+            .map(|case| (case.args.as_slice(), &case.body))
+            .chain(std::iter::once((else_args.as_slice(), &**orelse)))
+            .collect(),
+        MirInstr::Try {
+            body,
+            handlers,
+            else_args,
+            orelse,
+            ..
+        } => std::iter::once((&[][..], &**body))
+            .chain(
+                handlers
+                    .iter()
+                    .map(|handler| (handler.args.as_slice(), &handler.block)),
+            )
+            .chain(
+                orelse
+                    .iter()
+                    .map(|orelse| (else_args.as_slice(), &**orelse)),
+            )
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn per_fixture_rows(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
+    let mut rows = String::from("fixture\tcategory\tkind\tcount\n");
+    for (path, outcome) in paths.iter().zip(outcomes) {
+        let fixture = path.display();
+        match outcome {
+            Outcome::Counted(census) => {
+                for ((category, kind), count) in &census.counts {
+                    let _ = writeln!(rows, "{fixture}\t{category}\t{kind}\t{count}");
+                }
+                let _ = writeln!(
+                    rows,
+                    "{fixture}\tssa\tviolations\t{}",
+                    census.violations.len()
+                );
+            }
+            Outcome::Failed(error) => {
+                let _ = writeln!(rows, "{fixture}\tfailed\t{error}\t1");
+            }
+        }
+    }
+    rows
+}
+
+fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
+    let counted: Vec<(&PathBuf, &Census)> = paths
+        .iter()
+        .zip(outcomes)
+        .filter_map(|(path, outcome)| match outcome {
+            Outcome::Counted(census) => Some((path, &**census)),
+            Outcome::Failed(_) => None,
+        })
+        .collect();
+    let mut text = String::new();
+    summary(&mut text, paths, outcomes, &counted);
+    let upstream = upstream_names();
+    for (category, title) in CATEGORIES {
+        kind_table(&mut text, category, title, &counted, &upstream);
+    }
+    greedy_table(&mut text, &counted);
+    violation_table(&mut text, &counted);
+    text
+}
+
+fn summary(
+    text: &mut String,
+    paths: &[PathBuf],
+    outcomes: &[Outcome],
+    counted: &[(&PathBuf, &Census)],
+) {
+    let functions: usize = counted.iter().map(|(_, census)| census.functions).sum();
+    let instructions: usize = counted
+        .iter()
+        .flat_map(|(_, census)| &census.counts)
+        .filter(|((category, _), _)| *category == "instr")
+        .map(|(_, count)| count)
+        .sum();
+    let with_findings = counted
+        .iter()
+        .filter(|(_, census)| census.invariant_errors > 0)
+        .count();
+    let violations: usize = counted
+        .iter()
+        .map(|(_, census)| census.violations.len())
+        .sum();
+    let _ = writeln!(text, "## Summary\n");
+    let _ = writeln!(text, "| Measure | Count |\n|---|---:|");
+    let _ = writeln!(text, "| Fixtures | {} |", paths.len());
+    let _ = writeln!(text, "| Counted | {} |", counted.len());
+    let _ = writeln!(
+        text,
+        "| Failed to compile | {} |",
+        paths.len() - counted.len()
+    );
+    let _ = writeln!(text, "| With verifier findings | {with_findings} |");
+    let _ = writeln!(text, "| Function bodies | {functions} |");
+    let _ = writeln!(text, "| Instructions | {instructions} |");
+    let _ = writeln!(text, "| SSA violations | {violations} |\n");
+    for (path, outcome) in paths.iter().zip(outcomes) {
+        if let Outcome::Failed(error) = outcome {
+            let _ = writeln!(text, "- failed: `{}`: {error}", path.display());
+        }
+    }
+    text.push('\n');
+}
+
+/// The upstream op each instruction mnemonic is, from its core row.
+fn upstream_names() -> HashMap<&'static str, &'static str> {
+    mojito::mir::core::CORE_OPS
+        .iter()
+        .map(|row| (row.mnemonic, row.upstream))
+        .collect()
+}
+
+fn kind_table(
+    text: &mut String,
+    category: &str,
+    title: &str,
+    counted: &[(&PathBuf, &Census)],
+    upstream: &HashMap<&'static str, &'static str>,
+) {
+    let mut totals: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (_, census) in counted {
+        for ((row_category, kind), count) in &census.counts {
+            if *row_category == category {
+                let entry = totals.entry(kind).or_default();
+                entry.0 += count;
+                entry.1 += 1;
+            }
+        }
+    }
+    let mut rows: Vec<_> = totals.into_iter().collect();
+    rows.sort_by(|a, b| b.1.1.cmp(&a.1.1).then(b.1.0.cmp(&a.1.0)).then(a.0.cmp(b.0)));
+    let _ = writeln!(text, "## {title}\n");
+    if category == "instr" {
+        let _ = writeln!(
+            text,
+            "| Mnemonic | Family | Upstream (core row) | Occurrences | Fixtures |\n|---|---|---|---:|---:|"
+        );
+        for (kind, (occurrences, fixtures)) in rows {
+            let upstream = upstream.get(kind).copied().unwrap_or("no core row");
+            let _ = writeln!(
+                text,
+                "| `{kind}` | {} | {upstream} | {occurrences} | {fixtures} |",
+                family_of(kind)
+            );
+        }
+    } else {
+        let _ = writeln!(text, "| Kind | Occurrences | Fixtures |\n|---|---:|---:|");
+        for (kind, (occurrences, fixtures)) in rows {
+            let _ = writeln!(text, "| `{kind}` | {occurrences} | {fixtures} |");
+        }
+    }
+    text.push('\n');
+}
+
+/// From [`BASELINE`], repeatedly add the family that completes the most
+/// fixtures, ties broken by how many fixtures use it.
+fn greedy_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
+    let mut covered: BTreeSet<&str> = BTreeSet::from([BASELINE]);
+    let complete = |covered: &BTreeSet<&str>| {
+        counted
+            .iter()
+            .filter(|(_, census)| {
+                census
+                    .families
+                    .iter()
+                    .all(|family| covered.contains(family))
+            })
+            .count()
+    };
+    let mut remaining: BTreeSet<&str> = counted
+        .iter()
+        .flat_map(|(_, census)| census.families.iter().copied())
+        .filter(|family| !covered.contains(family))
+        .collect();
+    let _ = writeln!(text, "## Greedy op-family order\n");
+    let _ = writeln!(
+        text,
+        "| Step | Family | Fixtures using it | Completed by it | Complete after |\n|---:|---|---:|---:|---:|"
+    );
+    let mut done = complete(&covered);
+    let _ = writeln!(text, "| 0 | {BASELINE} (R3049) | — | — | {done} |");
+    let mut step = 1;
+    while !remaining.is_empty() {
+        let using = |family: &str| {
+            counted
+                .iter()
+                .filter(|(_, census)| census.families.contains(family))
+                .count()
+        };
+        let best = remaining
+            .iter()
+            .copied()
+            .max_by_key(|family| {
+                let mut trial = covered.clone();
+                trial.insert(family);
+                (complete(&trial), using(family), std::cmp::Reverse(*family))
+            })
+            .expect("remaining is not empty");
+        covered.insert(best);
+        remaining.remove(best);
+        let now = complete(&covered);
+        let _ = writeln!(
+            text,
+            "| {step} | {best} | {} | {} | {now} |",
+            using(best),
+            now - done
+        );
+        done = now;
+        step += 1;
+    }
+    text.push('\n');
+}
+
+fn violation_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
+    let mut shapes: BTreeMap<(String, String), (usize, BTreeSet<String>)> = BTreeMap::new();
+    for (path, census) in counted {
+        for violation in &census.violations {
+            let entry = shapes
+                .entry((violation.shape.clone(), violation.site.clone()))
+                .or_default();
+            entry.0 += 1;
+            if entry.1.len() < 3 {
+                let callee = violation
+                    .callee
+                    .as_ref()
+                    .map_or_else(String::new, |callee| format!(" of `{callee}`"));
+                entry.1.insert(format!(
+                    "{} `{}` %r{}{callee}",
+                    path.display(),
+                    violation.function,
+                    violation.register
+                ));
+            }
+        }
+    }
+    let _ = writeln!(text, "## SSA precondition\n");
+    if shapes.is_empty() {
+        let _ = writeln!(text, "No violation.\n");
+        return;
+    }
+    let _ = writeln!(
+        text,
+        "| Shape | Site | Count | Examples |\n|---|---|---:|---|"
+    );
+    for ((shape, site), (count, examples)) in shapes {
+        let examples: Vec<_> = examples.into_iter().collect();
+        let _ = writeln!(
+            text,
+            "| {shape} | `{site}` | {count} | {} |",
+            examples.join("; ")
+        );
+    }
+    text.push('\n');
+}
