@@ -238,8 +238,10 @@ verification happens. In-session verification must take seconds, not hours:
 - New `assets/ok` fixtures: add their manifest rows by hand (parity:
   `exe-differential`/`sanitized` when the native run matches; scalar:
   `ineligible`/`no-scalar-entry-shape` unless the fixture has a scalar
-  `compute` entry) and bump the exe ratchet in `tests/heavy/main.rs`
-  (`differential == N`) by the row count; do not run the regeneration. A row
+  `compute` entry), bump the exe ratchet in `tests/heavy/main.rs`
+  (`differential == N`) by the row count, and bump the dialect round-trip
+  ratchet in `tests/heavy/round_trip.rs` (`round_trips == N`) by the
+  fixture count; do not run the regeneration. A row
   goes in its folder's sorted position, since the sweep sorts. Both mistakes
   — a misplaced row and an under-bumped ratchet — used to surface only in the
   heavy lane, days later; `scripts/check-parity-manifest` now catches them in
@@ -291,8 +293,10 @@ outcome folders are `ok`, `parse_error`, `type_error`, `runtime_error`,
 `tests/heavy/` is a separate test target (`heavy`) holding the
 memory-heavy Pliron corpus sweeps: the two generated manifests
 (`conformance/pliron-scalar.tsv`, `conformance/pliron-parity.tsv`) with
-their coverage ratchets, the negative-ownership corpus check, and the
-corpus-wide debug-correlation premise. Each compiles several hundred
+their coverage ratchets, the negative-ownership corpus check, the
+corpus-wide debug-correlation premise, and the corpus round trip through
+the dialects (built with the `pliron-dialect` feature beside
+`backend-pliron`). Each compiles several hundred
 fixtures through the front end and the native backend and peaks at several
 gigabytes, so it is excluded from `scripts/check-pliron`;
 `scripts/check-pliron-heavy` runs it alone, one sweep at a time, and the

@@ -132,7 +132,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Compile-time ops | R3060 (landed 2026-12-12) | `kgen.rebind`, `kgen.param.assert`, and the `mojito.type_construct` and `mojito.type_construct_expr` gaps (§Compile-time ops). |
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
 | Foreign ops | R3062 (landed 2026-12-12) | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load` or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic`, each declaring its core row's effects, and the `mojito_none_result` gap (§Foreign). |
-| Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
+| Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries (`atomic_scalar_ops`, R2009; `collection_fill_with_raising`, which does not compile, R3063), under the ratchet `round_trips == 2073`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. Exit criterion 1 is met when that list is empty. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
 ## Census

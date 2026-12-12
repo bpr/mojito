@@ -354,4 +354,17 @@ for pair in "exe-differential:differential" "error-differential:errors"; do
     fi
 done
 
+# 5. The dialect round-trip sweep (tests/heavy/round_trip.rs) names the
+#    assets/ok fixtures that do not round-trip, and its ratchet counts the
+#    rest, so the two sum to the folder's fixtures: a new fixture bumps the
+#    ratchet, or the sweep fails on the next heavy run.
+round_trip="$root/tests/heavy/round_trip.rs"
+listed="$(grep -cE '^    \("[A-Za-z0-9_]+", "R[0-9]+"\),$' "$round_trip")"
+ratchet="$(grep -oE "round_trips == [0-9]+" "$round_trip" | head -1 | grep -oE '[0-9]+')"
+fixtures="$(find "$root/assets/ok" -name '*.mojo' | wc -l)"
+if (( listed + ratchet != fixtures )); then
+    echo "tests/heavy/round_trip.rs: 'round_trips == ${ratchet}' plus ${listed} NOT_ROUND_TRIPPED rows is not the ${fixtures} assets/ok fixtures" >&2
+    exit 1
+fi
+
 echo "parity manifest: ok"

@@ -923,16 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3050 No sweep checks that the corpus round-trips through the
-  dialects**
-
-  Add a round-trip sweep over `assets/ok` to `tests/heavy/`, with a ratchet
-  (`round_trips == N`) and zero named refusals as the target.
-  - Depends on R3049, R3052, R3053, R3054, R3055, R3056, R3057, R3058,
-    R3059, R3060, R3061, R3062, R3077, R3078, R3082, R3089, R2327, and
-    R3101 (operands no instruction defines).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
 
   Step 2's budget is A1's: below 1.20 time and 1.30 peak memory, on the
@@ -2442,6 +2432,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     changes), found by bisection while landing R3045 (2026-12-11).
   - Probe: the fixture, and a five-line `try` holding the `Array` call
     above with `print("caught", e)` in its `except e:`.
+  - When the fixture compiles, the dialect round-trip sweep expects it to
+    round-trip: delete its `NOT_ROUND_TRIPPED` row in
+    `tests/heavy/round_trip.rs` and bump `round_trips` there.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -11399,7 +11392,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `simd.bitcast` of `Scalar[DType.int]` fails upstream's `pop.bitcast`
     lane rule, because the `comptime if` that makes the path dead is a
     kept application of a builtin (`DType.__eq__`) no pre-elaboration
-    pass folds.
+    pass folds. When it round-trips, delete its `NOT_ROUND_TRIPPED` row in
+    `tests/heavy/round_trip.rs` and bump `round_trips` there.
   - Depends on R2008.
   - Model: Opus, Not Planned.
 

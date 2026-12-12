@@ -17,9 +17,11 @@
 //!
 //! What lives here is exactly the sweeps: the two generated manifests
 //! (`conformance/pliron-scalar.tsv`, `conformance/pliron-parity.tsv`) with
-//! their coverage ratchets, the negative-ownership corpus check, and the
-//! corpus-wide debug-correlation premise. Everything else about the backend
-//! stays in `tests/pliron_backend_test.rs` and `tests/pliron_debug_test.rs`.
+//! their coverage ratchets, the negative-ownership corpus check, the
+//! corpus-wide debug-correlation premise, and the corpus round trip through
+//! the dialects (`round_trip.rs`, which needs the `pliron-dialect` feature
+//! beside `backend-pliron`). Everything else about the backend stays in
+//! `tests/pliron_backend_test.rs` and `tests/pliron_debug_test.rs`.
 
 #![cfg(feature = "backend-pliron")]
 
@@ -30,6 +32,8 @@ use mojito::backend::pliron as native;
 use mojito::{Compiler, CompilerError, RuntimeError};
 use native::{CompileOptions, DebugInfo, OptLevel, TrapCategory};
 
+#[cfg(feature = "pliron-dialect")]
+mod round_trip;
 #[path = "../pliron_support/mod.rs"]
 mod support;
 
@@ -624,4 +628,13 @@ fn pliron_debug_zero_degradations_across_the_corpus() {
         "degraded debug correlation:\n{}",
         report.join("\n")
     );
+}
+
+/// The corpus round trip through the dialects (`round_trip.rs`) builds only
+/// with the `pliron-dialect` feature, which `scripts/check-pliron-heavy`
+/// passes: a heavy run without it fails here instead of skipping the sweep.
+#[cfg(not(feature = "pliron-dialect"))]
+#[test]
+fn the_dialect_round_trip_sweep_is_built() {
+    panic!("run the heavy sweeps with `--features backend-pliron,pliron-dialect`");
 }

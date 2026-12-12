@@ -4139,6 +4139,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- The heavy lane sweeps the dialect round trip over `assets/ok`
+  (`tests/heavy/round_trip.rs`, built with `pliron-dialect` beside
+  `backend-pliron`): every fixture's `elaborated_mir` must import, verify,
+  export to the same text, and keep its hash, but the two it names with
+  their owning entries, under a `round_trips == 2073` ratchet that
+  `scripts/check-parity-manifest` checks against the folder (R3050).
+
 - A compile-time string list (a reflected `field_names()`) read at the
   `Array[String, N]` it materializes as now imports as a
   `kgen.param_constant` whose value is typed at that `Array`, as
