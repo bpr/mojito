@@ -3475,6 +3475,9 @@ impl Checker {
         if let Some(predicate) = self.dtype_predicate_value(expr, recording) {
             return predicate;
         }
+        if let Some(folded) = self.folded_builtin_application(expr) {
+            return Ok(folded);
+        }
         // A scalar's storage: `n._mlir_value`, `Int(mlir_value=s)`, and the
         // `__mlir_op` arithmetic over it.
         if let Some(storage) = self.scalar_storage_expression(expr, recording) {
@@ -5390,23 +5393,27 @@ impl Checker {
                 overload_support::fold_constraint_conjunction(&conjuncts)
             }
             // Any other `Bool` parameter expression (`dtype.is_floating_point()`)
-            // holds where it is `True`.
-            _ => self
-                .compile_dependent_ct_expr(expr)
-                .ok()
-                .filter(|built| *built.meta() == MetaTy::bool())
-                .map(|built| {
-                    GenericConstraint::Eq(
-                        built.as_constant().map_or_else(
-                            || ConstraintOperand::Expr(built.clone()),
-                            |value| ConstraintOperand::Value(value.clone()),
-                        ),
-                        ConstraintOperand::Value(CtValue::Bool(true)),
-                    )
-                })
-                .ok_or_else(|| {
-                    TypeError::Unsupported("unsupported generic where proposition".to_string())
-                })?,
+            // holds where it is `True`. A call of an ordinary callable
+            // (`k.near(K(0), 2)`) is its kept application, which only a
+            // matching clause or `comptime if` arm proves, as at the pin.
+            _ => {
+                let _lifting = self.lifting_position();
+                self.compile_dependent_ct_expr(expr)
+            }
+            .ok()
+            .filter(|built| *built.meta() == MetaTy::bool())
+            .map(|built| {
+                GenericConstraint::Eq(
+                    built.as_constant().map_or_else(
+                        || ConstraintOperand::Expr(built.clone()),
+                        |value| ConstraintOperand::Value(value.clone()),
+                    ),
+                    ConstraintOperand::Value(CtValue::Bool(true)),
+                )
+            })
+            .ok_or_else(|| {
+                TypeError::Unsupported("unsupported generic where proposition".to_string())
+            })?,
         })
     }
 

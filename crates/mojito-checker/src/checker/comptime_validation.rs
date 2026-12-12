@@ -841,23 +841,25 @@ impl Checker {
     }
 
     /// List the wrapper of a trait default that struct `declaration`
-    /// inherits, `method`, its `method_index`-th member, as a callable a compile-time
-    /// call applies under `Type.method`: its signature is the one its
-    /// registration resolved from the trait's (`signature`), lowered to
-    /// `lowered`, as upstream's `synthesizeDefaultTraitMethodWrapper` gives
-    /// the wrapper the resolved trait function signature, so `a != b` over
-    /// `Equatable`'s `__ne__` applies the struct's member. A wrapper whose
+    /// inherits, `shape`, its `method_index`-th member, as a callable a
+    /// compile-time call applies under `Type.method`: its signature is the
+    /// one its registration resolved from the trait's (`signature`), its
+    /// defaults the trait member's, lowered to `lowered`, as upstream's
+    /// `synthesizeDefaultTraitMethodWrapper` gives the wrapper the resolved
+    /// trait function signature, so `a != b` over `Equatable`'s `__ne__`
+    /// applies the struct's member and `k.near(K(0))` the member's default
+    /// tolerance. A wrapper whose
     /// receiver or parameters take no compile-time value, that collects
     /// arguments, or that returns a reference is listed for no call.
     pub(super) fn list_default_wrapper(
         &mut self,
         declaration: &super::StructDeclaration<'_>,
-        method: &str,
+        shape: &super::trait_defaults::DefaultShape,
         method_index: usize,
         lowered: &str,
-        params: &[mojito_checked::checked::SignatureParam],
         signature: &super::MethodSig,
     ) {
+        let (method, params) = (shape.method.as_str(), &shape.params);
         let passed = |convention: Option<ArgConvention>| {
             matches!(
                 convention,
@@ -878,8 +880,6 @@ impl Checker {
         }
         let name = format!("{}.{method}", declaration.name);
         let ordinal = self.applicable_functions.get(&name).map_or(0, Vec::len);
-        // A defaulted parameter's default is the trait member's, which a
-        // call omitting it does not reach here: every argument is spelled.
         let function = ApplicableFunction {
             owner: mojito_symbol::symbol::applicable_owner(&name, ordinal),
             site: Some(mojito_checked::checked::GenericSite::Method {
@@ -893,7 +893,11 @@ impl Checker {
             self_slot: SelfSlot::Receiver {
                 by_reference: signature.self_convention == Some(ArgConvention::Ref),
             },
-            defaults: vec![None; params.len()],
+            defaults: shape
+                .defaults
+                .iter()
+                .map(|default| default.clone().map(ListedDefault::Spelled))
+                .collect(),
             collector: None,
             result: Expr::from(ExprKind::None),
             returns: ResultConvention::Value,
@@ -2429,6 +2433,26 @@ impl Checker {
         result
     }
 
+    /// The application of `expr`, a call of an `@always_inline("builtin")`
+    /// callable whose body folded ([`Self::called_application`]): that
+    /// body's expression over the call's arguments, as upstream's parser
+    /// folds an inline-builtin call where it builds it
+    /// (`foldInlineBuiltinFunction`), whatever position spells the call.
+    /// `None` for any other expression.
+    pub(super) fn folded_builtin_application(&self, expr: &Expr) -> Option<ParamExpr> {
+        if !matches!(
+            expr.kind,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
+        ) {
+            return None;
+        }
+        let selected = self.selected_application(expr).filter(|selected| {
+            selected.function.inline == mojito_checked::declaration::InlineLevel::Builtin
+                && selected.function.folded_body.is_some()
+        })?;
+        self.selected_call(selected)
+    }
+
     /// Whether `expr` calls an `@always_inline("builtin")` callable whose
     /// body folded and holds a `comptime assert`
     /// ([`Self::fold_builtin_bodies`]), every argument of the call a
@@ -3546,6 +3570,7 @@ impl Checker {
                             | TyKind::KgenDeferred
                             | TyKind::KgenTarget
                             | TyKind::KgenString
+                            | TyKind::KgenSimd { .. }
                     )
         })?;
         if raises {

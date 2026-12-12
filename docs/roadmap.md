@@ -941,7 +941,7 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-Step 2's exit criterion 1 waits only on R2009, which owns the last
+Step 2's exit criterion 1 waits only on R2008, which owns the last
 fixture that does not round-trip. Step 3 starts in Pliron: its
 conversion target is on the owner's Pliron branch `conversion-target`.
 
@@ -6951,6 +6951,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     reports "expected 'n + 1 == m'", and a predicate alias's clause
     `IsNext[n, m]` reports "expected 'm == n + 1 == true'", where the pin
     prints the emitted expression "expected '((n + Int(1)) == m)'".
+  - Probe: `assets/type_error/where_builtin_method_violated.mojo` reports
+    "expected 'l.v < 3 == true'", the folded body of the builtin
+    `l.small()`, where the pin's note says "expected 'l.small()'".
   - Found while landing R1661 (2026-10-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -11304,9 +11307,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `_is_non_index_integral`.
   - `__init__` folds: its signature's read of `Self._mlir_type` registers
     that member on demand before its body folds (R2007).
-  - Cause: `ApplicableShape::applicable` (`comptime_validation.rs`) admits
-    no `` __mlir_type.`!kgen.scalar<dt>` `` slot or result, so `_as_ui8`
-    and `_match(self, mask: !kgen.scalar<ui8>)` are not applicable.
+  - `selected_call_folding` (`comptime_validation.rs`) admits a
+    `` __mlir_type.`!kgen.scalar<dt>` `` result (R2009), so check that
+    `_as_ui8` and `_match(self, mask: !kgen.scalar<ui8>)` apply.
   - Cause: the fold reads none of the ops those bodies spell. `build_ct`
     has no `pop.dtype.to_ui8` or `pop.dtype.from_ui8` arm.
     `ParamOp::DtypeToUi8` is typed `SIMD[uint8, 1]` where upstream's op
@@ -11336,55 +11339,35 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     closedness (`closed_condition`, `inline_parametric/splice.rs`): `min`'s
     `x.dtype == DType.bool or x.dtype.is_numeric()` stays an unfolded
     `DType.__eq__` application after the splice (filed from R3018).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
-- [ ] **R2009 A `where` clause over a struct's builtin predicate is
-  "unsupported generic where proposition"**
-
-  A user struct over `!kgen.dtype` whose `@always_inline("builtin")` `is_fp`
-  gates `def f[d: DT where d.is_fp()]()` is rejected, where the pin folds
-  the call. Only the bundled `DType`'s predicates pass, through the
-  hand-written `ParamContext::dtype_predicate`.
-  - Cause: `build_ct` never folds a builtin method call. Only
-    `constraint_operand` and `struct_operator_value` reach
-    `called_application`, so `compile_generic_constraint`'s catch-all
-    sees no expression for the call.
-  - Lever: `build_ct` folds a call of a builtin with a folded body through
-    `called_application`, as upstream's parser folds an inline-builtin call
-    where it builds it.
   - Then delete `dtype_predicate_value` (`constraints.rs`),
     `ParamContext::dtype_predicate`, `DTYPE_PREDICATES`, and
     `dtype_predicate_folds_on_replacement`, and fix `ParamOp::DtypeToUi8`'s
-    doc.
+    doc: `build_ct` folds a builtin method call through
+    `folded_builtin_application` (R2009). Until the bodies fold, dropping
+    the hand-written arm leaves `DType.is_integral($dtype_exp)` a kept
+    application that `std.simd._powi`'s clause cannot prove, and the std
+    package fails to build.
   - The folded display of a failed clause may change: re-check
     `assets/type_error/where_dtype_predicate_lacks_evidence.mojo`.
   - Probe: `rg "dtype_predicate|DTYPE_PREDICATES"` is empty, the std
     package builds, `assets/ok/where_dtype_predicate.mojo` runs, and
     `comptime if DType.float32.is_floating_point()` still folds.
-  - Probe: `Tag[Bool(mlir_value=b.__mlir_bool__())]()` over `b: Bool`
-    passed to `use[b](x: Tag[b])` fails ("expected Tag[b], found
-    Tag[$comptime$k$c0(b)]"), where the pin runs it: `Bool.__mlir_bool__`'s
-    builtin body is never folded.
-  - Probe: a plain `Bool` method call as the proposition, `def a(self) ->
-    Int where Self.k.near(K(0), 2)` over `struct T[k: K]`, is rejected the
-    same way, spelled on `K` or inherited from a trait default, where the
-    pin checks it: like `struct_comparison`'s, it is a kept application
-    the elaborator runs.
-  - Probe: the same call omitting a defaulted parameter of an inherited
-    trait default (`Self.k.near(K(0))`) selects nothing:
-    `Checker::list_default_wrapper` lists the wrapper's parameters without
-    the trait member's defaults, which no `SignatureParam` carries.
+  - Probe: a user struct over `!kgen.dtype` whose builtin `code()` reads
+    `pop.dtype.to_ui8` and whose builtin `is_fp()` compares that code with
+    `UInt8(81)` gates `def f[d: DT]() -> Int where d.is_fp()`: Mojito
+    rejects it ("unsupported generic where proposition"), where the pin
+    runs `f` at `f32` and reports "violated constraint" at `si64`
+    (filed from R2009).
   - Probe: `assets/ok/atomic_scalar_ops.mojo` fails the whole-program
     dialect round trip (`dialect_census --round-trip`): `inline-parametric`
     splices `Atomic.compare_exchange` into `counted`, and its float path's
     `simd.bitcast` of `Scalar[DType.int]` fails upstream's `pop.bitcast`
     lane rule, because the `comptime if` that makes the path dead is a
-    kept application of a builtin (`DType.__eq__`) no pre-elaboration
-    pass folds. When it round-trips, delete its `NOT_ROUND_TRIPPED` row in
+    kept application of the unfolded `DType.__eq__` (filed from R2009).
+    When it round-trips, delete its `NOT_ROUND_TRIPPED` row in
     `tests/heavy/round_trip.rs` and bump `round_trips` there.
-  - Depends on R2008.
-  - Model: Opus, Not Planned.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2065 The elaborator keeps a `StringLiteral[v]` type under its
   template name, where any other struct application names its instance**

@@ -53,6 +53,10 @@ pub(super) struct DefaultShape {
     /// Every declared parameter but the receiver, in order. Their defaults
     /// are the member's, which its declaration holds.
     pub(super) params: Vec<SignatureParam>,
+    /// Each of [`Self::params`]' defaults, as the member spells it, which a
+    /// compile-time call omitting the argument applies, as upstream's
+    /// wrapper takes the trait function's signature with its defaults.
+    pub(super) defaults: Vec<Option<mojito_ast::ast::Expr>>,
     receiver: Option<ArgConvention>,
     /// Its `/` and `*` markers, as its declaration places them among
     /// [`Self::params`].
@@ -190,6 +194,11 @@ pub(super) fn default_shapes(methods: &[TraitMethod]) -> Vec<DefaultShape> {
                     kind: param.kind,
                     convention: param.convention,
                 })
+                .collect(),
+            defaults: method
+                .params
+                .iter()
+                .map(|param| param.default.clone())
                 .collect(),
             receiver: method.self_convention,
             positional_only: method.positional_only,
@@ -450,10 +459,9 @@ impl Checker {
                 self.register_default_wrapper(declaration, &wrapper, sig)?;
             self.list_default_wrapper(
                 declaration,
-                &wrapper.shape.method,
+                &wrapper.shape,
                 wrapper.method_index,
                 &wrapper.lowered_name,
-                &wrapper.shape.params,
                 &signature,
             );
             self.default_wrappers[slot] = wrapper;

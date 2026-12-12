@@ -1656,6 +1656,13 @@ struct's fieldwise bit until the check resolves the synthesized
 initializer as an overload (R218). The package format moves to
 `mojito-package 349` (R1415).
 
+A package's checker residue records each trait default's spelled
+parameter defaults (`DefaultShape::defaults`), so a compile-time call of
+an inheriting struct's wrapper that omits a defaulted argument applies the
+trait member's default, as upstream's wrapper carries the trait function's
+signature. The text is unchanged; the package format moves to
+`mojito-package 350` (R2009).
+
 Schema 1.273 gives `pop.stack_allocation` the optional `ends` field
 (`MirInstr::StackAllocation::ends`), written only when it differs from
 `lifetimes`: how many `lit.var.lifetime.end`s `CheckLifetimes` places

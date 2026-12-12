@@ -21,7 +21,7 @@ const NOT_ROUND_TRIPPED: &[(&str, &str)] = &[
     // `inline-parametric` splices a dead `pop.bitcast` behind a builtin
     // condition no pre-elaboration pass folds, and its operand type fails
     // `pop.bitcast`'s rule.
-    ("atomic_scalar_ops", "R2009"),
+    ("atomic_scalar_ops", "R2008"),
 ];
 
 #[test]
@@ -89,7 +89,7 @@ fn the_corpus_round_trips_through_the_dialects() {
         .filter(|(_, failure)| failure.is_none())
         .count();
     assert!(
-        round_trips == 2074,
+        round_trips == 2075,
         "round-trip coverage changed: {round_trips} of {} `assets/ok` fixtures",
         outcomes.len()
     );

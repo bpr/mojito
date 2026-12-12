@@ -132,7 +132,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Compile-time ops | R3060 (landed 2026-12-12) | `kgen.rebind`, `kgen.param.assert`, and the `mojito.type_construct` and `mojito.type_construct_expr` gaps (§Compile-time ops). |
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
 | Foreign ops | R3062 (landed 2026-12-12) | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load` or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic`, each declaring its core row's effects, and the `mojito_none_result` gap (§Foreign). |
-| Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries (`atomic_scalar_ops`, R2009), under the ratchet `round_trips == 2074`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. Exit criterion 1 is met when that list is empty. |
+| Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries (`atomic_scalar_ops`, R2008), under the ratchet `round_trips == 2075`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. Exit criterion 1 is met when that list is empty. |
 | Measurement | R3051 (landed 2026-12-12) | A1's harness ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and `scripts/bench-pliron-dialect`; time and memory pass on both lanes since R3107 retired the spans of erased registers (§Measurement). Pliron's in-block ordering is fixed on its branch `block-op-order` (R3108). |
 
 ## Measurement
@@ -292,7 +292,7 @@ Exit criterion 3 is **met**.
 - **Memory passes.** Every focused row, every corpus input, and both
   aggregates are below 1.30. The stress rows, which failed at 1.35 and
   1.45 before R3107, pass at 1.18 and 1.22.
-- Step 3 waits only on exit criterion 1's last fixture (R2009).
+- Step 3 waits only on exit criterion 1's last fixture (R2008).
 
 ### Reproducing
 
@@ -366,7 +366,7 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
   `assets/ok/atomic_scalar_ops.mojo`, is a `pop.bitcast` of `Scalar[int]`
   in `Atomic.compare_exchange`'s float path, spliced into the program
   behind a `comptime if` whose builtin condition no pre-elaboration pass
-  folds (R2009). R3048's input, `benchmarks/compile/empty.mojo`, holds
+  folds (R2008). R3048's input, `benchmarks/compile/empty.mojo`, holds
   none.
 
 ### Gaps: forms with no single upstream op

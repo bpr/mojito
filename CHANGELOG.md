@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `where` clause over a method call was "unsupported generic where
+  proposition", and `Tag[Bool(mlir_value=b.__mlir_bool__())]` was not
+  `Tag[b]`. A call of an `@always_inline("builtin")` method now folds to
+  its body wherever it is spelled, as upstream's parser folds it, so a
+  concrete call decides `where l.small()`. An ordinary method's call
+  (`where Self.k.near(K(0))`, inherited defaults included) is its kept
+  application, which a matching `comptime if` or `where` clause proves, as
+  at the pin (R2009; `mojito-package 350`).
 - An explicitly applied construction over an initializer generic over its
   error (`Array[Int, 4](fill_with=f)` with `__init__[E: Movable, //](…,
   fill_with: Some[def(Int) raises E -> Self.T]) raises E`) raised the

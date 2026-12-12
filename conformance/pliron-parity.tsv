@@ -2061,6 +2061,7 @@ assets/ok/where_conforms_to_concrete_type.mojo	main	exe-differential	sanitized
 assets/ok/where_dtype_predicate.mojo	main	exe-differential	sanitized
 assets/ok/where_inherited_trait_default_operator.mojo	main	exe-differential	sanitized
 assets/ok/where_message_satisfied.mojo	main	exe-differential	sanitized
+assets/ok/where_method_call_proposition.mojo	main	exe-differential	sanitized
 assets/ok/where_module_constant_operand.mojo	main	exe-differential	sanitized
 assets/ok/where_reads_arguments.mojo	main	exe-differential	sanitized
 assets/ok/where_refined_bound_members.mojo	main	exe-differential	sanitized

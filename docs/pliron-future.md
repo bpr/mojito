@@ -62,7 +62,7 @@ starts there, in this order:
    (2026-12-11). Its compile-time cost was measured on 2026-12-12: time
    and peak memory pass step 2's budget on both lanes once an erasure
    retires a register's span with its definition (R3107), so step 3
-   waits only on the last fixture that does not round-trip (R2009).
+   waits only on the last fixture that does not round-trip (R2008).
 3. Declarative legality (a conversion target and an
    `unrealized_conversion_cast`) and the build-time definition generator
    described under "Defining the dialects".
