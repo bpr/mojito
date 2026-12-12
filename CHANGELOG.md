@@ -4105,6 +4105,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR struct declarations import into and export from upstream's struct
+  declaration ops (`pliron-dialect` feature): `lit.struct_decl` with its
+  parameters, declared conformances, register-passable convention,
+  transparent-wrapper flag, and explicit-destroy message; a
+  `lit.struct_field` per field; a `lit.alias_decl` per associated type and
+  value; and a `kgen.conformance` table of `kgen.witness` entries per
+  synthesized conformance answer and witness table, with a
+  `mojito.struct_decl` gap for the rest. `dialect_census --decls` now
+  round-trips all 2,599 of the corpus's own struct declarations exactly,
+  and no program is refused on a struct any longer (R3077).
+
 - MIR's structured regions import into and export from upstream's region
   ops (`pliron-dialect` feature): `hlcf.if`, `hlcf.loop`, `hlcf.match`,
   `hlcf.comptime_if`, `hlcf.comptime_for`, and `lit.try`, with every

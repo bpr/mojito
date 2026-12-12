@@ -39,3 +39,29 @@ fn an_instruction_without_an_op_is_refused_naming_its_entry() {
     };
     assert!(message.contains("has no dialect op until R30"), "{message}");
 }
+
+/// A program's own struct declarations cross whole: with its bodies,
+/// function declarations, and traits (R3078) set aside, each fixture
+/// round-trips byte-exact, its explicit-destroy obligation, conformances,
+/// and witness tables included.
+#[test]
+fn a_programs_struct_declarations_round_trip() {
+    for path in [
+        "assets/ok/explicit_destroy_raise_edges.mojo",
+        "assets/ok/application_struct_parameter.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let mut program = compiled.elaborated_mir().clone();
+        assert!(!program.declarations.structs.is_empty(), "{path}");
+        program.functions.clear();
+        program.declarations.functions.clear();
+        program.declarations.traits.clear();
+        let imported = program.declarations.imported.clone();
+        round_trip(&program, &|span| compiled.source_point(span), &|name| {
+            imported.clone().filter(|_| name == STD_PACKAGE)
+        })
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+}

@@ -4,7 +4,9 @@
 //! arguments are the body's entry registers, given the names `r<N>` (MLIR's
 //! result names, which `IGNORE_LOC_NAMES` ignores, as it ignores
 //! locations). A declaration rides on its body's generator; one without a
-//! body is a `kgen.extern_generator` ([`crate::kgen::decl`]). An imported
+//! body is a `kgen.extern_generator` ([`crate::kgen::decl`]). Each struct
+//! declaration is a `lit.struct_decl`, in `structs` order, before the
+//! generators ([`crate::lit::structs`]). An imported
 //! package crosses by reference: the module names it
 //! ([`LinkDependenciesAttr`]), and export reattaches it.
 //!
@@ -55,6 +57,7 @@ use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp,
 };
+use crate::lit::structs::import_struct;
 use crate::location::{Locate, arguments_location, span_location};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
@@ -81,12 +84,6 @@ pub fn import_program(
         return input_err_noloc!("a program with an invariant error does not cross: {finding}");
     }
     let declarations = &program.declarations;
-    if let Some(declaration) = declarations.structs.first() {
-        return input_err_noloc!(
-            "struct declaration `{}` has no dialect op until R3077",
-            declaration.name
-        );
-    }
     if let Some(declaration) = declarations.traits.first() {
         return input_err_noloc!(
             "trait declaration `{}` has no dialect op until R3078",
@@ -102,6 +99,10 @@ pub fn import_program(
     }
     let block = module.get_body(ctx, 0);
     let mut legaliser = Legaliser::default();
+    for declaration in &declarations.structs {
+        let op = import_struct(ctx, &mut legaliser, declaration)?;
+        op.get_operation().insert_at_back(block, ctx);
+    }
     let declared: HashMap<&str, &FunctionDeclaration> = declarations
         .functions
         .iter()

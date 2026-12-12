@@ -9,8 +9,10 @@
 //! parameter lists ([`pog`]). A function body is a `kgen.generator` and a
 //! bodiless declaration a `kgen.extern.generator` ([`ops`]), whose
 //! signatures [`decl`] builds from MIR's declarations; a program's module
-//! names its imported package ([`module`]).
+//! names its imported package ([`module`]). A struct's conformance tables
+//! are `kgen.conformance` and `kgen.witness` ([`conformance`]).
 
+pub mod conformance;
 pub mod constant;
 pub mod decl;
 pub mod func;

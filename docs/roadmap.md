@@ -923,27 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3077 MIR struct declarations do not round-trip through Pliron**
-
-  The program importer refuses any program that declares a struct, so
-  1320 of the corpus's fixtures stop there before their bodies
-  (`dialect_census --round-trip`).
-  - Upstream declares a struct with `lit.struct.decl` (the name,
-    `params`, `transparentWrapper`, the register-passable `convention`,
-    and the explicit-destroy `linearTypeErrorMsg`), its fields with
-    `lit.struct.field`, and its associated types and values with
-    `lit.alias.decl`. After `LowerLIT` it is a `kgen.struct.generator` with
-    `kgen.conformance` and `kgen.witness`.
-  - A `mojito.struct_decl` gap holds what `MirStructDeclaration` keeps
-    beyond those: `module`, `declared`, `members`, the explicit
-    destructors, the provided defaults, the explicit-destroy `declared`
-    flag and fields, and the parameterized associated members.
-  - Probe: `dialect_census --decls --round-trip`, whose refusal
-    `struct declaration … has no dialect op until R3077` is gone and whose
-    `--decls` table gains a struct row with no mismatch.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3078 MIR trait declarations do not round-trip through Pliron**
 
   The program importer refuses any program that declares a trait: 172

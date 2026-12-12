@@ -5,7 +5,9 @@
 //! maps the MIR types to and from `TyKind`, and [`crate::kgen::param`] the
 //! meta-types to and from `MetaTy`. The attributes ([`BodyAttr`],
 //! [`FnDeclAttr`], [`SpanAttr`]) are what a `kgen.generator` and a
-//! location carry beyond upstream's slots ([`crate::import`]).
+//! location carry beyond upstream's slots ([`crate::import`]), and
+//! [`StructDeclAttr`] and [`ConditionsAttr`] what a `lit.struct_decl` and
+//! its `kgen.conformance` tables carry beyond theirs ([`crate::lit::structs`]).
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -14,7 +16,8 @@ use pliron::derive::{
 use pliron::location::Location;
 use pliron::r#type::TypeHandle;
 
-use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::kgen::param::{ParamKey, PayloadBinder};
+use crate::kgen::pog::{ConstraintKey, OptionalNumber, OptionalType};
 
 pliron::dict_key!(
     /// The key of a `kgen.generator`'s or `kgen.extern.generator`'s MIR
@@ -33,6 +36,12 @@ pliron::dict_key!(
     /// declares the function.
     ATTR_KEY_MOJITO_FN_DECL,
     "mojito_fn_decl"
+);
+
+pliron::dict_key!(
+    /// The key of a `lit.struct_decl`'s [`StructDeclAttr`].
+    ATTR_KEY_MOJITO_STRUCT_DECL,
+    "mojito_struct_decl"
 );
 
 pliron::dict_key!(
@@ -284,6 +293,129 @@ pub struct FnDeclAttr {
     pub reference_binders: Vec<OptionalNumber>,
     pub enclosing: OptionalName,
     pub region_binders: TypeHandle,
+}
+
+/// `mojito.struct_decl`: what a MIR struct declaration keeps beyond its
+/// `lit.struct_decl`'s slots and body.
+///
+/// - `module`: the declaring module's dotted path, which upstream's
+///   `lit.file_module` nesting gives.
+/// - `declared`: each declared conformance's conditions, one list per
+///   `canonicalTrait` symbol, where upstream's `!lit.trait` holds one
+///   constraint per symbol.
+/// - `members`: the member table, where upstream nests the member
+///   functions in the declaration.
+/// - `explicit_destructors`, `explicit_destroy_declared`, and
+///   `explicit_destroy_fields`: the explicit-destroy facts beyond
+///   `linearTypeErrorMsg`, each map sorted by key.
+/// - `provided_defaults`: the inherited defaults an own member provides,
+///   the stubs upstream declares and drops.
+/// - `parameterized_associated_types` and
+///   `parameterized_associated_values`: the associated members with
+///   parameters of their own, which no `lit.alias_decl` holds.
+#[pliron_attr(
+    name = "mojito.struct_decl",
+    format = "`<` $module `, [` vec($declared, CharSpace(`,`)) `], [` vec($members, CharSpace(`,`)) `], [` vec($explicit_destructors, CharSpace(`,`)) `], ` $explicit_destroy_declared `, [` vec($explicit_destroy_fields, CharSpace(`,`)) `], [` vec($provided_defaults, CharSpace(`,`)) `], [` vec($parameterized_associated_types, CharSpace(`,`)) `], [` vec($parameterized_associated_values, CharSpace(`,`)) `]>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct StructDeclAttr {
+    pub module: String,
+    pub declared: Vec<Conditions>,
+    pub members: Vec<PayloadMember>,
+    pub explicit_destructors: Vec<PayloadDestructor>,
+    pub explicit_destroy_declared: bool,
+    pub explicit_destroy_fields: Vec<PayloadObligatedField>,
+    pub provided_defaults: Vec<PayloadProvidedDefault>,
+    pub parameterized_associated_types: Vec<PayloadAssociatedType>,
+    pub parameterized_associated_values: Vec<PayloadAssociatedValue>,
+}
+
+/// `mojito.conditions<[…]>`: a `kgen.conformance`'s conditions, any of
+/// which the struct's arguments satisfy for it to conform. Upstream's
+/// `constraint` is one `#kgen.constraint`.
+#[pliron_attr(
+    name = "mojito.conditions",
+    format = "`<[` vec($0, CharSpace(`,`)) `]>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct ConditionsAttr(pub Vec<ConstraintKey>);
+
+/// One declared conformance's conditions.
+#[format("`[` vec($conditions, CharSpace(`,`)) `]`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct Conditions {
+    pub conditions: Vec<ConstraintKey>,
+}
+
+/// One member table entry: its key and the symbol of the function that
+/// is it.
+#[format("`<` $member `, ` $symbol `>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct PayloadMember {
+    pub member: String,
+    pub symbol: String,
+}
+
+/// A named destructor and whether it raises.
+#[format("`<` $name `, ` $raises `>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct PayloadDestructor {
+    pub name: String,
+    pub raises: bool,
+}
+
+/// A field whose type carries its own explicit-destroy obligation, and
+/// that type's struct.
+#[format("`<` $field `, ` $owner `>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct PayloadObligatedField {
+    pub field: String,
+    pub owner: String,
+}
+
+/// An inherited default an own member provides: its method name and
+/// declared arity.
+#[format("`<` $name `, ` $arity `>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct PayloadProvidedDefault {
+    pub name: String,
+    pub arity: u64,
+}
+
+/// An associated type with parameters of its own: its parameters, in
+/// declaration order, and its template.
+#[format("`<` $name `, [` vec($params, CharSpace(`,`)) `], ` $template `>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct PayloadAssociatedType {
+    pub name: String,
+    pub params: Vec<PayloadAssociatedParameter>,
+    pub template: TypeHandle,
+}
+
+/// One parameter of a [`PayloadAssociatedType`], keyed as its template
+/// names it.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub enum PayloadAssociatedParameter {
+    Type(PayloadBinder),
+    Value(PayloadBinder),
+    Origin(u32),
+}
+
+/// A compile-time value member with parameters of its own: its
+/// parameters, a `!kgen.generator` over `kgen.none`, and its body.
+#[format("`<` $name `, ` $params `, ` $body `>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct PayloadAssociatedValue {
+    pub name: String,
+    pub params: TypeHandle,
+    pub body: ParamKey,
 }
 
 /// An optional symbol.

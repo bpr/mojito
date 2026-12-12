@@ -37,7 +37,9 @@
 //! `Debug` text, counting `ok`, `refused`, or `mismatch` per declaration
 //! kind. It does the same for every body's header (the body with its
 //! block emptied to a bare `return`), as a one-generator module with its
-//! declaration, compared field by field.
+//! declaration, compared field by field, and for every struct declaration
+//! the program itself declares, as a one-struct module compared by its
+//! disassembled text.
 //!
 //! `--round-trip`, in the same build, runs the whole-program round trip
 //! (`mojito_dialect::round_trip`) per fixture and counts each outcome: a
@@ -1395,10 +1397,82 @@ fn round_trip_decls(census: &mut Census, program: &MirProgram) {
                 .push(format!("{label} {kind}: {message}"));
         }
     }
+    round_trip_structs(census, program);
 }
 
 #[cfg(not(feature = "pliron-dialect"))]
 fn round_trip_decls(_: &mut Census, _: &MirProgram) {}
+
+/// Import each struct declaration the program itself declares as a
+/// one-struct module and export it back, compared by its disassembled
+/// text, which sorts its maps.
+#[cfg(feature = "pliron-dialect")]
+fn round_trip_structs(census: &mut Census, program: &MirProgram) {
+    use mojito::dialect::export::export_program;
+    use mojito::dialect::import::import_program;
+    use mojito::dialect::pliron::op::Op;
+    use mojito::mir::MirDeclarations;
+    use mojito::mir::text::disassemble;
+    use mojito::param_expr::ParamContext;
+
+    let params = ParamContext::detached();
+    let alone = |structs| MirProgram {
+        functions: Vec::new(),
+        declarations: MirDeclarations {
+            structs,
+            ..MirDeclarations::default()
+        },
+        invariant_errors: Vec::new(),
+    };
+    for declaration in &program.declarations.structs {
+        let kind = if declaration.param_decls.is_empty() {
+            "struct"
+        } else {
+            "generic struct"
+        };
+        let name = &declaration.name;
+        let single = alone(vec![declaration.clone()]);
+        let mut ctx = mojito::dialect::pliron::context::Context::new();
+        let outcome = mojito::dialect::register(&mut ctx)
+            .and_then(|()| import_program(&mut ctx, &single, &|_| None))
+            .and_then(|module| {
+                mojito::dialect::pliron::operation::verify_operation(module.get_operation(), &ctx)
+                    .map(|()| module)
+            })
+            .and_then(|module| export_program(&ctx, &params, module, &|_| None))
+            .map_err(|error| format!("`{name}`: {}", error.err))
+            .and_then(|exported| {
+                let text = |program: &MirProgram| {
+                    disassemble(program).map_err(|error| format!("`{name}`: {error}"))
+                };
+                let (before, after) = (text(&single)?, text(&exported)?);
+                match before
+                    .lines()
+                    .zip(after.lines())
+                    .find(|(left, right)| left != right)
+                {
+                    None if before == after => Ok(()),
+                    found => {
+                        let (left, right) = found.unwrap_or_default();
+                        Err(format!("`{name}` exported as `{right}` for `{left}`"))
+                    }
+                }
+            });
+        let label = match &outcome {
+            Ok(()) => "ok",
+            Err(message) if message.contains(" exported as ") => "mismatch",
+            Err(_) => "refused",
+        };
+        census.add("decl_round_trip", format!("{label}: {kind}"));
+        if let Err(message) = outcome
+            && census.decl_failures.len() < 6
+        {
+            census
+                .decl_failures
+                .push(format!("{label} {kind}: {message}"));
+        }
+    }
+}
 
 /// Import each body's header (the body with its block emptied to a bare
 /// `return`) with its declaration as a one-generator module and export it

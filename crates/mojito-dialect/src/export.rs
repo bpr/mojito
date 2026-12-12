@@ -54,6 +54,7 @@ use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp, try_label,
 };
+use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::location::{RegSpan, argument_spans, location_span};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
@@ -82,6 +83,10 @@ pub fn export_program(
             let (name, function, declaration) = export_function(ctx, params, generator)?;
             functions.push((name, function));
             declarations.functions.extend(declaration);
+        } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
+            declarations
+                .structs
+                .push(export_struct(ctx, params, structure)?);
         } else if let Some(extern_generator) = Operation::get_op::<ExternGeneratorOp>(op, ctx) {
             let signature = Signature::of(ctx, op)?;
             let Some(extra) = declaration_extra(ctx, extern_generator.get_operation()) else {
@@ -94,7 +99,7 @@ pub fn export_program(
                 .functions
                 .push(export_declaration(ctx, params, &signature, &extra)?);
         } else {
-            return input_err_noloc!("a program's module holds generators alone");
+            return input_err_noloc!("a program's module holds generators and structs alone");
         }
     }
     declarations.collectors = CollectorParams::of(|name| {

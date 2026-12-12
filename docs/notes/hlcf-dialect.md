@@ -116,7 +116,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Builtin `index` | R3066 (landed 2026-12-11) | Pliron's `builtin.index` on the owner's branch `builtin-index-type`, and `TyKind::Index` on it. |
 | Typed parameter attribute | R3067 (landed 2026-12-11) | A canonical `MetaTy`, `mojito` gap types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`; the untyped constants and the aggregates' upstream structs are filed as R3073 and R3074. |
 | Module, functions, declarations | R3048 (landed 2026-12-11) | `kgen.generator`, `kgen.extern_generator`, and `hlcf.return`; function declarations as generator signatures; locations from MIR spans; the closed registry; the importer, exporter, and round-trip driver, green on `benchmarks/compile/empty.mojo` (§Module and functions). |
-| Struct declarations | R3077 | `lit.struct.decl`, its fields and aliases, and the witness tables. |
+| Struct declarations | R3077 (landed 2026-12-11) | `lit.struct_decl`, its `lit.struct_field`s and `lit.alias_decl`s, and its `kgen.conformance` tables of `kgen.witness` entries (§Struct declarations). |
 | Trait declarations | R3078 | `lit.trait.decl` and its `lit.fn` requirements. |
 | Region ops | R3049 (landed 2026-12-11) | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, `lit.try`, and their terminators, with upstream's control-flow interfaces and verifier (§Region ops). |
 | Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
@@ -231,6 +231,19 @@ generators hold more (§Module and functions):
   argument. A Pliron-side item.
 - **The link dependency.** Upstream hangs `#kgen<link.dependencies>` on
   `lit.package`; the module carries it as `dependencies`.
+- **Struct declarations** (§Struct declarations). `mojito.struct_decl`
+  holds the declaring module's path (upstream's `lit.file_module`
+  nesting), each declared conformance's condition list (upstream's
+  `!lit.trait` holds one constraint per symbol), the member table
+  (upstream nests the member functions), the named destructors and the
+  explicit-destroy `declared` flag and obligated fields, the provided
+  defaults (the stubs upstream declares and drops), and the associated
+  members with parameters of their own. A `kgen.conformance`'s
+  `constraint` is `mojito.conditions`, the synthesized answer's
+  disjunction, absent on a table MIR synthesized no answer for, and its
+  trait and witnesses are MIR's strings; upstream nests the tables in the
+  `kgen.struct.generator` `LowerLIT` makes, where MIR's declaration holds
+  them beside its declared form.
 - **Region ops** (§Region ops). Conditions typed `Bool` or `i1`, where
   upstream's are `!kgen.scalar<bool>` (R3079); `loop<N>` labels on source
   loops, which upstream leaves unlabelled (R3080); `lit.error_return`
@@ -818,8 +831,8 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   no dialect op until R3052``), and a form `elaborated_mir`'s own bodies
   never hold as such. It found MIR's `INSTRUCTION_MNEMONICS` missing
   `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
-- **Refusals before text.** Import refuses an invariant error, a struct
-  (R3077) or trait (R3078) declaration, a slot-form body (`lower-memory`'s
+- **Refusals before text.** Import refuses an invariant error, a trait
+  (R3078) declaration, a slot-form body (`lower-memory`'s
   input), unbound calls or uncleaned splices, and an operand no
   instruction defines (R1263).
 
@@ -834,6 +847,40 @@ is refused by name: 1320 on a struct declaration (R3077), 7 on a trait
 declaration (R3078), and the rest on their first instruction's family
 (612 on `const`, R3053). `tests/dialect_test.rs` pins the two green inputs
 and a refusal.
+
+## Struct declarations
+
+R3077 landed the struct declaration (`crates/mojito-dialect`:
+`lit::structs`, `kgen::conformance`). The module holds one
+`lit.struct_decl` per own declaration, in `structs` order, before the
+generators.
+
+| Op | Upstream | Holds |
+|---|---|---|
+| `lit.struct_decl` | `LIT_StructDeclOp` | `sym_name` (legalised) and `mojito_symbol`; `params`, the parameter declarations as a `!kgen.generator` over `kgen.none`; `canonicalTrait`, the `!lit.trait` of the declared conformances in order; `convention` (`lit.type_convention<RegisterPassable>` or `<MemoryOnly>`); `transparentWrapper`; `linearTypeErrorMsg`, the explicit-destroy message; `mojito_struct_decl` |
+| `lit.struct_field` | `LIT_StructFieldOp` | `name`, `type` |
+| `lit.alias_decl` | `LIT_AliasDeclOp` | `paramDecl` (`#kgen.param_decl`, the member's spelling and meta-type) and `value`: a type for an associated type, a `kgen.param_expr` for an associated value |
+| `kgen.conformance` | `KGEN_ConformanceOp` | `traitSymbol`, and `constraint` when MIR synthesized an answer for the trait; its body the witnesses |
+| `kgen.witness` | `KGEN_WitnessOp` | `mojito_symbol`, the requirement's dispatch symbol, and `value`, the member's symbol |
+
+The body holds the fields in order, then the associated types and values
+(each sorted by member), then one table per synthesized answer in its
+order (`LIFECYCLE_TRAITS`'), holding its trait's witness table, then one
+per remaining witness table. Export sorts the witness tables by trait,
+as the checker does. Import refuses a declaration answering a trait
+twice, with unsorted witness tables, or with an empty witness table for
+a trait it answers, since export would not give any back; none occurs
+in the corpus. Each op verifies its parent and slots, with a
+malformed-op test.
+
+On 2026-12-11, `dialect_census --decls --round-trip` round-tripped all
+2,599 own struct declarations of the 2085 counted fixtures exactly (1386
+in 877 fixtures without parameters, 1213 in 751 generic), each a
+one-struct module compared by disassembled text, which sorts the maps.
+The whole-program round trip now refuses no fixture on a struct: 130
+stop on a trait declaration (R3078) and the rest on their first
+instruction's family (1148 on `const`, R3053). `tests/dialect_test.rs`
+pins two fixtures' struct declarations through `Compiler`.
 
 ## Region ops
 

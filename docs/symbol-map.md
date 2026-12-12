@@ -2725,8 +2725,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   uniqued contract origin `SigKey`). A program crosses as a
   `builtin.module`: `import::{import_program, MODULE_NAME, STD_PACKAGE,
   register_name}` and `export::{export_program, value_register, Packages}`
-  map a `MirProgram` to and from one, each body a `kgen.generator` and
-  each bodiless declaration a `kgen.extern_generator`
+  map a `MirProgram` to and from one, each struct declaration a
+  `lit.struct_decl`, each body a `kgen.generator`, and each bodiless
+  declaration a `kgen.extern_generator`
   (`kgen::ops::{GeneratorOp, ExternGeneratorOp, Signature,
   signature_func, function_type}`), the imported package named by
   `kgen::module::LinkDependenciesAttr`. A body's structured regions are
@@ -2750,8 +2751,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   generator's signature (`funcTypeGenerator`, `inlineLevel`) and the
   `mojito.fn_decl` gap; `kgen::pog::{ArgDefaultPayload,
   import_arg_default, export_arg_default}` holds an argument default and
-  `ConstraintOwner` a function-level `where` clause. The `mojito` module
-  holds the body, declaration, and region gaps (`BodyAttr`, `FnDeclAttr`,
+  `ConstraintOwner` a function-level `where` clause.
+  `lit::structs::{StructDeclOp, StructFieldOp, AliasDeclOp,
+  TypeConventionAttr, import_struct, export_struct}` maps a
+  `StructDeclaration` to and from its `lit.struct_decl`, whose
+  conformance tables are `kgen::conformance::{ConformanceOp, WitnessOp}`.
+  The `mojito` module holds the body, declaration, struct, and region gaps
+  (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `SpanAttr`, `TryErrorSlotsAttr`, `ATTR_KEY_MOJITO_NEXT_VALUE`),
   `location::{span_location, location_span,
   arguments_location, argument_spans}` maps MIR spans to and from

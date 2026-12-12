@@ -34,6 +34,31 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         entry: "R3048",
     },
     DialectOp {
+        name: "lit.struct_decl",
+        form: "a struct declaration",
+        entry: "R3077",
+    },
+    DialectOp {
+        name: "lit.struct_field",
+        form: "a struct declaration's field",
+        entry: "R3077",
+    },
+    DialectOp {
+        name: "lit.alias_decl",
+        form: "a struct declaration's associated type or value",
+        entry: "R3077",
+    },
+    DialectOp {
+        name: "kgen.conformance",
+        form: "a struct's synthesized conformance answer and witness table for one trait",
+        entry: "R3077",
+    },
+    DialectOp {
+        name: "kgen.witness",
+        form: "one witness table entry",
+        entry: "R3077",
+    },
+    DialectOp {
         name: "hlcf.if",
         form: "`if`",
         entry: "R3049",

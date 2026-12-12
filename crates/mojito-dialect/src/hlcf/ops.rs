@@ -73,7 +73,8 @@ pliron::dict_key!(
     "getNextIter"
 );
 pliron::dict_key!(
-    /// The key of an `hlcf.comptime_for`'s binder ([`ParamDeclAttr`]).
+    /// The key of an `hlcf.comptime_for`'s binder and of a `lit.alias_decl`'s
+    /// member ([`ParamDeclAttr`]).
     ATTR_KEY_PARAM_DECL,
     "paramDecl"
 );

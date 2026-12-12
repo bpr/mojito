@@ -1,0 +1,929 @@
+//! Upstream LIT's struct declaration (`LITOps.td`): `lit.struct_decl`, its
+//! `lit.struct_field`s, and its `lit.alias_decl`s, with MIR's struct
+//! declaration mapped onto them.
+//!
+//! A declaration crosses as upstream's slots wherever one holds it:
+//!
+//! - `sym_name` (legalised) and the `mojito_symbol` string, as a
+//!   generator's.
+//! - `params`, its parameter declarations as the input list of a
+//!   `!kgen.generator` over `kgen.none`, as a function declaration's region
+//!   binders cross.
+//! - `canonicalTrait`, the `!lit.trait` of its declared conformances, in
+//!   declaration order.
+//! - `convention`, `register_passable` or `memory_only`
+//!   ([`TypeConventionAttr`]); MIR keeps no trivial register-passability.
+//! - `transparentWrapper`, a unit attribute present exactly when set.
+//! - `linearTypeErrorMsg`, the explicit-destroy message, present exactly
+//!   when the struct has the obligation.
+//! - The body: a `lit.struct_field` per field, in order; a
+//!   `lit.alias_decl` per associated type (its value a type) and then per
+//!   associated value (its value a `kgen.param_expr`), each sorted by
+//!   member; and a `kgen.conformance` per synthesized answer, in its
+//!   order, holding its trait's witness table, then one per remaining
+//!   witness table ([`crate::kgen::conformance`]). Export sorts the witness
+//!   tables by trait, as the checker does.
+//!
+//! What has no upstream slot is the `mojito.struct_decl` gap
+//! ([`StructDeclAttr`]). Import refuses, by name, a declaration that
+//! answers a trait twice, whose witness tables are not sorted strictly by
+//! trait, or that synthesizes an answer for a trait whose witness table is
+//! empty, since export would not give any of them back.
+
+use std::collections::HashMap;
+
+use pliron::basic_block::BasicBlock;
+use pliron::builtin::attributes::{StringAttr, TypeAttr, UnitAttr};
+use pliron::builtin::op_interfaces::{
+    IsolatedFromAboveInterface, NOpdsInterface, NRegionsInterface, NResultsInterface,
+    NoTerminatorInterface, OneRegionInterface, SingleBlockRegionInterface, SymbolOpInterface,
+    SymbolTableInterface,
+};
+use pliron::builtin::ops::ModuleOp;
+use pliron::common_traits::Verify;
+use pliron::context::{Context, Ptr};
+use pliron::derive::{
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
+};
+use pliron::identifier::Legaliser;
+use pliron::input_err_noloc;
+use pliron::linked_list::ContainsLinkedList;
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
+use pliron::verify_err;
+
+use mojito_checked::checked::StructConformance;
+use mojito_checked::declaration::{
+    AssociatedParameter, ExplicitDestroyObligation, ParameterizedAssociatedType,
+    ParameterizedAssociatedValue, StructDeclaration, StructMember, Witness, WitnessTable,
+};
+use mojito_types::origin::OriginParamId;
+use mojito_types::param_expr::ParamContext;
+use mojito_types::types::ParamDecl;
+
+use super::types::TraitType;
+use crate::hlcf::ops::ATTR_KEY_PARAM_DECL;
+use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_is, string};
+use crate::kgen::func::{export_generator, import_generator};
+use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder, export_param, import_param};
+use crate::kgen::pog::{export_constraint, import_constraint};
+use crate::kgen::types::{GeneratorType, NoneType, TypeType};
+use crate::mojito::{
+    ATTR_KEY_MOJITO_STRUCT_DECL, ATTR_KEY_MOJITO_SYMBOL, Conditions, ConditionsAttr,
+    PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue, PayloadDestructor,
+    PayloadMember, PayloadObligatedField, PayloadProvidedDefault, StructDeclAttr,
+};
+use crate::types::{export_type, import_type, read};
+
+pliron::dict_key!(
+    /// The key of a `lit.struct_decl`'s parameter declarations.
+    ATTR_KEY_PARAMS,
+    "params"
+);
+pliron::dict_key!(
+    /// The key of a `lit.struct_decl`'s declared conformances.
+    ATTR_KEY_CANONICAL_TRAIT,
+    "canonicalTrait"
+);
+pliron::dict_key!(
+    /// The key of a `lit.struct_decl`'s [`TypeConventionAttr`].
+    ATTR_KEY_CONVENTION,
+    "convention"
+);
+pliron::dict_key!(
+    /// The key of a `lit.struct_decl`'s transparent-wrapper unit.
+    ATTR_KEY_TRANSPARENT_WRAPPER,
+    "transparentWrapper"
+);
+pliron::dict_key!(
+    /// The key of a `lit.struct_decl`'s explicit-destroy message.
+    ATTR_KEY_LINEAR_TYPE_ERROR_MSG,
+    "linearTypeErrorMsg"
+);
+pliron::dict_key!(
+    /// The key of a `lit.struct_field`'s name, a string.
+    ATTR_KEY_NAME,
+    "name"
+);
+pliron::dict_key!(
+    /// The key of a `lit.struct_field`'s type.
+    ATTR_KEY_TYPE,
+    "type"
+);
+
+/// `lit.struct_decl`: a struct declaration, its body its fields, its
+/// associated members, and its conformance tables.
+#[pliron_op(
+    name = "lit.struct_decl",
+    format,
+    interfaces = [
+        OneRegionInterface,
+        SingleBlockRegionInterface,
+        NoTerminatorInterface,
+        SymbolOpInterface,
+        SymbolTableInterface,
+        IsolatedFromAboveInterface,
+        NOpdsInterface<0>,
+        NResultsInterface<0>
+    ],
+)]
+pub struct StructDeclOp;
+
+impl StructDeclOp {
+    /// The MIR symbol the declaration carries.
+    pub fn symbol(&self, ctx: &Context) -> Option<String> {
+        string(ctx, self.get_operation(), &ATTR_KEY_MOJITO_SYMBOL)
+    }
+
+    /// The body's one block.
+    pub fn body(&self, ctx: &Context) -> Ptr<BasicBlock> {
+        self.get_body(ctx, 0)
+    }
+}
+
+impl Verify for StructDeclOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let op = self.get_operation();
+        if !parent_is::<ModuleOp>(ctx, op) {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl` sits in a `builtin.module`"
+            );
+        }
+        if self.symbol(ctx).is_none() {
+            return verify_err!(self.loc(ctx), "a `lit.struct_decl` carries its MIR symbol");
+        }
+        let attributes = &op.deref(ctx).attributes;
+        let params = type_attr(ctx, op, &ATTR_KEY_PARAMS)
+            .and_then(|handle| read::<GeneratorType>(ctx, handle))
+            .filter(|generator| read::<NoneType>(ctx, generator.body).is_some());
+        if params.is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl`'s `params` are a `!kgen.generator` over `kgen.none`"
+            );
+        }
+        let Some(TraitType(declared)) = type_attr(ctx, op, &ATTR_KEY_CANONICAL_TRAIT)
+            .and_then(|handle| read::<TraitType>(ctx, handle))
+        else {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl`'s `canonicalTrait` is a `!lit.trait`"
+            );
+        };
+        if attributes
+            .get::<TypeConventionAttr>(&ATTR_KEY_CONVENTION)
+            .is_none()
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl` carries its `convention`"
+            );
+        }
+        let Some(extra) = attributes.get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL) else {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl` carries its `mojito.struct_decl`"
+            );
+        };
+        if extra.declared.len() != declared.len() {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl` holds one condition list per `canonicalTrait` symbol"
+            );
+        }
+        let has_message = attributes
+            .get::<StringAttr>(&ATTR_KEY_LINEAR_TYPE_ERROR_MSG)
+            .is_some();
+        if !has_message
+            && (extra.explicit_destroy_declared || !extra.explicit_destroy_fields.is_empty())
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl` without a `linearTypeErrorMsg` has no explicit-destroy facts"
+            );
+        }
+        let block = self.body(ctx);
+        if block.deref(ctx).iter(ctx).any(|inner| {
+            !Operation::is_op::<StructFieldOp>(inner, ctx)
+                && !Operation::is_op::<AliasDeclOp>(inner, ctx)
+                && !Operation::is_op::<ConformanceOp>(inner, ctx)
+        }) {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl` holds fields, alias declarations, and conformance tables alone"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `lit.struct_field`: one field's name and type.
+#[pliron_op(
+    name = "lit.struct_field",
+    format,
+    interfaces = [NRegionsInterface<0>, NOpdsInterface<0>, NResultsInterface<0>],
+)]
+pub struct StructFieldOp;
+
+impl StructFieldOp {
+    /// The field `name` of type `ty`.
+    pub fn new(ctx: &mut Context, name: &str, ty: TypeHandle) -> Self {
+        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 0);
+        let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_NAME.clone(), StringAttr::new(name.to_string()));
+        attributes.set(ATTR_KEY_TYPE.clone(), TypeAttr::new(ty));
+        op
+    }
+
+    /// The field's name and type.
+    pub fn field(&self, ctx: &Context) -> Option<(String, TypeHandle)> {
+        let op = self.get_operation();
+        Some((
+            string(ctx, op, &ATTR_KEY_NAME)?,
+            type_attr(ctx, op, &ATTR_KEY_TYPE)?,
+        ))
+    }
+}
+
+impl Verify for StructFieldOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        if !parent_is::<StructDeclOp>(ctx, self.get_operation()) {
+            return verify_err!(self.loc(ctx), "a `lit.struct_field` sits in a struct");
+        }
+        if self.field(ctx).is_none() {
+            return verify_err!(self.loc(ctx), "a `lit.struct_field` has a name and a type");
+        }
+        Ok(())
+    }
+}
+
+/// `lit.alias_decl`: an associated member, its `paramDecl` its name and
+/// meta-type, its `value` a type (an associated type) or a
+/// `kgen.param_expr` (an associated value).
+#[pliron_op(
+    name = "lit.alias_decl",
+    format,
+    interfaces = [NRegionsInterface<0>, NOpdsInterface<0>, NResultsInterface<0>],
+)]
+pub struct AliasDeclOp;
+
+impl AliasDeclOp {
+    /// The declaration's binder and meta-type.
+    pub fn param_decl(&self, ctx: &Context) -> Option<ParamDeclAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<ParamDeclAttr>(&ATTR_KEY_PARAM_DECL)
+            .cloned()
+    }
+
+    /// The value, when it is a type.
+    pub fn type_value(&self, ctx: &Context) -> Option<TypeHandle> {
+        type_attr(ctx, self.get_operation(), &ATTR_KEY_VALUE)
+    }
+
+    /// The value, when it is a parameter expression.
+    pub fn param_value(&self, ctx: &Context) -> Option<ParamAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<ParamAttr>(&ATTR_KEY_VALUE)
+            .cloned()
+    }
+
+    fn new(ctx: &mut Context, decl: ParamDeclAttr, value: AliasValue) -> Self {
+        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 0);
+        let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_PARAM_DECL.clone(), decl);
+        match value {
+            AliasValue::Type(ty) => attributes.set(ATTR_KEY_VALUE.clone(), TypeAttr::new(ty)),
+            AliasValue::Param(param) => attributes.set(ATTR_KEY_VALUE.clone(), param),
+        }
+        op
+    }
+}
+
+impl Verify for AliasDeclOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        if !parent_is::<StructDeclOp>(ctx, self.get_operation()) {
+            return verify_err!(self.loc(ctx), "a `lit.alias_decl` sits in a struct");
+        }
+        let Some(decl) = self.param_decl(ctx) else {
+            return verify_err!(self.loc(ctx), "a `lit.alias_decl` carries its `paramDecl`");
+        };
+        let typed = match (self.type_value(ctx), self.param_value(ctx)) {
+            (Some(_), None) => read::<TypeType>(ctx, decl.ty).is_some(),
+            (None, Some(param)) => param.payload(ctx).ty == decl.ty,
+            _ => false,
+        };
+        if !typed {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.alias_decl`'s value is a type or a parameter expression of its declared type"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `lit.type_convention<…>`: upstream's `TypeConvention`, whether a struct
+/// is register-passable.
+#[pliron_attr(name = "lit.type_convention", format = "`<` $0 `>`", verifier = "succ")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct TypeConventionAttr(pub TypeConvention);
+
+/// Upstream's `TypeConvention` cases.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
+pub enum TypeConvention {
+    /// `memory_only`.
+    MemoryOnly,
+    /// `register_passable`.
+    RegisterPassable,
+    /// `register_passable_trivial`.
+    RegisterPassableTrivial,
+    /// `unspecified`.
+    Unspecified,
+}
+
+/// The `lit.struct_decl` standing for `declaration`, its symbol legalised
+/// by `legaliser`. A shape export would not give back is refused by name.
+pub fn import_struct(
+    ctx: &mut Context,
+    legaliser: &mut Legaliser,
+    declaration: &StructDeclaration,
+) -> Result<StructDeclOp> {
+    let name = &declaration.name;
+    let params = import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?;
+    let canonical = TraitType::get(
+        ctx,
+        declaration
+            .declared
+            .iter()
+            .map(|row| row.trait_name.clone())
+            .collect(),
+    )
+    .into();
+    let extra = struct_extra(ctx, declaration)?;
+    let tables = conformance_tables(name, &declaration.conformances, &declaration.witness_tables)?;
+    let op = Operation::new_op::<StructDeclOp>(ctx, vec![], vec![], vec![], 1);
+    op.set_symbol_name(ctx, legaliser.legalise(name));
+    {
+        let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
+        attributes.set(
+            ATTR_KEY_MOJITO_SYMBOL.clone(),
+            StringAttr::new(name.clone()),
+        );
+        attributes.set(ATTR_KEY_PARAMS.clone(), TypeAttr::new(params));
+        attributes.set(ATTR_KEY_CANONICAL_TRAIT.clone(), TypeAttr::new(canonical));
+        attributes.set(
+            ATTR_KEY_CONVENTION.clone(),
+            TypeConventionAttr(if declaration.register_passable {
+                TypeConvention::RegisterPassable
+            } else {
+                TypeConvention::MemoryOnly
+            }),
+        );
+        if declaration.transparent_wrapper {
+            attributes.set(ATTR_KEY_TRANSPARENT_WRAPPER.clone(), UnitAttr::new());
+        }
+        if let Some(obligation) = &declaration.explicit_destroy {
+            attributes.set(
+                ATTR_KEY_LINEAR_TYPE_ERROR_MSG.clone(),
+                StringAttr::new(obligation.message.clone()),
+            );
+        }
+        attributes.set(ATTR_KEY_MOJITO_STRUCT_DECL.clone(), extra);
+    }
+    let block = BasicBlock::new(ctx, None, vec![]);
+    block.insert_at_front(op.get_region(ctx), ctx);
+    let mut ops = Vec::new();
+    for (field, ty) in &declaration.fields {
+        let ty = import_type(ctx, ty)?;
+        ops.push(StructFieldOp::new(ctx, field, ty).get_operation());
+    }
+    for (index, (member, ty)) in declaration.associated_types.iter().enumerate() {
+        let decl = ParamDeclAttr {
+            binder: member_binder(name, index, member),
+            ty: TypeType::get(ctx).into(),
+        };
+        let ty = import_type(ctx, ty)?;
+        ops.push(AliasDeclOp::new(ctx, decl, AliasValue::Type(ty)).get_operation());
+    }
+    let types = declaration.associated_types.len();
+    for (index, (member, value)) in declaration.associated_values.iter().enumerate() {
+        let value = import_param(ctx, value)?;
+        let decl = ParamDeclAttr {
+            binder: member_binder(name, types + index, member),
+            ty: value.payload(ctx).ty,
+        };
+        ops.push(AliasDeclOp::new(ctx, decl, AliasValue::Param(value)).get_operation());
+    }
+    for table in tables {
+        let conditions = table
+            .conditions
+            .map(|conditions| import_conditions(ctx, conditions).map(ConditionsAttr))
+            .transpose()?;
+        let conformance = ConformanceOp::new(ctx, table.trait_name, conditions);
+        let into = conformance.get_body(ctx, 0);
+        for witness in table.witnesses {
+            WitnessOp::new(ctx, &witness.requirement, &witness.member)
+                .get_operation()
+                .insert_at_back(into, ctx);
+        }
+        ops.push(conformance.get_operation());
+    }
+    for inner in ops {
+        inner.insert_at_back(block, ctx);
+    }
+    Ok(op)
+}
+
+/// The struct declaration `op` stands for, its expressions into `params`.
+pub fn export_struct(
+    ctx: &Context,
+    params: &ParamContext,
+    op: StructDeclOp,
+) -> Result<StructDeclaration> {
+    let operation = op.get_operation();
+    let Some(name) = op.symbol(ctx) else {
+        return input_err_noloc!("a `lit.struct_decl` carries its MIR symbol");
+    };
+    let Some(extra) = operation
+        .deref(ctx)
+        .attributes
+        .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)
+        .cloned()
+    else {
+        return input_err_noloc!("struct `{name}` carries its `mojito.struct_decl`");
+    };
+    let Some(generator) = type_attr(ctx, operation, &ATTR_KEY_PARAMS)
+        .and_then(|handle| read::<GeneratorType>(ctx, handle))
+    else {
+        return input_err_noloc!("struct `{name}`'s `params` are a `!kgen.generator`");
+    };
+    let param_decls = export_generator(ctx, params, &generator)?;
+    let Some(TraitType(traits)) = type_attr(ctx, operation, &ATTR_KEY_CANONICAL_TRAIT)
+        .and_then(|handle| read::<TraitType>(ctx, handle))
+    else {
+        return input_err_noloc!("struct `{name}`'s `canonicalTrait` is a `!lit.trait`");
+    };
+    if traits.len() != extra.declared.len() {
+        return input_err_noloc!(
+            "struct `{name}` holds one condition list per `canonicalTrait` symbol"
+        );
+    }
+    let declared = traits
+        .into_iter()
+        .zip(&extra.declared)
+        .map(|(trait_name, conditions)| {
+            Ok(StructConformance {
+                trait_name,
+                conditions: export_conditions(ctx, params, &conditions.conditions)?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let attributes = &operation.deref(ctx).attributes;
+    let register_passable = match attributes.get::<TypeConventionAttr>(&ATTR_KEY_CONVENTION) {
+        Some(TypeConventionAttr(TypeConvention::MemoryOnly)) => false,
+        Some(TypeConventionAttr(TypeConvention::RegisterPassable)) => true,
+        _ => {
+            return input_err_noloc!(
+                "struct `{name}`'s `convention` is `memory_only` or `register_passable`"
+            );
+        }
+    };
+    let transparent_wrapper = attributes
+        .get::<UnitAttr>(&ATTR_KEY_TRANSPARENT_WRAPPER)
+        .is_some();
+    let message = string(ctx, operation, &ATTR_KEY_LINEAR_TYPE_ERROR_MSG);
+    let explicit_destroy = match message {
+        Some(message) => Some(ExplicitDestroyObligation {
+            message,
+            declared: extra.explicit_destroy_declared,
+            fields: extra
+                .explicit_destroy_fields
+                .iter()
+                .map(|field| (field.field.clone(), field.owner.clone()))
+                .collect(),
+        }),
+        None if extra.explicit_destroy_declared || !extra.explicit_destroy_fields.is_empty() => {
+            return input_err_noloc!(
+                "struct `{name}` has explicit-destroy facts without a `linearTypeErrorMsg`"
+            );
+        }
+        None => None,
+    };
+    let mut declaration = StructDeclaration {
+        name: name.clone(),
+        module: extra.module.clone(),
+        fields: Vec::new(),
+        param_decls,
+        explicit_destructors: extra
+            .explicit_destructors
+            .iter()
+            .map(|destructor| (destructor.name.clone(), destructor.raises))
+            .collect::<HashMap<_, _>>(),
+        provided_defaults: extra
+            .provided_defaults
+            .iter()
+            .map(|default| Ok((default.name.clone(), usize_of(default.arity)?)))
+            .collect::<Result<_>>()?,
+        explicit_destroy,
+        conformances: Vec::new(),
+        declared,
+        register_passable,
+        transparent_wrapper,
+        associated_types: Vec::new(),
+        parameterized_associated_types: extra
+            .parameterized_associated_types
+            .iter()
+            .map(|member| export_associated_type(ctx, params, member))
+            .collect::<Result<_>>()?,
+        associated_values: Vec::new(),
+        parameterized_associated_values: extra
+            .parameterized_associated_values
+            .iter()
+            .map(|member| export_associated_value(ctx, params, member))
+            .collect::<Result<_>>()?,
+        members: extra
+            .members
+            .iter()
+            .map(|entry| StructMember {
+                member: entry.member.clone(),
+                symbol: entry.symbol.clone(),
+            })
+            .collect(),
+        witness_tables: Vec::new(),
+    };
+    for inner in op.body(ctx).deref(ctx).iter(ctx) {
+        if let Some(field) = Operation::get_op::<StructFieldOp>(inner, ctx) {
+            let Some((field, ty)) = field.field(ctx) else {
+                return input_err_noloc!("struct `{name}`'s field has a name and a type");
+            };
+            declaration
+                .fields
+                .push((field, export_type(ctx, params, ty)?));
+        } else if let Some(alias) = Operation::get_op::<AliasDeclOp>(inner, ctx) {
+            export_alias(ctx, params, &name, alias, &mut declaration)?;
+        } else if let Some(conformance) = Operation::get_op::<ConformanceOp>(inner, ctx) {
+            export_conformance(ctx, params, &name, conformance, &mut declaration)?;
+        } else {
+            return input_err_noloc!(
+                "struct `{name}` holds fields, alias declarations, and conformance tables alone"
+            );
+        }
+    }
+    declaration
+        .witness_tables
+        .sort_by(|left, right| left.trait_name.cmp(&right.trait_name));
+    Ok(declaration)
+}
+
+/// A `lit.alias_decl`'s value.
+enum AliasValue {
+    Type(TypeHandle),
+    Param(ParamAttr),
+}
+
+/// One `kgen.conformance` import builds: a trait's synthesized answer,
+/// its witness table, or both.
+struct Table<'d> {
+    trait_name: &'d str,
+    conditions: Option<&'d [mojito_types::types::GenericConstraint]>,
+    witnesses: &'d [Witness],
+}
+
+/// The type attribute `key` of `op`.
+fn type_attr(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    key: &pliron::identifier::Identifier,
+) -> Option<TypeHandle> {
+    op.deref(ctx)
+        .attributes
+        .get::<TypeAttr>(key)
+        .map(|attr| TypeHandle::from(attr.clone()))
+}
+
+/// The binder of the associated member `member` at `index` of the struct
+/// `owner`: its spelling, owned by the struct at its position.
+fn member_binder(owner: &str, index: usize, member: &str) -> PayloadBinder {
+    PayloadBinder {
+        owner: owner.to_string(),
+        slot: index as u64,
+        name: member.to_string(),
+    }
+}
+
+/// The tables of `conformances` and `witness_tables`: one per synthesized
+/// answer, in its order, holding its trait's witness table if there is
+/// one, then one per remaining witness table, in its order.
+fn conformance_tables<'d>(
+    name: &str,
+    conformances: &'d [StructConformance],
+    witness_tables: &'d [WitnessTable],
+) -> Result<Vec<Table<'d>>> {
+    let unique = conformances.iter().enumerate().all(|(index, row)| {
+        conformances[..index]
+            .iter()
+            .all(|earlier| earlier.trait_name != row.trait_name)
+    });
+    let sorted = witness_tables
+        .windows(2)
+        .all(|pair| pair[0].trait_name < pair[1].trait_name);
+    if !unique || !sorted {
+        return input_err_noloc!(
+            "struct `{name}` answers a trait twice or its witness tables are not sorted \
+             strictly by trait, which export would not give back"
+        );
+    }
+    let mut tables: Vec<Table<'d>> = conformances
+        .iter()
+        .map(|row| Table {
+            trait_name: &row.trait_name,
+            conditions: Some(&row.conditions),
+            witnesses: &[],
+        })
+        .collect();
+    for table in witness_tables {
+        match tables
+            .iter_mut()
+            .take(conformances.len())
+            .find(|entry| entry.trait_name == table.trait_name)
+        {
+            Some(entry) if table.witnesses.is_empty() => {
+                return input_err_noloc!(
+                    "struct `{name}`'s empty witness table for `{}` shares its trait with a \
+                     synthesized answer, which export would read as no table",
+                    entry.trait_name
+                );
+            }
+            Some(entry) => entry.witnesses = &table.witnesses,
+            None => tables.push(Table {
+                trait_name: &table.trait_name,
+                conditions: None,
+                witnesses: &table.witnesses,
+            }),
+        }
+    }
+    Ok(tables)
+}
+
+/// What `declaration` keeps beyond its op's slots and body.
+fn struct_extra(ctx: &Context, declaration: &StructDeclaration) -> Result<StructDeclAttr> {
+    let mut destructors: Vec<_> = declaration
+        .explicit_destructors
+        .iter()
+        .map(|(name, raises)| PayloadDestructor {
+            name: name.clone(),
+            raises: *raises,
+        })
+        .collect();
+    destructors.sort_by(|left, right| left.name.cmp(&right.name));
+    let (declared, mut fields) =
+        declaration
+            .explicit_destroy
+            .as_ref()
+            .map_or((false, Vec::new()), |obligation| {
+                (
+                    obligation.declared,
+                    obligation
+                        .fields
+                        .iter()
+                        .map(|(field, owner)| PayloadObligatedField {
+                            field: field.clone(),
+                            owner: owner.clone(),
+                        })
+                        .collect(),
+                )
+            });
+    fields.sort_by(|left, right| left.field.cmp(&right.field));
+    Ok(StructDeclAttr {
+        module: declaration.module.clone(),
+        declared: declaration
+            .declared
+            .iter()
+            .map(|row| {
+                Ok(Conditions {
+                    conditions: import_conditions(ctx, &row.conditions)?,
+                })
+            })
+            .collect::<Result<_>>()?,
+        members: declaration
+            .members
+            .iter()
+            .map(|entry| PayloadMember {
+                member: entry.member.clone(),
+                symbol: entry.symbol.clone(),
+            })
+            .collect(),
+        explicit_destructors: destructors,
+        explicit_destroy_declared: declared,
+        explicit_destroy_fields: fields,
+        provided_defaults: declaration
+            .provided_defaults
+            .iter()
+            .map(|(name, arity)| PayloadProvidedDefault {
+                name: name.clone(),
+                arity: *arity as u64,
+            })
+            .collect(),
+        parameterized_associated_types: declaration
+            .parameterized_associated_types
+            .iter()
+            .map(|member| import_associated_type(ctx, member))
+            .collect::<Result<_>>()?,
+        parameterized_associated_values: declaration
+            .parameterized_associated_values
+            .iter()
+            .map(|member| import_associated_value(ctx, member))
+            .collect::<Result<_>>()?,
+    })
+}
+
+fn import_conditions(
+    ctx: &Context,
+    conditions: &[mojito_types::types::GenericConstraint],
+) -> Result<Vec<crate::kgen::pog::ConstraintKey>> {
+    conditions
+        .iter()
+        .map(|condition| import_constraint(ctx, condition))
+        .collect()
+}
+
+fn export_conditions(
+    ctx: &Context,
+    params: &ParamContext,
+    conditions: &[crate::kgen::pog::ConstraintKey],
+) -> Result<Vec<mojito_types::types::GenericConstraint>> {
+    conditions
+        .iter()
+        .map(|key| export_constraint(ctx, params, *key))
+        .collect()
+}
+
+/// Add the associated member `alias` declares to `declaration`.
+fn export_alias(
+    ctx: &Context,
+    params: &ParamContext,
+    name: &str,
+    alias: AliasDeclOp,
+    declaration: &mut StructDeclaration,
+) -> Result<()> {
+    let Some(decl) = alias.param_decl(ctx) else {
+        return input_err_noloc!("struct `{name}`'s alias declaration carries its `paramDecl`");
+    };
+    let member = decl.binder.name;
+    if let Some(ty) = alias.type_value(ctx) {
+        let ty = export_type(ctx, params, ty)?;
+        declaration.associated_types.push((member, ty));
+    } else if let Some(value) = alias.param_value(ctx) {
+        let value = export_param(ctx, params, &value)?;
+        declaration.associated_values.push((member, value));
+    } else {
+        return input_err_noloc!(
+            "struct `{name}`'s alias `{member}` is a type or a parameter expression"
+        );
+    }
+    Ok(())
+}
+
+/// Add the synthesized answer and the witness table `conformance` holds
+/// to `declaration`.
+fn export_conformance(
+    ctx: &Context,
+    params: &ParamContext,
+    name: &str,
+    conformance: ConformanceOp,
+    declaration: &mut StructDeclaration,
+) -> Result<()> {
+    let Some(trait_name) = conformance.trait_name(ctx) else {
+        return input_err_noloc!("struct `{name}`'s conformance table names its trait");
+    };
+    let witnesses = conformance
+        .witnesses(ctx)
+        .into_iter()
+        .map(|witness| {
+            witness.entry(ctx).map_or_else(
+                || input_err_noloc!("struct `{name}`'s witness names its requirement and member"),
+                |(requirement, member)| {
+                    Ok(Witness {
+                        requirement,
+                        member,
+                    })
+                },
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let conditions = conformance.conditions(ctx);
+    if conditions.is_none() || !witnesses.is_empty() {
+        declaration.witness_tables.push(WitnessTable {
+            trait_name: trait_name.clone(),
+            witnesses,
+        });
+    }
+    if let Some(ConditionsAttr(conditions)) = conditions {
+        declaration.conformances.push(StructConformance {
+            trait_name,
+            conditions: export_conditions(ctx, params, &conditions)?,
+        });
+    }
+    Ok(())
+}
+
+fn import_associated_type(
+    ctx: &Context,
+    member: &ParameterizedAssociatedType,
+) -> Result<PayloadAssociatedType> {
+    Ok(PayloadAssociatedType {
+        name: member.name.clone(),
+        params: member
+            .params
+            .iter()
+            .map(|param| match param {
+                AssociatedParameter::Type(binder) => {
+                    PayloadAssociatedParameter::Type(PayloadBinder::from_ref(binder))
+                }
+                AssociatedParameter::Value(binder) => {
+                    PayloadAssociatedParameter::Value(PayloadBinder::from_ref(binder))
+                }
+                AssociatedParameter::Origin(id) => PayloadAssociatedParameter::Origin(id.0),
+            })
+            .collect(),
+        template: import_type(ctx, &member.template)?,
+    })
+}
+
+fn export_associated_type(
+    ctx: &Context,
+    params: &ParamContext,
+    member: &PayloadAssociatedType,
+) -> Result<ParameterizedAssociatedType> {
+    Ok(ParameterizedAssociatedType {
+        name: member.name.clone(),
+        params: member
+            .params
+            .iter()
+            .map(|param| {
+                Ok(match param {
+                    PayloadAssociatedParameter::Type(binder) => {
+                        AssociatedParameter::Type(binder.reference()?)
+                    }
+                    PayloadAssociatedParameter::Value(binder) => {
+                        AssociatedParameter::Value(binder.reference()?)
+                    }
+                    PayloadAssociatedParameter::Origin(id) => {
+                        AssociatedParameter::Origin(OriginParamId(*id))
+                    }
+                })
+            })
+            .collect::<Result<_>>()?,
+        template: export_type(ctx, params, member.template)?,
+    })
+}
+
+fn import_associated_value(
+    ctx: &Context,
+    member: &ParameterizedAssociatedValue,
+) -> Result<PayloadAssociatedValue> {
+    Ok(PayloadAssociatedValue {
+        name: member.name.clone(),
+        params: import_generator(ctx, &member.params, NoneType::get(ctx).into())?,
+        body: import_param(ctx, &member.body)?.0,
+    })
+}
+
+fn export_associated_value(
+    ctx: &Context,
+    params: &ParamContext,
+    member: &PayloadAssociatedValue,
+) -> Result<ParameterizedAssociatedValue> {
+    let Some(generator) = read::<GeneratorType>(ctx, member.params) else {
+        return input_err_noloc!(
+            "associated value `{}`'s parameters are a `!kgen.generator`",
+            member.name
+        );
+    };
+    let decls: Vec<ParamDecl> = export_generator(ctx, params, &generator)?;
+    Ok(ParameterizedAssociatedValue {
+        name: member.name.clone(),
+        params: decls,
+        body: export_param(ctx, params, &ParamAttr(member.body))?,
+    })
+}
+
+fn usize_of(value: u64) -> Result<usize> {
+    usize::try_from(value).map_or_else(
+        |_| input_err_noloc!("{value} is beyond this host's usize"),
+        Ok,
+    )
+}
+
+#[cfg(test)]
+mod tests;
