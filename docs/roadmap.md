@@ -660,8 +660,8 @@ change that needs a new `MJRT_ABI_VERSION`.
   Mojito builds only against a Pliron release, so the dialect types
   `TyKind::Index` as its own `mojito.index` (`crates/mojito-dialect/src/mojito.rs`),
   where upstream's is MLIR's builtin `index`.
-  - The upstream fix is the owner's branch `builtin-index-type`
-    (`e7a7722`), not yet proposed.
+  - Upstream has no fix proposed. The owner's branch for one was deleted
+    on 2026-12-12.
   - Done when a Pliron release carries `builtin.index` and Mojito moves to
     that release. Then use `pliron::builtin::types::IndexType` and delete
     `mojito.index`.

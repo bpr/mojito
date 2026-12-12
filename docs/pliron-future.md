@@ -146,10 +146,10 @@ The remaining work, in order:
    `unrealized_conversion_cast`. `dialect_conversion` still documents "no
    unrealized conversion casts". Taken up depending on how 1 and 2 go.
 4. **MLIR's builtin `index` type** (R3066), which the `dialect` track's
-   `TyKind::Index` maps to. Done on branch `builtin-index-type`
-   (`e7a7722`): `IndexType`, `builtin.index`, beside the other fieldless
-   builtin types, its round trip in their test. Committed, not pushed.
-   Until a release carries it, the dialect types `index` as its own
+   `TyKind::Index` maps to. Not proposed upstream: a branch adding
+   `IndexType` (`builtin.index`) beside the other fieldless builtin types
+   was made on 2026-12-11 and deleted unproposed on 2026-12-12. Until a
+   release carries `builtin.index`, the dialect types `index` as its own
    `mojito.index` (R3109).
 5. **String symbol names.** MLIR's `sym_name` is any string; Pliron's
    `Identifier` is not, so a MIR symbol (`S.__init__`, `f[Int]`) is
