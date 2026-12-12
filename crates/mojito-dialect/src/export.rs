@@ -41,6 +41,10 @@
 //! its `mojito_value_slot`, or its last. A `mojito.pointer_destroy`'s one
 //! result defines its register.
 //!
+//! A SIMD op's one result defines its register; a splat's, a cast's, and
+//! a bitcast's slots are its result type's, and a `pop.simd_shuffle`'s
+//! second operand is the shuffle's `other`.
+//!
 //! A `kgen.rebind`'s and a construction's one result defines its
 //! register; a `mojito.type_construct`'s operands are its keyword
 //! arguments, then its pack element's register when it holds one.
@@ -71,10 +75,10 @@ use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
     MirInstr, MirProgram, MirSubscriptArg, MirTerm, Raises, Reg, SpanTable,
 };
-use mojito_types::mlir::{CmpPredicate, PopOp};
+use mojito_types::mlir::{CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::{ParamContext, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::{Ty, TyKind, kgen_simd_slots};
 
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
@@ -131,6 +135,10 @@ use crate::pop::scalar::{
     DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PointerToIndexOp,
     RemOp, RoundOp, SelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp, StringAddressOp,
     StringSizeOp, SubOp, TruncOp, fastmath,
+};
+use crate::pop::simd::{
+    BitcastOp, CastOp as SimdCastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp,
+    ShuffleOp, SimdSelectOp, SplatOp, export_mask,
 };
 use crate::types::{export_ty_args, export_type, read};
 
@@ -527,7 +535,7 @@ impl BodyExport<'_> {
         if let Some(try_op) = Operation::get_op::<TryOp>(op, ctx) {
             return self.try_instruction(try_op, results);
         }
-        let families: [FamilyExport<'_>; 9] = [
+        let families: [FamilyExport<'_>; 10] = [
             Self::call_instruction,
             Self::constant_instruction,
             Self::memory_instruction,
@@ -537,6 +545,7 @@ impl BodyExport<'_> {
             Self::lifecycle_instruction,
             Self::subscript_instruction,
             Self::comptime_instruction,
+            Self::simd_instruction,
         ];
         for family in families {
             if let Some(instruction) = family(self, op, &results)? {
@@ -936,6 +945,125 @@ impl BodyExport<'_> {
                     index: index(replace.index(ctx))?,
                 }
             }
+            _ => return Err(shape()),
+        }))
+    }
+
+    /// The SIMD-family instruction `op` stands for, with `results`; `None`
+    /// when `op` is no SIMD op. A splat's, a cast's, and a bitcast's slots
+    /// are its result type's.
+    fn simd_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let simd = Operation::is_op::<SplatOp>(op, ctx)
+            || Operation::is_op::<SimdCastOp>(op, ctx)
+            || Operation::is_op::<BitcastOp>(op, ctx)
+            || Operation::is_op::<ShuffleOp>(op, ctx)
+            || Operation::is_op::<SimdSelectOp>(op, ctx)
+            || Operation::is_op::<ExtractElementOp>(op, ctx)
+            || Operation::is_op::<InsertElementOp>(op, ctx)
+            || Operation::is_op::<ReduceAndOp>(op, ctx)
+            || Operation::is_op::<ReduceOrOp>(op, ctx);
+        if !simd {
+            return Ok(None);
+        }
+        let shape = || {
+            pliron::input_error_noloc!(
+                "a `{}` of `{}` holds the operands and results its op names",
+                Operation::get_opid(op, ctx),
+                self.name
+            )
+        };
+        let [dest] = results else {
+            return Err(shape());
+        };
+        let dest = *dest;
+        let slots = || {
+            let result = op.deref(ctx).get_result(0).get_type(ctx);
+            let ty = export_type(ctx, self.params, result)?;
+            kgen_simd_slots(ty.kind()).ok_or_else(|| {
+                pliron::input_error_noloc!(
+                    "a `{}` of `{}` yields `!kgen.simd` lanes, not {ty}",
+                    Operation::get_opid(op, ctx),
+                    self.name
+                )
+            })
+        };
+        let operands = self.operands(op)?;
+        Ok(Some(match operands.as_slice() {
+            [element] if Operation::is_op::<SplatOp>(op, ctx) => {
+                let (dtype, width) = slots()?;
+                MirInstr::MakeSimd {
+                    dest,
+                    dtype,
+                    width,
+                    elems: vec![*element],
+                }
+            }
+            [value] if Operation::is_op::<SimdCastOp>(op, ctx) => {
+                let (dtype, width) = slots()?;
+                MirInstr::SimdCast {
+                    dest,
+                    value: *value,
+                    dtype,
+                    width,
+                    fastmath: fastmath(ctx, op)
+                        .map(|flags| export_constant(ctx, self.params, &flags))
+                        .transpose()?,
+                }
+            }
+            [value] if Operation::is_op::<BitcastOp>(op, ctx) => {
+                let (dtype, width) = slots()?;
+                MirInstr::SimdBitcast {
+                    dest,
+                    value: *value,
+                    dtype,
+                    width,
+                }
+            }
+            [value, other] if let Some(shuffle) = Operation::get_op::<ShuffleOp>(op, ctx) => {
+                let Some(mask) = shuffle.mask(ctx) else {
+                    return input_err_noloc!("a `pop.simd_shuffle` carries its `mask`");
+                };
+                MirInstr::SimdShuffle {
+                    dest,
+                    value: *value,
+                    other: Some(*other),
+                    mask: export_mask(ctx, self.params, &mask)?,
+                }
+            }
+            [mask, on_true, on_false] if Operation::is_op::<SimdSelectOp>(op, ctx) => {
+                MirInstr::SimdSelect {
+                    dest,
+                    mask: *mask,
+                    on_true: *on_true,
+                    on_false: *on_false,
+                }
+            }
+            [value, index] if Operation::is_op::<ExtractElementOp>(op, ctx) => {
+                MirInstr::SimdExtract {
+                    dest,
+                    value: *value,
+                    index: *index,
+                }
+            }
+            [value, element, index] if Operation::is_op::<InsertElementOp>(op, ctx) => {
+                MirInstr::SimdInsert {
+                    dest,
+                    value: *value,
+                    element: *element,
+                    index: *index,
+                }
+            }
+            [value] if Operation::is_op::<ReduceAndOp>(op, ctx) => MirInstr::SimdReduce {
+                dest,
+                value: *value,
+                op: SimdReduction::And,
+            },
+            [value] if Operation::is_op::<ReduceOrOp>(op, ctx) => MirInstr::SimdReduce {
+                dest,
+                value: *value,
+                op: SimdReduction::Or,
+            },
             _ => return Err(shape()),
         }))
     }

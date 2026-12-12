@@ -66,6 +66,13 @@
 //! read's or a replace's index a constant typed `index`, as a
 //! `struct.extract`'s is.
 //!
+//! A SIMD instruction is its `pop` vector op ([`crate::pop::simd`]): a
+//! `simd.make` of one element `pop.simd_splat`, a `simd.cast`
+//! `pop.cast` under its fast-math flags, and a `simd.shuffle` of two
+//! operands `pop.simd_shuffle`, its mask a constant `!pop.array` of
+//! `index` lanes or a template's expression. A construction's, a cast's,
+//! or a bitcast's slots are its result type's, which export reads back.
+//!
 //! A `value.rebind` is `kgen.rebind`, and a `comptime.assert`
 //! `kgen.param_assert`, its value an `hlcf.comptime_if` condition's
 //! attribute and its message a constant typed `!kgen.string`
@@ -96,14 +103,15 @@ use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
+use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::{
     Const, ErrorSlot, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction, MirInstr,
     MirProgram, MirSubscriptArg, MirSubscriptCall, MirTerm, Raises, Reg, store_operands,
 };
-use mojito_types::mlir::{CmpPredicate, PopOp};
+use mojito_types::mlir::{CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
+use mojito_types::types::{FuncTy, SimdDtype, SimdWidth, TransferSet, Ty, TyKind, kgen_simd_slots};
 
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence,
@@ -166,6 +174,10 @@ use crate::pop::scalar::{
     DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PayloadCmpPred,
     PointerToIndexOp, RemOp, RoundOp, SelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp,
     StringAddressOp, StringSizeOp, SubOp, TruncOp, set_fastmath,
+};
+use crate::pop::simd::{
+    BitcastOp, CastOp as SimdCastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp,
+    ShuffleOp, SimdSelectOp, SplatOp, import_mask,
 };
 use crate::types::{import_ty_args, import_type, read};
 
@@ -757,9 +769,156 @@ fn import_instruction(
         | MirInstr::ConstructType { .. } => {
             return import_comptime_instruction(ctx, body, instruction);
         }
+        MirInstr::MakeSimd { .. }
+        | MirInstr::SimdCast { .. }
+        | MirInstr::SimdBitcast { .. }
+        | MirInstr::SimdShuffle { .. }
+        | MirInstr::SimdSelect { .. }
+        | MirInstr::SimdExtract { .. }
+        | MirInstr::SimdInsert { .. }
+        | MirInstr::SimdReduce { .. } => return import_simd_instruction(ctx, body, instruction),
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, results)
+}
+
+/// The op standing for the SIMD-family `instruction`, its `pop` vector op
+/// ([`crate::pop::simd`]), its one result typed by its register. A
+/// construction's, a cast's, or a bitcast's slots must be its result
+/// type's; a `simd.make` of more than one element and a one-operand
+/// `simd.shuffle`, which no lowering spells, are refused.
+fn import_simd_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let name = body.name;
+    let mnemonic = instruction_mnemonic(instruction);
+    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, name, body.function, *dest);
+    let refuse = |what: &str| input_err_noloc!("`{name}`'s `{mnemonic}` {what}");
+    let at_result_slots = |dest: &Reg, dtype: &SimdDtype, width: &SimdWidth| {
+        body.function
+            .reg_types
+            .get(&dest.0)
+            .and_then(|ty| kgen_simd_slots(ty.kind()))
+            .is_some_and(|(found_dtype, found_width)| {
+                found_dtype == *dtype && found_width == *width
+            })
+    };
+    let (op, dest) = match instruction {
+        MirInstr::MakeSimd {
+            dest,
+            dtype,
+            width,
+            elems,
+        } => {
+            if !at_result_slots(dest, dtype, width) {
+                return refuse("names slots its result type does not hold");
+            }
+            let [element] = elems.as_slice() else {
+                return refuse("builds its lanes one by one, which no lowering spells");
+            };
+            let ty = typed(ctx, dest)?;
+            let element = body.operand(*element)?;
+            (SplatOp::new(ctx, element, ty).get_operation(), dest)
+        }
+        MirInstr::SimdCast {
+            dest,
+            value,
+            dtype,
+            width,
+            fastmath,
+        } => {
+            if !at_result_slots(dest, dtype, width) {
+                return refuse("names slots its result type does not hold");
+            }
+            let ty = typed(ctx, dest)?;
+            let value = body.operand(*value)?;
+            let op = SimdCastOp::new(ctx, value, ty).get_operation();
+            if let Some(flags) = fastmath {
+                let flags = import_constant(ctx, flags, DeferredType::get(ctx).into())?;
+                set_fastmath(ctx, op, flags);
+            }
+            (op, dest)
+        }
+        MirInstr::SimdBitcast {
+            dest,
+            value,
+            dtype,
+            width,
+        } => {
+            if !at_result_slots(dest, dtype, width) {
+                return refuse("names slots its result type does not hold");
+            }
+            let ty = typed(ctx, dest)?;
+            let value = body.operand(*value)?;
+            (BitcastOp::new(ctx, value, ty).get_operation(), dest)
+        }
+        MirInstr::SimdShuffle {
+            dest,
+            value,
+            other,
+            mask,
+        } => {
+            let Some(other) = other else {
+                return refuse("shuffles one operand, which no lowering spells");
+            };
+            let ty = typed(ctx, dest)?;
+            let (lhs, rhs) = (body.operand(*value)?, body.operand(*other)?);
+            let mask = import_mask(ctx, mask)?;
+            (
+                ShuffleOp::new(ctx, lhs, rhs, mask, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::SimdSelect {
+            dest,
+            mask,
+            on_true,
+            on_false,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let mask = body.operand(*mask)?;
+            let (on_true, on_false) = (body.operand(*on_true)?, body.operand(*on_false)?);
+            (
+                SimdSelectOp::new(ctx, mask, on_true, on_false, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::SimdExtract { dest, value, index } => {
+            let ty = typed(ctx, dest)?;
+            let (vector, position) = (body.operand(*value)?, body.operand(*index)?);
+            (
+                ExtractElementOp::new(ctx, vector, position, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::SimdInsert {
+            dest,
+            value,
+            element,
+            index,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let vector = body.operand(*value)?;
+            let (element, position) = (body.operand(*element)?, body.operand(*index)?);
+            (
+                InsertElementOp::new(ctx, vector, element, position, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::SimdReduce { dest, value, op } => {
+            let ty = typed(ctx, dest)?;
+            let vector = body.operand(*value)?;
+            let op = match op {
+                SimdReduction::And => ReduceAndOp::new(ctx, vector, ty).get_operation(),
+                SimdReduction::Or => ReduceOrOp::new(ctx, vector, ty).get_operation(),
+            };
+            (op, dest)
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
 }
 
 /// The op standing for the compile-time `instruction`: a rebind's

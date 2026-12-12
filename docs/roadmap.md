@@ -923,21 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3061 MIR's SIMD ops have no dialect ops**
-
-  The SIMD family completes 265 fixtures once the families before it land.
-  - `simd.select` (14667 in 1195 fixtures), `simd.cast` (13804 in 1106),
-    `simd.insert` (532 in 161), `simd.extract` (146 in 58), `simd.make`
-    (107 in 44), `simd.shuffle` (52 in 15), `simd.reduce` (67 in 13), and
-    `simd.bitcast` (20 in 5) need ops.
-  - They are `pop.simd.select`, `pop.cast`, `pop.simd.insertelement`,
-    `pop.simd.extractelement`, `pop.simd.splat` (or a constant),
-    `pop.simd.shuffle`, `pop.simd.reduce_and` and `reduce_or`, and
-    `pop.bitcast`.
-  - Each op gets malformed-op diagnostic tests.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3062 MIR's atomic, external-call, and LLVM-intrinsic ops have no
   dialect ops**
 
@@ -970,6 +955,8 @@ never this one, unless the round trip cannot pass without it.
   - Probe: with the array ops, the whole program fails this rule in
     `assets/ok/bracket_capitalized_display_element.mojo`, a
     `ComptimeTuple` of two `StringLiteral`s typed `Array[String, 2]`.
+  - Probe: with the SIMD ops, the whole program fails this rule in
+    `assets/ok/reflection_field_name_materialize.mojo` (R3061).
   - Lever: find how the pin materializes such a list (its `--emit
     mlir` of the probe fixtures), then either type the constant at the
     list and convert explicitly, or give it the `Array` value upstream's
@@ -10066,6 +10053,14 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `assets/ok/simd_length_parameter_default.mojo` and
     `assets/ok/value_pack_bracket_spread.mojo` (`dialect_census
     --round-trip`, R3059).
+  - Probe: with the SIMD ops, the whole program fails P2 at a `Span`
+    keeping the callee's origin binder in
+    `assets/ok/comptime_slice_application.mojo` and
+    `assets/ok/math_polynomial_evaluate.mojo`, and at a `ParamList[T]`
+    typed `$variadic[T]` in
+    `assets/ok/method_overload_parameter_pack.mojo` and
+    `assets/ok/value_pack_typed_by_type_param.mojo` (`dialect_census
+    --round-trip`, R3061).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 

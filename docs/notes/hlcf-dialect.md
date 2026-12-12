@@ -130,7 +130,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Subscripts | R3058 (landed 2026-12-12) | The `mojito.index_get`, `mojito.index_multi`, `mojito.index_multi_set`, and `mojito.pointer_destroy` gaps, the subscripts carrying their checked call and raise edge as a call op does (§Subscripts). |
 | Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
 | Compile-time ops | R3060 (landed 2026-12-12) | `kgen.rebind`, `kgen.param.assert`, and the `mojito.type_construct` and `mojito.type_construct_expr` gaps (§Compile-time ops). |
-| Plain op families | R3061–R3062 | In census order (§Greedy order). |
+| SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
+| Plain op families | R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -1837,6 +1838,109 @@ instruction defines instead (R1263):
 `always_inline_forward_unused_argument.mojo` and
 `constructor_reads_no_struct_parameter.mojo`. `tests/dialect_test.rs` round-trips six
 fixtures' compile-time ops and two whole programs through `Compiler`.
+
+## SIMD
+
+R3061 landed MIR's SIMD family (`crates/mojito-dialect`: `pop::simd`,
+and the SIMD arms of `import` and `export`). Each MIR form is the
+upstream op of its name, its operands upstream's `!kgen.simd` types, so
+the family has no gap op.
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `pop.simd_splat` | `POP_SIMDSplatOp` | `simd.make` of one element | — |
+| `pop.cast` | `POP_CastOp` | `simd.cast` | `fastmathFlags`, as a lane op's; `mojito_fastmath_form` |
+| `pop.bitcast` | `POP_BitcastOp` | `simd.bitcast` | — |
+| `pop.simd_shuffle` | `POP_SIMDShuffleOp` | `simd.shuffle` of two operands | `mask`: a constant `!pop.array<n, index>` of its lanes, or a template's `kgen.param_expr` |
+| `pop.simd_select` | `POP_SIMDSelectOp` | `simd.select` | — |
+| `pop.simd_extractelement` | `POP_SIMDExtractElementOp` | `simd.extract` | — |
+| `pop.simd_insertelement` | `POP_SIMDInsertElementOp` | `simd.insert` | — |
+| `pop.simd_reduce_and`, `pop.simd_reduce_or` | `POP_SIMDReduceAndOp`, `POP_SIMDReduceOrOp` | `simd.reduce and`, `simd.reduce or` | — |
+
+- **Slots.** A `simd.make`'s, a `simd.cast`'s, and a `simd.bitcast`'s
+  `dtype` and `width` are its result type's slots, as lowering builds
+  them, so the op keeps none and export reads them back from the result.
+  Import refuses one whose slots differ.
+- **Operands.** An insert's are upstream's order, the vector, the value,
+  then the position. A shuffle's mask is upstream's `AttrOfType<
+  POP_ArrayType>`: a known mask a constant `!pop.array<n, index>` of
+  `index` lanes, and a template's its own expression, which the
+  elaborator closes per instance. A template's mask that is itself a
+  constant is refused, as export would read it back as a known one.
+- **Refused on import.** A `simd.make` of one element per lane and a
+  one-operand `simd.shuffle`. MIR's text and its verifier admit both, but
+  no lowering spells either: `pop.simd.splat` splats one element, and
+  `pop.simd.shuffle` always takes two operands.
+- **Effects.** Upstream declares every op `Pure`. Each op declares its
+  MIR core row's effects: `MAY_TRAP` for a lane read, a lane write, and a
+  shuffle, whose rows keep a lane bound check, and none for the rest. None
+  is kept when nothing reads it.
+
+Each op verifies upstream's rule. A width or dtype a template's parameter
+leaves open is judged by the instance that closes it, except where
+upstream compares the two slots as spelled. Each rule has a malformed-op
+test in `pop/simd/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| SP1 | `pop.simd_splat` | the result is a `!kgen.simd` of no negative size |
+| SP2 | `pop.simd_splat` | the scalar is a lane of the result's dtype (`SIMDSizeOneOfSameDType`) |
+| CA1 | `pop.cast` | both sides are `!kgen.simd` of bool, index, integral, or float lanes (`UnboundOrBoolOrIndexOrArithmeticSIMD`) |
+| CA2 | `pop.cast` | both widths are one slot (`CastOpInterface`) |
+| BC1 | `pop.bitcast` | both sides are `!kgen.simd` of bool, integral, or float lanes (`UnboundOrBoolOrArithmeticSIMD`) |
+| BC2 | `pop.bitcast` | closed sides hold as many bits |
+| SH1 | `pop.simd_shuffle` | both operands are one `!kgen.simd` type (`AllTypesMatch`) |
+| SH2 | `pop.simd_shuffle` | it carries a `!pop.array` `mask` (`AttrOfType<POP_ArrayType>`) |
+| SH3 | `pop.simd_shuffle` | the result's dtype is the operands' |
+| SH4 | `pop.simd_shuffle` | a known mask has a lane per result lane |
+| SH5 | `pop.simd_shuffle` | each known mask lane is within both operands' lanes |
+| SS1 | `pop.simd_select` | both cases are the result's `!kgen.simd` type (`AllTypesMatch`) |
+| SS2 | `pop.simd_select` | the condition is `bool` lanes of the result's width (`TypesMatchWith`) |
+| EE1 | `pop.simd_extractelement` | the vector is a `!kgen.simd` |
+| EE2 | `pop.simd_extractelement` | the position is a `!kgen.scalar<index>` (`IndexScalar`) |
+| EE3 | `pop.simd_extractelement` | the result is a lane of the vector's dtype (`SIMDSizeOneOfSameDType`) |
+| IE1 | `pop.simd_insertelement` | the result is the vector's `!kgen.simd` type (`AllTypesMatch`) |
+| IE2 | `pop.simd_insertelement` | the value is a lane of the vector's dtype (`SIMDSizeOneOfSameDType`) |
+| IE3 | `pop.simd_insertelement` | the position is a `!kgen.scalar<index>` (`IndexScalar`) |
+| RD1 | reductions | the vector is a `!kgen.simd` of bool or integral lanes |
+| RD2 | reductions | the result is a lane of its dtype (`SIMDSizeOneOfSameDType`) |
+
+`dialect_census --calls`, its registered parts now holding the SIMD ops,
+round-tripped every SIMD op of the corpus but those in bodies R3089 and
+R2327 fail first: 14,635 of 14,667 `simd.select`s in 1,195 fixtures,
+13,772 of 13,804 `simd.cast`s in 1,106, 530 of 532 `simd.insert`s in 160,
+all 146 `simd.extract`s in 58, 107 `simd.make`s in 44, 67
+`simd.reduce`s in 13, 52 `simd.shuffle`s in 15, and 20 `simd.bitcast`s in
+5, none refused or invalid. Bodies round-tripped exactly stayed 18,153 of
+18,186. The census counted the forms:
+
+- `simd.make`: all 107 of one element, a lane of the result's dtype, at
+  the result's slots;
+- `simd.cast`: all 13,804 at the result's slots and between equal
+  widths, 13,769 with fast-math flags;
+- `simd.bitcast`: all at the result's slots, 11 between closed types;
+- `simd.shuffle`: all of two operands with the result's dtype, 12 of a
+  known mask and 40 of a template's;
+- `simd.select`: 14,435 of a `!kgen.scalar<bool>` mask, the rest of
+  wider `bool` lanes, each mask at its result's width and each case at
+  its result's type;
+- `simd.extract` and `simd.insert`: every position a
+  `!kgen.scalar<index>`, every lane of the vector's dtype;
+- `simd.reduce`: 14 `and`s and 53 `or`s, 58 of `bool` lanes of a known
+  width, 7 of a parameter's width, and 2 of a parameter's dtype, each
+  into a lane of its dtype.
+
+With the SIMD ops the whole-program round trip (`dialect_census
+--round-trip`) passes on 1,027 of the 2085 counted fixtures, up from 767,
+and 1,044 are refused naming R3062's ops. Of the 265 fixtures the SIMD
+ops were to complete, five fail a constant's rule instead (P2): R3089's
+`reflection_field_name_materialize.mojo`, and R2327's
+`comptime_slice_application.mojo` and `math_polynomial_evaluate.mojo` (a
+`Span` keeping its callee's origin binder) and
+`method_overload_parameter_pack.mojo` and
+`value_pack_typed_by_type_param.mojo` (a `ParamList[T]` typed
+`$variadic[T]`). `tests/dialect_test.rs` round-trips ten
+fixtures' SIMD ops and two whole programs through `Compiler`.
 
 ## Verification per slice
 

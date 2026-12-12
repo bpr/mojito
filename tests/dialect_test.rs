@@ -579,3 +579,90 @@ fn programs_that_construct_and_assert_round_trip_whole() {
     round_trip_path("assets/ok/scalar_default_construction.mojo").unwrap();
     round_trip_path("assets/ok/comptime_assert_static_string_message.mojo").unwrap();
 }
+
+/// A program's SIMD ops round-trip through their `pop` vector ops: a
+/// splat, casts with and without fast-math flags, a bitcast, shuffles of
+/// a known mask and of a template's, lane selects, lane reads and writes,
+/// and both reductions.
+#[test]
+fn a_programs_simd_ops_round_trip() {
+    use mojito::dialect::inventory::registered_part;
+    use mojito::mir::MirInstr;
+    use mojito::types::LaneMask;
+
+    let mut forms = std::collections::BTreeSet::new();
+    for path in [
+        "assets/ok/simd_shuffle.mojo",
+        "assets/ok/simd_shuffle_two_operand.mojo",
+        "assets/ok/simd_bool_masks.mojo",
+        "assets/ok/simd_lane_write.mojo",
+        "assets/ok/simd_lane_dynamic.mojo",
+        "assets/ok/memory_bitcast.mojo",
+        "assets/ok/simd_methods.mojo",
+        "assets/ok/mlir_simd_lane_ops.mojo",
+        "assets/ok/mlir_pop_simd_shuffle.mojo",
+        "assets/ok/mlir_pop_max_min_bool_casts.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let mut program = compiled.elaborated_mir().clone();
+        for (name, function) in &mut program.functions {
+            *function = registered_part(function)
+                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
+            forms.extend(
+                mojito::mir::nested_instructions(&function.body)
+                    .into_iter()
+                    .filter_map(|instruction| match instruction {
+                        MirInstr::MakeSimd { .. } => Some("simd.make"),
+                        MirInstr::SimdCast {
+                            fastmath: Some(_), ..
+                        } => Some("simd.cast with fast-math flags"),
+                        MirInstr::SimdCast { .. } => Some("simd.cast"),
+                        MirInstr::SimdBitcast { .. } => Some("simd.bitcast"),
+                        MirInstr::SimdShuffle {
+                            mask: LaneMask::Known(_),
+                            ..
+                        } => Some("simd.shuffle of a known mask"),
+                        MirInstr::SimdShuffle { .. } => Some("simd.shuffle of a template's mask"),
+                        MirInstr::SimdSelect { .. } => Some("simd.select"),
+                        MirInstr::SimdExtract { .. } => Some("simd.extract"),
+                        MirInstr::SimdInsert { .. } => Some("simd.insert"),
+                        MirInstr::SimdReduce { op, .. } if op.mnemonic() == "and" => {
+                            Some("simd.reduce and")
+                        }
+                        MirInstr::SimdReduce { .. } => Some("simd.reduce or"),
+                        _ => None,
+                    }),
+            );
+        }
+        let imported = program.declarations.imported.clone();
+        round_trip(&program, &|span| compiled.source_point(span), &|name| {
+            imported.clone().filter(|_| name == STD_PACKAGE)
+        })
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+    for form in [
+        "simd.make",
+        "simd.cast",
+        "simd.cast with fast-math flags",
+        "simd.bitcast",
+        "simd.shuffle of a known mask",
+        "simd.shuffle of a template's mask",
+        "simd.select",
+        "simd.extract",
+        "simd.insert",
+        "simd.reduce and",
+        "simd.reduce or",
+    ] {
+        assert!(forms.contains(&form), "{form}: {forms:?}");
+    }
+}
+
+/// With the SIMD ops, a program that shuffles two vectors, and one that
+/// selects and reduces `bool` masks, round-trip whole.
+#[test]
+fn programs_that_shuffle_and_select_round_trip_whole() {
+    round_trip_path("assets/ok/simd_shuffle_two_operand.mojo").unwrap();
+    round_trip_path("assets/ok/simd_bool_masks.mojo").unwrap();
+}

@@ -551,6 +551,51 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`type.construct_expr`",
         entry: "R3060",
     },
+    DialectOp {
+        name: "pop.simd_splat",
+        form: "`simd.make` of one element",
+        entry: "R3061",
+    },
+    DialectOp {
+        name: "pop.cast",
+        form: "`simd.cast`",
+        entry: "R3061",
+    },
+    DialectOp {
+        name: "pop.bitcast",
+        form: "`simd.bitcast`",
+        entry: "R3061",
+    },
+    DialectOp {
+        name: "pop.simd_shuffle",
+        form: "`simd.shuffle` of two operands",
+        entry: "R3061",
+    },
+    DialectOp {
+        name: "pop.simd_select",
+        form: "`simd.select`",
+        entry: "R3061",
+    },
+    DialectOp {
+        name: "pop.simd_extractelement",
+        form: "`simd.extract`",
+        entry: "R3061",
+    },
+    DialectOp {
+        name: "pop.simd_insertelement",
+        form: "`simd.insert`",
+        entry: "R3061",
+    },
+    DialectOp {
+        name: "pop.simd_reduce_and",
+        form: "`simd.reduce and`",
+        entry: "R3061",
+    },
+    DialectOp {
+        name: "pop.simd_reduce_or",
+        form: "`simd.reduce or`",
+        entry: "R3061",
+    },
 ];
 
 /// One registered op.
@@ -570,8 +615,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// SIMD vectors (R3061).
-    Simd,
     /// Atomics, external calls, and LLVM intrinsics (R3062).
     Foreign,
     /// A form `lower-memory` or the pipeline before it removes, which
@@ -585,7 +628,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Simd => "R3061",
             Self::Foreign => "R3062",
         })
     }
@@ -595,7 +637,7 @@ impl Family {
 ///
 /// The region instructions, the calls, the constants, the memory ops, the
 /// aggregate ops, the scalar ops, the lifecycle ops, the subscript ops,
-/// the array ops, and the compile-time ops are registered.
+/// the array ops, the compile-time ops, and the SIMD ops are registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -644,15 +686,15 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::Rebind { .. }
         | MirInstr::ComptimeAssert { .. }
         | MirInstr::ConstructTypeParam { .. }
-        | MirInstr::ConstructType { .. } => Family::Registered,
-        MirInstr::MakeSimd { .. }
+        | MirInstr::ConstructType { .. }
+        | MirInstr::MakeSimd { .. }
         | MirInstr::SimdCast { .. }
         | MirInstr::SimdBitcast { .. }
         | MirInstr::SimdShuffle { .. }
         | MirInstr::SimdSelect { .. }
         | MirInstr::SimdExtract { .. }
         | MirInstr::SimdInsert { .. }
-        | MirInstr::SimdReduce { .. } => Family::Simd,
+        | MirInstr::SimdReduce { .. } => Family::Registered,
         MirInstr::Atomic { .. }
         | MirInstr::ExternalCall { .. }
         | MirInstr::CallLlvmIntrinsic { .. } => Family::Foreign,
@@ -860,8 +902,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("simd.select", Family::Simd),
-            "`simd.select` has no dialect op until R3061"
+            refusal("atomic", Family::Foreign),
+            "`atomic` has no dialect op until R3062"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

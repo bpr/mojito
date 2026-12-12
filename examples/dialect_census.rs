@@ -57,11 +57,11 @@
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
 //! constant ops, memory ops, aggregate ops, scalar ops, lifecycle ops,
-//! subscript ops, array ops, and compile-time ops, every register another
-//! instruction defines made an entry register) through
+//! subscript ops, array ops, compile-time ops, and SIMD ops, every register
+//! another instruction defines made an entry register) through
 //! `mojito_dialect::round_trip`, with the program's declarations. It counts
 //! each outcome per body and per call, constant, memory, aggregate, scalar,
-//! lifecycle, subscript, array, and compile-time mnemonic, labels a
+//! lifecycle, subscript, array, compile-time, and SIMD mnemonic, labels a
 //! verifier finding by its reason, keeps the first failures, and counts the call
 //! fields the call ops carry: callee origins, raise edges, compile-time
 //! registers, method-call resolution, and each `call`'s operands and
@@ -85,7 +85,10 @@
 //! count against it, how a read's or a replace's index spells, and whether
 //! each value is the element's type, and the compile-time forms: how each
 //! rebind's types stand, how each assertion's value and message spell,
-//! and what each type construction names, passes, and yields.
+//! and what each type construction names, passes, and yields, and the SIMD
+//! forms: how many elements each construction takes, how each operand's
+//! and result's lanes stand to the op's rule, and how each shuffle's mask
+//! spells.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -258,7 +261,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The families every fixture has since R3049 and R3052–R3060 landed.
+/// The families every fixture has since R3049 and R3052–R3061 landed.
 const BASELINE: &[&str] = &[
     "region",
     "calls",
@@ -270,6 +273,7 @@ const BASELINE: &[&str] = &[
     "subscripts",
     "arrays",
     "params",
+    "simd",
 ];
 
 const CATEGORIES: &[(&str, &str)] = &[
@@ -1145,6 +1149,10 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
                 NONE
             },
         );
+        round_trip_table(&mut text, &counted, "simd_facts", "SIMD forms", |_| {
+            const NONE: &Vec<String> = &Vec::new();
+            NONE
+        });
         round_trip_table(
             &mut text,
             &counted,
@@ -1279,7 +1287,7 @@ fn greedy_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
     let mut done = complete(&covered);
     let _ = writeln!(
         text,
-        "| 0 | {} (R3049, R3052–R3055) | — | — | {done} |",
+        "| 0 | {} (R3049, R3052–R3061) | — | — | {done} |",
         BASELINE.join(", ")
     );
     let mut step = 1;
@@ -2279,6 +2287,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     count_subscript_facts(census, program);
     count_array_facts(census, program);
     count_param_facts(census, program);
+    count_simd_facts(census, program);
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
@@ -2328,6 +2337,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
                     | "subscripts"
                     | "arrays"
                     | "params"
+                    | "simd"
             ) {
                 census.add("call_round_trip", format!("{label}: {mnemonic}"));
             }
@@ -2954,6 +2964,180 @@ fn count_param_facts(census: &mut Census, program: &MirProgram) {
                 _ => continue,
             };
             census.add("param_facts", fact);
+        }
+    }
+}
+
+/// Count the shapes of `program`'s SIMD ops: how many elements each
+/// construction takes and what each is, whether each slot-carrying op's
+/// slots are its result type's, how each operand's and result's lanes
+/// stand to its op's rule, and how each shuffle's mask spells.
+#[cfg(feature = "pliron-dialect")]
+fn count_simd_facts(census: &mut Census, program: &MirProgram) {
+    use mojito::types::{LaneMask, SimdDtype, SimdWidth, kgen_simd_slots};
+
+    let lanes = |ty: Option<&Ty>| -> String {
+        let Some(ty) = ty else {
+            return "untyped".to_string();
+        };
+        match ty.kind() {
+            TyKind::KgenSimd { dtype, width } => {
+                let dtype = match dtype {
+                    SimdDtype::Known(dtype) => format!("{dtype:?}").to_lowercase(),
+                    SimdDtype::Expr(_) => "param".to_string(),
+                };
+                match width {
+                    SimdWidth::Known(1) => format!("scalar<{dtype}>"),
+                    SimdWidth::Known(_) => format!("simd<N, {dtype}>"),
+                    SimdWidth::Expr(_) => format!("simd<param, {dtype}>"),
+                }
+            }
+            TyKind::Index => "index".to_string(),
+            TyKind::I1 => "i1".to_string(),
+            TyKind::Struct(symbol, _) => format!("struct {}", symbol.as_str()),
+            other => variant_name(other),
+        }
+    };
+    for (_, function) in &program.functions {
+        let ty = |reg: &Reg| function.reg_types.get(&reg.0);
+        let slots = |reg: &Reg| ty(reg).and_then(|ty| kgen_simd_slots(ty.kind()));
+        let at_slots = |dest: &Reg, dtype: &SimdDtype, width: &SimdWidth| {
+            if slots(dest) == Some((dtype.clone(), width.clone())) {
+                "at its result's slots"
+            } else {
+                "at other slots"
+            }
+        };
+        let lane_of = |reg: &Reg, vector: &Reg| match (slots(reg), slots(vector)) {
+            (Some((dtype, SimdWidth::Known(1))), Some((expected, _))) if dtype == expected => {
+                "a lane of its dtype".to_string()
+            }
+            _ => lanes(ty(reg)),
+        };
+        let width_of = |reg: &Reg| slots(reg).map(|(_, width)| width);
+        for instruction in mojito::mir::nested_instructions(&function.body) {
+            let fact = match instruction {
+                MirInstr::MakeSimd {
+                    dest,
+                    dtype,
+                    width,
+                    elems,
+                } => format!(
+                    "simd.make of {} element(s) {}, {} into {}",
+                    elems.len(),
+                    at_slots(dest, dtype, width),
+                    elems
+                        .first()
+                        .map_or_else(|| "none".to_string(), |elem| lane_of(elem, dest)),
+                    lanes(ty(dest))
+                ),
+                MirInstr::SimdCast {
+                    dest,
+                    value,
+                    dtype,
+                    width,
+                    fastmath,
+                } => format!(
+                    "simd.cast {}, {} to {}, widths {}{}",
+                    at_slots(dest, dtype, width),
+                    lanes(ty(value)),
+                    lanes(ty(dest)),
+                    if width_of(value) == width_of(dest) {
+                        "alike"
+                    } else {
+                        "differ"
+                    },
+                    if fastmath.is_some() {
+                        ", fast-math"
+                    } else {
+                        ""
+                    }
+                ),
+                MirInstr::SimdBitcast {
+                    dest,
+                    value,
+                    dtype,
+                    width,
+                } => format!(
+                    "simd.bitcast {}, {} to {}",
+                    at_slots(dest, dtype, width),
+                    lanes(ty(value)),
+                    lanes(ty(dest))
+                ),
+                MirInstr::SimdShuffle {
+                    dest,
+                    value,
+                    other,
+                    mask,
+                } => format!(
+                    "simd.shuffle of {} operand(s), mask {}, dtypes {}",
+                    if other.is_some() { "two" } else { "one" },
+                    match mask {
+                        LaneMask::Known(_) => "known",
+                        LaneMask::Attribute(expr)
+                            if matches!(
+                                expr.kind(),
+                                mojito::param_expr::ParamKind::Constant(_)
+                            ) =>
+                        {
+                            "a constant attribute"
+                        }
+                        LaneMask::Attribute(_) => "an attribute",
+                    },
+                    if slots(value).map(|(dtype, _)| dtype) == slots(dest).map(|(dtype, _)| dtype) {
+                        "alike"
+                    } else {
+                        "differ"
+                    }
+                ),
+                MirInstr::SimdSelect {
+                    dest,
+                    mask,
+                    on_true,
+                    on_false,
+                } => format!(
+                    "simd.select of a {} mask {}, cases {}",
+                    lanes(ty(mask)),
+                    if width_of(mask) == width_of(dest) {
+                        "at its result's width"
+                    } else {
+                        "at another width"
+                    },
+                    if ty(on_true) == ty(dest) && ty(on_false) == ty(dest) {
+                        "at its result type"
+                    } else {
+                        "at another type"
+                    }
+                ),
+                MirInstr::SimdExtract { dest, value, index } => format!(
+                    "simd.extract at {}, result {}",
+                    lanes(ty(index)),
+                    lane_of(dest, value)
+                ),
+                MirInstr::SimdInsert {
+                    dest,
+                    value,
+                    element,
+                    index,
+                } => format!(
+                    "simd.insert of {} at {}, result {}",
+                    lane_of(element, value),
+                    lanes(ty(index)),
+                    if ty(dest) == ty(value) {
+                        "at its vector's type"
+                    } else {
+                        "at another type"
+                    }
+                ),
+                MirInstr::SimdReduce { dest, value, op } => format!(
+                    "simd.reduce {} of {}, result {}",
+                    op.mnemonic(),
+                    lanes(ty(value)),
+                    lane_of(dest, value)
+                ),
+                _ => continue,
+            };
+            census.add("simd_facts", fact);
         }
     }
 }

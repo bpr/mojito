@@ -2797,6 +2797,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `pop.array_get`, `pop.array_replace`), each declaring its core row's
   effects; a read's or a replace's index is checked as a
   `kgen.struct_extract`'s (`kgen::aggregate::index_value`).
+  A body's SIMD ops are `pop::simd::{SplatOp, CastOp, BitcastOp,
+  ShuffleOp, SimdSelectOp, ExtractElementOp, InsertElementOp, ReduceAndOp,
+  ReduceOrOp}` (`pop.simd_splat`, `pop.cast`, `pop.bitcast`,
+  `pop.simd_shuffle`, `pop.simd_select`, `pop.simd_extractelement`,
+  `pop.simd_insertelement`, `pop.simd_reduce_and`, `pop.simd_reduce_or`),
+  each declaring its core row's effects; a shuffle's mask crosses through
+  `pop::simd::{import_mask, export_mask}`.
   A body's compile-time ops are `kgen::comptime::{RebindOp,
   ParamAssertOp, import_assertion}` (`kgen.rebind`, `kgen.param_assert`)
   and the `mojito::construct::{TypeConstructOp, TypeConstructExprOp,

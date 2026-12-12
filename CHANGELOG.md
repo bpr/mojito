@@ -4105,6 +4105,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's SIMD instructions import into and export from upstream's
+  `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`,
+  `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`,
+  `pop.simd.reduce_and`, and `pop.simd.reduce_or` (`pliron-dialect`
+  feature), a shuffle's mask a constant `!pop.array<n, index>` or a
+  template's expression. Each op declares its core row's effects and
+  verifies upstream's rule, every corpus SIMD op round-trips, and the
+  whole-program round trip now passes on 1,027 corpus fixtures (R3061).
+
 - MIR's compile-time instructions import into and export from upstream's
   `kgen.rebind` and `kgen.param.assert` and the `mojito.type_construct`
   and `mojito.type_construct_expr` gaps (`pliron-dialect` feature), an
