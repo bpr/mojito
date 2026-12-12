@@ -68,7 +68,8 @@
 //! registers, method-call resolution, and each `call`'s operands and
 //! result against its callee's declared signature by imported Pliron
 //! handle (upstream's identity). It counts the constant forms the
-//! `mojito` gaps carry too, and each parameter constant whose meta-type
+//! `mojito` gaps carry too (a compile-time string list typed at its
+//! `Array` among them), and each other parameter constant whose meta-type
 //! is not its register's type, which `kgen.param_constant` refuses, and
 //! the memory forms the dialect carries as gaps: accesses through a
 //! `!lit.ref` or a `Pointer`, element types alike only once origins
@@ -3485,15 +3486,16 @@ fn count_call_facts(census: &mut Census, program: &MirProgram) {
 }
 
 /// Count, per constant-family instruction, the forms the `mojito` gaps
-/// carry: a `Const` form the value alone does not say, a parameter
-/// expression whose meta-type is not its register's type (upstream's
+/// carry: a `Const` form the value alone does not say, a compile-time
+/// string list typed at the `Array` it materializes as, a parameter
+/// expression whose value is otherwise not its register's type (upstream's
 /// `kgen.param.constant` requires the two equal), and a literal
 /// materialized into a register its target does not type.
 #[cfg(feature = "pliron-dialect")]
 fn count_constant_facts(census: &mut Census, program: &MirProgram) {
     use mojito::CtValue;
-    use mojito::dialect::kgen::param::import_param;
-    use mojito::dialect::pliron::builtin::attr_interfaces::TypedAttrInterface;
+    use mojito::dialect::kgen::constant::import_constant;
+    use mojito::dialect::mojito::constant::{ConstFormAttr, PayloadConstForm};
     use mojito::dialect::types::import_type;
 
     let mut ctx = mojito::dialect::pliron::context::Context::new();
@@ -3528,10 +3530,22 @@ fn count_constant_facts(census: &mut Census, program: &MirProgram) {
             census.add("constant_facts", format!("{site}: form gap: {kind}"));
         }
         if let (Const::Param(expr), Some(ty)) = (k, ty) {
-            let meta = import_param(&ctx, expr).map(|attr| attr.get_type(&ctx));
-            match (meta, import_type(&ctx, ty)) {
-                (Ok(meta), Ok(ty)) if meta == ty => {}
-                (Ok(_), Ok(_)) => {
+            let constant = import_type(&ctx, ty)
+                .and_then(|handle| import_constant(&ctx, k, handle).map(|k| (k, handle)));
+            match constant {
+                Ok((constant, _))
+                    if matches!(
+                        constant.form,
+                        Some(ConstFormAttr(PayloadConstForm::NameList(_)))
+                    ) =>
+                {
+                    census.add(
+                        "constant_facts",
+                        format!("{site}: form gap: string list read at its `Array`"),
+                    );
+                }
+                Ok((constant, handle)) if constant.value.ty(&ctx) == handle => {}
+                Ok(_) => {
                     let mut meta_text = String::new();
                     let _ = write!(meta_text, "{} read at {ty}", expr.meta());
                     census.add(

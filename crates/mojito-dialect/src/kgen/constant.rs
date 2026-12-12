@@ -38,6 +38,7 @@ use pliron::uniqued_any::Uniqued;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::Const;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
@@ -48,10 +49,13 @@ use super::conformance::ATTR_KEY_VALUE;
 use super::param::value::{PayloadValue, export_value, import_value};
 use super::param::{ParamAttr, ParamPayload, PayloadNode, export_param, import_param};
 use super::pog::OptionalType;
-use super::types::{GeneratorType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType};
+use super::types::{
+    GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
+};
 use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
 use crate::interp::UninitMemAttr;
 use crate::lit::types::StructType;
+use crate::mojito::MetaTupleType;
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_SOURCE_SITES,
     ConstFormAttr, PayloadConstForm, SourceSitesAttr,
@@ -107,6 +111,11 @@ impl ConstantAttr {
 /// The gap ([`PayloadConstForm`]) records `Const::Value` of a value a
 /// closed form spells, `Const::Param` of a constant node, and a function
 /// instance with a receiver or no arguments.
+///
+/// A compile-time string list read at an `Array` (a reflected
+/// `field_names()`) is its expression typed `ty`, as upstream's attribute
+/// is the `Array` value its `field_names()` built, with the list's own
+/// meta-type in the gap ([`PayloadConstForm::NameList`]).
 pub fn import_constant(ctx: &Context, k: &Const, ty: TypeHandle) -> Result<Constant> {
     let form = match k {
         Const::Value(value) if closed_form(value) => Some(PayloadConstForm::Value),
@@ -126,7 +135,17 @@ pub fn import_constant(ctx: &Context, k: &Const, ty: TypeHandle) -> Result<Const
         _ => None,
     };
     let value = match k {
-        Const::Param(expr) => ConstantAttr::Param(import_param(ctx, expr)?),
+        Const::Param(expr) => {
+            let attr = import_param(ctx, expr)?;
+            let meta = attr.get_type(ctx);
+            if meta != ty && is_string_list(ctx, meta) && is_array(ctx, ty) {
+                return Ok(Constant {
+                    value: ConstantAttr::Param(attr.retyped(ctx, ty)),
+                    form: Some(ConstFormAttr(PayloadConstForm::NameList(meta))),
+                });
+            }
+            ConstantAttr::Param(attr)
+        }
         Const::UninitMem => ConstantAttr::UninitMem(UninitMemAttr { ty }),
         closed => {
             let value = closed_value(closed).map_or_else(
@@ -167,6 +186,9 @@ pub fn export_constant(ctx: &Context, params: &ParamContext, constant: &Constant
         _ => None,
     };
     match (form, value) {
+        (Some(PayloadConstForm::NameList(meta)), _) => {
+            export_param(ctx, params, &attr.retyped(ctx, *meta)).map(Const::Param)
+        }
         (Some(PayloadConstForm::Param), _) | (None, None) => {
             export_param(ctx, params, attr).map(Const::Param)
         }
@@ -261,6 +283,16 @@ impl Verify for ParamConstantOp {
         let ConstantAttr::Param(attr) = &constant.value else {
             return Ok(());
         };
+        if let Some(ConstFormAttr(PayloadConstForm::NameList(meta))) = &constant.form
+            && !(is_string_list(ctx, *meta) && is_array(ctx, result))
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.param_constant`'s value of meta-type {} is read at {}, not a compile-time string list at an `Array`",
+                meta.disp(ctx),
+                result.disp(ctx)
+            );
+        }
         let PayloadNode::Constant(value) = &attr.payload(ctx).node else {
             return Ok(());
         };
@@ -587,6 +619,32 @@ fn read_closed(value: CtValue) -> Const {
         CtValue::None => Const::None,
         other => Const::Value(other),
     }
+}
+
+/// Whether `meta` is a compile-time string list: a reflected
+/// `field_names()`'s `!kgen.param_list<!kgen.string>`, or its closed
+/// answer, a tuple of `StringLiteral`s or `!kgen.string`s.
+fn is_string_list(ctx: &Context, meta: TypeHandle) -> bool {
+    let is_string = |element: &TypeHandle| {
+        read::<StringType>(ctx, *element).is_some()
+            || read::<StructType>(ctx, *element)
+                .is_some_and(|literal| literal.symbol == LangItem::StringLiteral.linked())
+    };
+    if let Some(ParamListType(element)) = read(ctx, meta) {
+        return read::<StringType>(ctx, element).is_some();
+    }
+    read::<MetaTupleType>(ctx, meta).is_some_and(|tuple| tuple.0.iter().all(is_string))
+}
+
+/// Whether `ty` is an `Array[T, n]` application.
+fn is_array(ctx: &Context, ty: TypeHandle) -> bool {
+    read::<StructType>(ctx, ty).is_some_and(|array| {
+        array.symbol == LangItem::Array.linked()
+            && matches!(
+                array.args.as_slice(),
+                [PayloadTyArg::Ty(_), PayloadTyArg::Val(_)]
+            )
+    })
 }
 
 /// Whether `ty` is `Tuple[index, index, !kgen.string]`.

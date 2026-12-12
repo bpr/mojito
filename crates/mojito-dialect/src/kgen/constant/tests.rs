@@ -9,14 +9,15 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 
 use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::SourceSpan;
 use mojito_mir::mir::{Const, MirInstr, MirProgram, MirTerm, Reg};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
+use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ReflectQuery};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, kgen_simd_ty, nominal_type};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, TyKind, kgen_simd_ty, nominal_type};
 
 use super::{
     ATTR_KEY_INLINE_COUNT, ATTR_KEY_VALUE, IsRunInComptimeInterpreterOp, ParamConstantOp,
@@ -27,7 +28,8 @@ use crate::kgen::call::tests::{
     value_param,
 };
 use crate::mojito::constant::{
-    ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_SOURCE_SITES, LiteralMaterializeOp, StoreToMemOp,
+    ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_SOURCE_SITES, ConstFormAttr, LiteralMaterializeOp,
+    PayloadConstForm, StoreToMemOp,
 };
 
 /// `f() = %r<ret>` over `defined`, holding `instrs`, beside `callees`.
@@ -139,6 +141,43 @@ fn symbolic() -> MirProgram {
         vec![constant(0, Const::Param(n))],
         0,
         vec![f],
+    )
+}
+
+/// `Array[String, count]`.
+fn string_array(count: ParamExpr) -> Ty {
+    Ty::new(TyKind::Struct(
+        SymbolRef::new(LangItem::Array.linked()),
+        vec![
+            TyArg::Ty(nominal_type(LangItem::String.linked(), Vec::new())),
+            TyArg::Val(count),
+        ],
+    ))
+}
+
+/// A reflected field-name list read at the `Array` it materializes as:
+/// a closed one, a tuple of names, and a symbolic one, a `field_names()`
+/// query sized by its `field_count()`.
+fn name_lists() -> MirProgram {
+    let params = ParamContext::detached();
+    let names = params
+        .constant(CtValue::Tuple(vec![
+            CtValue::Str("x".into()),
+            CtValue::Str("y".into()),
+        ]))
+        .expect("a constant");
+    let subject = params.type_shape(Ty::int());
+    let query = params.reflect_query(&subject, ReflectQuery::FieldNames);
+    let count = params.reflect_query(&subject, ReflectQuery::FieldCount);
+    let two = params.constant(CtValue::Int(2)).expect("a constant");
+    constants(
+        &[(0, string_array(two)), (1, string_array(count))],
+        vec![
+            constant(0, Const::Param(names)),
+            constant(1, Const::Param(query)),
+        ],
+        0,
+        Vec::new(),
     )
 }
 
@@ -276,6 +315,14 @@ fn a_symbolic_parameter_constant_round_trips() {
     crosses(&symbolic());
 }
 
+/// Each list's value is typed at its `Array`, as upstream's attribute
+/// is the `Array` value, and the gap keeps the list's meta-type.
+#[test]
+fn a_string_list_read_at_its_array_round_trips() {
+    crosses(&name_lists());
+    assert_eq!(form_gaps(&name_lists()), 2);
+}
+
 #[test]
 fn the_other_constant_ops_round_trip() {
     crosses(&the_rest());
@@ -289,7 +336,7 @@ fn a_module_of_constant_ops_prints_and_parses() {
     use pliron::parsable::parse_from_str;
     use pliron::printable::Printable;
 
-    for program in [every_form(), symbolic(), the_rest()] {
+    for program in [every_form(), symbolic(), name_lists(), the_rest()] {
         let (ctx, module) = module(&program);
         verify_operation(module.get_operation(), &ctx).unwrap();
         let printed = module.get_operation().disp(&ctx).to_string();
@@ -351,6 +398,19 @@ fn a_kgen_string_or_an_index_read_at_another_type_is_refused() {
         let (ctx, module) = module(&program);
         invalid(&ctx, module, "`kgen.param_constant`'s value is read at");
     }
+}
+
+/// P4.
+#[test]
+fn a_name_list_gap_off_a_string_list_is_refused() {
+    let (ctx, module) = edited::<ParamConstantOp>(&name_lists(), |ctx, op| {
+        let int = crate::types::import_type(ctx, &Ty::int()).unwrap();
+        op.deref_mut(ctx).attributes.set(
+            ATTR_KEY_MOJITO_CONST_FORM.clone(),
+            ConstFormAttr(PayloadConstForm::NameList(int)),
+        );
+    });
+    invalid(&ctx, module, "not a compile-time string list at an `Array`");
 }
 
 /// C1.

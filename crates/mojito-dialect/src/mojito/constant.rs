@@ -6,7 +6,9 @@
 //!   value stands for where the value alone reads as another: MIR spells
 //!   one value several ways (`Const::Int` and `Const::Value` of an `Int`,
 //!   `Const::Value` and `Const::Param` of a constant expression), where
-//!   upstream's one attribute is the value.
+//!   upstream's one attribute is the value. It also keeps a compile-time
+//!   string list's own meta-type, where the value is typed at the `Array`
+//!   the list materializes as.
 //! - [`SourceSitesAttr`] is a `kgen.source_loc`'s call-site chain, which
 //!   upstream reads off the op's `callsite` location.
 //! - `mojito.store_to_mem` ([`StoreToMemOp`]) moves a run-time register
@@ -83,6 +85,11 @@ pub enum PayloadConstForm {
     /// instance the function is a member of: upstream's symbol reference
     /// names the struct's specialization and the method's together.
     FunctionInstance(OptionalType),
+    /// `Const::Param` of a compile-time string list (a reflected
+    /// `field_names()`), with the list's own meta-type. The value is typed
+    /// at the `Array` it materializes as, as upstream's `field_names()`
+    /// answers an `Array` value (R900).
+    NameList(TypeHandle),
 }
 
 /// `mojito.source_sites<[…]>`: a `kgen.source_loc`'s call-site chain.

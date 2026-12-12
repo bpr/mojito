@@ -736,3 +736,12 @@ fn a_programs_foreign_ops_round_trip() {
         assert!(forms.contains(form), "{form}: {forms:?}");
     }
 }
+
+/// A reflected field-name list read at the `Array` it materializes as
+/// round-trips with its value typed at the `Array`: a closed list of
+/// names in `main`, and a symbolic `field_names()` in a generic body.
+#[test]
+fn programs_that_materialize_a_field_name_list_round_trip_whole() {
+    round_trip_path("assets/ok/bracket_capitalized_display_element.mojo").unwrap();
+    round_trip_path("assets/ok/reflection_field_name_materialize.mojo").unwrap();
+}

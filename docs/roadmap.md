@@ -923,46 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3089 A compile-time string list is read at the `Array[String,
-  N]` it materializes as, where the constant's own type is the list**
-
-  A `const` whose value is a `ComptimeTuple` or a
-  `ParamList[!kgen.string]` writes an `Array[String, N]` register, so the
-  dialect's `kgen.param_constant` fails upstream's rule that the value's
-  type is the result's (P2 in the note's §Constants).
-  - Probe: 28 constants in 13 fixtures, 21 read by a `pop.store` and 6
-    by a `store_to_mem` (`dialect_census --calls`), among them
-    `assets/ok/reflection_field_name_materialize.mojo` and
-    `assets/ok/list_reflected_fields.mojo`.
-  - Probe: with the subscript ops, `dialect_census --round-trip` fails
-    the whole program on this rule in
-    `assets/ok/reflected_names_static_string.mojo` and
-    `assets/ok/template_served_body_call_into_overload_family.mojo`.
-  - Probe: with the array ops, the whole program fails this rule in
-    `assets/ok/bracket_capitalized_display_element.mojo`, a
-    `ComptimeTuple` of two `StringLiteral`s typed `Array[String, 2]`.
-  - Probe: with the SIMD ops, the whole program fails this rule in
-    `assets/ok/reflection_field_name_materialize.mojo` (R3061).
-  - Probe: with the foreign ops, every form has an op, and the whole
-    program fails this rule in 13 fixtures (`dialect_census
-    --round-trip`, R3062): `array_inline_storage_size`,
-    `bracket_capitalized_display_element`,
-    `comptime_for_over_chained_reflect_binding`,
-    `comptime_for_value_pack_iterator`,
-    `comptime_local_display_applications`,
-    `dtype_keyed_overload_beside_keyed`, `list_reflected_fields`,
-    `reflected_names_static_string`, `reflection_comptime_for_served`,
-    `reflection_field_name_materialize`,
-    `reflection_list_materialized_whole`, `reflection_symbolic_fields`,
-    and `template_served_body_call_into_overload_family`.
-  - Lever: find how the pin materializes such a list (its `--emit
-    mlir` of the probe fixtures), then either type the constant at the
-    list and convert explicitly, or give it the `Array` value upstream's
-    attribute spells.
-  - Found while landing R3053 (2026-12-11).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3050 No sweep checks that the corpus round-trips through the
   dialects**
 
@@ -11065,6 +11025,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     is a CTFE application, served as display constants are.
   - The fix deletes `array_display_construction`, `ConstructionDecls`, and
     `constructed_parameter_constant` (`mono/substitute.rs`).
+  - The fix also deletes the dialect's `PayloadConstForm::NameList` gap
+    and rule P4 (`mojito-dialect` `kgen::constant`), which type the list's
+    `kgen.param_constant` at the `Array` and keep its meta-type, 28
+    constants in 13 fixtures (found while landing R3089, 2026-12-12).
   - Probe: `len(names)` and `names.length` over a reflected list are
     answered by `Checker::eval_reflection_expr` and the `len` arm of the
     reflection typing (`checker/reflection.rs`), where the pin applies the

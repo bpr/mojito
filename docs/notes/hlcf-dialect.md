@@ -296,7 +296,9 @@ generators hold more (§Module and functions):
   attribute (R3091); `kgen.source_loc`'s one tuple result and its
   `mojito.source_sites` chain, where upstream yields three results and
   reads the chain off a `callsite` location (R3092); `mojito.const_form`,
-  the `Const` form a value alone does not say (R3093); and
+  the `Const` form a value alone does not say (R3093), and a
+  compile-time string list's own meta-type where the value is typed at
+  the `Array` it materializes as (R900); and
   `kgen.is_run_in_comptime_interpreter`'s `Bool` result (R3079).
 - **Memory** (§Memory). `mojito.pointer_convert`, a conversion among a
   `Pointer`, a `!kgen.pointer`, and a `!lit.ref` other than a reference
@@ -1212,6 +1214,17 @@ R3053 landed MIR's constant family (`crates/mojito-dialect`:
   value. A `Const::Param` is its own expression, typed by its meta-type,
   and `Const::UninitMem` is upstream's `#interp.uninitmem : T`, which
   brings in the `interp` dialect.
+- **A compile-time string list read at an `Array`** (R3089). MIR keeps
+  `reflect[T].field_names()` as the list of names (a `ComptimeTuple` of
+  `StringLiteral`s once closed, a `ParamList[!kgen.string]` query while
+  symbolic) and writes it to the `Array[String, N]` register the
+  elaborator constructs it into (R900). Upstream's `field_names()` is a
+  library function returning `Array[StaticString, N]`, so its
+  `lit.materialize_into` (lowered to `kgen.param.constant`) carries the
+  `Array` value the compile-time run built, typed at the `Array`
+  (`ReferenceElementType`). The dialect gives the list's expression that
+  type, and `mojito.const_form<NameList(meta)>` keeps the list's own
+  meta-type, which export restores; P4 holds the gap to that shape.
 - **The form gap.** A value alone reads as the closed form that spells
   it, else as `Const::Value`, and an expression as `Const::Param`.
   `mojito.const_form` rides only where MIR spelled it otherwise:
@@ -1235,6 +1248,7 @@ Each op verifies upstream's rule where upstream has one, and MIR's
 | P1 | `kgen.param_constant` | the value is a `kgen.param_expr` or an `interp.uninitmem` |
 | P2 | `kgen.param_constant` | the value's type is the result's (`verifyParamValueOp`) |
 | P3 | `kgen.param_constant` | a `!kgen.string` value is read at `!kgen.string`, an `index` at `index`, a generator at a `!kgen.generator` |
+| P4 | `kgen.param_constant` | a `NameList` form's meta-type is a compile-time string list (a `!kgen.param_list<!kgen.string>`, or a `mojito.meta_tuple` of `StringLiteral`s or `!kgen.string`s), read at an `Array[T, n]` |
 | C1 | `kgen.is_run_in_comptime_interpreter` | the result is a condition: `!kgen.scalar<bool>`, or `Bool` (R3079) |
 | L1 | `kgen.source_loc` | the `inlineCount` is a `kgen.param_expr` |
 | L2 | `kgen.source_loc` | the `inlineCount` is an `index`, or an `Int` expression |
@@ -1264,6 +1278,16 @@ register's type:
 
 `tests/dialect_test.rs` round-trips two fixtures' constants through
 `Compiler`.
+
+On 2026-12-12, with the string list's value typed at its `Array`
+(R3089), `dialect_census --calls` round-tripped 18,175 of the 18,186
+bodies exactly. All 28 list constants of the 13 fixtures now carry the
+`NameList` gap and round-trip. The other 11 bodies fail P2 on R2327's 13
+constants. The whole-program round trip (`dialect_census --round-trip`)
+passes on 2,068 of the 2085 counted fixtures, up from 2,055. The other
+17 read a register no instruction defines (11, R1263) or fail P2 on a
+kept compile-time register (6, R2327). `tests/dialect_test.rs`
+round-trips a closed list and a symbolic one whole through `Compiler`.
 
 ## Memory
 

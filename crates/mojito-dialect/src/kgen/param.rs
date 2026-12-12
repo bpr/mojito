@@ -63,6 +63,13 @@ impl ParamAttr {
     pub fn payload<'c>(&self, ctx: &'c Context) -> &'c ParamPayload {
         self.0.get(ctx)
     }
+
+    /// The same node typed `ty`.
+    #[must_use]
+    pub fn retyped(&self, ctx: &Context, ty: TypeHandle) -> Self {
+        let node = self.payload(ctx).node.clone();
+        Self(Uniqued::new(ctx, ParamPayload { ty, node }))
+    }
 }
 
 /// Upstream's expression attributes are typed, each by its node's type.

@@ -4105,6 +4105,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- A compile-time string list (a reflected `field_names()`) read at the
+  `Array[String, N]` it materializes as now imports as a
+  `kgen.param_constant` whose value is typed at that `Array`, as
+  upstream's attribute is the `Array` value `field_names()` built
+  (`pliron-dialect` feature). The list's own meta-type rides in the
+  `mojito.const_form` gap, and the whole-program round trip now passes
+  on 2,068 corpus fixtures (R3089).
+
 - MIR's atomics, external calls, and LLVM intrinsic calls import into
   and export from upstream's `pop.atomic.rmw`, `pop.atomic.cmpxchg`,
   `pop.fence`, an atomic `pop.load` or `pop.store` carrying its ordering,

@@ -2754,7 +2754,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `interp::UninitMemAttr`, `#interp.uninitmem`), and
   `mojito::constant::{StoreToMemOp, LiteralMaterializeOp, ConstFormAttr,
   SourceSitesAttr}` hold the `store_to_mem` and `literal.materialize`
-  gaps, the form a constant's value alone does not say, and a source
+  gaps, the form a constant's value alone does not say (with a
+  compile-time string list's meta-type where its value is typed at the
+  `Array` it materializes as, `PayloadConstForm::NameList`), and a source
   location's call sites; and `kgen::param::ParamDeclAttr` is
   `#kgen.param.decl`. `kgen::decl::{import_declaration,
   export_declaration}` maps a `FunctionDeclaration` to and from its
