@@ -22,9 +22,6 @@ const NOT_ROUND_TRIPPED: &[(&str, &str)] = &[
     // condition no pre-elaboration pass folds, and its operand type fails
     // `pop.bitcast`'s rule.
     ("atomic_scalar_ops", "R2009"),
-    // Does not compile: an explicitly applied struct's initializer raises its
-    // own unsolved error binder.
-    ("collection_fill_with_raising", "R3063"),
 ];
 
 #[test]
@@ -92,7 +89,7 @@ fn the_corpus_round_trips_through_the_dialects() {
         .filter(|(_, failure)| failure.is_none())
         .count();
     assert!(
-        round_trips == 2073,
+        round_trips == 2074,
         "round-trip coverage changed: {round_trips} of {} `assets/ok` fixtures",
         outcomes.len()
     );

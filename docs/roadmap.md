@@ -941,8 +941,8 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-Step 2's exit criterion 1 waits only on R2009 and R3063, which own the last
-two fixtures that do not round-trip. Step 3 starts in Pliron: its
+Step 2's exit criterion 1 waits only on R2009, which owns the last
+fixture that does not round-trip. Step 3 starts in Pliron: its
 conversion target is on the owner's Pliron branch `conversion-target`.
 
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
@@ -2426,26 +2426,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
-
-- [ ] **R3063 An explicitly applied struct's initializer leaves its own
-  error binder unsolved in the raised type**
-
-  `Array[Int, 4](fill_with=f)` over a `def f(i: Int) raises FillError ->
-  Int` raises `E`, the initializer's own binder, where the pin raises
-  `FillError`. An `except e:` around it then cannot print `e`: "an element
-  of 'values' with type 'E' does not conform to trait 'Writable'".
-  - The inferred form, `List(length=4, fill_with=f)`, raises `FillError`
-    and runs.
-  - `assets/ok/collection_fill_with_raising.mojo` fails this way. It ran
-    at 13e90bb2f and fails since 14e8aade6 (a 75-file merge of checker
-    changes), found by bisection while landing R3045 (2026-12-11).
-  - Probe: the fixture, and a five-line `try` holding the `Array` call
-    above with `print("caught", e)` in its `except e:`.
-  - When the fixture compiles, the dialect round-trip sweep expects it to
-    round-trip: delete its `NOT_ROUND_TRIPPED` row in
-    `tests/heavy/round_trip.rs` and bump `round_trips` there.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2958 A call passing `__list_literal__` binds its callee's
   `__literal_size__` only through a refined `out self` type**

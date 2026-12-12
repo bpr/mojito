@@ -3371,6 +3371,26 @@ fn infers_parametric_error_types_from_callable_arguments() {
     );
 }
 
+/// The struct, its initializer generic over the error its callable raises,
+/// for the tests of an applied construction's raised type.
+const FILL_ERROR_PRELUDE: &str = "@fieldwise_init\nstruct FillError(Movable):\n    pass\n\n@fieldwise_init\nstruct OtherError(Movable):\n    pass\n\nstruct Box[T: Movable & Deinitable]:\n    var v: Self.T\n\n    def __init__[E: Movable, //](out self, f: Some[def(Int) raises E -> Self.T]) raises E:\n        self.v = f(1)\n\ndef f(i: Int) raises FillError -> Int:\n    raise FillError()\n\n";
+
+#[test]
+fn an_applied_construction_raises_its_initializers_solved_error() {
+    for call in ["Array[Int, 4](fill_with=f)[0]", "Box[Int](f).v", "Box(f).v"] {
+        ok_std(&format!(
+            "{FILL_ERROR_PRELUDE}def g() raises FillError -> Int:\n    return {call}\n"
+        ));
+        let e = err_std(&format!(
+            "{FILL_ERROR_PRELUDE}def g() raises OtherError -> Int:\n    return {call}\n"
+        ));
+        assert!(
+            matches!(&e, TypeError::RaiseTypeMismatch { found, .. } if found == "FillError"),
+            "{call}: got {e:?}"
+        );
+    }
+}
+
 #[test]
 fn rejects_error_constructor_with_non_writable() {
     let e = err_std("struct NotWritable:\n    pass\n\nvar e: Error = Error(NotWritable())\n");

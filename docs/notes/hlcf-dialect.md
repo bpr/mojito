@@ -132,7 +132,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Compile-time ops | R3060 (landed 2026-12-12) | `kgen.rebind`, `kgen.param.assert`, and the `mojito.type_construct` and `mojito.type_construct_expr` gaps (§Compile-time ops). |
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
 | Foreign ops | R3062 (landed 2026-12-12) | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load` or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic`, each declaring its core row's effects, and the `mojito_none_result` gap (§Foreign). |
-| Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries (`atomic_scalar_ops`, R2009; `collection_fill_with_raising`, which does not compile, R3063), under the ratchet `round_trips == 2073`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. Exit criterion 1 is met when that list is empty. |
+| Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries (`atomic_scalar_ops`, R2009), under the ratchet `round_trips == 2074`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. Exit criterion 1 is met when that list is empty. |
 | Measurement | R3051 (landed 2026-12-12) | A1's harness ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and `scripts/bench-pliron-dialect`; time and memory pass on both lanes since R3107 retired the spans of erased registers (§Measurement). Pliron's in-block ordering is fixed on its branch `block-op-order` (R3108). |
 
 ## Measurement
@@ -292,8 +292,7 @@ Exit criterion 3 is **met**.
 - **Memory passes.** Every focused row, every corpus input, and both
   aggregates are below 1.30. The stress rows, which failed at 1.35 and
   1.45 before R3107, pass at 1.18 and 1.22.
-- Step 3 waits only on exit criterion 1's last two fixtures (R2009,
-  R3063).
+- Step 3 waits only on exit criterion 1's last fixture (R2009).
 
 ### Reproducing
 
@@ -332,8 +331,8 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
   benchmarks.
 - 2085 were counted, holding 18186 bodies and 1,497,525 instructions, with
   no verifier finding.
-- `assets/ok/collection_fill_with_raising.mojo` does not compile, a
-  checker regression filed as R3063. The census also found
+- `assets/ok/collection_fill_with_raising.mojo` did not compile, a
+  checker regression filed as R3063 and since fixed. The census also found
   `generator_runtime_value.mojo` failing, which R3045 fixed.
 - Only a program's own bodies are counted. A std package body is step 4's
   (decision 2). So no `variant.*` op appears, though 14 fixtures hold a

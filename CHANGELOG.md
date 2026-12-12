@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An explicitly applied construction over an initializer generic over its
+  error (`Array[Int, 4](fill_with=f)` with `__init__[E: Movable, //](…,
+  fill_with: Some[def(Int) raises E -> Self.T]) raises E`) raised the
+  unsolved binder `E` rather than `f`'s error, so an `except e:` around it
+  could not print `e`. The construction now raises the error the
+  initializer's own binders solve, as the pin does, and a generic struct's
+  single positional initializer solves the struct's binders through a
+  callable argument's contract (`Box(f)`) as its other initializers do
+  (R3063).
+
 - Pliron's dialect conversion declared no legality target, so whether a
   lowering left any op of the dialect it lowers from was checked by hand.
   The owner's Pliron branch `conversion-target` adds MLIR's

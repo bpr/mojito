@@ -4529,12 +4529,19 @@ impl Checker {
                     &params,
                     &arg_tys,
                 );
-                let (instance_patterns, instance_actuals) = self.constructed_unification(
+                let (mut instance_patterns, mut instance_actuals) = self.constructed_unification(
                     name,
                     constructed,
                     &solve_patterns,
                     &solve_actuals,
                 );
+                // A struct binder named only in a callable-bounded
+                // parameter's contract solves from the callable bound to it.
+                let (contracts, callables): (Vec<_>, Vec<_>) = self
+                    .callable_bound_solve_pairs(&solve_patterns, &solve_actuals)
+                    .unzip();
+                instance_patterns.extend(contracts);
+                instance_actuals.extend(callables);
                 let BoundParameters {
                     mut subst,
                     arguments: tyargs,
@@ -4682,11 +4689,26 @@ impl Checker {
                         Ok(element.clone())
                     }),
                 };
+                let error = sig
+                    .error
+                    .as_ref()
+                    .map(|error| {
+                        self.constructor_parameter_ty(
+                            &pointer_origins.substitute(error),
+                            &struct_subst,
+                            &values,
+                        )
+                        .and_then(|error| own.apply(self, &error))
+                    })
+                    .transpose()?;
                 self.record_constructor_call(
                     span,
                     name,
                     (
-                        &ConstructorBinding::of_signature(sig, &slots, &[], exclusivity),
+                        &ConstructorBinding {
+                            error: error.as_ref(),
+                            ..ConstructorBinding::of_signature(sig, &slots, &[], exclusivity)
+                        },
                         Some(ConstructedInstance {
                             instance: &constructed,
                             own: &sig.declared,
@@ -4975,6 +4997,24 @@ impl Checker {
                             continue;
                         }
                     };
+                    // The error an initializer generic over it (`raises E`)
+                    // raises at this construction, its own binders solved.
+                    let Ok(error) = sig
+                        .error
+                        .as_ref()
+                        .map(|error| {
+                            own.apply(
+                                self,
+                                &self.resolve_assoc_ty(&substitute_assoc(
+                                    &pointer_origins.substitute(error),
+                                    &bindings,
+                                )),
+                            )
+                        })
+                        .transpose()
+                    else {
+                        continue;
+                    };
                     let (mut score, mut simd_erasures) = (0, 0);
                     let mut ok = true;
                     let mut expected_tys = Vec::with_capacity(bound.len());
@@ -5077,6 +5117,7 @@ impl Checker {
                             tyargs,
                             own_arguments: own.arguments,
                             own_declared: own.declared,
+                            error,
                             expected: expected_tys,
                             slots: matched.slots,
                             overflow: matched.positional_overflow,
@@ -5113,6 +5154,7 @@ impl Checker {
                     tyargs,
                     own_arguments,
                     own_declared,
+                    error,
                     expected,
                     slots,
                     overflow,
@@ -5255,9 +5297,6 @@ impl Checker {
                     nested_origins: sig.nested_origins,
                     gathered: self.signature_collected_arguments(&sig, &gathered, args, resolve),
                 };
-                // The error an initializer generic over it (`raises E`)
-                // raises at this construction.
-                let error = sig.error.as_ref().map(|error| substitute(error, &subst));
                 self.record_constructor_call(
                     span,
                     name,
@@ -8330,6 +8369,9 @@ struct GenericConstructorMatch {
     /// [`Self::own_arguments`] over the own whole declared list
     /// ([`OwnParameters::declared`]).
     own_declared: Vec<TyArg>,
+    /// The error the selected `__init__` raises, at the struct's and its
+    /// own solved parameters.
+    error: Option<Ty>,
     /// Indexed by position in the scored bound (regular slots, then
     /// variadic overflow), the forwarded pack left out.
     expected: Vec<(usize, Ty)>,
