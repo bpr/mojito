@@ -923,24 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3108 Pliron's dominance check walks a block to order two ops,
-  so verifying one long block is quadratic**
-
-  `verify_operation` checks each use against its definition with
-  `strictly_precedes_in_block`, which walks the block from the definition
-  to the use. MLIR caches each op's order in its block
-  (`Operation::isBeforeInBlock`).
-  - Probe: a 36,000-op `main` (sixty-four copies of
-    `benchmarks/compile/trait_defaults.mojo`'s `main` body in one
-    function) verifies in 1.05 s, against 0.08 s for sixteen copies.
-  - Spread over functions, as `scripts/bench-pliron-dialect`'s stress
-    inputs now are, the same ops verify in 0.16 s.
-  - Fix on its own branch of the owner's Pliron checkout, an order index
-    per block invalidated on insertion, as MLIR's is
-    (`docs/pliron-future.md` "Pliron-side work").
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
 
 Track: `ownership`.

@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Pliron's value-dominance check ordered two ops in a block by walking
+  the block, so verifying one long block was quadratic: a 36,000-op
+  `main` took 1.06 s. The owner's Pliron branch `block-op-order` caches
+  each op's order in its block, invalidated when the op is linked, as
+  MLIR's `Operation::isBeforeInBlock` does, and the same `main` verifies
+  in 0.155 s. The build gets it with the Pliron release that carries it
+  (R3108).
+
 - An erasure now retires a register's span with its definition
   (`retire_unnamed_storage`), as MLIR erases an op's location with the
   op. Before, 84% of `elaborated_mir`'s span entries over the corpus named

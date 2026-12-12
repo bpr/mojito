@@ -158,10 +158,15 @@ The remaining work, in order:
 6. **Per-argument block locations.** MLIR gives each block argument a
    location; Pliron gives the block one, so the dialect fuses one span
    per argument into it. Not taken up.
-7. **Op order in a block** (R3108). `strictly_precedes_in_block` walks the
-   block from one op to the other, so value dominance verifies a long
-   block quadratically: a 36,000-op body took 1.05 s. MLIR caches each
-   op's order index (`Operation::isBeforeInBlock`). Not taken up.
+7. **Op order in a block** (R3108). `strictly_precedes_in_block` walked
+   the block from one op to the other, so value dominance verified a long
+   block quadratically. Done on branch `block-op-order` (`63d2b9b`): each
+   op caches its order index in its block, invalidated when it is linked,
+   as MLIR's `Operation::isBeforeInBlock` does. A 36,000-op body verifies
+   in 0.155 s rather than 1.06 s, as fast as the same ops spread over
+   functions (`.mojito/block-op-order-pr-facts.md` in the checkout).
+   Committed, not pushed. Mojito does not need it to build, so the patch
+   does not carry it; Mojito gets it with the release that does.
 8. **Uniqued locations.** MLIR uniques locations in the context. A
    Pliron op owns its `Location`, which for the dialect is a fused
    location with a boxed metadata attribute per op: about 67 of the
