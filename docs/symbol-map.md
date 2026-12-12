@@ -2792,6 +2792,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`lit.ref_to_pointer`), and the `mojito::memory::{PointerConvertOp,
   StackAllocationAttr}` gaps; each names its MIR core row and declares
   that row's effects through `effects::MemoryEffectsInterface`.
+  A body's array ops are `pop::array::{ArrayCreateOp, ArrayRepeatOp,
+  ArrayGetOp, ArrayReplaceOp}` (`pop.array_create`, `pop.array_repeat`,
+  `pop.array_get`, `pop.array_replace`), each declaring its core row's
+  effects; a read's or a replace's index is checked as a
+  `kgen.struct_extract`'s (`kgen::aggregate::index_value`).
   A body's aggregate ops are `kgen::aggregate::{StructCreateOp,
   StructExtractOp, StructConcatOp, StructLoadIndirectOp, LiteralStruct,
   literal_struct}` (`kgen.struct_create`, `kgen.struct_extract`,

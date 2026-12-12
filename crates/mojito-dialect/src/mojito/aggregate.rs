@@ -39,7 +39,8 @@ use crate::lit::types::{RefType, StructType as NominalStructType};
 use crate::types::read;
 
 pliron::dict_key!(
-    /// The key of a `kgen.struct_extract` index's constant form
+    /// The key of the constant form of a `kgen.struct_extract`'s, a
+    /// `pop.array_get`'s, or a `pop.array_replace`'s index
     /// ([`crate::mojito::constant::ConstFormAttr`]).
     ATTR_KEY_MOJITO_INDEX_FORM,
     "mojito_index_form"

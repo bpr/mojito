@@ -25,6 +25,9 @@
 //! An aggregate op's one result defines its register; a
 //! `mojito.closure_make`'s operands are its captured addresses.
 //!
+//! An array op's one result defines its register; a `pop.array_repeat`
+//! repeats one value, as MIR's `array.repeat` does.
+//!
 //! A scalar op's one result defines its register: a `pop` or `index` op of
 //! an operator is a `binary` or `unary`, any other the `pop` instruction
 //! of its name, and an `index.cmp` of an unsigned predicate the `pop`
@@ -115,6 +118,7 @@ use crate::mojito::subscript::{
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
 };
+use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::pop::memory::{ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocationOp, StoreOp};
 use crate::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
@@ -525,6 +529,9 @@ impl BodyExport<'_> {
         if let Some(aggregate) = self.aggregate_instruction(op, &results)? {
             return Ok(aggregate);
         }
+        if let Some(array) = self.array_instruction(op, &results)? {
+            return Ok(array);
+        }
         if let Some(scalar) = self.scalar_instruction(op, &results)? {
             return Ok(scalar);
         }
@@ -872,6 +879,62 @@ impl BodyExport<'_> {
                 captured: operands.clone(),
                 arguments: export_ty_args(ctx, self.params, &callee.arguments)?,
             }
+        }))
+    }
+
+    /// The array-family instruction `op` stands for, with `results`;
+    /// `None` when `op` is no array op. MIR's `array.repeat` repeats one
+    /// value.
+    fn array_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let array = Operation::is_op::<ArrayCreateOp>(op, ctx)
+            || Operation::is_op::<ArrayRepeatOp>(op, ctx)
+            || Operation::is_op::<ArrayGetOp>(op, ctx)
+            || Operation::is_op::<ArrayReplaceOp>(op, ctx);
+        if !array {
+            return Ok(None);
+        }
+        let shape = || {
+            pliron::input_error_noloc!(
+                "a `{}` of `{}` holds the operands and results its op names",
+                Operation::get_opid(op, ctx),
+                self.name
+            )
+        };
+        let [dest] = results else {
+            return Err(shape());
+        };
+        let dest = *dest;
+        let operands = self.operands(op)?;
+        let index = |index: Option<_>| match index {
+            Some(index) => export_constant(ctx, self.params, &index),
+            None => input_err_noloc!("a `{}` carries its `index`", Operation::get_opid(op, ctx)),
+        };
+        Ok(Some(match operands.as_slice() {
+            elems if Operation::is_op::<ArrayCreateOp>(op, ctx) => MirInstr::MakeArray {
+                dest,
+                elems: elems.to_vec(),
+            },
+            [value] if Operation::is_op::<ArrayRepeatOp>(op, ctx) => MirInstr::ArrayRepeat {
+                dest,
+                value: *value,
+            },
+            [array] if let Some(get) = Operation::get_op::<ArrayGetOp>(op, ctx) => {
+                MirInstr::ArrayGet {
+                    dest,
+                    array: *array,
+                    index: index(get.index(ctx))?,
+                }
+            }
+            [value, array] if let Some(replace) = Operation::get_op::<ArrayReplaceOp>(op, ctx) => {
+                MirInstr::ArrayReplace {
+                    dest,
+                    array: *array,
+                    value: *value,
+                    index: index(replace.index(ctx))?,
+                }
+            }
+            _ => return Err(shape()),
         }))
     }
 

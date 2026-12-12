@@ -511,6 +511,26 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`pointer.destroy`",
         entry: "R3058",
     },
+    DialectOp {
+        name: "pop.array_create",
+        form: "`array.create`",
+        entry: "R3059",
+    },
+    DialectOp {
+        name: "pop.array_repeat",
+        form: "`array.repeat`",
+        entry: "R3059",
+    },
+    DialectOp {
+        name: "pop.array_get",
+        form: "`array.get`",
+        entry: "R3059",
+    },
+    DialectOp {
+        name: "pop.array_replace",
+        form: "`array.replace`",
+        entry: "R3059",
+    },
 ];
 
 /// One registered op.
@@ -530,8 +550,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// `!pop.array` values (R3059).
-    Arrays,
     /// Compile-time rebinds, assertions, and constructions (R3060).
     Params,
     /// SIMD vectors (R3061).
@@ -549,7 +567,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Arrays => "R3059",
             Self::Params => "R3060",
             Self::Simd => "R3061",
             Self::Foreign => "R3062",
@@ -559,7 +576,7 @@ impl Family {
 
 /// The family of `instruction`: the region instructions, the calls, the
 /// constants, the memory ops, the aggregate ops, the scalar ops, the
-/// lifecycle ops, and the subscript ops are registered.
+/// lifecycle ops, the subscript ops, and the array ops are registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -600,11 +617,11 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::Index { .. }
         | MirInstr::MultiIndex { .. }
         | MirInstr::MultiSet { .. }
-        | MirInstr::PointerStorageDestroy { .. } => Family::Registered,
-        MirInstr::MakeArray { .. }
+        | MirInstr::PointerStorageDestroy { .. }
+        | MirInstr::MakeArray { .. }
         | MirInstr::ArrayRepeat { .. }
         | MirInstr::ArrayGet { .. }
-        | MirInstr::ArrayReplace { .. } => Family::Arrays,
+        | MirInstr::ArrayReplace { .. } => Family::Registered,
         MirInstr::Rebind { .. }
         | MirInstr::ComptimeAssert { .. }
         | MirInstr::ConstructTypeParam { .. }
@@ -824,8 +841,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("array.create", Family::Arrays),
-            "`array.create` has no dialect op until R3059"
+            refusal("value.rebind", Family::Params),
+            "`value.rebind` has no dialect op until R3060"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

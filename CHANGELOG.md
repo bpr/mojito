@@ -4105,6 +4105,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's array instructions import into and export from upstream's
+  `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and
+  `pop.array.replace` (`pliron-dialect` feature), a read's or a replace's
+  index an `index` constant as a `kgen.struct.extract`'s is. Each op
+  declares its core row's effects and verifies upstream's rule, every
+  corpus array op round-trips, and the whole-program round trip now
+  passes on 707 corpus fixtures (R3059).
+
 - MIR's subscripts and storage destroys import into and export from the
   `mojito.index_get`, `mojito.index_multi`, `mojito.index_multi_set`, and
   `mojito.pointer_destroy` gaps (`pliron-dialect` feature), where

@@ -923,17 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3059 MIR's array ops have no dialect ops**
-
-  `!pop.array` values are built and read in 521 fixtures.
-  - `array.create` (1831 in 519 fixtures), `array.get` (333 in 41),
-    `array.repeat` (22 in 10), and `array.replace` (4 in 4) are
-    `pop.array.create`, `pop.array.get`, `pop.array.repeat`, and
-    `pop.array.replace`.
-  - Each op gets malformed-op diagnostic tests.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3060 MIR's compile-time ops have no dialect ops**
 
   `value.rebind`, `comptime.assert`, `type.construct`, and
@@ -992,6 +981,9 @@ never this one, unless the round trip cannot pass without it.
     the whole program on this rule in
     `assets/ok/reflected_names_static_string.mojo` and
     `assets/ok/template_served_body_call_into_overload_family.mojo`.
+  - Probe: with the array ops, the whole program fails this rule in
+    `assets/ok/bracket_capitalized_display_element.mojo`, a
+    `ComptimeTuple` of two `StringLiteral`s typed `Array[String, 2]`.
   - Lever: find how the pin materializes such a list (its `--emit
     mlir` of the probe fixtures), then either type the constant at the
     list and convert explicitly, or give it the `Array` value upstream's
@@ -10083,6 +10075,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     in 2, `assets/ok/math_polynomial_evaluate.mojo`,
     `assets/ok/comptime_slice_application.mojo`) (`dialect_census
     --calls`, R3053).
+  - Probe: with the array ops, the whole program fails P2 at a
+    `ParamList[T]` typed `$variadic[T]` in
+    `assets/ok/simd_length_parameter_default.mojo` and
+    `assets/ok/value_pack_bracket_spread.mojo` (`dialect_census
+    --round-trip`, R3059).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 

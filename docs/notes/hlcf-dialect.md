@@ -128,7 +128,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
 | Lifecycle | R3057 (landed 2026-12-12) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each naming the member it runs as a symbol use (§Lifecycle). |
 | Subscripts | R3058 (landed 2026-12-12) | The `mojito.index_get`, `mojito.index_multi`, `mojito.index_multi_set`, and `mojito.pointer_destroy` gaps, the subscripts carrying their checked call and raise edge as a call op does (§Subscripts). |
-| Plain op families | R3059–R3062 | In census order (§Greedy order). |
+| Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
+| Plain op families | R3060–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -312,7 +313,8 @@ generators hold more (§Module and functions):
   `mojito.closure_make`, a function value of a lifted body, which
   upstream's thin function value spells as its symbol (R1947); and
   `mojito_index_form`, a `kgen.struct_extract` index's MIR constant form
-  (R3093).
+  (R3093), which a `pop.array_get`'s and a `pop.array_replace`'s index
+  carry too (§Arrays).
 - **Scalars** (§Scalars). `mojito.not`, a built-in negation of a `Bool`,
   where upstream calls `Bool.__invert__` (R3097); `mojito.operator_call`,
   an operator resolved to a trait-dispatch symbol, where upstream calls a
@@ -1679,6 +1681,81 @@ Of the 170 the greedy order predicted, 2 now fail R3089's rule
 operand no instruction defines (R1263: `function_typed_kwargs.mojo`,
 `kwargs.mojo`). `tests/dialect_test.rs` round-trips five fixtures'
 subscript ops and one whole program through `Compiler`.
+
+## Arrays
+
+R3059 landed MIR's array family (`crates/mojito-dialect`: `pop::array`,
+and the array arms of `import` and `export`). Each MIR form is the
+upstream op of its name, so the family has no gap op.
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `pop.array_create` | `POP_ArrayCreateOp` | `array.create` | — |
+| `pop.array_repeat` | `POP_ArrayRepeatOp` | `array.repeat` | — |
+| `pop.array_get` | `POP_ArrayGetOp` | `array.get` | `index`: a constant typed `index`, or a `kgen.param_expr`; `mojito_index_form` |
+| `pop.array_replace` | `POP_ArrayReplaceOp` | `array.replace` | `index`, as `pop.array_get`'s; `mojito_index_form` |
+
+- **Operands.** A replace's are upstream's order, the value then the
+  array. Upstream's repeat takes any number of values and cycles them;
+  MIR's `array.repeat` repeats one, so export refuses a
+  `pop.array_repeat` of any other count.
+- **Index.** A read's or a replace's index is checked as a
+  `kgen.struct_extract`'s (`kgen::aggregate::index_value`), and carries
+  its MIR constant form in the same `mojito_index_form` gap (R3093).
+- **Effects.** Upstream declares all four `Pure`. Each op declares its
+  MIR core row's effects: none for a create and a repeat, `MAY_TRAP` for
+  a read and a replace, whose rows keep a bound check. None is kept when
+  nothing reads it.
+
+Each op verifies upstream's rule, an element's type read as MIR's
+verifier reads one (`accessible_as`, R3094). A size or an index a
+template's parameter leaves open is judged by the instance that closes
+it, as MIR's `verify_array_op` judges one. Each rule has a malformed-op
+test in `pop/array/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| AC1 | `pop.array_create` | the result is a `!pop.array` |
+| AC2 | `pop.array_create` | its size is known (`ArrayKnownSize`) |
+| AC3 | `pop.array_create` | it passes one operand per element |
+| AC4 | `pop.array_create` | each operand is the element (`ArrayElementType`) |
+| AR1 | `pop.array_repeat` | the result is a `!pop.array` |
+| AR2 | `pop.array_repeat` | it has an operand unless the array has no element |
+| AR3 | `pop.array_repeat` | each operand is the element (`ArrayElementType`) |
+| AG1 | `pop.array_get` | the operand is a `!pop.array` |
+| AG2 | `pop.array_get` | the op carries a `kgen.param_expr` `index` |
+| AG3 | `pop.array_get` | the index is an `index` (or MIR's `Int`) (`AttrOfType<Index>`) |
+| AG4 | `pop.array_get` | a known index into a known size is in bounds, not below zero |
+| AG5 | `pop.array_get` | the result is the element (`ArrayElementType`) |
+| AP1 | `pop.array_replace` | operand 1 is a `!pop.array` |
+| AP2 | `pop.array_replace` | the result is its array's type (`AllTypesMatch`) |
+| AP3 | `pop.array_replace` | the op carries a `kgen.param_expr` `index` |
+| AP4 | `pop.array_replace` | a known index into a known size is in bounds |
+| AP5 | `pop.array_replace` | the value is the element (`ArrayElementType`) |
+
+`dialect_census --calls`, its registered parts now holding the array
+ops, round-tripped every array op of the corpus but the 5
+`array.create`s in bodies R3089 and R2327 fail first: 1,826 of 1,831
+`array.create`s in 518 fixtures, 333 `array.get`s in 41, 22
+`array.repeat`s in 10, and 4 `array.replace`s in 4, none refused or
+invalid. Bodies round-tripped exactly stayed 18,153 of 18,186. The census
+counted the forms:
+
+- `array.create`: all 1,831 of a known size with one operand per
+  element, each of the 4,618 operands at its element type;
+- `array.get`: 330 of a known size (326 at a `Const::Int`, 3 at a
+  `Const::Param`, 1 at a `Const::Value`) and 3 of an open size;
+- `array.repeat`: 15 of a known size and 7 of an open size;
+- `array.replace`: 3 of a known size and 1 of an open size, each at its
+  array's type.
+
+With the array ops the whole-program round trip (`dialect_census
+--round-trip`) passes on 707 of the 2085 counted fixtures, up from 574.
+Three fixtures the array ops complete fail a constant's rule instead:
+`bracket_capitalized_display_element.mojo` R3089's, and
+`simd_length_parameter_default.mojo` and `value_pack_bracket_spread.mojo`
+R2327's (§Constants). `tests/dialect_test.rs` round-trips
+three fixtures' array ops and one whole program through `Compiler`.
 
 ## Verification per slice
 

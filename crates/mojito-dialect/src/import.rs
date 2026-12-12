@@ -61,6 +61,11 @@
 //! `mojito.pointer_destroy`, its member a lifecycle op's
 //! ([`crate::mojito::subscript`]).
 //!
+//! An `array.create`, an `array.repeat`, an `array.get`, and an
+//! `array.replace` are their `pop` array op ([`crate::pop::array`]), a
+//! read's or a replace's index a constant typed `index`, as a
+//! `struct.extract`'s is.
+//!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
@@ -141,6 +146,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
     PayloadParamId, TryErrorSlotsAttr,
 };
+use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::pop::memory::{ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocationOp, StoreOp};
 use crate::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
@@ -712,6 +718,12 @@ fn import_instruction(
         | MirInstr::MakeClosure { .. } => {
             return import_aggregate_instruction(ctx, body, instruction);
         }
+        MirInstr::MakeArray { .. }
+        | MirInstr::ArrayRepeat { .. }
+        | MirInstr::ArrayGet { .. }
+        | MirInstr::ArrayReplace { .. } => {
+            return import_array_instruction(ctx, body, instruction);
+        }
         MirInstr::BinOp { .. }
         | MirInstr::UnOp { .. }
         | MirInstr::Pop { .. }
@@ -967,6 +979,55 @@ fn import_aggregate_instruction(
             let captured = body.operands(captured)?;
             (
                 ClosureMakeOp::new(ctx, callee, captured, ty).get_operation(),
+                dest,
+            )
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
+}
+
+/// The op standing for the array-family `instruction`, its `pop` array op
+/// ([`crate::pop::array`]), its one result typed by its register and a
+/// read's or a replace's index a constant typed `index`.
+fn import_array_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let (op, dest) = match instruction {
+        MirInstr::MakeArray { dest, elems } => {
+            let ty = typed(ctx, dest)?;
+            let elems = body.operands(elems)?;
+            (ArrayCreateOp::new(ctx, elems, ty).get_operation(), dest)
+        }
+        MirInstr::ArrayRepeat { dest, value } => {
+            let ty = typed(ctx, dest)?;
+            let value = body.operand(*value)?;
+            (
+                ArrayRepeatOp::new(ctx, vec![value], ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::ArrayGet { dest, array, index } => {
+            let ty = typed(ctx, dest)?;
+            let array = body.operand(*array)?;
+            let index = import_constant(ctx, index, IndexType::get(ctx).into())?;
+            (ArrayGetOp::new(ctx, array, index, ty).get_operation(), dest)
+        }
+        MirInstr::ArrayReplace {
+            dest,
+            array,
+            value,
+            index,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let value = body.operand(*value)?;
+            let array = body.operand(*array)?;
+            let index = import_constant(ctx, index, IndexType::get(ctx).into())?;
+            (
+                ArrayReplaceOp::new(ctx, value, array, index, ty).get_operation(),
                 dest,
             )
         }

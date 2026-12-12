@@ -35,6 +35,7 @@ use super::constant::{Constant, ConstantAttr, constant_of, export_constant, set_
 use super::memory::ATTR_KEY_INDEX;
 use super::types::{PointerType, StructType};
 use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
@@ -211,7 +212,7 @@ impl SideEffects for StructExtractOp {
 }
 
 /// Upstream's verifier: the operand is a literal struct, the index an
-/// `index` (or MIR's `Int`, as `kgen.source_loc`'s count is), and a known
+/// `index` (or MIR's `Int`) ([`index_value`]), and a known
 /// index into a closed struct is in bounds and yields its element (a
 /// reference to its referent, through a reference pack, as MIR's
 /// `verify_struct_extract` compares references by referent).
@@ -225,25 +226,7 @@ impl Verify for StructExtractOp {
                 container.disp(ctx)
             );
         };
-        let Some(ConstantAttr::Param(index)) = self.index(ctx).map(|index| index.value) else {
-            return verify_err!(
-                self.loc(ctx),
-                "`kgen.struct_extract` carries a `kgen.param_expr` `index`"
-            );
-        };
-        let ty = pliron::builtin::attr_interfaces::TypedAttrInterface::get_type(&index, ctx);
-        if !is_index(ctx, ty)? {
-            return verify_err!(
-                self.loc(ctx),
-                "`kgen.struct_extract`'s `index` is an `index`, not {}",
-                ty.disp(ctx)
-            );
-        }
-        let Some(at) = self
-            .index(ctx)
-            .and_then(|index| export_constant(ctx, &ParamContext::detached(), &index).ok())
-            .and_then(|index| index.index_attribute())
-        else {
+        let Some(at) = index_value(self, ctx, self.index(ctx))? else {
             return Ok(());
         };
         if is_open(ctx, literal.types()) {
@@ -431,6 +414,31 @@ impl Verify for StructLoadIndirectOp {
         }
         Ok(())
     }
+}
+
+/// The value of `op`'s `index` constant: upstream's `AttrOfType<Index>`
+/// (or MIR's `Int`, as `kgen.source_loc`'s count is), `None` while a
+/// template's parameter leaves it open.
+pub(crate) fn index_value(
+    op: &dyn Op,
+    ctx: &Context,
+    index: Option<Constant>,
+) -> Result<Option<i64>> {
+    let name = op_name(ctx, op.get_operation());
+    let Some(ConstantAttr::Param(attr)) = index.as_ref().map(|index| &index.value) else {
+        return verify_err!(op.loc(ctx), "`{name}` carries a `kgen.param_expr` `index`");
+    };
+    let ty = pliron::builtin::attr_interfaces::TypedAttrInterface::get_type(attr, ctx);
+    if !is_index(ctx, ty)? {
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}`'s `index` is an `index`, not {}",
+            ty.disp(ctx)
+        );
+    }
+    Ok(index
+        .and_then(|index| export_constant(ctx, &ParamContext::detached(), &index).ok())
+        .and_then(|index| index.index_attribute()))
 }
 
 /// Whether `elements` is a list still open: one pack spread, or one list

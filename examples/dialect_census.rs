@@ -56,13 +56,12 @@
 //!
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
-//! constant ops, memory ops, aggregate ops, scalar ops, lifecycle ops, and
-//! subscript ops, every register another instruction defines made an entry
-//! register) through `mojito_dialect::round_trip`, with the program's
-//! declarations. It counts each outcome per body and per call, constant,
-//! memory, aggregate, scalar, lifecycle, and subscript mnemonic, labels a
-//! verifier finding by
-//! its reason, keeps the first failures, and counts the call
+//! constant ops, memory ops, aggregate ops, scalar ops, lifecycle ops,
+//! subscript ops, and array ops, every register another instruction
+//! defines made an entry register) through `mojito_dialect::round_trip`,
+//! with the program's declarations. It counts each outcome per body and per
+//! call, constant, memory, aggregate, scalar, lifecycle, subscript, and
+//! array mnemonic, labels a verifier finding by its reason, keeps the first failures, and counts the call
 //! fields the call ops carry: callee origins, raise edges, compile-time
 //! registers, method-call resolution, and each `call`'s operands and
 //! result against its callee's declared signature by imported Pliron
@@ -80,7 +79,10 @@
 //! a move's result type stands to its operand's, and the subscript forms:
 //! how each subscript dispatches, raises, binds compile-time registers,
 //! returns a reference, and places a store's value, and how each storage
-//! destroy addresses its element and names its member.
+//! destroy addresses its element and names its member, and the array
+//! forms: whether each array's size is known, how a create's operands
+//! count against it, how a read's or a replace's index spells, and whether
+//! each value is the element's type.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -253,7 +255,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The families every fixture has since R3049 and R3052–R3058 landed.
+/// The families every fixture has since R3049 and R3052–R3059 landed.
 const BASELINE: &[&str] = &[
     "region",
     "calls",
@@ -263,6 +265,7 @@ const BASELINE: &[&str] = &[
     "scalar",
     "lifecycle",
     "subscripts",
+    "arrays",
 ];
 
 const CATEGORIES: &[(&str, &str)] = &[
@@ -1124,6 +1127,10 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
                 NONE
             },
         );
+        round_trip_table(&mut text, &counted, "array_facts", "Array forms", |_| {
+            const NONE: &Vec<String> = &Vec::new();
+            NONE
+        });
         round_trip_table(
             &mut text,
             &counted,
@@ -2256,6 +2263,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     count_scalar_facts(census, program);
     count_lifecycle_facts(census, program);
     count_subscript_facts(census, program);
+    count_array_facts(census, program);
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
@@ -2303,6 +2311,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
                     | "scalar"
                     | "lifecycle"
                     | "subscripts"
+                    | "arrays"
             ) {
                 census.add("call_round_trip", format!("{label}: {mnemonic}"));
             }
@@ -2757,6 +2766,98 @@ fn count_subscript_facts(census: &mut Census, program: &MirProgram) {
         }
         for fact in facts {
             census.add("subscript_facts", fact);
+        }
+    }
+}
+
+/// Count the shapes of `program`'s array ops: whether each result's size
+/// is known, a create's element count against it, a read's or a replace's
+/// index form, and whether each value is the element's type.
+#[cfg(feature = "pliron-dialect")]
+fn count_array_facts(census: &mut Census, program: &MirProgram) {
+    use mojito::types::{Ty, TyKind};
+
+    for (_, function) in &program.functions {
+        let ty = |reg: &Reg| function.reg_types.get(&reg.0);
+        let array = |reg: &Reg| match ty(reg).map(Ty::kind) {
+            Some(TyKind::PopArray { size, element }) => Some((size.known(), element.clone())),
+            _ => None,
+        };
+        let size = |reg: &Reg| match array(reg) {
+            Some((Some(_), _)) => "known size",
+            Some((None, _)) => "open size",
+            None => "no array",
+        };
+        let typed = |value: &Reg, array_reg: &Reg| match (ty(value), array(array_reg)) {
+            (Some(found), Some((_, element))) if *found == element => "at its element type",
+            (Some(found), Some((_, element)))
+                if mojito::mir::verify::accessible_as(found, &element) =>
+            {
+                "at its element type once lowered"
+            }
+            (Some(_), Some(_)) => "at another type",
+            _ => "untyped",
+        };
+        let index = |index: &mojito::mir::Const| match index {
+            mojito::mir::Const::Int(_) => "Const::Int",
+            mojito::mir::Const::Param(_) => "Const::Param",
+            mojito::mir::Const::Value(_) => "Const::Value",
+            _ => "another Const",
+        };
+        for instruction in mojito::mir::nested_instructions(&function.body) {
+            let facts = match instruction {
+                MirInstr::MakeArray { dest, elems } => {
+                    let count = match array(dest) {
+                        Some((Some(known), _)) if usize::try_from(known) == Ok(elems.len()) => {
+                            "one operand per element"
+                        }
+                        Some((Some(_), _)) => "another operand count",
+                        _ => "unknown count",
+                    };
+                    let mut facts = vec![format!("array.create of {}: {count}", size(dest))];
+                    facts.extend(
+                        elems
+                            .iter()
+                            .map(|elem| format!("array.create operand {}", typed(elem, dest))),
+                    );
+                    facts
+                }
+                MirInstr::ArrayRepeat { dest, value } => vec![format!(
+                    "array.repeat of {}, value {}",
+                    size(dest),
+                    typed(value, dest)
+                )],
+                MirInstr::ArrayGet {
+                    dest,
+                    array: from,
+                    index: at,
+                } => vec![format!(
+                    "array.get of {} at {}, result {}",
+                    size(from),
+                    index(at),
+                    typed(dest, from)
+                )],
+                MirInstr::ArrayReplace {
+                    dest,
+                    array: from,
+                    value,
+                    index: at,
+                } => vec![format!(
+                    "array.replace of {} at {}, value {}, result {}",
+                    size(from),
+                    index(at),
+                    typed(value, from),
+                    if ty(dest) == ty(from) {
+                        "at its array's type"
+                    } else {
+                        "at another type"
+                    }
+                )],
+                _ => continue,
+            };
+            for fact in facts {
+                census.add("array_facts", fact);
+            }
         }
     }
 }
