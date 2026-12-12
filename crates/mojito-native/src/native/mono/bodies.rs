@@ -21,8 +21,11 @@ use std::ops::Bound;
 pub(super) struct Bodies<'a> {
     resident: BTreeMap<&'a str, (usize, &'a MirFunction)>,
     package: Option<&'a PackageBodies>,
-    /// Every package function a lookup found, by its row in package order.
-    reached: RefCell<BTreeMap<usize, String>>,
+    /// Every package function a lookup found, by its row in package order,
+    /// then how far its name extends its generator's: a `_REMOVED_ARG`
+    /// clone a body's finish made shares its generator's row
+    /// ([`PackageBodies::row`]) and follows it.
+    reached: RefCell<BTreeMap<(usize, usize), String>>,
 }
 
 impl<'a> Bodies<'a> {
@@ -96,7 +99,8 @@ impl<'a> Bodies<'a> {
     }
 
     /// The position of `name` in output order: the program's own functions
-    /// in program order, then the package's in lowering order.
+    /// in program order, then the package's in lowering order, a clone at
+    /// its generator's.
     pub(super) fn position(&self, name: &str) -> Option<usize> {
         self.resident
             .get(name)
@@ -155,9 +159,10 @@ impl Bodies<'_> {
         let Some(row) = self.package.and_then(|package| package.row(name)) else {
             return false;
         };
+        let depth = name.len() - mojito_symbol::symbol::removed_argument_generator(name).len();
         self.reached
             .borrow_mut()
-            .entry(row)
+            .entry((row, depth))
             .or_insert_with(|| name.to_string());
         true
     }

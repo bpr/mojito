@@ -98,10 +98,13 @@ pub struct CallGraphPass {
     /// ([`Callees::unit_removals`]): the package seam then keeps a package
     /// body as its own run of the pass left it, for a caller's run to read.
     pub reads_bodies: bool,
-    /// Whether, at the program seam, a run that removed a function's
-    /// arguments replaces the function, for every direct call, with its
-    /// clone without them, as upstream's `RemoveUnusedParams` does
-    /// ([`super::unused_params::clone_generator`]).
+    /// Whether a run that removed a function's arguments replaces the
+    /// function, for every direct call, with its clone without them, as
+    /// upstream's `RemoveUnusedParams` does: at the program seam
+    /// ([`super::unused_params::clone_generator`]) and at the package seam
+    /// ([`super::unused_params::package_clone`]), where each body's run
+    /// first rewrites its calls of the package's clones
+    /// ([`super::unused_params::rewrite_package_calls`]).
     pub clones: bool,
     /// Rewrite the body, and say whether it changed, as [`BodyPass::run`].
     pub run: fn(&str, &mut MirFunction, &MirDeclarations, &Callees<'_>) -> bool,
@@ -126,6 +129,11 @@ pub enum Cycles {
 /// The callee bodies a [`CallGraphPass`] reads: the program's own, at the
 /// program seam, and the imported package's.
 pub struct Callees<'a> {
+    /// The name of the body the pass is rewriting.
+    caller: &'a str,
+    /// Whether that body is a package body whose run made its clone
+    /// ([`Self::cloned`]).
+    cloned_caller: bool,
     program: Option<ProgramCallees<'a>>,
     /// The imported package, and the [`PIPELINE`] index of the running
     /// pass, whose own run over a package callee left the body read.
@@ -169,10 +177,11 @@ impl Callees<'_> {
 
     /// The removed arguments and parameters of a callee compiled in the
     /// caller's own unit, as [`Self::body`] finds it: the program's at the
-    /// program seam, never a package's, as upstream's `RemoveUnusedParams`
-    /// skips an external generator; the package's at the package seam, as
-    /// its own run of this pass left them
-    /// ([`PackageBodies::staged_removals`]).
+    /// program seam, never a package's; the package's at the package seam,
+    /// as its own run of this pass left them
+    /// ([`PackageBodies::staged_removals`]). A program's call of a package
+    /// callee that removed arguments names the callee's clone instead
+    /// ([`Self::package_clone_removals`]).
     pub fn unit_removals(&self, name: &str) -> Option<(&[VarId], &[ParamId])> {
         if self.program.is_some() {
             self.program_body(name)
@@ -183,11 +192,55 @@ impl Callees<'_> {
         }
     }
 
-    /// Whether the program holds the clone of `name` without its unused
+    /// Whether the unit holds the clone of `name` without its unused
     /// arguments ([`CallGraphPass::clones`]), which every direct call of
-    /// `name` names, at the program seam.
+    /// `name` names: the program's, at the program seam, and at the package
+    /// seam the running body's own once its run made it, or a package
+    /// callee's whose calls [`Self::package_clone_removals`] rewrites.
     pub fn cloned(&self, name: &str) -> bool {
-        self.defines(&mojito_symbol::symbol::removed_argument_symbol(name))
+        if self.program.is_some() {
+            self.defines(&mojito_symbol::symbol::removed_argument_symbol(name))
+        } else if name == self.caller {
+            self.cloned_caller
+        } else {
+            self.package_clone_removals(name).is_some()
+        }
+    }
+
+    /// The arguments the package callee `name` removed, whose clone a
+    /// direct call of it names instead, passing no operand for them, as
+    /// upstream's `RemoveUnusedParams` rewrites a call of any generator the
+    /// module materialized (`ignores_REMOVED_ARG` for a package's
+    /// `ignores`): its removals as its own run of the pass at the running
+    /// pass's index left them ([`PackageBodies::staged_removals`]), when
+    /// they hold an argument.
+    ///
+    /// `None` for a callee the program defines, one of the running body's
+    /// own clone family, whose self-calls the clone step rewrites, one the
+    /// pass does not follow, one on a cycle through another body (a
+    /// self-recursive callee's calls are rewritten, as upstream's `hanoi`'s
+    /// are, and a longer cycle's not, as its `with_cycle_2`'s), and one
+    /// this thread is finishing.
+    pub fn package_clone_removals(&self, name: &str) -> Option<&[VarId]> {
+        let generator = mojito_symbol::symbol::removed_argument_generator;
+        if self.defines(name) || generator(name) == generator(self.caller) {
+            return None;
+        }
+        let (package, stage) = self.package?;
+        if package.finishing_body(name)
+            || !package.contains(name)
+            || !self
+                .declarations
+                .function(name)
+                .is_some_and(|declaration| (self.follows)(declaration, self.declarations))
+            || package.on_cycle_through_another(name, &package_successors)
+        {
+            return None;
+        }
+        package
+            .staged_removals(name, stage)
+            .map(|(args, _)| args)
+            .filter(|args| !args.is_empty())
     }
 
     /// Whether the program defines `name`, at the program seam.
@@ -215,7 +268,9 @@ impl Callees<'_> {
     /// reads the package's body of `name` ([`Self::body`]).
     fn package_callee(&self, name: &str) -> Option<(&PackageBodies, usize)> {
         let (package, stage) = self.package?;
-        if !package.contains(name)
+        // A clone of a body this thread is finishing has no body yet.
+        if package.finishing_body(name)
+            || !package.contains(name)
             || !self
                 .declarations
                 .function(name)
@@ -223,28 +278,19 @@ impl Callees<'_> {
         {
             return None;
         }
-        let successors = |caller: &str, function: &MirFunction, declarations: &MirDeclarations| {
-            followed_callees(caller, function, declarations, |callee| {
-                declarations.function(callee).is_some_and(|declaration| {
-                    followed_by_a_call_graph_pass(declaration, declarations)
-                })
-            })
-        };
         let refused = match self.cycles {
-            Cycles::Reached => package.reaches_cycle(name, self.pass, &successors, &|callee| {
-                self.declarations
-                    .function(callee)
-                    .is_some_and(|declaration| (self.follows)(declaration, self.declarations))
-            }),
-            Cycles::Refused | Cycles::CallerComponent => package.on_cycle(name, &successors),
+            Cycles::Reached => {
+                package.reaches_cycle(name, self.pass, &package_successors, &|callee| {
+                    self.declarations
+                        .function(callee)
+                        .is_some_and(|declaration| (self.follows)(declaration, self.declarations))
+                })
+            }
+            Cycles::Refused | Cycles::CallerComponent => {
+                package.on_cycle(name, &package_successors)
+            }
         };
-        if refused {
-            return None;
-        }
-        if package.finishing_body(name) {
-            return None;
-        }
-        Some((package, stage))
+        (!refused).then_some((package, stage))
     }
 }
 
@@ -346,7 +392,16 @@ pub fn pass_names() -> impl Iterator<Item = &'static str> {
 /// one kept is left to that one.
 ///
 /// Each call-graph pass reads a package callee at its own index
-/// ([`Callees::body`]).
+/// ([`Callees::body`]). Before a pass that [`CallGraphPass::clones`] runs,
+/// each direct call of a package callee whose run removed an argument is
+/// rewritten to name its clone ([`Callees::package_clone_removals`]); the
+/// first such run that removes one of the body's own arguments makes the
+/// body's clone ([`FinishedPipeline::clone`]), which the passes from the
+/// next index finish on first use.
+///
+/// It runs [`PIPELINE`] from index `from`: zero for a body, and one past
+/// the run that made it for a clone, whose removals as that run left them
+/// are recorded at it.
 ///
 /// In debug builds the body is verified after each pass, and each finding,
 /// naming the pass, goes to `findings`.
@@ -358,12 +413,23 @@ pub fn run_pipeline(
     mut function: MirFunction,
     declarations: &MirDeclarations,
     bodies: &PackageBodies,
+    from: usize,
     findings: &mut Vec<String>,
 ) -> FinishedPipeline {
     let (mut stages, mut removals) = (Vec::new(), Vec::new());
+    if let Some(made) = from.checked_sub(1) {
+        removals.push((
+            made,
+            Removals {
+                args: function.removed_args.clone(),
+                params: function.removed_params.clone(),
+            },
+        ));
+    }
+    let mut clone = None;
     // Whether a pass changed the body since the last one recorded.
     let mut changed = true;
-    for (index, pass) in PIPELINE.iter().enumerate() {
+    for (index, pass) in PIPELINE.iter().enumerate().skip(from) {
         match pass {
             Pass::Program(_) | Pass::Bodies(_) => {}
             Pass::Body(pass) => {
@@ -371,6 +437,8 @@ pub fn run_pipeline(
             }
             Pass::CallGraph(pass) => {
                 let callees = Callees {
+                    caller: name,
+                    cloned_caller: clone.is_some(),
                     program: None,
                     package: Some((bodies, index)),
                     declarations,
@@ -378,9 +446,32 @@ pub fn run_pipeline(
                     pass: pass.name,
                     cycles: pass.cycles,
                 };
+                if pass.clones
+                    && super::unused_params::rewrite_package_calls(
+                        name,
+                        &mut function,
+                        declarations,
+                        &callees,
+                    )
+                {
+                    changed = true;
+                    verify_after(pass.name, name, &function, declarations, findings);
+                }
                 if (pass.run)(name, &mut function, declarations, &callees) {
                     changed = true;
                     verify_after(pass.name, name, &function, declarations, findings);
+                }
+                if pass.clones
+                    && clone.is_none()
+                    && let Some(seed) = super::unused_params::package_clone(
+                        name,
+                        &mut function,
+                        declarations,
+                        bodies,
+                    )
+                {
+                    changed = true;
+                    clone = Some((index, seed));
                 }
                 if pass.reads_bodies {
                     if changed {
@@ -407,6 +498,7 @@ pub fn run_pipeline(
         function,
         bodies: stages,
         removals,
+        clone,
     }
 }
 
@@ -489,9 +581,10 @@ pub fn finish_package_body(
     function: MirFunction,
     declarations: &MirDeclarations,
     bodies: &PackageBodies,
+    from: usize,
     findings: &mut Vec<String>,
 ) -> FinishedPipeline {
-    run_pipeline(name, function, declarations, bodies, findings)
+    run_pipeline(name, function, declarations, bodies, from, findings)
 }
 
 /// The package seam's drops hook: a lowered body's drops inserted, then
@@ -553,8 +646,12 @@ pub(super) fn run_call_graph_pass(
 /// [`CallGraphPass::clones`] adds to: after each run that removed a
 /// function's arguments, the function's clone without them joins
 /// `functions` and `declarations`, and every direct call of the function
-/// names it ([`super::unused_params::clone_generator`]). The rows changed
-/// include each clone's.
+/// names it ([`super::unused_params::clone_generator`]). Before each body's
+/// run, `__toplevel__`'s included, its calls of a package callee whose own
+/// run removed an argument are rewritten to name the package's clone
+/// ([`Callees::package_clone_removals`]), as upstream rewrites a program's
+/// call of a package's `ignores` to `ignores_REMOVED_ARG`. The rows
+/// changed include each clone's.
 pub(super) fn run_program_call_graph_pass(
     pass: &CallGraphPass,
     functions: &mut Vec<(String, MirFunction)>,
@@ -568,6 +665,9 @@ pub(super) fn run_program_call_graph_pass(
     let callers = direct_callers(functions);
     let mut changed = Vec::new();
     for row in walk.order.clone() {
+        if walk.rewrite_package_calls(pass, row, functions, declarations, package) {
+            changed.push(row);
+        }
         if walk.run(pass, row, functions, declarations, package) {
             changed.push(row);
         }
@@ -684,7 +784,52 @@ impl CallGraphWalk {
             return false;
         }
         let mut function = std::mem::take(&mut functions[row].1);
-        let callees = Callees {
+        let callees = self.callees(pass, row, functions, declarations, package);
+        let changed = (pass.run)(&functions[row].0, &mut function, declarations, &callees);
+        functions[row].1 = function;
+        changed
+    }
+
+    /// Rewrite each direct call of a package callee in the function at
+    /// `row`, `__toplevel__` included, to name the callee's clone
+    /// ([`super::unused_params::rewrite_package_calls`]); returns whether
+    /// it rewrote one.
+    fn rewrite_package_calls(
+        &self,
+        pass: &CallGraphPass,
+        row: usize,
+        functions: &mut [(String, MirFunction)],
+        declarations: &MirDeclarations,
+        package: Option<(&PackageBodies, usize)>,
+    ) -> bool {
+        if package.is_none() {
+            return false;
+        }
+        let mut function = std::mem::take(&mut functions[row].1);
+        let callees = self.callees(pass, row, functions, declarations, package);
+        let changed = super::unused_params::rewrite_package_calls(
+            &functions[row].0,
+            &mut function,
+            declarations,
+            &callees,
+        );
+        functions[row].1 = function;
+        changed
+    }
+
+    /// The callees the function at `row` reads, `functions` holding its
+    /// body taken out.
+    fn callees<'a>(
+        &'a self,
+        pass: &CallGraphPass,
+        row: usize,
+        functions: &'a [(String, MirFunction)],
+        declarations: &'a MirDeclarations,
+        package: Option<(&'a PackageBodies, usize)>,
+    ) -> Callees<'a> {
+        Callees {
+            caller: &functions[row].0,
+            cloned_caller: false,
             program: Some(ProgramCallees {
                 functions,
                 rows: &self.rows,
@@ -700,10 +845,7 @@ impl CallGraphWalk {
             follows: pass.follows,
             pass: pass.name,
             cycles: pass.cycles,
-        };
-        let changed = (pass.run)(&functions[row].0, &mut function, declarations, &callees);
-        functions[row].1 = function;
-        changed
+        }
     }
 }
 
@@ -825,6 +967,21 @@ fn followed_callees(
     let mut seen = HashSet::new();
     callees.retain(|callee| followed(callee) && seen.insert(callee.clone()));
     callees
+}
+
+/// The callees of a package body's drop-elaborated body that a package
+/// cycle walk follows ([`PackageBodies::on_cycle`]): those some call-graph
+/// pass follows ([`followed_by_a_call_graph_pass`]).
+fn package_successors(
+    caller: &str,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) -> Vec<String> {
+    followed_callees(caller, function, declarations, |callee| {
+        declarations
+            .function(callee)
+            .is_some_and(|declaration| followed_by_a_call_graph_pass(declaration, declarations))
+    })
 }
 
 /// Whether some [`PIPELINE`] call-graph pass follows a callee so declared.

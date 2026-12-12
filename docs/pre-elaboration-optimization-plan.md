@@ -241,9 +241,10 @@ folds the operators over it (R840);
    argument, upstream's `_REMOVED_ARG` clone (`f$REMOVED$ARG`), and
    rewrites every direct call in the program to call it and pass no
    operand for the argument (R1263), keeping the full one for any other
-   use. A call of a package generator, whose seam makes no clone yet
-   (R3101), names the full one, and the elaborator instantiates the
-   reduced generator for it. The pass walks
+   use. The package seam clones a package body the same way, and every
+   call of a package generator, from the program or another package body,
+   names its clone (R3101), as the pin's program calls a package's
+   `ignores_REMOVED_ARG`. The pass walks
    the call graph callees first, as upstream's does, so a parameter only
    forwarded to a removed callee parameter is removed too (R907); a
    forward around a cycle stays a read, as on the pin. A nested body

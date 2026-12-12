@@ -12,9 +12,11 @@
 //! (`_REMOVED_ARG`, [`clone_generator`]) and rewrites every direct call in
 //! the program to call it and pass no operand for them, keeping the
 //! original, every parameter included, for a function value or any other
-//! use. A call of a package generator, whose seam makes no clone, still
-//! names it, and the elaborator instantiates the reduced generator for
-//! it. An argument the body only
+//! use. The package seam clones a package body the same way
+//! ([`package_clone`]), and each body's calls of a package callee name the
+//! callee's clone ([`rewrite_package_calls`]), as upstream's pass treats a
+//! generator the module materialized from a package like its own. An
+//! argument the body only
 //! passes on to a callee's removed argument is unused too, as upstream
 //! rewrote that call before reaching the caller: the pass reads the body
 //! with those operands gone
@@ -68,10 +70,11 @@
 //! template rather than the owner instance, and a static call's spelled
 //! receiver `S[n]` forwards `n` to the struct parameter it fills.
 //!
-//! The pass reads a callee's removals only from a body of the same unit,
-//! as its own run of the pass left them, as upstream skips an external
-//! generator, and only off a cycle
-//! ([`Callees::unit_removals`]). A self-recursive call is the one cycle it
+//! The pass reads a callee's removed parameters only from a body of the
+//! same unit, as its own run of the pass left them, and only off a cycle
+//! ([`Callees::unit_removals`]); a package callee's removed arguments
+//! reach a program caller as the rewrite to its clone, which passes no
+//! operand for them. A self-recursive call is the one cycle it
 //! reads through, as upstream's walk does (`isRecursive`): an argument
 //! every such call passes back at its own position, and that the body
 //! uses nowhere else, is unused, and a parameter every such call passes as
@@ -85,6 +88,7 @@
 
 use super::pre_elaboration::{CallGraphPass, Callees, Cycles};
 use mojito_hir::hir::VarId;
+use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
     Const, MODULE_INITIALIZER, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration,
     MirInstr, OperandAddresses, OperandSlot, Reg, call_operands, instruction_regions,
@@ -453,6 +457,64 @@ fn has_parameters(declaration: &MirFunctionDeclaration, declarations: &MirDeclar
             mojito_symbol::symbol::owns_binder(&declaration.lowered_name, &decl.id().owner)
         })
         || !method_owner_params(&declaration.lowered_name, declarations).is_empty()
+}
+
+/// Make the clone of the package body `name`, `function` as the pass's run
+/// at the package seam left it, without the arguments the run removed:
+/// register its declaration with the package, rewrite the body's own
+/// self-calls to name it, and return its body, as [`clone_generator`] does
+/// at the program seam. `None` when the run removed none.
+///
+/// Upstream's `RemoveUnusedParams` treats a generator the module
+/// materialized from a package like its own: a call of it, from the
+/// program or another package body, names its `_REMOVED_ARG` clone
+/// ([`rewrite_package_calls`]).
+pub(super) fn package_clone(
+    name: &str,
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+    package: &PackageBodies,
+) -> Option<MirFunction> {
+    if function.removed_args.is_empty() || name == MODULE_INITIALIZER {
+        return None;
+    }
+    let clone = mojito_symbol::symbol::removed_argument_symbol(name);
+    let slots = function.removed_args.clone();
+    let declaration = declarations.function(name)?.clone();
+    let (_, cloned) = removed_argument_clone(&clone, function, &declaration, &slots);
+    package.register_clone(cloned);
+    let removed = |callee: &str| (callee == name).then_some(slots.as_slice());
+    if !rewrite_removed_argument_calls(function, declarations, &removed, false).is_empty() {
+        retarget_removals(function, name, &clone);
+    }
+    let (mut body, _) = removed_argument_clone(&clone, function, &declaration, &slots);
+    retarget_removals(&mut body, name, &clone);
+    Some(body)
+}
+
+/// Rewrite every direct call in `function`, the body `caller`, of a
+/// package callee whose run removed an argument to call its clone and pass
+/// no operand for it ([`Callees::package_clone_removals`]), as upstream's
+/// `RemoveUnusedParams` updates every caller; returns whether it rewrote
+/// one. The module initializer keeps its slots, which are the module's
+/// bindings.
+pub(super) fn rewrite_package_calls(
+    caller: &str,
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+    callees: &Callees<'_>,
+) -> bool {
+    let rewritten = rewrite_removed_argument_calls(
+        function,
+        declarations,
+        &|callee| callees.package_clone_removals(callee),
+        caller == MODULE_INITIALIZER,
+    );
+    for callee in &rewritten {
+        let clone = mojito_symbol::symbol::removed_argument_symbol(callee);
+        retarget_removals(function, callee, &clone);
+    }
+    !rewritten.is_empty()
 }
 
 /// Retarget the removals `body` relied on of the generator `name` to its

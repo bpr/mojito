@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A package body's finish now clones the body without the arguments its
+  `remove-unused-params` run removed, as the program seam does, and every
+  call of a package generator, from the program or another package body,
+  names that clone and passes no operand for them, as the pin's program
+  calls a package's `_REMOVED_ARG` clone. A spliced package callee no
+  longer leaves its caller reading a register no instruction defines, and
+  `inline-parametric` now splices a call of a method clone that removed
+  its receiver, so std members such as `StringLiteral.byte_length` inline
+  before elaboration as at the pin. No program's output changes; five
+  type errors now name the caller a failing std method was spliced into
+  (R3101).
+
 - `remove-unused-params` now clones a function without the arguments it
   removed (`f$REMOVED$ARG`) and rewrites every direct call in the program,
   self-calls and method calls with a removed receiver included, to call

@@ -182,17 +182,19 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
 
 - No register is defined twice, and no use sits outside the scope of its
   definition.
-- 47 uses in 10 fixtures name a register no instruction defines. Each is
-  the receiver a method call keeps for `StringLiteral.byte_length`,
-  `StringLiteral.ptr`, or `IntLiteral.__neg__`, whose receiver the
-  package's `RemoveUnusedParams` removed; the package seam makes no clone
-  to rewrite the call to (R3101). A direct call of a program function
-  names the function's clone and passes no such operand (R1263).
-- The round trip cannot import such a register as a Pliron value, so the
-  corpus sweep (R3050) waits for R3101. With the program's own calls
-  rewritten (R1263, 2026-12-12), the whole-program round trip passes on
-  2,075 of the 2,085 counted fixtures, the other 10 these. R3048's input,
-  `benchmarks/compile/empty.mojo`, holds none.
+- No use names a register no instruction defines. A direct call of a
+  program function names the function's clone (R1263), and a call of a
+  package generator, from the program or another package body, names the
+  package's clone (R3101), so neither passes an operand for a removed
+  argument. The verifier does not check this yet (R3106).
+- The round trip cannot import such a register as a Pliron value. On
+  2026-12-12, after R3101, the whole-program round trip passes on 2,084
+  of the 2,085 counted fixtures. The one refusal,
+  `assets/ok/atomic_scalar_ops.mojo`, is a `pop.bitcast` of `Scalar[int]`
+  in `Atomic.compare_exchange`'s float path, spliced into the program
+  behind a `comptime if` whose builtin condition no pre-elaboration pass
+  folds (R2009). R3048's input, `benchmarks/compile/empty.mojo`, holds
+  none.
 
 ### Gaps: forms with no single upstream op
 
@@ -934,7 +936,7 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
 - **Refusals before text.** Import refuses an invariant error, a
   slot-form body (`lower-memory`'s
   input), unbound calls or uncleaned splices, and an operand no
-  instruction defines (R3101).
+  instruction defines (R3106).
 
 On 2026-12-11, `dialect_census --decls --round-trip` over the 2085 counted
 fixtures round-tripped all 16,101 own function declarations exactly (by

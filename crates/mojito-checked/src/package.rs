@@ -775,6 +775,12 @@ pub struct PackagedBody {
 /// importer adds to a declaration lives here. A record that does not decode
 /// keeps its verdict in its own cell: a lookup misses it, and the
 /// compilation whose view reached it ([`ReachedFailures`]) is refused.
+///
+/// Beside its records it holds the declaration of each `_REMOVED_ARG`
+/// clone a finished body made ([`Self::register_clone`]): a clone is the
+/// package's own, a function of its finished bodies, which every importer
+/// shares, as upstream's `RemoveUnusedParams` adds the clone to the module
+/// that materialized the generator.
 #[derive(Debug)]
 pub struct PackageDeclarations {
     directory: DeclarationDirectory,
@@ -782,6 +788,8 @@ pub struct PackageDeclarations {
     /// root, in module table order.
     modules: Vec<(String, String)>,
     decoded: Vec<OnceLock<Result<LoweredDeclaration, String>>>,
+    /// The declaration of each clone a finished body made, by its name.
+    clones: elsa::sync::FrozenMap<String, Box<FunctionDeclaration>>,
 }
 
 impl PackageDeclarations {
@@ -815,6 +823,7 @@ impl PackageDeclarations {
             directory,
             modules,
             decoded,
+            clones: elsa::sync::FrozenMap::new(),
         })
     }
 
@@ -841,14 +850,32 @@ impl PackageDeclarations {
         self.structure_at(self.struct_position(name)?)
     }
 
-    /// The function declaration `name`, decoded on first use.
+    /// The function declaration `name`, decoded on first use, or the
+    /// declaration of the clone `name` a finished body made
+    /// ([`Self::register_clone`]).
     pub fn function(&self, name: &str) -> Option<&FunctionDeclaration> {
-        self.function_at(self.directory.function_position(name)?)
+        match self.directory.function_position(name) {
+            Some(position) => self.function_at(position),
+            None => self.clones.get(name),
+        }
     }
 
-    /// Whether the package declares a function `name`, decoding nothing.
+    /// Whether the package declares a function `name`, decoding nothing,
+    /// or holds the clone `name` a finished body made.
     pub fn contains_function(&self, name: &str) -> bool {
-        self.directory.function_position(name).is_some()
+        self.directory.function_position(name).is_some() || self.clones.get(name).is_some()
+    }
+
+    /// Register the declaration of a `_REMOVED_ARG` clone a package body's
+    /// finish made, which [`Self::function`] then answers. A second
+    /// registration of the same name keeps the first: every finish of the
+    /// generator makes the same clone.
+    ///
+    /// No name list ([`Self::function_names`], [`Self::functions_prefixed`],
+    /// [`Self::bodies`]) holds a clone: an overload lookup never sees one.
+    pub fn register_clone(&self, declaration: FunctionDeclaration) {
+        self.clones
+            .insert(declaration.lowered_name.clone(), Box::new(declaration));
     }
 
     /// The position of the struct `name` in package order, decoding

@@ -10,6 +10,7 @@ mojito-ast = { path = "../mojito-ast" }
 mojito-common = { path = "../mojito-common" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }
+elsa = "1.11.2"
 memmap2.workspace = true
 postcard.workspace = true
 serde.workspace = true

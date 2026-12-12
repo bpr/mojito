@@ -17,7 +17,11 @@
 //! precompiled package likewise holds each body's IR as its parser wrote it
 //! and its semantic checks validated it, and its importer lowers its
 //! semantic control flow and runs its lifetime pass on each body it
-//! materializes (`docs/notes/upstream-package-contents.md`).
+//! materializes (`docs/notes/upstream-package-contents.md`). A body's
+//! finish may make a `_REMOVED_ARG` clone of it, as upstream's
+//! `RemoveUnusedParams` clones a generator the module materialized: the
+//! clone's declaration joins the package's declarations, and its body,
+//! held beside its generator's, is finished on first use of its name.
 //!
 //! The container is a header followed by records:
 //!
@@ -112,6 +116,9 @@ pub struct PackageBodies {
     /// Whether each row's function lies on a cycle of the calls
     /// [`Self::on_cycle`] was asked about, once answered.
     cycles: Mutex<HashMap<usize, bool>>,
+    /// Whether each row's function lies on such a cycle through another
+    /// body ([`Self::on_cycle_through_another`]), once answered.
+    longer_cycles: Mutex<HashMap<usize, bool>>,
     /// Whether each row's function reaches a cycle along the calls a pass,
     /// by its name, follows ([`Self::reaches_cycle`]), once answered: keyed
     /// by the pass, since each pass follows its own subset of the calls
@@ -139,8 +146,19 @@ pub type BodyDrops = fn(&str, MirFunction, &MirDeclarations) -> MirFunction;
 /// package's bodies, whose callees a pass may read, and pushes the
 /// findings of its own verification to the vector. A plain function, since
 /// the phases it runs sit above MIR.
-pub type BodyFinish =
-    fn(&str, MirFunction, &MirDeclarations, &PackageBodies, &mut Vec<String>) -> FinishedPipeline;
+///
+/// The `usize` is the [`FinishedPipeline`] index to start from: zero for a
+/// body, and one past the pass that made it for a `_REMOVED_ARG` clone
+/// ([`FinishedPipeline::clone`]), whose seed earlier passes already ran
+/// over.
+pub type BodyFinish = fn(
+    &str,
+    MirFunction,
+    &MirDeclarations,
+    &PackageBodies,
+    usize,
+    &mut Vec<String>,
+) -> FinishedPipeline;
 
 /// A body as [`BodyFinish`] left it: finished, and as each pipeline pass
 /// a caller's run of the same pass reads it at left it
@@ -155,6 +173,12 @@ pub struct FinishedPipeline {
     /// The body's removed arguments and parameters after each pipeline
     /// pass that reads its callees' removals, by ascending pipeline index.
     pub removals: Vec<(usize, Removals)>,
+    /// The clone without its unused arguments the body's run made, as
+    /// upstream's `RemoveUnusedParams` adds `_REMOVED_ARG`: the pipeline
+    /// index of the run that made it, and its body as that run left it,
+    /// which the remaining passes finish on first use
+    /// ([`PackageBodies::get`] of its name).
+    pub clone: Option<(usize, MirFunction)>,
 }
 
 /// A body's `removed_args` and `removed_params` as one pass left them.
@@ -168,6 +192,10 @@ impl PackageBodies {
     /// The body of `name`, lowered and finished on first use, whether or
     /// not it verified; `None` when the package has no such function or its
     /// unit does not lower (a failure [`Self::findings`] reports).
+    ///
+    /// A `_REMOVED_ARG` clone a body's finish made answers too
+    /// ([`FinishedPipeline::clone`]): its generator is finished first, then
+    /// the clone through the passes after the one that made it.
     ///
     /// Its unit's decode and lowering, and its finish and verify, report as
     /// the `package.unit.*` and `package.body.*` `--timings` spans of the
@@ -241,10 +269,27 @@ impl PackageBodies {
     /// drop-elaborated bodies [`Self::on_cycle`] walks do not show. Where
     /// MLIR's inliner refreshes its components for such a call, the lazy
     /// package seam answers the reentry as a cycle.
+    ///
+    /// A clone is being finished while it, or a generator it was cloned
+    /// from, is.
     pub fn finishing_body(&self, name: &str) -> bool {
-        self.package.body_row(name).is_some_and(|row| {
-            FINISHING.with(|finishing| finishing.borrow().contains(&(self.identity(), row)))
+        let (generator, depth) = clone_depth(name);
+        self.package.body_row(generator).is_some_and(|row| {
+            let identity = self.identity();
+            FINISHING.with(|finishing| {
+                finishing
+                    .borrow()
+                    .iter()
+                    .any(|&(held, at, level)| held == identity && at == row && level <= depth)
+            })
         })
+    }
+
+    /// Register the declaration of a `_REMOVED_ARG` clone a body's finish
+    /// made ([`PackageDeclarations::register_clone`]), which the package's
+    /// declarations then answer for every importer.
+    pub fn register_clone(&self, declaration: MirFunctionDeclaration) {
+        self.package.register_clone(declaration);
     }
 
     /// The body of `name` as its unit lowers to it, before it is finished.
@@ -283,45 +328,31 @@ impl PackageBodies {
     /// finishing hook may ask it of a callee before finishing that callee: a
     /// callee on no cycle never reaches the body being finished. A body's
     /// walk notes no declaration it reached: its own finish reports those.
+    ///
+    /// A `_REMOVED_ARG` clone answers as its generator, whose calls it
+    /// makes.
     pub fn on_cycle(
         &self,
         name: &str,
         successors: &dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
     ) -> bool {
-        let Some(row) = self.package.body_row(name) else {
-            return false;
-        };
-        if let Some(&cyclic) = self
-            .cycles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&row)
-        {
-            return cyclic;
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut pending = vec![name.to_string()];
-        let mut cyclic = false;
-        while let Some(next) = pending.pop() {
-            let Some(callees) = self.callees(&next, successors) else {
-                continue;
-            };
-            for callee in callees.iter() {
-                if callee == name {
-                    cyclic = true;
-                    pending.clear();
-                    break;
-                }
-                if self.contains(callee) && seen.insert(callee.clone()) {
-                    pending.push(callee.clone());
-                }
-            }
-        }
-        self.cycles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(row, cyclic);
-        cyclic
+        self.cycle_walk(name, successors, &self.cycles, false)
+    }
+
+    /// Whether the function `name` lies on a cycle of the calls
+    /// `successors` lists that passes through another body: [`Self::on_cycle`]
+    /// without the cycle a self-recursive call alone closes. Memoized by
+    /// row.
+    ///
+    /// Upstream's `RemoveUnusedParams` rewrites a call of a self-recursive
+    /// generator to name its clone (`hanoi_REMOVED_ARG`), and a call of a
+    /// member of a longer cycle not (`with_cycle_2`).
+    pub fn on_cycle_through_another(
+        &self,
+        name: &str,
+        successors: &dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
+    ) -> bool {
+        self.cycle_walk(name, successors, &self.longer_cycles, true)
     }
 
     /// Whether the function `name`, or a body it reaches through the calls
@@ -338,6 +369,7 @@ impl PackageBodies {
         successors: &dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
         followed: &dyn Fn(&str) -> bool,
     ) -> bool {
+        let name = mojito_symbol::symbol::removed_argument_generator(name);
         let Some(row) = self.package.body_row(name) else {
             return false;
         };
@@ -373,9 +405,18 @@ impl PackageBodies {
         reaches
     }
 
-    /// Whether the package has a function `name`.
+    /// Whether the package has a function `name`: a row of its own, or a
+    /// `_REMOVED_ARG` clone its generator's finish made, which this
+    /// finishes the generator to answer. A clone of a body this thread is
+    /// finishing is none yet.
     pub fn contains(&self, name: &str) -> bool {
-        self.package.body_row(name).is_some()
+        let (generator, depth) = clone_depth(name);
+        if depth == 0 {
+            return self.package.body_row(name).is_some();
+        }
+        self.package.body_row(generator).is_some()
+            && !self.finishing_body(name)
+            && self.finished(name).is_some()
     }
 
     /// The name and runtime parameter count of every function whose name
@@ -387,9 +428,13 @@ impl PackageBodies {
         self.package.functions_prefixed(prefix)
     }
 
-    /// The row in package order of the function `name`.
+    /// The row in package order of the function `name`: a clone's is its
+    /// generator's, when [`Self::contains`] answers it.
     pub fn row(&self, name: &str) -> Option<usize> {
-        self.package.body_row(name)
+        let generator = mojito_symbol::symbol::removed_argument_generator(name);
+        self.package
+            .body_row(generator)
+            .filter(|_| generator == name || self.contains(name))
     }
 
     /// How many bodies have been finished so far.
@@ -410,39 +455,115 @@ impl PackageBodies {
             .count()
     }
 
-    /// Every body, lowered and finished, in package order.
+    /// Every body, lowered and finished, in package order, each followed
+    /// by the `_REMOVED_ARG` clones its finish made, finished too.
     pub fn all(&self) -> Vec<(String, MirFunction)> {
-        self.package
-            .bodies()
-            .filter_map(|(name, _)| {
-                self.get(name)
-                    .map(|function| (name.to_string(), function.clone()))
-            })
-            .collect()
+        let mut all = Vec::new();
+        for (name, _) in self.package.bodies() {
+            let mut level = name.to_string();
+            while let Some(function) = self.get(&level) {
+                all.push((level.clone(), function.clone()));
+                level = mojito_symbol::symbol::removed_argument_symbol(&level);
+            }
+        }
+        all
     }
 
     /// The findings of every body finished so far, in this process, in
     /// package order: not one compilation's verdict, since a package is
     /// shared by every compilation that imports it.
+    ///
+    /// A finished clone's follow its generator's.
     pub fn failures(&self) -> Vec<String> {
         self.decoded
             .iter()
             .filter_map(OnceLock::get)
+            .flat_map(|finished| {
+                std::iter::successors(Some(finished), |finished| {
+                    finished.clone.as_ref()?.finished.get().map(Box::as_ref)
+                })
+            })
             .filter(|finished| !finished.findings.is_empty())
             .map(|finished| finished.findings.join("; "))
             .collect()
     }
 
-    /// The finished body of `name`, finishing it on first use.
+    /// The finished body of `name`, finishing it on first use: a clone's
+    /// after each generator it was cloned from.
     fn finished(&self, name: &str) -> Option<&FinishedBody> {
-        let row = self.package.body_row(name)?;
-        Some(self.decoded.get(row)?.get_or_init(|| {
-            let key = (self.identity(), row);
-            FINISHING.with(|finishing| finishing.borrow_mut().push(key));
-            let finished = self.finish_body(name);
-            FINISHING.with(|finishing| finishing.borrow_mut().retain(|held| *held != key));
-            finished
-        }))
+        let (generator, depth) = clone_depth(name);
+        let row = self.package.body_row(generator)?;
+        let mut finished = self
+            .decoded
+            .get(row)?
+            .get_or_init(|| self.finishing_at((row, 0), || self.finish_body(generator)));
+        let mut level = generator.to_string();
+        for at in 1..=depth {
+            level = mojito_symbol::symbol::removed_argument_symbol(&level);
+            let clone = finished.clone.as_ref()?;
+            finished = clone.finished.get_or_init(|| {
+                Box::new(self.finishing_at((row, at), || self.finish_clone(&level, clone)))
+            });
+        }
+        Some(finished)
+    }
+
+    /// Run `finish` with the body at `(row, depth)` noted as finishing on
+    /// this thread ([`Self::finishing_body`]).
+    fn finishing_at<T>(&self, (row, depth): (usize, usize), finish: impl FnOnce() -> T) -> T {
+        let key = (self.identity(), row, depth);
+        FINISHING.with(|finishing| finishing.borrow_mut().push(key));
+        let finished = finish();
+        FINISHING.with(|finishing| finishing.borrow_mut().retain(|held| *held != key));
+        finished
+    }
+
+    /// Whether `name`, by its generator, lies on a cycle of the calls
+    /// `successors` lists ([`Self::on_cycle`]), memoized in `memo` by row;
+    /// with `through_another`, only on one that passes through another body.
+    fn cycle_walk(
+        &self,
+        name: &str,
+        successors: &dyn Fn(&str, &MirFunction, &MirDeclarations) -> Vec<String>,
+        memo: &Mutex<HashMap<usize, bool>>,
+        through_another: bool,
+    ) -> bool {
+        let name = mojito_symbol::symbol::removed_argument_generator(name);
+        let Some(row) = self.package.body_row(name) else {
+            return false;
+        };
+        if let Some(&cyclic) = memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&row)
+        {
+            return cyclic;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = vec![name.to_string()];
+        let mut cyclic = false;
+        while let Some(next) = pending.pop() {
+            let Some(callees) = self.callees(&next, successors) else {
+                continue;
+            };
+            for callee in callees.iter() {
+                if callee == name {
+                    if through_another && next == name {
+                        continue;
+                    }
+                    cyclic = true;
+                    pending.clear();
+                    break;
+                }
+                if self.contains(callee) && seen.insert(callee.clone()) {
+                    pending.push(callee.clone());
+                }
+            }
+        }
+        memo.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(row, cyclic);
+        cyclic
     }
 
     /// The callees `successors` lists of the drop-elaborated body of
@@ -494,6 +615,7 @@ impl PackageBodies {
                     removals: Vec::new(),
                     reached,
                     findings,
+                    clone: None,
                 };
             }
         };
@@ -502,6 +624,7 @@ impl PackageBodies {
             function,
             bodies,
             removals,
+            clone,
         } = match (self.drops, self.finish) {
             (None, None) => FinishedPipeline {
                 function,
@@ -517,7 +640,7 @@ impl PackageBodies {
                     };
                     match finish {
                         Some(finish) => {
-                            finish(name, function, &view.declarations, self, &mut findings)
+                            finish(name, function, &view.declarations, self, 0, &mut findings)
                         }
                         None => FinishedPipeline {
                             function,
@@ -545,6 +668,62 @@ impl PackageBodies {
             removals,
             findings: reached.iter().cloned().chain(findings).collect(),
             reached,
+            clone: clone.map(|(stage, seed)| ClonedBody {
+                stage,
+                seed,
+                finished: OnceLock::new(),
+            }),
+        }
+    }
+
+    /// Finish the clone `name` from its seed through the pipeline passes
+    /// after the one that made it, and verify it, as [`Self::finish_body`]
+    /// does a body.
+    fn finish_clone(&self, name: &str, clone: &ClonedBody) -> FinishedBody {
+        let view = self.view();
+        let mut findings = Vec::new();
+        let FinishedPipeline {
+            function,
+            bodies,
+            removals,
+            clone,
+        } = {
+            let _finish = timing::span("package.body.finish");
+            match self.finish {
+                Some(finish) => finish(
+                    name,
+                    clone.seed.clone(),
+                    &view.declarations,
+                    self,
+                    clone.stage + 1,
+                    &mut findings,
+                ),
+                None => FinishedPipeline {
+                    function: clone.seed.clone(),
+                    ..FinishedPipeline::default()
+                },
+            }
+        };
+        {
+            let _verify = timing::span("package.body.verify");
+            findings.extend(crate::mir::verify::verify_function_in(
+                name,
+                &function,
+                &view.declarations,
+            ));
+        }
+        let reached = view.reached.messages(&self.package);
+        FinishedBody {
+            function: Some(function),
+            bodies,
+            removals,
+            findings: reached.iter().cloned().chain(findings).collect(),
+            reached,
+            clone: clone.map(|(stage, seed)| ClonedBody {
+                stage,
+                seed,
+                finished: OnceLock::new(),
+            }),
         }
     }
 
@@ -892,6 +1071,7 @@ pub fn read_package(bytes: PackageBytes, root: &LibraryRoot) -> Result<Package, 
             modules,
             units: Mutex::new(HashMap::new()),
             cycles: Mutex::new(HashMap::new()),
+            longer_cycles: Mutex::new(HashMap::new()),
             reaching: Mutex::new(HashMap::new()),
             edges: Mutex::new(HashMap::new()),
             package: declarations,
@@ -902,9 +1082,18 @@ pub fn read_package(bytes: PackageBytes, root: &LibraryRoot) -> Result<Package, 
 }
 
 thread_local! {
-    /// The package bodies, by package and row, this thread is finishing.
-    static FINISHING: std::cell::RefCell<Vec<(usize, usize)>> =
+    /// The package bodies this thread is finishing, by package, row, and
+    /// clone depth ([`clone_depth`]).
+    static FINISHING: std::cell::RefCell<Vec<(usize, usize, usize)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The generator `name` is a `_REMOVED_ARG` clone of, and how many clones
+/// deep it is: zero for a generator itself.
+fn clone_depth(name: &str) -> (&str, usize) {
+    let generator = mojito_symbol::symbol::removed_argument_generator(name);
+    let suffix = mojito_symbol::symbol::removed_argument_symbol("").len();
+    (generator, (name.len() - generator.len()) / suffix)
 }
 
 /// A package body as its importer finished it, and its verdict.
@@ -922,6 +1111,18 @@ struct FinishedBody {
     /// Those, then why it does not lower, or its finish's and the
     /// verifier's findings.
     findings: Vec<String>,
+    /// The `_REMOVED_ARG` clone its finish made ([`FinishedPipeline::clone`]).
+    clone: Option<ClonedBody>,
+}
+
+/// A `_REMOVED_ARG` clone a body's finish made, finished on first use.
+#[derive(Debug)]
+struct ClonedBody {
+    /// The pipeline index of the run that made it.
+    stage: usize,
+    /// Its body as that run left it.
+    seed: MirFunction,
+    finished: OnceLock<Box<FinishedBody>>,
 }
 
 /// A unit as its importer lowered it.

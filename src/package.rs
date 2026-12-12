@@ -1021,6 +1021,7 @@ mod tests {
             function: crate::mir::MirFunction,
             declarations: &MirDeclarations,
             bodies: &PackageBodies,
+            from: usize,
             findings: &mut Vec<String>,
         ) -> crate::mir::text::package::FinishedPipeline {
             let finished = crate::analysis::finish_package_body(
@@ -1028,6 +1029,7 @@ mod tests {
                 function,
                 declarations,
                 bodies,
+                from,
                 findings,
             );
             findings.push(format!("probe finding in `{name}`"));

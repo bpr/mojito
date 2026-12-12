@@ -1038,7 +1038,9 @@ fn caller_scope<'d>(declarations: &'d MirDeclarations, caller: &str) -> Vec<&'d 
 /// The struct whose method `callee` is, instantiated at `ty`, the type of
 /// a call's receiver or result, the call made in `caller` by a pass
 /// admitting callees by `admission`; `None` when `ty` is no application
-/// of it.
+/// of it. The struct is the one `callee`'s receiver parameter names, or
+/// `template` when the callee takes no receiver: the clone of a method
+/// that removed it, whose call spells the receiver's type.
 ///
 /// After elaboration a callee is an instance, its owner's binders already
 /// bound, as upstream's `AutomaticInline` and mandatory inliner meet only
@@ -1048,14 +1050,17 @@ fn caller_scope<'d>(declarations: &'d MirDeclarations, caller: &str) -> Vec<&'d 
 fn owner_instance<'d>(
     admission: Admission,
     caller: &str,
-    callee: &MirFunction,
+    (callee, template): (&MirFunction, Option<&str>),
     ty: &Ty,
     declarations: &'d MirDeclarations,
 ) -> Option<Owner<'d>> {
     if admission.after_elaboration() {
         return Some(Owner::Unbound);
     }
-    let (template, _) = nominal_parts(callee.param_types.first()?)?;
+    let template = match template {
+        Some(template) => template,
+        None => nominal_parts(callee.param_types.first()?)?.0,
+    };
     let structure = declarations.structure(template)?;
     let decls = structure.argument_view();
     // An origin's `mut=` binder is no argument binder, but `Self` holds

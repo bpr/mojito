@@ -144,6 +144,15 @@ impl CompiledProgram {
         self.complete.get_or_init(|| {
             let mut complete = elaborated.clone();
             complete.functions.extend(package.bodies.all());
+            // A `_REMOVED_ARG` clone a package body's finish made has no
+            // record in the package: its declaration joins the program's.
+            for (name, _) in &complete.functions[elaborated.functions.len()..] {
+                if mojito_symbol::symbol::removed_argument_generator(name) != name
+                    && let Some(declaration) = package.declarations.function(name)
+                {
+                    complete.declarations.functions.push(declaration.clone());
+                }
+            }
             complete.invariant_errors.extend(package.bodies.failures());
             // The artifact holds every body and materializes every
             // declaration, so its verdict is the whole package's.
@@ -291,6 +300,13 @@ impl CompiledProgram {
             for name in &concrete.imported {
                 if let Some(function) = package.bodies.get(name) {
                     artifact.functions.push((name.clone(), function.clone()));
+                }
+                // A `_REMOVED_ARG` clone a package body's finish made has
+                // no record in the package: its declaration goes with it.
+                if mojito_symbol::symbol::removed_argument_generator(name) != name
+                    && let Some(declaration) = package.declarations.function(name)
+                {
+                    artifact.declarations.functions.push(declaration.clone());
                 }
                 artifact
                     .invariant_errors

@@ -2153,3 +2153,28 @@ before:
 `emit-mir` output was byte-identical to the parent commit's on 365
 `assets/ok` fixtures (every sixth, plus a sample of `SIMD` and `comptime`
 users).
+
+## A package call names the package's clone (2026-12-12, R3101)
+
+A package body's finish now makes its `_REMOVED_ARG` clone, and every
+call of a package generator names it, so `inline-parametric` splices
+the std methods whose `self` is removed (`StringLiteral.byte_length`,
+`IntLiteral.__neg__`) before elaboration, as at the pin. To read a
+callee's staged removals, a package body's run finishes each package
+callee it calls directly at its first `remove-unused-params`, which the
+elaborator reached almost always anyway. Mean of three release runs of
+`run --timings` (`total`), the parent commit before:
+
+| benchmark | before | after |
+|---|---:|---:|
+| `add` | 268 ms | 254 ms |
+| `collections_many` | 2,998 ms | 2,918 ms |
+| `generic` | 194 ms | 198 ms |
+| `keyed` | 858 ms | 841 ms |
+| `nested_generics` | 1,054 ms | 1,027 ms |
+| `stdlib_heavy` | 984 ms | 969 ms |
+| `trait_defaults` | 1,134 ms | 1,095 ms |
+
+On `stdlib_heavy`, post-elaboration `eliminate-duplicate-functions`
+merges 13 instances (22 before) and `eliminate-dead-symbols` removes 70
+(82 before). No corpus fixture's output changed.

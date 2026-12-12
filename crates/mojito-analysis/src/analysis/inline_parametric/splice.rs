@@ -63,6 +63,9 @@
 //! A callee `remove-unused-params` removed arguments from is spliced as
 //! the generator without them ([`reduced_generator`]), the call's
 //! operands for them dropped, as upstream's rewritten call passes none. A
+//! call of the clone of a method that removed its receiver spells the
+//! receiver's type, which binds the method's struct parameters, as
+//! upstream's `InlineParametric` splices `k3(q::Holder)_REMOVED_ARG()`. A
 //! returned reference's defining call records the call's reference type.
 //! What computed only a spliced call's compile-time argument registers goes
 //! with the call, as those arguments are attributes at the pin.
@@ -102,8 +105,8 @@ use mojito_mir::mir::{
 use mojito_types::param_expr::{ParamError, ParamExpr, ParamId, ParamRef};
 use mojito_types::types::{
     ArraySize, FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex,
-    erase_origins, is_operand_verification_message, is_symbolic, mentions, referenced_binders,
-    rewrite_ty, struct_template, variadic_list_element,
+    erase_origins, is_operand_verification_message, is_symbolic, mentions, nominal_parts,
+    referenced_binders, rewrite_ty, struct_template, variadic_list_element,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -240,7 +243,7 @@ fn inline_direct_call(
         args,
         capture_accesses,
         param_arg_regs: _,
-        receiver: None,
+        receiver,
         instantiated_args,
         spread: _,
     } = &block.instrs[index]
@@ -274,7 +277,7 @@ fn inline_direct_call(
     let callee = instance(
         function,
         (name, generator, declaration, full_declaration),
-        (*dest, args, instantiated_args),
+        (*dest, args, instantiated_args, receiver.as_ref()),
         (declarations, admission, caller),
     )?;
     let dropped = removed_call_operands(full_declaration, removed, args.len());
@@ -884,8 +887,11 @@ fn caller_instances<'c>(
 /// `args` and `compile_time` in `function`, made in
 /// `caller` by a pass admitting callees by `admission` ([`instantiated`]):
 /// its own to the call's arguments, and its struct's to the type of the
-/// receiver or of the constructed value. The generator itself when it
-/// declares none; `None` when the binding keeps the call.
+/// receiver, the call's spelled `receiver` when it passes none (the
+/// `_REMOVED_ARG` clone of a method that removed its receiver, as
+/// upstream's `k3(q::Holder)_REMOVED_ARG()`), or of the constructed value.
+/// The generator itself when it declares none; `None` when the binding
+/// keeps the call.
 fn instance<'c>(
     function: &MirFunction,
     (name, generator, declaration, full): (
@@ -894,10 +900,13 @@ fn instance<'c>(
         &MirFunctionDeclaration,
         &MirFunctionDeclaration,
     ),
-    (dest, args, compile_time): (Reg, &[Reg], &[TyArg]),
+    (dest, args, compile_time, receiver): (Reg, &[Reg], &[TyArg], Option<&Ty>),
     (declarations, admission, caller): (&MirDeclarations, Admission, &str),
 ) -> Option<Cow<'c, MirFunction>> {
-    let owner_ty = if passes_receiver(full) {
+    let spelled = receiver.map(|ty| (peel_refs(ty), nominal_parts(peel_refs(ty))));
+    let owner_ty = if let Some((ty, _)) = spelled {
+        Some(ty)
+    } else if passes_receiver(full) {
         let receiver = function.reg_types.get(&args.first()?.0)?;
         Some(match receiver.kind() {
             TyKind::KgenPointer { element, .. } => element,
@@ -912,12 +921,14 @@ fn instance<'c>(
     } else {
         None
     };
-    let owner =
-        match owner_ty.map(|ty| owner_instance(admission, caller, generator, ty, declarations)) {
-            Some(Some(Owner::Applied(owner))) => Some(owner),
-            Some(Some(Owner::Unbound)) | None => None,
-            Some(None) => return None,
-        };
+    let template = spelled.and_then(|(_, parts)| parts.map(|(template, _)| template));
+    let owner = match owner_ty
+        .map(|ty| owner_instance(admission, caller, (generator, template), ty, declarations))
+    {
+        Some(Some(Owner::Applied(owner))) => Some(owner),
+        Some(Some(Owner::Unbound)) | None => None,
+        Some(None) => return None,
+    };
     instantiated(
         generator,
         declaration,

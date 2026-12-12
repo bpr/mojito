@@ -9560,11 +9560,32 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   by address, R3102), until `eliminate-dead-symbols` finds nothing names
   it. A later round rewrites a direct call a pass made since (a function
   value a fold turned into a call), and the generator's record then keeps
-  the arguments its clone removed. A call of a package generator, whose
-  seam makes no clone yet (R3101), and a call no rewrite fits still name
-  the generator: for them the elaborator instantiates the reduced
-  generator (`InstanceKey::reduced`, `fa$REMOVED$ARG$mono`), or the
-  program's clone when it exists (`Specializer::enqueue`), dropping the
+  the arguments its clone removed. The package seam clones too, as
+  upstream's pass treats a generator the module materialized from a
+  package like its own (the pin's program calls a package's
+  `ignores_REMOVED_ARG`): the first run of the pass over a package body
+  that removes one of its arguments makes the body's clone
+  (`unused_params::package_clone`), registers its declaration with the
+  package (`PackageDeclarations::register_clone`, which
+  `ImportedDeclarations::function` answers), rewrites the body's
+  self-calls, and keeps the clone's body as that run left it
+  (`FinishedPipeline::clone`), which `PackageBodies` finishes through the
+  passes after it on first use of its name (`run_pipeline`'s `from`),
+  recording the clone's removals at the run that made it. Before each run
+  of the pass, at both seams, every body's direct calls of a package
+  callee whose own run at that index removed an argument are rewritten to
+  name the callee's clone (`unused_params::rewrite_package_calls`,
+  `Callees::package_clone_removals`), the program's `__toplevel__`
+  included; a callee on a cycle through another body keeps its calls, as
+  upstream's `with_cycle_2`'s do, while a self-recursive one's calls are
+  rewritten, as its `hanoi`'s are
+  (`PackageBodies::on_cycle_through_another`). `inline-parametric` splices
+  a call of a clone that removed a method's receiver, binding the
+  method's struct parameters to the receiver type the call spells. A call
+  no rewrite fits still names the generator: for it the elaborator
+  instantiates the reduced generator (`InstanceKey::reduced`,
+  `fa$REMOVED$ARG$mono`), or the program's or the package's clone when it
+  exists (`Specializer::enqueue`), dropping the
   call's argument for each removed slot by the call's own binding against
   the full declaration (`Specializer::drop_removed_arguments`; an omitted
   argument's default is never evaluated). The full generator's
@@ -9594,9 +9615,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   parameter whose default reads it, judged per call by
   `mir::supplied_parameter_arguments`, so `dmid[x]` calling `dleaf[x, 2]()`,
   where `dleaf[a, b = a]` reads only `b`, removes `x` (R970).
-  The callee's removals come only from `Callees::unit_removals`: a body of the
-  same unit (the program's own at the program seam, never a package's, as
-  upstream skips an external generator) off any cycle, so a forward around
+  The callee's removed parameters come only from `Callees::unit_removals`: a body of the
+  same unit (the program's own at the program seam, never a package's) off
+  any cycle, so a forward around
   a recursive call stays a read, as the pin keeps the parameter. Since the
   calls are not rewritten (R912), the body records the removals it relied
   on, a callee's or a nested body's, as `MirFunction::callee_removed_params`, the verifier reads the body

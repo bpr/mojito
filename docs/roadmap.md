@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3105**.
+Next free ID: **R3107**.
 
 ## Ordered Work
 
@@ -11393,6 +11393,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     trait default (`Self.k.near(K(0))`) selects nothing:
     `Checker::list_default_wrapper` lists the wrapper's parameters without
     the trait member's defaults, which no `SignatureParam` carries.
+  - Probe: `assets/ok/atomic_scalar_ops.mojo` fails the whole-program
+    dialect round trip (`dialect_census --round-trip`): `inline-parametric`
+    splices `Atomic.compare_exchange` into `counted`, and its float path's
+    `simd.bitcast` of `Scalar[DType.int]` fails upstream's `pop.bitcast`
+    lane rule, because the `comptime if` that makes the path dead is a
+    kept application of a builtin (`DType.__eq__`) no pre-elaboration
+    pass folds.
   - Depends on R2008.
   - Model: Opus, Not Planned.
 
@@ -12485,41 +12492,53 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R3101 A package body's call keeps the operand of an argument its
-  callee removed, which no instruction defines**
+- [ ] **R3105 `inline-parametric` splices a call of a generator that
+  removed arguments through a reduced view, where upstream splices the
+  generator the call names**
 
-  The program seam now clones a generator without its removed arguments
-  and rewrites every direct call to name the clone, as upstream's
-  `RemoveUnusedParams` does (`unused_params::clone_generator`). The
-  package seam (`PackageBodies`, `run_pipeline`) makes no clone, so a call
-  of a package generator still names it and keeps the removed operand's
-  register, which the pre-elaboration view erased the definition of.
-  - Probe: `cargo run --release --example dialect_census -- --tsv FILE
-    assets benchmarks/compile` reports 47 "never defined" uses, every one
-    a `call.method` receiver of `StringLiteral.byte_length`,
-    `StringLiteral.ptr`, or `IntLiteral.__neg__`, in `main` of
-    `always_inline_nodebug_collectors`, `closure_storage_call_collectors`,
-    `constructor_reads_no_struct_parameter`, `function_typed_kwargs`,
-    `kwargs`, `kwargs_keyed_read`, `nominal_string_split_forms`,
-    `string_literal_slice_members`, `string_span_methods`, and
-    `trait_default_wrapper_conventions`.
-  - First, a pin probe: does a program's call of a stdlib `@no_inline`
-    function that ignores an argument name its `_REMOVED_ARG` symbol in
-    `mojo build --emit llvm`? Upstream's answer decides whether the program
-    seam rewrites calls of package callees to the package clone.
-  - The package seam then registers each clone a package body's run makes,
-    finishes it through the remaining stages lazily, and answers its name
-    in `ImportedDeclarations::function`.
-  - `inline_parametric::reduced_generator` goes once every direct call
-    names a clone, with `splice.rs`'s `removed`/`dropped` computation.
-  - The rule, sites-first: `mir::verify` checks that every register an
-    instruction or terminator reads is an entry register or defined by an
-    instruction dominating the read, as the census computes it.
-    `crates/mojito-dialect/src/import.rs`'s refusal then names that rule.
-  - Found while landing R1263 (2026-12-12).
+  `inline_parametric::reduced_generator` views a callee whose
+  `removed_args` is non-empty without them, and `splice.rs` drops the
+  call's operands for them, though the call names the full generator and
+  passes every operand. Every direct call that a rewrite fits now names
+  the clone (R1263, R3101), so only a call no rewrite fits reaches this
+  path, and splicing the full generator there is upstream's behavior.
+  - Delete `reduced_generator` and its
+    `with_removed_argument_forwards_erased` and
+    `without_removed_arguments` imports.
+  - In `splice::inline_call`, delete `removed`, `reduced`, `dropped`,
+    `removed_addresses`, the `is_initializer` special case, and
+    `fresh_splice`'s `removed` parameter with its part of
+    `FreshSplice::dropped`.
+  - Delete `mir::removed_call_operands` if nothing else reads it.
+  - Probe: the run list of `R3101-a-package-body-s-call-keeps-plan.md`
+    §Sites prints as before, on the VM and `--backend pliron`.
+  - Found while landing R3101 (2026-12-12).
   - Depends on nothing.
-  - Plan: `R1263-a-call-keeps-the-operand-of-plan.md` §S2.
-  - Model: Fable, Planned.
+  - Plan: `R3101-a-package-body-s-call-keeps-plan.md` §S5.
+  - Model: Opus, Planned.
+
+- [ ] **R3106 `mir::verify` does not check that every register a body
+  reads is defined**
+
+  Only the dialect census's SSA check (`examples/dialect_census.rs`,
+  `ScopeWalk`) and the dialect import's refusal
+  (`crates/mojito-dialect/src/import.rs`) find a use of a register no
+  dominating instruction defines, so a pass that leaves one passes the
+  verifier.
+  - Move the census's `regions_with_args` into `mir/ir.rs` as
+    `instruction_regions_with_args`, and add `verify/defined.rs`, called
+    from `verify_function`.
+  - Sites-first: the census reports none since R3101, so the sites are
+    the hand-built MIR the corpus cannot reach, which `scripts/smoke
+    --suites` lists (`tests/verify_test.rs`, `tests/mir_test.rs`,
+    `mono/tests.rs`, `tests/mir_passes/**/*.mir`).
+  - The import refusal then names the rule, not this entry.
+  - Add a negative test in `tests/verify_test.rs`: a read of a register
+    nothing defines, and one before its instruction.
+  - Found while landing R3101 (2026-12-12).
+  - Depends on R3105.
+  - Plan: `R3101-a-package-body-s-call-keeps-plan.md` §S6.
+  - Model: Opus, Planned.
 
 - [ ] **R3102 A resolved operator whose dunder takes its kept operand by
   address keeps calling the full generator**
@@ -12564,7 +12583,7 @@ follow-ups the landed producer stages filed come last.
     crates/mojito-native` finds no removal-related hit, and the R1263 run
     list (`assets/ok` fixtures in the plan's §Sites) prints as before.
   - Found while landing R1263 (2026-12-12).
-  - Depends on R3101, R3102.
+  - Depends on R3101, R3102, R3105.
   - Plan: `R1263-a-call-keeps-the-operand-of-plan.md` §S3.
   - Model: Opus, Planned.
 

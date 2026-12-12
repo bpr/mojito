@@ -651,7 +651,8 @@ impl<'a> Specializer<'a> {
         bindings.erase_origins();
         bindings.reduced = self.reduces(template, &bindings);
         // The generator without the unused arguments is the clone the
-        // pipeline made of it, where the program holds one, whose every
+        // pipeline made of it, where the program or the package holds one
+        // (a package body's finish makes it), whose every
         // direct call names it: a call the elaborator binds as direct (a
         // library body's protocol call) names it too. The template's record
         // holds the arguments the clone removed, which the call drops.

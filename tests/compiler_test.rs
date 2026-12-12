@@ -4331,6 +4331,104 @@ fn comptime_for_nested_unused_arguments_leave(fixture: &str) {
 }
 
 #[test]
+fn a_package_body_calls_its_callees_clone() {
+    // `StringLiteral.split` calls `IntLiteral.__neg__`, whose receiver its
+    // run removed: the package body's finish rewrites the call to name the
+    // package's clone, its receiver spelled by type, as upstream's
+    // `RemoveUnusedParams` rewrites a call of any generator the module
+    // materialized, and `inline-parametric` then splices the clone.
+    let compiler = Compiler::default();
+    let program = compiler
+        .compile_source(
+            "def main():\n    var parts = \"a b  c\".split()\n    print(len(parts))\n",
+            std::path::Path::new("/tmp/mojito_package_body_clone_call.mojo"),
+        )
+        .expect("compile the split");
+    assert_eq!(compiler.execute(&program).expect("run").output, "3\n");
+    let package = program.imported_package().expect("std");
+    let bodies = &package.bodies;
+    for (name, _) in bodies.functions_prefixed("StringLiteral.split") {
+        let body = bodies.get(name).expect("the body finishes");
+        assert!(bodies.findings(name).is_empty(), "{name} verifies");
+        let calls = calls_in(&body.body);
+        assert!(
+            !calls
+                .iter()
+                .any(|(callee, _)| callee == "IntLiteral.__neg__"),
+            "{name} calls `IntLiteral.__neg__` whole: {calls:?}"
+        );
+        assert!(
+            !body
+                .callee_removed_args
+                .iter()
+                .any(|(callee, _)| callee == "IntLiteral.__neg__"),
+            "{name} forwards to the full generator's removed receiver"
+        );
+    }
+    let clone = "IntLiteral.__neg__$REMOVED$ARG";
+    assert!(bodies.contains(clone), "the package holds the clone");
+    assert!(bodies.get(clone).is_some() && bodies.findings(clone).is_empty());
+    assert!(
+        !package
+            .declarations
+            .function(clone)
+            .expect("the clone is declared")
+            .has_receiver,
+        "the clone takes no receiver"
+    );
+}
+
+#[test]
+fn a_program_call_names_the_package_clone() {
+    // `byte_length` never reads its `self`: the program's call names the
+    // package's clone, or splices it, and never the full generator.
+    let compiler = Compiler::default();
+    let program = compiler
+        .compile_source(
+            "def main():\n    print(\"ab\".byte_length())\n",
+            std::path::Path::new("/tmp/mojito_program_package_clone_call.mojo"),
+        )
+        .expect("compile the call");
+    assert_eq!(compiler.execute(&program).expect("run").output, "2\n");
+    let main = &program
+        .elaborated_mir()
+        .functions
+        .iter()
+        .find(|(name, _)| name == "main")
+        .expect("main")
+        .1;
+    let calls = calls_in(&main.body);
+    assert!(
+        !calls
+            .iter()
+            .any(|(callee, _)| callee == "StringLiteral.byte_length"),
+        "main calls the full generator: {calls:?}"
+    );
+}
+
+/// The callee of each `call` and resolved method call in `block` and its
+/// regions, and whether a `call` spells a receiver type.
+fn calls_in(block: &mojito::mir::MirBlock) -> Vec<(String, bool)> {
+    let mut calls = Vec::new();
+    for instruction in &block.instrs {
+        match instruction {
+            mojito::mir::MirInstr::Call { func, receiver, .. } => {
+                calls.push((func.0.to_string(), receiver.is_some()));
+            }
+            mojito::mir::MirInstr::MethodCall {
+                resolved: Some(target),
+                ..
+            } => calls.push((target.to_string(), false)),
+            _ => {}
+        }
+        for region in mojito::mir::instruction_regions(instruction) {
+            calls.extend(calls_in(region));
+        }
+    }
+    calls
+}
+
+#[test]
 fn fieldwise_constructions_leave_the_instance_key() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("assets/ok/fieldwise_constructor_instances.mojo");
