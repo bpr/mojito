@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Paired baseline/shadow measurements of the dialect shadow's compile time.
+
+    scripts/bench-pliron-dialect inputs [--out target/pliron-dialect]
+    scripts/bench-pliron-dialect run --bin PATH --inputs FILE --out DIRECTORY
+                                     --warmup N --runs N [--jobs N]
+
+`inputs` freezes the two input lists (`focused-inputs.tsv`,
+`corpus-inputs.tsv`: path, sha256, category) and writes the two stress
+inputs. The focused lane is the compile benchmarks and `trait_defaults`
+repeated 16 and 64 times under distinct names, each copy's `main` its own
+`run<N>`; the corpus lane is every
+`assets/ok` fixture the heavy round trip sweeps (less the
+`NOT_ROUND_TRIPPED` rows of tests/heavy/round_trip.rs, which the shadow
+cannot cover) and the focused set.
+
+`run` measures each input: one fresh child process per sample
+(`examples/pliron_dialect.rs`), timed and measured through wait4, so a
+peak is that input's own. Each run pairs a baseline and a shadow sample,
+alternating which goes first. Every raw sample is written before anything
+is summarized; a failing child fails its row and keeps its stderr. `--jobs`
+measures that many inputs at once (each input's pairs stay serial): use 1
+for the focused lane, and say so when a lane ran wider.
+
+Run it on a quiet machine: see docs/notes/hlcf-dialect.md §Measurement.
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MODES = ("baseline", "shadow")
+STRESS = "benchmarks/compile/trait_defaults.mojo"
+ROUND_TRIP = "tests/heavy/round_trip.rs"
+
+
+def stress(copies):
+    """`STRESS` repeated `copies` times, each top-level name suffixed by its
+    copy and its `main` body made that copy's `run<N>`, with one `main`
+    calling every copy's `run`. The program grows by functions, as the
+    corpus's do, rather than by one ever longer block."""
+    source = (ROOT / STRESS).read_text()
+    body, main = source.split("def main():")
+    names = re.findall(r"^(?:struct|trait|def)\s+(\w+)", body, re.MULTILINE)
+    assert names, f"{STRESS} declares nothing to rename"
+    copies_out = []
+    for copy in range(copies):
+        renamed_body, renamed_main = body, main
+        for name in names:
+            pattern = rf"\b{name}\b"
+            renamed_body = re.sub(pattern, f"{name}{copy}", renamed_body)
+            renamed_main = re.sub(pattern, f"{name}{copy}", renamed_main)
+        copies_out.append(
+            renamed_body.strip() + f"\n\n\ndef run{copy}():" + renamed_main.rstrip() + "\n")
+    calls = "".join(f"    run{copy}()\n" for copy in range(copies))
+    return "\n\n".join(copies_out) + "\n\ndef main():\n" + calls
+
+
+def not_round_tripped():
+    text = (ROOT / ROUND_TRIP).read_text()
+    listed = text.split("NOT_ROUND_TRIPPED: &[(&str, &str)] = &[", 1)[1].split("];", 1)[0]
+    return set(re.findall(r'\("(\w+)",\s*"R\d+"\)', listed))
+
+
+def row(path, category):
+    digest = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
+    return f"{path}\t{digest}\t{category}\n"
+
+
+def freeze(arguments):
+    out = Path(arguments.out)
+    (ROOT / out / "stress").mkdir(parents=True, exist_ok=True)
+    focused = {}
+    for path in sorted((ROOT / "benchmarks/compile").glob("*.mojo")):
+        focused[str(path.relative_to(ROOT))] = "benchmark"
+    for copies in (16, 64):
+        path = out / "stress" / f"trait_defaults_x{copies}.mojo"
+        (ROOT / path).write_text(stress(copies))
+        focused[str(path)] = "stress"
+
+    skipped = not_round_tripped()
+    corpus = {
+        str(path.relative_to(ROOT)): "ok"
+        for path in sorted((ROOT / "assets/ok").glob("*.mojo"))
+        if path.stem not in skipped
+    }
+    corpus.update(focused)
+
+    header = "path\tsha256\tcategory\n"
+    for name, inputs in (("focused-inputs.tsv", focused), ("corpus-inputs.tsv", corpus)):
+        rows = "".join(row(path, inputs[path]) for path in sorted(inputs))
+        (ROOT / out / name).write_text(header + rows)
+        print(f"{out / name}: {len(inputs)} inputs")
+    print(f"left out, as the heavy round trip names them: {', '.join(sorted(skipped))}")
+
+
+def measure(binary, source, mode, metrics, stderr):
+    started = time.monotonic_ns()
+    with open(stderr, "wb") as errors:
+        child = subprocess.Popen(
+            [binary, "--input", source, "--mode", mode, "--metrics", metrics],
+            stdout=subprocess.DEVNULL, stderr=errors)
+        _, status, usage = os.wait4(child.pid, 0)
+        returncode = os.waitstatus_to_exitcode(status)
+    wall = time.monotonic_ns() - started
+    return {
+        "wall_ns": wall,
+        "user_ns": int(usage.ru_utime * 1e9),
+        "sys_ns": int(usage.ru_stime * 1e9),
+        "peak_kib": usage.ru_maxrss,
+        "status": "ok" if returncode == 0 else "error",
+    }
+
+
+def measure_input(arguments, out, index, source):
+    """Every sample of one input, as (raw, detail) rows, and whether one
+    failed."""
+    raw, detail, failed = [], [], False
+    for run in range(-arguments.warmup, arguments.runs):
+        # Alternate which mode goes first, so neither always runs on the
+        # cache the other warmed.
+        order = MODES if run % 2 == 0 else MODES[::-1]
+        for mode in order:
+            tag = f"{index:04d}.{mode}.{run}"
+            sample = measure(
+                arguments.bin, source, mode,
+                str(out / "metrics" / f"{tag}.jsonl"),
+                str(out / "stderr" / f"{tag}.txt"))
+            failed |= sample["status"] != "ok"
+            if run < 0:
+                continue
+            raw.append(
+                f"{source}\t{mode}\t{run}\t{sample['wall_ns']}\t"
+                f"{sample['peak_kib']}\t{sample['status']}\n")
+            detail.append(
+                f"{source}\t{mode}\t{run}\t{sample['wall_ns']}\t"
+                f"{sample['user_ns']}\t{sample['sys_ns']}\t"
+                f"{sample['peak_kib']}\t{sample['status']}\n")
+    return raw, detail, failed
+
+
+def bench(arguments):
+    out = Path(arguments.out)
+    (out / "metrics").mkdir(parents=True, exist_ok=True)
+    (out / "stderr").mkdir(parents=True, exist_ok=True)
+    inputs = []
+    for line in Path(arguments.inputs).read_text().splitlines():
+        if not line or line.startswith("#") or line.startswith("path\t"):
+            continue
+        path, recorded = line.split("\t")[:2]
+        actual = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        if actual != recorded:
+            sys.exit(f"{path}: sha256 {actual} is not the frozen {recorded}")
+        inputs.append(path)
+    if not inputs:
+        sys.exit(f"{arguments.inputs}: no inputs")
+
+    results = [None] * len(inputs)
+    done = 0
+    with ThreadPoolExecutor(max_workers=arguments.jobs) as pool:
+        futures = {
+            pool.submit(measure_input, arguments, out, index, source): index
+            for index, source in enumerate(inputs)
+        }
+        for future in as_completed(futures):
+            results[futures[future]] = future.result()
+            done += 1
+            print(f"\r{done}/{len(inputs)} inputs measured", end="", file=sys.stderr, flush=True)
+    print(file=sys.stderr)
+
+    samples = out / "samples.tsv"
+    failed = [source for source, (_, _, bad) in zip(inputs, results) if bad]
+    with open(samples, "w") as raw, open(out / "samples-detail.tsv", "w") as full:
+        raw.write("input\tmode\trun\twall_ns\tpeak_kib\tstatus\n")
+        full.write("input\tmode\trun\twall_ns\tuser_ns\tsys_ns\tpeak_kib\tstatus\n")
+        for rows, details, _ in results:
+            raw.writelines(rows)
+            full.writelines(details)
+
+    summary = subprocess.run(
+        [arguments.bin, "--summarize", str(samples)],
+        check=True, capture_output=True, text=True).stdout
+    (out / "summary.tsv").write_text(summary)
+    print(summary, end="")
+    if failed:
+        sys.exit(f"{len(failed)} inputs failed a sample ({failed[0]} first): "
+                 "coverage is incomplete, and no verdict follows")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    inputs = commands.add_parser("inputs", help="freeze the input lists")
+    inputs.add_argument("--out", default="target/pliron-dialect")
+    run = commands.add_parser("run", help="measure paired samples")
+    run.add_argument("--bin", required=True)
+    run.add_argument("--inputs", required=True)
+    run.add_argument("--out", required=True)
+    run.add_argument("--warmup", type=int, required=True)
+    run.add_argument("--runs", type=int, required=True)
+    run.add_argument("--jobs", type=int, default=1)
+    arguments = parser.parse_args()
+    if arguments.command == "inputs":
+        freeze(arguments)
+    else:
+        bench(arguments)
+
+
+if __name__ == "__main__":
+    main()

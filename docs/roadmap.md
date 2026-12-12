@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3107**.
+Next free ID: **R3109**.
 
 ## Ordered Work
 
@@ -923,17 +923,48 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
+- [ ] **R3107 The dialect module costs about 500 bytes per op, past step 2's
+  memory budget on large programs**
 
-  Step 2's budget is A1's: below 1.20 time and 1.30 peak memory, on the
-  focused lane and the corpus aggregate.
-  - Port A1's harness (`measure.rs`, `examples/pliron_a1.rs`,
-    `scripts/bench-pliron-a1`, all at `86a25b67a^`) as
-    `examples/pliron_dialect.rs` and `scripts/bench-pliron-dialect`.
-  - Per compile: import, verify, `operation_hash`, export. No text.
-  - Record the result and the step 2 decision in
-    `docs/notes/hlcf-dialect.md` and `docs/pliron-future.md`.
-  - Depends on every other entry in this track.
+  The per-compile shadow passes its time budget everywhere but its peak
+  memory only on inputs below about a thousand bodies
+  (`docs/notes/hlcf-dialect.md` §Measurement, 2026-12-12).
+  - Probe: `scripts/bench-pliron-dialect inputs`, then
+    `examples/pliron_dialect.rs` on
+    `target/pliron-dialect/stress/trait_defaults_x16.mojo` (memory ratio
+    1.35) and `trait_defaults_x64.mojo` (1.45, import adds 226 MB to a
+    475 MB compile).
+  - Every compile benchmark stays at or below 1.17, the largest
+    `trait_defaults`.
+  - The cost is the import's module, not export, which now hands back one
+    item at a time (`export::export_items`).
+  - Where it goes: each op owns its `Location`, a fused location with a
+    boxed `#mojito.span` and its source, where MLIR uniques locations in
+    the context. Each result's given name is an attribute in the op's
+    dictionary.
+  - Lever: measure each part per op first, then unique locations (a
+    Pliron-side change, `docs/pliron-future.md` "Pliron-side work") or
+    carry spans more cheaply in the dialect.
+  - Done when the focused lane's memory column passes on both stress rows.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3108 Pliron's dominance check walks a block to order two ops,
+  so verifying one long block is quadratic**
+
+  `verify_operation` checks each use against its definition with
+  `strictly_precedes_in_block`, which walks the block from the definition
+  to the use. MLIR caches each op's order in its block
+  (`Operation::isBeforeInBlock`).
+  - Probe: a 36,000-op `main` (sixty-four copies of
+    `benchmarks/compile/trait_defaults.mojo`'s `main` body in one
+    function) verifies in 1.05 s, against 0.08 s for sixteen copies.
+  - Spread over functions, as `scripts/bench-pliron-dialect`'s stress
+    inputs now are, the same ops verify in 0.16 s.
+  - Fix on its own branch of the owner's Pliron checkout, an order index
+    per block invalidated on insertion, as MLIR's is
+    (`docs/pliron-future.md` "Pliron-side work").
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction

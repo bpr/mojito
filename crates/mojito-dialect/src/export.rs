@@ -74,7 +74,7 @@ use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::checked::ComptimeSequence;
-use mojito_checked::declaration::FunctionDeclaration;
+use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
 use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
@@ -170,37 +170,19 @@ pub fn export_program(
         ..MirDeclarations::default()
     };
     let mut functions = Vec::new();
-    let block = module.get_body(ctx, 0);
-    for op in block.deref(ctx).iter(ctx) {
-        if let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) {
-            let (name, function, declaration) = export_function(ctx, params, generator)?;
-            functions.push((name, function));
+    export_items(ctx, params, module, |item| match item {
+        ExportedItem::Body {
+            name,
+            function,
+            declaration,
+        } => {
+            functions.push((name, *function));
             declarations.functions.extend(declaration);
-        } else if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
-            declarations
-                .traits
-                .push(export_trait(ctx, params, declaration)?);
-        } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
-            declarations
-                .structs
-                .push(export_struct(ctx, params, structure)?);
-        } else if let Some(extern_generator) = Operation::get_op::<ExternGeneratorOp>(op, ctx) {
-            let signature = Signature::of(ctx, op)?;
-            let Some(extra) = declaration_extra(ctx, extern_generator.get_operation()) else {
-                return input_err_noloc!(
-                    "extern generator `{}` carries its declaration",
-                    signature.symbol
-                );
-            };
-            declarations
-                .functions
-                .push(export_declaration(ctx, params, &signature, &extra)?);
-        } else {
-            return input_err_noloc!(
-                "a program's module holds generators, traits, and structs alone"
-            );
         }
-    }
+        ExportedItem::Declaration(declaration) => declarations.functions.push(declaration),
+        ExportedItem::Trait(declaration) => declarations.traits.push(declaration),
+        ExportedItem::Struct(declaration) => declarations.structs.push(declaration),
+    })?;
     declarations.collectors = CollectorParams::of(|name| {
         declarations
             .structure(name)
@@ -211,6 +193,62 @@ pub fn export_program(
         declarations,
         invariant_errors: Vec::new(),
     })
+}
+
+/// One item of a program's module, exported.
+pub enum ExportedItem {
+    /// A `kgen.generator`: a body, its symbol, and its declaration when MIR
+    /// declares it.
+    Body {
+        name: String,
+        function: Box<MirFunction>,
+        declaration: Option<FunctionDeclaration>,
+    },
+    /// A `kgen.extern_generator`: a declaration without a body.
+    Declaration(FunctionDeclaration),
+    Trait(TraitDeclaration),
+    Struct(StructDeclaration),
+}
+
+/// Export each item of `module`, in its order, its expressions into
+/// `params`, handing each to `each` as it is made, so no whole program
+/// need be held.
+pub fn export_items(
+    ctx: &Context,
+    params: &ParamContext,
+    module: ModuleOp,
+    mut each: impl FnMut(ExportedItem),
+) -> Result<()> {
+    let block = module.get_body(ctx, 0);
+    for op in block.deref(ctx).iter(ctx) {
+        let item = if let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) {
+            let (name, function, declaration) = export_function(ctx, params, generator)?;
+            ExportedItem::Body {
+                name,
+                function: Box::new(function),
+                declaration,
+            }
+        } else if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
+            ExportedItem::Trait(export_trait(ctx, params, declaration)?)
+        } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
+            ExportedItem::Struct(export_struct(ctx, params, structure)?)
+        } else if let Some(extern_generator) = Operation::get_op::<ExternGeneratorOp>(op, ctx) {
+            let signature = Signature::of(ctx, op)?;
+            let Some(extra) = declaration_extra(ctx, extern_generator.get_operation()) else {
+                return input_err_noloc!(
+                    "extern generator `{}` carries its declaration",
+                    signature.symbol
+                );
+            };
+            ExportedItem::Declaration(export_declaration(ctx, params, &signature, &extra)?)
+        } else {
+            return input_err_noloc!(
+                "a program's module holds generators, traits, and structs alone"
+            );
+        };
+        each(item);
+    }
+    Ok(())
 }
 
 /// The register a value's given name `r<N>` names.

@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Placing a span's line and column (`SourceTexts::locate`, behind every
+  `kgen.source_loc` and every dialect location) now searches a per-text
+  line index rather than counting lines from the text's start on each
+  call, which was quadratic on a large file: 1.46 s of a 1.58 s dialect
+  import. No location changes (R3051).
+
 - A package body's finish now clones the body without the arguments its
   `remove-unused-params` run removed, as the program seam does, and every
   call of a package generator, from the program or another package body,
@@ -4138,6 +4144,15 @@ to evolve under the `0.x` compatibility rules.
   program's behavior changes.
 
 ### Added
+
+- The dialect shadow's compile-time cost is measured, with A1's harness
+  ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and
+  `scripts/bench-pliron-dialect`. Time passes step 2's budget everywhere
+  (1.115 on the focused lane, 1.040 over 2,086 corpus inputs), and peak
+  memory passes on every benchmark and corpus fixture but fails on the
+  two stress inputs (1.35 and 1.45), so step 3 waits on the module's
+  per-op memory (R3107). The dialect's export now hands back one item at
+  a time (`export::export_items`) and interns what it builds (R3051).
 
 - The heavy lane sweeps the dialect round trip over `assets/ok`
   (`tests/heavy/round_trip.rs`, built with `pliron-dialect` beside

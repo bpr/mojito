@@ -181,6 +181,12 @@ harness = false
 name = "dialect_test"
 required-features = ["pliron-dialect"]
 
+# The dialect shadow's compile-time measurement (scripts/bench-pliron-dialect,
+# docs/notes/hlcf-dialect.md §Measurement).
+[[example]]
+name = "pliron_dialect"
+required-features = ["pliron-dialect"]
+
 [[test]]
 name = "pliron_backend_test"
 required-features = ["backend-pliron"]

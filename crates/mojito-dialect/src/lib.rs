@@ -30,7 +30,8 @@
 //! [`mojito::construct`]), and its SIMD instructions `pop` vector ops
 //! ([`pop::simd`]), with MIR spans as locations ([`location`]).
 //! The closed registry ([`inventory`]) refuses every form no op holds yet
-//! by name, and [`round_trip`] checks a program by decision 6.
+//! by name, and [`round_trip`] checks a program by decision 6. [`measure`]
+//! times the shadow a compile would add, for exit criterion 3.
 //!
 //! The crate never depends on LLVM; the root reaches it only through the
 //! `pliron-dialect` feature.
@@ -45,6 +46,7 @@ pub mod inventory;
 pub mod kgen;
 pub mod lit;
 pub mod location;
+pub mod measure;
 pub mod mojito;
 pub mod pop;
 pub mod round_trip;

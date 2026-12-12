@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::irbuild::cloning::{IrMapping, clone_operation_into_context};
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
@@ -85,15 +86,11 @@ pub fn round_trip(
     locate: Locate<'_>,
     packages: Packages<'_>,
 ) -> Result<RoundTrip, RoundTripError> {
-    let mut ctx = Context::new();
-    crate::register(&mut ctx).map_err(|error| refused(&error))?;
-    let module = import_program(&mut ctx, program, locate).map_err(|error| refused(&error))?;
+    let mut ctx = context()?;
+    let module = import(&mut ctx, program, locate)?;
     let operation = module.get_operation();
-    verify_operation(operation, &ctx)
-        .and_then(|()| verify_symbol_uses(&ctx, module))
-        .map_err(|error| RoundTripError::Invalid(error.disp(&ctx).to_string()))?;
-    let exported = export_program(&ctx, &ParamContext::detached(), module, packages)
-        .map_err(|error| refused(&error))?;
+    verify(&ctx, module)?;
+    let exported = export(&ctx, module, packages)?;
     let input = disassemble(program).map_err(|error| RoundTripError::Input(error.to_string()))?;
     let output =
         disassemble(&exported).map_err(|error| RoundTripError::Refused(error.to_string()))?;
@@ -117,9 +114,8 @@ pub fn round_trip(
             export: output.lines().nth(line - 1).unwrap_or_default().to_string(),
         });
     }
-    let hash = operation_hash(&ctx, operation, &IGNORE_LOC_NAMES);
-    let mut other = Context::new();
-    crate::register(&mut other).map_err(|error| refused(&error))?;
+    let hash = hash(&ctx, operation);
+    let mut other = context()?;
     let clone = clone_operation_into_context(
         operation,
         &ctx,
@@ -128,7 +124,7 @@ pub fn round_trip(
         &mut IrMapping::new(),
     )
     .map_err(|error| RoundTripError::Invalid(error.to_string()))?;
-    let after = operation_hash(&other, clone, &IGNORE_LOC_NAMES);
+    let after = self::hash(&other, clone);
     if after != hash {
         return Err(RoundTripError::HashMismatch {
             before: hash,
@@ -141,7 +137,46 @@ pub fn round_trip(
     })
 }
 
-fn refused(error: &pliron::result::Error) -> RoundTripError {
+/// A fresh context with every dialect registered.
+pub(crate) fn context() -> Result<Context, RoundTripError> {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).map_err(|error| refused(&error))?;
+    Ok(ctx)
+}
+
+/// `program` imported into `ctx`, unverified.
+pub(crate) fn import(
+    ctx: &mut Context,
+    program: &MirProgram,
+    locate: Locate<'_>,
+) -> Result<ModuleOp, RoundTripError> {
+    import_program(ctx, program, locate).map_err(|error| refused(&error))
+}
+
+/// Verify each op of `module`, then each call's callee against the
+/// module's symbols.
+pub(crate) fn verify(ctx: &Context, module: ModuleOp) -> Result<(), RoundTripError> {
+    verify_operation(module.get_operation(), ctx)
+        .and_then(|()| verify_symbol_uses(ctx, module))
+        .map_err(|error| RoundTripError::Invalid(error.disp(ctx).to_string()))
+}
+
+/// The program `module` stands for.
+pub(crate) fn export(
+    ctx: &Context,
+    module: ModuleOp,
+    packages: Packages<'_>,
+) -> Result<MirProgram, RoundTripError> {
+    export_program(ctx, &ParamContext::new(), module, packages).map_err(|error| refused(&error))
+}
+
+/// `op`'s structural hash, locations and value names ignored.
+pub(crate) fn hash(ctx: &Context, op: Ptr<Operation>) -> u64 {
+    operation_hash(ctx, op, &IGNORE_LOC_NAMES)
+}
+
+/// A refusal's message.
+pub(crate) fn refused(error: &pliron::result::Error) -> RoundTripError {
     RoundTripError::Refused(error.err.to_string())
 }
 
