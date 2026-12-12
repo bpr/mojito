@@ -18,9 +18,11 @@
 //! ([`ParamContext::decode`], upstream's builder for its generated parser)
 //! and folds nothing.
 
+use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::context::Context;
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, format,
+    pliron_attr,
 };
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
@@ -34,9 +36,11 @@ use mojito_types::param_expr::{
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
 
+use crate::kgen::types::{ParamListType, TypeType};
 use crate::lit::origin::{OriginKey, export_origin, import_origin};
+use crate::mojito::{MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType};
 use crate::spelled::spelled_leaf;
-use crate::types::{export_type, import_type};
+use crate::types::{export_type, import_type, read};
 
 pub mod value;
 
@@ -61,41 +65,24 @@ impl ParamAttr {
     }
 }
 
-/// One node: its meta-type and its kind.
-#[format("`<` $meta ` | ` $node `>`")]
+/// Upstream's expression attributes are typed, each by its node's type.
+#[attr_interface_impl]
+impl TypedAttrInterface for ParamAttr {
+    fn get_type(&self, ctx: &Context) -> TypeHandle {
+        self.payload(ctx).ty
+    }
+}
+
+/// One node: its type and its kind.
+#[format("`<` $ty ` | ` $node `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct ParamPayload {
-    pub meta: PayloadMeta,
+    /// The node's [`MetaTy`] as its one Pliron type: `kgen.type` for a
+    /// type, `kgen.param_list` for a parameter list, a value domain's own
+    /// type, and a `mojito` gap type for a compile-time aggregate
+    /// ([`crate::mojito::MetaTupleType`] and its siblings).
+    pub ty: TypeHandle,
     pub node: PayloadNode,
-}
-
-/// A [`MetaTy`]. Upstream's expression attribute is typed; until the
-/// compile-time aggregate meta-types have Pliron types, the meta-type is
-/// this payload.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadMeta {
-    Value(TypeHandle),
-    Type,
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    Tuple(Vec<Self>),
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    List(Vec<Self>),
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    Dict(Vec<PayloadMetaEntry>),
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    Set(Vec<Self>),
-    /// The one element meta-type of a parameter list.
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    ParamList(Vec<Self>),
-}
-
-/// A dictionary meta-type's key and value meta-types.
-#[format("$key `: ` $value")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct PayloadMetaEntry {
-    pub key: PayloadMeta,
-    pub value: PayloadMeta,
 }
 
 /// A binder by identity, its owning declaration and slot, with its source
@@ -569,13 +556,13 @@ pub(crate) fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
             token: *token,
         },
     };
-    let meta = import_meta(ctx, expr.meta())?;
-    Ok(Uniqued::new(ctx, ParamPayload { meta, node }))
+    let ty = import_meta(ctx, expr.meta())?;
+    Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
 }
 
 pub(crate) fn export_key(ctx: &Context, params: &ParamContext, key: ParamKey) -> Result<ParamExpr> {
     let payload = key.get(ctx);
-    let meta = export_meta(ctx, params, &payload.meta)?;
+    let meta = export_meta(ctx, params, payload.ty)?;
     let child = |key: &ParamKey| export_key(ctx, params, *key);
     let kind = match &payload.node {
         PayloadNode::Constant(value) => ParamKind::Constant(export_value(ctx, params, value)?),
@@ -696,7 +683,10 @@ fn export_keys(ctx: &Context, params: &ParamContext, keys: &[ParamKey]) -> Resul
         .collect()
 }
 
-fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<PayloadMeta> {
+/// The one type `meta` is. Only `MetaTy::value`'s canonical spelling
+/// imports: a `Value` holding a type of types or a parameter list would
+/// share its type with `Type` or `ParamList`, so it is refused by name.
+fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<TypeHandle> {
     let list = |metas: &[MetaTy]| {
         metas
             .iter()
@@ -704,55 +694,68 @@ fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<PayloadMeta> {
             .collect::<Result<Vec<_>>>()
     };
     Ok(match meta {
-        MetaTy::Value(ty) => PayloadMeta::Value(import_type(ctx, ty)?),
-        MetaTy::Type => PayloadMeta::Type,
-        MetaTy::Tuple(elements) => PayloadMeta::Tuple(list(elements)?),
-        MetaTy::List(elements) => PayloadMeta::List(list(elements)?),
-        MetaTy::Dict(entries) => PayloadMeta::Dict(
+        MetaTy::Value(ty) if !meta.is_canonical() => {
+            return input_err_noloc!(
+                "the meta-type `{meta}` is not canonical: `MetaTy::value` spells a `{ty}` value as `{}`",
+                MetaTy::value(ty.clone())
+            );
+        }
+        MetaTy::Value(ty) => import_type(ctx, ty)?,
+        MetaTy::Type => TypeType::get(ctx).into(),
+        MetaTy::ParamList(element) => ParamListType::get(ctx, import_meta(ctx, element)?).into(),
+        MetaTy::Tuple(elements) => MetaTupleType::get(ctx, list(elements)?).into(),
+        MetaTy::List(elements) => MetaListType::get(ctx, list(elements)?).into(),
+        MetaTy::Set(elements) => MetaSetType::get(ctx, list(elements)?).into(),
+        MetaTy::Dict(entries) => MetaDictType::get(
+            ctx,
             entries
                 .iter()
                 .map(|(key, value)| {
-                    Ok(PayloadMetaEntry {
+                    Ok(MetaDictEntry {
                         key: import_meta(ctx, key)?,
                         value: import_meta(ctx, value)?,
                     })
                 })
                 .collect::<Result<_>>()?,
-        ),
-        MetaTy::Set(elements) => PayloadMeta::Set(list(elements)?),
-        MetaTy::ParamList(element) => PayloadMeta::ParamList(vec![import_meta(ctx, element)?]),
+        )
+        .into(),
     })
 }
 
-fn export_meta(ctx: &Context, params: &ParamContext, meta: &PayloadMeta) -> Result<MetaTy> {
-    let list = |metas: &[PayloadMeta]| {
-        metas
-            .iter()
-            .map(|meta| export_meta(ctx, params, meta))
+/// The meta-type `ty` is: the inverse of [`import_meta`], every other type
+/// a value domain.
+fn export_meta(ctx: &Context, params: &ParamContext, ty: TypeHandle) -> Result<MetaTy> {
+    let list = |tys: &[TypeHandle]| {
+        tys.iter()
+            .map(|ty| export_meta(ctx, params, *ty))
             .collect::<Result<Vec<_>>>()
     };
-    Ok(match meta {
-        PayloadMeta::Value(ty) => MetaTy::Value(export_type(ctx, params, *ty)?),
-        PayloadMeta::Type => MetaTy::Type,
-        PayloadMeta::Tuple(elements) => MetaTy::Tuple(list(elements)?),
-        PayloadMeta::List(elements) => MetaTy::List(list(elements)?),
-        PayloadMeta::Dict(entries) => MetaTy::Dict(
+    let meta = if read::<TypeType>(ctx, ty).is_some() {
+        MetaTy::Type
+    } else if let Some(ParamListType(element)) = read(ctx, ty) {
+        MetaTy::ParamList(Box::new(export_meta(ctx, params, element)?))
+    } else if let Some(MetaTupleType(elements)) = read(ctx, ty) {
+        MetaTy::Tuple(list(&elements)?)
+    } else if let Some(MetaListType(elements)) = read(ctx, ty) {
+        MetaTy::List(list(&elements)?)
+    } else if let Some(MetaSetType(elements)) = read(ctx, ty) {
+        MetaTy::Set(list(&elements)?)
+    } else if let Some(MetaDictType(entries)) = read(ctx, ty) {
+        MetaTy::Dict(
             entries
                 .iter()
                 .map(|entry| {
                     Ok((
-                        export_meta(ctx, params, &entry.key)?,
-                        export_meta(ctx, params, &entry.value)?,
+                        export_meta(ctx, params, entry.key)?,
+                        export_meta(ctx, params, entry.value)?,
                     ))
                 })
                 .collect::<Result<_>>()?,
-        ),
-        PayloadMeta::Set(elements) => MetaTy::Set(list(elements)?),
-        PayloadMeta::ParamList(element) => match element.as_slice() {
-            [element] => MetaTy::ParamList(Box::new(export_meta(ctx, params, element)?)),
-            _ => return input_err_noloc!("a parameter list has one element meta-type"),
-        },
-    })
+        )
+    } else {
+        MetaTy::Value(export_type(ctx, params, ty)?)
+    };
+    Ok(meta)
 }
 
 #[cfg(test)]

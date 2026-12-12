@@ -114,7 +114,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Types | R3047 (landed 2026-12-11) | A Pliron type per `TyKind`, named after upstream's (§Types mapping); the callable kinds stayed on an interim carrier. |
 | Callable types | R3065 (landed 2026-12-11) | `kgen.func` and `kgen.generator` with upstream's argument and parameter lists and function metadata (§Callable types); deleted the carrier. |
 | Builtin `index` | R3066 (landed 2026-12-11) | Pliron's `builtin.index` on the owner's branch `builtin-index-type`, and `TyKind::Index` on it. |
-| Typed parameter attribute | R3067 | A canonical `MetaTy`, types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`. |
+| Typed parameter attribute | R3067 (landed 2026-12-11) | A canonical `MetaTy`, `mojito` gap types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`; the untyped constants and the aggregates' upstream structs are filed as R3073 and R3074. |
 | Module, functions, declarations | R3048 | Ops, locations from MIR spans, the closed-registry importer and exporter, and the round-trip driver, green on `benchmarks/compile/empty.mojo`. |
 | Region ops | R3049 | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime.if`, `hlcf.comptime.for`, `lit.try`, and their terminators. |
 | Plain op families | R3052–R3062 | In census order (§Greedy order). |
@@ -191,7 +191,11 @@ Four types are gaps too, in the `mojito` dialect (§Types mapping):
 `mojito.runtime_pack` (`TyKind::RuntimePack`), `mojito.variadic_pack`
 (`VariadicPack`), `mojito.comptime_list` (`ComptimeList`), and
 `mojito.infer` (`Infer`, the meta-type `MetaTy::of_value` gives a constant
-that does not carry its type, R3067).
+that does not carry its type, R3073). Four more type the compile-time
+aggregate meta-types (§Parameter attribute): `mojito.meta_tuple`,
+`mojito.meta_list`, `mojito.meta_dict`, and `mojito.meta_set`, one
+meta-type per element where upstream types the `Tuple`, `List`, `Dict`, or
+`Set` struct (R3074).
 
 The callable types hold Mojito halves where MIR keeps more than
 upstream's slots (§Callable types, R3069 to R3072). Two origin forms have
@@ -516,10 +520,15 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
    types). Nothing in the dialect encodes a `Ty`; binding owners cross as
    the origin attribute's `Local(owner)`, as MIR text spells them
    (`$v<n>`).
-4. **The meta-type is a payload enum** (`PayloadMeta`) until every
-   `MetaTy` has one Pliron type; then `ParamAttr` implements
-   `TypedAttrInterface`, as upstream's expression attribute is typed
-   (R3067).
+4. **The attribute is typed** (`TypedAttrInterface`), as upstream's
+   expression attribute is: the payload holds its node's `MetaTy` as one
+   `TypeHandle`. `MetaTy::value` spells each meta-type one way, so each is
+   one type: `Type` (a value of `!kgen.type` or of a trait type too) is
+   `kgen.type`, `ParamList(m)` (a raw `KGENParamList[T]` value too) is
+   `kgen.param_list`, a value domain is its own type, and the aggregates
+   are `mojito` gap types (R3074). Import refuses a `Value` spelling that
+   `MetaTy::value` would respell (`MetaTy::is_canonical`); the corpus holds
+   none (R3067).
 5. **Export rebuilds raw.** `ParamContext::decode` is upstream's builder
    for its generated parser beside the canonicalizing one: it builds the
    node as written, so nothing folds (A1 finding 7). An operator node must

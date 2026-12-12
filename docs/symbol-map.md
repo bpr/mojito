@@ -2700,9 +2700,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `pop`, and `mojito` dialects (`DIALECTS`, one `&str` constant each) to a
   Pliron `Context`, and the crate re-exports `pliron`.
   `kgen::param::{ParamAttr, ParamPayload, ParamKey, PayloadNode,
-  PayloadMeta, import_param, export_param}` is the uniqued `kgen.param_expr`
-  attribute a `ParamExpr` imports into and exports from (raw, through
-  `ParamContext::decode`), with the constant payload in
+  import_param, export_param}` is the uniqued `kgen.param_expr` attribute a
+  `ParamExpr` imports into and exports from (raw, through
+  `ParamContext::decode`), a `TypedAttrInterface` typed by its node's
+  canonical `MetaTy` (`MetaTy::value`, `MetaTy::is_canonical`), with the
+  constant payload in
   `kgen::param::value::{PayloadValue, import_value, export_value}`;
   `types::{import_type, export_type}` maps each `TyKind` to and from its
   upstream-named Pliron type, defined in `kgen::types` (`kgen.simd`,

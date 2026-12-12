@@ -474,15 +474,13 @@ fn export_refuses_a_non_canonical_operator() {
         constant(1).expect("imports").0,
         constant(2).expect("imports").0,
     ];
-    let meta = import_param(&ctx, &params.constant(CtValue::Int(3)).expect("constant"))
+    let ty = import_param(&ctx, &params.constant(CtValue::Int(3)).expect("constant"))
         .expect("imports")
-        .payload(&ctx)
-        .meta
-        .clone();
+        .get_type(&ctx);
     let stored = ParamAttr(Uniqued::new(
         &ctx,
         ParamPayload {
-            meta,
+            ty,
             node: PayloadNode::Op {
                 op: PayloadOp(ParamOp::Add),
                 operands,
@@ -491,4 +489,31 @@ fn export_refuses_a_non_canonical_operator() {
     ));
     let error = export_param(&ctx, &params, &stored).expect_err("refused");
     assert!(error.to_string().contains("is not canonical"), "{error}");
+}
+
+/// The attribute is typed by its node's meta-type, one type per meta-type:
+/// a type's is `kgen.type`, a pack's `kgen.param_list`, and a `Value`
+/// spelling of either is refused by name.
+#[test]
+fn the_attribute_is_typed_by_its_canonical_meta_type() {
+    let ctx = context();
+    let params = ParamContext::new();
+    let typed = |meta: MetaTy| {
+        let expr = params.decode(meta, ParamKind::Unsolved);
+        import_param(&ctx, &expr)
+            .unwrap_or_else(|error| panic!("imports `{expr}`: {error}"))
+            .get_type(&ctx)
+    };
+    let types: TypeHandle = TypeType::get(&ctx).into();
+    let type_list: TypeHandle = ParamListType::get(&ctx, types).into();
+    assert_eq!(typed(MetaTy::Type), types);
+    assert_eq!(typed(MetaTy::type_list()), type_list);
+    assert_eq!(typed(MetaTy::value(TyKind::TypeType.into())), types);
+    let trait_list = TyKind::ParamList(TyKind::Trait(vec!["AnyType".to_string()]).into());
+    assert_eq!(typed(MetaTy::value(trait_list.into())), type_list);
+    for spelled in [TyKind::TypeType, TyKind::ParamList(Ty::int())] {
+        let expr = params.decode(MetaTy::Value(spelled.into()), ParamKind::Unsolved);
+        let error = import_param(&ctx, &expr).expect_err("refused");
+        assert!(error.to_string().contains("is not canonical"), "{error}");
+    }
 }

@@ -5503,15 +5503,17 @@ pub enum MetaTy {
 }
 
 impl MetaTy {
-    /// The meta-type of a value of type `ty`. A raw parameter list
-    /// (`KGENParamList[T]`) is the same ordered list a `*values: T` binder
-    /// declares, so it has one encoding; a value of a trait type
-    /// (`KGENParamList[AnyType]`'s element, or of a trait-valued binder's
-    /// `Tr`) is a type.
+    /// The meta-type of a value of type `ty`, in its one canonical
+    /// spelling, so each meta-type is one upstream type. A raw parameter
+    /// list (`KGENParamList[T]`) is the same ordered list a `*values: T`
+    /// binder declares, so it has one encoding; a value of `!kgen.type`, or
+    /// of a trait type (`KGENParamList[AnyType]`'s element, or a
+    /// trait-valued binder's `Tr`), is a type. No `Value` holds a
+    /// `TypeType`, a `ParamList`, or a `Trait`.
     pub fn value(ty: Ty) -> Self {
         match ty.kind() {
             TyKind::ParamList(element) => Self::ParamList(Box::new(Self::value(element.clone()))),
-            TyKind::Trait(_) => Self::Type,
+            TyKind::Trait(_) | TyKind::TypeType => Self::Type,
             TyKind::Dependent(dependent)
                 if dependent
                     .expr()
@@ -5522,6 +5524,22 @@ impl MetaTy {
                 Self::Type
             }
             _ => Self::Value(ty),
+        }
+    }
+
+    /// Whether this meta-type is spelled as [`Self::value`] spells it, at
+    /// every level.
+    pub fn is_canonical(&self) -> bool {
+        match self {
+            Self::Value(ty) => *self == Self::value(ty.clone()),
+            Self::Type => true,
+            Self::ParamList(element) => element.is_canonical(),
+            Self::Tuple(elements) | Self::List(elements) | Self::Set(elements) => {
+                elements.iter().all(Self::is_canonical)
+            }
+            Self::Dict(entries) => entries
+                .iter()
+                .all(|(key, value)| key.is_canonical() && value.is_canonical()),
         }
     }
 

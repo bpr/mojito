@@ -314,6 +314,11 @@ pub(crate) fn export_ty_args(
         .collect()
 }
 
+/// The `T` `handle` is, when it is one.
+pub(crate) fn read<T: Type + Clone>(ctx: &Context, handle: TypeHandle) -> Option<T> {
+    handle.deref(ctx).downcast_ref::<T>().cloned()
+}
+
 fn import_types(ctx: &Context, tys: &[Ty]) -> Result<Vec<TypeHandle>> {
     tys.iter().map(|ty| import_type(ctx, ty)).collect()
 }
@@ -493,9 +498,5 @@ fn dataless_kind(ctx: &Context, handle: TypeHandle) -> Option<TyKind> {
 
 /// A copy of the type `handle` names, when it is a `T`. The copy lets
 /// export recurse without holding the context's borrow.
-fn read<T: Type + Clone>(ctx: &Context, handle: TypeHandle) -> Option<T> {
-    handle.deref(ctx).downcast_ref::<T>().cloned()
-}
-
 #[cfg(test)]
 mod tests;

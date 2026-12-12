@@ -4095,6 +4095,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- The `kgen.param_expr` attribute is typed, as upstream's expression
+  attribute is: it implements `TypedAttrInterface`, and its payload holds
+  the node's meta-type as one Pliron type in place of the `PayloadMeta`
+  enum. `MetaTy::value` now spells a value of `!kgen.type` as `Type`, as it
+  already spelled a trait type's, so each meta-type has one spelling and
+  one type: `kgen.type`, `kgen.param_list`, a value domain's own type, or a
+  `mojito.meta_tuple`, `meta_list`, `meta_dict`, or `meta_set` gap type.
+  Import refuses any other spelling, and `dialect_census --params` still
+  round-trips every root expression with none refused. The untyped
+  constants and the aggregates' library structs are filed as R3073 and
+  R3074 (R3067).
+
 - MIR's callable types import into and export from upstream's KGEN types,
   in `mojito-dialect`: a function type is `kgen.func` (a
   `builtin.function` value signature, `#kgen.fn_metadata` with each

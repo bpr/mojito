@@ -4538,10 +4538,8 @@ impl Checker {
         recording: Recording,
     ) -> Result<ParamExpr, TypeError> {
         let list = self.bracket_operand(list, recording)?;
-        let types = |meta: &MetaTy| {
-            matches!(meta, MetaTy::ParamList(element) if **element == MetaTy::Type
-                || **element == MetaTy::value(TyKind::TypeType.into()))
-        };
+        let types =
+            |meta: &MetaTy| matches!(meta, MetaTy::ParamList(element) if **element == MetaTy::Type);
         if !types(list.meta()) {
             return Err(TypeError::TypeMismatch {
                 expected: "a parameter list of types".to_string(),

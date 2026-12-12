@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3073**.
+Next free ID: **R3075**.
 
 ## Ordered Work
 
@@ -917,26 +917,6 @@ as a shadow beside MIR and checked by round trip. The plan is
 criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
 LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
 
-- [ ] **R3067 The parameter attribute's meta-type is a payload enum, not a
-  type**
-
-  `ParamAttr`'s meta-type is `PayloadMeta`, where upstream's expression
-  attribute is typed (`TypedAttrInterface`), because three `MetaTy`
-  shapes have no one Pliron type.
-  - `MetaTy` is not canonical: `Type` against `Value(TypeType)`,
-    `ParamList(m)` against `Value(ParamList(t))`, and `Type` against
-    `Value(Trait(_))` would each share a type. Prove or enforce one
-    spelling first.
-  - `MetaTy::Tuple`, `List`, `Dict`, and `Set` have no `TyKind` and no
-    single upstream type; choose theirs.
-  - Probe: `MetaTy::of_value` types a frozen pointer, a stored reference,
-    a function symbol, and a removed argument as `Value(Infer)`, crossing
-    as the gap type `mojito.infer`, where upstream types each constant.
-  - Then give `ParamAttr` `TypedAttrInterface` and collapse `PayloadMeta`
-    into one `TypeHandle`.
-  - Depends on R3065.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3068 MIR origins carry no `!lit.origin<m>` type**
 
   Upstream types every origin attribute by `!lit.origin<m>`, but MIR's
@@ -1243,6 +1223,45 @@ LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
     (`dialect_census --types`).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3073 A frozen pointer, a stored reference, a function symbol, and
+  a removed argument do not carry their types**
+
+  Upstream types each of these constants, but `CtValue::Pointer`,
+  `StoreToMem`, `FuncSymbol`, and `RemovedArg` hold no type, so
+  `MetaTy::of_value` gives them `Value(Infer)` and their
+  `kgen.param_expr` attribute is typed by the gap type `mojito.infer`
+  (`crates/mojito-dialect/src/mojito.rs`).
+  - Probe: a frozen pointer is upstream's `!kgen.pointer<T>`, but the
+    pointer keeps its memory and offset, not its element type.
+  - Probe: `#lit.store_to_mem<value>` is a `!lit.ref<T, …>`, but
+    `StoreToMem` keeps only the referent's value.
+  - Probe: `#kgen.func.symbol<@f>` is typed by `f`'s function type
+    (`param_list<(!kgen.pointer<i8>) -> ()> = <[@impl]>` in the pin's
+    `elaborate.mlir`), but `FuncSymbolRef` keeps no signature.
+  - Probe: `_REMOVED_ARG` is typed by the slot it stands in, but
+    `RemovedArg` stands in value and type slots alike.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3074 A compile-time tuple, list, dictionary, or set is typed one
+  meta-type per element, not as its library struct**
+
+  Upstream types a compile-time aggregate as its struct (`Tuple[*Ts]`,
+  `List[T]`, `Dict[K, V]`, `Set[T]`), but `MetaTy::Tuple`, `List`, `Dict`,
+  and `Set` keep one meta-type per element, so their `kgen.param_expr`
+  attributes are typed by the gap types `mojito.meta_tuple`,
+  `mojito.meta_list`, `mojito.meta_dict`, and `mojito.meta_set`
+  (`crates/mojito-dialect/src/mojito.rs`).
+  - Probe: `comptime xs = [1, 2]` is a `MetaTy::List` of two distinct
+    `IntLiteral` types, where upstream's value is a `List[Int]`.
+  - Probe: `ParamContext::value_list` types a list literal whose elements
+    differ in meta-type as `MetaTy::Tuple`, a heterogeneous parameter list
+    upstream's `!kgen.param_list<T>` cannot type.
+  - Probe: a `MetaTy::Tuple` element may be `Type`, where `Tuple[*Ts]`
+    holds values only.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
 
