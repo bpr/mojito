@@ -2782,6 +2782,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   generators. `mojito::call::{CallAttr, CallIndirectAttr, MethodCallAttr,
   PayloadParamArg, import_param_args, export_param_args}` hold what a call
   keeps beyond upstream's slots.
+  A body's memory ops are `pop::memory::{StackAllocationOp, LoadOp,
+  StoreOp, ArrayGepOp, PointerBitcastOp}` (`pop.stack_allocation`,
+  `pop.load`, `pop.store`, `pop.array_gep`, `pop.pointer_bitcast`, with
+  the address helpers `address_element`, `pointer_struct`, and
+  `accessible_as`), `kgen::memory::{StructGepOp, GepIndex}`
+  (`kgen.struct_gep`, its index known or a `kgen.param_expr`),
+  `lit::pointer::{RefToPointerOp, is_reference_pointer}`
+  (`lit.ref_to_pointer`), and the `mojito::memory::{PointerConvertOp,
+  StackAllocationAttr}` gaps; each names its MIR core row and declares
+  that row's effects through `effects::MemoryEffectsInterface`.
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,

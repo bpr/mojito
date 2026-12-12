@@ -28,6 +28,11 @@
 //! the callee's declared signature, the program's own declaration or its
 //! package's, built once per callee.
 //!
+//! A memory instruction is its `pop` or `kgen` op ([`crate::pop::memory`],
+//! [`crate::kgen::memory`]); a pointer conversion is `lit.ref_to_pointer`
+//! from a reference to its own pointer ([`crate::lit::pointer`]) and the
+//! `mojito.pointer_convert` gap otherwise ([`crate::mojito::memory`]).
+//!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
@@ -67,6 +72,7 @@ use crate::kgen::constant::{
 };
 use crate::kgen::decl::import_declaration;
 use crate::kgen::func::{import_func, import_generator};
+use crate::kgen::memory::{GepIndex, StructGepOp};
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
 use crate::kgen::param::{ParamDeclAttr, import_param};
@@ -76,6 +82,7 @@ use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp,
 };
+use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::import_struct;
 use crate::lit::traits::import_trait;
 use crate::location::{Locate, arguments_location, span_location};
@@ -84,10 +91,12 @@ use crate::mojito::call::{
     PayloadResultAdapter, import_param_args, import_spread, optional_name,
 };
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
+use crate::mojito::memory::{PointerConvertOp, StackAllocationAttr};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
     PayloadParamId, TryErrorSlotsAttr,
 };
+use crate::pop::memory::{ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocationOp, StoreOp};
 use crate::types::{import_ty_args, import_type, read};
 
 /// The symbol of a program's module.
@@ -617,9 +626,93 @@ fn import_instruction(
         | MirInstr::StoreToMem { .. }
         | MirInstr::IsRunInComptimeInterpreter { .. }
         | MirInstr::SourceLoc { .. } => return import_constant_instruction(ctx, body, instruction),
+        MirInstr::StackAllocation { .. }
+        | MirInstr::PopLoad { .. }
+        | MirInstr::PopStore { .. }
+        | MirInstr::StructGep { .. }
+        | MirInstr::ArrayGep { .. }
+        | MirInstr::PointerBitcast { .. }
+        | MirInstr::PointerConvert { .. } => {
+            return import_memory_instruction(ctx, body, instruction);
+        }
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, results)
+}
+
+/// The op standing for the memory-family `instruction`, its result typed
+/// by its register. A `pointer.convert` from a reference to the
+/// `!kgen.pointer` it is is `lit.ref_to_pointer`, and any other the
+/// `mojito.pointer_convert` gap.
+fn import_memory_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let (op, dest) = match instruction {
+        MirInstr::StackAllocation {
+            dest,
+            name,
+            lifetimes,
+            ends,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let gap = StackAllocationAttr {
+                name: optional_name(name.as_deref()),
+                lifetimes: *lifetimes,
+                ends: *ends,
+            };
+            (StackAllocationOp::new(ctx, ty, gap).get_operation(), dest)
+        }
+        MirInstr::PopLoad { dest, pointer } => {
+            let ty = typed(ctx, dest)?;
+            let address = body.operand(*pointer)?;
+            (LoadOp::new(ctx, address, ty).get_operation(), dest)
+        }
+        MirInstr::PopStore { value, pointer } => {
+            let value = body.operand(*value)?;
+            let address = body.operand(*pointer)?;
+            let op = StoreOp::new(ctx, value, address).get_operation();
+            return define_results(ctx, body, op, &[]);
+        }
+        MirInstr::StructGep {
+            dest,
+            container,
+            index,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let container = body.operand(*container)?;
+            let index = GepIndex::import(ctx, index)?;
+            (
+                StructGepOp::new(ctx, container, index, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::ArrayGep { dest, array, index } => {
+            let ty = typed(ctx, dest)?;
+            let array = body.operand(*array)?;
+            let index = body.operand(*index)?;
+            (ArrayGepOp::new(ctx, array, index, ty).get_operation(), dest)
+        }
+        MirInstr::PointerBitcast { dest, value } => {
+            let ty = typed(ctx, dest)?;
+            let value = body.operand(*value)?;
+            (PointerBitcastOp::new(ctx, value, ty).get_operation(), dest)
+        }
+        MirInstr::PointerConvert { dest, value } => {
+            let ty = typed(ctx, dest)?;
+            let value = body.operand(*value)?;
+            let op = if is_reference_pointer(ctx, value.get_type(ctx), ty) {
+                RefToPointerOp::new(ctx, value, ty).get_operation()
+            } else {
+                PointerConvertOp::new(ctx, value, ty).get_operation()
+            };
+            (op, dest)
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
 }
 
 /// The op standing for the constant-family `instruction`, its one result

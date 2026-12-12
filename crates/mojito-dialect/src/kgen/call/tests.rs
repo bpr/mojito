@@ -138,9 +138,7 @@ pub fn program(function: MirFunction, callees: Vec<FunctionDeclaration>) -> MirP
     program
 }
 
-pub fn unplaced(
-    _: &mojito_common::token::SourceSpan,
-) -> Option<mojito_mir::mir::SourcePoint> {
+pub fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {
     None
 }
 

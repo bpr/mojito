@@ -10,13 +10,15 @@
 //! bodiless declaration a `kgen.extern.generator` ([`ops`]), whose
 //! signatures [`decl`] builds from MIR's declarations; a program's module
 //! names its imported package ([`module`]). A struct's conformance tables
-//! are `kgen.conformance` and `kgen.witness` ([`conformance`]).
+//! are `kgen.conformance` and `kgen.witness` ([`conformance`]). A struct
+//! field's address is `kgen.struct_gep` ([`memory`]).
 
 pub mod call;
 pub mod conformance;
 pub mod constant;
 pub mod decl;
 pub mod func;
+pub mod memory;
 pub mod module;
 pub mod ops;
 pub mod param;

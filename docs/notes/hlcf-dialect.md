@@ -123,7 +123,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
 | Calls | R3052 (landed 2026-12-11) | `kgen.call`, `kgen.call_indirect`, and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
 | Constants | R3053 (landed 2026-12-11) | `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`, and the `mojito.store_to_mem` and `mojito.literal_materialize` gaps, with `#interp.uninitmem` and the constant-form gap (§Constants). |
-| Plain op families | R3054–R3062 | In census order (§Greedy order). |
+| Memory | R3054 (landed 2026-12-11) | `pop.stack_allocation`, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` gap, each declaring its core row's effects (§Memory). |
+| Plain op families | R3055–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -289,6 +290,15 @@ generators hold more (§Module and functions):
   reads the chain off a `callsite` location (R3092); `mojito.const_form`,
   the `Const` form a value alone does not say (R3093); and
   `kgen.is_run_in_comptime_interpreter`'s `Bool` result (R3079).
+- **Memory** (§Memory). `mojito.pointer_convert`, a conversion among a
+  `Pointer`, a `!kgen.pointer`, and a `!lit.ref` other than a reference
+  to its own pointer (R3095, R3096); `pop.load` and `pop.store` through
+  a `!lit.ref` or a `Pointer` (R3095, R3096); `pop.pointer_bitcast` of
+  two `Pointer`s (R3095); element types compared as `LowerLIT` lowers
+  them, where an inlined callee's origin parameter survives in a slot's
+  type (R3094); `kgen.struct_gep` into a nominal `!lit.struct` (R3096);
+  and `mojito.stack_allocation`, an allocation's variable name and
+  lifetime counts, where upstream marks each lifetime with an op.
 
 Two origin forms have no upstream attribute (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -317,19 +327,19 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 
 | Mnemonic | Family | Dialect op | Occurrences | Fixtures |
 |---|---|---|---:|---:|
-| `pointer.convert` | memory | `lit.ref.to_pointer`; gap for the `Pointer` wrap and unwrap | 158456 | 2083 |
+| `pointer.convert` | memory | `lit.ref.to_pointer` (R3054); gap `mojito.pointer_convert` for the rest | 158456 | 2083 |
 | `const` | constants | `kgen.param.constant` | 116062 | 2083 |
-| `pop.store` | memory | `pop.store` | 104611 | 2083 |
-| `pop.stack_allocation` | memory | `pop.stack_allocation` | 94031 | 2083 |
+| `pop.store` | memory | `pop.store` (R3054) | 104611 | 2083 |
+| `pop.stack_allocation` | memory | `pop.stack_allocation` (R3054) | 94031 | 2083 |
 | `struct.create` | aggregates | `kgen.struct.create` | 241572 | 2082 |
 | `field.get` | aggregates | `kgen.struct.extract`; gap: read by field name | 138540 | 2082 |
 | `pop` | scalar | one `pop` op per `PopOp` | 60719 | 2082 |
 | `call` | calls | `kgen.call` (R3052) | 44878 | 2082 |
 | `call.method` | calls | `mojito.call_method` (R3052); gap: upstream calls the resolved method by symbol | 59965 | 1822 |
-| `pop.load` | memory | `pop.load` | 63184 | 1790 |
-| `kgen.struct.gep` | memory | `kgen.struct.gep` | 59774 | 1765 |
+| `pop.load` | memory | `pop.load` (R3054) | 63184 | 1790 |
+| `kgen.struct.gep` | memory | `kgen.struct.gep` (R3054) | 59774 | 1765 |
 | `binary` | scalar | one `pop` op per operator; a resolved one is a `kgen.call` of its dunder | 75380 | 1721 |
-| `pointer.bitcast` | memory | `pop.pointer.bitcast` | 31780 | 1480 |
+| `pointer.bitcast` | memory | `pop.pointer.bitcast` (R3054) | 31780 | 1480 |
 | `builtin.cast` | scalar | `pop.cast_to_builtin`, `pop.cast_from_builtin` | 12092 | 1458 |
 | `comptime.if` | region | `hlcf.comptime.if` (R3049) | 37687 | 1334 |
 | `loop` | region | `hlcf.loop` (R3049) | 15142 | 1266 |
@@ -343,7 +353,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `is_run_in_comptime_interpreter` | constants | `kgen.is_run_in_comptime_interpreter` | 6562 | 1009 |
 | `atomic` | foreign | `pop.atomic.rmw`, `pop.fence`, atomic `pop.load` and `pop.store` | 13110 | 1007 |
 | `pointer.destroy` | subscripts | gap: compiler-private `Pointer` storage; upstream's `destroy_pointee` is a library body | 3651 | 798 |
-| `array.gep` | memory | `pop.array.gep` | 1929 | 524 |
+| `array.gep` | memory | `pop.array.gep` (R3054) | 1929 | 524 |
 | `array.create` | arrays | `pop.array.create` | 1831 | 519 |
 | `value.copy` | lifecycle | gap: the value, or a `kgen.call` of its `__copyinit__` | 1013 | 518 |
 | `comptime.for` | region | `hlcf.comptime.for` (R3049) | 1239 | 382 |
@@ -1198,6 +1208,104 @@ register's type:
   (R2327).
 
 `tests/dialect_test.rs` round-trips two fixtures' constants through
+`Compiler`.
+
+## Memory
+
+R3054 landed MIR's memory family (`crates/mojito-dialect`: `effects`,
+`pop::memory`, `kgen::memory`, `lit::pointer`, `mojito::memory`, and the
+memory arms of `import` and `export`). A Pliron op name is an
+identifier, so an upstream mnemonic's inner `.` is `_`.
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `pop.stack_allocation` | `POP_StackAllocationOp` | `pop.stack_allocation` | `count` (always 1), `markedLifetimes` (always set, as `LowerLIT` sets it), `mojito_stack_allocation` |
+| `pop.load` | `POP_LoadOp` | `pop.load` | — |
+| `pop.store` | `POP_StoreOp` | `pop.store` | — |
+| `kgen.struct_gep` | `KGEN_StructGEPOp` | `kgen.struct.gep` | `index`: an integer, or a `kgen.param_expr` a template's instance closes |
+| `pop.array_gep` | `POP_ArrayGEPOp` | `array.gep` | — |
+| `pop.pointer_bitcast` | `POP_PointerBitcastOp` | `pointer.bitcast` | — |
+| `lit.ref_to_pointer` | `LIT_RefToPointerOp` | `pointer.convert` from a `!lit.ref` to the `!kgen.pointer` it is | — |
+| `mojito.pointer_convert` | none: upstream's `Pointer` is a one-field struct, and `LowerLIT` makes a reference its pointer | every other `pointer.convert` | — |
+
+- **Effects.** Each op names the MIR core row it stands for
+  (`effects::MemoryEffectsInterface`, `crates/mojito-mir/src/mir/core.rs`)
+  and declares that row's fixed effects: the allocation `ALLOCATES`, the
+  load `READS`, the store `WRITES`, `pop.array_gep` `MAY_TRAP` (the core
+  row's, where upstream's op is `Pure` and yields poison out of bounds),
+  and the rest none. Pliron's dead-code answer (`SideEffects`) follows:
+  only the store is kept when nothing reads it, as MLIR keeps an op that
+  writes.
+- **`mojito.stack_allocation`** holds the variable's source name and how
+  many lifetimes begin and end in the storage, where upstream marks each
+  with a `pop.stack_alloc.lifetime.start` or `.end` op and keeps the name
+  in its debug location. Every corpus allocation counts lifetimes.
+- **Element types.** Upstream's `PointerElementType` and its GEP
+  verifiers compare the lowered types by identity. MIR's types keep their
+  origins and stay nominal (R3094, R3096), so the dialect compares them
+  as MIR's `verify::accessible_as` does: identical, or one type once
+  `LowerLIT` lowers them.
+- **Addresses.** A load or store also reads through a `!lit.ref` or a
+  `Pointer`, and a bitcast also retypes a `Pointer` to a `Pointer` of the
+  same mutability, as MIR's verifier admits (R3095, R3096).
+
+Each op verifies upstream's rule where upstream has one, and MIR's
+(`verify/instr.rs`: `verify_lowered_memory`, `verify_array_gep`,
+`verify_pointer_bitcast`, `verify_pointer_convert`) otherwise. Each rule
+has a malformed-op test in `pop/memory/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| A1 | `pop.stack_allocation` | the `count` is 1 |
+| A2 | `pop.stack_allocation` | the result is a `!kgen.pointer` |
+| A3 | `pop.stack_allocation` | the op carries its `mojito_stack_allocation` |
+| A4 | `pop.stack_allocation` | an allocation whose values begin or end has `markedLifetimes` (upstream's `verifyLifetimeMarker`) |
+| L1 | `pop.load`, `pop.store` | the address is a `!kgen.pointer`, a `!lit.ref`, or a `Pointer` |
+| L2 | `pop.load` | the result is the address's element |
+| S1 | `pop.store` | the value is the address's element |
+| G1 | `pop.array_gep` | the operand is a `!kgen.pointer` to a `!pop.array` |
+| G2 | `pop.array_gep` | the index is a `!kgen.scalar<index>` |
+| G3 | `pop.array_gep` | the result is a `!kgen.pointer` to the array's element |
+| B1 | `pop.pointer_bitcast` | both types are `!kgen.pointer`s, or both `Pointer`s |
+| B2 | `pop.pointer_bitcast` | a `Pointer` keeps its origin's mutability |
+| T1 | `kgen.struct_gep` | the operand is a `!kgen.pointer` |
+| T2 | `kgen.struct_gep` | the result is a `!kgen.pointer` |
+| T3 | `kgen.struct_gep` | the op carries its `index` |
+| T4 | `kgen.struct_gep` | the operand addresses a struct (`!kgen.struct` or `!lit.struct`) or a `!kgen.param` |
+| T5 | `kgen.struct_gep` | a known index into a `!kgen.struct` that is not parametric is in bounds |
+| T6 | `kgen.struct_gep` | and yields that field's pointer |
+| P1 | `lit.ref_to_pointer` | the operand is a `!lit.ref` |
+| P2 | `lit.ref_to_pointer` | the result is the reference's `!kgen.pointer` (`RefPointerType`) |
+| C1 | `mojito.pointer_convert` | both types are among `Pointer`, `!kgen.pointer`, and `!lit.ref` |
+| C2 | `mojito.pointer_convert` | the conversion is not one `lit.ref_to_pointer` holds |
+
+`mir::verify` keeps what MIR's types decide beyond these: a conversion's
+element and address space.
+
+On 2026-12-11, `dialect_census --calls`, its registered parts now
+holding the memory ops, round-tripped 18,141 of the 18,186 bodies of the
+2085 counted fixtures exactly, and every memory op of those bodies:
+94,031 `pop.stack_allocation`s, 104,611 `pop.store`s, 63,184 `pop.load`s,
+59,774 `kgen.struct.gep`s, 31,780 `pointer.bitcast`s, 158,456
+`pointer.convert`s, and 1,929 `array.gep`s (by root, before the cut
+fails a body). No memory op was refused or invalid. The other 45 bodies
+are the constants' (§Constants): 33 fail P2, and 12 are cut-window
+inputs MIR's text verifier rejects. The census counted the forms the
+gaps carry:
+
+- `pointer.convert`: 1,003 from a reference to its own pointer
+  (`lit.ref_to_pointer`), and as the gap 115,786 from a `!kgen.pointer`
+  to a `!lit.ref`, 21,328 from a `Pointer` to a `!kgen.pointer`, 20,274
+  back, and 65 from a reference to a pointer of another element type;
+- accesses through a `!lit.ref` (1,165 loads, 7,143 stores) and through a
+  `Pointer` (155 loads);
+- 25,734 stores and 1,150 loads whose element and value differ as Pliron
+  types but not once `LowerLIT` lowers them (R3094);
+- 58,978 `kgen.struct.gep`s into a nominal `!lit.struct` and 795 into a
+  `!kgen.struct`;
+- every `pointer.bitcast` between two `!kgen.pointer`s.
+
+`tests/dialect_test.rs` round-trips two fixtures' memory ops through
 `Compiler`.
 
 ## Verification per slice

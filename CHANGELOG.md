@@ -4105,6 +4105,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's memory ops import into and export from upstream's memory ops
+  (`pliron-dialect` feature): `pop.stack_allocation`, `pop.load`,
+  `pop.store`, `kgen.struct.gep`, `pop.array.gep`, and
+  `pop.pointer.bitcast`, with a reference's conversion to its own pointer
+  as `lit.ref.to_pointer` and every other `pointer.convert` as the
+  `mojito.pointer_convert` gap. Each op declares its core row's effects
+  and verifies upstream's rule, and `dialect_census --calls` round-trips
+  every memory op of the corpus (R3054; filed as R3094–R3096).
+
 - MIR's constants import into and export from upstream's constant ops
   (`pliron-dialect` feature): `const` is `kgen.param_constant`, its value
   typed as its result, `is_run_in_comptime_interpreter` and

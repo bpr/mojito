@@ -17,6 +17,10 @@
 //! A call op's results define its raise flag, when it raises, and its
 //! value; the raise edge's error type is its error slot's pointee, and a
 //! method call's reference result its value result's `!lit.ref`.
+//!
+//! A memory op's one result, when it has one, defines its register; a
+//! stack allocation's variable name and lifetimes are its
+//! `mojito.stack_allocation`.
 
 use std::collections::HashMap;
 
@@ -60,6 +64,7 @@ use crate::kgen::constant::{
 };
 use crate::kgen::decl::export_declaration;
 use crate::kgen::func::export_generator;
+use crate::kgen::memory::StructGepOp;
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature, function_type};
 use crate::kgen::param::export_param;
@@ -69,14 +74,17 @@ use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp, try_label,
 };
+use crate::lit::pointer::RefToPointerOp;
 use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::lit::traits::{TraitDeclOp, export_trait};
 use crate::location::{RegSpan, argument_spans, location_span};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
+use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
 };
+use crate::pop::memory::{ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocationOp, StoreOp};
 use crate::types::{export_ty_args, export_type, read};
 
 /// The packages a module's link dependencies name, by symbol.
@@ -474,6 +482,9 @@ impl BodyExport<'_> {
         if let Some(constant) = self.constant_instruction(op, &results)? {
             return Ok(constant);
         }
+        if let Some(memory) = self.memory_instruction(op, &results)? {
+            return Ok(memory);
+        }
         input_err_noloc!(
             "`{}` holds a `{}` op, which no MIR instruction stands for",
             self.name,
@@ -640,6 +651,98 @@ impl BodyExport<'_> {
                 }
             } else {
                 return Ok(None);
+            },
+        ))
+    }
+
+    /// The memory-family instruction `op` stands for, with `results`;
+    /// `None` when `op` is no memory op.
+    fn memory_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let operands = self.operands(op)?;
+        let shape = || {
+            pliron::input_error_noloc!(
+                "a `{}` of `{}` holds the operands and results its op names",
+                Operation::get_opid(op, ctx),
+                self.name
+            )
+        };
+        if Operation::is_op::<StoreOp>(op, ctx) {
+            let ([value, pointer], []) = (operands.as_slice(), results) else {
+                return Err(shape());
+            };
+            return Ok(Some(MirInstr::PopStore {
+                value: *value,
+                pointer: *pointer,
+            }));
+        }
+        let memory = Operation::is_op::<StackAllocationOp>(op, ctx)
+            || Operation::is_op::<LoadOp>(op, ctx)
+            || Operation::is_op::<StructGepOp>(op, ctx)
+            || Operation::is_op::<ArrayGepOp>(op, ctx)
+            || Operation::is_op::<PointerBitcastOp>(op, ctx)
+            || Operation::is_op::<RefToPointerOp>(op, ctx)
+            || Operation::is_op::<PointerConvertOp>(op, ctx);
+        if !memory {
+            return Ok(None);
+        }
+        let [dest] = results else {
+            return Err(shape());
+        };
+        let dest = *dest;
+        let one = || match operands.as_slice() {
+            [operand] => Ok(*operand),
+            _ => Err(shape()),
+        };
+        Ok(Some(
+            if let Some(allocation) = Operation::get_op::<StackAllocationOp>(op, ctx) {
+                let Some(gap) = allocation.gap(ctx) else {
+                    return input_err_noloc!(
+                        "a `pop.stack_allocation` carries its `mojito_stack_allocation`"
+                    );
+                };
+                if !operands.is_empty() {
+                    return Err(shape());
+                }
+                MirInstr::StackAllocation {
+                    dest,
+                    name: name_of(&gap.name),
+                    lifetimes: gap.lifetimes,
+                    ends: gap.ends,
+                }
+            } else if Operation::is_op::<LoadOp>(op, ctx) {
+                MirInstr::PopLoad {
+                    dest,
+                    pointer: one()?,
+                }
+            } else if let Some(gep) = Operation::get_op::<StructGepOp>(op, ctx) {
+                let Some(index) = gep.index(ctx) else {
+                    return input_err_noloc!("a `kgen.struct_gep` carries its `index`");
+                };
+                MirInstr::StructGep {
+                    dest,
+                    container: one()?,
+                    index: index.export(ctx, self.params)?,
+                }
+            } else if Operation::is_op::<ArrayGepOp>(op, ctx) {
+                let [array, index] = operands.as_slice() else {
+                    return Err(shape());
+                };
+                MirInstr::ArrayGep {
+                    dest,
+                    array: *array,
+                    index: *index,
+                }
+            } else if Operation::is_op::<PointerBitcastOp>(op, ctx) {
+                MirInstr::PointerBitcast {
+                    dest,
+                    value: one()?,
+                }
+            } else {
+                MirInstr::PointerConvert {
+                    dest,
+                    value: one()?,
+                }
             },
         ))
     }

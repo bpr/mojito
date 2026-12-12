@@ -16,14 +16,17 @@
 //! body a `kgen.generator` carrying its declaration ([`kgen::decl`]), its
 //! structured regions `hlcf` and `lit` region ops ([`hlcf`],
 //! [`lit::ops`]), its constants `kgen.param_constant` and its kin
-//! ([`kgen::constant`], [`mojito::constant`]), with MIR spans as locations
-//! ([`location`]).
+//! ([`kgen::constant`], [`mojito::constant`]), and its memory instructions
+//! `pop`, `kgen`, and `lit` memory ops ([`pop::memory`], [`kgen::memory`],
+//! [`lit::pointer`], [`mojito::memory`]) declaring their core rows' effects
+//! ([`effects`]), with MIR spans as locations ([`location`]).
 //! The closed registry ([`inventory`]) refuses every form no op holds yet
 //! by name, and [`round_trip`] checks a program by decision 6.
 //!
 //! The crate never depends on LLVM; the root reaches it only through the
 //! `pliron-dialect` feature.
 
+pub mod effects;
 pub mod export;
 pub mod hlcf;
 pub mod import;

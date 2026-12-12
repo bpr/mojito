@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3094**.
+Next free ID: **R3097**.
 
 ## Ordered Work
 
@@ -922,25 +922,6 @@ MIR's shape differs from upstream's, a dialect session carries the
 difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
-
-- [ ] **R3054 MIR's memory ops have no dialect ops**
-
-  Every fixture allocates, loads, and stores, so no fixture round-trips
-  until the memory family has ops.
-  - `pop.stack_allocation` (94031 in 2083 fixtures), `pop.store` (104595
-    in 2082), `pop.load` (63184 in 1790), `kgen.struct.gep` (59767 in
-    1764), and `array.gep` (1929 in 524, `pop.array.gep`) are the upstream
-    ops of their names.
-  - `pointer.bitcast` (31780 in 1480) is `pop.pointer.bitcast`.
-  - `pointer.convert` (158456 in 2083) is `lit.ref.to_pointer` only from a
-    reference. Its `Pointer` wrap and unwrap are upstream's
-    `kgen.struct.create` and `kgen.struct.extract`, so that part is a gap,
-    `mojito.pointer.convert`.
-  - Each op declares its memory effects from its core row
-    (`crates/mojito-mir/src/mir/core.rs`) and gets malformed-op diagnostic
-    tests.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3055 MIR's aggregate ops have no dialect ops**
 
@@ -13366,6 +13347,77 @@ follow-ups the landed producer stages filed come last.
   - Found while landing R3053 (2026-12-11).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3094 A concrete body keeps an inlined callee's origin parameters
+  in its slots' types**
+
+  `main` of `benchmarks/compile/hello.mojo` allocates `%r18` as
+  `!kgen.pointer<StringSpan[False, origin_param(2), origin_param(2)]>`
+  and stores a `StringSpan` of the static origin into it. `main` has no
+  origin parameter, and the allocation has no location, so a callee's
+  binder survived into the caller.
+  - Upstream's `LowerLIT` lowers both types to one `!kgen.struct`, so
+    its `pop.store` and `pop.load` compare element types by identity.
+    The dialect compares them as MIR's `verify::accessible_as` does
+    (`crates/mojito-dialect/src/pop/memory.rs`).
+  - Probe: 25,734 `pop.store`s in 2,081 fixtures and 1,150 `pop.load`s
+    in 229 access an element unlike their value's Pliron type
+    (`dialect_census --calls`, "alike as LowerLIT lowers them"). Every
+    sampled difference is an origin argument.
+  - Lever: find the pass that types these allocations (a splice in
+    `inline_parametric/splice.rs`, or a temporary it synthesizes), and
+    substitute the call's origin arguments into their types.
+  - Found while landing R3054 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3095 MIR reads and converts a `Pointer` as an address, where
+  upstream's `Pointer` is a struct over one `!kgen.pointer` field**
+
+  Upstream's `Pointer` methods reach the address with
+  `kgen.struct.extract` of `_mlir_value` and build a `Pointer` with
+  `kgen.struct.create`. MIR's `pointer.convert` converts between a
+  `Pointer` and a `!kgen.pointer` directly, and `pop.load` reads through
+  a `Pointer`, so the dialect carries the conversions as
+  `mojito.pointer_convert` and lets `pop.load` take a `Pointer`.
+  - Probe: 21,328 `pointer.convert`s from a `Pointer` to a
+    `!kgen.pointer` in 1,548 fixtures, and 20,274 back in 1,502
+    (`dialect_census --calls`).
+  - Probe: 155 `pop.load`s through a `Pointer` in 46 fixtures.
+  - Probe: `Pointer.unsafe_bitcast`'s package body bitcasts one `Pointer`
+    to another, which `pop.pointer_bitcast` accepts as a gap. No
+    fixture's own body holds one.
+  - Lever: lower each conversion to or from a `Pointer` as R3055's
+    `kgen.struct.extract` or `kgen.struct.create` of its one field, and
+    load through the extracted address.
+  - Found while landing R3054 (2026-12-11).
+  - Depends on R3055.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3096 Concrete MIR keeps `!lit.ref` registers and nominal struct
+  types, where upstream's `LowerLIT` lowers them to `!kgen.pointer` and
+  `!kgen.struct`**
+
+  After `LowerLIT` a reference is the `!kgen.pointer` it holds, and a
+  struct is its fields' `!kgen.struct`. MIR's lowered bodies keep both
+  LIT types and compare them as `LowerLIT` would make them
+  (`types::lit_lowered_type`).
+  - Probe: 115,786 `pointer.convert`s from a `!kgen.pointer` to a
+    `!lit.ref` in 2,083 fixtures, and 65 from a reference to a pointer of
+    another element type in 28, all `mojito.pointer_convert`
+    (`dialect_census --calls`).
+  - Probe: 1,165 `pop.load`s in 477 fixtures and 7,143 `pop.store`s in
+    1,167 access through a `!lit.ref`, which upstream's ops do not take.
+  - Probe: 58,978 `kgen.struct.gep`s in 1,758 fixtures address a field
+    of a nominal `!lit.struct`, whose fields upstream's verifier reads
+    off the lowered `!kgen.struct`.
+  - Lever: give `lower-memory` a type-lowering step that retypes each
+    reference register as its pointer and each struct as its fields'
+    storage, as `LowerLIT`'s type converter does. This likely needs a
+    plan before a session takes it.
+  - Found while landing R3054 (2026-12-11).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*
 

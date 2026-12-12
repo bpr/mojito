@@ -211,6 +211,46 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`kgen.source_loc`",
         entry: "R3053",
     },
+    DialectOp {
+        name: "pop.stack_allocation",
+        form: "`pop.stack_allocation`",
+        entry: "R3054",
+    },
+    DialectOp {
+        name: "pop.load",
+        form: "`pop.load`",
+        entry: "R3054",
+    },
+    DialectOp {
+        name: "pop.store",
+        form: "`pop.store`",
+        entry: "R3054",
+    },
+    DialectOp {
+        name: "kgen.struct_gep",
+        form: "`kgen.struct.gep`",
+        entry: "R3054",
+    },
+    DialectOp {
+        name: "pop.array_gep",
+        form: "`array.gep`",
+        entry: "R3054",
+    },
+    DialectOp {
+        name: "pop.pointer_bitcast",
+        form: "`pointer.bitcast`",
+        entry: "R3054",
+    },
+    DialectOp {
+        name: "lit.ref_to_pointer",
+        form: "`pointer.convert` from a reference to its pointer",
+        entry: "R3054",
+    },
+    DialectOp {
+        name: "mojito.pointer_convert",
+        form: "any other `pointer.convert`",
+        entry: "R3054",
+    },
 ];
 
 /// One registered op.
@@ -230,8 +270,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// Allocation, loads, stores, and address arithmetic (R3054).
-    Memory,
     /// Struct construction and field reads (R3055).
     Aggregates,
     /// The `pop` scalar operators (R3056).
@@ -259,7 +297,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Memory => "R3054",
             Self::Aggregates => "R3055",
             Self::Scalar => "R3056",
             Self::Lifecycle => "R3057",
@@ -272,8 +309,8 @@ impl Family {
     }
 }
 
-/// The family of `instruction`: the region instructions, the calls, and
-/// the constants are registered.
+/// The family of `instruction`: the region instructions, the calls, the
+/// constants, and the memory ops are registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -289,14 +326,14 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::MaterializeLiteral { .. }
         | MirInstr::SourceLoc { .. }
         | MirInstr::IsRunInComptimeInterpreter { .. }
-        | MirInstr::StoreToMem { .. } => Family::Registered,
-        MirInstr::StackAllocation { .. }
+        | MirInstr::StoreToMem { .. }
+        | MirInstr::StackAllocation { .. }
         | MirInstr::PopLoad { .. }
         | MirInstr::PopStore { .. }
         | MirInstr::StructGep { .. }
         | MirInstr::ArrayGep { .. }
         | MirInstr::PointerBitcast { .. }
-        | MirInstr::PointerConvert { .. } => Family::Memory,
+        | MirInstr::PointerConvert { .. } => Family::Registered,
         MirInstr::MakeStruct { .. }
         | MirInstr::StructExtract { .. }
         | MirInstr::GetField { .. }
@@ -538,8 +575,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("pop.load", Family::Memory),
-            "`pop.load` has no dialect op until R3054"
+            refusal("struct.create", Family::Aggregates),
+            "`struct.create` has no dialect op until R3055"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

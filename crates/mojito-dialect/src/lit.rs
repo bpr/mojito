@@ -4,11 +4,12 @@
 //! ([`signature`]) are `LITAttrs.td`'s. Nominal structs, traits, metatypes,
 //! origins, and references ([`types`]) are `LITTypes.td`'s. `lit.try` and
 //! its terminators ([`ops`]), the struct declaration ([`structs`]), and the
-//! trait declaration with its `lit.fn` requirements ([`traits`]) are
-//! `LITOps.td`'s.
+//! trait declaration with its `lit.fn` requirements ([`traits`]), and a
+//! reference's conversion to its pointer ([`pointer`]) are `LITOps.td`'s.
 
 pub mod ops;
 pub mod origin;
+pub mod pointer;
 pub mod signature;
 pub mod structs;
 pub mod traits;

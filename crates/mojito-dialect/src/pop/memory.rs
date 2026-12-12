@@ -1,0 +1,482 @@
+//! Upstream POP's memory ops (`POPOps.td`).
+//!
+//! They are `pop.stack_allocation`, `pop.load`, `pop.store`,
+//! `pop.array.gep`, and `pop.pointer.bitcast`, spelled `pop.array_gep` and
+//! `pop.pointer_bitcast` as Pliron's op names are identifiers.
+//!
+//! Each declares its effects from its MIR core row
+//! ([`MemoryEffectsInterface`]). An address is upstream's `!kgen.pointer`;
+//! as gaps, a load or store also reads through a `!lit.ref` or a `Pointer`
+//! ([`address_element`]), and a bitcast also retypes a `Pointer`, where
+//! upstream reaches the `!kgen.pointer` a `Pointer` wraps first
+//! (`docs/notes/hlcf-dialect.md` §Memory).
+
+use pliron::builtin::attributes::{IntegerAttr, UnitAttr};
+use pliron::builtin::op_interfaces::{
+    NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
+};
+use pliron::builtin::types::{IntegerType, Signedness};
+use pliron::common_traits::Verify;
+use pliron::context::Context;
+use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::op::Op;
+use pliron::opts::dce::SideEffects;
+use pliron::printable::Printable;
+use pliron::result::Result;
+use pliron::r#type::{TypeHandle, Typed};
+use pliron::utils::apint::APInt;
+use pliron::value::Value;
+use pliron::verify_err;
+
+use mojito_ast::lang_items::LangItem;
+use mojito_types::param_expr::ParamContext;
+use mojito_types::types::{Ty, storage_ty};
+
+use super::types::ArrayType;
+use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::hlcf::ops::new_op;
+use crate::kgen::types::PointerType;
+use crate::lit::types::{RefType, StructType};
+use crate::mojito::memory::{ATTR_KEY_MOJITO_STACK_ALLOCATION, StackAllocationAttr};
+use crate::types::{PayloadTyArg, export_type, import_type, read};
+
+pliron::dict_key!(
+    /// The key of a `pop.stack_allocation`'s element count.
+    ATTR_KEY_COUNT,
+    "count"
+);
+pliron::dict_key!(
+    /// The key of a `pop.stack_allocation`'s `markedLifetimes` unit.
+    ATTR_KEY_MARKED_LIFETIMES,
+    "markedLifetimes"
+);
+
+/// `pop.stack_allocation`: fresh stack storage for `count` values of its
+/// result's element type, as `LowerLIT` makes of a `lit.var.decl`: one
+/// value, its lifetimes marked. Its gap attribute is
+/// `mojito_stack_allocation` ([`StackAllocationAttr`]).
+#[pliron_op(
+    name = "pop.stack_allocation",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<0>,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct StackAllocationOp;
+
+impl StackAllocationOp {
+    /// One value's storage, addressed by a `result`, carrying `gap`.
+    pub fn new(ctx: &mut Context, result: TypeHandle, gap: StackAllocationAttr) -> Self {
+        let op: Self = new_op(ctx, vec![result], Vec::new(), 0);
+        let count = index_attr(ctx, 1);
+        let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_COUNT.clone(), count);
+        attributes.set(ATTR_KEY_MARKED_LIFETIMES.clone(), UnitAttr::new());
+        attributes.set(ATTR_KEY_MOJITO_STACK_ALLOCATION.clone(), gap);
+        op
+    }
+
+    /// How many values the storage holds.
+    pub fn count(&self, ctx: &Context) -> Option<u64> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<IntegerAttr>(&ATTR_KEY_COUNT)
+            .map(|count| count.value().to_u64())
+    }
+
+    /// Whether lifetime markers may name the storage.
+    pub fn marked(&self, ctx: &Context) -> bool {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<UnitAttr>(&ATTR_KEY_MARKED_LIFETIMES)
+            .is_some()
+    }
+
+    /// What the allocation keeps beyond upstream's slots.
+    pub fn gap(&self, ctx: &Context) -> Option<StackAllocationAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<StackAllocationAttr>(&ATTR_KEY_MOJITO_STACK_ALLOCATION)
+            .cloned()
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for StackAllocationOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "pop.stack_allocation"
+    }
+}
+
+#[op_interface_impl]
+impl SideEffects for StackAllocationOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        side_effects(self.effects())
+    }
+}
+
+impl Verify for StackAllocationOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        match self.count(ctx) {
+            Some(1) => {}
+            Some(count) => {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`pop.stack_allocation` allocates one value, not {count}"
+                );
+            }
+            None => {
+                return verify_err!(self.loc(ctx), "`pop.stack_allocation` carries its `count`");
+            }
+        }
+        let result = self.result_type(ctx);
+        if read::<PointerType>(ctx, result).is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.stack_allocation` yields a `!kgen.pointer`, not {}",
+                result.disp(ctx)
+            );
+        }
+        let Some(gap) = self.gap(ctx) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.stack_allocation` carries its `mojito_stack_allocation`"
+            );
+        };
+        if (gap.lifetimes != 0 || gap.ends != 0) && !self.marked(ctx) {
+            return verify_err!(
+                self.loc(ctx),
+                "a `pop.stack_allocation` whose values begin or end has `markedLifetimes`"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `pop.load`: the value its address operand addresses, typed as the
+/// address's element.
+#[pliron_op(
+    name = "pop.load",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<1>,
+        OneOpdInterface,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct LoadOp;
+
+impl LoadOp {
+    /// The load through `address` of a `result`.
+    pub fn new(ctx: &mut Context, address: Value, result: TypeHandle) -> Self {
+        new_op(ctx, vec![result], vec![address], 0)
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for LoadOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "pop.load"
+    }
+}
+
+#[op_interface_impl]
+impl SideEffects for LoadOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        side_effects(self.effects())
+    }
+}
+
+impl Verify for LoadOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let address = self.get_operand(ctx).get_type(ctx);
+        let result = self.result_type(ctx);
+        verify_accessed(self, ctx, address, result, "result")
+    }
+}
+
+/// `pop.store`: store operand 0 where the address operand 1 addresses,
+/// typed as the address's element.
+#[pliron_op(
+    name = "pop.store",
+    format,
+    interfaces = [NRegionsInterface<0>, NOpdsInterface<2>, NResultsInterface<0>]
+)]
+pub struct StoreOp;
+
+impl StoreOp {
+    /// The store of `value` through `address`.
+    pub fn new(ctx: &mut Context, value: Value, address: Value) -> Self {
+        new_op(ctx, Vec::new(), vec![value, address], 0)
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for StoreOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "pop.store"
+    }
+}
+
+#[op_interface_impl]
+impl SideEffects for StoreOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        side_effects(self.effects())
+    }
+}
+
+impl Verify for StoreOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let op = self.get_operation().deref(ctx);
+        let value = op.get_operand(0).get_type(ctx);
+        let address = op.get_operand(1).get_type(ctx);
+        drop(op);
+        verify_accessed(self, ctx, address, value, "value")
+    }
+}
+
+/// `pop.array.gep`: the `!kgen.pointer` to element `index`, operand 1, of
+/// the `!pop.array` operand 0 addresses. It reads nothing and checks no
+/// bound.
+#[pliron_op(
+    name = "pop.array_gep",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<2>,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct ArrayGepOp;
+
+impl ArrayGepOp {
+    /// The address of element `index` of the array `array` addresses,
+    /// typed `result`.
+    pub fn new(ctx: &mut Context, array: Value, index: Value, result: TypeHandle) -> Self {
+        new_op(ctx, vec![result], vec![array, index], 0)
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for ArrayGepOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "array.gep"
+    }
+}
+
+#[op_interface_impl]
+impl SideEffects for ArrayGepOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        side_effects(self.effects())
+    }
+}
+
+impl Verify for ArrayGepOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let op = self.get_operation().deref(ctx);
+        let array = op.get_operand(0).get_type(ctx);
+        let index = op.get_operand(1).get_type(ctx);
+        drop(op);
+        let Some(element) = read::<PointerType>(ctx, array)
+            .and_then(|pointer| read::<ArrayType>(ctx, pointer.element))
+            .map(|array| array.element)
+        else {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.array_gep` indexes a `!kgen.pointer` to a `!pop.array`, not {}",
+                array.disp(ctx)
+            );
+        };
+        let expected = import_type(ctx, &storage_ty(&Ty::int()))?;
+        if index != expected {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.array_gep`'s index is a {}, not {}",
+                expected.disp(ctx),
+                index.disp(ctx)
+            );
+        }
+        let result = self.result_type(ctx);
+        if read::<PointerType>(ctx, result)
+            .is_none_or(|pointer| !accessible_as(ctx, pointer.element, element))
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.array_gep` yields a `!kgen.pointer` to its element {}, not {}",
+                element.disp(ctx),
+                result.disp(ctx)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `pop.pointer.bitcast`: its operand's address retyped to its result's
+/// pointee, between two `!kgen.pointer`s or, as a gap, two `Pointer`s
+/// whose origin keeps its mutability.
+#[pliron_op(
+    name = "pop.pointer_bitcast",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<1>,
+        OneOpdInterface,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct PointerBitcastOp;
+
+impl PointerBitcastOp {
+    /// `input` retyped to `output`.
+    pub fn new(ctx: &mut Context, input: Value, output: TypeHandle) -> Self {
+        new_op(ctx, vec![output], vec![input], 0)
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for PointerBitcastOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "pointer.bitcast"
+    }
+}
+
+#[op_interface_impl]
+impl SideEffects for PointerBitcastOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        side_effects(self.effects())
+    }
+}
+
+impl Verify for PointerBitcastOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let input = self.get_operand(ctx).get_type(ctx);
+        let output = self.result_type(ctx);
+        if read::<PointerType>(ctx, input).is_some() && read::<PointerType>(ctx, output).is_some() {
+            return Ok(());
+        }
+        let (Some(from), Some(to)) = (pointer_struct(ctx, input), pointer_struct(ctx, output))
+        else {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.pointer_bitcast` retypes a `!kgen.pointer` or a `Pointer` to its own kind, not {} to {}",
+                input.disp(ctx),
+                output.disp(ctx)
+            );
+        };
+        if from.mutability != to.mutability {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.pointer_bitcast` from {} to {} changes the origin's mutability",
+                input.disp(ctx),
+                output.disp(ctx)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The element an address of type `ty` addresses: a `!kgen.pointer`'s, a
+/// `!lit.ref`'s referent, or a `Pointer`'s pointee.
+pub fn address_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    read::<PointerType>(ctx, ty)
+        .map(|pointer| pointer.element)
+        .or_else(|| read::<RefType>(ctx, ty).map(|reference| reference.referent))
+        .or_else(|| pointer_struct(ctx, ty).map(|pointer| pointer.element))
+}
+
+/// A `Pointer[mut, T, origin, address_space]`'s mutability and pointee.
+pub struct PointerStruct {
+    pub mutability: PayloadTyArg,
+    pub element: TypeHandle,
+}
+
+/// The parts of `ty` when it is a `Pointer` application, its provenance
+/// spelled or erased, as `TyKind::pointer_layout` reads one.
+pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
+    let pointer = read::<StructType>(ctx, ty)?;
+    if pointer.symbol != LangItem::Pointer.linked() {
+        return None;
+    }
+    let [
+        mutability,
+        PayloadTyArg::Ty(element),
+        PayloadTyArg::Origin { .. },
+        _,
+    ] = pointer.args.as_slice()
+    else {
+        return None;
+    };
+    Some(PointerStruct {
+        mutability: mutability.clone(),
+        element: *element,
+    })
+}
+
+/// Whether a value of type `found` is accessed as `element`.
+///
+/// It is when the types are the same, or one `LowerLIT` makes the same, as
+/// MIR's `verify::accessible_as` reads them. Upstream compares its lowered
+/// types, which hold no origins, by identity; MIR's keep their origins
+/// (the note's §Memory).
+pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
+    if found == element {
+        return true;
+    }
+    let params = ParamContext::detached();
+    match (
+        export_type(ctx, &params, found),
+        export_type(ctx, &params, element),
+    ) {
+        (Ok(found), Ok(element)) => mojito_mir::mir::verify::accessible_as(&found, &element),
+        _ => false,
+    }
+}
+
+/// `value` as upstream's `index`-typed integer attribute, 64 bits wide.
+pub(crate) fn index_attr(ctx: &Context, value: u64) -> IntegerAttr {
+    IntegerAttr::new(
+        IntegerType::get(ctx, 64, Signedness::Signless),
+        APInt::from_u64(value, std::num::NonZero::new(64).expect("64 is no zero")),
+    )
+}
+
+/// A load's result or a store's value, `accessed`, is typed as the
+/// element its `address` addresses.
+fn verify_accessed(
+    op: &dyn Op,
+    ctx: &Context,
+    address: TypeHandle,
+    accessed: TypeHandle,
+    what: &str,
+) -> Result<()> {
+    let name = crate::hlcf::interfaces::op_name(ctx, op.get_operation());
+    let Some(element) = address_element(ctx, address) else {
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}` accesses a `!kgen.pointer`, a `!lit.ref`, or a `Pointer`, not {}",
+            address.disp(ctx)
+        );
+    };
+    if !accessible_as(ctx, accessed, element) {
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}`'s {what} is a {}, not the element type {}",
+            accessed.disp(ctx),
+            element.disp(ctx)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
