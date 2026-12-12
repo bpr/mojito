@@ -22,8 +22,10 @@
 //! ([`effects`]), its aggregate instructions `kgen` struct ops
 //! ([`kgen::aggregate`], [`mojito::aggregate`]), and its scalar
 //! instructions `pop` and `index` ops ([`pop::scalar`], [`index`],
-//! [`mojito::scalar`]), and its copies, moves, and drops `mojito` gaps
-//! ([`mojito::lifecycle`]), with MIR spans as locations ([`location`]).
+//! [`mojito::scalar`]), its copies, moves, and drops `mojito` gaps
+//! ([`mojito::lifecycle`]), and its subscripts and storage destroys
+//! `mojito` gaps ([`mojito::subscript`]), with MIR spans as locations
+//! ([`location`]).
 //! The closed registry ([`inventory`]) refuses every form no op holds yet
 //! by name, and [`round_trip`] checks a program by decision 6.
 //!

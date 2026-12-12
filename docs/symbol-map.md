@@ -2814,6 +2814,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`mojito.value_copy`, `mojito.value_move`, `mojito.drop_reg`); the member
   each names (`lifecycle_member`) is a symbol use
   `kgen::call::verify_symbol_uses` checks.
+  A body's subscripts and storage destroys are the
+  `mojito::subscript::{IndexGetOp, IndexMultiOp, IndexMultiSetOp,
+  PointerDestroyOp}` gaps (`mojito.index_get`, `mojito.index_multi`,
+  `mojito.index_multi_set`, `mojito.pointer_destroy`); a subscript's
+  checked call is `SubscriptCallAttr` (`mojito.subscript_call`), its
+  operands and raise edge split by `kgen::call::RaiseEdgeInterface`
+  (`value_results` is 0 for a store), and a destroy's member is a
+  lifecycle op's (`lifecycle_member`).
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,

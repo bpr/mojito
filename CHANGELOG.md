@@ -4105,6 +4105,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's subscripts and storage destroys import into and export from the
+  `mojito.index_get`, `mojito.index_multi`, `mojito.index_multi_set`, and
+  `mojito.pointer_destroy` gaps (`pliron-dialect` feature), where
+  upstream's subscript is a `kgen.call` of its `__getitem__` or
+  `__setitem__` and `destroy_pointee` a library body. A subscript carries
+  its checked call as `mojito.subscript_call` and its raise edge as a
+  call op does, a destroy names its destructor as a symbol the module
+  verifier checks, every corpus subscript op round-trips, and the
+  whole-program round trip now passes on 574 corpus fixtures (R3058).
+
 - MIR's copies, moves, and register drops import into and export from
   the `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps
   (`pliron-dialect` feature), where upstream's destructor insertion

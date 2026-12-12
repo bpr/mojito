@@ -133,11 +133,23 @@ pub trait RaiseEdgeInterface {
     /// op lacks the gap attribute that says.
     fn trailing_registers(&self, ctx: &Context) -> Option<usize>;
 
+    /// How many values the op returns after its raise flag: one, or none
+    /// for a store (`mojito.index_multi_set`), as upstream's call of a
+    /// `__setitem__` uses no value.
+    fn value_results(&self) -> usize {
+        1
+    }
+
+    /// Whether the op raises: it returns its raise flag before its values.
+    fn raises(&self, ctx: &Context) -> bool {
+        self.get_operation().deref(ctx).get_num_results() == self.value_results() + 1
+    }
+
     /// The operands, split; `None` when they are too few for the shape.
     fn call_operands(&self, ctx: &Context) -> Option<CallOperands> {
+        let raising = self.raises(ctx);
         let op = self.get_operation().deref(ctx);
         let operands: Vec<Value> = op.operands().collect();
-        let raising = op.get_num_results() == 2;
         let leading = self.leading_operands();
         let trailing = self.trailing_registers(ctx)?;
         let fixed = leading + usize::from(raising) + trailing;
@@ -155,12 +167,15 @@ pub trait RaiseEdgeInterface {
 
     /// The flag that is true when the call raised.
     fn raise_flag(&self, ctx: &Context) -> Option<Value> {
-        let op = self.get_operation().deref(ctx);
-        (op.get_num_results() == 2).then(|| op.get_result(0))
+        self.raises(ctx)
+            .then(|| self.get_operation().deref(ctx).get_result(0))
     }
 
     /// The value the call returns.
     fn value_result(&self, ctx: &Context) -> Option<Value> {
+        if self.value_results() == 0 {
+            return None;
+        }
         let op = self.get_operation().deref(ctx);
         op.get_num_results()
             .checked_sub(1)
@@ -488,10 +503,12 @@ fn verify_raise_edge(ctx: &Context, op: &dyn Op) -> Result<()> {
         return Ok(());
     };
     let results = operation.deref(ctx).get_num_results();
-    if results != 1 && results != 2 {
+    let values = edge.value_results();
+    if results != values && results != values + 1 {
         return verify_err!(
             op.loc(ctx),
-            "`{name}` returns its value, after its raise flag when it raises, not {results} results"
+            "`{name}` returns {}, after its raise flag when it raises, not {results} results",
+            if values == 0 { "no value" } else { "its value" }
         );
     }
     let Some(trailing) = edge.trailing_registers(ctx) else {
@@ -503,7 +520,7 @@ fn verify_raise_edge(ctx: &Context, op: &dyn Op) -> Result<()> {
             "`{name}` has {} operands, too few for its {} leading, {trailing} compile-time register, and {} error slot operands",
             operation.deref(ctx).get_num_operands(),
             edge.leading_operands(),
-            results - 1
+            results - values
         );
     };
     let (Some(flag), Some(slot)) = (edge.raise_flag(ctx), operands.error_slot) else {

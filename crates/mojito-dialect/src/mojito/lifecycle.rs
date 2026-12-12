@@ -42,6 +42,7 @@ use crate::effects::side_effects;
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
+use crate::mojito::subscript::PointerDestroyOp;
 use crate::pop::memory::accessible_as;
 use crate::types::export_type;
 
@@ -233,16 +234,18 @@ impl Verify for DropRegOp {
     }
 }
 
-/// The member `op` runs when it is a lifecycle op naming one.
+/// The member `op` runs when it is a lifecycle op, or a
+/// `mojito.pointer_destroy`, naming one.
 pub fn lifecycle_member(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
     let lifecycle = Operation::is_op::<ValueCopyOp>(op, ctx)
         || Operation::is_op::<ValueMoveOp>(op, ctx)
-        || Operation::is_op::<DropRegOp>(op, ctx);
+        || Operation::is_op::<DropRegOp>(op, ctx)
+        || Operation::is_op::<PointerDestroyOp>(op, ctx);
     lifecycle.then(|| member(ctx, op)).flatten()
 }
 
-/// The member a lifecycle op runs.
-fn member(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
+/// The member a lifecycle op, or a `mojito.pointer_destroy`, runs.
+pub(crate) fn member(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
     op.deref(ctx)
         .attributes
         .get::<FuncSymbolAttr>(&ATTR_KEY_CALLEE)
@@ -250,7 +253,7 @@ fn member(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
 }
 
 /// Name `member` as the member `op` runs, if any.
-fn set_member(ctx: &Context, op: Ptr<Operation>, member: Option<FuncSymbolAttr>) {
+pub(crate) fn set_member(ctx: &Context, op: Ptr<Operation>, member: Option<FuncSymbolAttr>) {
     if let Some(member) = member {
         op.deref_mut(ctx)
             .attributes
@@ -258,20 +261,10 @@ fn set_member(ctx: &Context, op: Ptr<Operation>, member: Option<FuncSymbolAttr>)
     }
 }
 
-/// What an op standing for the MIR form `mnemonic` may do, naming a member
-/// when `named`: its core row's effects, a call besides when it names a
-/// member, or anything for a form with no row.
-fn member_effects(mnemonic: &str, named: bool) -> Effects {
-    match core_op(mnemonic).map(|row| row.effects) {
-        Some(EffectRule::Constructor(effects)) if named => effects.with(Effects::CALLS),
-        Some(EffectRule::Constructor(effects)) => effects,
-        _ => Effects::ANY,
-    }
-}
-
-/// A lifecycle op's `callee`, when present, is a `kgen.func_symbol`
-/// binding no compile-time arguments: MIR names the member alone.
-fn verify_member(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
+/// A lifecycle op's or a `mojito.pointer_destroy`'s `callee`, when
+/// present, is a `kgen.func_symbol` binding no compile-time arguments: MIR
+/// names the member alone.
+pub(crate) fn verify_member(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
     let present = op.deref(ctx).attributes.0.contains_key(&ATTR_KEY_CALLEE);
     let Some(member) = member(ctx, op) else {
         if present {
@@ -292,6 +285,17 @@ fn verify_member(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// What an op standing for the MIR form `mnemonic` may do, naming a member
+/// when `named`: its core row's effects, a call besides when it names a
+/// member, or anything for a form with no row.
+fn member_effects(mnemonic: &str, named: bool) -> Effects {
+    match core_op(mnemonic).map(|row| row.effects) {
+        Some(EffectRule::Constructor(effects)) if named => effects.with(Effects::CALLS),
+        Some(EffectRule::Constructor(effects)) => effects,
+        _ => Effects::ANY,
+    }
 }
 
 /// Whether `found` is a `!lit.ref_pack` and `result` the `!kgen.struct` of

@@ -11,8 +11,9 @@
 //! and [`TraitFnAttr`] what a trait requirement's `lit.fn` carries beyond
 //! its own ([`crate::lit::traits`]). The calls' gaps are in [`call`], and
 //! the constants' in [`constant`], the memory ops' in [`memory`], the
-//! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], and the
-//! lifecycle ops' in [`lifecycle`].
+//! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], the
+//! lifecycle ops' in [`lifecycle`], and the subscript ops' in
+//! [`subscript`].
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -30,6 +31,7 @@ pub mod constant;
 pub mod lifecycle;
 pub mod memory;
 pub mod scalar;
+pub mod subscript;
 
 pliron::dict_key!(
     /// The key of a `kgen.generator`'s or `kgen.extern.generator`'s MIR

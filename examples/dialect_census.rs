@@ -56,11 +56,12 @@
 //!
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
-//! constant ops, memory ops, aggregate ops, scalar ops, and lifecycle ops,
-//! every register another instruction defines made an entry register) through
-//! `mojito_dialect::round_trip`, with the program's declarations. It counts
-//! each outcome per body and per call, constant, memory, aggregate,
-//! scalar, and lifecycle mnemonic, labels a verifier finding by
+//! constant ops, memory ops, aggregate ops, scalar ops, lifecycle ops, and
+//! subscript ops, every register another instruction defines made an entry
+//! register) through `mojito_dialect::round_trip`, with the program's
+//! declarations. It counts each outcome per body and per call, constant,
+//! memory, aggregate, scalar, lifecycle, and subscript mnemonic, labels a
+//! verifier finding by
 //! its reason, keeps the first failures, and counts the call
 //! fields the call ops carry: callee origins, raise edges, compile-time
 //! registers, method-call resolution, and each `call`'s operands and
@@ -76,7 +77,10 @@
 //! the scalar forms: each operator's operand and result kinds, whether a
 //! method resolves it, and its fast-math flags, and the lifecycle forms:
 //! whether each copy, move, and drop names its member, and how a copy's or
-//! a move's result type stands to its operand's.
+//! a move's result type stands to its operand's, and the subscript forms:
+//! how each subscript dispatches, raises, binds compile-time registers,
+//! returns a reference, and places a store's value, and how each storage
+//! destroy addresses its element and names its member.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -249,7 +253,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The families every fixture has since R3049 and R3052–R3057 landed.
+/// The families every fixture has since R3049 and R3052–R3058 landed.
 const BASELINE: &[&str] = &[
     "region",
     "calls",
@@ -258,6 +262,7 @@ const BASELINE: &[&str] = &[
     "aggregates",
     "scalar",
     "lifecycle",
+    "subscripts",
 ];
 
 const CATEGORIES: &[(&str, &str)] = &[
@@ -1104,6 +1109,16 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
             &counted,
             "lifecycle_facts",
             "Lifecycle forms",
+            |_| {
+                const NONE: &Vec<String> = &Vec::new();
+                NONE
+            },
+        );
+        round_trip_table(
+            &mut text,
+            &counted,
+            "subscript_facts",
+            "Subscript forms",
             |_| {
                 const NONE: &Vec<String> = &Vec::new();
                 NONE
@@ -2240,6 +2255,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     count_aggregate_facts(census, program);
     count_scalar_facts(census, program);
     count_lifecycle_facts(census, program);
+    count_subscript_facts(census, program);
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
@@ -2280,7 +2296,13 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
             let mnemonic = instruction_mnemonic(instruction);
             if matches!(
                 family_of(mnemonic),
-                "calls" | "constants" | "memory" | "aggregates" | "scalar" | "lifecycle"
+                "calls"
+                    | "constants"
+                    | "memory"
+                    | "aggregates"
+                    | "scalar"
+                    | "lifecycle"
+                    | "subscripts"
             ) {
                 census.add("call_round_trip", format!("{label}: {mnemonic}"));
             }
@@ -2629,6 +2651,112 @@ fn count_lifecycle_facts(census: &mut Census, program: &MirProgram) {
                 _ => continue,
             };
             census.add("lifecycle_facts", fact);
+        }
+    }
+}
+
+/// Count the shapes of `program`'s subscript ops: how each subscript
+/// dispatches (its accessor, or an intrinsic of a storage family), whether
+/// it raises, binds compile-time registers, or returns a reference at its
+/// register's type, where a store places its value, and how each storage
+/// destroy addresses its element and whether it names its destructor.
+#[cfg(feature = "pliron-dialect")]
+fn count_subscript_facts(census: &mut Census, program: &MirProgram) {
+    use mojito::mir::MirSubscriptCall;
+
+    for (_, function) in &program.functions {
+        let ty = |reg: &Reg| function.reg_types.get(&reg.0);
+        let mut facts = Vec::new();
+        let call_facts = |facts: &mut Vec<String>,
+                          mnemonic: &str,
+                          call: &MirSubscriptCall,
+                          dest: Option<&Reg>| {
+            facts.push(format!("{mnemonic} through its accessor"));
+            if call.raises.is_some() {
+                facts.push(format!("{mnemonic}: raise edge"));
+            }
+            if call
+                .param_arg_regs
+                .iter()
+                .any(|argument| argument.value.is_some())
+            {
+                facts.push(format!("{mnemonic}: compile-time register"));
+            }
+            if call.arguments.is_empty() {
+                facts.push(format!("{mnemonic}: no run-time argument"));
+            }
+            if let Some(reference) = &call.reference_result {
+                let typed = dest.and_then(ty).is_some_and(|dest| {
+                    matches!(dest.kind(), mojito::types::TyKind::Ref(found) if found == reference)
+                });
+                facts.push(format!(
+                    "{mnemonic}: reference result {}",
+                    if typed {
+                        "at its register's type"
+                    } else {
+                        "at another type"
+                    }
+                ));
+            }
+            if call.refined_bound.is_some() {
+                facts.push(format!("{mnemonic}: refined bound"));
+            }
+            if call.target.as_str().starts_with("__trait_dispatch.") {
+                facts.push(format!("{mnemonic}: trait-dispatch target"));
+            }
+        };
+        for instruction in mojito::mir::nested_instructions(&function.body) {
+            match instruction {
+                MirInstr::Index {
+                    dest,
+                    call: Some(call),
+                    ..
+                } => call_facts(&mut facts, "index.get", call, Some(dest)),
+                MirInstr::Index {
+                    intrinsic: Some(intrinsic),
+                    ..
+                } => facts.push(format!("index.get intrinsic {intrinsic:?}")),
+                MirInstr::MultiIndex {
+                    dest,
+                    call: Some(call),
+                    ..
+                } => call_facts(&mut facts, "index.multi", call, Some(dest)),
+                MirInstr::MultiSet {
+                    call, value_slot, ..
+                } => {
+                    call_facts(&mut facts, "index.multi_set", call, None);
+                    facts.push(format!(
+                        "index.multi_set: value {}",
+                        if value_slot.is_some() {
+                            "before an index"
+                        } else {
+                            "last"
+                        }
+                    ));
+                }
+                MirInstr::PointerStorageDestroy {
+                    pointer,
+                    destructor,
+                    ..
+                } => {
+                    let address = match ty(pointer).map(mojito::types::Ty::kind) {
+                        Some(mojito::types::TyKind::Ref(_)) => "through a !lit.ref",
+                        Some(kind) if kind.is_pointer() => "through a Pointer",
+                        Some(_) => "through another type",
+                        None => "untyped",
+                    };
+                    let named = if destructor.is_some() {
+                        "named"
+                    } else {
+                        "unnamed"
+                    };
+                    facts.push(format!("pointer.destroy {named} {address}"));
+                }
+                _ => {}
+            }
+        }
+        for fact in facts {
+            census.add("subscript_facts", fact);
         }
     }
 }

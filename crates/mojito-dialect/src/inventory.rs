@@ -491,6 +491,26 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`drop.reg`",
         entry: "R3057",
     },
+    DialectOp {
+        name: "mojito.index_get",
+        form: "`index.get`",
+        entry: "R3058",
+    },
+    DialectOp {
+        name: "mojito.index_multi",
+        form: "`index.multi`",
+        entry: "R3058",
+    },
+    DialectOp {
+        name: "mojito.index_multi_set",
+        form: "`index.multi_set`",
+        entry: "R3058",
+    },
+    DialectOp {
+        name: "mojito.pointer_destroy",
+        form: "`pointer.destroy`",
+        entry: "R3058",
+    },
 ];
 
 /// One registered op.
@@ -510,8 +530,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// Subscripts and compiler-private pointer storage (R3058).
-    Subscripts,
     /// `!pop.array` values (R3059).
     Arrays,
     /// Compile-time rebinds, assertions, and constructions (R3060).
@@ -531,7 +549,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Subscripts => "R3058",
             Self::Arrays => "R3059",
             Self::Params => "R3060",
             Self::Simd => "R3061",
@@ -541,8 +558,8 @@ impl Family {
 }
 
 /// The family of `instruction`: the region instructions, the calls, the
-/// constants, the memory ops, the aggregate ops, the scalar ops, and the
-/// lifecycle ops are registered.
+/// constants, the memory ops, the aggregate ops, the scalar ops, the
+/// lifecycle ops, and the subscript ops are registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -579,11 +596,11 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::Select { .. }
         | MirInstr::CopyValue { .. }
         | MirInstr::MoveValue { .. }
-        | MirInstr::Drop { .. } => Family::Registered,
-        MirInstr::Index { .. }
+        | MirInstr::Drop { .. }
+        | MirInstr::Index { .. }
         | MirInstr::MultiIndex { .. }
         | MirInstr::MultiSet { .. }
-        | MirInstr::PointerStorageDestroy { .. } => Family::Subscripts,
+        | MirInstr::PointerStorageDestroy { .. } => Family::Registered,
         MirInstr::MakeArray { .. }
         | MirInstr::ArrayRepeat { .. }
         | MirInstr::ArrayGet { .. }
@@ -807,8 +824,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("index.get", Family::Subscripts),
-            "`index.get` has no dialect op until R3058"
+            refusal("array.create", Family::Arrays),
+            "`array.create` has no dialect op until R3059"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

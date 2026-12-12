@@ -53,6 +53,14 @@
 //! ([`crate::mojito::lifecycle`]), the member each runs a
 //! `kgen.func_symbol` typed by its declaration, as a call's callee is.
 //!
+//! An `index.get`, an `index.multi`, and an `index.multi_set` are the
+//! `mojito.index_get`, `mojito.index_multi`, and `mojito.index_multi_set`
+//! gaps, their operands and results laid out as a method call's (a
+//! store's value placed among its indexes) and their checked call the
+//! `mojito_subscript_call` attribute; a `pointer.destroy` is
+//! `mojito.pointer_destroy`, its member a lifecycle op's
+//! ([`crate::mojito::subscript`]).
+//!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
@@ -76,7 +84,7 @@ use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
 use mojito_mir::mir::{
     Const, ErrorSlot, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction, MirInstr,
-    MirProgram, MirTerm, Raises, Reg,
+    MirProgram, MirSubscriptArg, MirSubscriptCall, MirTerm, Raises, Reg, store_operands,
 };
 use mojito_types::mlir::{CmpPredicate, PopOp};
 use mojito_types::origin::CallableEnvironment;
@@ -125,6 +133,10 @@ use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::{PointerConvertOp, StackAllocationAttr};
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
+use crate::mojito::subscript::{
+    IndexGetOp, IndexMultiOp, IndexMultiSetOp, PointerDestroyOp, SubscriptCallAttr,
+    SubscriptIntrinsicAttr, ValueSlotAttr,
+};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
     PayloadParamId, TryErrorSlotsAttr,
@@ -428,7 +440,7 @@ impl BodyImport<'_, '_> {
 
     /// A call's operands, its result types, and the registers its results
     /// define: `leading` and `args`, the error slot when it raises, then
-    /// `registers`; its raise flag, when it raises, then `dest`.
+    /// `registers`; its raise flag, when it raises, then `dest`, if any.
     fn call_values(
         &self,
         ctx: &Context,
@@ -436,7 +448,7 @@ impl BodyImport<'_, '_> {
         args: &[Reg],
         raises: Option<&Raises>,
         registers: &[Reg],
-        dest: Reg,
+        dest: Option<Reg>,
     ) -> Result<(Vec<Value>, Vec<TypeHandle>, Vec<Reg>)> {
         let mut operands = self.operands(leading)?;
         operands.extend(self.operands(args)?);
@@ -446,7 +458,7 @@ impl BodyImport<'_, '_> {
             results.push(raises.flag);
         }
         operands.extend(self.operands(registers)?);
-        results.push(dest);
+        results.extend(dest);
         let types = self.types(ctx, &results)?;
         Ok((operands, types, results))
     }
@@ -708,9 +720,140 @@ fn import_instruction(
         MirInstr::CopyValue { .. } | MirInstr::MoveValue { .. } | MirInstr::Drop { .. } => {
             return import_lifecycle_instruction(ctx, body, instruction);
         }
+        MirInstr::Index { .. }
+        | MirInstr::MultiIndex { .. }
+        | MirInstr::MultiSet { .. }
+        | MirInstr::PointerStorageDestroy { .. } => {
+            return import_subscript_instruction(ctx, body, instruction);
+        }
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, results)
+}
+
+/// The op standing for the subscript-family `instruction`
+/// ([`crate::mojito::subscript`]): a subscript's operands and results laid
+/// out as a call's, its checked call the `mojito_subscript_call` gap, and
+/// a storage destroy's member a `kgen.func_symbol` of its declared
+/// signature, as a lifecycle op's is.
+fn import_subscript_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let name = body.name;
+    let (op, results) = match instruction {
+        MirInstr::Index {
+            dest,
+            base,
+            index,
+            call,
+            intrinsic,
+        } => {
+            let (gap, registers) = subscript_gap(ctx, body, call.as_deref())?;
+            let raises = call.as_ref().and_then(|call| call.raises.as_ref());
+            let (operands, types, results) =
+                body.call_values(ctx, &[*base], &[*index], raises, &registers, Some(*dest))?;
+            let intrinsic = intrinsic.map(SubscriptIntrinsicAttr::import);
+            let op = IndexGetOp::new(ctx, gap, intrinsic, operands, types).get_operation();
+            (op, results)
+        }
+        MirInstr::MultiIndex {
+            dest,
+            object,
+            args,
+            call,
+        } => {
+            let Some(call) = call else {
+                return input_err_noloc!(
+                    "`{name}` holds an `index.multi` without its checked call, which MIR's verifier rejects"
+                );
+            };
+            let (Some(gap), registers) = subscript_gap(ctx, body, Some(call))? else {
+                return input_err_noloc!("`{name}`'s `index.multi` carries its checked call");
+            };
+            let indexes: Vec<Reg> = args
+                .iter()
+                .map(|MirSubscriptArg::Index(reg)| *reg)
+                .collect();
+            let (operands, types, results) = body.call_values(
+                ctx,
+                &[*object],
+                &indexes,
+                call.raises.as_ref(),
+                &registers,
+                Some(*dest),
+            )?;
+            let op = IndexMultiOp::new(ctx, gap, operands, types).get_operation();
+            (op, results)
+        }
+        MirInstr::MultiSet {
+            receiver,
+            args,
+            value,
+            call,
+            value_slot,
+        } => {
+            let (Some(gap), registers) = subscript_gap(ctx, body, Some(call))? else {
+                return input_err_noloc!("`{name}`'s `index.multi_set` carries its checked call");
+            };
+            let indexes = args
+                .iter()
+                .map(|MirSubscriptArg::Index(reg)| *reg)
+                .collect();
+            let placed = store_operands(indexes, *value, *value_slot);
+            let (operands, types, results) = body.call_values(
+                ctx,
+                &[*receiver],
+                &placed,
+                call.raises.as_ref(),
+                &registers,
+                None,
+            )?;
+            let value_slot = value_slot
+                .map(|slot| {
+                    u32::try_from(slot).map_or_else(
+                        |_| input_err_noloc!("`{name}`'s store value slot fits a `u32`"),
+                        |slot| Ok(ValueSlotAttr { slot }),
+                    )
+                })
+                .transpose()?;
+            let op = IndexMultiSetOp::new(ctx, gap, value_slot, operands, types).get_operation();
+            (op, results)
+        }
+        MirInstr::PointerStorageDestroy {
+            dest,
+            pointer,
+            index,
+            element,
+            destructor,
+        } => {
+            let destructor = body.member(ctx, destructor.as_ref())?;
+            let element = import_type(ctx, element)?;
+            let ty = register_type(ctx, name, body.function, *dest)?;
+            let (pointer, index) = (body.operand(*pointer)?, body.operand(*index)?);
+            let op = PointerDestroyOp::new(ctx, pointer, index, element, destructor, ty);
+            (op.get_operation(), vec![*dest])
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, &results)
+}
+
+/// The gap of a subscript's checked `call`, if any, with the compile-time
+/// registers it holds; a call recording captured-owner accesses is
+/// refused.
+fn subscript_gap(
+    ctx: &Context,
+    body: &BodyImport<'_, '_>,
+    call: Option<&MirSubscriptCall>,
+) -> Result<(Option<SubscriptCallAttr>, Vec<Reg>)> {
+    let Some(call) = call else {
+        return Ok((None, Vec::new()));
+    };
+    body.refuse_captures(&call.capture_accesses)?;
+    let (gap, registers) = SubscriptCallAttr::import(ctx, call)?;
+    Ok((Some(gap), registers))
 }
 
 /// The op standing for the lifecycle-family `instruction`: a copy's or a
@@ -1283,7 +1426,7 @@ fn import_call(
                 param_args,
             };
             let (operands, types, results) =
-                body.call_values(ctx, &[], args, raises.as_ref(), &registers, *dest)?;
+                body.call_values(ctx, &[], args, raises.as_ref(), &registers, Some(*dest))?;
             let op = CallOp::new(ctx, callee, gap, operands, types).get_operation();
             (op, results)
         }
@@ -1310,8 +1453,14 @@ fn import_call(
                 spread: import_spread(*spread)?,
                 param_args,
             };
-            let (operands, types, results) =
-                body.call_values(ctx, &[*callee], args, raises.as_ref(), &registers, *dest)?;
+            let (operands, types, results) = body.call_values(
+                ctx,
+                &[*callee],
+                args,
+                raises.as_ref(),
+                &registers,
+                Some(*dest),
+            )?;
             let op = CallIndirectOp::new(ctx, gap, operands, types).get_operation();
             (op, results)
         }
@@ -1358,8 +1507,14 @@ fn import_call(
                 refined_bound: OptionalBound::import(refined_bound.as_deref()),
                 param_args,
             };
-            let (operands, types, results) =
-                body.call_values(ctx, &[*recv], args, raises.as_ref(), &registers, *dest)?;
+            let (operands, types, results) = body.call_values(
+                ctx,
+                &[*recv],
+                args,
+                raises.as_ref(),
+                &registers,
+                Some(*dest),
+            )?;
             let op = CallMethodOp::new(ctx, gap, operands, types).get_operation();
             (op, results)
         }

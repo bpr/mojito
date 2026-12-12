@@ -923,24 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3058 MIR's subscript and pointer-storage ops have no dialect ops**
-
-  `index.get`, `index.multi`, `index.multi_set`, and `pointer.destroy` have
-  no upstream op, and 847 fixtures hold one.
-  - Upstream calls `__getitem__` and `__setitem__`, so the subscripts are
-    `mojito.index.get` (437 in 127 fixtures), `mojito.index.multi` (96 in
-    34), and `mojito.index.multi_set` (170 in 62).
-  - `pointer.destroy` (3651 in 798) destroys an element of compiler-private
-    `Pointer` storage, where upstream's `destroy_pointee` is a library body.
-    It is `mojito.pointer.destroy`.
-  - Each carries its checked call (`MirSubscriptCall`) as attributes, and
-    gets malformed-op diagnostic tests.
-  - `index.get` (97 edges in 48 fixtures) and `index.multi` (13 in 3)
-    raise; their ops implement R3052's `RaiseEdgeInterface`
-    (`crates/mojito-dialect/src/kgen/call.rs`), as the call ops do.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3059 MIR's array ops have no dialect ops**
 
   `!pop.array` values are built and read in 521 fixtures.
@@ -1006,6 +988,10 @@ never this one, unless the round trip cannot pass without it.
     by a `store_to_mem` (`dialect_census --calls`), among them
     `assets/ok/reflection_field_name_materialize.mojo` and
     `assets/ok/list_reflected_fields.mojo`.
+  - Probe: with the subscript ops, `dialect_census --round-trip` fails
+    the whole program on this rule in
+    `assets/ok/reflected_names_static_string.mojo` and
+    `assets/ok/template_served_body_call_into_overload_family.mojo`.
   - Lever: find how the pin materializes such a list (its `--emit
     mlir` of the probe fixtures), then either type the constant at the
     list and convert explicitly, or give it the `Array` value upstream's
