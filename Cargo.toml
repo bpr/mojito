@@ -115,6 +115,11 @@ backend-pliron = [
     "dep:object",
     "dep:sha2",
 ]
+# Pliron dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`
+# (crates/mojito-dialect), the step 2 shadow beside MIR. LLVM-free: it pulls
+# in `pliron` but never `pliron-llvm`, and stays out of the default graph.
+# See docs/notes/hlcf-dialect.md.
+pliron-dialect = ["dep:mojito-dialect"]
 
 [dependencies]
 # Direct llvm-sys (same 231/LLVM-23.1 pin pliron-llvm resolves) powers the
@@ -126,6 +131,7 @@ mojito-checked = { path = "crates/mojito-checked" }
 mojito-checker = { path = "crates/mojito-checker" }
 mojito-common = { path = "crates/mojito-common" }
 mojito-comptime = { path = "crates/mojito-comptime" }
+mojito-dialect = { path = "crates/mojito-dialect", optional = true }
 mojito-hir = { path = "crates/mojito-hir" }
 mojito-lexer = { path = "crates/mojito-lexer" }
 mojito-mir = { path = "crates/mojito-mir" }

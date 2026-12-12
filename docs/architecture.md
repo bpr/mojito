@@ -40,7 +40,13 @@ elaborator owns its interpreter (what a compile-time `print` writes is the
 elaboration's output, `SpecializedProgram::compile_time_output`, which the
 CLI prints before a run's output or at compile time and an executable never
 prints), and `mojito-comptime` sits above the
-checker because it elaborates the program the check consumes. `crates/mojito-runtime` remains the
+checker because it elaborates the program the check consumes. `mojito-dialect`
+(feature `pliron-dialect`) sits directly above `mojito-mir` and may depend
+on `mojito-types`, `mojito-checked`, and `mojito-mir` alone: it holds the Pliron
+dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`, the step 2
+shadow of [`docs/pliron-future.md`](pliron-future.md), and needs `pliron`
+but never LLVM, so nothing in the pipeline reaches it
+([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). `crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.
 `mojito-checked` also owns the checked declaration metadata MIR carries
 (`declaration`: `StructDeclaration` and `FunctionDeclaration`, which `mir`
@@ -742,8 +748,13 @@ Dialect policy: lower directly to Pliron's LLVM dialect, and introduce a
 narrow `mojito` Pliron dialect only for demonstrated needs such as runtime
 calls, checked traps, explicit error propagation, target-independent
 aggregate constants, or lifecycle normalization. Do not reproduce the MIR
-schema as a second operation set. That policy governs the backend as it
-exists. The `mojito.semantic`/`mojito.core`/`mojito.abi` dialects in
+schema as a second operation set, except as a migration bridge. The
+`hlcf`/`kgen`/`lit`/`pop` dialects of `crates/mojito-dialect` are that
+bridge: a shadow of `CompiledProgram::elaborated_mir` that is imported,
+verified, and exported back to byte-equal MIR text, which no phase consumes
+and which replaces nothing until a migration stage lands
+([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). That policy governs
+the backend as it exists. The `mojito.semantic`/`mojito.core`/`mojito.abi` dialects in
 `docs/pliron-backend-pivot-plan.md` would supersede it, and only a landed
 migration stage does so. Every custom operation needs textual syntax, a
 verifier, negative coverage, and a total conversion rule; LLVM

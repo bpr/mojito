@@ -831,7 +831,8 @@ native operand fix. They stand without A1.
   how fast a VM walking core operations would be.
 - **Pin rehearsal.** One of the pivot plan's two rehearsals is done
   (§Pin rehearsal). The main tree stays at `477e6b0`.
-- **Removal.** Not done. The experiment stays in the tree until the owner
-  has reviewed this record ([`docs/roadmap.md`](../roadmap.md) 1.1).
+- **Removal.** Done on 2026-09-30 (§Removal). The code survives only in
+  git, at `86a25b67a^`, where the step 2 dialects
+  ([`hlcf-dialect.md`](hlcf-dialect.md)) reuse its patterns.
 - **Broad gates.** The full suites, the corpus, the conformance sweeps, and
   the heavy Pliron lane were not run in this task.

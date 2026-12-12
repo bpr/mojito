@@ -1,0 +1,74 @@
+//! Pliron dialects shaped like upstream Mojo's `hlcf`, `kgen`, `lit`, and
+//! `pop`, plus a `mojito` dialect for the MIR forms no upstream op names.
+//! They are step 2 of `docs/pliron-future.md`: a shadow beside
+//! `CompiledProgram::elaborated_mir`, checked by round trip, and the one
+//! migration bridge `docs/architecture.md` admits as a second MIR operation
+//! set. Decisions and exit criteria: `docs/notes/hlcf-dialect.md`.
+//!
+//! The crate never depends on LLVM; the root reaches it only through the
+//! `pliron-dialect` feature.
+
+use pliron::context::Context;
+use pliron::dialect::{Dialect, DialectName};
+use pliron::result::Result;
+
+/// Upstream's high-level control flow: structured regions (`hlcf.if`,
+/// `hlcf.loop`, `hlcf.match`, `hlcf.comptime.if`, `hlcf.comptime.for`).
+pub const HLCF: &str = "hlcf";
+/// Upstream's parameter and generator layer (`kgen.param`, `kgen.call`,
+/// `kgen.struct.gep`, parameter-expression attributes).
+pub const KGEN: &str = "kgen";
+/// Upstream's language layer: references, origins, and conventions
+/// (`lit.ref`, `lit.try`, `lit.call`).
+pub const LIT: &str = "lit";
+/// Upstream's primitive operations: scalars, SIMD, memory (`pop.load`,
+/// `pop.select`, `pop.stack_allocation`).
+pub const POP: &str = "pop";
+/// MIR forms with no upstream op. Each one is a gap the census in
+/// `docs/notes/hlcf-dialect.md` lists.
+pub const MOJITO: &str = "mojito";
+
+/// Every dialect `register` adds, in registration order.
+pub const DIALECTS: [&str; 5] = [HLCF, KGEN, LIT, POP, MOJITO];
+
+/// Register every dialect in `DIALECTS` with `ctx`. Registering again is a
+/// no-op, as Pliron's `Dialect::register` is.
+pub fn register(ctx: &mut Context) -> Result<()> {
+    for name in DIALECTS {
+        Dialect::register(ctx, &DialectName::try_new(name)?);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pliron::parsable::{Parsable, parse_from_str};
+
+    fn registered(ctx: &mut Context, name: &str) -> bool {
+        parse_from_str(DialectName::parser(()), ctx, name).is_ok()
+    }
+
+    #[test]
+    fn register_adds_every_dialect() {
+        let mut ctx = Context::new();
+        for name in DIALECTS {
+            assert!(!registered(&mut ctx, name), "{name} before register");
+        }
+        register(&mut ctx).unwrap();
+        for name in DIALECTS {
+            assert!(registered(&mut ctx, name), "{name} after register");
+        }
+    }
+
+    #[test]
+    fn register_twice_is_a_no_op() {
+        let mut ctx = Context::new();
+        register(&mut ctx).unwrap();
+        register(&mut ctx).unwrap();
+        for name in DIALECTS {
+            assert!(registered(&mut ctx, name), "{name} after a second register");
+        }
+        assert!(!registered(&mut ctx, "mojito_unregistered"));
+    }
+}

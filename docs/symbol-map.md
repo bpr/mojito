@@ -2693,6 +2693,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `RetKind`), and `backend/pliron/capability.rs` (the generated capability
   matrix behind `conformance/pliron-capability.tsv`, pinned against the
   textual-MIR schema vocabulary).
+- `crates/mojito-dialect` (feature `pliron-dialect`, re-exported as
+  `mojito::dialect`; LLVM-free) owns the Pliron dialects shaped like
+  upstream's, the step 2 shadow beside `CompiledProgram::elaborated_mir`
+  (`docs/notes/hlcf-dialect.md`): `register` adds the `hlcf`, `kgen`, `lit`,
+  `pop`, and `mojito` dialects (`DIALECTS`, one `&str` constant each) to a
+  Pliron `Context`. They hold no ops, types, or attributes yet; the
+  `dialect` track of `docs/roadmap.md` stages them.
 - `machine/` owns the register VM, `backend::VmBackend`
   (`docs/vm-memory-plan.md`): concrete MIR over an emulated byte address
   space at the native layout, for programs and compile-time applications

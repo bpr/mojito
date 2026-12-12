@@ -4089,6 +4089,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- A new LLVM-free crate, `mojito-dialect`, reached only through the root
+  `pliron-dialect` feature, registers empty Pliron dialects shaped like
+  upstream's `hlcf`, `kgen`, `lit`, and `pop`, plus a `mojito` dialect for
+  MIR forms no upstream op names. It is the scaffold of step 2 of
+  `docs/pliron-future.md`, whose decisions and exit criteria are in
+  `docs/notes/hlcf-dialect.md`; the default build stays free of Pliron.
+
 - `@__transparent_wrapper` is accepted on a struct of one field that
   conforms to `RegisterPassable` unconditionally, with the pin's texts
   when either rule is broken, and the bundled `SIMD`, `Bool`, `DType`,

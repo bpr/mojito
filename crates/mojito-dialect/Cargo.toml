@@ -1,0 +1,17 @@
+[package]
+name = "mojito-dialect"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# LLVM-free: `pliron` alone, never `pliron-llvm`. Reached from the root only
+# through the optional `pliron-dialect` feature, so the default graph keeps
+# no Pliron (tests/backend_isolation_test.rs). Its other edges are
+# `mojito-types`, `mojito-checked`, and `mojito-mir`, each added by the slice
+# that first uses it (docs/notes/hlcf-dialect.md, decision 1).
+[dependencies]
+pliron = "0.20.0"
+
+[lints]
+workspace = true

@@ -61,8 +61,10 @@ scheduled.
   text (`operation_hash`). The focused lane, rerun with a hash instead of
   the per-compile round trip, passes: Gate ×64 1.09, `stdlib_heavy` 1.02
   ([`docs/notes/pliron-a1.md`](notes/pliron-a1.md), "Focused lane rerun").
-  The bridge's retry condition is met; a new bridge would be the
-  `hlcf`-shaped dialect of `docs/pliron-future.md`'s step 2.
+  The bridge's retry condition is met, and the new bridge is the
+  `hlcf`-shaped dialect of `docs/pliron-future.md`'s step 2, scheduled in
+  the roadmap's `dialect` track (`crates/mojito-dialect`,
+  [`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)).
 
 ### Mapping patterns
 

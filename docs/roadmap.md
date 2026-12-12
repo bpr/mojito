@@ -914,32 +914,8 @@ Step 2 of `docs/pliron-future.md`: Pliron dialects shaped like upstream's
 `hlcf`, `kgen`, `lit`, and `pop`, built from `CompiledProgram::elaborated_mir`
 as a shadow beside MIR and checked by round trip. The plan is
 `/home/bpr/claude/plans/mojito/hlcf-dialect-plan.md`. The decisions and exit
-criteria go in `docs/notes/hlcf-dialect.md` (R3044).
-
-- [ ] **R3044 No crate holds Pliron dialects for MIR**
-
-  Step 2 needs an LLVM-free crate for the dialects, and its decisions are
-  written down nowhere.
-  - Add `crates/mojito-dialect`. It depends on `pliron = "0.20.0"`,
-    `mojito-types`, `mojito-checked`, and `mojito-mir`.
-  - Make it optional, reached only through a new root feature
-    `pliron-dialect`. `tests/backend_isolation_test.rs` must stay green.
-  - Add its line to the AGENTS.md crate list directly after `mojito-mir`,
-    and update `docs/architecture.md` §Workspace Layout and
-    `docs/symbol-map.md`.
-  - `register(ctx)` registers five empty dialects: `hlcf`, `kgen`, `lit`,
-    `pop`, and `mojito` (MIR forms with no upstream op).
-  - Write `docs/notes/hlcf-dialect.md` with the plan's decisions and exit
-    criteria, and link it from step 2 of `docs/pliron-future.md`.
-  - `docs/architecture.md:741-748` forbids a second MIR operation set
-    except as a migration bridge. Say there that this is that bridge.
-  - Fix stale Pliron text: `docs/notes/pliron-a1.md:832-834` ("Removal.
-    Not done"), `docs/pliron-future.md:321` ("0.17 behind a git pin"), its
-    compile-time bullet at `:329-334`, and the NO decision at
-    `docs/pliron-backend-pivot-plan.md:5-12`, which should point to the
-    reopening.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
+LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
 
 - [ ] **R3045 Nothing counts which MIR forms the dialects must cover**
 
@@ -971,6 +947,8 @@ criteria go in `docs/notes/hlcf-dialect.md` (R3044).
     `docs/notes/param-expr-attributes.md` §Re-homing into a parametric
     dialect lays out.
   - Export rebuilds without folding (A1 finding 8).
+  - Add the `mojito-types` dependency to `crates/mojito-dialect`, which the
+    scaffold left out until a slice used it.
   - Tests: every kind round-trips, equal expressions share one key, a
     cross-context clone re-interns, and print and parse agree.
   - Depends on R3044.
@@ -1005,6 +983,9 @@ criteria go in `docs/notes/hlcf-dialect.md` (R3044).
     require `operation_hash` (`IGNORE_LOC_NAMES`) equal across
     `clone_operation_into_context`.
   - Green on `benchmarks/compile/empty.mojo`.
+  - Add the `mojito-mir` and `mojito-checked` dependencies to
+    `crates/mojito-dialect`, which the scaffold left out until a slice used
+    them.
   - Depends on R3045 (the SSA precondition) and R3047.
   - Model: Fable, Planned.
 

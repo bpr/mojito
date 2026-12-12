@@ -9,7 +9,22 @@ corpus, but its shadow exceeds the compile-time budget on the predeclared
 stress row, 1.62 times against a limit of 1.20
 ([`docs/notes/pliron-a1.md`](notes/pliron-a1.md),
 [`docs/non-goals.md`](non-goals.md)). The rest of this document is the plan
-as it stood, kept for the conditions that would reopen it. Pliron is capable enough to become Mojito's required IR framework
+as it stood, kept for the conditions that would reopen it.
+
+**Reopened, 2026-11-09 and 2026-12-11.** The investigation reopened once
+the architecture was largely Mojo-shaped
+([`docs/pliron-future.md`](pliron-future.md), "Direction"), and the
+condition that failed no longer holds: with one `operation_hash` in place
+of the per-compile canonical-text round trip, A1's focused lane passes
+(Gate ×64 1.09, `stdlib_heavy` 1.02;
+[`docs/notes/pliron-a1.md`](notes/pliron-a1.md), "Focused lane rerun"). The
+NO above stands for this plan as written, which starts below
+`CheckedProgram` at concrete MIR; the reopened work starts instead with
+step 2 of `docs/pliron-future.md`, upstream-shaped dialects over generic
+MIR ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)), and this plan's
+stages return as that document's step 5.
+
+Pliron is capable enough to become Mojito's required IR framework
 below `CheckedProgram` for Mojito's current, CPU-first scope. It is not an MLIR
 replacement in ecosystem breadth, optimizer inventory, target coverage, tooling,
 or organizational maturity, and it cannot give Mojito Mojo's heterogeneous

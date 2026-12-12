@@ -5,6 +5,8 @@ pub use mojito_checked::{checked, declaration};
 pub use mojito_checker::{checker, explicit_destroy};
 pub use mojito_common::{error, literal, timing, token};
 pub use mojito_comptime::comptime;
+#[cfg(feature = "pliron-dialect")]
+pub use mojito_dialect as dialect;
 pub use mojito_hir::hir;
 pub use mojito_lexer::lexer;
 

@@ -72,6 +72,8 @@ mojito-hir         checked-AST region-tree lowering
 mojito-native-core native target/layout/rt_abi (below the MIR waist)
 mojito-checker     semantic checking (+ explicit_destroy)
 mojito-mir         MIR lowering, verifier, textual round-trip
+mojito-dialect     Pliron dialects shaped like upstream's (feature
+                   `pliron-dialect`; LLVM-free shadow beside MIR)
 mojito-analysis    ownership/liveness + drop elaboration
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;

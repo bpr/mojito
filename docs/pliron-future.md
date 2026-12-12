@@ -51,7 +51,12 @@ starts there, in this order:
    The corpus aggregate A1 did not measure remains.
 2. An `hlcf`-shaped dialect from MIR's region ops and the uniqued
    parameter-expression attribute ([`docs/notes/param-expr-attributes.md`](notes/param-expr-attributes.md)),
-   as a shadow beside MIR checked by round trip.
+   as a shadow beside MIR checked by round trip. Its decisions, exit
+   criteria, and slices are in
+   [`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md), its slices in the
+   roadmap's `dialect` track, and its code in the LLVM-free
+   `crates/mojito-dialect` (feature `pliron-dialect`), which registers the
+   empty `hlcf`, `kgen`, `lit`, `pop`, and `mojito` dialects (2026-12-11).
 3. Declarative legality (a conversion target and an
    `unrealized_conversion_cast`) and the build-time definition generator
    described under "Defining the dialects".
@@ -318,20 +323,26 @@ loop changes.
 - **Artifact text.** `docs/notes/pliron-stage0.md` finding 2 records that
   Pliron's parse-then-print is not a fixpoint without name erasure. Mojito's
   lossless `.mir` round trips and the `exec` verb depend on a stable text form.
-- **API churn.** Pliron is at 0.17 behind a git pin. Today that churn is
-  confined to one feature-gated crate; afterwards it touches everything.
+- **API churn.** Mojito builds against the Pliron 0.20.0 release, and a fix
+  it needs before a release carries it comes from the owner's checkout
+  (see "Pliron-side work"). Today that churn is confined to two
+  feature-gated crates, `mojito-pliron` and the LLVM-free
+  `mojito-dialect`; afterwards it touches everything.
 - **No stdlib compatibility gain.** Upstream's stdlib is written against the
   closed `pop`/`kgen`/`lit` ops through `__mlir_op`. Pliron clones of those
   dialects still would not let Mojito compile upstream stdlib source. Mojito
   accepts only a handful of `__mlir_type` spellings (`index`,
   `!kgen.scalar<index>`, `!kgen.type`, `!kgen.string`, and the applied
   `!kgen.param_list` and `!kgen.simd`).
-- **Compile time.** The A1 shadow, which adds a core module beside MIR and
-  round-trips its canonical text, adds 0.15 to 0.21 ms per operation of the
-  specialized closure in a release build: nothing visible on Hello World,
-  45% on `stdlib_heavy`, and 62% on a stress input of ten thousand
-  operations ([`docs/notes/pliron-a1.md`](notes/pliron-a1.md)). A pipeline
-  that replaces MIR rather than shadowing it is unmeasured.
+- **Compile time.** The A1 shadow, which adds a core module beside MIR,
+  failed its budget only because it round-tripped canonical text on every
+  compile: 45% on `stdlib_heavy` and 62% on a stress input of ten thousand
+  operations, in September. With one `operation_hash` in place of that
+  round trip it passes the focused lane, at 1.09 on Gate ×64 and 1.02 on
+  `stdlib_heavy` (2026-12-11,
+  [`docs/notes/pliron-a1.md`](notes/pliron-a1.md), "Focused lane rerun").
+  The corpus aggregate, the step 2 dialect shadow (R3051), and a pipeline
+  that replaces MIR rather than shadowing it are unmeasured.
 
 ## Corpus sweep for untaken-branch type errors
 
