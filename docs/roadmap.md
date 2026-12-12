@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3079**.
+Next free ID: **R3083**.
 
 ## Ordered Work
 
@@ -923,25 +923,20 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3049 MIR's region ops have no `hlcf` ops**
+- [ ] **R3082 An `if` in `sliced` yields a type its result does not have**
 
-  `if`, `loop`, `match`, `comptime.if`, `comptime.for`, and `try` need
-  their upstream ops: `hlcf.if`, `hlcf.loop`, `hlcf.match`,
-  `hlcf.comptime.if`, `hlcf.comptime.for`, and `lit.try`.
-  - Add their terminators too: the yields, `if.elifcond.yield`, `break`,
-    `continue`, `match.next`, `match.complete`, the comptime yields and
-    breaks, `try.yield`, `try.raise`, `error_return`, and `unreachable`.
-    `return` is `hlcf.return` already.
-  - Each ends a region of a `kgen.generator`
-    (`crates/mojito-dialect/src/kgen/ops.rs`), and import and export
-    extend `import_block` and `export_block`
-    (`crates/mojito-dialect/src/import.rs`, `export.rs`).
-  - Use Pliron 0.20.0's `RegionBranchOpInterface`,
-    `SingleBlockRegionInterface`, and `IsTerminatorInterface`.
-  - Verifiers match `crates/mojito-mir/src/mir/verify/structure.rs`, label
-    targets included. Each op gets malformed-op diagnostic tests.
-  - Depends on R3048.
-  - Model: Opus, Planned.
+  The dialect's region verifier compares the types along each edge by
+  identity, as upstream's `verifyTypesAlongEdge` does, so the round trip
+  rejects `sliced` in `assets/ok/compile_time_parameter_origin_binders.mojo`.
+  - `%r7`, the result of the `if` lowering `coefficients[:] if dtype ==
+    .float64 else coefficients[:2]`, is a `Span` whose origin is
+    `origin_place{$v419, interior(element)}`.
+  - Both arms yield a `Span` typed with `origin_static` (`%r5`, `%r6`).
+    MIR's verifier accepts this through `types_compatible`.
+  - It is the only such edge among the corpus's 105,952 region flows.
+  - Probe: `dialect_census --regions` reports no `identity mismatch` row.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3077 MIR struct declarations do not round-trip through Pliron**
 
@@ -1152,8 +1147,8 @@ never this one, unless the round trip cannot pass without it.
   Add a round-trip sweep over `assets/ok` to `tests/heavy/`, with a ratchet
   (`round_trips == N`) and zero named refusals as the target.
   - Depends on R3049, R3052, R3053, R3054, R3055, R3056, R3057, R3058,
-    R3059, R3060, R3061, R3062, R3077, R3078, and R1263 (operands no
-    instruction defines).
+    R3059, R3060, R3061, R3062, R3077, R3078, R3082, and R1263 (operands
+    no instruction defines).
   - Model: Opus, Not Planned.
 
 - [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
@@ -13181,6 +13176,51 @@ follow-ups the landed producer stages filed come last.
     holds values only.
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R3079 MIR's conditions are `Bool` values, not upstream's
+  `!kgen.scalar<bool>`**
+
+  Upstream's `hlcf.if` and `hlcf.if.elifcond.yield` take a `BoolScalar`
+  operand, and `ComptimeIfOp::verify` requires `!kgen.scalar<bool>` typed
+  conditions. MIR tests the `Bool` struct instead.
+  - Probe: every `if` (43,040) and `if.elifcond.yield` (51) in the corpus
+    tests a `Bool` register (`dialect_census --regions`).
+  - Probe: every symbolic `comptime.if` value (44,977) is a `Bool`-meta
+    parameter expression, as is a `comptime.assert` value.
+  - The dialect's `is_condition` (`crates/mojito-dialect/src/hlcf/ops.rs`)
+    accepts `Bool` and `i1` as a gap the note's §Gaps lists.
+  - Lever: lower each condition to its `_mlir_value` before the op, as
+    upstream's parser does, then drop the gap from `is_condition`.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3080 MIR labels every source loop, where upstream's are
+  unlabelled**
+
+  Upstream labels only the loops `inline-parametric` and the elaborator
+  make (`inlined_cf_scope`, `param_for_outer`). MIR labels each source
+  loop `loop<N>`, which the dialect carries as a gap label.
+  - Probe: 533 loops, 561 `break`s, and 543 `continue`s carry a numbered
+    label, and none selects a loop other than the nearest
+    (`dialect_census --regions`).
+  - Lever: `HirInstr::Loop`'s and `lower_expr/ctrl.rs::loop_label`'s
+    labels become `None`, after checking that a comprehension `try`'s
+    handler `break` still names its loop.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3081 MIR's `error_return` carries no raise flag**
+
+  Upstream's `emitRaise` builds `lit.error_return %true`, and `LowerLIT`
+  makes it `hlcf.return %true`. MIR leaves the flag implicit, so the
+  dialect's `lit.error_return` takes no operand.
+  - Probe: 657 `error_return`s in 210 fixtures, all in raising bodies
+    (`dialect_census --regions`).
+  - Lever: give `MirTerm::ErrorReturn` the flag's register, as a call's
+    raise edge carries its flag result, then give the op upstream's
+    operand.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*
 

@@ -1,9 +1,11 @@
-//! Upstream LIT's attributes and types.
+//! Upstream LIT's attributes, types, and `try` ops.
 //!
 //! The origin attributes ([`origin`]) and a function type's origin metadata
 //! ([`signature`]) are `LITAttrs.td`'s. Nominal structs, traits, metatypes,
-//! origins, and references ([`types`]) are `LITTypes.td`'s.
+//! origins, and references ([`types`]) are `LITTypes.td`'s. `lit.try` and
+//! its terminators ([`ops`]) are `LITOps.td`'s.
 
+pub mod ops;
 pub mod origin;
 pub mod signature;
 pub mod types;

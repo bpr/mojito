@@ -42,6 +42,15 @@
 //! `--round-trip`, in the same build, runs the whole-program round trip
 //! (`mojito_dialect::round_trip`) per fixture and counts each outcome: a
 //! round trip, or the refusal, with symbols elided.
+//!
+//! `--regions`, in the same build, walks every region edge of every body
+//! as `verify/structure.rs` resolves it and compares each value's type with
+//! the type it defines by imported Pliron handle, upstream's
+//! `verifyTypesAlongEdge` identity, which the `hlcf` and `lit` region ops
+//! check. It counts the edges and flows, the flows whose types differ, the
+//! terminators that leave more than their own region, the loop labels,
+//! the `comptime if` values, and the `try` shapes, and keeps the first
+//! mismatches.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -214,7 +223,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The family every fixture is assumed to have once R3049 lands.
+/// The family every fixture has since R3049 landed.
 const BASELINE: &str = "region";
 
 const CATEGORIES: &[(&str, &str)] = &[
@@ -243,6 +252,9 @@ static PROBE_DECLS: AtomicBool = AtomicBool::new(false);
 
 /// Whether `--round-trip` asked for the whole-program round trip.
 static PROBE_PROGRAMS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `--regions` asked for the region-edge census.
+static PROBE_REGIONS: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
     match run() {
@@ -274,6 +286,8 @@ struct Census {
     decl_failures: Vec<String>,
     /// The first failures of the `--round-trip` round trip.
     program_failures: Vec<String>,
+    /// The first region flows whose types differ by identity.
+    region_failures: Vec<String>,
 }
 
 impl Census {
@@ -334,6 +348,10 @@ fn run() -> Result<(), String> {
             "--round-trip" => {
                 return Err("--round-trip needs the `pliron-dialect` feature".into());
             }
+            "--regions" if cfg!(feature = "pliron-dialect") => {
+                PROBE_REGIONS.store(true, Ordering::Relaxed);
+            }
+            "--regions" => return Err("--regions needs the `pliron-dialect` feature".into()),
             path => roots.push(PathBuf::from(path)),
         }
     }
@@ -412,6 +430,7 @@ fn census_path(path: &Path) -> Outcome {
                 round_trip_decls(&mut census, compiled.elaborated_mir());
                 round_trip_headers(&mut census, &compiled);
                 round_trip_program(&mut census, &compiled);
+                census_regions(&mut census, path, compiled.elaborated_mir());
                 census
             })
             .map_err(|error| error.to_string())
@@ -997,6 +1016,15 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
             |census| &census.program_failures,
         );
     }
+    if PROBE_REGIONS.load(Ordering::Relaxed) {
+        round_trip_table(
+            &mut text,
+            &counted,
+            "region_edges",
+            "Region edges",
+            |census| &census.region_failures,
+        );
+    }
     text
 }
 
@@ -1511,6 +1539,497 @@ fn round_trip_program(census: &mut Census, compiled: &mojito::CompiledProgram) {
 
 #[cfg(not(feature = "pliron-dialect"))]
 fn round_trip_program(_: &mut Census, _: &mojito::CompiledProgram) {}
+
+/// Walk every region edge of `program`'s bodies for `--regions`.
+#[cfg(feature = "pliron-dialect")]
+fn census_regions(census: &mut Census, path: &Path, program: &MirProgram) {
+    if !PROBE_REGIONS.load(Ordering::Relaxed) {
+        return;
+    }
+    let fixture = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    for (name, function) in &program.functions {
+        let mut ctx = mojito::dialect::pliron::context::Context::new();
+        if mojito::dialect::register(&mut ctx).is_err() {
+            census.add("region_edges", "register failed");
+            continue;
+        }
+        let declared_raises = program
+            .declarations
+            .functions
+            .iter()
+            .find(|declaration| declaration.lowered_name == *name)
+            .map(|declaration| declaration.raises);
+        let mut walk = RegionWalk {
+            declared_raises,
+            census: &mut *census,
+            ctx,
+            fixture: &fixture,
+            name,
+            function,
+            stack: Vec::new(),
+        };
+        walk.block(&function.body);
+    }
+}
+
+#[cfg(not(feature = "pliron-dialect"))]
+fn census_regions(_: &mut Census, _: &Path, _: &MirProgram) {}
+
+/// The region a `--regions` walk is in, with what its edges define.
+#[cfg(feature = "pliron-dialect")]
+#[derive(Clone)]
+enum RegionScope {
+    IfArm(Vec<Reg>),
+    ElifCond {
+        then_args: Vec<Reg>,
+        next_args: Vec<Reg>,
+    },
+    Loop {
+        label: Option<mojito::mir::LoopLabel>,
+        args: Vec<Reg>,
+        results: Vec<Reg>,
+    },
+    ComptimeIfArm(Vec<Reg>),
+    ComptimeForBody {
+        args: Vec<Reg>,
+        results: Vec<Reg>,
+    },
+    ComptimeForElse,
+    MatchCase {
+        next_args: Vec<Reg>,
+        results: Vec<Reg>,
+    },
+    MatchElse(Vec<Reg>),
+    TryBody {
+        label: u32,
+        handlers: Vec<Vec<Reg>>,
+        completes: Vec<Reg>,
+    },
+    TryPart(Vec<Reg>),
+}
+
+/// One body's `--regions` walk.
+#[cfg(feature = "pliron-dialect")]
+struct RegionWalk<'a> {
+    /// Whether the body's declaration raises; `None` without one.
+    declared_raises: Option<bool>,
+    census: &'a mut Census,
+    ctx: mojito::dialect::pliron::context::Context,
+    fixture: &'a str,
+    name: &'a str,
+    function: &'a MirFunction,
+    stack: Vec<RegionScope>,
+}
+
+#[cfg(feature = "pliron-dialect")]
+impl RegionWalk<'_> {
+    fn add(&mut self, kind: impl Into<String>) {
+        self.census.add("region_edges", kind);
+    }
+
+    /// One edge of kind `what`: `values` define `targets`.
+    fn edge(&mut self, what: &str, values: &[Reg], targets: &[Reg]) {
+        use mojito::dialect::types::import_type;
+        self.add(format!("edge: {what}"));
+        if values.len() != targets.len() {
+            self.add(format!("count mismatch: {what}"));
+            return;
+        }
+        for (value, target) in values.iter().zip(targets) {
+            self.add("flow");
+            let types = &self.function.reg_types;
+            let (Some(found), Some(expected)) = (types.get(&value.0), types.get(&target.0)) else {
+                self.add(format!("untyped flow: {what}"));
+                continue;
+            };
+            match (
+                import_type(&self.ctx, found),
+                import_type(&self.ctx, expected),
+            ) {
+                (Ok(found_handle), Ok(expected_handle)) if found_handle != expected_handle => {
+                    self.add(format!("identity mismatch: {what}"));
+                    if self.census.region_failures.len() < 3 {
+                        self.census.region_failures.push(format!(
+                            "{} `{}`: %r{} {found} for %r{} {expected}",
+                            self.fixture, self.name, value.0, target.0
+                        ));
+                    }
+                }
+                (Ok(_), Ok(_)) => {}
+                _ => self.add(format!("import refused: {what}")),
+            }
+        }
+    }
+
+    /// Count the registers `regs` of an `op` that record no type.
+    fn typed(&mut self, op: &str, regs: &[Reg]) {
+        for reg in regs {
+            if !self.function.reg_types.contains_key(&reg.0) {
+                self.add(format!("untyped register: {op}"));
+            }
+        }
+    }
+
+    fn label(&mut self, what: &str, label: Option<mojito::mir::LoopLabel>) {
+        use mojito::mir::LoopLabel;
+        let kind = match label {
+            None => "unlabelled",
+            Some(LoopLabel::INLINED_CF_SCOPE) => "inlined_cf_scope",
+            Some(LoopLabel::PARAM_FOR_OUTER) => "param_for_outer",
+            Some(_) => "numbered",
+        };
+        self.add(format!("label: {what} {kind}"));
+    }
+
+    /// Whether the scope at `index` is the innermost one.
+    fn locality(&self, index: usize) -> &'static str {
+        if index + 1 == self.stack.len() {
+            "local"
+        } else {
+            "non-local"
+        }
+    }
+
+    fn region(&mut self, scope: RegionScope, block: &MirBlock) {
+        self.stack.push(scope);
+        self.block(block);
+        self.stack.pop();
+    }
+
+    fn block(&mut self, block: &MirBlock) {
+        for instruction in &block.instrs {
+            self.instruction(instruction);
+        }
+        self.terminator(&block.term);
+    }
+
+    fn instruction(&mut self, instruction: &MirInstr) {
+        match instruction {
+            MirInstr::If {
+                results,
+                then,
+                elifs,
+                else_args,
+                orelse,
+                ..
+            } => {
+                self.typed("if", results);
+                self.typed("if", else_args);
+                let entered = elifs.first().map_or(else_args, |elif| &elif.cond_args);
+                self.edge("if entry", &[], entered);
+                self.region(RegionScope::IfArm(results.clone()), then);
+                for (index, elif) in elifs.iter().enumerate() {
+                    self.typed("if", &elif.cond_args);
+                    self.typed("if", &elif.then_args);
+                    let next_args = elifs
+                        .get(index + 1)
+                        .map_or(else_args, |next| &next.cond_args)
+                        .clone();
+                    let scope = RegionScope::ElifCond {
+                        then_args: elif.then_args.clone(),
+                        next_args,
+                    };
+                    self.region(scope, &elif.cond);
+                    self.region(RegionScope::IfArm(results.clone()), &elif.then);
+                }
+                self.region(RegionScope::IfArm(results.clone()), orelse);
+            }
+            MirInstr::Loop {
+                label,
+                operands,
+                args,
+                results,
+                body,
+            } => {
+                self.typed("loop", args);
+                self.typed("loop", results);
+                self.label("loop", *label);
+                self.edge("loop entry", operands, args);
+                let scope = RegionScope::Loop {
+                    label: *label,
+                    args: args.clone(),
+                    results: results.clone(),
+                };
+                self.region(scope, body);
+            }
+            MirInstr::ComptimeIf {
+                results,
+                values,
+                arms,
+                orelse,
+            } => {
+                self.typed("comptime.if", results);
+                for value in values {
+                    let kind = match value {
+                        Const::Bool(_) => "Bool",
+                        Const::Param(expr) if matches!(expr.kind(), ParamKind::Constant(_)) => {
+                            "closed Param"
+                        }
+                        Const::Param(_) => "Param",
+                        _ => "other",
+                    };
+                    self.add(format!("comptime.if value: {kind}"));
+                }
+                for arm in arms.iter().chain(std::iter::once(&**orelse)) {
+                    self.region(RegionScope::ComptimeIfArm(results.clone()), arm);
+                }
+            }
+            MirInstr::ComptimeFor {
+                operands,
+                args,
+                results,
+                body,
+                orelse,
+                ..
+            } => {
+                self.typed("comptime.for", args);
+                self.typed("comptime.for", results);
+                self.edge("comptime.for entry", operands, args);
+                self.edge("comptime.for operands to results", operands, results);
+                let scope = RegionScope::ComptimeForBody {
+                    args: args.clone(),
+                    results: results.clone(),
+                };
+                self.region(scope, body);
+                self.region(RegionScope::ComptimeForElse, orelse);
+            }
+            MirInstr::Match {
+                results,
+                cases,
+                else_args,
+                orelse,
+            } => {
+                self.typed("match", results);
+                self.typed("match", else_args);
+                if let Some(first) = cases.first() {
+                    self.edge("match entry", &[], &first.args);
+                }
+                for (index, case) in cases.iter().enumerate() {
+                    self.typed("match", &case.args);
+                    let next_args = cases
+                        .get(index + 1)
+                        .map_or(else_args, |next| &next.args)
+                        .clone();
+                    let scope = RegionScope::MatchCase {
+                        next_args,
+                        results: results.clone(),
+                    };
+                    self.region(scope, &case.body);
+                }
+                self.region(RegionScope::MatchElse(results.clone()), orelse);
+            }
+            MirInstr::Try {
+                label,
+                results,
+                body,
+                handlers,
+                else_args,
+                orelse,
+            } => {
+                use mojito::mir::{ErrorSlot, MirTerm};
+                self.typed("try", results);
+                self.typed("try", else_args);
+                let shape = match orelse {
+                    None => "no else",
+                    Some(block)
+                        if block.instrs.is_empty()
+                            && matches!(&block.term, MirTerm::TryYield(values) if values == else_args) =>
+                    {
+                        "pass-through else"
+                    }
+                    Some(_) => "else",
+                };
+                self.add(format!("try: {shape}"));
+                for handler in handlers {
+                    self.typed("try", &handler.args);
+                    let slot = match handler.error {
+                        None => "none",
+                        Some(ErrorSlot::Address(_)) => "address",
+                        Some(ErrorSlot::Var(_)) => "variable",
+                    };
+                    self.add(format!("try handler error slot: {slot}"));
+                }
+                let completes = if orelse.is_some() {
+                    else_args.clone()
+                } else {
+                    results.clone()
+                };
+                let scope = RegionScope::TryBody {
+                    label: label.0,
+                    handlers: handlers
+                        .iter()
+                        .map(|handler| handler.args.clone())
+                        .collect(),
+                    completes,
+                };
+                self.region(scope, body);
+                for region in handlers
+                    .iter()
+                    .map(|handler| &handler.block)
+                    .chain(orelse.as_deref())
+                {
+                    self.region(RegionScope::TryPart(results.clone()), region);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn terminator(&mut self, terminator: &mojito::mir::MirTerm) {
+        use mojito::mir::MirTerm;
+        let innermost = self.stack.last().cloned();
+        match terminator {
+            MirTerm::Return(_) => {
+                let depth = if self.stack.is_empty() {
+                    "body"
+                } else {
+                    "nested"
+                };
+                self.add(format!("return: {depth}"));
+            }
+            MirTerm::Unreachable => {}
+            MirTerm::ErrorReturn => {
+                let raising = if self.function.raises {
+                    "raising"
+                } else {
+                    "non-raising"
+                };
+                let declared = match self.declared_raises {
+                    None => "undeclared",
+                    Some(true) => "declared raising",
+                    Some(false) => "declared non-raising",
+                };
+                self.add(format!("error_return: {raising} body, {declared}"));
+            }
+            MirTerm::Yield(values) => match innermost {
+                Some(RegionScope::IfArm(results)) => self.edge("yield", values, &results),
+                Some(RegionScope::MatchElse(results)) => {
+                    self.edge("yield (match else)", values, &results)
+                }
+                _ => self.add("misplaced: yield"),
+            },
+            MirTerm::ComptimeYield(values) => match innermost {
+                Some(RegionScope::ComptimeIfArm(results)) => {
+                    self.edge("comptime.yield", values, &results)
+                }
+                _ => self.add("misplaced: comptime.yield"),
+            },
+            MirTerm::ElifCond { values, .. } => match innermost {
+                Some(RegionScope::ElifCond {
+                    then_args,
+                    next_args,
+                }) => {
+                    self.edge("if.elifcond.yield (then)", values, &then_args);
+                    self.edge("if.elifcond.yield (next)", values, &next_args);
+                }
+                _ => self.add("misplaced: if.elifcond.yield"),
+            },
+            MirTerm::TryYield(values) => match innermost {
+                Some(RegionScope::TryBody { completes, .. }) => {
+                    self.edge("try.yield (body)", values, &completes)
+                }
+                Some(RegionScope::TryPart(results)) => {
+                    self.edge("try.yield (part)", values, &results)
+                }
+                _ => self.add("misplaced: try.yield"),
+            },
+            MirTerm::Break { label, values } | MirTerm::Continue { label, values } => {
+                let is_break = matches!(terminator, MirTerm::Break { .. });
+                let what = if is_break { "break" } else { "continue" };
+                self.label(what, *label);
+                let found = self.stack.iter().rposition(|scope| {
+                    matches!(scope, RegionScope::Loop { label: own, .. } if label.is_none() || own == label)
+                });
+                let Some(index) = found else {
+                    self.add(format!("misplaced: {what}"));
+                    return;
+                };
+                self.add(format!("{what}: {}", self.locality(index)));
+                let nearest = self
+                    .stack
+                    .iter()
+                    .rposition(|scope| matches!(scope, RegionScope::Loop { .. }));
+                if label.is_some() && nearest != Some(index) {
+                    self.add(format!("{what}: label skips a nearer loop"));
+                }
+                if let RegionScope::Loop { args, results, .. } = self.stack[index].clone() {
+                    let targets = if is_break { results } else { args };
+                    self.edge(what, values, &targets);
+                }
+            }
+            MirTerm::ComptimeBreak(values) | MirTerm::ComptimeContinue(values) => {
+                let is_break = matches!(terminator, MirTerm::ComptimeBreak(_));
+                let what = if is_break {
+                    "comptime.for.break"
+                } else {
+                    "comptime.for.continue"
+                };
+                let found = self.stack.iter().rposition(|scope| {
+                    matches!(
+                        scope,
+                        RegionScope::Loop { .. } | RegionScope::ComptimeForBody { .. }
+                    )
+                });
+                match found.map(|index| (index, self.stack[index].clone())) {
+                    Some((index, RegionScope::ComptimeForBody { args, results })) => {
+                        self.add(format!("{what}: {}", self.locality(index)));
+                        let targets = if is_break { results } else { args };
+                        self.edge(what, values, &targets);
+                    }
+                    _ => self.add(format!("misplaced: {what}")),
+                }
+            }
+            MirTerm::MatchNext(values) | MirTerm::MatchComplete(values) => {
+                let is_next = matches!(terminator, MirTerm::MatchNext(_));
+                let what = if is_next {
+                    "match.next"
+                } else {
+                    "match.complete"
+                };
+                let found = self
+                    .stack
+                    .iter()
+                    .rposition(|scope| matches!(scope, RegionScope::MatchCase { .. }));
+                match found.map(|index| (index, self.stack[index].clone())) {
+                    Some((index, RegionScope::MatchCase { next_args, results })) => {
+                        self.add(format!("{what}: {}", self.locality(index)));
+                        let targets = if is_next { next_args } else { results };
+                        self.edge(what, values, &targets);
+                    }
+                    _ => self.add(format!("misplaced: {what}")),
+                }
+            }
+            MirTerm::TryRaise {
+                label,
+                handler,
+                values,
+            } => {
+                let found = self.stack.iter().rposition(
+                    |scope| matches!(scope, RegionScope::TryBody { label: own, .. } if *own == label.0),
+                );
+                match found.map(|index| (index, self.stack[index].clone())) {
+                    Some((index, RegionScope::TryBody { handlers, .. })) => {
+                        self.add(format!("try.raise: {}", self.locality(index)));
+                        let nearest = self
+                            .stack
+                            .iter()
+                            .rposition(|scope| matches!(scope, RegionScope::TryBody { .. }));
+                        if nearest != Some(index) {
+                            self.add("try.raise: skips a nearer try");
+                        }
+                        match handlers.get(*handler as usize) {
+                            Some(args) => self.edge("try.raise", values, args),
+                            None => self.add("misplaced: try.raise handler"),
+                        }
+                    }
+                    _ => self.add("misplaced: try.raise"),
+                }
+            }
+        }
+    }
+}
 
 /// Whether `message` is the registry's refusal of a MIR form, which names
 /// the form's mnemonic and no symbol.

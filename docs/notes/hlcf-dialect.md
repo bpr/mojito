@@ -118,7 +118,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Module, functions, declarations | R3048 (landed 2026-12-11) | `kgen.generator`, `kgen.extern_generator`, and `hlcf.return`; function declarations as generator signatures; locations from MIR spans; the closed registry; the importer, exporter, and round-trip driver, green on `benchmarks/compile/empty.mojo` (§Module and functions). |
 | Struct declarations | R3077 | `lit.struct.decl`, its fields and aliases, and the witness tables. |
 | Trait declarations | R3078 | `lit.trait.decl` and its `lit.fn` requirements. |
-| Region ops | R3049 | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime.if`, `hlcf.comptime.for`, `lit.try`, and their terminators. |
+| Region ops | R3049 (landed 2026-12-11) | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, `lit.try`, and their terminators, with upstream's control-flow interfaces and verifier (§Region ops). |
+| Edge types | R3082 | The one `if` whose result type its arms do not yield (`sliced`), which the identity-typed edges reject. |
 | Plain op families | R3052–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
@@ -130,6 +131,7 @@ R3045 counted what `elaborated_mir` holds, with `examples/dialect_census.rs`:
 ```text
 cargo run --release --example dialect_census -- [--jobs N] [--tsv PATH] [PATH...]
 cargo run --release --features pliron-dialect --example dialect_census -- --params --types [...]
+cargo run --release --features pliron-dialect --example dialect_census -- --regions [...]
 ```
 
 It compiles every `.mojo` file under the paths (by default `assets/ok` and
@@ -228,7 +230,18 @@ generators hold more (§Module and functions):
   MLIR each argument its own, so a block's location fuses one per
   argument. A Pliron-side item.
 - **The link dependency.** Upstream hangs `#kgen<link.dependencies>` on
-  `lit.package`; the module carries it as `dependencies`. Two origin forms have
+  `lit.package`; the module carries it as `dependencies`.
+- **Region ops** (§Region ops). Conditions typed `Bool` or `i1`, where
+  upstream's are `!kgen.scalar<bool>` (R3079); `loop<N>` labels on source
+  loops, which upstream leaves unlabelled (R3080); `lit.error_return`
+  without its raise flag (R3081); `hlcf.comptime_for`'s
+  `mojito_next_value`, the loop variable's value over its binder, which
+  no upstream slot holds, and its `initial`, `hasNext`, and `getNextIter`
+  as parameter expressions where upstream's two functions are
+  `!kgen.generator` symbols; and `lit.try`'s `mojito_try_error_slots`,
+  each handler's error-slot register, where upstream's raise path names
+  the `__try_error__` declaration. The control-flow interfaces drop the
+  constant operands upstream passes its interpreter. Two origin forms have
 no upstream attribute
 (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -365,7 +378,8 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 
 ### Terminators
 
-`return` is `hlcf.return` (R3048); the rest are R3049's.
+`return` is `hlcf.return` (R3048); R3049 gave every other terminator its
+op (§Region ops).
 
 | Kind | Occurrences | Fixtures |
 |---|---:|---:|
@@ -800,8 +814,8 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   `SyntaxId` is not carried: the text never writes it.
 - **The registry** is two exhaustive matches, `instruction_family` and
   `terminator_family`, so a new MIR form does not compile until it is
-  placed. A form without an op is refused naming its entry (`` `if` has
-  no dialect op until R3049``), and a form `elaborated_mir`'s own bodies
+  placed. A form without an op is refused naming its entry (`` `call` has
+  no dialect op until R3052``), and a form `elaborated_mir`'s own bodies
   never hold as such. It found MIR's `INSTRUCTION_MNEMONICS` missing
   `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
 - **Refusals before text.** Import refuses an invariant error, a struct
@@ -820,6 +834,87 @@ is refused by name: 1320 on a struct declaration (R3077), 7 on a trait
 declaration (R3078), and the rest on their first instruction's family
 (612 on `const`, R3053). `tests/dialect_test.rs` pins the two green inputs
 and a refusal.
+
+## Region ops
+
+R3049 landed MIR's structured regions (`crates/mojito-dialect`:
+`hlcf::interfaces`, `hlcf::ops`, `lit::ops`, `kgen::constant`, and the
+recursive walkers in `import` and `export`). Every op name is an
+identifier after the dialect, so an upstream mnemonic's inner `.` is `_`.
+
+| Op | Upstream | MIR | Regions, in index order | Attributes |
+|---|---|---|---|---|
+| `hlcf.if` | `HLCF_IfOp` | `if` | 0 `then`, 1 `else`, then per elif its condition and its `then` | — |
+| `hlcf.loop` | `HLCF_LoopOp` | `loop` | 0 `body` | `label` |
+| `hlcf.match` | `HLCF_MatchOp` | `match` | 0 `else`, then each case | — |
+| `hlcf.comptime_if` | `HLCF_ComptimeIfOp` | `comptime.if` | each arm, then `else` | `conds` (`kgen.param_expr`s) |
+| `hlcf.comptime_for` | `HLCF_ComptimeForOp` | `comptime.for` | 0 `body`, 1 `else` | `initial`, `hasNext`, `getNextIter`, `paramDecl` (`kgen.param_decl`), `mojito_next_value` |
+| `lit.try` | `LIT_TryOp` | `try` | 0 `try`, 1 `else`, 2 `finally`, then each `except` | `label` (`try<N>`), `mojito_try_error_slots` |
+| `hlcf.yield`, `hlcf.if_elifcond_yield`, `hlcf.break`, `hlcf.continue`, `hlcf.match_next`, `hlcf.match_complete`, `hlcf.comptime_yield`, `hlcf.comptime_for_break`, `hlcf.comptime_for_continue`, `hlcf.unreachable` | the `HLCF_` terminators | the terminators of the same names | — | `label` on `break` and `continue` |
+| `lit.try_yield`, `lit.try_raise`, `lit.error_return` | the `LIT_` terminators | `try.yield`, `try.raise`, `error_return` | — | `label` and `handlerIndex` on `try_raise` |
+
+- **Interfaces.** Upstream gives hlcf its own control-flow interfaces
+  rather than MLIR's `RegionBranchOpInterface`, whose edges must leave a
+  region of the op itself: three quarters of the corpus's `break`s, nearly
+  every `match.next` and `try.raise`, and every compile-time loop exit
+  leave more than one region. `ControlFlowNode` and
+  `ControlFlowTerminator` are ports of `HLCFInterfaces.td`, and
+  `verify_control_flow` of `verifyControlFlow`: run from `kgen.generator`'s
+  `FunctionLikeInterface` (upstream's `KGEN::FunctionLike`), it walks the
+  tree with a scope stack, resolves each terminator to its nearest node
+  for which `is_parent_node` holds, and compares the types along each edge
+  by identity (`verifyTypesAlongEdge`). `ReturnLikeInterface` is MLIR's
+  `ReturnLike`. Every region op has single-block regions
+  (`SingleBlockRegionInterface`, upstream's `SizedRegion<1>`), and every
+  terminator `IsTerminatorInterface`. No region op declares `SideEffects`
+  or `BlockArgRemoval`, so Pliron's DCE keeps each op and its region
+  arguments.
+- **Values.** A region op's results and its regions' arguments are the
+  registers MIR lists, named `r<N>` as entry registers are, typed from
+  `reg_types` (a register without a type is refused by name). A region
+  op's location fuses one span per result, and a region block's one per
+  argument; a terminator's is unknown.
+- **Labels.** `inlined_cf_scope` and `param_for_outer` are upstream's;
+  a numbered source loop is `loop<N>` (R3080). A `try` is
+  `LowerSemanticCF`'s `try<N>`.
+- **`lit.try`'s shape is upstream's.** A MIR `try` without an `else`
+  crosses with upstream's stub `else`, a `lit.try_yield` of its own
+  arguments, typed as the results; export reads that stub back as no
+  `else`, and import refuses a MIR `else` that only passes its arguments
+  on, which the corpus never spells. The `finally` region is one
+  `hlcf.unreachable`, as after `LowerSemanticCF`.
+- **Compile-time conditions.** A closed `Const::Bool` crosses as
+  upstream's `#kgen.simd<b> : !kgen.scalar<bool>` (a constant node of that
+  type), and a symbolic `Const::Param` as its own expression, typed `Bool`
+  (R3079); `kgen::constant` refuses every other kind until R3053.
+- **Verifiers.** Each op's verifier is upstream's, with MIR's structure:
+  an even number of elif regions, at least one `match` case and one
+  `except` region, `comptime_if` regions one more than its conditions,
+  each condition typed `!kgen.scalar<bool>` (or `Bool`/`i1`, R3079),
+  `comptime_for`'s operands and results equal in number and type, its
+  `paramDecl` typed as `initial`, its body opening with the `hasNext` test
+  and ending in `hlcf.unreachable`, and its `else` one `hlcf.unreachable`;
+  `try_raise` names an enclosing `try` (`getMatchingTry`) and a handler in
+  range; `try_yield` sits directly in a `lit.try`; `error_return` takes
+  no operand and sits in a generator whose signature throws.
+- **Where MIR's checks differ.** Edges compare types by identity, where
+  `verify/structure.rs` uses `types_compatible`. A compile-time loop exit
+  may cross an `hlcf.loop`, as upstream's `isParentNode` lets it.
+  `hlcf.return` still sits beneath a generator with its operand unchecked
+  against the result.
+
+On 2026-12-11, `dialect_census --regions` walked every region edge of the
+2085 counted fixtures as `verify/structure.rs` resolves it: 245,532 edges
+carrying 105,952 value flows, every region register typed, and no
+terminator without its node. Two flows differ by identity, both in
+`sliced` (`compile_time_parameter_origin_binders.mojo`), R3082. All 657
+`error_return`s sit in bodies declared raising. The census also counted
+43,961 non-local `break`s of 58,348, 47 `inlined_cf_scope` breaks that
+skip a nearer loop, 695 `try`s without an `else`, and one raise that
+reaches an outer `try` past a nearer one. No corpus fixture round-trips
+whole yet, as every one holding a region op holds a call, a constant, or
+an allocation first; the crate's unit tests round-trip hand-built bodies
+of every op and refuse each malformed shape.
 
 ## Verification per slice
 

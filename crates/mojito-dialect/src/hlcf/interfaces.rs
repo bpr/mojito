@@ -1,0 +1,349 @@
+//! Upstream HLCF's control-flow interfaces (`HLCFInterfaces.td`) and the
+//! function-level verifier that checks every edge they describe
+//! (`HLCFInterfaces.cpp`).
+//!
+//! A region op is a [`ControlFlowNode`]: it says which of its regions
+//! control enters first and what each region's arguments and its own
+//! results are. A terminator is a [`ControlFlowTerminator`]: it says which
+//! enclosing node it belongs to, which need not be its parent op (a
+//! `break` leaves every region between it and its loop), and where it
+//! branches in that node. [`verify_control_flow`], run from a
+//! `kgen.generator`'s `FunctionLike` verifier, walks the tree with a scope
+//! stack, resolves each terminator to its nearest valid node, and compares
+//! the types along each edge by identity, as `verifyTypesAlongEdge` does.
+//!
+//! Upstream's methods also take the operands' constant attributes for its
+//! interpreter, and its verifier passes none; the port drops that
+//! parameter. `insertVariants` and `insertArgumentToRegion`, `mem2reg`'s
+//! mutation helpers, are not ported, as nothing here rewrites.
+
+use pliron::context::{Context, Ptr};
+use pliron::derive::op_interface;
+use pliron::linked_list::ContainsLinkedList;
+use pliron::op::{Op, op_cast, op_impls};
+use pliron::operation::Operation;
+use pliron::printable::Printable;
+use pliron::result::Result;
+use pliron::r#type::Typed;
+use pliron::value::Value;
+use pliron::verify_err;
+
+use crate::kgen::ops::FunctionLikeInterface;
+
+/// Where a control-flow edge goes, upstream's `ControlFlowTarget`: the
+/// start of region `region` of the node, or after the node (`None`), with
+/// the values the edge carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlFlowTarget {
+    pub region: Option<usize>,
+    pub inputs: Vec<Value>,
+}
+
+impl ControlFlowTarget {
+    /// An edge to the start of region `region`, carrying `inputs`.
+    pub const fn region(region: usize, inputs: Vec<Value>) -> Self {
+        Self {
+            region: Some(region),
+            inputs,
+        }
+    }
+
+    /// An edge to after the node, carrying `inputs`.
+    pub const fn after(inputs: Vec<Value>) -> Self {
+        Self {
+            region: None,
+            inputs,
+        }
+    }
+}
+
+/// An op whose regions are nodes of an HLCF control-flow tree.
+#[op_interface]
+pub trait ControlFlowNode {
+    /// The regions control enters when it reaches the op, with the values
+    /// it enters each with (`getEntryTargets`).
+    fn entry_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget>;
+
+    /// The values an edge to `target` defines: the op's results for
+    /// `None`, else the region's arguments (`getEntryArguments`).
+    fn entry_arguments(&self, ctx: &Context, target: Option<usize>) -> Vec<Value> {
+        let op = self.get_operation().deref(ctx);
+        match target {
+            None => op.results().collect(),
+            Some(index) => region_arguments(ctx, self.get_operation(), index),
+        }
+    }
+
+    /// No region and no block is empty (`verifyControlFlowNode`).
+    fn verify(op: &dyn Op, ctx: &Context) -> Result<()>
+    where
+        Self: Sized,
+    {
+        let operation = op.get_operation();
+        for (index, region) in operation.deref(ctx).regions().enumerate() {
+            let region = region.deref(ctx);
+            if region.get_head().is_none() {
+                return verify_err!(
+                    op.loc(ctx),
+                    "`{}` has an unexpected empty region #{index}",
+                    op_name(ctx, operation)
+                );
+            }
+            if region
+                .iter(ctx)
+                .any(|block| block.deref(ctx).get_head().is_none())
+            {
+                return verify_err!(
+                    op.loc(ctx),
+                    "`{}` has an unexpected empty block",
+                    op_name(ctx, operation)
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A terminator of an HLCF control-flow region, which says where it
+/// branches.
+#[op_interface]
+pub trait ControlFlowTerminator {
+    /// Whether `node`, an ancestor, is the node this terminator belongs to
+    /// (`isParentNode`); the nearest ancestor for which it holds is.
+    fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool;
+
+    /// Where the terminator branches, relative to its node
+    /// (`getBranchTargets`).
+    fn branch_targets(&self, ctx: &Context) -> Vec<ControlFlowTarget>;
+
+    /// The parent op is a control-flow node, or the terminator is a return
+    /// or `hlcf.unreachable` ending a function-like op's body
+    /// (`verifyControlFlowTerminator`).
+    fn verify(op: &dyn Op, ctx: &Context) -> Result<()>
+    where
+        Self: Sized,
+    {
+        let operation = op.get_operation();
+        let Some(parent) = operation.deref(ctx).get_parent_op(ctx) else {
+            return verify_err!(
+                op.loc(ctx),
+                "`{}` expected a control-flow operation as its parent",
+                op_name(ctx, operation)
+            );
+        };
+        let parent_op = Operation::get_op_dyn(parent, ctx);
+        if op_impls::<dyn ControlFlowNode>(parent_op.as_ref()) {
+            return Ok(());
+        }
+        let returns = op_impls::<dyn ReturnLikeInterface>(op)
+            || Operation::is_op::<super::ops::UnreachableOp>(operation, ctx);
+        if returns && op_impls::<dyn FunctionLikeInterface>(parent_op.as_ref()) {
+            return Ok(());
+        }
+        verify_err!(
+            op.loc(ctx),
+            "`{}` expected parent operation to be a control-flow operation but got `{}`",
+            op_name(ctx, operation),
+            op_name(ctx, parent)
+        )
+    }
+}
+
+/// MLIR's `ReturnLike`: a terminator that leaves the function, whose edge
+/// the control-flow verifier does not check.
+#[op_interface]
+pub trait ReturnLikeInterface {
+    fn verify(_op: &dyn Op, _ctx: &Context) -> Result<()>
+    where
+        Self: Sized,
+    {
+        Ok(())
+    }
+}
+
+/// Verify every control-flow edge beneath the function-like op `root`
+/// (`verifyControlFlow`): each terminator has a valid node, and the values
+/// along each edge match what they define in number and type.
+pub fn verify_control_flow(ctx: &Context, root: Ptr<Operation>) -> Result<()> {
+    let mut verifier = ControlFlowVerifier {
+        root,
+        scopes: Vec::new(),
+    };
+    for region in root.deref(ctx).regions() {
+        for block in region.deref(ctx).iter(ctx) {
+            for op in block.deref(ctx).iter(ctx) {
+                if is_node(ctx, op) {
+                    verifier.verify_node(ctx, op)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The node `terminator` belongs to: its nearest ancestor for which
+/// `is_parent_node` holds (`getParentNode`).
+pub fn parent_node(ctx: &Context, terminator: Ptr<Operation>) -> Option<Ptr<Operation>> {
+    let op = Operation::get_op_dyn(terminator, ctx);
+    let terminator_op = op_cast::<dyn ControlFlowTerminator>(op.as_ref())?;
+    let mut ancestor = terminator.deref(ctx).get_parent_op(ctx);
+    while let Some(candidate) = ancestor {
+        if terminator_op.is_parent_node(ctx, candidate) {
+            return Some(candidate);
+        }
+        ancestor = candidate.deref(ctx).get_parent_op(ctx);
+    }
+    None
+}
+
+/// The index of the region of `ancestor` that holds `op`, at any depth;
+/// `None` when `ancestor` does not hold it.
+pub fn region_index_holding(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    ancestor: Ptr<Operation>,
+) -> Option<usize> {
+    let mut current = op;
+    loop {
+        let region = current.deref(ctx).get_parent_region(ctx)?;
+        let parent = region.deref(ctx).get_parent_op();
+        if parent == ancestor {
+            return ancestor
+                .deref(ctx)
+                .regions()
+                .position(|candidate| candidate == region);
+        }
+        current = parent;
+    }
+}
+
+/// The arguments of the block of region `index` of `op`, none for a region
+/// without a block.
+pub fn region_arguments(ctx: &Context, op: Ptr<Operation>, index: usize) -> Vec<Value> {
+    let operation = op.deref(ctx);
+    if index >= operation.num_regions() {
+        return Vec::new();
+    }
+    operation
+        .get_region(index)
+        .deref(ctx)
+        .get_head()
+        .map_or_else(Vec::new, |block| block.deref(ctx).arguments().collect())
+}
+
+/// The op's name, `dialect.mnemonic`, for a diagnostic.
+pub fn op_name(ctx: &Context, op: Ptr<Operation>) -> String {
+    Operation::get_opid(op, ctx).to_string()
+}
+
+/// The scope stack of `ControlFlowVerifier`, rooted at a function-like op.
+struct ControlFlowVerifier {
+    root: Ptr<Operation>,
+    scopes: Vec<Ptr<Operation>>,
+}
+
+impl ControlFlowVerifier {
+    /// `verifyNode`: the node's entry edges, then each block's terminator
+    /// and the nodes before it.
+    fn verify_node(&mut self, ctx: &Context, node: Ptr<Operation>) -> Result<()> {
+        self.scopes.push(node);
+        let node_op = Operation::get_op_dyn(node, ctx);
+        let node_interface = op_cast::<dyn ControlFlowNode>(node_op.as_ref())
+            .expect("a control-flow node implements `ControlFlowNode`");
+        for target in node_interface.entry_targets(ctx) {
+            let arguments = node_interface.entry_arguments(ctx, target.region);
+            verify_types_along_edge(ctx, &target, &arguments, node)?;
+        }
+        for region in node.deref(ctx).regions() {
+            for block in region.deref(ctx).iter(ctx) {
+                let Some(last) = block.deref(ctx).get_terminator(ctx) else {
+                    // Pliron's block verifier reports the missing terminator.
+                    return Ok(());
+                };
+                self.verify_terminator(ctx, last)?;
+                for op in block.deref(ctx).iter(ctx) {
+                    if op != last && is_node(ctx, op) {
+                        self.verify_node(ctx, op)?;
+                    }
+                }
+            }
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+
+    /// `verifyTerminator`: a return leaves the function; any other
+    /// terminator has a node on the stack, and its edges match it.
+    fn verify_terminator(&self, ctx: &Context, terminator: Ptr<Operation>) -> Result<()> {
+        let op = Operation::get_op_dyn(terminator, ctx);
+        if op_impls::<dyn ReturnLikeInterface>(op.as_ref()) {
+            return Ok(());
+        }
+        let Some(terminator_op) = op_cast::<dyn ControlFlowTerminator>(op.as_ref()) else {
+            return Ok(());
+        };
+        let Some(parent) = self
+            .scopes
+            .iter()
+            .rev()
+            .copied()
+            .find(|node| terminator_op.is_parent_node(ctx, *node))
+        else {
+            return verify_err!(
+                op.loc(ctx),
+                "`{}` is not nested within a suitable parent operation of `{}`",
+                op_name(ctx, terminator),
+                op_name(ctx, self.root)
+            );
+        };
+        let parent_op = Operation::get_op_dyn(parent, ctx);
+        let parent_interface = op_cast::<dyn ControlFlowNode>(parent_op.as_ref())
+            .expect("a control-flow node implements `ControlFlowNode`");
+        for target in terminator_op.branch_targets(ctx) {
+            let arguments = parent_interface.entry_arguments(ctx, target.region);
+            verify_types_along_edge(ctx, &target, &arguments, terminator)?;
+        }
+        Ok(())
+    }
+}
+
+fn is_node(ctx: &Context, op: Ptr<Operation>) -> bool {
+    op_impls::<dyn ControlFlowNode>(Operation::get_op_dyn(op, ctx).as_ref())
+}
+
+/// `verifyTypesAlongEdge`: the edge from `source` carries as many values
+/// as `arguments`, each of the same type.
+fn verify_types_along_edge(
+    ctx: &Context,
+    target: &ControlFlowTarget,
+    arguments: &[Value],
+    source: Ptr<Operation>,
+) -> Result<()> {
+    let edge = target.region.map_or_else(
+        || "to the end of the parent operation".to_string(),
+        |index| format!("to the beginning of region #{index}"),
+    );
+    let loc = source.deref(ctx).loc().clone();
+    if target.inputs.len() != arguments.len() {
+        return verify_err!(
+            loc,
+            "`{}` specifies {} branch inputs but target expected {} along the control-flow edge {edge}",
+            op_name(ctx, source),
+            target.inputs.len(),
+            arguments.len()
+        );
+    }
+    for (index, (input, argument)) in target.inputs.iter().zip(arguments).enumerate() {
+        let (found, expected) = (input.get_type(ctx), argument.get_type(ctx));
+        if found != expected {
+            return verify_err!(
+                loc,
+                "`{}` branch input #{index} has type {} but target expected {} along the control-flow edge {edge}",
+                op_name(ctx, source),
+                found.disp(ctx),
+                expected.disp(ctx)
+            );
+        }
+    }
+    Ok(())
+}

@@ -73,6 +73,37 @@ impl TypedAttrInterface for ParamAttr {
     }
 }
 
+/// `kgen.param_decl`: upstream's `#kgen.param.decl<name : type>`, a
+/// binder a region op declares (an `hlcf.comptime_for`'s iterator) and its
+/// type.
+#[pliron_attr(
+    name = "kgen.param_decl",
+    format = "`<` $binder ` : ` $ty `>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct ParamDeclAttr {
+    pub binder: PayloadBinder,
+    pub ty: TypeHandle,
+}
+
+impl ParamDeclAttr {
+    /// The declaration of `binder` with the meta-type `meta`.
+    pub fn new(ctx: &Context, binder: &ParamRef, meta: &MetaTy) -> Result<Self> {
+        Ok(Self {
+            binder: PayloadBinder::from_ref(binder),
+            ty: import_meta(ctx, meta)?,
+        })
+    }
+
+    /// The binder declared.
+    pub fn reference(&self) -> Result<ParamRef> {
+        self.binder.reference()
+    }
+}
+
 /// One node: its type and its kind.
 #[format("`<` $ty ` | ` $node `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]

@@ -35,6 +35,19 @@ pliron::dict_key!(
     "mojito_fn_decl"
 );
 
+pliron::dict_key!(
+    /// The key of an `hlcf.comptime_for`'s loop-variable value over its
+    /// binder (a [`crate::kgen::param::ParamAttr`]),
+    /// `ComptimeSequence::next_value`, which no upstream slot holds.
+    ATTR_KEY_MOJITO_NEXT_VALUE,
+    "mojito_next_value"
+);
+pliron::dict_key!(
+    /// The key of a `lit.try`'s [`TryErrorSlotsAttr`].
+    ATTR_KEY_MOJITO_TRY_ERROR_SLOTS,
+    "mojito_try_error_slots"
+);
+
 /// `mojito.infer`: `TyKind::Infer`.
 ///
 /// It is the meta-type `MetaTy::of_value` gives a constant whose value does
@@ -151,6 +164,22 @@ pub struct SpanAttr {
     pub end: u64,
     pub origin: OptionalNumber,
 }
+
+/// `mojito.try_error_slots<[…]>`: per `except` region of a `lit.try`, the
+/// register holding the address of the error slot its raises fill.
+///
+/// It names them as [`BodyAttr`]'s `error_slot` names the function's.
+/// Upstream's raise path names the handler's `__try_error__` declaration,
+/// which the op does not hold.
+#[pliron_attr(
+    name = "mojito.try_error_slots",
+    format = "`<[` vec($0, CharSpace(`,`)) `]>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct TryErrorSlotsAttr(pub Vec<OptionalNumber>);
 
 /// `mojito.body`: what a MIR body keeps beyond its `kgen.generator`'s
 /// region and `functionType`.

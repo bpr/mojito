@@ -292,13 +292,13 @@ mod tests {
     }
 
     #[test]
-    fn a_terminator_is_refused_naming_its_entry() {
+    fn a_body_ending_in_unreachable_round_trips() {
         let mut program = program();
         program.functions[0].1.body.term = MirTerm::Unreachable;
-        let error = round_trip(&program, &unplaced, &|_| None).unwrap_err();
+        let trip = round_trip(&program, &unplaced, &|_| None).unwrap();
         assert_eq!(
-            error,
-            RoundTripError::Refused("`unreachable` has no dialect op until R3049".into())
+            trip.ops, 5,
+            "the module, three generators, and an unreachable"
         );
     }
 

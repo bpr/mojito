@@ -4095,6 +4095,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's structured regions import into and export from upstream's region
+  ops (`pliron-dialect` feature): `hlcf.if`, `hlcf.loop`, `hlcf.match`,
+  `hlcf.comptime_if`, `hlcf.comptime_for`, and `lit.try`, with every
+  region terminator, `lit.error_return`, and `hlcf.unreachable`. Ports of
+  upstream's `ControlFlowNode`/`ControlFlowTerminator` interfaces and its
+  function-level control-flow verifier check every edge, comparing types
+  by identity; `dialect_census --regions` finds one corpus function whose
+  edge that rejects (R3082).
+
 - MIR programs import into and export from a Pliron `builtin.module` of
   upstream-shaped `kgen.generator`, `kgen.extern_generator`, and
   `hlcf.return` ops (`pliron-dialect` feature), with function declarations

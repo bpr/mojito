@@ -12,8 +12,9 @@
 //! callable type is a `kgen.func` or a `kgen.generator` ([`kgen::func`]).
 //!
 //! A program crosses as a `builtin.module` ([`import`], [`export`]): each
-//! body a `kgen.generator` ending in `hlcf.return` ([`hlcf`]), carrying its
-//! declaration ([`kgen::decl`]), with MIR spans as locations ([`location`]).
+//! body a `kgen.generator` carrying its declaration ([`kgen::decl`]), its
+//! structured regions `hlcf` and `lit` region ops ([`hlcf`],
+//! [`lit::ops`]), with MIR spans as locations ([`location`]).
 //! The closed registry ([`inventory`]) refuses every form no op holds yet
 //! by name, and [`round_trip`] checks a program by decision 6.
 //!
@@ -41,7 +42,7 @@ use pliron::dialect::{Dialect, DialectName};
 use pliron::result::Result;
 
 /// Upstream's high-level control flow: structured regions (`hlcf.if`,
-/// `hlcf.loop`, `hlcf.match`, `hlcf.comptime.if`, `hlcf.comptime.for`).
+/// `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`).
 pub const HLCF: &str = "hlcf";
 /// Upstream's parameter and generator layer (`kgen.param`, `kgen.call`,
 /// `kgen.struct.gep`, parameter-expression attributes).

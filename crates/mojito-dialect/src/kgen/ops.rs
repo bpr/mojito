@@ -8,6 +8,10 @@
 //! `i32` holding upstream's `InlineLevel`). Pliron's symbol names are
 //! identifiers, so `sym_name` is a legalised one and the MIR symbol is the
 //! `mojito_symbol` string beside it.
+//!
+//! A generator is upstream's `KGEN::FunctionLike`
+//! ([`FunctionLikeInterface`]), whose verifier checks every control-flow
+//! edge of its body ([`crate::hlcf::interfaces::verify_control_flow`]).
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::{IntegerAttr, StringAttr, TypeAttr};
@@ -20,7 +24,7 @@ use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::{FunctionType, IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::pliron_op;
+use pliron::derive::{op_interface, op_interface_impl, pliron_op};
 use pliron::identifier::Identifier;
 use pliron::location::Location;
 use pliron::op::Op;
@@ -51,8 +55,26 @@ pliron::dict_key!(
     "inlineLevel"
 );
 
+/// Upstream's `KGEN::FunctionLike`: an op whose body is the root of an
+/// HLCF control-flow tree, ended by its returns.
+#[op_interface]
+pub trait FunctionLikeInterface {
+    /// The types the function returns.
+    fn result_types(&self, ctx: &Context) -> Vec<TypeHandle>;
+
+    /// Every control-flow edge of the body matches, as upstream's
+    /// `FunctionLike` verifier checks through `verifyControlFlow`.
+    fn verify(op: &dyn Op, ctx: &Context) -> Result<()>
+    where
+        Self: Sized,
+    {
+        crate::hlcf::interfaces::verify_control_flow(ctx, op.get_operation())
+    }
+}
+
 /// `kgen.generator`: a function body, its entry block's arguments the
-/// body's entry registers, ended by `hlcf.return`.
+/// body's entry registers, ended by `hlcf.return`, `lit.error_return`,
+/// or `hlcf.unreachable`.
 #[pliron_op(
     name = "kgen.generator",
     format,
@@ -88,6 +110,19 @@ impl GeneratorOp {
     /// The body's one block.
     pub fn body(&self, ctx: &Context) -> Ptr<BasicBlock> {
         self.get_body(ctx, 0)
+    }
+}
+
+#[op_interface_impl]
+impl FunctionLikeInterface for GeneratorOp {
+    fn result_types(&self, ctx: &Context) -> Vec<TypeHandle> {
+        function_type(ctx, self.get_operation())
+            .and_then(|ty| {
+                ty.deref(ctx)
+                    .downcast_ref::<FunctionType>()
+                    .map(FunctionType::res_types)
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -467,6 +502,10 @@ mod tests {
         let ret = ReturnOp::new(&mut ctx, None);
         ret.get_operation()
             .insert_at_back(module.get_body(&ctx, 0), &ctx);
-        assert!(message(&ctx, module.get_operation()).contains("beneath a `kgen.generator`"));
+        assert!(
+            message(&ctx, module.get_operation()).contains("but got `builtin.module`"),
+            "{}",
+            message(&ctx, module.get_operation())
+        );
     }
 }

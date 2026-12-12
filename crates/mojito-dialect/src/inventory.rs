@@ -33,6 +33,101 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`return`",
         entry: "R3048",
     },
+    DialectOp {
+        name: "hlcf.if",
+        form: "`if`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.if_elifcond_yield",
+        form: "`if.elifcond.yield`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.yield",
+        form: "`yield`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.loop",
+        form: "`loop`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.break",
+        form: "`break`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.continue",
+        form: "`continue`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.match",
+        form: "`match`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.match_next",
+        form: "`match.next`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.match_complete",
+        form: "`match.complete`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.comptime_if",
+        form: "`comptime.if`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.comptime_yield",
+        form: "`comptime.yield`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.comptime_for",
+        form: "`comptime.for`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.comptime_for_break",
+        form: "`comptime.for.break`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.comptime_for_continue",
+        form: "`comptime.for.continue`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "hlcf.unreachable",
+        form: "`unreachable`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "lit.try",
+        form: "`try`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "lit.try_yield",
+        form: "`try.yield`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "lit.try_raise",
+        form: "`try.raise`",
+        entry: "R3049",
+    },
+    DialectOp {
+        name: "lit.error_return",
+        form: "`error_return`",
+        entry: "R3049",
+    },
 ];
 
 /// One registered op.
@@ -52,8 +147,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// `hlcf` regions and their terminators (R3049).
-    Region,
     /// `kgen.call` and its kin (R3052).
     Calls,
     /// `kgen.param.constant` and its kin (R3053).
@@ -87,7 +180,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Region => "R3049",
             Self::Calls => "R3052",
             Self::Constants => "R3053",
             Self::Memory => "R3054",
@@ -103,7 +195,7 @@ impl Family {
     }
 }
 
-/// The family of `instruction`. No instruction is registered yet.
+/// The family of `instruction`: the region instructions are registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -111,7 +203,7 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::Match { .. }
         | MirInstr::ComptimeIf { .. }
         | MirInstr::ComptimeFor { .. }
-        | MirInstr::Try { .. } => Family::Region,
+        | MirInstr::Try { .. } => Family::Registered,
         MirInstr::Call { .. } | MirInstr::CallIndirect { .. } | MirInstr::MethodCall { .. } => {
             Family::Calls
         }
@@ -201,12 +293,11 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
     }
 }
 
-/// The family of `terminator`: `return` is `hlcf.return`, and every other
-/// terminator ends a region of R3049's ops.
+/// The family of `terminator`: every terminator is registered.
 pub const fn terminator_family(terminator: &MirTerm) -> Family {
     match terminator {
-        MirTerm::Return(_) => Family::Registered,
-        MirTerm::TryYield(_)
+        MirTerm::Return(_)
+        | MirTerm::TryYield(_)
         | MirTerm::Yield(_)
         | MirTerm::ElifCond { .. }
         | MirTerm::Break { .. }
@@ -218,7 +309,7 @@ pub const fn terminator_family(terminator: &MirTerm) -> Family {
         | MirTerm::MatchComplete(_)
         | MirTerm::TryRaise { .. }
         | MirTerm::ErrorReturn
-        | MirTerm::Unreachable => Family::Region,
+        | MirTerm::Unreachable => Family::Registered,
     }
 }
 
@@ -264,8 +355,8 @@ mod tests {
         }
     }
 
-    /// Each terminator mnemonic has exactly one family, and only `return`
-    /// is registered.
+    /// Each terminator mnemonic has exactly one family, and every one is
+    /// registered.
     #[test]
     fn terminators_partition() {
         let terminators = [
@@ -300,20 +391,19 @@ mod tests {
         let mnemonics: Vec<_> = terminators.iter().map(terminator_mnemonic).collect();
         assert_eq!(mnemonics, TERMINATOR_MNEMONICS);
         for terminator in &terminators {
-            let registered = terminator_family(terminator) == Family::Registered;
-            assert_eq!(registered, matches!(terminator, MirTerm::Return(_)));
+            assert_eq!(terminator_family(terminator), Family::Registered);
         }
         assert_eq!(
             terminator_refusal(&MirTerm::Unreachable),
-            "`unreachable` has no dialect op until R3049"
+            "`unreachable` has a dialect op"
         );
     }
 
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("if", Family::Region),
-            "`if` has no dialect op until R3049"
+            refusal("call", Family::Calls),
+            "`call` has no dialect op until R3052"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

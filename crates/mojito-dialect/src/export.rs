@@ -5,15 +5,21 @@
 //! dependency resolves through the caller's `packages`, and the
 //! collector lists the program's `*xs` bodies are spelled over are
 //! rebuilt from the declarations, as linking builds them.
+//!
+//! A region op's results and its regions' arguments give their registers
+//! their types and spans, as a generator's entry block does. A `lit.try`
+//! whose `else` region is upstream's stub, passing its arguments on, is a
+//! MIR `try` without an `else`.
 
 use std::collections::HashMap;
 
+use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::common_traits::Named;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -22,21 +28,33 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
-    ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirProgram, MirTerm, Reg, SpanTable,
+    ErrorSlot, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler, MirInstr,
+    MirProgram, MirTerm, Reg, SpanTable,
 };
 use mojito_types::param_expr::{ParamContext, ParamId};
 use mojito_types::types::Ty;
 
-use crate::hlcf::ReturnOp;
+use crate::hlcf::ops::{
+    BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
+    ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp, MatchNextOp,
+    MatchOp, ReturnOp, UnreachableOp, YieldOp, is_unreachable_block, label, loop_label,
+};
+use crate::kgen::constant::export_const;
 use crate::kgen::decl::export_declaration;
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature, function_type};
+use crate::kgen::param::export_param;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
-use crate::location::{argument_spans, location_span};
+use crate::lit::ops::{
+    ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
+    TryRaiseOp, TryYieldOp, try_label,
+};
+use crate::location::{RegSpan, argument_spans, location_span};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
 };
@@ -160,33 +178,30 @@ fn export_function(
         _ => return input_err_noloc!("generator `{name}` returns at most one value"),
     };
     let block = generator.body(ctx);
-    let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
-    let mut spans = SpanTable::default();
-    let mut reg_types = HashMap::new();
-    let mut entry_regs = Vec::new();
-    let argument_spans = argument_spans(ctx, block.deref(ctx).loc(), arguments.len())?;
-    for (argument, span) in arguments.iter().zip(argument_spans) {
-        let reg = value_register(ctx, *argument)?;
-        entry_regs.push(Reg(reg));
-        reg_types.insert(reg, export_type(ctx, params, argument.get_type(ctx))?);
-        if let Some(span) = span {
-            spans.0.insert(reg, span);
-        }
-    }
+    let mut export = BodyExport {
+        ctx,
+        params,
+        name: &name,
+        reg_types: HashMap::new(),
+        spans: SpanTable::default(),
+    };
+    let entry_regs = export.block_arguments(block)?;
     for orphan in &body.orphans {
         if let OptionalType::Some(ty) = orphan.ty {
-            reg_types.insert(orphan.reg, export_type(ctx, params, ty)?);
+            export
+                .reg_types
+                .insert(orphan.reg, export_type(ctx, params, ty)?);
         }
         if let Some(span) = location_span(ctx, &orphan.loc)? {
-            spans.0.insert(orphan.reg, span);
+            export.spans.0.insert(orphan.reg, span);
         }
     }
-    let term = export_block(ctx, &name, block)?;
+    let function_body = export.block(block)?;
+    let BodyExport {
+        reg_types, spans, ..
+    } = export;
     let function = MirFunction {
-        body: MirBlock {
-            instrs: Vec::new(),
-            term,
-        },
+        body: function_body,
         n_regs: body.registers,
         n_params: entry_regs.len(),
         entry_regs,
@@ -229,25 +244,332 @@ fn export_function(
     Ok((name, function, declaration))
 }
 
-/// The terminator of a generator's block, which holds only its
-/// `hlcf.return`.
-fn export_block(
-    ctx: &Context,
-    name: &str,
-    block: pliron::context::Ptr<pliron::basic_block::BasicBlock>,
-) -> Result<MirTerm> {
+/// The registers a body's values define while it exports, with their
+/// types and spans.
+struct BodyExport<'a> {
+    ctx: &'a Context,
+    params: &'a ParamContext,
+    name: &'a str,
+    reg_types: HashMap<u32, Ty>,
+    spans: SpanTable,
+}
+
+impl BodyExport<'_> {
+    /// The registers `values` define, recording each one's type and its
+    /// span from `location`, which fuses one per value.
+    fn define(
+        &mut self,
+        values: &[Value],
+        location: &pliron::location::Location,
+    ) -> Result<Vec<Reg>> {
+        let spans: Vec<Option<RegSpan>> = argument_spans(self.ctx, location, values.len())?;
+        values
+            .iter()
+            .zip(spans)
+            .map(|(value, span)| {
+                let reg = value_register(self.ctx, *value)?;
+                let ty = export_type(self.ctx, self.params, value.get_type(self.ctx))?;
+                self.reg_types.insert(reg, ty);
+                if let Some(span) = span {
+                    self.spans.0.insert(reg, span);
+                }
+                Ok(Reg(reg))
+            })
+            .collect()
+    }
+
+    /// The registers `block`'s arguments define.
+    fn block_arguments(&mut self, block: Ptr<BasicBlock>) -> Result<Vec<Reg>> {
+        let arguments: Vec<Value> = block.deref(self.ctx).arguments().collect();
+        let location = block.deref(self.ctx).loc().clone();
+        self.define(&arguments, &location)
+    }
+
+    /// The MIR block `block` stands for: its region ops, then its
+    /// terminator.
+    fn block(&mut self, block: Ptr<BasicBlock>) -> Result<MirBlock> {
+        let ops: Vec<Ptr<Operation>> = block.deref(self.ctx).iter(self.ctx).collect();
+        let Some((last, rest)) = ops.split_last() else {
+            return input_err_noloc!("a block of `{}` holds its terminator", self.name);
+        };
+        let instrs = rest
+            .iter()
+            .map(|op| self.instruction(*op))
+            .collect::<Result<_>>()?;
+        Ok(MirBlock {
+            instrs,
+            term: self.terminator(*last)?,
+        })
+    }
+
+    /// The arguments and block of region `index` of `op`.
+    fn region(&mut self, op: Ptr<Operation>, index: usize) -> Result<(Vec<Reg>, MirBlock)> {
+        let region = op.deref(self.ctx).get_region(index);
+        let Some(block) = region.deref(self.ctx).get_head() else {
+            return input_err_noloc!("a region of `{}` holds one block", self.name);
+        };
+        Ok((self.block_arguments(block)?, self.block(block)?))
+    }
+
+    /// The block of region `index` of `op`, which takes no arguments.
+    fn closed_region(&mut self, op: Ptr<Operation>, index: usize) -> Result<MirBlock> {
+        let (args, block) = self.region(op, index)?;
+        if !args.is_empty() {
+            return input_err_noloc!(
+                "region #{index} of a `{}` op in `{}` takes no arguments",
+                Operation::get_opid(op, self.ctx),
+                self.name
+            );
+        }
+        Ok(block)
+    }
+
+    fn registers(&self, values: impl Iterator<Item = Value>) -> Result<Vec<Reg>> {
+        values
+            .map(|value| value_register(self.ctx, value).map(Reg))
+            .collect()
+    }
+
+    fn operands(&self, op: Ptr<Operation>) -> Result<Vec<Reg>> {
+        self.registers(op.deref(self.ctx).operands())
+    }
+
+    /// The region instruction `op` stands for.
+    fn instruction(&mut self, op: Ptr<Operation>) -> Result<MirInstr> {
+        let ctx = self.ctx;
+        let results: Vec<Value> = op.deref(ctx).results().collect();
+        let location = op.deref(ctx).loc().clone();
+        let results = self.define(&results, &location)?;
+        if Operation::is_op::<IfOp>(op, ctx) {
+            let [cond] = self.operands(op)?[..] else {
+                return input_err_noloc!("an `hlcf.if` takes one condition");
+            };
+            let then = Box::new(self.closed_region(op, 0)?);
+            let (else_args, orelse) = self.region(op, 1)?;
+            let elif_count = op.deref(ctx).num_regions().saturating_sub(2) / 2;
+            let elifs = (0..elif_count)
+                .map(|index| {
+                    let (cond_args, cond) = self.region(op, 2 + 2 * index)?;
+                    let (then_args, then) = self.region(op, 3 + 2 * index)?;
+                    Ok(MirElif {
+                        cond_args,
+                        cond,
+                        then_args,
+                        then,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            return Ok(MirInstr::If {
+                results,
+                cond,
+                then,
+                elifs,
+                else_args,
+                orelse: Box::new(orelse),
+            });
+        }
+        if Operation::is_op::<LoopOp>(op, ctx) {
+            let label = label(ctx, op).as_deref().map(loop_label).transpose()?;
+            let operands = self.operands(op)?;
+            let (args, body) = self.region(op, 0)?;
+            return Ok(MirInstr::Loop {
+                label,
+                operands,
+                args,
+                results,
+                body: Box::new(body),
+            });
+        }
+        if Operation::is_op::<MatchOp>(op, ctx) {
+            let (else_args, orelse) = self.region(op, 0)?;
+            let cases = (1..op.deref(ctx).num_regions())
+                .map(|index| {
+                    let (args, body) = self.region(op, index)?;
+                    Ok(MirCase { args, body })
+                })
+                .collect::<Result<_>>()?;
+            return Ok(MirInstr::Match {
+                results,
+                cases,
+                else_args,
+                orelse: Box::new(orelse),
+            });
+        }
+        if let Some(comptime_if) = Operation::get_op::<ComptimeIfOp>(op, ctx) {
+            let Some(conds) = comptime_if.conds(ctx) else {
+                return input_err_noloc!("an `hlcf.comptime_if` carries its conditions");
+            };
+            let values = conds
+                .iter()
+                .map(|cond| export_const(ctx, self.params, cond))
+                .collect::<Result<_>>()?;
+            let arms = (0..conds.len())
+                .map(|index| self.closed_region(op, index))
+                .collect::<Result<_>>()?;
+            let orelse = self.closed_region(op, conds.len())?;
+            return Ok(MirInstr::ComptimeIf {
+                results,
+                values,
+                arms,
+                orelse: Box::new(orelse),
+            });
+        }
+        if let Some(comptime_for) = Operation::get_op::<ComptimeForOp>(op, ctx) {
+            let sequence = comptime_for.sequence(ctx)?;
+            let param = |attr| export_param(ctx, self.params, attr);
+            let source = ComptimeSequence {
+                initial: param(&sequence.initial)?,
+                has_next: param(&sequence.has_next)?,
+                next_iter: param(&sequence.get_next_iter)?,
+                next_value: param(&sequence.next_value)?,
+            };
+            let operands = self.operands(op)?;
+            let (args, body) = self.region(op, 0)?;
+            let orelse = self.closed_region(op, 1)?;
+            return Ok(MirInstr::ComptimeFor {
+                binder: sequence.param_decl.reference()?,
+                source,
+                operands,
+                args,
+                results,
+                body: Box::new(body),
+                orelse: Box::new(orelse),
+            });
+        }
+        if let Some(try_op) = Operation::get_op::<TryOp>(op, ctx) {
+            return self.try_instruction(try_op, results);
+        }
+        input_err_noloc!(
+            "`{}` holds a `{}` op, which no MIR instruction stands for",
+            self.name,
+            Operation::get_opid(op, ctx)
+        )
+    }
+
+    /// The `try` `try_op` stands for, with `results`.
+    fn try_instruction(&mut self, try_op: TryOp, results: Vec<Reg>) -> Result<MirInstr> {
+        let ctx = self.ctx;
+        let op = try_op.get_operation();
+        let Some(label) = label(ctx, op) else {
+            return input_err_noloc!("a `lit.try` carries its label");
+        };
+        let Some(slots) = try_op.error_slots(ctx) else {
+            return input_err_noloc!("a `lit.try` names its handlers' error slots");
+        };
+        let body = self.closed_region(op, TRY_REGION)?;
+        let (else_args, orelse) = if is_stub_else(ctx, op) {
+            (Vec::new(), None)
+        } else {
+            let (args, block) = self.region(op, ELSE_REGION)?;
+            (args, Some(Box::new(block)))
+        };
+        if !is_unreachable_block(ctx, op, FINALLY_REGION) {
+            return input_err_noloc!(
+                "a `lit.try`'s finally region is one `hlcf.unreachable` block"
+            );
+        }
+        let handlers = slots
+            .0
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                let (args, block) = self.region(op, FIRST_HANDLER_REGION + index)?;
+                let error = match slot {
+                    OptionalNumber::Some(reg) => Some(ErrorSlot::Address(Reg(*reg))),
+                    OptionalNumber::Absent => None,
+                };
+                Ok(MirHandler { error, args, block })
+            })
+            .collect::<Result<_>>()?;
+        Ok(MirInstr::Try {
+            label: try_label(&label)?,
+            results,
+            body: Box::new(body),
+            handlers,
+            else_args,
+            orelse,
+        })
+    }
+
+    /// The terminator `op` stands for.
+    fn terminator(&self, op: Ptr<Operation>) -> Result<MirTerm> {
+        let ctx = self.ctx;
+        let values = || self.operands(op);
+        let loop_label = || label(ctx, op).as_deref().map(loop_label).transpose();
+        Ok(if let Some(ret) = Operation::get_op::<ReturnOp>(op, ctx) {
+            MirTerm::Return(
+                ret.value(ctx)
+                    .map(|value| value_register(ctx, value).map(Reg))
+                    .transpose()?,
+            )
+        } else if Operation::is_op::<YieldOp>(op, ctx) {
+            MirTerm::Yield(values()?)
+        } else if Operation::is_op::<IfElifCondYieldOp>(op, ctx) {
+            let Some((cond, values)) = values()?.split_first().map(|(c, v)| (*c, v.to_vec()))
+            else {
+                return input_err_noloc!("an `hlcf.if_elifcond_yield` takes its condition first");
+            };
+            MirTerm::ElifCond { cond, values }
+        } else if Operation::is_op::<BreakOp>(op, ctx) {
+            MirTerm::Break {
+                label: loop_label()?,
+                values: values()?,
+            }
+        } else if Operation::is_op::<ContinueOp>(op, ctx) {
+            MirTerm::Continue {
+                label: loop_label()?,
+                values: values()?,
+            }
+        } else if Operation::is_op::<ComptimeYieldOp>(op, ctx) {
+            MirTerm::ComptimeYield(values()?)
+        } else if Operation::is_op::<ComptimeForBreakOp>(op, ctx) {
+            MirTerm::ComptimeBreak(values()?)
+        } else if Operation::is_op::<ComptimeForContinueOp>(op, ctx) {
+            MirTerm::ComptimeContinue(values()?)
+        } else if Operation::is_op::<MatchNextOp>(op, ctx) {
+            MirTerm::MatchNext(values()?)
+        } else if Operation::is_op::<MatchCompleteOp>(op, ctx) {
+            MirTerm::MatchComplete(values()?)
+        } else if Operation::is_op::<TryYieldOp>(op, ctx) {
+            MirTerm::TryYield(values()?)
+        } else if let Some(raise) = Operation::get_op::<TryRaiseOp>(op, ctx) {
+            let (Some(label), Some(handler)) = (label(ctx, op), raise.handler(ctx)) else {
+                return input_err_noloc!("a `lit.try_raise` carries its label and handler");
+            };
+            let Ok(handler) = u32::try_from(handler) else {
+                return input_err_noloc!("a `lit.try_raise`'s handler index fits a `u32`");
+            };
+            MirTerm::TryRaise {
+                label: try_label(&label)?,
+                handler,
+                values: values()?,
+            }
+        } else if Operation::is_op::<ErrorReturnOp>(op, ctx) {
+            MirTerm::ErrorReturn
+        } else if Operation::is_op::<UnreachableOp>(op, ctx) {
+            MirTerm::Unreachable
+        } else {
+            return input_err_noloc!(
+                "`{}`'s block ends in a `{}` op, which no MIR terminator stands for",
+                self.name,
+                Operation::get_opid(op, ctx)
+            );
+        })
+    }
+}
+
+/// Whether a `lit.try`'s `else` region is upstream's stub: one
+/// `lit.try_yield` passing its arguments on.
+fn is_stub_else(ctx: &Context, op: Ptr<Operation>) -> bool {
+    let region = op.deref(ctx).get_region(ELSE_REGION);
+    let Some(block) = region.deref(ctx).get_head() else {
+        return false;
+    };
     let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
-    let [op] = ops.as_slice() else {
-        return input_err_noloc!("generator `{name}`'s block holds its return alone");
-    };
-    let Some(ret) = Operation::get_op::<ReturnOp>(*op, ctx) else {
-        return input_err_noloc!("generator `{name}`'s block ends in `hlcf.return`");
-    };
-    Ok(MirTerm::Return(
-        ret.value(ctx)
-            .map(|value| value_register(ctx, value).map(Reg))
-            .transpose()?,
-    ))
+    let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
+    matches!(ops.as_slice(), [only]
+        if Operation::is_op::<TryYieldOp>(*only, ctx)
+            && only.deref(ctx).operands().collect::<Vec<_>>() == arguments)
 }
 
 /// The results of a generator's `functionType`.

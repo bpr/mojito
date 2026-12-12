@@ -2728,16 +2728,32 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   map a `MirProgram` to and from one, each body a `kgen.generator` and
   each bodiless declaration a `kgen.extern_generator`
   (`kgen::ops::{GeneratorOp, ExternGeneratorOp, Signature,
-  signature_func, function_type}`), each ended by `hlcf.return`
-  (`hlcf::ReturnOp`), the imported package named by
-  `kgen::module::LinkDependenciesAttr`. `kgen::decl::{import_declaration,
+  signature_func, function_type}`), the imported package named by
+  `kgen::module::LinkDependenciesAttr`. A body's structured regions are
+  `hlcf::ops` (`IfOp`, `LoopOp`, `MatchOp`, `ComptimeIfOp`,
+  `ComptimeForOp` with its `ComptimeForSequence`, and the terminators
+  `YieldOp`, `IfElifCondYieldOp`, `BreakOp`, `ContinueOp`, `MatchNextOp`,
+  `MatchCompleteOp`, `ComptimeYieldOp`, `ComptimeForBreakOp`,
+  `ComptimeForContinueOp`, `ReturnOp`, `UnreachableOp`; `loop_label`,
+  `loop_label_name`, `is_condition`) and `lit::ops` (`TryOp`,
+  `TryYieldOp`, `TryRaiseOp`, `ErrorReturnOp`; `try_label`,
+  `try_label_name`), checked by
+  `hlcf::interfaces::{ControlFlowNode, ControlFlowTerminator,
+  ReturnLikeInterface, ControlFlowTarget, verify_control_flow,
+  parent_node}` (upstream's `HLCFInterfaces`), which
+  `kgen::ops::FunctionLikeInterface` (upstream's `KGEN::FunctionLike`)
+  runs on each generator. `kgen::constant::{import_const, export_const,
+  constant_bool}` maps a compile-time test's `Const` to and from its
+  `kgen.param_expr`, and `kgen::param::ParamDeclAttr` is
+  `#kgen.param.decl`. `kgen::decl::{import_declaration,
   export_declaration}` maps a `FunctionDeclaration` to and from its
   generator's signature (`funcTypeGenerator`, `inlineLevel`) and the
   `mojito.fn_decl` gap; `kgen::pog::{ArgDefaultPayload,
   import_arg_default, export_arg_default}` holds an argument default and
   `ConstraintOwner` a function-level `where` clause. The `mojito` module
-  holds the body and declaration gaps (`BodyAttr`, `FnDeclAttr`,
-  `SpanAttr`), `location::{span_location, location_span,
+  holds the body, declaration, and region gaps (`BodyAttr`, `FnDeclAttr`,
+  `SpanAttr`, `TryErrorSlotsAttr`, `ATTR_KEY_MOJITO_NEXT_VALUE`),
+  `location::{span_location, location_span,
   arguments_location, argument_spans}` maps MIR spans to and from
   locations, `inventory::{instruction_family, terminator_family, Family,
   DIALECT_OPS, instruction_refusal, terminator_refusal}` is the closed
@@ -2747,7 +2763,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `dialect` track of `docs/roadmap.md` stages the remaining ops;
   `examples/dialect_census.rs --params --types --decls --round-trip`
   round-trips the corpus's parameter expressions, types, declarations,
-  body headers, and programs through them, and `tests/dialect_test.rs`
+  body headers, and programs through them, `--regions` checks every
+  region edge's types by identity, and `tests/dialect_test.rs`
   (feature `pliron-dialect`) pins the whole-program round trip.
 - `machine/` owns the register VM, `backend::VmBackend`
   (`docs/vm-memory-plan.md`): concrete MIR over an emulated byte address

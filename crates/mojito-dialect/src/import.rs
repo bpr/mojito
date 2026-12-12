@@ -8,6 +8,12 @@
 //! package crosses by reference: the module names it
 //! ([`LinkDependenciesAttr`]), and export reattaches it.
 //!
+//! A region instruction is its `hlcf` or `lit` op, its regions imported in
+//! turn: a register its results or a region's arguments define is named
+//! `r<N>` too, and a terminator is its op. A region op's location fuses
+//! one span per result, and a region block's one per argument
+//! ([`arguments_location`]); a terminator's is unknown.
+//!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
@@ -22,26 +28,37 @@ use pliron::identifier::{Identifier, Legaliser};
 use pliron::input_err_noloc;
 use pliron::location::Location;
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
-use mojito_mir::mir::{ErrorSlot, MirFunction, MirProgram, MirTerm, Reg};
+use mojito_mir::mir::{ErrorSlot, MirBlock, MirFunction, MirInstr, MirProgram, MirTerm, Reg};
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::types::{FuncTy, TransferSet, Ty};
 
-use crate::hlcf::ReturnOp;
-use crate::inventory::{instruction_refusal, terminator_refusal};
+use crate::hlcf::ops::{
+    BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence,
+    ComptimeIfOp, ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp,
+    MatchNextOp, MatchOp, ReturnOp, UnreachableOp, YieldOp, loop_label_name, new_op, set_label,
+};
+use crate::inventory::instruction_refusal;
+use crate::kgen::constant::import_const;
 use crate::kgen::decl::import_declaration;
 use crate::kgen::func::{import_func, import_generator};
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
+use crate::kgen::param::{ParamDeclAttr, import_param};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::lit::ops::{
+    ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
+    TryRaiseOp, TryYieldOp,
+};
 use crate::location::{Locate, arguments_location, span_location};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
-    PayloadParamId,
+    PayloadParamId, TryErrorSlotsAttr,
 };
 use crate::types::import_type;
 
@@ -166,19 +183,20 @@ fn import_function(
     let function_type = FunctionType::get(ctx, entry_types, results).into();
     let generator = GeneratorOp::new(ctx, legaliser.legalise(name), &signature, function_type);
     let block = generator.body(ctx);
-    let mut values = HashMap::new();
-    let mut spans = Vec::new();
+    let mut body = BodyImport {
+        name,
+        function,
+        locate,
+        values: HashMap::new(),
+    };
     for (index, reg) in function.entry_regs.iter().enumerate() {
         let argument = block.deref(ctx).get_argument(index);
-        argument.set_name(ctx, Some(register_name(reg.0)));
-        if values.insert(reg.0, argument).is_some() {
-            return input_err_noloc!("`{name}` binds entry register %r{} twice", reg.0);
-        }
-        spans.push(function.spans.0.get(&reg.0));
+        body.define(ctx, *reg, argument)?;
     }
-    let location = arguments_location(ctx, locate, &spans);
+    let location = body.location(ctx, &function.entry_regs);
     block.deref_mut(ctx).set_loc(location);
-    import_block(ctx, name, function, block, &values)?;
+    import_block(ctx, &mut body, &function.body, block)?;
+    let values = body.values;
     let body = BodyAttr {
         registers: function.n_regs,
         param_types: function
@@ -245,38 +263,330 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
     Ok(())
 }
 
-/// The ops of `function`'s one block, into `block`.
+/// The registers a body's values define while it imports.
+struct BodyImport<'a> {
+    name: &'a str,
+    function: &'a MirFunction,
+    locate: Locate<'a>,
+    values: HashMap<u32, Value>,
+}
+
+impl BodyImport<'_> {
+    /// Name `value` after `reg`, which no other value defines.
+    fn define(&mut self, ctx: &Context, reg: Reg, value: Value) -> Result<()> {
+        value.set_name(ctx, Some(register_name(reg.0)));
+        if self.values.insert(reg.0, value).is_some() {
+            return input_err_noloc!("`{}` defines %r{} twice", self.name, reg.0);
+        }
+        Ok(())
+    }
+
+    /// The value register `reg` holds.
+    fn operand(&self, reg: Reg) -> Result<Value> {
+        self.values.get(&reg.0).copied().map_or_else(
+            || {
+                input_err_noloc!(
+                    "`{}` reads %r{}, which no instruction defines (R1263)",
+                    self.name,
+                    reg.0
+                )
+            },
+            Ok,
+        )
+    }
+
+    fn operands(&self, regs: &[Reg]) -> Result<Vec<Value>> {
+        regs.iter().map(|reg| self.operand(*reg)).collect()
+    }
+
+    /// The types registers `regs` hold, each of which must record one.
+    fn types(&self, ctx: &Context, regs: &[Reg]) -> Result<Vec<TypeHandle>> {
+        regs.iter()
+            .map(|reg| register_type(ctx, self.name, self.function, *reg))
+            .collect()
+    }
+
+    /// The location fusing the spans of `regs`.
+    fn location(&self, ctx: &Context, regs: &[Reg]) -> Location {
+        let spans: Vec<_> = regs
+            .iter()
+            .map(|reg| self.function.spans.0.get(&reg.0))
+            .collect();
+        arguments_location(ctx, self.locate, &spans)
+    }
+}
+
+/// The ops of the MIR block `block`, into `into`: each region instruction,
+/// then the terminator.
 fn import_block(
     ctx: &mut Context,
-    name: &str,
-    function: &MirFunction,
-    block: Ptr<BasicBlock>,
-    values: &HashMap<u32, Value>,
+    body: &mut BodyImport<'_>,
+    block: &MirBlock,
+    into: Ptr<BasicBlock>,
 ) -> Result<()> {
-    if let Some(instruction) = function.body.instrs.first() {
-        return input_err_noloc!("{}", instruction_refusal(instruction));
+    for instruction in &block.instrs {
+        let op = import_region_op(ctx, body, instruction)?;
+        op.insert_at_back(into, ctx);
     }
-    let MirTerm::Return(value) = &function.body.term else {
-        return input_err_noloc!("{}", terminator_refusal(&function.body.term));
-    };
-    let value = value.map(|reg| operand(name, values, reg)).transpose()?;
-    ReturnOp::new(ctx, value)
-        .get_operation()
-        .insert_at_back(block, ctx);
+    let terminator = import_terminator(ctx, body, &block.term)?;
+    terminator.insert_at_back(into, ctx);
     Ok(())
 }
 
-/// The value register `reg` holds.
-fn operand(name: &str, values: &HashMap<u32, Value>, reg: Reg) -> Result<Value> {
-    values.get(&reg.0).copied().map_or_else(
-        || {
-            input_err_noloc!(
-                "`{name}` reads %r{}, which no instruction defines (R1263)",
-                reg.0
-            )
-        },
-        Ok,
-    )
+/// The op standing for the region instruction `instruction`, its regions
+/// imported and its results defined after them. Any other instruction is
+/// refused by name.
+fn import_region_op(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let (op, results) = match instruction {
+        MirInstr::If {
+            results,
+            cond,
+            then,
+            elifs,
+            else_args,
+            orelse,
+        } => {
+            let cond = body.operand(*cond)?;
+            let types = body.types(ctx, results)?;
+            let op = IfOp::new(ctx, cond, types, elifs.len()).get_operation();
+            import_region(ctx, body, op, 0, &[], then)?;
+            import_region(ctx, body, op, 1, else_args, orelse)?;
+            for (index, elif) in elifs.iter().enumerate() {
+                import_region(ctx, body, op, 2 + 2 * index, &elif.cond_args, &elif.cond)?;
+                import_region(ctx, body, op, 3 + 2 * index, &elif.then_args, &elif.then)?;
+            }
+            (op, results)
+        }
+        MirInstr::Loop {
+            label,
+            operands,
+            args,
+            results,
+            body: loop_body,
+        } => {
+            let operands = body.operands(operands)?;
+            let types = body.types(ctx, results)?;
+            let label = label.map(loop_label_name);
+            let op = LoopOp::new(ctx, operands, types, label).get_operation();
+            import_region(ctx, body, op, 0, args, loop_body)?;
+            (op, results)
+        }
+        MirInstr::Match {
+            results,
+            cases,
+            else_args,
+            orelse,
+        } => {
+            let types = body.types(ctx, results)?;
+            let op = MatchOp::new(ctx, types, cases.len()).get_operation();
+            import_region(ctx, body, op, 0, else_args, orelse)?;
+            for (index, case) in cases.iter().enumerate() {
+                import_region(ctx, body, op, 1 + index, &case.args, &case.body)?;
+            }
+            (op, results)
+        }
+        MirInstr::ComptimeIf {
+            results,
+            values,
+            arms,
+            orelse,
+        } => {
+            if values.len() != arms.len() {
+                return input_err_noloc!(
+                    "`{}`'s comptime if has {} values for {} arms",
+                    body.name,
+                    values.len(),
+                    arms.len()
+                );
+            }
+            let conds = values
+                .iter()
+                .map(|value| import_const(ctx, value))
+                .collect::<Result<_>>()?;
+            let types = body.types(ctx, results)?;
+            let op = ComptimeIfOp::new(ctx, types, conds).get_operation();
+            for (index, arm) in arms.iter().enumerate() {
+                import_region(ctx, body, op, index, &[], arm)?;
+            }
+            import_region(ctx, body, op, arms.len(), &[], orelse)?;
+            (op, results)
+        }
+        MirInstr::ComptimeFor {
+            binder,
+            source,
+            operands,
+            args,
+            results,
+            body: loop_body,
+            orelse,
+        } => {
+            let sequence = ComptimeForSequence {
+                initial: import_param(ctx, &source.initial)?,
+                has_next: import_param(ctx, &source.has_next)?,
+                get_next_iter: import_param(ctx, &source.next_iter)?,
+                param_decl: ParamDeclAttr::new(ctx, binder, &source.binder_meta())?,
+                next_value: import_param(ctx, &source.next_value)?,
+            };
+            let operands = body.operands(operands)?;
+            let types = body.types(ctx, results)?;
+            let op = ComptimeForOp::new(ctx, operands, types, sequence).get_operation();
+            import_region(ctx, body, op, 0, args, loop_body)?;
+            import_region(ctx, body, op, 1, &[], orelse)?;
+            (op, results)
+        }
+        MirInstr::Try {
+            label,
+            results,
+            body: try_body,
+            handlers,
+            else_args,
+            orelse,
+        } => {
+            let slots = handlers
+                .iter()
+                .map(|handler| match handler.error {
+                    None => Ok(OptionalNumber::Absent),
+                    Some(ErrorSlot::Address(reg)) => Ok(OptionalNumber::Some(reg.0)),
+                    Some(ErrorSlot::Var(_)) => input_err_noloc!(
+                        "`{}`'s try handler error slot is a variable, `lower-memory`'s input",
+                        body.name
+                    ),
+                })
+                .collect::<Result<_>>()?;
+            let types = body.types(ctx, results)?;
+            let op =
+                TryOp::new(ctx, *label, types.clone(), TryErrorSlotsAttr(slots)).get_operation();
+            import_region(ctx, body, op, TRY_REGION, &[], try_body)?;
+            match orelse {
+                Some(orelse) if is_pass_through(orelse, else_args) => {
+                    return input_err_noloc!(
+                        "`{}`'s try has an else that only passes its arguments on, which \
+                         export would read as no else",
+                        body.name
+                    );
+                }
+                Some(orelse) => import_region(ctx, body, op, ELSE_REGION, else_args, orelse)?,
+                None if !else_args.is_empty() => {
+                    return input_err_noloc!(
+                        "`{}`'s try has else arguments but no else",
+                        body.name
+                    );
+                }
+                None => {
+                    let block = BasicBlock::new(ctx, None, types);
+                    block.insert_at_back(op.deref(ctx).get_region(ELSE_REGION), ctx);
+                    let arguments = block.deref(ctx).arguments().collect();
+                    new_op::<TryYieldOp>(ctx, Vec::new(), arguments, 0)
+                        .get_operation()
+                        .insert_at_back(block, ctx);
+                }
+            }
+            let finally = BasicBlock::new(ctx, None, Vec::new());
+            finally.insert_at_back(op.deref(ctx).get_region(FINALLY_REGION), ctx);
+            new_op::<UnreachableOp>(ctx, Vec::new(), Vec::new(), 0)
+                .get_operation()
+                .insert_at_back(finally, ctx);
+            for (index, handler) in handlers.iter().enumerate() {
+                let region = FIRST_HANDLER_REGION + index;
+                import_region(ctx, body, op, region, &handler.args, &handler.block)?;
+            }
+            (op, results)
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    let location = body.location(ctx, results);
+    op.deref_mut(ctx).set_loc(location);
+    for (index, reg) in results.iter().enumerate() {
+        let result = op.deref(ctx).get_result(index);
+        body.define(ctx, *reg, result)?;
+    }
+    Ok(op)
+}
+
+/// Region `index` of `op`: one block taking `args`, holding `block`'s ops.
+fn import_region(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_>,
+    op: Ptr<Operation>,
+    index: usize,
+    args: &[Reg],
+    block: &MirBlock,
+) -> Result<()> {
+    let types = body.types(ctx, args)?;
+    let into = BasicBlock::new(ctx, None, types);
+    let location = body.location(ctx, args);
+    into.deref_mut(ctx).set_loc(location);
+    into.insert_at_back(op.deref(ctx).get_region(index), ctx);
+    for (position, reg) in args.iter().enumerate() {
+        let argument = into.deref(ctx).get_argument(position);
+        body.define(ctx, *reg, argument)?;
+    }
+    import_block(ctx, body, block, into)
+}
+
+/// The op standing for `terminator`.
+fn import_terminator(
+    ctx: &mut Context,
+    body: &BodyImport<'_>,
+    terminator: &MirTerm,
+) -> Result<Ptr<Operation>> {
+    let plain =
+        |ctx: &mut Context, values: &[Reg], new: fn(&mut Context, Vec<Value>) -> Ptr<Operation>| {
+            body.operands(values).map(|values| new(ctx, values))
+        };
+    Ok(match terminator {
+        MirTerm::Return(value) => {
+            let value = value.map(|reg| body.operand(reg)).transpose()?;
+            ReturnOp::new(ctx, value).get_operation()
+        }
+        MirTerm::Yield(values) => plain(ctx, values, terminator_op::<YieldOp>)?,
+        MirTerm::ElifCond { cond, values } => {
+            let mut operands = vec![body.operand(*cond)?];
+            operands.extend(body.operands(values)?);
+            terminator_op::<IfElifCondYieldOp>(ctx, operands)
+        }
+        MirTerm::Break { label, values } | MirTerm::Continue { label, values } => {
+            let op = if matches!(terminator, MirTerm::Break { .. }) {
+                plain(ctx, values, terminator_op::<BreakOp>)?
+            } else {
+                plain(ctx, values, terminator_op::<ContinueOp>)?
+            };
+            set_label(ctx, op, label.map(loop_label_name));
+            op
+        }
+        MirTerm::ComptimeYield(values) => plain(ctx, values, terminator_op::<ComptimeYieldOp>)?,
+        MirTerm::ComptimeBreak(values) => plain(ctx, values, terminator_op::<ComptimeForBreakOp>)?,
+        MirTerm::ComptimeContinue(values) => {
+            plain(ctx, values, terminator_op::<ComptimeForContinueOp>)?
+        }
+        MirTerm::MatchNext(values) => plain(ctx, values, terminator_op::<MatchNextOp>)?,
+        MirTerm::MatchComplete(values) => plain(ctx, values, terminator_op::<MatchCompleteOp>)?,
+        MirTerm::TryYield(values) => plain(ctx, values, terminator_op::<TryYieldOp>)?,
+        MirTerm::TryRaise {
+            label,
+            handler,
+            values,
+        } => {
+            let values = body.operands(values)?;
+            TryRaiseOp::new(ctx, *label, *handler, values).get_operation()
+        }
+        MirTerm::ErrorReturn => terminator_op::<ErrorReturnOp>(ctx, Vec::new()),
+        MirTerm::Unreachable => terminator_op::<UnreachableOp>(ctx, Vec::new()),
+    })
+}
+
+/// A terminator of `T` over `operands`.
+fn terminator_op<T: Op>(ctx: &mut Context, operands: Vec<Value>) -> Ptr<Operation> {
+    new_op::<T>(ctx, Vec::new(), operands, 0).get_operation()
+}
+
+/// Whether `block` only passes `args` on, as upstream's stub `else` does.
+fn is_pass_through(block: &MirBlock, args: &[Reg]) -> bool {
+    block.instrs.is_empty() && matches!(&block.term, MirTerm::TryYield(values) if values == args)
 }
 
 /// The registers of `function` no value defines that hold a type or a
