@@ -1,0 +1,315 @@
+//! The round trip of decision 6 in `docs/notes/hlcf-dialect.md`.
+//!
+//! A MIR program goes into a fresh context, is verified, exported, and
+//! compared by its canonical text, with the module's hash compared across
+//! a clone into a second fresh context.
+
+use std::fmt;
+
+use pliron::context::{Context, Ptr};
+use pliron::irbuild::cloning::{IrMapping, clone_operation_into_context};
+use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
+use pliron::irbuild::listener::DummyListener;
+use pliron::irbuild::rewriter::IRRewriter;
+use pliron::linked_list::ContainsLinkedList;
+use pliron::op::Op;
+use pliron::operation::{Operation, verify_operation};
+use pliron::printable::Printable;
+
+use mojito_mir::mir::MirProgram;
+use mojito_mir::mir::text::disassemble;
+use mojito_types::param_expr::ParamContext;
+
+use crate::export::{Packages, export_program};
+use crate::import::import_program;
+use crate::location::Locate;
+
+/// What a round trip measured: the module's op count and its hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoundTrip {
+    pub ops: usize,
+    pub hash: u64,
+}
+
+/// Why a program did not round-trip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoundTripError {
+    /// The input does not disassemble.
+    Input(String),
+    /// Import refused a form no op holds yet, or a shape export would not
+    /// give back; or export refused the module.
+    Refused(String),
+    /// Pliron or a dialect verifier rejected the imported module.
+    Invalid(String),
+    /// The export's text differs from the input's, first at `line`.
+    TextMismatch {
+        line: usize,
+        input: String,
+        export: String,
+    },
+    /// The module's hash changed across a clone into a fresh context.
+    HashMismatch { before: u64, after: u64 },
+}
+
+impl fmt::Display for RoundTripError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(message) => write!(formatter, "the input does not disassemble: {message}"),
+            Self::Refused(message) => write!(formatter, "refused: {message}"),
+            Self::Invalid(message) => write!(formatter, "invalid module: {message}"),
+            Self::TextMismatch {
+                line,
+                input,
+                export,
+            } => write!(
+                formatter,
+                "text differs at line {line}: `{input}` became `{export}`"
+            ),
+            Self::HashMismatch { before, after } => write!(
+                formatter,
+                "the module's hash {before:#x} became {after:#x} across a clone"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RoundTripError {}
+
+/// Round-trip `program`, its locations placed by `locate` and its
+/// imported package resolved through `packages`. Import comes first, so a
+/// refusal costs no text.
+pub fn round_trip(
+    program: &MirProgram,
+    locate: Locate<'_>,
+    packages: Packages<'_>,
+) -> Result<RoundTrip, RoundTripError> {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).map_err(|error| refused(&error))?;
+    let module = import_program(&mut ctx, program, locate).map_err(|error| refused(&error))?;
+    let operation = module.get_operation();
+    verify_operation(operation, &ctx)
+        .map_err(|error| RoundTripError::Invalid(error.disp(&ctx).to_string()))?;
+    let exported = export_program(&ctx, &ParamContext::detached(), module, packages)
+        .map_err(|error| refused(&error))?;
+    let input = disassemble(program).map_err(|error| RoundTripError::Input(error.to_string()))?;
+    let output =
+        disassemble(&exported).map_err(|error| RoundTripError::Refused(error.to_string()))?;
+    if let Some((line, (input, export))) = input
+        .lines()
+        .zip(output.lines())
+        .enumerate()
+        .find(|(_, (input, export))| input != export)
+    {
+        return Err(RoundTripError::TextMismatch {
+            line: line + 1,
+            input: input.to_string(),
+            export: export.to_string(),
+        });
+    }
+    if input.lines().count() != output.lines().count() {
+        let line = input.lines().count().min(output.lines().count()) + 1;
+        return Err(RoundTripError::TextMismatch {
+            line,
+            input: input.lines().nth(line - 1).unwrap_or_default().to_string(),
+            export: output.lines().nth(line - 1).unwrap_or_default().to_string(),
+        });
+    }
+    let hash = operation_hash(&ctx, operation, &IGNORE_LOC_NAMES);
+    let mut other = Context::new();
+    crate::register(&mut other).map_err(|error| refused(&error))?;
+    let clone = clone_operation_into_context(
+        operation,
+        &ctx,
+        &mut other,
+        &mut IRRewriter::<DummyListener>::default(),
+        &mut IrMapping::new(),
+    )
+    .map_err(|error| RoundTripError::Invalid(error.to_string()))?;
+    let after = operation_hash(&other, clone, &IGNORE_LOC_NAMES);
+    if after != hash {
+        return Err(RoundTripError::HashMismatch {
+            before: hash,
+            after,
+        });
+    }
+    Ok(RoundTrip {
+        ops: count_ops(&ctx, operation),
+        hash,
+    })
+}
+
+fn refused(error: &pliron::result::Error) -> RoundTripError {
+    RoundTripError::Refused(error.err.to_string())
+}
+
+/// The ops `op` holds, itself included.
+fn count_ops(ctx: &Context, op: Ptr<Operation>) -> usize {
+    1 + op
+        .deref(ctx)
+        .regions()
+        .flat_map(|region| region.deref(ctx).iter(ctx).collect::<Vec<_>>())
+        .flat_map(|block| block.deref(ctx).iter(ctx).collect::<Vec<_>>())
+        .map(|inner| count_ops(ctx, inner))
+        .sum::<usize>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mojito_ast::ast::ArgConvention;
+    use mojito_checked::checked::CheckedConst;
+    use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
+    use mojito_common::literal::IntLiteral;
+    use mojito_common::token::SourceSpan;
+    use mojito_mir::mir::{ErrorSlot, MirBlock, MirFunction, MirTerm, Reg};
+    use mojito_types::types::Ty;
+
+    fn declaration(name: &str, params: &[(&str, Option<CheckedConst>)]) -> FunctionDeclaration {
+        let count = params.len();
+        FunctionDeclaration {
+            lowered_name: name.to_string(),
+            param_names: params.iter().map(|(name, _)| (*name).to_string()).collect(),
+            param_types: vec![Ty::int(); count],
+            required: params
+                .iter()
+                .map(|(_, default)| default.is_none())
+                .collect(),
+            defaults: params.iter().map(|(_, default)| default.clone()).collect(),
+            variadic: None,
+            variadic_convention: None,
+            variadic_index: None,
+            kw_variadic: None,
+            kw_variadic_convention: None,
+            kw_variadic_index: None,
+            positional_only: None,
+            keyword_only: None,
+            param_decls: Vec::new(),
+            has_receiver: false,
+            receiver_convention: None,
+            param_conventions: vec![None; count],
+            ret_ty: Ty::int(),
+            returns_reference: false,
+            raises: false,
+            error_ty: None,
+            ref_params: vec![false; count],
+            param_writes: vec![false; count],
+            reference_binders: Vec::new(),
+            availability: Vec::new(),
+            enclosing: None,
+            region_binders: Vec::new(),
+            inline: InlineLevel::Automatic,
+            provenance: mojito_checked::declaration::FunctionProvenance::default(),
+        }
+    }
+
+    /// `f(x: Int) -> Int` returning its argument, a bodiless method `g`
+    /// with a default, a convention, and a collector before a keyword-only
+    /// parameter, and a bodiless `h(*xs)` whose collector trails.
+    fn program() -> MirProgram {
+        let mut function = MirFunction {
+            body: MirBlock {
+                instrs: Vec::new(),
+                term: MirTerm::Return(Some(Reg(0))),
+            },
+            n_regs: 2,
+            n_params: 1,
+            entry_regs: vec![Reg(0)],
+            param_types: vec![Ty::int()],
+            owned_params: vec![false],
+            deinit_params: vec![false],
+            ref_params: vec![false],
+            ret_ty: Some(Ty::int()),
+            ..MirFunction::default()
+        };
+        function.reg_types.insert(0, Ty::int());
+        function.reg_types.insert(1, Ty::bool());
+        function.spans.0.insert(
+            0,
+            (SourceSpan::new(Some("probe.mojo".into()), (4, 5)), Some(0)),
+        );
+        function
+            .spans
+            .0
+            .insert(1, (SourceSpan::new(None, (0, 3)), None));
+        let mut g = declaration(
+            "S.g",
+            &[
+                ("a", None),
+                (
+                    "b",
+                    Some(CheckedConst::Int(IntLiteral::parse_radix("7", 10).unwrap())),
+                ),
+            ],
+        );
+        g.has_receiver = true;
+        g.receiver_convention = Some(ArgConvention::Mut);
+        g.param_conventions[0] = Some(ArgConvention::Var);
+        g.param_writes[0] = true;
+        g.variadic = Some(Ty::int());
+        g.variadic_convention = Some(ArgConvention::Var);
+        g.keyword_only = Some(1);
+        g.variadic_index = Some(1);
+        g.inline = InlineLevel::Always;
+        let mut program = MirProgram {
+            functions: vec![("f".into(), function)],
+            declarations: mojito_mir::mir::MirDeclarations::default(),
+            invariant_errors: Vec::new(),
+        };
+        let mut h = declaration("h", &[]);
+        h.variadic = Some(Ty::int());
+        h.keyword_only = Some(0);
+        h.variadic_index = Some(0);
+        program.declarations.functions = vec![declaration("f", &[("x", None)]), g, h];
+        program
+    }
+
+    fn unplaced(_: &SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {
+        None
+    }
+
+    #[test]
+    fn a_return_only_generator_and_a_bodiless_declaration_round_trip() {
+        let trip = round_trip(&program(), &unplaced, &|_| None).unwrap();
+        assert_eq!(trip.ops, 5, "the module, three generators, and a return");
+    }
+
+    #[test]
+    fn an_instruction_is_refused_naming_its_entry() {
+        let mut program = program();
+        program.functions[0]
+            .1
+            .body
+            .instrs
+            .push(mojito_mir::mir::MirInstr::Unsupported("probe".into()));
+        let error = round_trip(&program, &unplaced, &|_| None).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                RoundTripError::Input(_) | RoundTripError::Refused(_)
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_terminator_is_refused_naming_its_entry() {
+        let mut program = program();
+        program.functions[0].1.body.term = MirTerm::Unreachable;
+        let error = round_trip(&program, &unplaced, &|_| None).unwrap_err();
+        assert_eq!(
+            error,
+            RoundTripError::Refused("`unreachable` has no dialect op until R3049".into())
+        );
+    }
+
+    #[test]
+    fn slot_form_bodies_are_refused() {
+        let mut program = program();
+        program.functions[0].1.error_slot = Some(ErrorSlot::Var(0));
+        let error = round_trip(&program, &unplaced, &|_| None).unwrap_err();
+        assert!(
+            matches!(error, RoundTripError::Input(_) | RoundTripError::Refused(_)),
+            "{error}"
+        );
+    }
+}

@@ -1,0 +1,211 @@
+//! MIR spans as Pliron locations.
+//!
+//! A register's span is the location of what defines its value. One span
+//! is `fused<#mojito.span<start, end, origin>>["path": line L, column C]`:
+//! the source position is upstream's `FileLineColLoc`, the file as MIR
+//! spells it (`<in-memory>` for none) at the line and byte column the
+//! caller's `locate` places the span's start at (`0:0`, the pin's unplaced
+//! site, when nothing places it), and the metadata ([`SpanAttr`]) keeps
+//! what upstream's location does not: the byte offsets and the variable the
+//! span originates in. Export reads the offsets, the origin, and the file;
+//! never the line and column.
+//!
+//! Pliron gives a block one location where MLIR gives each argument its
+//! own, so a block's location fuses one location per argument, without
+//! metadata, `?` for an argument without a span.
+
+use pliron::attribute::AttrObj;
+use pliron::combine::stream::position::SourcePosition;
+use pliron::context::Context;
+use pliron::input_err_noloc;
+use pliron::location::{Location, Source};
+use pliron::result::Result;
+use pliron::uniqued_any;
+
+use mojito_common::token::SourceSpan;
+use mojito_mir::mir::SourcePoint;
+
+use crate::kgen::pog::OptionalNumber;
+use crate::mojito::SpanAttr;
+
+/// Where a caller places a span's start: its line and column, `None` when
+/// no text holds it.
+pub type Locate<'a> = &'a dyn Fn(&SourceSpan) -> Option<SourcePoint>;
+
+/// A MIR span and the variable it originates in, as a register's
+/// `SpanTable` entry holds them.
+pub type RegSpan = (SourceSpan, Option<u32>);
+
+/// The location of one register's span.
+pub fn span_location(ctx: &Context, locate: Locate<'_>, (span, origin): &RegSpan) -> Location {
+    let src = span.source.as_ref().map_or(Source::InMemory, |path| {
+        Source::new_from_file(ctx, path.as_str())
+    });
+    let pos = locate(span).map_or(SourcePosition { line: 0, column: 0 }, |point| {
+        SourcePosition {
+            line: i32::try_from(point.line).unwrap_or(i32::MAX),
+            column: i32::try_from(point.column).unwrap_or(i32::MAX),
+        }
+    });
+    let metadata: AttrObj = SpanAttr {
+        start: span.span.0 as u64,
+        end: span.span.1 as u64,
+        origin: origin.map_or(OptionalNumber::Absent, OptionalNumber::Some),
+    }
+    .into();
+    Location::Fused {
+        metadata: Some(metadata),
+        locations: vec![Location::SrcPos { src, pos }],
+    }
+}
+
+/// The span `location` carries, `None` for `?`.
+pub fn location_span(ctx: &Context, location: &Location) -> Result<Option<RegSpan>> {
+    let Location::Fused {
+        metadata: Some(metadata),
+        locations,
+    } = location
+    else {
+        return match location {
+            Location::Unknown => Ok(None),
+            _ => input_err_noloc!("a register's location is `?` or a fused `#mojito.span`"),
+        };
+    };
+    let (Some(span), [Location::SrcPos { src, .. }]) =
+        (metadata.downcast_ref::<SpanAttr>(), locations.as_slice())
+    else {
+        return input_err_noloc!("a `#mojito.span` fuses one source position");
+    };
+    let source = match src {
+        Source::InMemory => None,
+        Source::File(key) => {
+            let path = uniqued_any::get(ctx, *key);
+            let Some(path) = path.to_str() else {
+                return input_err_noloc!("a span's file is UTF-8");
+            };
+            Some(path.to_string())
+        }
+    };
+    let (Ok(start), Ok(end)) = (usize::try_from(span.start), usize::try_from(span.end)) else {
+        return input_err_noloc!("a span's offsets fit the host");
+    };
+    let origin = match span.origin {
+        OptionalNumber::Some(origin) => Some(origin),
+        OptionalNumber::Absent => None,
+    };
+    Ok(Some((SourceSpan::new(source, (start, end)), origin)))
+}
+
+/// The location of a block whose arguments have `spans`: `?` for a block
+/// without arguments, else one location per argument, fused.
+pub fn arguments_location(
+    ctx: &Context,
+    locate: Locate<'_>,
+    spans: &[Option<&RegSpan>],
+) -> Location {
+    if spans.is_empty() {
+        return Location::Unknown;
+    }
+    Location::Fused {
+        metadata: None,
+        locations: spans
+            .iter()
+            .map(|span| span.map_or(Location::Unknown, |span| span_location(ctx, locate, span)))
+            .collect(),
+    }
+}
+
+/// The spans of a block's `count` arguments, from its location.
+pub fn argument_spans(
+    ctx: &Context,
+    location: &Location,
+    count: usize,
+) -> Result<Vec<Option<RegSpan>>> {
+    match location {
+        Location::Unknown if count == 0 => Ok(Vec::new()),
+        Location::Fused {
+            metadata: None,
+            locations,
+        } if locations.len() == count && count > 0 => locations
+            .iter()
+            .map(|location| location_span(ctx, location))
+            .collect(),
+        _ => input_err_noloc!("a block's location fuses one location per argument, of {count}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pliron::irbuild::decontext::CloneIntoContext;
+
+    const PLACED: fn(&SourceSpan) -> Option<SourcePoint> = |_| {
+        Some(SourcePoint {
+            line: 3,
+            column: 7,
+            file: "/abs/probe.mojo".into(),
+        })
+    };
+
+    fn unplaced(_: &SourceSpan) -> Option<SourcePoint> {
+        None
+    }
+
+    fn crossed(ctx: &mut Context, span: &RegSpan, locate: Locate<'_>) -> Option<RegSpan> {
+        crate::register(ctx).unwrap();
+        let location = span_location(ctx, locate, span);
+        let mut other = Context::new();
+        crate::register(&mut other).unwrap();
+        let cloned = location.clone_into_context(ctx, &mut other).unwrap();
+        assert_eq!(
+            location_span(&other, &cloned).unwrap(),
+            location_span(ctx, &location).unwrap()
+        );
+        location_span(ctx, &location).unwrap()
+    }
+
+    #[test]
+    fn spans_with_and_without_a_path_and_an_origin_cross() {
+        let spans = [
+            (SourceSpan::new(Some("probe.mojo".into()), (4, 9)), Some(2)),
+            (SourceSpan::new(None, (0, 0)), None),
+        ];
+        for span in &spans {
+            let mut ctx = Context::new();
+            assert_eq!(crossed(&mut ctx, span, &PLACED).as_ref(), Some(span));
+            let mut ctx = Context::new();
+            assert_eq!(crossed(&mut ctx, span, &unplaced).as_ref(), Some(span));
+        }
+    }
+
+    #[test]
+    fn an_unplaced_span_sits_at_zero() {
+        let mut ctx = Context::new();
+        let span = (SourceSpan::new(Some("a.mojo".into()), (1, 2)), None);
+        let Location::Fused { locations, .. } = span_location(&ctx, &unplaced, &span) else {
+            panic!("a span is a fused location");
+        };
+        assert!(matches!(
+            locations.as_slice(),
+            [Location::SrcPos {
+                pos: SourcePosition { line: 0, column: 0 },
+                ..
+            }]
+        ));
+        crate::register(&mut ctx).unwrap();
+    }
+
+    #[test]
+    fn block_arguments_fuse_one_location_each() {
+        let ctx = Context::new();
+        let span = (SourceSpan::new(Some("a.mojo".into()), (1, 2)), Some(0));
+        let location = arguments_location(&ctx, &PLACED, &[None, Some(&span)]);
+        assert_eq!(
+            argument_spans(&ctx, &location, 2).unwrap(),
+            vec![None, Some(span)]
+        );
+        assert!(argument_spans(&ctx, &location, 3).is_err());
+        let none = arguments_location(&ctx, &PLACED, &[]);
+        assert_eq!(argument_spans(&ctx, &none, 0).unwrap(), Vec::new());
+    }
+}

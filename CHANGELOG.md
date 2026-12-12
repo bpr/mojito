@@ -4095,6 +4095,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR programs import into and export from a Pliron `builtin.module` of
+  upstream-shaped `kgen.generator`, `kgen.extern_generator`, and
+  `hlcf.return` ops (`pliron-dialect` feature), with function declarations
+  as generator signatures and MIR spans as locations. The round trip is
+  byte-exact on `benchmarks/compile/empty.mojo`; every form without an op
+  yet is refused naming the roadmap entry that adds it.
+
 - The `kgen.param_expr` attribute is typed, as upstream's expression
   attribute is: it implements `TypedAttrInterface`, and its payload holds
   the node's meta-type as one Pliron type in place of the `PayloadMeta`

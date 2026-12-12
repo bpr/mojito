@@ -1,0 +1,325 @@
+//! The closed op registry: which dialect op stands for each MIR form, and
+//! the named refusal for a form no op holds yet.
+//!
+//! [`instruction_family`] and [`terminator_family`] are exhaustive matches
+//! over `MirInstr` and `MirTerm`, so a new MIR form does not compile until
+//! the registry places it. A form whose op has not landed is refused by
+//! name, naming the `dialect` entry that adds it ([`refusal`]); a form
+//! `elaborated_mir` never holds is refused as such.
+
+use mojito_mir::mir::text::{instruction_mnemonic, terminator_mnemonic};
+use mojito_mir::mir::{MirInstr, MirTerm};
+
+/// Every op the dialects register, with its dialect, the MIR form it
+/// stands for, and the entry that added it.
+pub const DIALECT_OPS: &[DialectOp] = &[
+    DialectOp {
+        name: "builtin.module",
+        form: "a program (`MirProgram`)",
+        entry: "R3048",
+    },
+    DialectOp {
+        name: "kgen.generator",
+        form: "a function body and its declaration",
+        entry: "R3048",
+    },
+    DialectOp {
+        name: "kgen.extern_generator",
+        form: "a function declaration without a body",
+        entry: "R3048",
+    },
+    DialectOp {
+        name: "hlcf.return",
+        form: "`return`",
+        entry: "R3048",
+    },
+];
+
+/// One registered op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialectOp {
+    /// The op's name, `dialect.mnemonic`.
+    pub name: &'static str,
+    /// The MIR form it stands for.
+    pub form: &'static str,
+    /// The roadmap entry that added it.
+    pub entry: &'static str,
+}
+
+/// The op family a MIR form belongs to: the `dialect` entry whose ops
+/// stand for it, or a form `elaborated_mir` never holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Family {
+    /// Stands for an op this crate registers ([`DIALECT_OPS`]).
+    Registered,
+    /// `hlcf` regions and their terminators (R3049).
+    Region,
+    /// `kgen.call` and its kin (R3052).
+    Calls,
+    /// `kgen.param.constant` and its kin (R3053).
+    Constants,
+    /// Allocation, loads, stores, and address arithmetic (R3054).
+    Memory,
+    /// Struct construction and field reads (R3055).
+    Aggregates,
+    /// The `pop` scalar operators (R3056).
+    Scalar,
+    /// Copies, moves, and drops (R3057).
+    Lifecycle,
+    /// Subscripts and compiler-private pointer storage (R3058).
+    Subscripts,
+    /// `!pop.array` values (R3059).
+    Arrays,
+    /// Compile-time rebinds, assertions, and constructions (R3060).
+    Params,
+    /// SIMD vectors (R3061).
+    Simd,
+    /// Atomics, external calls, and LLVM intrinsics (R3062).
+    Foreign,
+    /// A form `lower-memory` or the pipeline before it removes, which
+    /// `elaborated_mir`'s own bodies never hold (the note's §Census).
+    Absent,
+}
+
+impl Family {
+    /// The `dialect` entry that adds the family's ops; `None` for a
+    /// registered or an absent form.
+    pub const fn entry(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Registered | Self::Absent => return None,
+            Self::Region => "R3049",
+            Self::Calls => "R3052",
+            Self::Constants => "R3053",
+            Self::Memory => "R3054",
+            Self::Aggregates => "R3055",
+            Self::Scalar => "R3056",
+            Self::Lifecycle => "R3057",
+            Self::Subscripts => "R3058",
+            Self::Arrays => "R3059",
+            Self::Params => "R3060",
+            Self::Simd => "R3061",
+            Self::Foreign => "R3062",
+        })
+    }
+}
+
+/// The family of `instruction`. No instruction is registered yet.
+pub const fn instruction_family(instruction: &MirInstr) -> Family {
+    match instruction {
+        MirInstr::If { .. }
+        | MirInstr::Loop { .. }
+        | MirInstr::Match { .. }
+        | MirInstr::ComptimeIf { .. }
+        | MirInstr::ComptimeFor { .. }
+        | MirInstr::Try { .. } => Family::Region,
+        MirInstr::Call { .. } | MirInstr::CallIndirect { .. } | MirInstr::MethodCall { .. } => {
+            Family::Calls
+        }
+        MirInstr::Const { .. }
+        | MirInstr::MaterializeLiteral { .. }
+        | MirInstr::SourceLoc { .. }
+        | MirInstr::IsRunInComptimeInterpreter { .. }
+        | MirInstr::StoreToMem { .. } => Family::Constants,
+        MirInstr::StackAllocation { .. }
+        | MirInstr::PopLoad { .. }
+        | MirInstr::PopStore { .. }
+        | MirInstr::StructGep { .. }
+        | MirInstr::ArrayGep { .. }
+        | MirInstr::PointerBitcast { .. }
+        | MirInstr::PointerConvert { .. } => Family::Memory,
+        MirInstr::MakeStruct { .. }
+        | MirInstr::StructExtract { .. }
+        | MirInstr::GetField { .. }
+        | MirInstr::StructConcat { .. }
+        | MirInstr::LoadIndirect { .. }
+        | MirInstr::MakeClosure { .. } => Family::Aggregates,
+        MirInstr::UnOp { .. }
+        | MirInstr::BinOp { .. }
+        | MirInstr::Pop { .. }
+        | MirInstr::BuiltinCast { .. }
+        | MirInstr::Select { .. } => Family::Scalar,
+        MirInstr::CopyValue { .. } | MirInstr::MoveValue { .. } | MirInstr::Drop { .. } => {
+            Family::Lifecycle
+        }
+        MirInstr::Index { .. }
+        | MirInstr::MultiIndex { .. }
+        | MirInstr::MultiSet { .. }
+        | MirInstr::PointerStorageDestroy { .. } => Family::Subscripts,
+        MirInstr::MakeArray { .. }
+        | MirInstr::ArrayRepeat { .. }
+        | MirInstr::ArrayGet { .. }
+        | MirInstr::ArrayReplace { .. } => Family::Arrays,
+        MirInstr::Rebind { .. }
+        | MirInstr::ComptimeAssert { .. }
+        | MirInstr::ConstructTypeParam { .. }
+        | MirInstr::ConstructType { .. } => Family::Params,
+        MirInstr::MakeSimd { .. }
+        | MirInstr::SimdCast { .. }
+        | MirInstr::SimdBitcast { .. }
+        | MirInstr::SimdShuffle { .. }
+        | MirInstr::SimdSelect { .. }
+        | MirInstr::SimdExtract { .. }
+        | MirInstr::SimdInsert { .. }
+        | MirInstr::SimdReduce { .. } => Family::Simd,
+        MirInstr::Atomic { .. }
+        | MirInstr::ExternalCall { .. }
+        | MirInstr::CallLlvmIntrinsic { .. } => Family::Foreign,
+        MirInstr::EstablishLoans { .. }
+        | MirInstr::InvalidateInteriors { .. }
+        | MirInstr::MakeRef { .. }
+        | MirInstr::ReadRef { .. }
+        | MirInstr::WriteRef { .. }
+        | MirInstr::KeepAlive { .. }
+        | MirInstr::ParamListAddress { .. }
+        | MirInstr::ScalarCast { .. }
+        | MirInstr::UseVar { .. }
+        | MirInstr::MovePlace { .. }
+        | MirInstr::DefVar { .. }
+        | MirInstr::DeclareVar { .. }
+        | MirInstr::PointerStorageTake { .. }
+        | MirInstr::Store { .. }
+        | MirInstr::StoreRef { .. }
+        | MirInstr::LoadPlace { .. }
+        | MirInstr::MakeTuple { .. }
+        | MirInstr::MakeRefPack { .. }
+        | MirInstr::ConcatRefPack { .. }
+        | MirInstr::GlobalConstant { .. }
+        | MirInstr::VariantBitcast { .. }
+        | MirInstr::VariantDiscrGep { .. }
+        | MirInstr::MakeVariant { .. }
+        | MirInstr::VariantIs { .. }
+        | MirInstr::VariantTag { .. }
+        | MirInstr::VariantGet { .. }
+        | MirInstr::VariantTake { .. }
+        | MirInstr::VariantCopy { .. }
+        | MirInstr::DropVar { .. }
+        | MirInstr::ConsumeVar { .. }
+        | MirInstr::DropPlace { .. }
+        | MirInstr::MarkInitialized { .. }
+        | MirInstr::MarkDestroyed { .. }
+        | MirInstr::Unsupported(_) => Family::Absent,
+    }
+}
+
+/// The family of `terminator`: `return` is `hlcf.return`, and every other
+/// terminator ends a region of R3049's ops.
+pub const fn terminator_family(terminator: &MirTerm) -> Family {
+    match terminator {
+        MirTerm::Return(_) => Family::Registered,
+        MirTerm::TryYield(_)
+        | MirTerm::Yield(_)
+        | MirTerm::ElifCond { .. }
+        | MirTerm::Break { .. }
+        | MirTerm::Continue { .. }
+        | MirTerm::ComptimeYield(_)
+        | MirTerm::ComptimeBreak(_)
+        | MirTerm::ComptimeContinue(_)
+        | MirTerm::MatchNext(_)
+        | MirTerm::MatchComplete(_)
+        | MirTerm::TryRaise { .. }
+        | MirTerm::ErrorReturn
+        | MirTerm::Unreachable => Family::Region,
+    }
+}
+
+/// Why `instruction` has no op: the entry that adds its family's, or that
+/// `elaborated_mir` never holds it.
+pub fn instruction_refusal(instruction: &MirInstr) -> String {
+    refusal(
+        instruction_mnemonic(instruction),
+        instruction_family(instruction),
+    )
+}
+
+/// Why `terminator` has no op, as [`instruction_refusal`] says it.
+pub fn terminator_refusal(terminator: &MirTerm) -> String {
+    refusal(
+        terminator_mnemonic(terminator),
+        terminator_family(terminator),
+    )
+}
+
+/// The named refusal of the MIR form `mnemonic` of `family`.
+pub fn refusal(mnemonic: &str, family: Family) -> String {
+    match family.entry() {
+        Some(entry) => format!("`{mnemonic}` has no dialect op until {entry}"),
+        None if family == Family::Absent => {
+            format!("`{mnemonic}` is never in `elaborated_mir`'s own bodies")
+        }
+        None => format!("`{mnemonic}` has a dialect op"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mojito_mir::mir::text::TERMINATOR_MNEMONICS;
+    use mojito_mir::mir::{LoopLabel, Reg};
+
+    #[test]
+    fn every_registered_op_names_its_entry() {
+        for op in DIALECT_OPS {
+            assert!(op.entry.starts_with('R'), "{op:?}");
+            assert!(op.name.contains('.'), "{op:?}");
+        }
+    }
+
+    /// Each terminator mnemonic has exactly one family, and only `return`
+    /// is registered.
+    #[test]
+    fn terminators_partition() {
+        let terminators = [
+            MirTerm::Return(None),
+            MirTerm::TryYield(Vec::new()),
+            MirTerm::Yield(Vec::new()),
+            MirTerm::ElifCond {
+                cond: Reg(0),
+                values: Vec::new(),
+            },
+            MirTerm::Break {
+                label: Some(LoopLabel(0)),
+                values: Vec::new(),
+            },
+            MirTerm::Continue {
+                label: None,
+                values: Vec::new(),
+            },
+            MirTerm::ComptimeYield(Vec::new()),
+            MirTerm::ComptimeBreak(Vec::new()),
+            MirTerm::ComptimeContinue(Vec::new()),
+            MirTerm::MatchNext(Vec::new()),
+            MirTerm::MatchComplete(Vec::new()),
+            MirTerm::TryRaise {
+                label: mojito_mir::mir::TryLabel(0),
+                handler: 0,
+                values: Vec::new(),
+            },
+            MirTerm::ErrorReturn,
+            MirTerm::Unreachable,
+        ];
+        let mnemonics: Vec<_> = terminators.iter().map(terminator_mnemonic).collect();
+        assert_eq!(mnemonics, TERMINATOR_MNEMONICS);
+        for terminator in &terminators {
+            let registered = terminator_family(terminator) == Family::Registered;
+            assert_eq!(registered, matches!(terminator, MirTerm::Return(_)));
+        }
+        assert_eq!(
+            terminator_refusal(&MirTerm::Unreachable),
+            "`unreachable` has no dialect op until R3049"
+        );
+    }
+
+    #[test]
+    fn refusals_name_their_entry() {
+        assert_eq!(
+            refusal("if", Family::Region),
+            "`if` has no dialect op until R3049"
+        );
+        assert_eq!(
+            refusal("var.use", Family::Absent),
+            "`var.use` is never in `elaborated_mir`'s own bodies"
+        );
+        let unsupported = MirInstr::Unsupported("probe".into());
+        assert_eq!(instruction_family(&unsupported), Family::Absent);
+    }
+}

@@ -173,6 +173,7 @@ pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
 pub const VERSION_MINOR: u16 = 275;
 
+/// Every mnemonic [`instruction_mnemonic`] returns, in `MirInstr` order.
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "loans.establish",
     "interiors.invalidate",
@@ -191,7 +192,9 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "type.construct_expr",
     "literal.materialize",
     "scalar.cast",
+    "builtin.cast",
     "pointer.convert",
+    "pointer.bitcast",
     "pop",
     "llvm.intrinsic",
     "external_call",
@@ -245,6 +248,7 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "simd.cast",
     "simd.bitcast",
     "simd.shuffle",
+    "select",
     "simd.select",
     "simd.extract",
     "simd.insert",

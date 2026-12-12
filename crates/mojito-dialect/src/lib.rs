@@ -11,13 +11,25 @@
 //! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); a
 //! callable type is a `kgen.func` or a `kgen.generator` ([`kgen::func`]).
 //!
+//! A program crosses as a `builtin.module` ([`import`], [`export`]): each
+//! body a `kgen.generator` ending in `hlcf.return` ([`hlcf`]), carrying its
+//! declaration ([`kgen::decl`]), with MIR spans as locations ([`location`]).
+//! The closed registry ([`inventory`]) refuses every form no op holds yet
+//! by name, and [`round_trip`] checks a program by decision 6.
+//!
 //! The crate never depends on LLVM; the root reaches it only through the
 //! `pliron-dialect` feature.
 
+pub mod export;
+pub mod hlcf;
+pub mod import;
+pub mod inventory;
 pub mod kgen;
 pub mod lit;
+pub mod location;
 pub mod mojito;
 pub mod pop;
+pub mod round_trip;
 pub mod types;
 
 pub use pliron;
@@ -65,12 +77,11 @@ mod tests {
         parse_from_str(DialectName::parser(()), ctx, name).is_ok()
     }
 
-    /// A dialect owning a registered attribute or type (`kgen`, `mojito`)
-    /// is in every fresh context already; `register` adds the rest.
+    /// A dialect owning a registered op, attribute, or type is in every
+    /// fresh context already; `register` adds any other.
     #[test]
     fn register_adds_every_dialect() {
         let mut ctx = Context::new();
-        assert!(!registered(&mut ctx, HLCF), "{HLCF} before register");
         register(&mut ctx).unwrap();
         for name in DIALECTS {
             assert!(registered(&mut ctx, name), "{name} after register");

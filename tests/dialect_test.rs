@@ -1,0 +1,41 @@
+//! The dialect round trip (`docs/notes/hlcf-dialect.md`, decision 6) on
+//! whole programs compiled through `Compiler`: each program's
+//! `elaborated_mir` imports into the dialects, verifies, exports, and
+//! disassembles to the same text, its hash kept across a clone.
+
+use std::path::Path;
+
+use mojito::Compiler;
+use mojito::dialect::import::STD_PACKAGE;
+use mojito::dialect::round_trip::{RoundTrip, RoundTripError, round_trip};
+
+fn round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+    let program = compiled.elaborated_mir();
+    let imported = program.declarations.imported.clone();
+    round_trip(program, &|span| compiled.source_point(span), &|name| {
+        imported.clone().filter(|_| name == STD_PACKAGE)
+    })
+}
+
+#[test]
+fn the_empty_program_round_trips() {
+    let trip = round_trip_path("benchmarks/compile/empty.mojo").unwrap();
+    assert_eq!(trip.ops, 5, "the module, two generators, and two returns");
+}
+
+#[test]
+fn a_program_whose_own_declarations_are_main_alone_round_trips() {
+    round_trip_path("assets/ok/origin_delegated_call_with_arguments.mojo").unwrap();
+}
+
+#[test]
+fn an_instruction_without_an_op_is_refused_naming_its_entry() {
+    let error = round_trip_path("assets/ok/hello_world.mojo").unwrap_err();
+    let RoundTripError::Refused(message) = &error else {
+        panic!("a refusal, not {error}");
+    };
+    assert!(message.contains("has no dialect op until R30"), "{message}");
+}

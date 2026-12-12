@@ -86,6 +86,13 @@ impl CompiledProgram {
         self.package.as_deref()
     }
 
+    /// The line and column the pin reports for `span`, against the texts
+    /// the compilation read (`SourceTexts::locate`); `None` when no text
+    /// holds it.
+    pub fn source_point(&self, span: &crate::token::SourceSpan) -> Option<crate::mir::SourcePoint> {
+        self.sources.locate(span)
+    }
+
     /// The program's own drop-elaborated MIR, re-verified: [`Self::mir`]
     /// with drops inserted, then `lower-lit`, which erases the lifetime-only
     /// markers and lowers its memory, and the pre-elaboration

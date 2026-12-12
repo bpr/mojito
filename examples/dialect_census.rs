@@ -30,6 +30,18 @@
 //! upstream-named Pliron type and exports back, compared by equality,
 //! display, the re-imported handle, and, when the type encodes, its
 //! encoding's bytes, which keep decorations.
+//!
+//! `--decls`, in the same build, imports every function declaration the
+//! program itself declares as its generator's signature
+//! (`mojito_dialect::kgen::decl`) and exports it back, compared by its
+//! `Debug` text, counting `ok`, `refused`, or `mismatch` per declaration
+//! kind. It does the same for every body's header (the body with its
+//! block emptied to a bare `return`), as a one-generator module with its
+//! declaration, compared field by field.
+//!
+//! `--round-trip`, in the same build, runs the whole-program round trip
+//! (`mojito_dialect::round_trip`) per fixture and counts each outcome: a
+//! round trip, or the refusal, with symbols elided.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -226,6 +238,12 @@ static PROBE_PARAMS: AtomicBool = AtomicBool::new(false);
 /// Whether `--types` asked for the type round trip.
 static PROBE_TYPES: AtomicBool = AtomicBool::new(false);
 
+/// Whether `--decls` asked for the declaration round trip.
+static PROBE_DECLS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `--round-trip` asked for the whole-program round trip.
+static PROBE_PROGRAMS: AtomicBool = AtomicBool::new(false);
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -252,6 +270,10 @@ struct Census {
     type_roots: Vec<Ty>,
     /// The first failures of the `--types` round trip.
     type_failures: Vec<String>,
+    /// The first failures of the `--decls` round trip.
+    decl_failures: Vec<String>,
+    /// The first failures of the `--round-trip` round trip.
+    program_failures: Vec<String>,
 }
 
 impl Census {
@@ -302,6 +324,16 @@ fn run() -> Result<(), String> {
                 PROBE_TYPES.store(true, Ordering::Relaxed);
             }
             "--types" => return Err("--types needs the `pliron-dialect` feature".into()),
+            "--decls" if cfg!(feature = "pliron-dialect") => {
+                PROBE_DECLS.store(true, Ordering::Relaxed);
+            }
+            "--decls" => return Err("--decls needs the `pliron-dialect` feature".into()),
+            "--round-trip" if cfg!(feature = "pliron-dialect") => {
+                PROBE_PROGRAMS.store(true, Ordering::Relaxed);
+            }
+            "--round-trip" => {
+                return Err("--round-trip needs the `pliron-dialect` feature".into());
+            }
             path => roots.push(PathBuf::from(path)),
         }
     }
@@ -377,6 +409,9 @@ fn census_path(path: &Path) -> Outcome {
                 let mut census = census_program(compiled.elaborated_mir());
                 round_trip_params(&mut census);
                 round_trip_types(&mut census);
+                round_trip_decls(&mut census, compiled.elaborated_mir());
+                round_trip_headers(&mut census, &compiled);
+                round_trip_program(&mut census, &compiled);
                 census
             })
             .map_err(|error| error.to_string())
@@ -944,6 +979,24 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
             |census| &census.type_failures,
         );
     }
+    if PROBE_DECLS.load(Ordering::Relaxed) {
+        round_trip_table(
+            &mut text,
+            &counted,
+            "decl_round_trip",
+            "Declaration round trip",
+            |census| &census.decl_failures,
+        );
+    }
+    if PROBE_PROGRAMS.load(Ordering::Relaxed) {
+        round_trip_table(
+            &mut text,
+            &counted,
+            "program_round_trip",
+            "Program round trip",
+            |census| &census.program_failures,
+        );
+    }
     text
 }
 
@@ -1250,6 +1303,244 @@ fn round_trip_types(census: &mut Census) {
 
 #[cfg(not(feature = "pliron-dialect"))]
 fn round_trip_types(_: &mut Census) {}
+
+/// Import each function declaration the program itself declares as its
+/// generator's signature and export it back, counting the outcome by the
+/// declaration's kind.
+#[cfg(feature = "pliron-dialect")]
+fn round_trip_decls(census: &mut Census, program: &MirProgram) {
+    use mojito::dialect::kgen::decl::{export_declaration, import_declaration};
+    use mojito::param_expr::ParamContext;
+
+    if !PROBE_DECLS.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    if let Err(error) = mojito::dialect::register(&mut ctx) {
+        census.decl_failures.push(format!("register: {error}"));
+        return;
+    }
+    let params = ParamContext::detached();
+    for declaration in &program.declarations.functions {
+        let kind = if declaration.has_receiver {
+            "method"
+        } else {
+            "function"
+        };
+        let name = &declaration.lowered_name;
+        let outcome = import_declaration(&ctx, declaration)
+            .and_then(|(signature, extra)| export_declaration(&ctx, &params, &signature, &extra))
+            .map_err(|error| format!("`{name}`: {}", error.err))
+            .and_then(|exported| {
+                let (before, after) = (format!("{declaration:?}"), format!("{exported:?}"));
+                if before == after {
+                    Ok(())
+                } else {
+                    let at = before
+                        .bytes()
+                        .zip(after.bytes())
+                        .position(|(left, right)| left != right)
+                        .unwrap_or_else(|| before.len().min(after.len()));
+                    let window = |text: &str| {
+                        text.get(at.saturating_sub(40)..(at + 40).min(text.len()))
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    Err(format!(
+                        "`{name}` exported as `…{}…` for `…{}…`",
+                        window(&after),
+                        window(&before)
+                    ))
+                }
+            });
+        let label = match &outcome {
+            Ok(()) => "ok",
+            Err(message) if message.contains(" exported as ") => "mismatch",
+            Err(_) => "refused",
+        };
+        census.add("decl_round_trip", format!("{label}: {kind}"));
+        if let Err(message) = outcome
+            && census.decl_failures.len() < 3
+        {
+            census
+                .decl_failures
+                .push(format!("{label} {kind}: {message}"));
+        }
+    }
+}
+
+#[cfg(not(feature = "pliron-dialect"))]
+fn round_trip_decls(_: &mut Census, _: &MirProgram) {}
+
+/// Import each body's header (the body with its block emptied to a bare
+/// `return`) with its declaration as a one-generator module and export it
+/// back, compared field by field, maps sorted.
+#[cfg(feature = "pliron-dialect")]
+fn round_trip_headers(census: &mut Census, compiled: &mojito::CompiledProgram) {
+    use mojito::dialect::export::export_program;
+    use mojito::dialect::import::import_program;
+    use mojito::mir::{MirDeclarations, MirTerm};
+    use mojito::param_expr::ParamContext;
+
+    if !PROBE_DECLS.load(Ordering::Relaxed) {
+        return;
+    }
+    let program = compiled.elaborated_mir();
+    let params = ParamContext::detached();
+    for (name, function) in &program.functions {
+        let mut header = function.clone();
+        header.body = MirBlock {
+            instrs: Vec::new(),
+            term: MirTerm::Return(None),
+        };
+        let declared = program.declarations.function(name).cloned();
+        let kind = if declared.is_some() {
+            "declared body"
+        } else {
+            "undeclared body"
+        };
+        let single = MirProgram {
+            functions: vec![(name.clone(), header)],
+            declarations: MirDeclarations {
+                functions: declared.into_iter().collect(),
+                ..MirDeclarations::default()
+            },
+            invariant_errors: Vec::new(),
+        };
+        let mut ctx = mojito::dialect::pliron::context::Context::new();
+        let outcome = mojito::dialect::register(&mut ctx)
+            .and_then(|()| import_program(&mut ctx, &single, &|span| compiled.source_point(span)))
+            .and_then(|module| export_program(&ctx, &params, module, &|_| None))
+            .map_err(|error| format!("`{name}`: {}", error.err))
+            .and_then(|exported| {
+                let (_, body) = &exported.functions[0];
+                let (before, after) = (header_text(&single.functions[0].1), header_text(body));
+                let declarations =
+                    |program: &MirProgram| format!("{:?}", program.declarations.functions);
+                if before == after && declarations(&single) == declarations(&exported) {
+                    Ok(())
+                } else {
+                    Err(format!("`{name}` exported as `{after}` for `{before}`"))
+                }
+            });
+        let label = match &outcome {
+            Ok(()) => "ok",
+            Err(message) if message.contains(" exported as ") => "mismatch",
+            Err(_) => "refused",
+        };
+        census.add("decl_round_trip", format!("{label}: {kind}"));
+        if let Err(message) = outcome
+            && census.decl_failures.len() < 3
+        {
+            census
+                .decl_failures
+                .push(format!("{label} {kind}: {message}"));
+        }
+    }
+}
+
+#[cfg(not(feature = "pliron-dialect"))]
+fn round_trip_headers(_: &mut Census, _: &mojito::CompiledProgram) {}
+
+/// A body's header fields, its maps sorted.
+#[cfg(feature = "pliron-dialect")]
+fn header_text(function: &MirFunction) -> String {
+    let reg_types: BTreeMap<_, _> = function
+        .reg_types
+        .iter()
+        .map(|(reg, ty)| (*reg, format!("{ty:?}")))
+        .collect();
+    let spans: BTreeMap<_, _> = function.spans.0.iter().collect();
+    format!(
+        "{} {} {:?} {:?} {:?} {:?} {:?} {} {:?} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        function.n_regs,
+        function.n_params,
+        function.entry_regs,
+        function.param_types,
+        function.owned_params,
+        function.deinit_params,
+        function.ref_params,
+        function.returns_reference,
+        function.ret_ty,
+        function.raises,
+        function.error_ty,
+        function.error_slot,
+        reg_types,
+        spans,
+        function.removed_params,
+        function.callee_removed_params,
+        function.removed_args,
+        function.callee_removed_args,
+    )
+}
+
+/// Run the whole-program round trip and count its outcome, symbols elided
+/// from a refusal.
+#[cfg(feature = "pliron-dialect")]
+fn round_trip_program(census: &mut Census, compiled: &mojito::CompiledProgram) {
+    use mojito::dialect::import::STD_PACKAGE;
+    use mojito::dialect::round_trip::{RoundTripError, round_trip};
+
+    if !PROBE_PROGRAMS.load(Ordering::Relaxed) {
+        return;
+    }
+    let program = compiled.elaborated_mir();
+    let imported = program.declarations.imported.clone();
+    let outcome = round_trip(program, &|span| compiled.source_point(span), &|name| {
+        imported.clone().filter(|_| name == STD_PACKAGE)
+    });
+    let label = match &outcome {
+        Ok(_) => "ok".to_string(),
+        Err(RoundTripError::Refused(message)) if is_registry_refusal(message) => {
+            format!("refused: {message}")
+        }
+        Err(RoundTripError::Refused(message)) => format!("refused: {}", elide_symbols(message)),
+        Err(RoundTripError::Invalid(_)) => "invalid".to_string(),
+        Err(RoundTripError::Input(_)) => "input".to_string(),
+        Err(RoundTripError::TextMismatch { .. }) => "text mismatch".to_string(),
+        Err(RoundTripError::HashMismatch { .. }) => "hash mismatch".to_string(),
+    };
+    census.add("program_round_trip", label);
+    if let Err(error) = outcome
+        && !matches!(&error, RoundTripError::Refused(message) if message.contains("has no dialect op"))
+        && census.program_failures.len() < 3
+    {
+        census.program_failures.push(error.to_string());
+    }
+}
+
+#[cfg(not(feature = "pliron-dialect"))]
+fn round_trip_program(_: &mut Census, _: &mojito::CompiledProgram) {}
+
+/// Whether `message` is the registry's refusal of a MIR form, which names
+/// the form's mnemonic and no symbol.
+#[cfg(feature = "pliron-dialect")]
+fn is_registry_refusal(message: &str) -> bool {
+    message.starts_with('`') && message.contains("` has no dialect op until R")
+}
+
+/// `message` with each backquoted symbol and register number elided.
+#[cfg(feature = "pliron-dialect")]
+fn elide_symbols(message: &str) -> String {
+    let mut out = String::new();
+    for (index, part) in message.split('`').enumerate() {
+        if index % 2 == 1 {
+            out.push_str("`…`");
+        } else {
+            out.push_str(part);
+        }
+    }
+    out.split_whitespace()
+        .map(|word| {
+            if word.starts_with("%r") {
+                "%r…"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 fn round_trip_table(
     text: &mut String,

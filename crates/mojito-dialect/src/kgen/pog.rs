@@ -19,12 +19,13 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
+use mojito_checked::checked::CheckedConst;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{CallableDefault, ConstraintOperand, GenericConstraint};
 
-use super::param::value::{PayloadValue, export_value, import_value};
+use super::param::value::{PayloadValue, export_value, float_literal, import_value, int_literal};
 use super::param::{
     ParamKey, PayloadBinder, PayloadLifecycle, PayloadPackPredicate, export_key, import_key,
 };
@@ -35,6 +36,9 @@ pub type ConstraintKey = Uniqued<ConstraintPayload>;
 
 /// One callable default's node in a Pliron context.
 pub type CallableDefaultKey = Uniqued<CallableDefaultPayload>;
+
+/// One function argument default's node in a Pliron context.
+pub type ArgDefaultKey = Uniqued<ArgDefaultPayload>;
 
 /// `#kgen.pog_list<[pogs] {bodyConstraints}>`. A function's argument list
 /// holds no constraints. `origVariadicConvention` has no MIR field: MIR
@@ -101,16 +105,31 @@ pub enum PogDefault {
     Type(TypeHandle),
     /// A callable value parameter's default.
     Callable(CallableDefaultKey),
+    /// A function argument's default, as its declaration keeps it.
+    Argument(ArgDefaultKey),
 }
 
-/// One `where` constraint of a generator's body, with the index of the
-/// declaration that states it: upstream's list holds the constraints
-/// alone, MIR holds each on its declaration.
+/// One `where` constraint of a generator's body, with its declaration.
+///
+/// Upstream's list holds the constraints alone; MIR holds each on the
+/// parameter declaration that states it, or on the function for its own
+/// `where` clauses.
 #[format("`<` $decl `, ` $constraint `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct BodyConstraint {
-    pub decl: u64,
+    pub decl: ConstraintOwner,
     pub constraint: ConstraintKey,
+}
+
+/// Whose `where` clause a [`BodyConstraint`] is.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
+pub enum ConstraintOwner {
+    /// The parameter declaration at this index's.
+    Decl(u64),
+    /// The function's own, a struct member's availability
+    /// (`FunctionDeclaration::availability`).
+    Function,
 }
 
 /// A structured `where` constraint ([`GenericConstraint`]). Upstream's
@@ -206,6 +225,38 @@ pub enum CallableDefaultPayload {
         condition: ParamKey,
         then_value: CallableDefaultKey,
         else_value: CallableDefaultKey,
+    },
+}
+
+/// A function argument's default ([`CheckedConst`]).
+///
+/// It is a folded literal, an `@implicit` conversion of one, or the
+/// compile-time application of the function MIR lowers the default
+/// expression as. Upstream's pog holds the folded default's typed
+/// attribute, or the expression's.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub enum ArgDefaultPayload {
+    /// An integer literal's decimal digits.
+    Int(String),
+    /// A float literal's exact text.
+    Float(String),
+    Bool(bool),
+    String(String),
+    None,
+    /// The converting constructor `target` run on `arg`.
+    #[format("`<` $target `, ` $arg `, ` $parameter ` [` vec($arguments, CharSpace(`,`)) `]>`")]
+    Construct {
+        target: String,
+        arg: ArgDefaultKey,
+        parameter: OptionalType,
+        arguments: Vec<PayloadTyArg>,
+    },
+    /// The zero-parameter function `function` at `arguments`.
+    #[format("`<` $function ` [` vec($arguments, CharSpace(`,`)) `]>`")]
+    Evaluate {
+        function: String,
+        arguments: Vec<PayloadTyArg>,
     },
 }
 
@@ -441,6 +492,76 @@ pub fn export_callable_default(
             condition: export_key(ctx, params, condition)?,
             then_value: Box::new(export_callable_default(ctx, params, then_value)?),
             else_value: Box::new(export_callable_default(ctx, params, else_value)?),
+        },
+    })
+}
+
+/// Save the argument default `default` in `ctx`, children first.
+pub fn import_arg_default(ctx: &Context, default: &CheckedConst) -> Result<ArgDefaultKey> {
+    let node = match default {
+        CheckedConst::Int(literal) => ArgDefaultPayload::Int(literal.to_string()),
+        CheckedConst::Float(literal) => ArgDefaultPayload::Float(literal.to_string()),
+        CheckedConst::Bool(value) => ArgDefaultPayload::Bool(*value),
+        CheckedConst::String(value) => ArgDefaultPayload::String(value.clone()),
+        CheckedConst::None => ArgDefaultPayload::None,
+        CheckedConst::Construct {
+            target,
+            arg,
+            parameter,
+            instantiated_args,
+        } => ArgDefaultPayload::Construct {
+            target: target.as_str().to_string(),
+            arg: import_arg_default(ctx, arg)?,
+            parameter: match parameter {
+                Some(ty) => OptionalType::Some(import_type(ctx, ty)?),
+                None => OptionalType::Absent,
+            },
+            arguments: import_ty_args(ctx, instantiated_args)?,
+        },
+        CheckedConst::Evaluate {
+            function,
+            arguments,
+        } => ArgDefaultPayload::Evaluate {
+            function: function.as_str().to_string(),
+            arguments: import_ty_args(ctx, arguments)?,
+        },
+    };
+    Ok(Uniqued::new(ctx, node))
+}
+
+/// Rebuild the argument default `key` names, its expressions into
+/// `params`.
+pub fn export_arg_default(
+    ctx: &Context,
+    params: &ParamContext,
+    key: ArgDefaultKey,
+) -> Result<CheckedConst> {
+    Ok(match key.get(ctx).clone() {
+        ArgDefaultPayload::Int(digits) => CheckedConst::Int(int_literal(&digits)?),
+        ArgDefaultPayload::Float(text) => CheckedConst::Float(float_literal(&text)?),
+        ArgDefaultPayload::Bool(value) => CheckedConst::Bool(value),
+        ArgDefaultPayload::String(value) => CheckedConst::String(value),
+        ArgDefaultPayload::None => CheckedConst::None,
+        ArgDefaultPayload::Construct {
+            target,
+            arg,
+            parameter,
+            arguments,
+        } => CheckedConst::Construct {
+            target: SymbolRef::new(target),
+            arg: Box::new(export_arg_default(ctx, params, arg)?),
+            parameter: match parameter {
+                OptionalType::Some(ty) => Some(export_type(ctx, params, ty)?),
+                OptionalType::Absent => None,
+            },
+            instantiated_args: export_ty_args(ctx, params, &arguments)?,
+        },
+        ArgDefaultPayload::Evaluate {
+            function,
+            arguments,
+        } => CheckedConst::Evaluate {
+            function: SymbolRef::new(function),
+            arguments: export_ty_args(ctx, params, &arguments)?,
         },
     })
 }

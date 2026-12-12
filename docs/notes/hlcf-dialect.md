@@ -40,7 +40,7 @@ migration stage lands (step 5 of `docs/pliron-future.md`).
      that needs LLVM. Each Mojito edge is declared by the slice that first
      uses it, since Cargo warns about an unused dependency. R3046 added
      `mojito-types`, `mojito-ast` (`Dtype`), and `mojito-common` (the
-     literals); `mojito-mir` and `mojito-checked` come with R3048.
+     literals); R3048 added `mojito-mir` and `mojito-checked`.
      `postcard` is a test-only dependency, for the encoding comparison.
    - Re-exports `pliron` (`mojito::dialect::pliron`), since its functions
      take a Pliron `Context` and the root's `pliron-dialect` feature does
@@ -115,7 +115,9 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Callable types | R3065 (landed 2026-12-11) | `kgen.func` and `kgen.generator` with upstream's argument and parameter lists and function metadata (§Callable types); deleted the carrier. |
 | Builtin `index` | R3066 (landed 2026-12-11) | Pliron's `builtin.index` on the owner's branch `builtin-index-type`, and `TyKind::Index` on it. |
 | Typed parameter attribute | R3067 (landed 2026-12-11) | A canonical `MetaTy`, `mojito` gap types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`; the untyped constants and the aggregates' upstream structs are filed as R3073 and R3074. |
-| Module, functions, declarations | R3048 | Ops, locations from MIR spans, the closed-registry importer and exporter, and the round-trip driver, green on `benchmarks/compile/empty.mojo`. |
+| Module, functions, declarations | R3048 (landed 2026-12-11) | `kgen.generator`, `kgen.extern_generator`, and `hlcf.return`; function declarations as generator signatures; locations from MIR spans; the closed registry; the importer, exporter, and round-trip driver, green on `benchmarks/compile/empty.mojo` (§Module and functions). |
+| Struct declarations | R3077 | `lit.struct.decl`, its fields and aliases, and the witness tables. |
+| Trait declarations | R3078 | `lit.trait.decl` and its `lit.fn` requirements. |
 | Region ops | R3049 | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime.if`, `hlcf.comptime.for`, `lit.try`, and their terminators. |
 | Plain op families | R3052–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
@@ -198,7 +200,35 @@ meta-type per element where upstream types the `Tuple`, `List`, `Dict`, or
 `Set` struct (R3074).
 
 The callable types hold Mojito halves where MIR keeps more than
-upstream's slots (§Callable types, R3069 to R3072). Two origin forms have
+upstream's slots (§Callable types, R3069 to R3072). The module and its
+generators hold more (§Module and functions):
+
+- **Symbol names.** Pliron's are identifiers and MLIR's strings, so
+  `sym_name` is a legalised identifier and the MIR symbol the
+  `mojito_symbol` string beside it. A Pliron-side item
+  ([`pliron-future.md`](../pliron-future.md), "Pliron-side work").
+- **`mojito.body`.** The register count (upstream's values are
+  unnumbered); the body's own copy of its signature (`param_types`, the
+  `owned`/`deinit`/`ref` flags, `returns_reference`, `raises`, the error
+  type), which upstream reads from the generator's; the error slot's
+  register, which upstream passes as the `byref_error` argument; the
+  registers no value defines, with their types and spans; and the removed
+  parameters and arguments, upstream's `RemoveUnusedParams` result, which
+  upstream applies rather than keeps.
+- **`mojito.fn_decl`.** Whether the first input is a method's receiver,
+  whether the compiler synthesized the function (upstream's `lit.fn` has
+  `synthetic`; `kgen.generator` has none), the keyword collector's index,
+  the write and handle-mutability facts (R3069), the enclosing
+  declaration (upstream nests the `lit.fn`), and the region binders.
+- **`ArgDefaultPayload`.** An argument default as MIR's `CheckedConst`,
+  where upstream's pog holds the folded default's typed attribute.
+- **`#mojito.span`.** A location's byte offsets and origin variable,
+  beside upstream's file, line, and column.
+- **Block argument locations.** Pliron gives a block one location and
+  MLIR each argument its own, so a block's location fuses one per
+  argument. A Pliron-side item.
+- **The link dependency.** Upstream hangs `#kgen<link.dependencies>` on
+  `lit.package`; the module carries it as `dependencies`. Two origin forms have
 no upstream attribute
 (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -335,7 +365,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 
 ### Terminators
 
-All are R3049's.
+`return` is `hlcf.return` (R3048); the rest are R3049's.
 
 | Kind | Occurrences | Fixtures |
 |---|---:|---:|
@@ -483,7 +513,10 @@ R3046 covers them (§Parameter attribute).
 
 ### Declarations
 
-R3048 covers them.
+The table counts a program's own bodies and declarations. R3048 covers
+bodies and function declarations, R3077 structs, and R3078 traits. A
+program's text also holds its imported package's declarations, which cross
+by reference (§Module and functions).
 
 | Kind | Occurrences | Fixtures |
 |---|---:|---:|
@@ -722,6 +755,71 @@ corpus's 4 `ParamKind::Origin` nodes
 (`assets/ok/generator_binds_origin_binder.mojo`). The crate's unit tests
 cover every `Origin` form, each projection operand, references at each
 permission through print and parse, key sharing, and the refusals.
+
+## Module and functions
+
+R3048 landed the program round trip (`crates/mojito-dialect`:
+`import`, `export`, `round_trip`, `kgen::ops`, `kgen::decl`, `hlcf`,
+`location`, `inventory`).
+
+- **The module** is Pliron's `builtin.module @main`, its generators in
+  MIR's `functions` order. A program importing a package names it
+  (`dependencies = kgen.link_dependencies<[std]>`), and export
+  reattaches the caller's `ImportedDeclarations` for that name, so the
+  3.4 MB of std declarations `disassemble` writes never enter the module.
+  Export rebuilds `collectors` as linking does.
+- **A body is a `kgen.generator`.** Its `funcTypeGenerator` is the
+  declaration's signature, its `functionType` the entry block's
+  `builtin.function` (entry registers' types to the result), and its
+  `inlineLevel` upstream's `i32` level. The one block's arguments are the
+  entry registers, given the names `r<N>`: a register's identity is its
+  value's given name, which `IGNORE_LOC_NAMES` ignores with the
+  locations, so no identity rides in a location as A1's did. A body MIR
+  declares no function for (the module initializer) carries a signature
+  built from its own parameters and no `mojito.fn_decl`.
+- **A declaration** rides on its body's generator; one with no body is a
+  `kgen.extern_generator` (upstream's `kgen.extern.generator`; Pliron's
+  op names are identifiers). Its signature is upstream's: a
+  `!kgen.generator` of `param_decls` over the `!kgen.func` of its
+  arguments, a method's receiver the first input `self:
+  kgen.param<Self>`, each default its pog's, each collector's convention
+  its input's, `returns_reference` the effects' `refresult`, and a
+  member's `where` clauses function-level body constraints
+  (`ConstraintOwner::Function`). Export derives `required` (no default),
+  `ref_params` (the `mut`/`ref` conventions), and `variadic_index` (the
+  `keyword_only` a positional collector always sets, the parameter count
+  when it trails every parameter); import refuses a declaration breaking
+  any of them.
+- **`hlcf.return`** takes MIR's one optional value and sits beneath a
+  generator. Its operand's type is not compared with the generator's
+  result, as MIR compares the two by `types_compatible`.
+- **Locations.** A span is `fused<#mojito.span<start, end,
+  origin>>["path": line L, column C]`, the line and byte column placed by
+  `CompiledProgram::source_point` (`0:0` when no text holds the span).
+  Export reads the offsets, origin, and path, never the line. A span's
+  `SyntaxId` is not carried: the text never writes it.
+- **The registry** is two exhaustive matches, `instruction_family` and
+  `terminator_family`, so a new MIR form does not compile until it is
+  placed. A form without an op is refused naming its entry (`` `if` has
+  no dialect op until R3049``), and a form `elaborated_mir`'s own bodies
+  never hold as such. It found MIR's `INSTRUCTION_MNEMONICS` missing
+  `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
+- **Refusals before text.** Import refuses an invariant error, a struct
+  (R3077) or trait (R3078) declaration, a slot-form body (`lower-memory`'s
+  input), unbound calls or uncleaned splices, and an operand no
+  instruction defines (R1263).
+
+On 2026-12-11, `dialect_census --decls --round-trip` over the 2085 counted
+fixtures round-tripped all 16,101 own function declarations exactly (by
+`Debug` text) and all 18,186 body headers (each body with its block
+emptied to a bare `return`, with its declaration, compared field by field,
+spans and register types included). The whole-program round trip passes
+on `benchmarks/compile/empty.mojo` and
+`assets/ok/origin_delegated_call_with_arguments.mojo`; every other fixture
+is refused by name: 1320 on a struct declaration (R3077), 7 on a trait
+declaration (R3078), and the rest on their first instruction's family
+(612 on `const`, R3053). `tests/dialect_test.rs` pins the two green inputs
+and a refusal.
 
 ## Verification per slice
 

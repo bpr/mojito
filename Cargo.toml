@@ -178,6 +178,10 @@ name = "mir_pass_test"
 harness = false
 
 [[test]]
+name = "dialect_test"
+required-features = ["pliron-dialect"]
+
+[[test]]
 name = "pliron_backend_test"
 required-features = ["backend-pliron"]
 

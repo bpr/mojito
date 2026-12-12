@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3077**.
+Next free ID: **R3079**.
 
 ## Ordered Work
 
@@ -923,27 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3048 MIR modules, functions, and declarations do not round-trip
-  through Pliron**
-
-  The importer, exporter, and round-trip driver do not exist.
-  - Ops for the module, functions, and struct, trait, and function
-    declarations.
-  - Locations from MIR spans, with identity carried in the location as A1's
-    `provenance.rs` did.
-  - A closed op registry with named refusals, as A1's `ops.rs` and
-    `inventory.rs` did.
-  - Round trip: import into a fresh context, verify, export, and require
-    `mojito_mir::mir::text::disassemble` byte-equal to the input's. Also
-    require `operation_hash` (`IGNORE_LOC_NAMES`) equal across
-    `clone_operation_into_context`.
-  - Green on `benchmarks/compile/empty.mojo`.
-  - Add the `mojito-mir` and `mojito-checked` dependencies to
-    `crates/mojito-dialect`, which the scaffold left out until a slice used
-    them.
-  - Depends on R3045 (the SSA precondition) and R3047.
-  - Model: Fable, Planned.
-
 - [ ] **R3049 MIR's region ops have no `hlcf` ops**
 
   `if`, `loop`, `match`, `comptime.if`, `comptime.for`, and `try` need
@@ -951,14 +930,54 @@ never this one, unless the round trip cannot pass without it.
   `hlcf.comptime.if`, `hlcf.comptime.for`, and `lit.try`.
   - Add their terminators too: the yields, `if.elifcond.yield`, `break`,
     `continue`, `match.next`, `match.complete`, the comptime yields and
-    breaks, `try.yield`, `try.raise`, `return`, `error_return`, and
-    `unreachable`.
+    breaks, `try.yield`, `try.raise`, `error_return`, and `unreachable`.
+    `return` is `hlcf.return` already.
+  - Each ends a region of a `kgen.generator`
+    (`crates/mojito-dialect/src/kgen/ops.rs`), and import and export
+    extend `import_block` and `export_block`
+    (`crates/mojito-dialect/src/import.rs`, `export.rs`).
   - Use Pliron 0.20.0's `RegionBranchOpInterface`,
     `SingleBlockRegionInterface`, and `IsTerminatorInterface`.
   - Verifiers match `crates/mojito-mir/src/mir/verify/structure.rs`, label
     targets included. Each op gets malformed-op diagnostic tests.
   - Depends on R3048.
   - Model: Opus, Planned.
+
+- [ ] **R3077 MIR struct declarations do not round-trip through Pliron**
+
+  The program importer refuses any program that declares a struct, so
+  1320 of the corpus's fixtures stop there before their bodies
+  (`dialect_census --round-trip`).
+  - Upstream declares a struct with `lit.struct.decl` (the name,
+    `params`, `transparentWrapper`, the register-passable `convention`,
+    and the explicit-destroy `linearTypeErrorMsg`), its fields with
+    `lit.struct.field`, and its associated types and values with
+    `lit.alias.decl`. After `LowerLIT` it is a `kgen.struct.generator` with
+    `kgen.conformance` and `kgen.witness`.
+  - A `mojito.struct_decl` gap holds what `MirStructDeclaration` keeps
+    beyond those: `module`, `declared`, `members`, the explicit
+    destructors, the provided defaults, the explicit-destroy `declared`
+    flag and fields, and the parameterized associated members.
+  - Probe: `dialect_census --decls --round-trip`, whose refusal
+    `struct declaration … has no dialect op until R3077` is gone and whose
+    `--decls` table gains a struct row with no mismatch.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3078 MIR trait declarations do not round-trip through Pliron**
+
+  The program importer refuses any program that declares a trait: 172
+  declarations in 130 fixtures (the note's §Census).
+  - Upstream declares a trait with `lit.trait.decl` (`params`,
+    `immediateParents` for `refines`), each requirement a bodiless `lit.fn`
+    over the signature `kgen::decl` builds, with `dispatch` and `arity` as
+    gap attributes.
+  - Upstream's `lower-lit` erases trait declarations, so their presence in
+    `elaborated_mir` is itself a gap; say so in the note's §Gaps.
+  - Probe: the census refusal `trait declaration … has no dialect op
+    until R3078` is gone, over the corpus's 172 trait declarations.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3052 MIR's call ops have no dialect ops**
 
@@ -1133,8 +1152,8 @@ never this one, unless the round trip cannot pass without it.
   Add a round-trip sweep over `assets/ok` to `tests/heavy/`, with a ratchet
   (`round_trips == N`) and zero named refusals as the target.
   - Depends on R3049, R3052, R3053, R3054, R3055, R3056, R3057, R3058,
-    R3059, R3060, R3061, R3062, and R1263 (operands no instruction
-    defines).
+    R3059, R3060, R3061, R3062, R3077, R3078, and R1263 (operands no
+    instruction defines).
   - Model: Opus, Not Planned.
 
 - [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**

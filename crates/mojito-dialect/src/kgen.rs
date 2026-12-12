@@ -5,9 +5,15 @@
 //! `#kgen.param_list`, …), carried as one uniqued attribute over one
 //! payload. The types ([`types`]) are `KGENTypes.td`'s; a callable type is
 //! a `!kgen.func` or a `!kgen.generator` ([`func`]), over the argument and
-//! parameter lists ([`pog`]).
+//! parameter lists ([`pog`]). A function body is a `kgen.generator` and a
+//! bodiless declaration a `kgen.extern.generator` ([`ops`]), whose
+//! signatures [`decl`] builds from MIR's declarations; a program's module
+//! names its imported package ([`module`]).
 
+pub mod decl;
 pub mod func;
+pub mod module;
+pub mod ops;
 pub mod param;
 pub mod pog;
 pub mod types;

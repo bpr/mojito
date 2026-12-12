@@ -507,14 +507,14 @@ pub fn export_value(ctx: &Context, params: &ParamContext, value: &PayloadValue) 
     })
 }
 
-fn int_literal(digits: &str) -> Result<IntLiteral> {
+pub(crate) fn int_literal(digits: &str) -> Result<IntLiteral> {
     IntLiteral::parse_radix(digits, 10).map_or_else(
         || input_err_noloc!("`{digits}` is no decimal integer literal"),
         Ok,
     )
 }
 
-fn float_literal(text: &str) -> Result<FloatLiteral> {
+pub(crate) fn float_literal(text: &str) -> Result<FloatLiteral> {
     FloatLiteral::parse_exact(text).map_or_else(
         || input_err_noloc!("`{text}` is no exact float literal"),
         Ok,

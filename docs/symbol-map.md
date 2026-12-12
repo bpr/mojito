@@ -2722,10 +2722,33 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `kgen.generator`, over `kgen::pog` (`#kgen.pog_list`, its pogs, the
   uniqued constraint and callable-default payloads, and a declaration's
   `DeclExtra`) and `lit::signature` (`#lit.fn_origin_metadata`, with the
-  uniqued contract origin `SigKey`). They hold no ops
-  yet; the `dialect` track of `docs/roadmap.md` stages them, and
-  `examples/dialect_census.rs --params --types` round-trips the corpus's
-  parameter expressions and types through them.
+  uniqued contract origin `SigKey`). A program crosses as a
+  `builtin.module`: `import::{import_program, MODULE_NAME, STD_PACKAGE,
+  register_name}` and `export::{export_program, value_register, Packages}`
+  map a `MirProgram` to and from one, each body a `kgen.generator` and
+  each bodiless declaration a `kgen.extern_generator`
+  (`kgen::ops::{GeneratorOp, ExternGeneratorOp, Signature,
+  signature_func, function_type}`), each ended by `hlcf.return`
+  (`hlcf::ReturnOp`), the imported package named by
+  `kgen::module::LinkDependenciesAttr`. `kgen::decl::{import_declaration,
+  export_declaration}` maps a `FunctionDeclaration` to and from its
+  generator's signature (`funcTypeGenerator`, `inlineLevel`) and the
+  `mojito.fn_decl` gap; `kgen::pog::{ArgDefaultPayload,
+  import_arg_default, export_arg_default}` holds an argument default and
+  `ConstraintOwner` a function-level `where` clause. The `mojito` module
+  holds the body and declaration gaps (`BodyAttr`, `FnDeclAttr`,
+  `SpanAttr`), `location::{span_location, location_span,
+  arguments_location, argument_spans}` maps MIR spans to and from
+  locations, `inventory::{instruction_family, terminator_family, Family,
+  DIALECT_OPS, instruction_refusal, terminator_refusal}` is the closed
+  registry with its named refusals, and `round_trip::{round_trip,
+  RoundTrip, RoundTripError}` is decision 6's driver.
+  `CompiledProgram::source_point` places a span for the locations. The
+  `dialect` track of `docs/roadmap.md` stages the remaining ops;
+  `examples/dialect_census.rs --params --types --decls --round-trip`
+  round-trips the corpus's parameter expressions, types, declarations,
+  body headers, and programs through them, and `tests/dialect_test.rs`
+  (feature `pliron-dialect`) pins the whole-program round trip.
 - `machine/` owns the register VM, `backend::VmBackend`
   (`docs/vm-memory-plan.md`): concrete MIR over an emulated byte address
   space at the native layout, for programs and compile-time applications

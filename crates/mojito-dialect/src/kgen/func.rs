@@ -42,9 +42,9 @@ use mojito_types::types::{
 };
 
 use super::pog::{
-    BodyConstraint, DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PassingKind,
-    PogDefault, PogList, PogMetadata, VariadicKind, export_callable_default, export_constraint,
-    import_callable_default, import_constraint,
+    BodyConstraint, ConstraintOwner, DeclExtra, OptionalBinder, OptionalNumber, OptionalType,
+    PassingKind, PogDefault, PogList, PogMetadata, VariadicKind, export_callable_default,
+    export_constraint, import_callable_default, import_constraint,
 };
 use super::types::{FuncType, GeneratorType};
 use crate::kgen::param::{PayloadBinder, export_key, import_key};
@@ -99,7 +99,7 @@ pub enum PayloadConvention {
 }
 
 impl PayloadConvention {
-    const fn import(convention: Option<ArgConvention>) -> Self {
+    pub(crate) const fn import(convention: Option<ArgConvention>) -> Self {
         match convention {
             None => Self::Unspelled,
             Some(ArgConvention::Imm) => Self::Imm,
@@ -111,7 +111,7 @@ impl PayloadConvention {
         }
     }
 
-    fn export(self) -> Result<Option<ArgConvention>> {
+    pub(crate) fn export(self) -> Result<Option<ArgConvention>> {
         Ok(match self {
             Self::Unspelled => None,
             Self::Imm => Some(ArgConvention::Imm),
@@ -520,7 +520,7 @@ pub fn import_generator(
         extras.push(extra);
         for constraint in constraints {
             body_constraints.push(BodyConstraint {
-                decl: index as u64,
+                decl: ConstraintOwner::Decl(index as u64),
                 constraint: import_constraint(ctx, constraint)?,
             });
         }
@@ -552,6 +552,11 @@ pub fn export_generator(
     let mut constraints = vec![Vec::new(); inputs.len()];
     let mut last = 0;
     for BodyConstraint { decl, constraint } in &list.body_constraints {
+        let ConstraintOwner::Decl(decl) = decl else {
+            return input_err_noloc!(
+                "a function's own `where` clauses are its declaration's, not its parameters'"
+            );
+        };
         let decl = binder_slot(*decl)?;
         if decl < last || decl >= inputs.len() {
             return input_err_noloc!(

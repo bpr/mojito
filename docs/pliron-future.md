@@ -56,7 +56,10 @@ starts there, in this order:
    [`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md), its slices in the
    roadmap's `dialect` track, and its code in the LLVM-free
    `crates/mojito-dialect` (feature `pliron-dialect`), which registers the
-   empty `hlcf`, `kgen`, `lit`, `pop`, and `mojito` dialects (2026-12-11).
+   `hlcf`, `kgen`, `lit`, `pop`, and `mojito` dialects. A program's
+   module, its `kgen.generator` bodies, their declarations, and
+   `hlcf.return` round-trip; every other form is refused naming its slice
+   (2026-12-11).
 3. Declarative legality (a conversion target and an
    `unrealized_conversion_cast`) and the build-time definition generator
    described under "Defining the dialects".
@@ -145,6 +148,13 @@ The remaining work, in order:
    (`e7a7722`): `IndexType`, `builtin.index`, beside the other fieldless
    builtin types, its round trip in their test. Committed, not pushed;
    Mojito builds against it through the patch.
+5. **String symbol names.** MLIR's `sym_name` is any string; Pliron's
+   `Identifier` is not, so a MIR symbol (`S.__init__`, `f[Int]`) is
+   legalised for `sym_name` and kept whole beside it (`mojito_symbol`).
+   Not taken up.
+6. **Per-argument block locations.** MLIR gives each block argument a
+   location; Pliron gives the block one, so the dialect fuses one span
+   per argument into it. Not taken up.
 
 A1 finding 3 (the string printer and parser disagreeing on escapes) looks
 fixed in 0.20.0's parser. The printer side is unchecked.
