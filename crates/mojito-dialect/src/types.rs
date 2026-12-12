@@ -24,12 +24,13 @@
 //! | `AnyTrait`, `AnyStruct` | `lit.meta` |
 //! | `LitOrigin`, `LitOriginSet` | `lit.origin`, `lit.origin_set` |
 //! | `I1`, `Ui8` | `builtin.integer` (`i1`, `ui8`) |
+//! | `Index` | `builtin.index` |
 //! | `None`, `Never`, `KgenString`, `KgenDtype`, `KgenDeferred`, `KgenTarget`, `TypeType` | `kgen.none`, `kgen.never`, `kgen.string`, `kgen.dtype`, `kgen.deferred`, `kgen.target`, `kgen.type` |
 //! | `PopIntLiteral`, `PopFloatLiteral` | `pop.int_literal`, `pop.float_literal` |
 //! | `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` |
-//! | `Index`, `Func`, `GenericFunc`, `Generator`, `Overload` | the interim `mojito.mir_ty` ([`MirTyType`]) |
+//! | `Func`, `GenericFunc`, `Generator`, `Overload` | the interim `mojito.mir_ty` ([`MirTyType`]) |
 
-use pliron::builtin::types::{IntegerType, Signedness};
+use pliron::builtin::types::{IndexType, IntegerType, Signedness};
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::printable::Printable;
@@ -71,6 +72,7 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
         TyKind::PopIntLiteral => pop::IntLiteralType::get(ctx).into(),
         TyKind::PopFloatLiteral => pop::FloatLiteralType::get(ctx).into(),
         TyKind::LitOriginSet => lit::OriginSetType::get(ctx).into(),
+        TyKind::Index => IndexType::get(ctx).into(),
         TyKind::I1 => IntegerType::get(ctx, 1, Signedness::Signless).into(),
         TyKind::Ui8 => IntegerType::get(ctx, 8, Signedness::Unsigned).into(),
         TyKind::Struct(symbol, args) => {
@@ -187,11 +189,9 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
             mojito::ComptimeListType::get(ctx, import_type(ctx, element)?).into()
         }
         TyKind::Infer => mojito::InferType::get(ctx).into(),
-        TyKind::Index
-        | TyKind::Func(_)
-        | TyKind::GenericFunc(_)
-        | TyKind::Generator(_)
-        | TyKind::Overload(_) => MirTyType::handle(ctx, ty)?,
+        TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Generator(_) | TyKind::Overload(_) => {
+            MirTyType::handle(ctx, ty)?
+        }
     })
 }
 
@@ -465,6 +465,8 @@ fn dataless_kind(ctx: &Context, handle: TypeHandle) -> Option<TyKind> {
         TyKind::PopFloatLiteral
     } else if ty.is::<lit::OriginSetType>() {
         TyKind::LitOriginSet
+    } else if ty.is::<IndexType>() {
+        TyKind::Index
     } else if ty.is::<mojito::InferType>() {
         TyKind::Infer
     } else {

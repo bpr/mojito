@@ -9,8 +9,8 @@
 //! ([`kgen::param`]), and origins as uniqued `lit` origin attributes
 //! ([`lit::origin`]). MIR types cross as their upstream-named `kgen`, `lit`,
 //! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); the
-//! index and callable kinds still cross as the interim `mojito.mir_ty`
-//! carrier ([`carrier`]).
+//! callable kinds still cross as the interim `mojito.mir_ty` carrier
+//! ([`carrier`]).
 //!
 //! The crate never depends on LLVM; the root reaches it only through the
 //! `pliron-dialect` feature.

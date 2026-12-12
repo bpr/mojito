@@ -60,7 +60,7 @@ fn kind_name(kind: &TyKind) -> &'static str {
 const KINDS: usize = 39;
 
 /// The kinds still on the interim carrier.
-const CARRIED: [&str; 5] = ["Index", "Func", "GenericFunc", "Generator", "Overload"];
+const CARRIED: [&str; 4] = ["Func", "GenericFunc", "Generator", "Overload"];
 
 fn binder(owner: &str, slot: usize, name: &str) -> ParamRef {
     ParamRef {
@@ -252,10 +252,10 @@ fn every_kind_round_trips_through_print_and_parse() {
     }
 }
 
-/// Only the five kinds with no upstream-named type go through the
+/// Only the four kinds with no upstream-named type go through the
 /// carrier.
 #[test]
-fn the_carrier_holds_only_five_kinds() {
+fn the_carrier_holds_only_four_kinds() {
     let params = ParamContext::new();
     let ctx = context();
     for ty in samples(&params) {

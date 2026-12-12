@@ -4095,6 +4095,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- `__mlir_type.index` (`TyKind::Index`) imports into and exports from
+  MLIR's builtin `index`, in `mojito-dialect`: a `builtin.index` type
+  Mojito adds to Pliron on the owner's branch `builtin-index-type`, built
+  through a `[patch.crates-io]` path until a Pliron release carries it.
+  Only the callable kinds remain on the interim `mojito.mir_ty` carrier.
+  `dialect_census --types` still round-trips all 1,426,057 root types,
+  11,134 of them `Index` (R3066).
+
 - Origins import into and export from the `lit` origin attributes, in
   `mojito-dialect`: a uniqued payload with one node per upstream class
   (`#lit.origin.field`, `#lit.origin.element`, `#lit.interior.origin`,

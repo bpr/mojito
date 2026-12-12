@@ -111,9 +111,9 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Scaffold | R3044 (landed 2026-12-11) | The crate, the `pliron-dialect` feature, `register` for the five empty dialects, and this note. |
 | Census | R3045 (landed 2026-12-11) | `examples/dialect_census.rs` over `elaborated_mir`: `MirInstr`/`MirTerm`, `TyKind`, `ParamKind`/`ParamOp`, `Const`, `Proj`, and declaration kinds per fixture; the SSA precondition; a greedy op-family order; the op-family entries filed from it. |
 | `kgen` parameter attribute | R3046 (landed 2026-12-11) | A1's `params.rs` ported to today's `ParamKind`/`ParamOp` as `kgen.param_expr` (§Parameter attribute). |
-| Types | R3047 (landed 2026-12-11) | A Pliron type per `TyKind`, named after upstream's (§Types mapping); the index and callable kinds stay on the carrier. |
+| Types | R3047 (landed 2026-12-11) | A Pliron type per `TyKind`, named after upstream's (§Types mapping); the callable kinds stay on the carrier. |
 | Callable types | R3065 | `kgen.func` and `kgen.generator` with upstream's parameter-declaration and signature attributes; deletes the carrier. |
-| Builtin `index` | R3066 | Pliron's `builtin.index`, then `TyKind::Index` on it. |
+| Builtin `index` | R3066 (landed 2026-12-11) | Pliron's `builtin.index` on the owner's branch `builtin-index-type`, and `TyKind::Index` on it. |
 | Typed parameter attribute | R3067 | A canonical `MetaTy`, types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`. |
 | Module, functions, declarations | R3048 | Ops, locations from MIR spans, the closed-registry importer and exporter, and the round-trip driver, green on `benchmarks/compile/empty.mojo`. |
 | Region ops | R3049 | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime.if`, `hlcf.comptime.for`, `lit.try`, and their terminators. |
@@ -194,8 +194,8 @@ Four types are gaps too, in the `mojito` dialect (§Types mapping):
 that does not carry its type, R3067).
 
 One attribute-side form is interim (§Parameter attribute): the
-`mojito.mir_ty` type carrier, which still carries `Index` (R3066) and the
-callable kinds (R3065). Two origin forms have no upstream attribute
+`mojito.mir_ty` type carrier, which still carries the callable kinds
+(R3065). Two origin forms have no upstream attribute
 (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
 ### Greedy order
@@ -512,14 +512,13 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
    spelling, a binder's name, a type's decorations, and a hole's token are
    all kept, so the MIR text round trip (decision 6) keeps its bytes. Two
    struct values equal by their fields but spelled apart are two keys.
-3. **Types cross as their own Pliron types** (§Types mapping), and five
+3. **Types cross as their own Pliron types** (§Types mapping), and four
    kinds as one interim carrier, `mojito.mir_ty`
    (`crates/mojito-dialect/src/carrier.rs`): a `Ty`'s postcard bytes,
    printed as hex, hashed and compared by the bytes, and validated when
    parsed. Binding owners are carried verbatim under
    `origin::encoding_packaged_owners`, as MIR text spells them (`$v<n>`).
-   The carrier holds `Index` until R3066 and the callable kinds until
-   R3065.
+   The carrier holds the callable kinds until R3065.
 4. **The meta-type is a payload enum** (`PayloadMeta`) until every
    `MetaTy` has one Pliron type; then `ParamAttr` implements
    `TypedAttrInterface`, as upstream's expression attribute is typed
@@ -569,7 +568,7 @@ node raw through `Ty::new`, so nothing folds.
 | `None`, `Never`, `KgenString`, `KgenDtype`, `KgenDeferred`, `KgenTarget`, `TypeType` | `kgen.none`, `kgen.never`, `kgen.string`, `kgen.dtype`, `kgen.deferred`, `kgen.target`, `kgen.type` | the `KGEN_*Type` of each | none |
 | `PopIntLiteral`, `PopFloatLiteral` | `pop.int_literal`, `pop.float_literal` | `POP_IntLiteralType`, `POP_FloatLiteralType` | none |
 | `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` | gaps (§Gaps) | elements, element, element, none |
-| `Index` | `mojito.mir_ty` | MLIR's `index` | carried until R3066 |
+| `Index` | `builtin.index` | MLIR's `index` | none; Pliron's `IndexType`, on the owner's Pliron branch until a release carries it |
 | `Func`, `GenericFunc`, `Generator`, `Overload` | `mojito.mir_ty` | `KGEN_FuncType`, `KGEN_GeneratorType` | carried until R3065 |
 
 Notes:
@@ -597,6 +596,8 @@ parameter's type), comparing the export by `==`, by display, by its
 re-imported handle, and by its encoding's bytes. On 2026-12-11 all
 1,426,057 root types of the 2085 counted fixtures came back exact, with no
 refusal, and `--params` still round-trips all 2,162,802 root expressions.
+With `Index` on `builtin.index` (R3066), the rerun the same day gave the
+same totals, its 11,134 `Index` roots in 1434 fixtures among them.
 The crate's unit tests cover every `TyKind`, each slot known and symbolic,
 and print and parse into a fresh context.
 

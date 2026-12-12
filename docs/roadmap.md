@@ -938,19 +938,6 @@ LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
   - Depends on R3066, so the carrier's last kind goes with it.
   - Model: Fable, Not Planned.
 
-- [ ] **R3066 Pliron has no MLIR builtin `index` type**
-
-  Upstream's `__mlir_type.index` (`TyKind::Index`, 11134 root types in
-  1434 fixtures) is MLIR's builtin `index`, which Pliron 0.20.0's builtin
-  dialect lacks, so it still crosses as the `mojito.mir_ty` carrier.
-  - Add `IndexType` (`builtin.index`) to Pliron on a branch from master in
-    `~/src/rust/repos/pliron`, used through `[patch.crates-io]` until a
-    release carries it (AGENTS.md's Pliron exception).
-  - Map `Index` to it in `crates/mojito-dialect/src/types.rs` and take it
-    off the carrier.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3067 The parameter attribute's meta-type is a payload enum, not a
   type**
 

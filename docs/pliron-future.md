@@ -79,9 +79,11 @@ Mojito's Pliron fixes are made in the owner's Pliron checkout
 proposed upstream from that branch. The owner's steps are in the
 checkout's untracked `.mojito/upstreaming-steps.md`. While Mojito needs a
 fix no release carries, it builds against the checkout through a
-`[patch.crates-io]` table in the root `Cargo.toml`. None is needed today:
-Mojito builds against the 0.20.0 release. Its toolchain follows what Pliron
-`master` needs, Rust 1.100.1 (`rust-toolchain.toml`).
+`[patch.crates-io]` table in the root `Cargo.toml`, which today points at
+the checkout for `builtin.index` (item 4 below). Cargo resolves the patch
+in every build, so the checkout must be present, though only the
+`pliron-dialect` and `backend-pliron` builds compile it. Its toolchain
+follows what Pliron `master` needs, Rust 1.100.1 (`rust-toolchain.toml`).
 
 **Canonical text needs no Pliron change.** A print-order naming scheme was
 built and dropped on 2026-12-11. Pliron issue #203 records that names
@@ -138,6 +140,11 @@ The remaining work, in order:
 3. **Conversion legality:** a conversion target and an
    `unrealized_conversion_cast`. `dialect_conversion` still documents "no
    unrealized conversion casts". Taken up depending on how 1 and 2 go.
+4. **MLIR's builtin `index` type** (R3066), which the `dialect` track's
+   `TyKind::Index` maps to. Done on branch `builtin-index-type`
+   (`e7a7722`): `IndexType`, `builtin.index`, beside the other fieldless
+   builtin types, its round trip in their test. Committed, not pushed;
+   Mojito builds against it through the patch.
 
 A1 finding 3 (the string printer and parser disagreeing on escapes) looks
 fixed in 0.20.0's parser. The printer side is unchecked.
