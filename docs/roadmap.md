@@ -942,28 +942,8 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 never this one, unless the round trip cannot pass without it.
 
 Step 2's exit criterion 1 waits only on R2009 and R3063, which own the last
-two fixtures that do not round-trip. Step 3 starts in Pliron.
-
-- [ ] **R3110 Pliron's dialect conversion declares no legality target, so a
-  lowering's completeness is checked by hand**
-
-  MLIR's `ConversionTarget` says which dialects and ops are legal after a
-  conversion, and a full conversion fails naming the first illegal op left.
-  Pliron's `irbuild::dialect_conversion` has `can_convert_op` but no target
-  (`docs/notes/pliron-stage0.md`, finding 1).
-  - Step 3 of `docs/pliron-future.md`, and the legality layer
-    `docs/pliron-backend-pivot-plan.md` needs before its commitment point
-    A4.
-  - Work in the owner's Pliron checkout on a new branch from upstream
-    `master`: legal and illegal dialects and ops, a per-op legality
-    callback, and full and partial conversion over a target.
-  - Tests in Pliron, and `./pre-ci.sh` passes.
-  - Write `.mojito/conversion-target-pr-facts.md` in the checkout, as the
-    earlier branches did. Do not push. The owner raises the design on
-    Discord and opens the PR.
-  - Mojito uses it once a release carries it, never through `[patch]`.
-  - Depends on nothing.
-  - Model: Fable, Planned.
+two fixtures that do not round-trip. Step 3 starts in Pliron: its
+conversion target is on the owner's Pliron branch `conversion-target`.
 
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
 

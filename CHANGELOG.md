@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Pliron's dialect conversion declared no legality target, so whether a
+  lowering left any op of the dialect it lowers from was checked by hand.
+  The owner's Pliron branch `conversion-target` adds MLIR's
+  `ConversionTarget` and full and partial conversion over it, failing
+  with MLIR's `failed to legalize operation` at the first op left that
+  the mode rejects. Mojito uses it from the Pliron release that carries
+  it (R3110).
 - Mojito built against the owner's Pliron checkout through a
   `[patch.crates-io]` path, so a clone of Mojito did not build without it.
   It now builds against the Pliron 0.20.0 release: the dialect types

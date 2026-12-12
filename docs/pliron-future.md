@@ -140,10 +140,19 @@ The remaining work, in order:
    Fixed upstream by the maintainer as #332 (2026-12-12), not yet in a
    release.
 3. **Conversion legality:** a conversion target and an
-   `unrealized_conversion_cast`. `dialect_conversion` still documents "no
-   unrealized conversion casts". The conversion target is roadmap R3110.
-   Whether Pliron wants casts beside its operand type history is a
-   question for the maintainer.
+   `unrealized_conversion_cast`. The target is done on branch
+   `conversion-target` (`2dc13f5`): MLIR's `ConversionTarget` (legal,
+   illegal, and dynamically legal ops and dialects, an unknown-op
+   callback, recursive legality) and full and partial conversion over it,
+   which fail with MLIR's `failed to legalize operation` at the first op
+   left that the mode rejects. Legality is checked once after the
+   rewrites, and nothing rolls back, since Pliron's rewrites are not
+   transactional (`.mojito/conversion-target-pr-facts.md` in the
+   checkout). Committed, not pushed: it adds public API, so the design
+   goes to the Pliron Discord first. Mojito uses it from the release that
+   carries it. `dialect_conversion` still documents "no unrealized
+   conversion casts"; whether Pliron wants casts beside its operand type
+   history is a question for the maintainer.
 4. **MLIR's builtin `index` type** (R3066), which the `dialect` track's
    `TyKind::Index` maps to. Not proposed upstream: a branch adding
    `IndexType` (`builtin.index`) beside the other fieldless builtin types
