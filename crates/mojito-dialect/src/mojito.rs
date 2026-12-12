@@ -10,7 +10,8 @@
 //! its `kgen.conformance` tables carry beyond theirs ([`crate::lit::structs`]),
 //! and [`TraitFnAttr`] what a trait requirement's `lit.fn` carries beyond
 //! its own ([`crate::lit::traits`]). The calls' gaps are in [`call`], and
-//! the constants' in [`constant`], and the memory ops' in [`memory`].
+//! the constants' in [`constant`], the memory ops' in [`memory`], and the
+//! aggregate ops' in [`aggregate`].
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -22,6 +23,7 @@ use pliron::r#type::TypeHandle;
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::pog::{ConstraintKey, OptionalNumber, OptionalType};
 
+pub mod aggregate;
 pub mod call;
 pub mod constant;
 pub mod memory;

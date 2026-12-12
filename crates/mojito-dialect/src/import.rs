@@ -33,6 +33,13 @@
 //! from a reference to its own pointer ([`crate::lit::pointer`]) and the
 //! `mojito.pointer_convert` gap otherwise ([`crate::mojito::memory`]).
 //!
+//! An aggregate instruction is its `kgen` struct op
+//! ([`crate::kgen::aggregate`]), a `struct.extract`'s index a constant
+//! typed `index`; a `field.get` and a `closure.make` are the
+//! `mojito.field_get` and `mojito.closure_make` gaps
+//! ([`crate::mojito::aggregate`]), a closure's function a
+//! `kgen.func_symbol` typed as a call's callee is.
+//!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
@@ -66,6 +73,9 @@ use crate::hlcf::ops::{
     MatchNextOp, MatchOp, ReturnOp, UnreachableOp, YieldOp, loop_label_name, new_op, set_label,
 };
 use crate::inventory::instruction_refusal;
+use crate::kgen::aggregate::{
+    StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
+};
 use crate::kgen::call::{CallIndirectOp, CallOp, FuncSymbolAttr};
 use crate::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, import_const, import_constant,
@@ -86,6 +96,7 @@ use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::import_struct;
 use crate::lit::traits::import_trait;
 use crate::location::{Locate, arguments_location, span_location};
+use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, MethodCallAttr, OptionalBound, OptionalConvention,
     PayloadResultAdapter, import_param_args, import_spread, optional_name,
@@ -635,9 +646,90 @@ fn import_instruction(
         | MirInstr::PointerConvert { .. } => {
             return import_memory_instruction(ctx, body, instruction);
         }
+        MirInstr::MakeStruct { .. }
+        | MirInstr::StructExtract { .. }
+        | MirInstr::GetField { .. }
+        | MirInstr::StructConcat { .. }
+        | MirInstr::LoadIndirect { .. }
+        | MirInstr::MakeClosure { .. } => {
+            return import_aggregate_instruction(ctx, body, instruction);
+        }
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, results)
+}
+
+/// The op standing for the aggregate-family `instruction`, its one result
+/// typed by its register. A `field.get` is the `mojito.field_get` gap and
+/// a `closure.make` the `mojito.closure_make` gap; a closure still holding
+/// its captured places, `lower-memory`'s input, is refused.
+fn import_aggregate_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let (op, dest) = match instruction {
+        MirInstr::MakeStruct { dest, fields } => {
+            let ty = typed(ctx, dest)?;
+            let fields = body.operands(fields)?;
+            (StructCreateOp::new(ctx, fields, ty).get_operation(), dest)
+        }
+        MirInstr::StructExtract { dest, base, index } => {
+            let ty = typed(ctx, dest)?;
+            let base = body.operand(*base)?;
+            let index = import_constant(ctx, index, IndexType::get(ctx).into())?;
+            (
+                StructExtractOp::new(ctx, base, index, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::GetField { dest, base, field } => {
+            let ty = typed(ctx, dest)?;
+            let base = body.operand(*base)?;
+            (FieldGetOp::new(ctx, base, field, ty).get_operation(), dest)
+        }
+        MirInstr::StructConcat { dest, structs } => {
+            let ty = typed(ctx, dest)?;
+            let structs = body.operands(structs)?;
+            (StructConcatOp::new(ctx, structs, ty).get_operation(), dest)
+        }
+        MirInstr::LoadIndirect { dest, pack } => {
+            let ty = typed(ctx, dest)?;
+            let pack = body.operand(*pack)?;
+            (
+                StructLoadIndirectOp::new(ctx, pack, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::MakeClosure {
+            dest,
+            function,
+            captures,
+            captured,
+            arguments,
+        } => {
+            if !captures.is_empty() {
+                return input_err_noloc!(
+                    "`{}`'s closure of `{function}` captures places, `lower-memory`'s input",
+                    body.name
+                );
+            }
+            let ty = typed(ctx, dest)?;
+            let callee = FuncSymbolAttr {
+                symbol: function.as_str().to_string(),
+                arguments: import_ty_args(ctx, arguments)?,
+                signature: body.callees.signature(ctx, body.name, function.as_str())?,
+            };
+            let captured = body.operands(captured)?;
+            (
+                ClosureMakeOp::new(ctx, callee, captured, ty).get_operation(),
+                dest,
+            )
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
 }
 
 /// The op standing for the memory-family `instruction`, its result typed

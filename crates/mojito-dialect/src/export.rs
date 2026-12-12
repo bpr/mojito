@@ -21,6 +21,9 @@
 //! A memory op's one result, when it has one, defines its register; a
 //! stack allocation's variable name and lifetimes are its
 //! `mojito.stack_allocation`.
+//!
+//! An aggregate op's one result defines its register; a
+//! `mojito.closure_make`'s operands are its captured addresses.
 
 use std::collections::HashMap;
 
@@ -56,6 +59,9 @@ use crate::hlcf::ops::{
     ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp, MatchNextOp,
     MatchOp, ReturnOp, UnreachableOp, YieldOp, is_unreachable_block, label, loop_label,
 };
+use crate::kgen::aggregate::{
+    StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
+};
 use crate::kgen::call::{
     CallIndirectOp, CallOp, CallOpInterface, CallOperands, RaiseEdgeInterface,
 };
@@ -78,6 +84,7 @@ use crate::lit::pointer::RefToPointerOp;
 use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::lit::traits::{TraitDeclOp, export_trait};
 use crate::location::{RegSpan, argument_spans, location_span};
+use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::memory::PointerConvertOp;
@@ -485,6 +492,9 @@ impl BodyExport<'_> {
         if let Some(memory) = self.memory_instruction(op, &results)? {
             return Ok(memory);
         }
+        if let Some(aggregate) = self.aggregate_instruction(op, &results)? {
+            return Ok(aggregate);
+        }
         input_err_noloc!(
             "`{}` holds a `{}` op, which no MIR instruction stands for",
             self.name,
@@ -745,6 +755,85 @@ impl BodyExport<'_> {
                 }
             },
         ))
+    }
+
+    /// The aggregate-family instruction `op` stands for, with `results`;
+    /// `None` when `op` is no aggregate op.
+    fn aggregate_instruction(
+        &self,
+        op: Ptr<Operation>,
+        results: &[Reg],
+    ) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let aggregate = Operation::is_op::<StructCreateOp>(op, ctx)
+            || Operation::is_op::<StructExtractOp>(op, ctx)
+            || Operation::is_op::<StructConcatOp>(op, ctx)
+            || Operation::is_op::<StructLoadIndirectOp>(op, ctx)
+            || Operation::is_op::<FieldGetOp>(op, ctx)
+            || Operation::is_op::<ClosureMakeOp>(op, ctx);
+        if !aggregate {
+            return Ok(None);
+        }
+        let shape = || {
+            pliron::input_error_noloc!(
+                "a `{}` of `{}` holds the operands and results its op names",
+                Operation::get_opid(op, ctx),
+                self.name
+            )
+        };
+        let [dest] = results else {
+            return Err(shape());
+        };
+        let dest = *dest;
+        let operands = self.operands(op)?;
+        let one = || match operands.as_slice() {
+            [operand] => Ok(*operand),
+            _ => Err(shape()),
+        };
+        Ok(Some(if Operation::is_op::<StructCreateOp>(op, ctx) {
+            MirInstr::MakeStruct {
+                dest,
+                fields: operands.clone(),
+            }
+        } else if let Some(extract) = Operation::get_op::<StructExtractOp>(op, ctx) {
+            let Some(index) = extract.index(ctx) else {
+                return input_err_noloc!("a `kgen.struct_extract` carries its `index`");
+            };
+            MirInstr::StructExtract {
+                dest,
+                base: one()?,
+                index: export_constant(ctx, self.params, &index)?,
+            }
+        } else if Operation::is_op::<StructConcatOp>(op, ctx) {
+            MirInstr::StructConcat {
+                dest,
+                structs: operands.clone(),
+            }
+        } else if Operation::is_op::<StructLoadIndirectOp>(op, ctx) {
+            MirInstr::LoadIndirect { dest, pack: one()? }
+        } else if let Some(field) = Operation::get_op::<FieldGetOp>(op, ctx) {
+            let Some(name) = field.field(ctx) else {
+                return input_err_noloc!("a `mojito.field_get` carries its `field`");
+            };
+            MirInstr::GetField {
+                dest,
+                base: one()?,
+                field: name,
+            }
+        } else {
+            let Some(callee) =
+                Operation::get_op::<ClosureMakeOp>(op, ctx).and_then(|closure| closure.callee(ctx))
+            else {
+                return input_err_noloc!("a `mojito.closure_make` carries its `callee`");
+            };
+            MirInstr::MakeClosure {
+                dest,
+                function: SymbolRef::new(callee.symbol),
+                captures: Vec::new(),
+                captured: operands.clone(),
+                arguments: export_ty_args(ctx, self.params, &callee.arguments)?,
+            }
+        }))
     }
 
     /// A call op's split operands, which must be well formed.

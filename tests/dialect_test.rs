@@ -227,3 +227,50 @@ fn a_programs_memory_ops_round_trip() {
         assert!(mnemonics.contains(mnemonic), "{mnemonic}");
     }
 }
+
+/// A program's aggregate ops cross whole: each body cut to its registered
+/// part (its calls, region ops, constants, memory ops, and aggregate ops),
+/// beside the program's declarations, round-trips byte-exact, its
+/// reference-pack concatenations, indirect loads, element reads, field
+/// reads, and closures included.
+#[test]
+fn a_programs_aggregate_ops_round_trip() {
+    use mojito::dialect::inventory::registered_part;
+    use mojito::mir::text::instruction_mnemonic;
+
+    let mut mnemonics = std::collections::BTreeSet::new();
+    for path in [
+        "assets/ok/pack_concat_call.mojo",
+        "assets/ok/bit_count_ops.mojo",
+        "assets/ok/generic_def_bracket_function_value.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let mut program = compiled.elaborated_mir().clone();
+        for (name, function) in &mut program.functions {
+            *function = registered_part(function)
+                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
+            mnemonics.extend(
+                mojito::mir::nested_instructions(&function.body)
+                    .into_iter()
+                    .map(instruction_mnemonic),
+            );
+        }
+        let imported = program.declarations.imported.clone();
+        round_trip(&program, &|span| compiled.source_point(span), &|name| {
+            imported.clone().filter(|_| name == STD_PACKAGE)
+        })
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+    for mnemonic in [
+        "struct.create",
+        "struct.extract",
+        "field.get",
+        "kgen.struct.concat",
+        "kgen.struct.load_indirect",
+        "closure.make",
+    ] {
+        assert!(mnemonics.contains(mnemonic), "{mnemonic}");
+    }
+}

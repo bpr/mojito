@@ -11,8 +11,12 @@
 //! signatures [`decl`] builds from MIR's declarations; a program's module
 //! names its imported package ([`module`]). A struct's conformance tables
 //! are `kgen.conformance` and `kgen.witness` ([`conformance`]). A struct
-//! field's address is `kgen.struct_gep` ([`memory`]).
+//! field's address is `kgen.struct_gep` ([`memory`]), and a literal
+//! struct's values are built and read by `kgen.struct_create`,
+//! `kgen.struct_extract`, `kgen.struct_concat`, and
+//! `kgen.struct_load_indirect` ([`aggregate`]).
 
+pub mod aggregate;
 pub mod call;
 pub mod conformance;
 pub mod constant;

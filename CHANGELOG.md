@@ -4105,6 +4105,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's aggregate ops import into and export from upstream's struct ops
+  (`pliron-dialect` feature): `kgen.struct.create`, `kgen.struct.extract`,
+  `kgen.struct.concat`, and `kgen.struct.load_indirect`, with a field
+  read by name as the `mojito.field_get` gap and `closure.make` as the
+  `mojito.closure_make` gap, whose function the module's symbol check
+  covers. Each op verifies upstream's rule, and `dialect_census --calls`
+  round-trips every aggregate op of the corpus (R3055; the gaps added to
+  R3096 and R1947).
+
 - MIR's memory ops import into and export from upstream's memory ops
   (`pliron-dialect` feature): `pop.stack_allocation`, `pop.load`,
   `pop.store`, `kgen.struct.gep`, `pop.array.gep`, and

@@ -124,7 +124,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Calls | R3052 (landed 2026-12-11) | `kgen.call`, `kgen.call_indirect`, and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
 | Constants | R3053 (landed 2026-12-11) | `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`, and the `mojito.store_to_mem` and `mojito.literal_materialize` gaps, with `#interp.uninitmem` and the constant-form gap (§Constants). |
 | Memory | R3054 (landed 2026-12-11) | `pop.stack_allocation`, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` gap, each declaring its core row's effects (§Memory). |
-| Plain op families | R3055–R3062 | In census order (§Greedy order). |
+| Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
+| Plain op families | R3056–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -299,6 +300,15 @@ generators hold more (§Module and functions):
   type (R3094); `kgen.struct_gep` into a nominal `!lit.struct` (R3096);
   and `mojito.stack_allocation`, an allocation's variable name and
   lifetime counts, where upstream marks each lifetime with an op.
+- **Aggregates** (§Aggregates). `mojito.field_get`, a field read by
+  name, where upstream's `kgen.struct.extract` reads the lowered
+  `!kgen.struct` at the field's index (R3096); `kgen.struct_create` of a
+  nominal `!lit.struct`, and the struct ops over a `!lit.ref_pack`, which
+  `LowerLIT` lowers to a `!kgen.struct` of fields or of pointers (R3096);
+  `mojito.closure_make`, a function value of a lifted body, which
+  upstream's thin function value spells as its symbol (R1947); and
+  `mojito_index_form`, a `kgen.struct_extract` index's MIR constant form
+  (R3093).
 
 Two origin forms have no upstream attribute (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -331,8 +341,8 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `const` | constants | `kgen.param.constant` | 116062 | 2083 |
 | `pop.store` | memory | `pop.store` (R3054) | 104611 | 2083 |
 | `pop.stack_allocation` | memory | `pop.stack_allocation` (R3054) | 94031 | 2083 |
-| `struct.create` | aggregates | `kgen.struct.create` | 241572 | 2082 |
-| `field.get` | aggregates | `kgen.struct.extract`; gap: read by field name | 138540 | 2082 |
+| `struct.create` | aggregates | `kgen.struct.create` (R3055) | 241572 | 2082 |
+| `field.get` | aggregates | gap `mojito.field_get` (R3055): read by field name, where upstream extracts by index | 138540 | 2082 |
 | `pop` | scalar | one `pop` op per `PopOp` | 60719 | 2082 |
 | `call` | calls | `kgen.call` (R3052) | 44878 | 2082 |
 | `call.method` | calls | `mojito.call_method` (R3052); gap: upstream calls the resolved method by symbol | 59965 | 1822 |
@@ -361,7 +371,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `try` | region | `lit.try` (R3049) | 770 | 324 |
 | `value.move` | lifecycle | gap: a `kgen.call` of its `__moveinit__` | 669 | 274 |
 | `drop.reg` | lifecycle | gap: destructor insertion calls `__del__` | 1482 | 203 |
-| `struct.extract` | aggregates | `kgen.struct.extract` | 1644 | 185 |
+| `struct.extract` | aggregates | `kgen.struct.extract` (R3055) | 1644 | 185 |
 | `store_to_mem` | constants | gap: upstream's `#interp.store_to_mem` is an attribute | 585 | 181 |
 | `simd.insert` | simd | `pop.simd.insertelement` | 532 | 161 |
 | `index.get` | subscripts | gap: upstream calls `__getitem__` | 437 | 127 |
@@ -377,13 +387,13 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `simd.shuffle` | simd | `pop.simd.shuffle` | 52 | 15 |
 | `llvm.intrinsic` | foreign | `pop.call_llvm_intrinsic` | 76 | 13 |
 | `simd.reduce` | simd | `pop.simd.reduce_and`, `pop.simd.reduce_or` | 67 | 13 |
-| `kgen.struct.load_indirect` | aggregates | `kgen.struct.load_indirect` | 71 | 11 |
+| `kgen.struct.load_indirect` | aggregates | `kgen.struct.load_indirect` (R3055) | 71 | 11 |
 | `array.repeat` | arrays | `pop.array.repeat` | 22 | 10 |
-| `closure.make` | aggregates | gap: `kgen.struct.create` of the captured addresses | 18 | 8 |
+| `closure.make` | aggregates | gap `mojito.closure_make` (R3055): upstream's thin function value is its symbol | 18 | 8 |
 | `simd.bitcast` | simd | `pop.bitcast` | 20 | 5 |
 | `type.construct_expr` | params | gap: upstream calls the `Defaultable` initializer | 5 | 4 |
 | `array.replace` | arrays | `pop.array.replace` | 4 | 4 |
-| `kgen.struct.concat` | aggregates | `kgen.struct.concat` | 11 | 1 |
+| `kgen.struct.concat` | aggregates | `kgen.struct.concat` (R3055) | 11 | 1 |
 | `kgen.source_loc` | constants | `kgen.source_loc` | 5 | 1 |
 
 ### Operators
@@ -1306,6 +1316,96 @@ gaps carry:
 - every `pointer.bitcast` between two `!kgen.pointer`s.
 
 `tests/dialect_test.rs` round-trips two fixtures' memory ops through
+`Compiler`.
+
+## Aggregates
+
+R3055 landed MIR's aggregate family (`crates/mojito-dialect`:
+`kgen::aggregate`, `mojito::aggregate`, and the aggregate arms of
+`import` and `export`).
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `kgen.struct_create` | `KGEN_StructCreateOp` | `struct.create` | — |
+| `kgen.struct_extract` | `KGEN_StructExtractOp` | `struct.extract` | `index`: a constant typed `index`, or a `kgen.param_expr`; `mojito_index_form` |
+| `kgen.struct_concat` | `KGEN_StructConcatOp` | `kgen.struct.concat` | — |
+| `kgen.struct_load_indirect` | `KGEN_StructLoadIndirectOp` | `kgen.struct.load_indirect` | — |
+| `mojito.field_get` | none: upstream extracts the lowered struct's field by index, or loads it through a `kgen.struct.gep` | `field.get` | `field`, the field's name |
+| `mojito.closure_make` | none: upstream's thin function value is its symbol | `closure.make` | `callee`, a `kgen.func_symbol` typed as a call's callee |
+
+- **Literal structs.** Upstream's struct ops take a `!kgen.struct`. MIR's
+  also build and read a `!lit.ref_pack` as the struct of its element
+  references, and `struct.create` builds a nominal `!lit.struct`, both
+  LIT types `LowerLIT` lowers away (R3096).
+- **Effects.** `kgen.struct_create` and `kgen.struct_extract` declare
+  their core rows' (none), and `mojito.closure_make` its row's `READS`.
+  `kgen.struct_concat` and `kgen.struct_load_indirect` have no core row,
+  as the elaborator expands them, and are `Pure` as upstream declares
+  them. `mojito.field_get` follows the `field.get` row's rule: nothing of
+  a value, `READS` through a `!lit.ref`. None is kept when nothing reads
+  it.
+- **Symbols.** A closure's function is a symbol use: the module verifier
+  (`verify_symbol_uses`) checks it as it checks a `kgen.call`'s callee.
+  A closure still holding its captured places, `lower-memory`'s input, is
+  refused on import.
+
+Each op verifies upstream's rule where upstream has one, and MIR's
+(`verify/instr.rs`: `verify_struct_creation`, `verify_struct_extract`,
+`verify_struct_concat`, `verify_load_indirect`, the `closure.make` rule)
+otherwise. A struct over a pack or a list still open is judged by the
+instance that closes it, as MIR's verifier judges one. Each rule has a
+malformed-op test in `kgen/aggregate/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| SC1 | `kgen.struct_create` | the result is a `!kgen.struct`, a `!lit.ref_pack`, or a `!lit.struct` |
+| SC2 | `kgen.struct_create` | a closed literal struct gets one operand per element (`TypesMatchWith`) |
+| SC3 | `kgen.struct_create` | each operand is its element (a reference to its referent, in a reference pack) |
+| SE1 | `kgen.struct_extract` | the operand is a `!kgen.struct` or a `!lit.ref_pack` |
+| SE2 | `kgen.struct_extract` | the op carries a `kgen.param_expr` `index` |
+| SE3 | `kgen.struct_extract` | the index is an `index` (or MIR's `Int`) (`AttrOfType<Index>`) |
+| SE4 | `kgen.struct_extract` | a known index into a closed struct is in bounds |
+| SE5 | `kgen.struct_extract` | and yields that element |
+| CC1 | `kgen.struct_concat` | it has one or more operands |
+| CC2 | `kgen.struct_concat` | each operand is a literal struct |
+| CC3 | `kgen.struct_concat` | a closed result holds the operands' elements in order |
+| CC4 | `kgen.struct_concat` | the result is a literal struct |
+| LI1 | `kgen.struct_load_indirect` | it loads a `!kgen.struct` into a `!kgen.struct` |
+| LI2 | `kgen.struct_load_indirect` | a closed operand's elements are `!kgen.pointer`s |
+| LI3 | `kgen.struct_load_indirect` | the result is the struct of their pointees (`inferReturnTypes`) |
+| FG1 | `mojito.field_get` | the op carries its `field` |
+| FG2 | `mojito.field_get` | the operand is a struct (`!lit.struct`, `!kgen.struct`, or `!kgen.param`), or a `!lit.ref` to one |
+| CM1 | `mojito.closure_make` | the op carries its `callee` |
+| CM2 | `mojito.closure_make` | the result is a `!kgen.func` or a `!kgen.generator` |
+| CM3 | `mojito.closure_make` | each operand is an address |
+| CM4 | `mojito.closure_make` | the module defines or links its function (symbol use) |
+
+`mir::verify` keeps what MIR's declarations decide beyond these: a
+nominal struct's field count and types, and a closure's capture count
+against its function's parameters.
+
+On 2026-12-11, `dialect_census --calls`, its registered parts now
+holding the aggregate ops, round-tripped 18,141 of the 18,186 bodies of
+the 2085 counted fixtures exactly, as before, and every aggregate op of
+those bodies: 240,894 `struct.create`s, 138,191 `field.get`s, 1,644
+`struct.extract`s, 71 `kgen.struct.load_indirect`s, 18 `closure.make`s,
+and 11 `kgen.struct.concat`s (by root, before the cut fails a body). No
+aggregate op was refused or invalid; the other 45 bodies are the
+constants' (§Constants, §Memory). The census counted the forms the gaps
+carry:
+
+- `struct.create`: 225,929 of a nominal `!lit.struct`, 13,431 of a
+  `!lit.ref_pack`, and 2,211 of a `!kgen.struct`;
+- `field.get`: 138,539 of a nominal `!lit.struct` value, none through a
+  reference;
+- `struct.extract`: 1,545 of a `!kgen.struct` at a `Const::Int`, 8 at a
+  `Const::Param`, and 91 of a `!lit.ref_pack` at a `Const::Param`;
+- `kgen.struct.concat`: 11 of `!lit.ref_pack`s; `kgen.struct.load_indirect`:
+  69 of a closed list and 2 of an open one;
+- `closure.make`: 18, none capturing a place or an address, 6 binding
+  compile-time arguments.
+
+`tests/dialect_test.rs` round-trips three fixtures' aggregate ops through
 `Compiler`.
 
 ## Verification per slice

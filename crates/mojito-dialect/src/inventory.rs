@@ -251,6 +251,36 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "any other `pointer.convert`",
         entry: "R3054",
     },
+    DialectOp {
+        name: "kgen.struct_create",
+        form: "`struct.create`",
+        entry: "R3055",
+    },
+    DialectOp {
+        name: "kgen.struct_extract",
+        form: "`struct.extract`",
+        entry: "R3055",
+    },
+    DialectOp {
+        name: "kgen.struct_concat",
+        form: "`kgen.struct.concat`",
+        entry: "R3055",
+    },
+    DialectOp {
+        name: "kgen.struct_load_indirect",
+        form: "`kgen.struct.load_indirect`",
+        entry: "R3055",
+    },
+    DialectOp {
+        name: "mojito.field_get",
+        form: "`field.get`",
+        entry: "R3055",
+    },
+    DialectOp {
+        name: "mojito.closure_make",
+        form: "`closure.make`",
+        entry: "R3055",
+    },
 ];
 
 /// One registered op.
@@ -270,8 +300,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// Struct construction and field reads (R3055).
-    Aggregates,
     /// The `pop` scalar operators (R3056).
     Scalar,
     /// Copies, moves, and drops (R3057).
@@ -297,7 +325,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Aggregates => "R3055",
             Self::Scalar => "R3056",
             Self::Lifecycle => "R3057",
             Self::Subscripts => "R3058",
@@ -310,7 +337,7 @@ impl Family {
 }
 
 /// The family of `instruction`: the region instructions, the calls, the
-/// constants, and the memory ops are registered.
+/// constants, the memory ops, and the aggregate ops are registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -333,13 +360,13 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::StructGep { .. }
         | MirInstr::ArrayGep { .. }
         | MirInstr::PointerBitcast { .. }
-        | MirInstr::PointerConvert { .. } => Family::Registered,
-        MirInstr::MakeStruct { .. }
+        | MirInstr::PointerConvert { .. }
+        | MirInstr::MakeStruct { .. }
         | MirInstr::StructExtract { .. }
         | MirInstr::GetField { .. }
         | MirInstr::StructConcat { .. }
         | MirInstr::LoadIndirect { .. }
-        | MirInstr::MakeClosure { .. } => Family::Aggregates,
+        | MirInstr::MakeClosure { .. } => Family::Registered,
         MirInstr::UnOp { .. }
         | MirInstr::BinOp { .. }
         | MirInstr::Pop { .. }
@@ -575,8 +602,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("struct.create", Family::Aggregates),
-            "`struct.create` has no dialect op until R3055"
+            refusal("pop.add", Family::Scalar),
+            "`pop.add` has no dialect op until R3056"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

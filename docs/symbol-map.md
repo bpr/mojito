@@ -2792,6 +2792,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`lit.ref_to_pointer`), and the `mojito::memory::{PointerConvertOp,
   StackAllocationAttr}` gaps; each names its MIR core row and declares
   that row's effects through `effects::MemoryEffectsInterface`.
+  A body's aggregate ops are `kgen::aggregate::{StructCreateOp,
+  StructExtractOp, StructConcatOp, StructLoadIndirectOp, LiteralStruct,
+  literal_struct}` (`kgen.struct_create`, `kgen.struct_extract`,
+  `kgen.struct_concat`, `kgen.struct_load_indirect`) and the
+  `mojito::aggregate::{FieldGetOp, ClosureMakeOp}` gaps
+  (`mojito.field_get`, `mojito.closure_make`); a closure's function is a
+  symbol use `kgen::call::verify_symbol_uses` checks.
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,

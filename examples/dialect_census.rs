@@ -56,10 +56,11 @@
 //!
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
-//! constant ops, and memory ops, every register another instruction
-//! defines made an entry register) through `mojito_dialect::round_trip`,
-//! with the program's declarations. It counts each outcome per body and
-//! per call, constant, and memory mnemonic, labels a verifier finding by
+//! constant ops, memory ops, and aggregate ops, every register another
+//! instruction defines made an entry register) through
+//! `mojito_dialect::round_trip`, with the program's declarations. It counts
+//! each outcome per body and per call, constant, memory, and aggregate
+//! mnemonic, labels a verifier finding by
 //! its reason, keeps the first failures, and counts the call
 //! fields the call ops carry: callee origins, raise edges, compile-time
 //! registers, method-call resolution, and each `call`'s operands and
@@ -69,7 +70,9 @@
 //! is not its register's type, which `kgen.param_constant` refuses, and
 //! the memory forms the dialect carries as gaps: accesses through a
 //! `!lit.ref` or a `Pointer`, element types alike only once origins
-//! erase, and the `pointer.convert` and `pointer.bitcast` shapes.
+//! erase, and the `pointer.convert` and `pointer.bitcast` shapes, and the
+//! aggregate forms: what a `struct.create` builds, a `field.get` reads,
+//! a `struct.extract`'s index spells, and a `closure.make` captures.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -242,9 +245,8 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The families every fixture has since R3049, R3052, R3053, and R3054
-/// landed.
-const BASELINE: &[&str] = &["region", "calls", "constants", "memory"];
+/// The families every fixture has since R3049 and R3052–R3055 landed.
+const BASELINE: &[&str] = &["region", "calls", "constants", "memory", "aggregates"];
 
 const CATEGORIES: &[(&str, &str)] = &[
     ("instr", "Instructions"),
@@ -1074,6 +1076,16 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
         round_trip_table(
             &mut text,
             &counted,
+            "aggregate_facts",
+            "Aggregate forms",
+            |_| {
+                const NONE: &Vec<String> = &Vec::new();
+                NONE
+            },
+        );
+        round_trip_table(
+            &mut text,
+            &counted,
             "constant_facts",
             "Constant forms",
             |_| {
@@ -1205,7 +1217,7 @@ fn greedy_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
     let mut done = complete(&covered);
     let _ = writeln!(
         text,
-        "| 0 | {} (R3049, R3052, R3053, R3054) | — | — | {done} |",
+        "| 0 | {} (R3049, R3052–R3055) | — | — | {done} |",
         BASELINE.join(", ")
     );
     let mut step = 1;
@@ -2199,6 +2211,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     count_call_facts(census, program);
     count_constant_facts(census, program);
     count_memory_facts(census, program);
+    count_aggregate_facts(census, program);
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
@@ -2237,7 +2250,10 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
         census.add("call_round_trip", format!("{label}: body"));
         for instruction in mojito::mir::nested_instructions(&part.1.body) {
             let mnemonic = instruction_mnemonic(instruction);
-            if matches!(family_of(mnemonic), "calls" | "constants" | "memory") {
+            if matches!(
+                family_of(mnemonic),
+                "calls" | "constants" | "memory" | "aggregates"
+            ) {
                 census.add("call_round_trip", format!("{label}: {mnemonic}"));
             }
         }
@@ -2349,6 +2365,103 @@ fn count_memory_facts(census: &mut Census, program: &MirProgram) {
                 _ => continue,
             };
             census.add("memory_facts", fact);
+        }
+    }
+}
+
+/// Count the shapes of `program`'s aggregate ops: the struct a
+/// `struct.create` builds, the base a `field.get` reads, the constant form
+/// of a `struct.extract`'s index and the struct it reads, the operands of
+/// a `kgen.struct.concat`, whether a `kgen.struct.load_indirect`'s list is
+/// open, and what a `closure.make` captures and binds.
+#[cfg(feature = "pliron-dialect")]
+fn count_aggregate_facts(census: &mut Census, program: &MirProgram) {
+    use mojito::ct::CtValue;
+    use mojito::mir::Const;
+
+    let literal = |ty: Option<&Ty>| match ty.map(Ty::kind) {
+        Some(TyKind::Tuple(_)) => "!kgen.struct",
+        Some(TyKind::LitRefPack { .. }) => "!lit.ref_pack",
+        Some(TyKind::Struct(..)) => "nominal !lit.struct",
+        Some(TyKind::Param { .. }) => "!kgen.param",
+        Some(TyKind::Ref(reference)) => match reference.referent.kind() {
+            TyKind::Struct(..) => "!lit.ref to a nominal !lit.struct",
+            TyKind::Param { .. } => "!lit.ref to a !kgen.param",
+            TyKind::Tuple(_) => "!lit.ref to a !kgen.struct",
+            _ => "!lit.ref to another type",
+        },
+        Some(TyKind::KgenPointer { .. }) => "!kgen.pointer",
+        Some(_) => "other",
+        None => "untyped",
+    };
+    for (_, function) in &program.functions {
+        let ty = |reg: &Reg| function.reg_types.get(&reg.0);
+        for instruction in mojito::mir::nested_instructions(&function.body) {
+            let fact = match instruction {
+                MirInstr::MakeStruct { dest, .. } => {
+                    format!("struct.create of a {}", literal(ty(dest)))
+                }
+                MirInstr::GetField { base, .. } => {
+                    format!("field.get of a {}", literal(ty(base)))
+                }
+                MirInstr::StructExtract { base, index, .. } => {
+                    let form = match index {
+                        Const::Int(_) => "Const::Int",
+                        Const::Value(CtValue::Index(_)) => "Const::Value(Index)",
+                        Const::Value(CtValue::Int(_)) => "Const::Value(Int)",
+                        Const::Param(_) => "Const::Param",
+                        _ => "another constant",
+                    };
+                    format!("struct.extract of a {} at a {form}", literal(ty(base)))
+                }
+                MirInstr::StructConcat { structs, .. } => format!(
+                    "kgen.struct.concat of {} operands, {}",
+                    structs.len(),
+                    structs
+                        .iter()
+                        .map(|reg| literal(ty(reg)))
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                ),
+                MirInstr::LoadIndirect { pack, .. } => {
+                    let open = matches!(
+                        ty(pack).map(Ty::kind),
+                        Some(TyKind::Tuple(elements))
+                            if mojito::types::pointer_struct_pointees(&Ty::new(TyKind::Tuple(elements.clone()))).is_none()
+                    );
+                    format!(
+                        "kgen.struct.load_indirect of a {} list",
+                        if open { "open" } else { "closed" }
+                    )
+                }
+                MirInstr::MakeClosure {
+                    captures,
+                    captured,
+                    arguments,
+                    ..
+                } => format!(
+                    "closure.make of {} places, {} addresses ({}), {} arguments",
+                    captures.len(),
+                    captured.len(),
+                    captured
+                        .iter()
+                        .map(|reg| match ty(reg).map(Ty::kind) {
+                            Some(TyKind::KgenPointer { .. }) => "!kgen.pointer",
+                            Some(TyKind::Ref(_)) => "!lit.ref",
+                            Some(_) => "other",
+                            None => "untyped",
+                        })
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    arguments.len()
+                ),
+                _ => continue,
+            };
+            census.add("aggregate_facts", fact);
         }
     }
 }
@@ -2625,8 +2738,6 @@ fn is_registry_refusal(message: &str) -> bool {
     message.starts_with('`') && message.contains("` has no dialect op until R")
 }
 
-/// `message` with each backquoted symbol and register number elided.
-#[cfg(feature = "pliron-dialect")]
 /// The reason a verifier finding gives: the line after its location and
 /// kind.
 #[cfg(feature = "pliron-dialect")]
@@ -2634,6 +2745,8 @@ fn verifier_reason(message: &str) -> &str {
     message.lines().last().unwrap_or(message)
 }
 
+/// `message` with each backquoted symbol and register number elided.
+#[cfg(feature = "pliron-dialect")]
 fn elide_symbols(message: &str) -> String {
     let mut out = String::new();
     for (index, part) in message.split('`').enumerate() {

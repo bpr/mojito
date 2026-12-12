@@ -18,9 +18,9 @@
 //! [`RaiseEdgeInterface`] splits the operands so and checks the raise
 //! edge: the error region MIR's `verify_error_region` requires after a
 //! raising call, which upstream's `emitCallControlFlow` builds.
-//! [`verify_symbol_uses`] checks each `kgen.call`'s callee against the
-//! generator the module defines for it, as MLIR's symbol-use verification
-//! does.
+//! [`verify_symbol_uses`] checks each `kgen.call`'s callee, and each
+//! `mojito.closure_make`'s function, against the generator the module
+//! defines for it, as MLIR's symbol-use verification does.
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterface};
@@ -47,6 +47,7 @@ use super::types::{FuncType, GeneratorType, PointerType};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
 use crate::lit::origin::OriginPayload;
+use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{
     ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_INDIRECT, CallAttr, CallIndirectAttr,
     PayloadParamArg, spread_position,
@@ -415,8 +416,9 @@ impl Verify for CallIndirectOp {
     }
 }
 
-/// Check every `kgen.call` beneath `module` against the symbols it
-/// defines, as MLIR's symbol-use verification does.
+/// Check every `kgen.call` and `mojito.closure_make` beneath `module`
+/// against the symbols it defines, as MLIR's symbol-use verification
+/// does.
 ///
 /// A callee the module defines (a generator or extern generator whose MIR
 /// symbol it is) has that op's `funcTypeGenerator` as its type, and a
@@ -438,17 +440,16 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp) -> Result<()> {
         .attributes
         .get::<LinkDependenciesAttr>(&ATTR_KEY_DEPENDENCIES)
         .is_some_and(|LinkDependenciesAttr(packages)| !packages.is_empty());
-    let mut calls = Vec::new();
-    collect_calls(ctx, module.get_operation(), &mut calls);
-    for call in calls {
-        let Some(callee) = call.callee(ctx) else {
-            continue;
-        };
+    let mut uses = Vec::new();
+    collect_symbol_uses(ctx, module.get_operation(), &mut uses);
+    for (user, callee) in uses {
+        let name = op_name(ctx, user);
+        let loc = user.deref(ctx).loc().clone();
         match defined.get(&callee.symbol) {
             Some(signature) if *signature != callee.signature => {
                 return verify_err!(
-                    call.loc(ctx),
-                    "`kgen.call`'s callee `{}` is typed {}, but its generator's `funcTypeGenerator` is {}",
+                    loc,
+                    "`{name}`'s callee `{}` is typed {}, but its generator's `funcTypeGenerator` is {}",
                     callee.symbol,
                     callee.signature.disp(ctx),
                     signature.disp(ctx)
@@ -458,8 +459,8 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp) -> Result<()> {
             None if links => {}
             None => {
                 return verify_err!(
-                    call.loc(ctx),
-                    "`kgen.call` names `{}`, which the module neither defines nor links",
+                    loc,
+                    "`{name}` names `{}`, which the module neither defines nor links",
                     callee.symbol
                 );
             }
@@ -570,14 +571,23 @@ fn verify_spread(op: &dyn RaiseEdgeInterface, ctx: &Context, spread: Option<usiz
 }
 
 /// Every `kgen.call` beneath `op`, in order.
-fn collect_calls(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<CallOp>) {
-    if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
-        out.push(call);
+fn collect_symbol_uses(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    out: &mut Vec<(Ptr<Operation>, FuncSymbolAttr)>,
+) {
+    let callee = Operation::get_op::<CallOp>(op, ctx)
+        .and_then(|call| call.callee(ctx))
+        .or_else(|| {
+            Operation::get_op::<ClosureMakeOp>(op, ctx).and_then(|closure| closure.callee(ctx))
+        });
+    if let Some(callee) = callee {
+        out.push((op, callee));
     }
     for region in op.deref(ctx).regions() {
         for block in region.deref(ctx).iter(ctx) {
             for inner in block.deref(ctx).iter(ctx) {
-                collect_calls(ctx, inner, out);
+                collect_symbol_uses(ctx, inner, out);
             }
         }
     }

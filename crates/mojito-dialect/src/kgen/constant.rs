@@ -486,7 +486,7 @@ pub fn bool_scalar(ctx: &Context) -> TypeHandle {
 
 /// Set `constant` on `op` under `value_key`, its form gap, if any, under
 /// `form_key`.
-fn set_constant(
+pub(crate) fn set_constant(
     ctx: &Context,
     op: Ptr<Operation>,
     value_key: &Identifier,
@@ -505,7 +505,7 @@ fn set_constant(
 
 /// The constant `op` holds under `value_key`, with its form gap under
 /// `form_key`.
-fn constant_of(
+pub(crate) fn constant_of(
     ctx: &Context,
     op: Ptr<Operation>,
     value_key: &Identifier,

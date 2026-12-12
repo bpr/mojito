@@ -923,23 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3055 MIR's aggregate ops have no dialect ops**
-
-  Nearly every fixture builds and reads structs, so no fixture round-trips
-  until the aggregate family has ops.
-  - `struct.create` (241572 in 2082 fixtures) is `kgen.struct.create`, and
-    `struct.extract` (1644 in 185) is `kgen.struct.extract`.
-  - `kgen.struct.load_indirect` (71 in 11) and `kgen.struct.concat` (11
-    in 1) are the upstream ops of their names.
-  - `field.get` (138540 in 2082) reads a field by name. Upstream's
-    `kgen.struct.extract` takes an index, so the op is a gap,
-    `mojito.field.get`, until MIR names the index.
-  - `closure.make` (18 in 8) is a gap: upstream builds the closure with a
-    `kgen.struct.create` of the captured addresses.
-  - Each op gets malformed-op diagnostic tests.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3056 MIR's scalar ops have no dialect ops**
 
   With the four families before it, the scalar family completes 322
@@ -12432,6 +12415,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     layout until a thin function value needs no environment word.
   - Probe: `size_of[def(Int) thin -> Int]()` prints `16`, where the pin
     prints `8`, a thin function value being one code pointer.
+  - Probe: the dialect carries `closure.make` (18 in 8 fixtures, none
+    capturing) as the `mojito.closure_make` gap (R3055), where upstream's
+    thin function value is its function symbol, a
+    `kgen.param_constant`.
   - Respell the pass cases that build a capturing `closure.make`
     (`inline-parametric/capturing_callable_binder`,
     `canonicalize/dead_reference_closure`,
@@ -13411,6 +13398,14 @@ follow-ups the landed producer stages filed come last.
   - Probe: 58,978 `kgen.struct.gep`s in 1,758 fixtures address a field
     of a nominal `!lit.struct`, whose fields upstream's verifier reads
     off the lowered `!kgen.struct`.
+  - Probe: 138,540 `field.get`s in 2,082 fixtures read a nominal
+    `!lit.struct`'s field by name, the `mojito.field_get` gap, where
+    upstream's `kgen.struct.extract` reads the lowered `!kgen.struct` at
+    the field's index (`dialect_census --calls`, R3055).
+  - Probe: 225,929 `struct.create`s in 2,082 fixtures build a nominal
+    `!lit.struct`, and 13,431 `struct.create`s, 11 `kgen.struct.concat`s,
+    and 91 `struct.extract`s build or read a `!lit.ref_pack`, where
+    upstream's struct ops take the lowered `!kgen.struct`.
   - Lever: give `lower-memory` a type-lowering step that retypes each
     reference register as its pointer and each struct as its fields'
     storage, as `LowerLIT`'s type converter does. This likely needs a
