@@ -555,6 +555,7 @@ impl ParamContext {
             }
             ParamOp::GetEnv => self.build_get_env(operands),
             ParamOp::DtypeToUi8 => self.build_dtype_code(operands),
+            ParamOp::DtypeFromUi8 => self.build_dtype_of_code(operands),
             ParamOp::StoreToMem => self.build_store_to_mem(operands),
             ParamOp::LoadFromMem => self.build_load_from_mem(operands),
             ParamOp::IntLiteralConvert | ParamOp::FloatLiteralConvert => {
@@ -1787,91 +1788,6 @@ impl ParamContext {
         }
     }
 
-    /// The `Bool` predicate `dtype.<method>()` (one of
-    /// [`mojito_ast::ast::DTYPE_PREDICATES`]), as upstream's
-    /// `@always_inline("builtin")` body folds into the parameter
-    /// expression: a `_match` tests a mask bit of the dtype's code
-    /// ([`ParamOp::DtypeToUi8`]), beside comparisons with `DType.int` and
-    /// `DType.uint`, and `is_float8`, `is_half_float`, and `is_numeric`
-    /// compare with the low-precision float members as upstream's bodies do.
-    /// `None` for any other method.
-    pub fn dtype_predicate(
-        &self,
-        method: &str,
-        dtype: &ParamExpr,
-    ) -> Option<Result<ParamExpr, ParamError>> {
-        let code = |mask: u8| {
-            self.constant(CtValue::Simd {
-                dtype: Dtype::UInt8,
-                lanes: vec![crate::ct::CtLane::Int(i128::from(mask))],
-            })
-        };
-        let field = self.field(
-            dtype,
-            crate::ct::MLIR_VALUE_FIELD,
-            MetaTy::value(Ty::kgen_dtype()),
-        );
-        let matches = |mask: u8| {
-            let own = self.op(ParamOp::DtypeToUi8, &[field.clone()?])?;
-            let masked = self.op(ParamOp::BitAnd, &[own, code(mask)?])?;
-            self.infix(InfixOp::Ne, &masked, &code(0)?)
-        };
-        let is = |other: Dtype| {
-            self.op(
-                ParamOp::Eq,
-                &[
-                    dtype.clone(),
-                    self.constant(crate::types::dtype_value(other))?,
-                ],
-            )
-        };
-        let or = |left, right| self.op(ParamOp::BoolOr, &[left, right]);
-        let and = |left, right| self.op(ParamOp::BoolAnd, &[left, right]);
-        let floating = || matches(mojito_ast::ast::DTYPE_FLOAT_MASK);
-        let integral = || {
-            or(
-                or(is(Dtype::Int)?, is(Dtype::UInt)?)?,
-                matches(mojito_ast::ast::DTYPE_INTEGER_MASK)?,
-            )
-        };
-        let signed = || matches(mojito_ast::ast::DTYPE_SIGNED_MASK);
-        Some(match method {
-            "is_floating_point" => floating(),
-            "is_integral" => integral(),
-            "is_signed" => (|| or(floating()?, and(integral()?, signed()?)?))(),
-            "is_unsigned" => (|| {
-                or(
-                    is(Dtype::UInt)?,
-                    and(
-                        matches(mojito_ast::ast::DTYPE_INTEGER_MASK)?,
-                        self.not(&signed()?)?,
-                    )?,
-                )
-            })(),
-            "is_numeric" => (|| {
-                let isnt = |other| self.not(&is(other)?);
-                let arithmetic = and(
-                    and(isnt(Dtype::Float4E2M1Fn)?, isnt(Dtype::Float6E2M3Fn)?)?,
-                    and(isnt(Dtype::Float6E3M2Fn)?, isnt(Dtype::Float8E8M0Fnu)?)?,
-                )?;
-                or(integral()?, and(floating()?, arithmetic)?)
-            })(),
-            "is_float8" => (|| {
-                [
-                    Dtype::Float8E3M4,
-                    Dtype::Float8E4M3Fn,
-                    Dtype::Float8E4M3Fnuz,
-                    Dtype::Float8E5M2,
-                    Dtype::Float8E5M2Fnuz,
-                ]
-                .into_iter()
-                .try_fold(is(Dtype::Float8E8M0Fnu)?, |any, other| or(any, is(other)?))
-            })(),
-            "is_half_float" => (|| or(is(Dtype::BFloat16)?, is(Dtype::Float16)?))(),
-            _ => return None,
-        })
-    }
-
     /// A typed hole. Reserved: no source construct produces one, a known
     /// parameter without a binding is its reference, and a hole is a boundary
     /// error at executable facts, MIR, mangling, and the VM.
@@ -2533,6 +2449,9 @@ impl ParamContext {
         if let Some(cast) = self.build_bool_cast(op, operand) {
             return cast;
         }
+        if let Some(cast) = self.build_ui8_cast(op, operand) {
+            return cast;
+        }
         let (from, to, inverse) = if op == ParamOp::CastToBuiltin {
             let from = match IntDomain::of(operand.meta()) {
                 Some(IntDomain::Literal) if operand.as_constant().is_none() => IntDomain::Literal,
@@ -2632,6 +2551,46 @@ impl ParamContext {
                     },
                 ),
             }
+        }))
+    }
+
+    /// A cast between a `UInt8`'s `!kgen.scalar<ui8>` storage and the MLIR
+    /// builtin `ui8` that `pop.dtype.to_ui8` yields and `pop.dtype.from_ui8`
+    /// reads, as `DType._as_ui8` and `DType._from_ui8` spell them. A
+    /// constant retypes to the other side, a cast of the inverse cast is its
+    /// operand, and any other operand is one atom, so a round trip is the
+    /// identity. `None` when `operand` is in neither domain of the pair.
+    fn build_ui8_cast(
+        &self,
+        op: ParamOp,
+        operand: &ParamExpr,
+    ) -> Option<Result<ParamExpr, ParamError>> {
+        let ui8 = Ty::ui8();
+        let storage = crate::types::kgen_simd_ty(Dtype::UInt8, 1);
+        let found = operand.meta().as_value()?;
+        let (to, inverse) = match op {
+            ParamOp::CastToBuiltin if *found == storage => (ui8, ParamOp::CastFromBuiltin),
+            ParamOp::CastFromBuiltin if *found == ui8 => (storage, ParamOp::CastToBuiltin),
+            _ => return None,
+        };
+        if let Some(value) = operand.as_constant() {
+            self.count_fold();
+            return Some(self.typed_constant(value.clone(), &to));
+        }
+        Some(Ok(match operand.kind() {
+            ParamKind::Op {
+                op: operand_op,
+                operands,
+            } if *operand_op == inverse && *operands[0].meta() == MetaTy::value(to.clone()) => {
+                operands[0].clone()
+            }
+            _ => self.make(
+                MetaTy::value(to),
+                ParamKind::Op {
+                    op,
+                    operands: vec![operand.clone()],
+                },
+            ),
         }))
     }
 
@@ -2841,7 +2800,14 @@ impl ParamContext {
             && let Ok(value) = fold_primitive(op, &constants)
         {
             self.count_fold();
-            return self.constant(value);
+            // A `pop` op over `!kgen.simd` storage yields its operands'
+            // storage type, which holds the vector's constants.
+            return match meta.as_value() {
+                Some(storage) if matches!(storage.kind(), TyKind::KgenSimd { .. }) => {
+                    self.typed_constant(value, storage)
+                }
+                _ => self.constant(value),
+            };
         }
         Ok(self.make(meta, ParamKind::Op { op, operands }))
     }
@@ -2944,26 +2910,61 @@ impl ParamContext {
     }
 
     /// `pop.dtype.to_ui8` over a `!kgen.dtype`: its code once the dtype is
-    /// constant, and otherwise the node, a `UInt8`.
+    /// constant, and otherwise the node, a builtin `ui8`, as upstream's op
+    /// yields. A code of a code's dtype is that code.
     fn build_dtype_code(&self, operands: Vec<ParamExpr>) -> Result<ParamExpr, ParamError> {
-        if let Some(dtype) = operands[0].as_constant() {
+        self.build_dtype_conversion(
+            ParamOp::DtypeToUi8,
+            (Ty::kgen_dtype(), crate::types::KGEN_DTYPE_TYPE_SPELLING),
+            Ty::ui8(),
+            operands,
+        )
+    }
+
+    /// `pop.dtype.from_ui8` over a builtin `ui8`: the `!kgen.dtype` the code
+    /// names once it is constant, and otherwise the node. A dtype of a
+    /// dtype's code is that dtype.
+    fn build_dtype_of_code(&self, operands: Vec<ParamExpr>) -> Result<ParamExpr, ParamError> {
+        self.build_dtype_conversion(
+            ParamOp::DtypeFromUi8,
+            (Ty::ui8(), crate::types::MLIR_UI8_TYPE_SPELLING),
+            Ty::kgen_dtype(),
+            operands,
+        )
+    }
+
+    /// One of the inverse conversions `pop.dtype.to_ui8` and
+    /// `pop.dtype.from_ui8` from `from` to `to`.
+    fn build_dtype_conversion(
+        &self,
+        op: ParamOp,
+        (from, spelling): (Ty, &str),
+        to: Ty,
+        operands: Vec<ParamExpr>,
+    ) -> Result<ParamExpr, ParamError> {
+        if let Some(value) = operands[0].as_constant() {
             self.count_fold();
-            return self.constant(fold_primitive(ParamOp::DtypeToUi8, &[dtype])?);
+            return self.typed_constant(fold_primitive(op, &[value])?, &to);
         }
-        if *operands[0].meta() != MetaTy::value(Ty::kgen_dtype()) {
+        if *operands[0].meta() != MetaTy::value(from) {
             return Err(ParamError::TypeMismatch {
-                operation: ParamOp::DtypeToUi8.name().to_string(),
-                expected: crate::types::KGEN_DTYPE_TYPE_SPELLING.to_string(),
+                operation: op.name().to_string(),
+                expected: spelling.to_string(),
                 found: operands[0].meta().to_string(),
             });
         }
-        Ok(self.make(
-            MetaTy::value(crate::types::canonical_simd_ty(Dtype::UInt8, 1)),
+        let inverse = if op == ParamOp::DtypeToUi8 {
+            ParamOp::DtypeFromUi8
+        } else {
+            ParamOp::DtypeToUi8
+        };
+        Ok(match operands[0].kind() {
             ParamKind::Op {
-                op: ParamOp::DtypeToUi8,
-                operands,
-            },
-        ))
+                op: operand_op,
+                operands: inner,
+            } if *operand_op == inverse => inner[0].clone(),
+            _ => self.make(MetaTy::value(to), ParamKind::Op { op, operands }),
+        })
     }
 
     /// `store_to_mem` over a value: the frozen reference once the value is
@@ -5005,10 +5006,15 @@ pub enum ParamOp {
     /// `!kgen.string` or an `index`, which fails over an undefined name
     /// ([`fold::compile_time_define`]).
     GetEnv,
-    /// `pop.dtype.to_ui8`: a `DType`'s code, a `UInt8` (upstream's
-    /// `DType._as_ui8`), whose mask bits `DType`'s builtin predicates test
-    /// ([`ParamContext::dtype_predicate`]).
+    /// `pop.dtype.to_ui8`: a `!kgen.dtype`'s code, the builtin `ui8`
+    /// (upstream's `DType._as_ui8`), whose mask bits `DType`'s builtin
+    /// predicates test. The checker builds it where a folded builtin body
+    /// spells the op, and `build_ct` folds a builtin method call through
+    /// that body (`folded_builtin_application`).
     DtypeToUi8,
+    /// `pop.dtype.from_ui8`: the `!kgen.dtype` a builtin `ui8` code names
+    /// (upstream's `DType._from_ui8`); a code no member has fails to fold.
+    DtypeFromUi8,
     /// KGEN's `store_to_mem`: a reference to its operand stored in
     /// compile-time memory, which a compile-time call passes at a `ref`
     /// parameter, as upstream's `apply` does (`apply(f, store_to_mem(v))`).
@@ -5110,6 +5116,7 @@ impl ParamOp {
             Self::TargetHasFeature => "target_has_feature",
             Self::GetEnv => "get_env",
             Self::DtypeToUi8 => "dtype_to_ui8",
+            Self::DtypeFromUi8 => "dtype_from_ui8",
             Self::StoreToMem => "store_to_mem",
             Self::LoadFromMem => "load_from_mem",
             Self::IntLiteralConvert => "int_literal_convert",
@@ -5192,7 +5199,7 @@ impl ParamOp {
         )
     }
 
-    const ALL: [Self; 47] = [
+    const ALL: [Self; 48] = [
         Self::Add,
         Self::Mul,
         Self::Neg,
@@ -5225,6 +5232,7 @@ impl ParamOp {
         Self::TargetHasFeature,
         Self::GetEnv,
         Self::DtypeToUi8,
+        Self::DtypeFromUi8,
         Self::StoreToMem,
         Self::LoadFromMem,
         Self::IntLiteralConvert,
@@ -5250,6 +5258,7 @@ impl ParamOp {
             | Self::StringSize
             | Self::StringAddress
             | Self::DtypeToUi8
+            | Self::DtypeFromUi8
             | Self::StoreToMem
             | Self::LoadFromMem
             | Self::IntToFloatLiteral
@@ -5304,6 +5313,7 @@ impl ParamOp {
             | Self::TargetHasFeature
             | Self::GetEnv
             | Self::DtypeToUi8
+            | Self::DtypeFromUi8
             | Self::StoreToMem
             | Self::LoadFromMem
             | Self::IntLiteralConvert
@@ -6819,6 +6829,7 @@ fn fold_primitive(op: ParamOp, operands: &[&CtValue]) -> Result<CtValue, ParamEr
         (ParamOp::TargetHasFeature, [target, name]) => fold::fold_target_has_feature(target, name),
         (ParamOp::GetEnv, [CtValue::Type(ty), name]) => fold::fold_get_env(ty, name),
         (ParamOp::DtypeToUi8, [dtype]) => fold::fold_dtype_to_ui8(dtype),
+        (ParamOp::DtypeFromUi8, [code]) => fold::fold_dtype_from_ui8(code),
         (ParamOp::StoreToMem, [referent]) => Ok(CtValue::StoreToMem(Box::new((*referent).clone()))),
         (ParamOp::LoadFromMem, [CtValue::StoreToMem(referent)]) => Ok((**referent).clone()),
         (
@@ -6993,6 +7004,7 @@ const fn precedence(op: ParamOp) -> u8 {
         | ParamOp::TargetHasFeature
         | ParamOp::GetEnv
         | ParamOp::DtypeToUi8
+        | ParamOp::DtypeFromUi8
         | ParamOp::StoreToMem
         | ParamOp::LoadFromMem
         | ParamOp::IntLiteralConvert
@@ -7044,6 +7056,7 @@ const fn source_operator(op: ParamOp) -> &'static str {
         ParamOp::TargetHasFeature => "target_has_feature",
         ParamOp::GetEnv => "get_env",
         ParamOp::DtypeToUi8 => "pop.dtype.to_ui8",
+        ParamOp::DtypeFromUi8 => "pop.dtype.from_ui8",
         ParamOp::StoreToMem => "store_to_mem",
         ParamOp::LoadFromMem => "load_from_mem",
         ParamOp::IntLiteralConvert => "pop.int_literal_convert",
@@ -7211,6 +7224,19 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                     write_expr(f, bool_of_storage(operand).unwrap_or(operand), level)?;
                     write!(f, ".__mlir_i1__()")?;
                 }
+                // A `ui8` cast has no sugar: it shows as the op.
+                (ParamOp::CastToBuiltin | ParamOp::CastFromBuiltin, [operand])
+                    if is_ui8_cast_operand(operand) =>
+                {
+                    let name = if *op == ParamOp::CastToBuiltin {
+                        "pop.cast_to_builtin"
+                    } else {
+                        "pop.cast_from_builtin"
+                    };
+                    write!(f, "__mlir_op.`{name}`(")?;
+                    write_expr(f, operand, 0)?;
+                    write!(f, ")")?;
+                }
                 (ParamOp::CastToBuiltin, [operand]) => {
                     write_expr(f, scalar_of_storage(operand).unwrap_or(operand), level)?;
                     write!(f, ".__mlir_index__()")?;
@@ -7230,6 +7256,11 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                 (ParamOp::DtypeToUi8, [operand]) => {
                     write_expr(f, operand, level)?;
                     write!(f, "._as_ui8()")?;
+                }
+                (ParamOp::DtypeFromUi8, [operand]) => {
+                    write!(f, "DType._from_ui8(")?;
+                    write_expr(f, operand, 0)?;
+                    write!(f, ")")?;
                 }
                 // A reference shows as its referent, as the pin spells the
                 // call that passes it (`bc(String("ab"))`).
@@ -7606,6 +7637,15 @@ fn scalar_of_storage(expr: &ParamExpr) -> Option<&ParamExpr> {
         }
         _ => None,
     }
+}
+
+/// Whether `operand` is a `ui8` cast's: a builtin `ui8` or a
+/// `!kgen.scalar<ui8>` storage.
+fn is_ui8_cast_operand(operand: &ParamExpr) -> bool {
+    operand
+        .meta()
+        .as_value()
+        .is_some_and(|ty| *ty == Ty::ui8() || *ty == crate::types::kgen_simd_ty(Dtype::UInt8, 1))
 }
 
 /// The `Bool` whose storage `expr` reads, when it is a `Bool`'s

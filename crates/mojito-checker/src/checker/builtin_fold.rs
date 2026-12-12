@@ -16,7 +16,7 @@ use super::demand::{Demand, DemandDriver};
 use super::*;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::InlineLevel;
-use mojito_types::mlir::{MlirLowering, MlirOp};
+use mojito_types::mlir::{MlirLowering, MlirOp, PopOp};
 use mojito_types::param_expr::{MetaTy, ParamKind, ParamOp};
 use std::collections::BTreeSet;
 
@@ -1513,7 +1513,8 @@ pub(super) fn mlir_op_operator(expr: &Expr) -> Option<Expr> {
             mojito_ast::ast::ParamArg::Named { name, value } if name == "pred" => {
                 predicate = Some(super::method_calls::mlir_attribute(value)?);
             }
-            // The `ui8` pair has no operator sugar to fold through.
+            // The `ui8` pair has no operator sugar: [`dtype_code_op`]
+            // reads it.
             mojito_ast::ast::ParamArg::Named { name, value }
                 if name == "_type" && names_builtin_pair(value, &["ui8", "!kgen.scalar<ui8>"]) =>
             {
@@ -1682,6 +1683,62 @@ pub(super) fn typed_lane_op(expr: &Expr) -> Option<(ParamOp, &mojito_ast::ast::P
         }
         _ => None,
     }
+}
+
+/// The op and operand of ``__mlir_op.`pop.dtype.to_ui8`(d)``,
+/// ``__mlir_op.`pop.dtype.from_ui8`(c)``, or a builtin cast between the
+/// MLIR `ui8` and its `!kgen.scalar<ui8>` storage, the ops `DType`'s
+/// builtin bodies read its code through (`_as_ui8`, `_from_ui8`), as
+/// `ParamOp::{DtypeToUi8, DtypeFromUi8, CastToBuiltin, CastFromBuiltin}`.
+/// `None` for any other expression.
+pub(super) fn dtype_code_op(expr: &Expr) -> Option<(ParamOp, &Expr)> {
+    let (object, name, param_args, args) = match &expr.kind {
+        ExprKind::MethodCall {
+            object,
+            method,
+            args,
+            kwargs,
+        } if kwargs.is_empty() => (&**object, method.as_str(), [].as_slice(), args),
+        ExprKind::Invoke {
+            callee,
+            param_args,
+            args,
+            kwargs,
+        } if kwargs.is_empty() => match &callee.kind {
+            ExprKind::Member { object, field } => {
+                (&**object, field.as_str(), param_args.as_slice(), args)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if !matches!(&object.kind, ExprKind::Identifier(op) if op == "__mlir_op") {
+        return None;
+    }
+    let [operand] = args.as_slice() else {
+        return None;
+    };
+    let op = MlirOp::parse(name, None).ok()?;
+    let ui8_cast = |storage: bool| match param_args {
+        [mojito_ast::ast::ParamArg::Named { name, value }] if name == "_type" => {
+            names_builtin_pair(value, &[if storage { "!kgen.scalar<ui8>" } else { "ui8" }])
+        }
+        _ => false,
+    };
+    let op = match (op.lowering(), op) {
+        (MlirLowering::Pop(PopOp::DtypeToUi8), _) if param_args.is_empty() => ParamOp::DtypeToUi8,
+        (MlirLowering::Pop(PopOp::DtypeFromUi8), _) if param_args.is_empty() => {
+            ParamOp::DtypeFromUi8
+        }
+        (MlirLowering::BuiltinCast, MlirOp::PopCastToBuiltin) if ui8_cast(false) => {
+            ParamOp::CastToBuiltin
+        }
+        (MlirLowering::BuiltinCast, MlirOp::PopCastFromBuiltin) if ui8_cast(true) => {
+            ParamOp::CastFromBuiltin
+        }
+        _ => return None,
+    };
+    Some((op, operand))
 }
 
 /// Whether a builtin cast's `_type=` names one side of `pair`, the MLIR

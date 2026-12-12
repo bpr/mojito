@@ -342,13 +342,19 @@ pub fn comparison_holds(op: InfixOp, left: &CtValue, right: &CtValue) -> Option<
     }
 }
 
-/// `pop.cast_to_builtin` over a concrete value: an `Int`, or a literal
-/// materialized to one first, as the `index` it stores, or a `Bool` or its
-/// `!kgen.scalar<bool>` storage as the `i1` it holds.
+/// `pop.cast_to_builtin` over a concrete value.
+///
+/// An `Int`, or a literal materialized to one first, casts to the `index`
+/// it stores, a `Bool` or its `!kgen.scalar<bool>` storage to the `i1` it
+/// holds, and a `!kgen.scalar<ui8>` to the `ui8` of the same lane.
 pub fn fold_cast_to_builtin(value: &CtValue) -> Result<CtValue, ParamError> {
     match value {
         CtValue::Int(value) => Ok(CtValue::Index(*value)),
         CtValue::Bool(_) => Ok(value.clone()),
+        CtValue::Simd {
+            dtype: Dtype::UInt8,
+            lanes,
+        } if lanes.len() == 1 => Ok(value.clone()),
         CtValue::Simd {
             dtype: Dtype::Bool,
             lanes,
@@ -359,11 +365,15 @@ pub fn fold_cast_to_builtin(value: &CtValue) -> Result<CtValue, ParamError> {
 }
 
 /// `pop.cast_from_builtin` over a concrete value: an `index` as the `Int`
-/// whose storage it is, or an `i1` as a `Bool`'s `!kgen.scalar<bool>`
-/// storage.
+/// whose storage it is, an `i1` as a `Bool`'s `!kgen.scalar<bool>`
+/// storage, or a `ui8` as the `!kgen.scalar<ui8>` of the same lane.
 pub fn fold_cast_from_builtin(value: &CtValue) -> Result<CtValue, ParamError> {
     match value {
         CtValue::Index(value) => Ok(CtValue::Int(*value)),
+        CtValue::Simd {
+            dtype: Dtype::UInt8,
+            lanes,
+        } if lanes.len() == 1 => Ok(value.clone()),
         CtValue::Bool(value) => Ok(CtValue::Simd {
             dtype: Dtype::Bool,
             lanes: vec![CtLane::Bool(*value)],
@@ -509,7 +519,7 @@ pub fn fold_dtype_from_ui8(code: &CtValue) -> Result<CtValue, ParamError> {
         .ok_or_else(|| unsupported(&format!("DType code {lane} is not supported yet")))
 }
 
-/// `pop.dtype.to_ui8` over a concrete `!kgen.dtype`: its code, a `UInt8`.
+/// `pop.dtype.to_ui8` over a concrete `!kgen.dtype`: its code, a `ui8`.
 pub fn fold_dtype_to_ui8(dtype: &CtValue) -> Result<CtValue, ParamError> {
     match dtype {
         CtValue::Dtype(dtype) => Ok(CtValue::Simd {

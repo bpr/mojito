@@ -1663,6 +1663,13 @@ trait member's default, as upstream's wrapper carries the trait function's
 signature. The text is unchanged; the package format moves to
 `mojito-package 350` (R2009).
 
+A parameter expression's `dtype_to_ui8` node is typed the builtin `ui8`,
+as upstream's `pop.dtype.to_ui8` yields, and the new `dtype_from_ui8`
+node is `pop.dtype.from_ui8`. A package's checker residue now holds the
+folded body of every `@always_inline("builtin")` member of `struct
+DType`, which the check decides a `DType` predicate through. The package
+format moves to `mojito-package 351` (R2008).
+
 Schema 1.273 gives `pop.stack_allocation` the optional `ends` field
 (`MirInstr::StackAllocation::ends`), written only when it differs from
 `lifetimes`: how many `lit.var.lifetime.end`s `CheckLifetimes` places

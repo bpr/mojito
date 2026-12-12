@@ -942,17 +942,6 @@ impl Dtype {
     }
 }
 
-/// The `Bool` predicate methods a `DType` value answers.
-pub const DTYPE_PREDICATES: [&str; 7] = [
-    "is_integral",
-    "is_floating_point",
-    "is_signed",
-    "is_unsigned",
-    "is_numeric",
-    "is_float8",
-    "is_half_float",
-];
-
 /// Upstream's `_mIsSigned` bit of a dtype code.
 pub const DTYPE_SIGNED_MASK: u8 = 1;
 /// Upstream's `_mIsFloat` bit of a dtype code.
@@ -4085,7 +4074,7 @@ mod tests {
     }
 
     #[test]
-    fn dtype_predicates_follow_upstream_code_masks() {
+    fn dtype_methods_follow_upstream_code_masks() {
         for dtype in Dtype::ALL {
             let expected = match dtype {
                 Dtype::Bool => [false, false, false, false, false],

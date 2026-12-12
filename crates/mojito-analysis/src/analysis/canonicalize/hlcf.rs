@@ -1360,9 +1360,11 @@ impl Walk<'_> {
     /// constant `Bool` hoists the live arm's instructions before the op,
     /// stopping at a `comptime for`, which declares a parameter. A live arm
     /// left a bare yield replaces the op by its values; one left a bare
-    /// `unreachable`, `break`, `continue`, or `raise` replaces the op and
-    /// the rest of the block; otherwise the dead arm becomes one `unreachable` block and
-    /// the op stays, a parameter scope.
+    /// `unreachable`, `return`, `break`, `continue`, or `raise` replaces the
+    /// op and the rest of the block, as `replaceOpWithRegion` does; otherwise
+    /// the dead arm becomes one `unreachable` block and the op stays, a
+    /// parameter scope. A dead arm another pass already purged (the
+    /// parametric splice's) still lets the live arm hoist.
     fn canonicalize_comptime_if(&mut self, block: &mut MirBlock, index: usize) -> bool {
         if trivial_comptime_if(block, index) {
             let removed = block.instrs.remove(index);
@@ -1388,14 +1390,20 @@ impl Walk<'_> {
         } else {
             (&mut **orelse, &mut arms[0])
         };
-        if dead.instrs.is_empty() && matches!(dead.term, MirTerm::Unreachable) {
-            return false;
-        }
         let stop = live
             .instrs
             .iter()
             .position(|instruction| matches!(instruction, MirInstr::ComptimeFor { .. }))
             .unwrap_or(live.instrs.len());
+        let replaces = live.instrs.is_empty() && replaces_comptime_if(&live.term);
+        // A purged dead arm with nothing left to hoist is the kept scope.
+        if dead.instrs.is_empty()
+            && matches!(dead.term, MirTerm::Unreachable)
+            && stop == 0
+            && !replaces
+        {
+            return false;
+        }
         let hoisted: Vec<MirInstr> = live.instrs.drain(..stop).collect();
         let bare = live.instrs.is_empty();
         let live_term = live.term.clone();
@@ -1411,13 +1419,7 @@ impl Walk<'_> {
                 }
                 self.erase_ops(std::slice::from_ref(&removed));
             }
-            term @ (MirTerm::Unreachable
-            | MirTerm::Break { .. }
-            | MirTerm::Continue { .. }
-            | MirTerm::TryRaise { .. }
-            | MirTerm::ErrorReturn)
-                if bare =>
-            {
+            term if bare && replaces_comptime_if(&term) => {
                 let tail = block.instrs.split_off(index);
                 self.erase_ops(&tail);
                 block.term = term;
@@ -1496,6 +1498,21 @@ fn error_region(block: &MirBlock, index: usize, cond: Reg) -> bool {
             .raise_edge()
             .is_some_and(|raises| raises.flag == cond)
     })
+}
+
+/// Whether a bare live arm ending in `term` replaces its `comptime if`:
+/// a yield by its values, an exit with the rest of the block.
+const fn replaces_comptime_if(term: &MirTerm) -> bool {
+    matches!(
+        term,
+        MirTerm::ComptimeYield(_)
+            | MirTerm::Unreachable
+            | MirTerm::Return(_)
+            | MirTerm::Break { .. }
+            | MirTerm::Continue { .. }
+            | MirTerm::TryRaise { .. }
+            | MirTerm::ErrorReturn
+    )
 }
 
 /// `checkTrivialBlocks`: the `comptime if` at `index` has no results,

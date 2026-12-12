@@ -2116,8 +2116,10 @@ fn register_results(callee: &MirFunction, out_self: Option<Reg>, facts: &mut Bod
 /// `False`: one upstream's simplifier folds to `True` once the splice
 /// binds its parameters, which stands in the uncleaned splice until the
 /// canonicalizer erases it ([`super::super::canonicalize`]), whether or
-/// not the fold here reached it (`DType.__eq__(float64, bool)` in `min`'s
-/// assert stays an application only CTFE evaluates).
+/// not the fold here reached it: a builtin method's application folds to
+/// its body, but one of an ordinary callable
+/// (`_integral_type_of(DType.int) == DType.int`) stays an application
+/// only CTFE evaluates.
 fn closed_condition(value: &Const) -> bool {
     match value {
         Const::Bool(holds) => *holds,

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time `DType` predicate or comparison was decided by a
+  hand-written copy of its body, and a user builtin reading
+  `pop.dtype.to_ui8` failed as "unsupported generic where proposition".
+  Every `@always_inline("builtin")` body of `struct DType` now folds as
+  upstream's builtin folder folds it: `pop.dtype.to_ui8` yields the builtin
+  `ui8`, `pop.dtype.from_ui8` and the `ui8` builtin casts fold, and a
+  closed `pop.simd.and` keeps its storage type. The canonicalizer also
+  hoists a constant `comptime if`'s live arm when another pass already
+  purged its dead arm, or when the arm ends in `return`, so code after an
+  always-taken early return goes (R2008; `mojito-package 351`).
 - A `where` clause over a method call was "unsupported generic where
   proposition", and `Tag[Bool(mlir_value=b.__mlir_bool__())]` was not
   `Tag[b]`. A call of an `@always_inline("builtin")` method now folds to

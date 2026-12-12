@@ -1172,45 +1172,106 @@ fn literal_slot_cast_folds_like_an_int_cast() {
     );
 }
 
-/// A `DType` predicate over a binder is upstream's builtin body, which
-/// `replace` folds at every dtype to the predicate's own answer.
+fn ui8_code(context: &ParamContext, code: u8) -> ParamExpr {
+    context
+        .typed_constant(
+            CtValue::Simd {
+                dtype: Dtype::UInt8,
+                lanes: vec![CtLane::Int(i128::from(code))],
+            },
+            &Ty::ui8(),
+        )
+        .expect("a code is a constant")
+}
+
+/// `pop.dtype.to_ui8` folds a closed `!kgen.dtype` to its code, a builtin
+/// `ui8` as upstream's op yields, and `pop.dtype.from_ui8` folds the code
+/// back to the dtype.
 #[test]
-fn dtype_predicate_folds_on_replacement() {
+fn dtype_code_folds_through_ui8() {
     let context = ParamContext::new();
-    let dt = context.register(ParamId::new("f", 0), "dt", MetaTy::value(Ty::dtype()));
-    for method in mojito_ast::ast::DTYPE_PREDICATES {
-        let predicate = context
-            .dtype_predicate(method, &dt)
-            .expect("a DType predicate")
-            .expect("the predicate builds");
-        assert_eq!(*predicate.meta(), MetaTy::bool());
-        for dtype in mojito_ast::ast::Dtype::ALL {
-            let mut bindings = ParamBindings::new();
-            bindings.bind_name(
-                "dt",
-                context
-                    .constant(crate::types::dtype_value(dtype))
-                    .expect("a dtype is a constant"),
-            );
-            assert_eq!(
-                context
-                    .replace(&predicate, &bindings)
-                    .expect("replacement")
-                    .as_bool(),
-                Some(match method {
-                    "is_integral" => dtype.is_integral(),
-                    "is_floating_point" => dtype.is_floating_point(),
-                    "is_signed" => dtype.is_signed(),
-                    "is_unsigned" => dtype.is_unsigned(),
-                    "is_numeric" => dtype.is_numeric(),
-                    "is_float8" => dtype.is_float8(),
-                    _ => dtype.is_half_float(),
-                }),
-                "{method} at {dtype:?}"
-            );
-        }
-    }
-    assert!(context.dtype_predicate("is_power_of_two", &dt).is_none());
+    let int32 = context
+        .typed_constant(CtValue::Dtype(Dtype::Int32), &Ty::kgen_dtype())
+        .expect("a dtype is a constant");
+    let code = context
+        .op(ParamOp::DtypeToUi8, &[int32.clone()])
+        .expect("a dtype has a code");
+    assert_eq!(*code.meta(), MetaTy::value(Ty::ui8()));
+    assert_eq!(code, ui8_code(&context, Dtype::Int32.code()));
+    let dtype = context
+        .op(ParamOp::DtypeFromUi8, &[code])
+        .expect("the code names a dtype");
+    assert_eq!(dtype, int32);
+}
+
+/// A code no `DType` member has does not fold to a dtype.
+#[test]
+fn dtype_from_unknown_code_is_an_error() {
+    let context = ParamContext::new();
+    let codes: Vec<u8> = Dtype::ALL.iter().map(|dtype| dtype.code()).collect();
+    let unknown = (0..=u8::MAX)
+        .find(|code| !codes.contains(code))
+        .expect("some byte is no dtype's code");
+    assert!(
+        context
+            .op(ParamOp::DtypeFromUi8, &[ui8_code(&context, unknown)])
+            .is_err()
+    );
+}
+
+/// Over binders the dtype code ops and the `ui8` builtin casts are inverse
+/// pairs, so a round trip through either is the identity.
+#[test]
+fn ui8_round_trips_are_the_identity() {
+    let context = ParamContext::new();
+    let dtype = context.register(ParamId::new("f", 0), "d", MetaTy::value(Ty::kgen_dtype()));
+    let code = context
+        .op(ParamOp::DtypeToUi8, &[dtype.clone()])
+        .expect("a dtype has a code");
+    assert_eq!(*code.meta(), MetaTy::value(Ty::ui8()));
+    assert_eq!(
+        context.op(ParamOp::DtypeFromUi8, &[code.clone()]),
+        Ok(dtype)
+    );
+    let storage = context
+        .op(ParamOp::CastFromBuiltin, &[code.clone()])
+        .expect("a ui8 casts to its storage");
+    assert_eq!(
+        *storage.meta(),
+        MetaTy::value(crate::types::kgen_simd_ty(Dtype::UInt8, 1))
+    );
+    assert_eq!(context.op(ParamOp::CastToBuiltin, &[storage]), Ok(code));
+    assert!(
+        context
+            .op(ParamOp::CastFromBuiltin, &[ui8_code(&context, 7)])
+            .expect("a constant casts")
+            .as_constant()
+            .is_some()
+    );
+}
+
+/// A closed `pop.simd.and` over `!kgen.scalar<ui8>` storage keeps that
+/// storage type, as a `pop` op yields its operands' type.
+#[test]
+fn closed_storage_and_keeps_its_storage_type() {
+    let context = ParamContext::new();
+    let storage = crate::types::kgen_simd_ty(Dtype::UInt8, 1);
+    let lane = |value: i128| {
+        context
+            .typed_constant(
+                CtValue::Simd {
+                    dtype: Dtype::UInt8,
+                    lanes: vec![CtLane::Int(value)],
+                },
+                &storage,
+            )
+            .expect("a lane is a constant")
+    };
+    let masked = context
+        .op(ParamOp::BitAnd, &[lane(139), lane(64)])
+        .expect("storage lanes mask");
+    assert_eq!(masked, lane(139 & 64));
+    assert_eq!(*masked.meta(), MetaTy::value(storage));
 }
 
 /// `store_to_mem` over a constant is the frozen reference; over a binder

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3111**.
+Next free ID: **R3112**.
 
 ## Ordered Work
 
@@ -941,9 +941,34 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-Step 2's exit criterion 1 waits only on R2008, which owns the last
+Step 2's exit criterion 1 waits only on R3111, which owns the last
 fixture that does not round-trip. Step 3 starts in Pliron: its
 conversion target is on the owner's Pliron branch `conversion-target`.
+
+- [ ] **R3111 A module that verifies in its import context fails
+  `pop.store`'s element rule once cloned into a fresh context**
+
+  The round trip (`mojito_dialect::round_trip`) clones the verified module
+  with `clone_operation_into_context`, and the clone of
+  `assets/ok/atomic_scalar_ops.mojo` fails verification. Some type or
+  parameter attribute does not clone to an equal one, so `accessible_as`
+  (`pop/memory.rs`) no longer relates a store's value to its pointer's
+  element.
+  - The failure: "`pop.store`'s value is a kgen.simd <Known(1),
+    Known(int)>, not the element type lit.struct <"SIMD"
+    [Val(<lit.struct <"DType" []> | Constant(Struct<"DType"
+    ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> |
+    Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>". The
+    error carries no location.
+  - The imported module verifies. The verifier's `pop.bitcast` failure at
+    line 15 hid this one until R2008's canonicalizer fix removed the dead
+    float path.
+  - Probe: `cargo run --example dialect_census --features pliron-dialect
+    -- --round-trip assets/ok/atomic_scalar_ops.mojo` reports `ok`. Then
+    delete the fixture's `NOT_ROUND_TRIPPED` row in
+    `tests/heavy/round_trip.rs` and bump `round_trips` there.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
 
@@ -6936,16 +6961,15 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   constraint, where the pin spells the clause as written**
 
   `lane_kind(Int32(1))` over `where dtype.is_floating_point()` reports
-  "expected 'not [0] : SIMD[DType.uint8, 1] == dtype._as_ui8() & [64] :
-  SIMD[DType.uint8, 1] == true'", where the pin's note says "expected
-  'dtype.is_floating_point()'".
+  "expected 'DType.is_floating_point(dtype) == true'", where the pin's
+  note says "expected 'dtype.is_floating_point()'".
   - `ConstraintFailure::reason` (`checker/generics.rs`) displays the
     `GenericConstraint`, which keeps no source spelling: a `Bool` leaf
     shows its folded parameter expression compared with `true`.
   - Upstream's note quotes the clause's source range.
   - Probe: the "lacking evidence" reason of
     `assets/type_error/where_dtype_predicate_lacks_evidence.mojo` spells
-    the same folded form, where the pin's note says "needs evidence for
+    the same application form, where the pin's note says "needs evidence for
     'dtype.is_floating_point()'".
   - Probe: `assets/type_error/where_arithmetic_alias_violated.mojo`
     reports "expected 'n + 1 == m'", and a predicate alias's clause
@@ -11293,81 +11317,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     and `3.4028234663852886e38` in Mojito.
   - Depends on R65, R2221.
   - Model: Opus, Planned.
-
-- [ ] **R2008 No builtin body of the bundled `struct DType` but its
-  keyword `__init__` folds in the checker**
-
-  Every other `@always_inline("builtin")` body of `stdlib/std/builtin/dtype.mojo`
-  stays unfolded in `fold_builtin_bodies` (`checker/builtin_fold.rs`), so a
-  compile-time `DType` predicate leans on the hand-written
-  `ParamContext::dtype_predicate` where upstream's
-  `foldInlineBuiltinFunction` folds the declared body.
-  - The unfolded bodies: `_from_ui8`, `_as_ui8`, `__eq__`,
-    `__ne__`, both `_match` overloads, every `is_*`, and
-    `_is_non_index_integral`.
-  - `__init__` folds: its signature's read of `Self._mlir_type` registers
-    that member on demand before its body folds (R2007).
-  - `selected_call_folding` (`comptime_validation.rs`) admits a
-    `` __mlir_type.`!kgen.scalar<dt>` `` result (R2009), so check that
-    `_as_ui8` and `_match(self, mask: !kgen.scalar<ui8>)` apply.
-  - Cause: the fold reads none of the ops those bodies spell. `build_ct`
-    has no `pop.dtype.to_ui8` or `pop.dtype.from_ui8` arm.
-    `ParamOp::DtypeToUi8` is typed `SIMD[uint8, 1]` where upstream's op
-    yields the builtin `ui8`. `mlir_op_operator` refuses the `ui8` ↔
-    `!kgen.scalar<ui8>` builtin casts. `pop.simd.and` over
-    `!kgen.scalar` storage is untested.
-  - Check that `self == DType.uint` (in `is_integral`, `is_unsigned`)
-    folds through the folded `__eq__` while bodies fold.
-  - Probe: every `DType` builtin has a `folded_body`, and
-    `is_floating_point` over a binder builds to the `_match` mask
-    expression.
-  - Probe: `_simd_dtype_checks` (`std/simd.mojo`), whose
-    `dtype != DType.float4_e2m1fn` applies the unfolded `DType.__ne__`,
-    folds (filed from R2749, whose package keeps no record of it).
-  - Probe: `_ = x // 3` in a harness of a plain `@always_inline`
-    `f[k](x)` holding `comptime assert k < 3`, `var s = x`, the shape, and
-    m padding `s += x`, called from a plain `gen[n]` as `f[n](x)`, `main`
-    printing `gen[5](1)` (a price is 31 less the largest m inlined), keeps
-    `comptime assert (DType.bool == DType.bool)` in the cleaned body,
-    since the unfolded `DType.__eq__` leaves it unproven (filed from
-    R3003).
-  - Probe: in that harness, `var t = 0`, `if x < 0: t = (x * 2 + 1) //
-    3`, `_ = t`: pin 0, Mojito 5. The cleaned body keeps a dead `if`
-    whose arm holds only those two asserts (filed from R3004).
-  - Once the splice folds `DType`'s builtin applications, `inline_cost`
-    prices a spliced `comptime assert` by its folded value rather than by
-    closedness (`closed_condition`, `inline_parametric/splice.rs`): `min`'s
-    `x.dtype == DType.bool or x.dtype.is_numeric()` stays an unfolded
-    `DType.__eq__` application after the splice (filed from R3018).
-  - Then delete `dtype_predicate_value` (`constraints.rs`),
-    `ParamContext::dtype_predicate`, `DTYPE_PREDICATES`, and
-    `dtype_predicate_folds_on_replacement`, and fix `ParamOp::DtypeToUi8`'s
-    doc: `build_ct` folds a builtin method call through
-    `folded_builtin_application` (R2009). Until the bodies fold, dropping
-    the hand-written arm leaves `DType.is_integral($dtype_exp)` a kept
-    application that `std.simd._powi`'s clause cannot prove, and the std
-    package fails to build.
-  - The folded display of a failed clause may change: re-check
-    `assets/type_error/where_dtype_predicate_lacks_evidence.mojo`.
-  - Probe: `rg "dtype_predicate|DTYPE_PREDICATES"` is empty, the std
-    package builds, `assets/ok/where_dtype_predicate.mojo` runs, and
-    `comptime if DType.float32.is_floating_point()` still folds.
-  - Probe: a user struct over `!kgen.dtype` whose builtin `code()` reads
-    `pop.dtype.to_ui8` and whose builtin `is_fp()` compares that code with
-    `UInt8(81)` gates `def f[d: DT]() -> Int where d.is_fp()`: Mojito
-    rejects it ("unsupported generic where proposition"), where the pin
-    runs `f` at `f32` and reports "violated constraint" at `si64`
-    (filed from R2009).
-  - Probe: `assets/ok/atomic_scalar_ops.mojo` fails the whole-program
-    dialect round trip (`dialect_census --round-trip`): `inline-parametric`
-    splices `Atomic.compare_exchange` into `counted`, and its float path's
-    `simd.bitcast` of `Scalar[DType.int]` fails upstream's `pop.bitcast`
-    lane rule, because the `comptime if` that makes the path dead is a
-    kept application of the unfolded `DType.__eq__` (filed from R2009).
-    When it round-trips, delete its `NOT_ROUND_TRIPPED` row in
-    `tests/heavy/round_trip.rs` and bump `round_trips` there.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
 
 - [ ] **R2065 The elaborator keeps a `StringLiteral[v]` type under its
   template name, where any other struct application names its instance**

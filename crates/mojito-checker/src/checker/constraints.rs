@@ -2932,7 +2932,10 @@ impl Checker {
     /// `x.__mlir_index__()` (`pop.cast_to_builtin`, of an `Int`'s storage,
     /// the `Int`, or an `IntLiteral`) and `Int(mlir_value=i)` over an
     /// `index` (the `Int` created from `pop.cast_from_builtin`'s storage)
-    /// are the parameter domain's casts. `None` for any other expression.
+    /// are the parameter domain's casts, and `pop.dtype.to_ui8`,
+    /// `pop.dtype.from_ui8`, and the `ui8` builtin casts are `DType`'s code
+    /// ops ([`super::builtin_fold::dtype_code_op`]). `None` for any other
+    /// expression.
     fn scalar_storage_expression(
         &self,
         expr: &Expr,
@@ -2966,6 +2969,10 @@ impl Checker {
                     _ => return None,
                 };
                 Some(built.map_err(param_error))
+            }
+            _ if let Some((op, operand)) = super::builtin_fold::dtype_code_op(expr) => {
+                let operand = self.build_ct(operand, recording).ok()?;
+                Some(self.param_context.op(op, &[operand]).map_err(param_error))
             }
             _ if let Some(operator) = super::builtin_fold::mlir_op_operator(expr) => {
                 Some(self.build_ct(&operator, recording))
@@ -3472,9 +3479,6 @@ impl Checker {
         {
             return Ok(self.param_context.type_shape(pack?));
         }
-        if let Some(predicate) = self.dtype_predicate_value(expr, recording) {
-            return predicate;
-        }
         if let Some(folded) = self.folded_builtin_application(expr) {
             return Ok(folded);
         }
@@ -3811,39 +3815,6 @@ impl Checker {
             type_name: subject.to_string(),
             attribute: field.to_string(),
         })
-    }
-
-    /// A `DType` predicate (`dtype.is_floating_point()`), whose builtin
-    /// body is the parameter expression
-    /// ([`ParamContext::dtype_predicate`](mojito_types::param_expr::ParamContext::dtype_predicate)).
-    /// `None` for any other expression.
-    fn dtype_predicate_value(
-        &self,
-        expr: &Expr,
-        recording: Recording,
-    ) -> Option<Result<ParamExpr, TypeError>> {
-        let ExprKind::MethodCall {
-            object,
-            method,
-            args,
-            kwargs,
-        } = &expr.kind
-        else {
-            return None;
-        };
-        if !args.is_empty()
-            || !kwargs.is_empty()
-            || !mojito_ast::ast::DTYPE_PREDICATES.contains(&method.as_str())
-        {
-            return None;
-        }
-        let dtype = self
-            .build_ct(object, recording)
-            .ok()
-            .filter(|dtype| *dtype.meta() == MetaTy::value(Ty::dtype()))?;
-        self.param_context
-            .dtype_predicate(method, &dtype)
-            .map(|predicate| predicate.map_err(param_error))
     }
 
     /// `IsTrivially{Movable,Copyable,Deinitable}[T]` read as a `Bool`

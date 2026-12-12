@@ -8748,7 +8748,10 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   (`checkTrivialBlocks`) and decides one on a constant `Bool`, hoisting
   its live arm's instructions up to a `comptime for` and keeping the op as
   a parameter scope with an `unreachable` dead arm when they do not all
-  hoist. Each
+  hoist. A bare live arm ending in a yield replaces the op by its values,
+  and one ending in an exit (`return`, `break`, `continue`, a raise, or
+  `unreachable`) replaces the op and the rest of its block, also when
+  the parametric splice already purged the dead arm. Each
   pattern has its own `--timings` counter (`removed_static_conditions`,
   `propagated_conditions`, `hoisted_unconditional_exits`,
   `hoisted_conditional_returns`, `hoisted_yield_results`,
