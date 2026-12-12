@@ -941,34 +941,9 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-Step 2's exit criterion 1 waits only on R3111, which owns the last
-fixture that does not round-trip. Step 3 starts in Pliron: its
-conversion target is on the owner's Pliron branch `conversion-target`.
-
-- [ ] **R3111 A module that verifies in its import context fails
-  `pop.store`'s element rule once cloned into a fresh context**
-
-  The round trip (`mojito_dialect::round_trip`) clones the verified module
-  with `clone_operation_into_context`, and the clone of
-  `assets/ok/atomic_scalar_ops.mojo` fails verification. Some type or
-  parameter attribute does not clone to an equal one, so `accessible_as`
-  (`pop/memory.rs`) no longer relates a store's value to its pointer's
-  element.
-  - The failure: "`pop.store`'s value is a kgen.simd <Known(1),
-    Known(int)>, not the element type lit.struct <"SIMD"
-    [Val(<lit.struct <"DType" []> | Constant(Struct<"DType"
-    ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> |
-    Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>". The
-    error carries no location.
-  - The imported module verifies. The verifier's `pop.bitcast` failure at
-    line 15 hid this one until R2008's canonicalizer fix removed the dead
-    float path.
-  - Probe: `cargo run --example dialect_census --features pliron-dialect
-    -- --round-trip assets/ok/atomic_scalar_ops.mojo` reports `ok`. Then
-    delete the fixture's `NOT_ROUND_TRIPPED` row in
-    `tests/heavy/round_trip.rs` and bump `round_trips` there.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+Step 2's exit criterion 1 is met: every `assets/ok` fixture
+round-trips (R3111). Step 3 starts in Pliron: its conversion target is on the
+owner's Pliron branch `conversion-target`.
 
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
 
@@ -13324,6 +13299,12 @@ follow-ups the landed producer stages filed come last.
     `!lit.struct`, and 13,431 `struct.create`s, 11 `kgen.struct.concat`s,
     and 91 `struct.extract`s build or read a `!lit.ref_pack`, where
     upstream's struct ops take the lowered `!kgen.struct`.
+  - Probe: the pin's `Atomic.store` stores a `Scalar`'s `_mlir_value`
+    through a `!kgen.pointer` to the `Scalar`, which `LowerLIT` flattens
+    to that storage (`assets/ok/atomic_scalar_ops.mojo`). MIR's `atomic`
+    and the dialect's atomic ops admit it by the element's storage
+    (`verify::atomic_holds`, `pop::memory::atomically_held`), a relation
+    the lowered types make identity.
   - Lever: give `lower-memory` a type-lowering step that retypes each
     reference register as its pointer and each struct as its fields'
     storage, as `LowerLIT`'s type converter does. This likely needs a

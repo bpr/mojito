@@ -157,6 +157,18 @@ pub fn accessible_as(found: &Ty, element: &Ty) -> bool {
         || erased_pointee(found, element)
 }
 
+/// Whether an atomic op's value or result of type `found` is held at an
+/// address of `element`.
+///
+/// It is when the types agree as the verifier compares them
+/// (`types_compatible`), or when `found` is the element's storage: the
+/// pin's `Atomic` passes a `Scalar`'s `_mlir_value` through a pointer to
+/// the `Scalar`, a one-field struct `LowerLIT` flattens to that field.
+pub fn atomic_holds(found: &Ty, element: &Ty) -> bool {
+    use mojito_types::types::storage_ty;
+    types_compatible(found, element) || storage_ty(found) == storage_ty(element)
+}
+
 /// Whether the erased struct instance `erased` (`_REMOVED_ARG`) and
 /// `concrete` are one type after `LowerLIT`.
 ///

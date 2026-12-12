@@ -17,11 +17,7 @@ use crate::support::{fixture_sources, parallel_map};
 /// the open roadmap entry that owns its cause. A fixture that starts to
 /// round-trip fails the sweep until its row is deleted and the ratchet
 /// bumped.
-const NOT_ROUND_TRIPPED: &[(&str, &str)] = &[
-    // The module verifies, but its clone into a fresh context fails
-    // `pop.store`'s element rule.
-    ("atomic_scalar_ops", "R3111"),
-];
+const NOT_ROUND_TRIPPED: &[(&str, &str)] = &[];
 
 #[test]
 fn the_corpus_round_trips_through_the_dialects() {
@@ -88,7 +84,7 @@ fn the_corpus_round_trips_through_the_dialects() {
         .filter(|(_, failure)| failure.is_none())
         .count();
     assert!(
-        round_trips == 2076,
+        round_trips == 2077,
         "round-trip coverage changed: {round_trips} of {} `assets/ok` fixtures",
         outcomes.len()
     );

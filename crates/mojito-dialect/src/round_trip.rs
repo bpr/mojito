@@ -123,7 +123,7 @@ pub fn round_trip(
         &mut IRRewriter::<DummyListener>::default(),
         &mut IrMapping::new(),
     )
-    .map_err(|error| RoundTripError::Invalid(error.to_string()))?;
+    .map_err(|error| RoundTripError::Invalid(error.disp(&other).to_string()))?;
     let after = self::hash(&other, clone);
     if after != hash {
         return Err(RoundTripError::HashMismatch {

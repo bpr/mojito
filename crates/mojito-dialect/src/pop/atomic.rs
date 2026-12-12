@@ -17,7 +17,8 @@
 //! As the memory ops' gap (`docs/notes/hlcf-dialect.md` §Memory), an
 //! address is a `!lit.ref` or a `Pointer` as well as upstream's
 //! `!kgen.pointer` ([`address_element`]), and its element is compared as
-//! `LowerLIT` lowers it ([`accessible_as`]).
+//! `LowerLIT` lowers it, a `Scalar`'s storage held as the `Scalar`
+//! ([`atomically_held`]).
 
 use pliron::builtin::attributes::UnitAttr;
 use pliron::builtin::op_interfaces::{
@@ -45,7 +46,7 @@ use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
 use mojito_types::param_expr::ParamContext;
 
-use super::memory::{accessible_as, address_element};
+use super::memory::{address_element, atomically_held};
 use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
@@ -540,7 +541,7 @@ impl Verify for AtomicCmpxchgOp {
         );
         let fits = read::<KgenStructType>(ctx, result).is_some_and(|pair| {
             matches!(pair.0.as_slice(), [held, stored]
-                if accessible_as(ctx, *held, expected) && *stored == flag.into())
+                if atomically_held(ctx, *held, expected) && *stored == flag.into())
         });
         if !fits {
             return verify_err!(
@@ -655,7 +656,7 @@ fn verify_element(
             address.disp(ctx)
         );
     };
-    if !accessible_as(ctx, value, element) {
+    if !atomically_held(ctx, value, element) {
         return verify_err!(
             op.loc(ctx),
             "`{name}`'s {what} is a {}, not the element type {}",

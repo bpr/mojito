@@ -442,17 +442,23 @@ pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
 /// types, which hold no origins, by identity; MIR's keep their origins
 /// (the note's §Memory).
 pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
-    if found == element {
-        return true;
-    }
-    let params = ParamContext::detached();
-    match (
-        export_type(ctx, &params, found),
-        export_type(ctx, &params, element),
-    ) {
-        (Ok(found), Ok(element)) => mojito_mir::mir::verify::accessible_as(&found, &element),
-        _ => false,
-    }
+    found == element
+        || exported(ctx, found, element).is_some_and(|(found, element)| {
+            mojito_mir::mir::verify::accessible_as(&found, &element)
+        })
+}
+
+/// Whether an atomic access's value or result, of type `found`, is held at
+/// an address of `element`.
+///
+/// It is when it is accessed as the element ([`accessible_as`]) or is the
+/// element's storage, as MIR's `atomic` reads them
+/// (`verify::atomic_holds`): the pin's `Atomic.store` stores a `Scalar`'s
+/// `_mlir_value` through a pointer to the `Scalar`.
+pub fn atomically_held(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
+    accessible_as(ctx, found, element)
+        || exported(ctx, found, element)
+            .is_some_and(|(found, element)| mojito_mir::mir::verify::atomic_holds(&found, &element))
 }
 
 /// `value` as upstream's `index`-typed integer attribute, 64 bits wide.
@@ -490,7 +496,12 @@ fn verify_accessed(
             address.disp(ctx)
         );
     };
-    if !accessible_as(ctx, accessed, element) {
+    let held = if is_atomic_access(ctx, op.get_operation()) {
+        atomically_held
+    } else {
+        accessible_as
+    };
+    if !held(ctx, accessed, element) {
         return verify_err!(
             op.loc(ctx),
             "`{name}`'s {what} is a {}, not the element type {}",
@@ -499,6 +510,14 @@ fn verify_accessed(
         );
     }
     Ok(())
+}
+
+/// `found` and `element` as MIR types, when both export.
+fn exported(ctx: &Context, found: TypeHandle, element: TypeHandle) -> Option<(Ty, Ty)> {
+    let params = ParamContext::detached();
+    export_type(ctx, &params, found)
+        .ok()
+        .zip(export_type(ctx, &params, element).ok())
 }
 
 #[cfg(test)]

@@ -132,7 +132,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Compile-time ops | R3060 (landed 2026-12-12) | `kgen.rebind`, `kgen.param.assert`, and the `mojito.type_construct` and `mojito.type_construct_expr` gaps (§Compile-time ops). |
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
 | Foreign ops | R3062 (landed 2026-12-12) | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load` or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic`, each declaring its core row's effects, and the `mojito_none_result` gap (§Foreign). |
-| Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries (`atomic_scalar_ops`, R3111), under the ratchet `round_trips == 2076`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. Exit criterion 1 is met when that list is empty. |
+| Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries, under the ratchet `round_trips == 2077`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. The list is empty since R3111, so exit criterion 1 is met. |
 | Measurement | R3051 (landed 2026-12-12) | A1's harness ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and `scripts/bench-pliron-dialect`; time and memory pass on both lanes since R3107 retired the spans of erased registers (§Measurement). Pliron's in-block ordering is fixed on its branch `block-op-order` (R3108). |
 
 ## Measurement
@@ -292,7 +292,7 @@ Exit criterion 3 is **met**.
 - **Memory passes.** Every focused row, every corpus input, and both
   aggregates are below 1.30. The stress rows, which failed at 1.35 and
   1.45 before R3107, pass at 1.18 and 1.22.
-- Step 3 waits only on exit criterion 1's last fixture (R3111).
+- Exit criterion 1 is met since R3111, so step 3 may start.
 
 ### Reproducing
 
@@ -365,9 +365,10 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
   of the 2,085 counted fixtures. The one refusal,
   `assets/ok/atomic_scalar_ops.mojo`, was a `pop.bitcast` of `Scalar[int]`
   in `Atomic.compare_exchange`'s dead float path. Since R2008 the guard
-  folds and the canonicalizer drops the path; the fixture now verifies but
-  fails the same rule once cloned into a fresh context (R3111). R3048's input, `benchmarks/compile/empty.mojo`, holds
-  none.
+  folds and the canonicalizer drops the path, and since R3111 an atomic
+  store of the `Scalar`'s storage through a pointer to the `Scalar`
+  verifies (§Foreign), so the fixture round-trips. R3048's input,
+  `benchmarks/compile/empty.mojo`, holds none.
 
 ### Gaps: forms with no single upstream op
 
@@ -2192,6 +2193,14 @@ the registry refuses only the forms it never holds.
   found none of them read.
 - **Flags.** A closed `hasSideEffects` is upstream's `i1`; another
   constant is a constant typed `i1` with its form gap.
+- **Elements.** An atomic's value, result, or compared value is held at
+  its address's element as MIR's `atomic` reads it
+  (`verify::atomic_holds`, `pop::memory::atomically_held`): accessed as
+  the element, or the element's storage. The pin's `Atomic.store` stores
+  a `Scalar`'s `_mlir_value` through `ptr._get_kgen_pointer()`, a
+  `!kgen.pointer` to the `Scalar`, which upstream's `LowerLIT` flattens to
+  that storage; MIR keeps the nominal struct (R3096). A plain `pop.store`
+  or `pop.load` compares its element as `accessible_as` does.
 - **Refused on import.** A cmpxchg without a failure ordering and a
   failure ordering on any other atomic: MIR's text admits both, but the
   checker always records a cmpxchg's and never another's.

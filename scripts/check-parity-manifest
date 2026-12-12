@@ -359,7 +359,8 @@ done
 #    rest, so the two sum to the folder's fixtures: a new fixture bumps the
 #    ratchet, or the sweep fails on the next heavy run.
 round_trip="$root/tests/heavy/round_trip.rs"
-listed="$(grep -cE '^    \("[A-Za-z0-9_]+", "R[0-9]+"\),$' "$round_trip")"
+# `grep -c` exits 1 when it counts nothing, as an empty list does.
+listed="$(grep -cE '^    \("[A-Za-z0-9_]+", "R[0-9]+"\),$' "$round_trip" || true)"
 ratchet="$(grep -oE "round_trips == [0-9]+" "$round_trip" | head -1 | grep -oE '[0-9]+')"
 fixtures="$(find "$root/assets/ok" -name '*.mojo' | wc -l)"
 if (( listed + ratchet != fixtures )); then

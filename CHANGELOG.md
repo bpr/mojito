@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `assets/ok/atomic_scalar_ops.mojo` did not round-trip through the
+  Pliron dialects: an atomic `pop.store` of a `Scalar`'s storage through a
+  pointer to the `Scalar`, as the pin's `Atomic.store` spells it, failed
+  `pop.store`'s element rule. An atomic access now holds its element as
+  MIR's `atomic` verifier does, the element or its storage, through one
+  shared predicate (`verify::atomic_holds`), so every `assets/ok` fixture
+  round-trips. A clone failure in the round trip now prints its message
+  (R3111).
 - A compile-time `DType` predicate or comparison was decided by a
   hand-written copy of its body, and a user builtin reading
   `pop.dtype.to_ui8` failed as "unsupported generic where proposition".

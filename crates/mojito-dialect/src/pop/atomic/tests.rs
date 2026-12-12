@@ -402,6 +402,48 @@ fn an_rmw_of_another_element_is_refused() {
     invalid(&ctx, module, "`pop.atomic_rmw`'s value is a");
 }
 
+/// `f` storing `%r2`, a `Scalar`'s storage, through `%r1`, a reference to
+/// the `Scalar`, by `store`.
+fn store_of_storage(store: MirInstr) -> MirProgram {
+    let defined: &[(u32, Ty)] = match store {
+        MirInstr::Atomic { .. } => &[(3, Ty::none_type())],
+        _ => &[],
+    };
+    program(
+        body(
+            &[(0, Ty::int()), (1, reference(Ty::int())), (2, element())],
+            defined,
+            vec![store],
+            MirTerm::Return(Some(Reg(0))),
+        ),
+        Vec::new(),
+    )
+}
+
+/// RM2 and AS1's element as MIR's `atomic` reads it: the pin's
+/// `Atomic.store` stores a `Scalar`'s `_mlir_value` through a pointer to
+/// the `Scalar`.
+#[test]
+fn an_atomic_store_of_a_scalars_storage_through_the_scalar_round_trips() {
+    crosses(&store_of_storage(atomic(
+        3,
+        AtomicOp::Store,
+        Some(1),
+        &[2],
+        AtomicOrdering::SeqCst,
+    )));
+}
+
+/// A plain store compares its element as `pop.store` always does.
+#[test]
+fn a_plain_store_of_a_scalars_storage_through_the_scalar_is_refused() {
+    let (ctx, module) = module(&store_of_storage(MirInstr::PopStore {
+        value: Reg(2),
+        pointer: Reg(1),
+    }));
+    invalid(&ctx, module, "`pop.store`'s value is a");
+}
+
 /// RM3: upstream's `AllTypesMatch`.
 #[test]
 fn an_rmw_into_another_type_is_refused() {

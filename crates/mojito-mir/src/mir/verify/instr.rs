@@ -1471,10 +1471,9 @@ fn verify_atomic(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<Stri
         }
     };
     let held = |ty: &Ty| {
-        element.as_ref().is_some_and(|element| {
-            types_compatible(ty, element)
-                || mojito_types::types::storage_ty(ty) == mojito_types::types::storage_ty(element)
-        })
+        element
+            .as_ref()
+            .is_some_and(|element| super::atomic_holds(ty, element))
     };
     for operand in operands {
         if let Some(found) = cx.reg_ty(*operand)

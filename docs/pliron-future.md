@@ -61,8 +61,8 @@ starts there, in this order:
    `hlcf.return` round-trip; every other form is refused naming its slice
    (2026-12-11). Its compile-time cost was measured on 2026-12-12: time
    and peak memory pass step 2's budget on both lanes once an erasure
-   retires a register's span with its definition (R3107), so step 3
-   waits only on the last fixture that does not round-trip (R3111).
+   retires a register's span with its definition (R3107), and since R3111
+   every `assets/ok` fixture round-trips, so step 3 may start.
 3. Declarative legality (a conversion target and an
    `unrealized_conversion_cast`) and the build-time definition generator
    described under "Defining the dialects".
