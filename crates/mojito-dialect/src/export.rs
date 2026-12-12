@@ -45,6 +45,12 @@
 //! a bitcast's slots are its result type's, and a `pop.simd_shuffle`'s
 //! second operand is the shuffle's `other`.
 //!
+//! An atomic op's, an external call's, or an LLVM intrinsic call's one
+//! result defines its register, or its `mojito_none_result` when it
+//! yields nothing; a `pop.load` or `pop.store` carrying an ordering is an
+//! atomic load or store, and a `pop.atomic_cmpxchg`'s success ordering is
+//! the atomic's `ordering`.
+//!
 //! A `kgen.rebind`'s and a construction's one result defines its
 //! register; a `mojito.type_construct`'s operands are its keyword
 //! arguments, then its pack element's register when it holds one.
@@ -75,7 +81,7 @@ use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
     MirInstr, MirProgram, MirSubscriptArg, MirTerm, Raises, Reg, SpanTable,
 };
-use mojito_types::mlir::{CmpPredicate, PopOp, SimdReduction};
+use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::{ParamContext, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind, kgen_simd_slots};
@@ -119,6 +125,7 @@ use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::construct::{OptionalElement, TypeConstructExprOp, TypeConstructOp};
+use crate::mojito::foreign::none_result;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp, lifecycle_member};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
@@ -129,6 +136,11 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
 };
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
+use crate::pop::atomic::{
+    AtomicCmpxchgOp, AtomicRmwOp, FenceOp, Ordering, is_atomic_access, ordering as atomic_ordering,
+    syncscope,
+};
+use crate::pop::call::{CallLlvmIntrinsicOp, ExternalCallOp};
 use crate::pop::memory::{ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocationOp, StoreOp};
 use crate::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
@@ -535,7 +547,8 @@ impl BodyExport<'_> {
         if let Some(try_op) = Operation::get_op::<TryOp>(op, ctx) {
             return self.try_instruction(try_op, results);
         }
-        let families: [FamilyExport<'_>; 10] = [
+        let families: [FamilyExport<'_>; 11] = [
+            Self::foreign_instruction,
             Self::call_instruction,
             Self::constant_instruction,
             Self::memory_instruction,
@@ -946,6 +959,129 @@ impl BodyExport<'_> {
                 }
             }
             _ => return Err(shape()),
+        }))
+    }
+
+    /// The atomic, external-call, or LLVM-intrinsic instruction `op` stands
+    /// for, with `results`; `None` when `op` is none of the family's. An
+    /// atomic load or store is a `pop.load` or `pop.store` carrying an
+    /// ordering, and an op that yields nothing defines its
+    /// `mojito_none_result`.
+    fn foreign_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let access = (Operation::is_op::<LoadOp>(op, ctx) || Operation::is_op::<StoreOp>(op, ctx))
+            && is_atomic_access(ctx, op);
+        let foreign = access
+            || Operation::is_op::<AtomicRmwOp>(op, ctx)
+            || Operation::is_op::<AtomicCmpxchgOp>(op, ctx)
+            || Operation::is_op::<FenceOp>(op, ctx)
+            || Operation::is_op::<ExternalCallOp>(op, ctx)
+            || Operation::is_op::<CallLlvmIntrinsicOp>(op, ctx);
+        if !foreign {
+            return Ok(None);
+        }
+        let opid = Operation::get_opid(op, ctx);
+        let shape = || {
+            pliron::input_error_noloc!(
+                "a `{opid}` of `{}` holds the operands and results its op names",
+                self.name
+            )
+        };
+        let dest = match (results, none_result(ctx, op)) {
+            ([dest], None) => *dest,
+            ([], Some(dest)) => dest,
+            _ => return Err(shape()),
+        };
+        let operands = self.operands(op)?;
+        let ordering = |found: Option<Ordering>| match found {
+            Some(ordering) => ordering.export(ctx, self.params),
+            None => input_err_noloc!("a `{opid}` of `{}` carries its orderings", self.name),
+        };
+        let syncscope = syncscope(ctx, op)
+            .map(|scope| export_constant(ctx, self.params, &scope))
+            .transpose()?;
+        let atomic = |op, reference, operands: &[Reg], ordering, failure_ordering| {
+            Ok(Some(MirInstr::Atomic {
+                dest,
+                op,
+                reference,
+                operands: operands.to_vec(),
+                ordering,
+                failure_ordering,
+                syncscope: syncscope.clone(),
+            }))
+        };
+        let access_ordering = || ordering(atomic_ordering(ctx, op));
+        if let Some(rmw) = Operation::get_op::<AtomicRmwOp>(op, ctx) {
+            let ([address, value], Some(bin_op)) = (operands.as_slice(), rmw.bin_op(ctx)) else {
+                return Err(shape());
+            };
+            return atomic(
+                AtomicOp::Rmw(bin_op),
+                Some(*address),
+                &[*value],
+                access_ordering()?,
+                None,
+            );
+        }
+        if let Some(cmpxchg) = Operation::get_op::<AtomicCmpxchgOp>(op, ctx) {
+            let [address, expected, desired] = operands.as_slice() else {
+                return Err(shape());
+            };
+            return atomic(
+                AtomicOp::Cmpxchg {
+                    weak: cmpxchg.weak(ctx),
+                },
+                Some(*address),
+                &[*expected, *desired],
+                ordering(cmpxchg.success_ordering(ctx))?,
+                Some(ordering(cmpxchg.failure_ordering(ctx))?),
+            );
+        }
+        if Operation::is_op::<FenceOp>(op, ctx) {
+            if !operands.is_empty() {
+                return Err(shape());
+            }
+            return atomic(AtomicOp::Fence, None, &[], access_ordering()?, None);
+        }
+        if access {
+            return match operands.as_slice() {
+                [address] if Operation::is_op::<LoadOp>(op, ctx) => atomic(
+                    AtomicOp::Load,
+                    Some(*address),
+                    &[],
+                    access_ordering()?,
+                    None,
+                ),
+                [value, address] => atomic(
+                    AtomicOp::Store,
+                    Some(*address),
+                    &[*value],
+                    access_ordering()?,
+                    None,
+                ),
+                _ => Err(shape()),
+            };
+        }
+        if let Some(call) = Operation::get_op::<ExternalCallOp>(op, ctx) {
+            return Ok(Some(MirInstr::ExternalCall {
+                dest,
+                symbol: call.callee(ctx)?,
+                args: operands,
+            }));
+        }
+        let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx) else {
+            return Err(shape());
+        };
+        let Some(intrinsic) = call.intrinsic(ctx) else {
+            return input_err_noloc!("a `pop.call_llvm_intrinsic` carries its `intrin`");
+        };
+        Ok(Some(MirInstr::CallLlvmIntrinsic {
+            dest,
+            intrinsic: export_constant(ctx, self.params, &intrinsic)?,
+            has_side_effect: call.has_side_effect(ctx, self.params)?,
+            args: operands,
+            spread: call.spread(ctx),
         }))
     }
 

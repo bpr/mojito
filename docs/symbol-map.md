@@ -2804,6 +2804,20 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `pop.simd_insertelement`, `pop.simd_reduce_and`, `pop.simd_reduce_or`),
   each declaring its core row's effects; a shuffle's mask crosses through
   `pop::simd::{import_mask, export_mask}`.
+  A body's atomics are `pop::atomic::{AtomicRmwOp, AtomicCmpxchgOp,
+  FenceOp}` (`pop.atomic_rmw`, `pop.atomic_cmpxchg`, `pop.fence`) and a
+  `pop.load` or `pop.store` carrying an ordering
+  (`pop::atomic::{is_atomic_access, verify_access_ordering}`), each
+  ordering a `pop::atomic::Ordering` (a closed `AtomicOrderingAttr`,
+  `#pop.atomic_ordering`, or a template's constant) and an rmw's
+  combination an `AtomicBinOpAttr` (`#pop.bin_op`); its external and
+  intrinsic calls are `pop::call::{ExternalCallOp, CallLlvmIntrinsicOp}`
+  (`pop.external_call`, `pop.call_llvm_intrinsic`). MIR's `NoneType`
+  destination of one that yields nothing is the
+  `mojito::foreign::{none_result, set_none_result}` gap, and the
+  attribute constants' form gaps are `mojito::foreign`'s keys; each op
+  declares its core row's effects (`effects::core_effects` answers an
+  atomic load's or store's).
   A body's compile-time ops are `kgen::comptime::{RebindOp,
   ParamAssertOp, import_assertion}` (`kgen.rebind`, `kgen.param_assert`)
   and the `mojito::construct::{TypeConstructOp, TypeConstructExprOp,
@@ -2847,11 +2861,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   arguments_location, argument_spans}` maps MIR spans to and from
   locations, `inventory::{instruction_family, terminator_family, Family,
   DIALECT_OPS, instruction_refusal, terminator_refusal}` is the closed
-  registry with its named refusals, `inventory::registered_part` cuts a
-  body to the forms with ops, and `round_trip::{round_trip,
-  RoundTrip, RoundTripError}` is decision 6's driver.
-  `CompiledProgram::source_point` places a span for the locations. The
-  `dialect` track of `docs/roadmap.md` stages the remaining ops;
+  registry, every form `elaborated_mir`'s own bodies hold registered and
+  the rest refused by name, `inventory::registered_part` cuts a body to
+  the forms with ops, and `round_trip::{round_trip, RoundTrip,
+  RoundTripError}` is decision 6's driver.
+  `CompiledProgram::source_point` places a span for the locations.
+  The `dialect` track of `docs/roadmap.md` stages the corpus sweep;
   `examples/dialect_census.rs --params --types --decls --round-trip`
   round-trips the corpus's parameter expressions, types, declarations,
   body headers, and programs through them, `--regions` checks every

@@ -1,0 +1,343 @@
+//! Upstream POP's foreign calls (`POPOps.td`): `pop.external_call` and
+//! `pop.call_llvm_intrinsic`.
+//!
+//! - `pop.external_call` ([`ExternalCallOp`]) is MIR's `external_call`:
+//!   a call of the C function its `func`, a `!kgen.string` constant, names
+//!   over its operands. MIR's callee is a row of the closed libc table,
+//!   which gives the C prototype upstream's optional `numFixedArgs` and
+//!   argument attributes spell, so the op carries neither.
+//! - `pop.call_llvm_intrinsic` ([`CallLlvmIntrinsicOp`]) is MIR's
+//!   `llvm.intrinsic`: a call of the intrinsic its `intrin` names, under
+//!   its `hasSideEffects` flag, a closed one upstream's `i1` and a
+//!   template's a constant, its `expandPackOperandIdx` MIR's `spread`.
+//!
+//! Each yields at most one result, upstream's `Optional<AnyType>`; MIR's
+//! `NoneType` destination of a call that yields nothing is the
+//! `mojito_none_result` gap ([`crate::mojito::foreign`]).
+
+use pliron::builtin::attributes::IntegerAttr;
+use pliron::builtin::op_interfaces::NRegionsInterface;
+use pliron::builtin::types::{IntegerType, Signedness};
+use pliron::common_traits::Verify;
+use pliron::context::{Context, Ptr};
+use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::input_err_noloc;
+use pliron::op::Op;
+use pliron::operation::Operation;
+use pliron::opts::dce::SideEffects;
+use pliron::printable::Printable;
+use pliron::result::Result;
+use pliron::r#type::{TypeHandle, Typed};
+use pliron::uniqued_any::Uniqued;
+use pliron::utils::apint::APInt;
+use pliron::value::Value;
+use pliron::verify_err;
+
+use mojito_mir::mir::Const;
+use mojito_mir::mir::core::Effects;
+use mojito_types::ct::CtValue;
+use mojito_types::param_expr::ParamContext;
+
+use super::memory::index_attr;
+use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::hlcf::ops::new_op;
+use crate::kgen::constant::{
+    Constant, ConstantAttr, constant_of, export_constant, import_constant, set_constant,
+};
+use crate::kgen::param::value::{export_value, import_value};
+use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode};
+use crate::kgen::types::{StringType, StructType};
+use crate::mojito::foreign::{ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM, ATTR_KEY_MOJITO_INTRIN_FORM};
+use crate::types::read;
+
+pliron::dict_key!(
+    /// The key of a `pop.external_call`'s callee, a `!kgen.string`
+    /// constant ([`ParamAttr`]).
+    ATTR_KEY_FUNC,
+    "func"
+);
+pliron::dict_key!(
+    /// The key of a `pop.call_llvm_intrinsic`'s intrinsic name, a constant
+    /// typed `!kgen.string` ([`ConstantAttr`]).
+    ATTR_KEY_INTRIN,
+    "intrin"
+);
+pliron::dict_key!(
+    /// The key of a `pop.call_llvm_intrinsic`'s side-effect flag: an `i1`
+    /// [`IntegerAttr`] when closed, else a constant ([`ConstantAttr`]).
+    ATTR_KEY_HAS_SIDE_EFFECTS,
+    "hasSideEffects"
+);
+pliron::dict_key!(
+    /// The key of a `pop.call_llvm_intrinsic`'s pack operand position
+    /// ([`IntegerAttr`], `index`).
+    ATTR_KEY_EXPAND_PACK_OPERAND_IDX,
+    "expandPackOperandIdx"
+);
+
+/// `pop.external_call`: a call of the C function `func` names over its
+/// operands, yielding its result, if any.
+#[pliron_op(name = "pop.external_call", format, interfaces = [NRegionsInterface<0>])]
+pub struct ExternalCallOp;
+
+impl ExternalCallOp {
+    /// The call of `symbol` over `args`, yielding `results`.
+    pub fn new(
+        ctx: &mut Context,
+        symbol: &str,
+        args: Vec<Value>,
+        results: Vec<TypeHandle>,
+    ) -> Result<Self> {
+        let func = ParamAttr(Uniqued::new(
+            ctx,
+            ParamPayload {
+                ty: StringType::get(ctx).into(),
+                node: PayloadNode::Constant(import_value(
+                    ctx,
+                    &CtValue::KgenString(symbol.to_string()),
+                )?),
+            },
+        ));
+        let op: Self = new_op(ctx, results, args, 0);
+        op.get_operation()
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_FUNC.clone(), func);
+        Ok(op)
+    }
+
+    /// The C function the call names.
+    pub fn callee(&self, ctx: &Context) -> Result<String> {
+        let operation = self.get_operation().deref(ctx);
+        let func = operation.attributes.get::<ParamAttr>(&ATTR_KEY_FUNC);
+        let value = func.and_then(|func| match &func.payload(ctx).node {
+            PayloadNode::Constant(value) => Some(value.clone()),
+            _ => None,
+        });
+        match value.map(|value| export_value(ctx, &ParamContext::detached(), &value)) {
+            Some(Ok(CtValue::KgenString(symbol))) => Ok(symbol),
+            _ => input_err_noloc!("a `pop.external_call` names its callee by a `!kgen.string`"),
+        }
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for ExternalCallOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "external_call"
+    }
+}
+
+#[op_interface_impl]
+impl SideEffects for ExternalCallOp {
+    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+        side_effects(self.effects())
+    }
+}
+
+/// Upstream's `AttrOfType<KGEN_StringType>` callee, a closed name (EC1),
+/// and its `Optional<AnyType>` result (EC2).
+impl Verify for ExternalCallOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        if self.callee(ctx).is_err() {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.external_call` names its callee by a `!kgen.string` `func`"
+            );
+        }
+        verify_optional_result(self, ctx)
+    }
+}
+
+/// `pop.call_llvm_intrinsic`: a call of the LLVM intrinsic `intrin` names
+/// over its operands, yielding its result, if any.
+#[pliron_op(
+    name = "pop.call_llvm_intrinsic",
+    format,
+    interfaces = [NRegionsInterface<0>]
+)]
+pub struct CallLlvmIntrinsicOp;
+
+impl CallLlvmIntrinsicOp {
+    /// The call of `intrinsic` over `args`, yielding `results`, with the
+    /// side-effect flag `has_side_effect`, spreading operand `spread`.
+    pub fn new(
+        ctx: &mut Context,
+        (intrinsic, has_side_effect): (&Const, &Const),
+        args: Vec<Value>,
+        results: Vec<TypeHandle>,
+        spread: Option<usize>,
+    ) -> Result<Self> {
+        let intrinsic = import_constant(ctx, intrinsic, StringType::get(ctx).into())?;
+        let i1 = IntegerType::get(ctx, 1, Signedness::Signless);
+        let flag = match has_side_effect {
+            Const::Value(CtValue::Bool(flag)) => Some(IntegerAttr::new(
+                i1,
+                APInt::from_u64(u64::from(*flag), std::num::NonZero::<usize>::MIN),
+            )),
+            _ => None,
+        };
+        let constant = match flag {
+            Some(_) => None,
+            None => Some(import_constant(ctx, has_side_effect, i1.into())?),
+        };
+        let op: Self = new_op(ctx, results, args, 0);
+        let operation = op.get_operation();
+        set_constant(
+            ctx,
+            operation,
+            &ATTR_KEY_INTRIN,
+            &ATTR_KEY_MOJITO_INTRIN_FORM,
+            intrinsic,
+        );
+        if let Some(constant) = constant {
+            set_constant(
+                ctx,
+                operation,
+                &ATTR_KEY_HAS_SIDE_EFFECTS,
+                &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
+                constant,
+            );
+        }
+        let pack = spread.map(|position| index_attr(ctx, position as u64));
+        let attributes = &mut operation.deref_mut(ctx).attributes;
+        if let Some(flag) = flag {
+            attributes.set(ATTR_KEY_HAS_SIDE_EFFECTS.clone(), flag);
+        }
+        if let Some(pack) = pack {
+            attributes.set(ATTR_KEY_EXPAND_PACK_OPERAND_IDX.clone(), pack);
+        }
+        Ok(op)
+    }
+
+    /// The intrinsic's name.
+    pub fn intrinsic(&self, ctx: &Context) -> Option<Constant> {
+        constant_of(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_INTRIN,
+            &ATTR_KEY_MOJITO_INTRIN_FORM,
+        )
+    }
+
+    /// The closed side-effect flag, if it is one.
+    pub fn known_side_effect(&self, ctx: &Context) -> Option<bool> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<IntegerAttr>(&ATTR_KEY_HAS_SIDE_EFFECTS)
+            .map(|flag| flag.value().to_u64() != 0)
+    }
+
+    /// The side-effect flag as the constant MIR spells.
+    pub fn has_side_effect(&self, ctx: &Context, params: &ParamContext) -> Result<Const> {
+        if let Some(flag) = self.known_side_effect(ctx) {
+            return Ok(Const::Value(CtValue::Bool(flag)));
+        }
+        let Some(constant) = constant_of(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_HAS_SIDE_EFFECTS,
+            &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
+        ) else {
+            return input_err_noloc!("a `pop.call_llvm_intrinsic` carries its `hasSideEffects`");
+        };
+        export_constant(ctx, params, &constant)
+    }
+
+    /// The operand the call spreads as its elements.
+    pub fn spread(&self, ctx: &Context) -> Option<usize> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<IntegerAttr>(&ATTR_KEY_EXPAND_PACK_OPERAND_IDX)
+            .and_then(|position| usize::try_from(position.value().to_u64()).ok())
+    }
+
+    /// What the call may do: trap alone when its flag is closed false,
+    /// anything otherwise, as MIR's `llvm.intrinsic` row says.
+    pub fn effects(&self, ctx: &Context) -> Effects {
+        if self.known_side_effect(ctx) == Some(false) {
+            Effects::MAY_TRAP
+        } else {
+            Effects::ANY
+        }
+    }
+}
+
+#[op_interface_impl]
+impl SideEffects for CallLlvmIntrinsicOp {
+    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(self.effects(ctx))
+    }
+}
+
+/// Upstream's `AttrOfType<KGEN_StringType>` name (LI1), its
+/// `AttrOfType<I1>` side-effect flag (LI2), `verifyPackOperand` (LI3,
+/// LI4), and its `Optional<AnyType>` result (LI5).
+impl Verify for CallLlvmIntrinsicOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let named = self.intrinsic(ctx).is_some_and(|name| {
+            matches!(name.value, ConstantAttr::Param(_))
+                && name.value.ty(ctx) == StringType::get(ctx).into()
+        });
+        if !named {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.call_llvm_intrinsic` names its intrinsic by a `!kgen.string` `intrin`"
+            );
+        }
+        let flagged = self.known_side_effect(ctx).is_some()
+            || constant_of(
+                ctx,
+                self.get_operation(),
+                &ATTR_KEY_HAS_SIDE_EFFECTS,
+                &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
+            )
+            .is_some();
+        if !flagged {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.call_llvm_intrinsic` carries its `hasSideEffects`"
+            );
+        }
+        if let Some(index) = self.spread(ctx) {
+            let operation = self.get_operation().deref(ctx);
+            let count = operation.get_num_operands();
+            if index >= count {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`pop.call_llvm_intrinsic`'s 'expandPackOperandIdx' {index} is out of range \
+                     for {count} operands"
+                );
+            }
+            let pack = operation.get_operand(index).get_type(ctx);
+            if read::<StructType>(ctx, pack).is_none() {
+                return verify_err!(
+                    self.loc(ctx),
+                    "`pop.call_llvm_intrinsic`'s 'expandPackOperandIdx' must refer to an operand \
+                     of '!kgen.struct' type, found {}",
+                    pack.disp(ctx)
+                );
+            }
+        }
+        verify_optional_result(self, ctx)
+    }
+}
+
+/// The op yields at most one result.
+fn verify_optional_result(op: &dyn Op, ctx: &Context) -> Result<()> {
+    let operation: Ptr<Operation> = op.get_operation();
+    let count = operation.deref(ctx).get_num_results();
+    if count > 1 {
+        return verify_err!(
+            op.loc(ctx),
+            "`{}` yields at most one result, not {count}",
+            crate::hlcf::interfaces::op_name(ctx, operation)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

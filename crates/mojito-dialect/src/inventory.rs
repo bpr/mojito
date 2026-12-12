@@ -1,13 +1,12 @@
 //! The closed op registry: which dialect op stands for each MIR form, and
-//! the named refusal for a form no op holds yet.
+//! the named refusal for a form no op holds.
 //!
 //! [`instruction_family`] and [`terminator_family`] are exhaustive matches
 //! over `MirInstr` and `MirTerm`, so a new MIR form does not compile until
-//! the registry places it. A form whose op has not landed is refused by
-//! name, naming the `dialect` entry that adds it ([`refusal`]); a form
-//! `elaborated_mir` never holds is refused as such. [`registered_part`]
-//! cuts a body down to the forms that have ops, the window a census and
-//! the tests round-trip while other families have none.
+//! the registry places it. Every form `elaborated_mir`'s own bodies hold
+//! has an op; a form `elaborated_mir` never holds is refused by name as
+//! such ([`refusal`]). [`registered_part`] cuts a body down to the forms
+//! that have ops, the window a census and the tests round-trip.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -596,6 +595,31 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`simd.reduce or`",
         entry: "R3061",
     },
+    DialectOp {
+        name: "pop.atomic_rmw",
+        form: "`atomic rmw.*`",
+        entry: "R3062",
+    },
+    DialectOp {
+        name: "pop.atomic_cmpxchg",
+        form: "`atomic cmpxchg` and `atomic cmpxchg.weak`",
+        entry: "R3062",
+    },
+    DialectOp {
+        name: "pop.fence",
+        form: "`atomic fence`",
+        entry: "R3062",
+    },
+    DialectOp {
+        name: "pop.external_call",
+        form: "`external_call`",
+        entry: "R3062",
+    },
+    DialectOp {
+        name: "pop.call_llvm_intrinsic",
+        form: "`llvm.intrinsic`",
+        entry: "R3062",
+    },
 ];
 
 /// One registered op.
@@ -609,35 +633,24 @@ pub struct DialectOp {
     pub entry: &'static str,
 }
 
-/// The op family a MIR form belongs to: the `dialect` entry whose ops
-/// stand for it, or a form `elaborated_mir` never holds.
+/// Whether an op stands for a MIR form, or the form is one
+/// `elaborated_mir` never holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// Atomics, external calls, and LLVM intrinsics (R3062).
-    Foreign,
     /// A form `lower-memory` or the pipeline before it removes, which
     /// `elaborated_mir`'s own bodies never hold (the note's §Census).
     Absent,
 }
 
-impl Family {
-    /// The `dialect` entry that adds the family's ops; `None` for a
-    /// registered or an absent form.
-    pub const fn entry(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Registered | Self::Absent => return None,
-            Self::Foreign => "R3062",
-        })
-    }
-}
-
 /// The family of `instruction`.
 ///
-/// The region instructions, the calls, the constants, the memory ops, the
+/// Every form `elaborated_mir`'s own bodies hold is registered: the
+/// region instructions, the calls, the constants, the memory ops, the
 /// aggregate ops, the scalar ops, the lifecycle ops, the subscript ops,
-/// the array ops, the compile-time ops, and the SIMD ops are registered.
+/// the array ops, the compile-time ops, the SIMD ops, the atomics, the
+/// external calls, and the LLVM intrinsic calls.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -694,10 +707,10 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::SimdSelect { .. }
         | MirInstr::SimdExtract { .. }
         | MirInstr::SimdInsert { .. }
-        | MirInstr::SimdReduce { .. } => Family::Registered,
-        MirInstr::Atomic { .. }
+        | MirInstr::SimdReduce { .. }
+        | MirInstr::Atomic { .. }
         | MirInstr::ExternalCall { .. }
-        | MirInstr::CallLlvmIntrinsic { .. } => Family::Foreign,
+        | MirInstr::CallLlvmIntrinsic { .. } => Family::Registered,
         MirInstr::EstablishLoans { .. }
         | MirInstr::InvalidateInteriors { .. }
         | MirInstr::MakeRef { .. }
@@ -755,8 +768,7 @@ pub const fn terminator_family(terminator: &MirTerm) -> Family {
     }
 }
 
-/// Why `instruction` has no op: the entry that adds its family's, or that
-/// `elaborated_mir` never holds it.
+/// Why `instruction` has no op: `elaborated_mir` never holds it.
 pub fn instruction_refusal(instruction: &MirInstr) -> String {
     refusal(
         instruction_mnemonic(instruction),
@@ -774,12 +786,9 @@ pub fn terminator_refusal(terminator: &MirTerm) -> String {
 
 /// The named refusal of the MIR form `mnemonic` of `family`.
 pub fn refusal(mnemonic: &str, family: Family) -> String {
-    match family.entry() {
-        Some(entry) => format!("`{mnemonic}` has no dialect op until {entry}"),
-        None if family == Family::Absent => {
-            format!("`{mnemonic}` is never in `elaborated_mir`'s own bodies")
-        }
-        None => format!("`{mnemonic}` has a dialect op"),
+    match family {
+        Family::Absent => format!("`{mnemonic}` is never in `elaborated_mir`'s own bodies"),
+        Family::Registered => format!("`{mnemonic}` has a dialect op"),
     }
 }
 
@@ -900,10 +909,10 @@ mod tests {
     }
 
     #[test]
-    fn refusals_name_their_entry() {
+    fn refusals_name_their_form() {
         assert_eq!(
-            refusal("atomic", Family::Foreign),
-            "`atomic` has no dialect op until R3062"
+            refusal("atomic", Family::Registered),
+            "`atomic` has a dialect op"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

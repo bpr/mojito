@@ -131,7 +131,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
 | Compile-time ops | R3060 (landed 2026-12-12) | `kgen.rebind`, `kgen.param.assert`, and the `mojito.type_construct` and `mojito.type_construct_expr` gaps (§Compile-time ops). |
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
-| Plain op families | R3062 | In census order (§Greedy order). |
+| Foreign ops | R3062 (landed 2026-12-12) | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load` or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic`, each declaring its core row's effects, and the `mojito_none_result` gap (§Foreign). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -346,6 +346,14 @@ generators hold more (§Module and functions):
   `Const::Str`, a `StaticString` or `String` parameter, or absent, where
   upstream's is a `!kgen.string` (R3098); and `mojito_spliced`, whether a
   call graph pass spliced the assertion in with its callee's body.
+- **Foreign ops** (§Foreign). `mojito_none_result`, the `NoneType`
+  register an atomic store, a fence, or a call that yields nothing
+  defines in MIR, where upstream's op yields none; an atomic access's,
+  rmw's, or cmpxchg's address a `!lit.ref` (R3095, R3096); the form gaps
+  of an ordering, a `syncscope`, an `intrin`, and a `hasSideEffects`
+  (R3093); `#pop.bin_op` holding MIR's five combinations of upstream's
+  nine; and `pop.external_call` without `numFixedArgs` or argument
+  attributes, which MIR's closed libc table gives each callee.
 
 Two origin forms have no upstream attribute (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -398,7 +406,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `simd.cast` | simd | `pop.cast` | 13804 | 1106 |
 | `unary` | scalar | `pop.neg` (R3056); gap `mojito.not` for `not` | 6895 | 1053 |
 | `is_run_in_comptime_interpreter` | constants | `kgen.is_run_in_comptime_interpreter` | 6562 | 1009 |
-| `atomic` | foreign | `pop.atomic.rmw`, `pop.fence`, atomic `pop.load` and `pop.store` | 13110 | 1007 |
+| `atomic` | foreign | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, atomic `pop.load` and `pop.store` (R3062) | 13110 | 1007 |
 | `pointer.destroy` | subscripts | gap `mojito.pointer_destroy` (R3058): compiler-private `Pointer` storage; upstream's `destroy_pointee` is a library body | 3651 | 798 |
 | `array.gep` | memory | `pop.array.gep` (R3054) | 1929 | 524 |
 | `array.create` | arrays | `pop.array.create` | 1831 | 519 |
@@ -416,13 +424,13 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `call.indirect` | calls | `kgen.call_indirect` (R3052) | 198 | 58 |
 | `simd.extract` | simd | `pop.simd.extractelement` | 146 | 58 |
 | `simd.make` | simd | `pop.simd.splat`, or `kgen.param.constant` | 107 | 44 |
-| `external_call` | foreign | `pop.external_call` | 123 | 42 |
+| `external_call` | foreign | `pop.external_call` (R3062) | 123 | 42 |
 | `array.get` | arrays | `pop.array.get` | 333 | 41 |
 | `match` | region | `hlcf.match` (R3049) | 201 | 41 |
 | `type.construct` | params | gap `mojito.type_construct` (R3060): upstream calls the bound's initializer | 67 | 37 |
 | `index.multi` | subscripts | gap `mojito.index_multi` (R3058): upstream calls `__getitem__` | 96 | 34 |
 | `simd.shuffle` | simd | `pop.simd.shuffle` | 52 | 15 |
-| `llvm.intrinsic` | foreign | `pop.call_llvm_intrinsic` | 76 | 13 |
+| `llvm.intrinsic` | foreign | `pop.call_llvm_intrinsic` (R3062) | 76 | 13 |
 | `simd.reduce` | simd | `pop.simd.reduce_and`, `pop.simd.reduce_or` | 67 | 13 |
 | `kgen.struct.load_indirect` | aggregates | `kgen.struct.load_indirect` (R3055) | 71 | 11 |
 | `array.repeat` | arrays | `pop.array.repeat` | 22 | 10 |
@@ -1941,6 +1949,99 @@ ops were to complete, five fail a constant's rule instead (P2): R3089's
 `value_pack_typed_by_type_param.mojo` (a `ParamList[T]` typed
 `$variadic[T]`). `tests/dialect_test.rs` round-trips ten
 fixtures' SIMD ops and two whole programs through `Compiler`.
+
+## Foreign
+
+R3062 landed MIR's atomics, external calls, and LLVM intrinsic calls
+(`crates/mojito-dialect`: `pop::atomic`, `pop::call`, the
+`mojito::foreign` gaps, and the foreign arms of `import` and `export`).
+With them every form `elaborated_mir`'s own bodies hold has an op, and
+the registry refuses only the forms it never holds.
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `pop.load`, `pop.store` carrying an `ordering` | `POP_LoadOp`, `POP_StoreOp` | `atomic load`, `atomic store` | `ordering`; `syncscope` |
+| `pop.atomic_rmw` | `POP_AtomicRMWOp` | `atomic rmw.*` | `bin_op` (`#pop.bin_op`); `ordering`; `syncscope` |
+| `pop.atomic_cmpxchg` | `POP_AtomicCmpXchgOp` | `atomic cmpxchg`, `atomic cmpxchg.weak` | `success_ordering`, `failure_ordering`; `syncscope`; `weak` |
+| `pop.fence` | `POP_FenceOp` | `atomic fence` | `ordering`; `syncscope` |
+| `pop.external_call` | `POP_ExternalCallOp` | `external_call` | `func`, a `!kgen.string` constant |
+| `pop.call_llvm_intrinsic` | `POP_CallLLVMIntrinsicOp` | `llvm.intrinsic` | `intrin`; `hasSideEffects`; `expandPackOperandIdx`, MIR's `spread` |
+
+- **Orderings.** A closed ordering is upstream's
+  `#pop.atomic_ordering<…>`, and a template's is its `kgen.param_expr`
+  over `Ordering.__mlir_attr()`, typed `!kgen.deferred`, which the
+  elaborator closes per instance. Every corpus atomic in
+  `elaborated_mir` spells its ordering and scope as an expression.
+- **Results.** A store, a fence, and a `void` external call or
+  result-less intrinsic call yield nothing upstream; MIR's `NoneType`
+  destination is the `mojito_none_result` gap, the register the body's
+  gap keeps with its type and span as one no value defines. The census
+  found none of them read.
+- **Flags.** A closed `hasSideEffects` is upstream's `i1`; another
+  constant is a constant typed `i1` with its form gap.
+- **Refused on import.** A cmpxchg without a failure ordering and a
+  failure ordering on any other atomic: MIR's text admits both, but the
+  checker always records a cmpxchg's and never another's.
+- **Effects.** Each atomic declares MIR's `atomic` row's effects (reads
+  and writes), which an atomic `pop.load` or `pop.store` answers in its
+  dead-code test; an external call declares `external_call`'s (any), and
+  an intrinsic call may only trap under a closed false flag, as MIR's
+  `llvm.intrinsic` row says.
+
+Each op verifies upstream's rule; an ordering, a dtype, or a width a
+template's parameter leaves open is judged by the instance that closes
+it. Upstream's atomic rmw and cmpxchg rules on orderings are LLVM's,
+which the pin reaches only in translation, so the ops leave them to
+MIR's concrete verifier. Each rule has a malformed-op test in
+`pop/atomic/tests.rs` or `pop/call/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| AL1 | `pop.load` | an atomic load's closed ordering is one a load takes, and a `syncscope` sits beside an atomic one (upstream's verifier) |
+| AS1 | `pop.store` | an atomic store's closed ordering is one a store takes, and a `syncscope` sits beside an atomic one |
+| SC1 | atomics | a `syncscope` is a `!kgen.string` constant (`AttrOfType<KGEN_StringType>`) |
+| RM1 | `pop.atomic_rmw` | it carries its `bin_op` and `ordering` |
+| RM2 | `pop.atomic_rmw` | the value is the address's element (`PointerElementType`) |
+| RM3 | `pop.atomic_rmw` | the result is the value's type (`AllTypesMatch`) |
+| RM4 | `pop.atomic_rmw` | the value is an index, integral, or float `!kgen.scalar` (`UnboundOrArithmeticScalar`) |
+| CX1 | `pop.atomic_cmpxchg` | it carries both orderings |
+| CX2 | `pop.atomic_cmpxchg` | both values are the address's element (`PointerElementType`) |
+| CX3 | `pop.atomic_cmpxchg` | both values are one type (`AllTypesMatch`) |
+| CX4 | `pop.atomic_cmpxchg` | the values are an index or integral `!kgen.scalar` (`UnboundOrIndexOrInt`) |
+| CX5 | `pop.atomic_cmpxchg` | the result is a `!kgen.struct` of the element and a `!kgen.scalar<bool>` (`TypesMatchWith`) |
+| FE1 | `pop.fence` | it carries its `ordering` |
+| FE2 | `pop.fence` | a closed ordering is acquire, release, acq_rel, or seq_cst (upstream's verifier) |
+| EC1 | `pop.external_call` | its `func` is a closed `!kgen.string` (`AttrOfType<KGEN_StringType>`) |
+| EC2 | `pop.external_call` | it yields at most one result (`Optional<AnyType>`) |
+| LI1 | `pop.call_llvm_intrinsic` | its `intrin` is a `!kgen.string` constant (`AttrOfType<KGEN_StringType>`) |
+| LI2 | `pop.call_llvm_intrinsic` | it carries its `hasSideEffects` (`AttrOfType<I1>`) |
+| LI3 | `pop.call_llvm_intrinsic` | `expandPackOperandIdx` names an operand (`verifyPackOperand`) |
+| LI4 | `pop.call_llvm_intrinsic` | that operand is a `!kgen.struct` (`verifyPackOperand`) |
+| LI5 | `pop.call_llvm_intrinsic` | it yields at most one result (`Optional<AnyType>`) |
+
+`dialect_census --calls`, its registered parts now holding the foreign
+ops, round-tripped every foreign op of the corpus but those in bodies
+R3089 and R2327 fail first: 13,078 of 13,110 atomics in 1,007 fixtures,
+all 123 external calls in 42, and all 76 intrinsic calls in 13, none
+refused or invalid. The census counted the forms:
+
+- `atomic`: 6,554 fences and 6,556 `rmw.sub`s, each at a template's
+  ordering and scope, each `rmw.sub` through a `!lit.ref` of its value's
+  type and into it, each fence's `NoneType` register unread;
+- `external_call`: 72 with a result and 51 `void`, none of whose
+  registers is read;
+- `llvm.intrinsic`: 72 named by a template's expression and 4 by a
+  closed string, every flag a closed `Bool`, 71 spreading a pack, and 2
+  yielding nothing, unread.
+
+With the foreign ops the whole-program round trip (`dialect_census
+--round-trip`) passes on 2,055 of the 2085 counted fixtures, up from
+1,027, and none is refused naming a family. The other 30 fail rules
+filed before: 11 read a register no instruction defines (R1263), 13 a
+compile-time string list typed as the `Array` it materializes as
+(R3089), and 6 a kept compile-time register typed by its callee's
+parameter (R2327). `tests/dialect_test.rs` round-trips five fixtures'
+foreign ops and a printing program whole through `Compiler`.
 
 ## Verification per slice
 

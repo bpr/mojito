@@ -5,7 +5,9 @@
 //! `pop.pointer_bitcast` as Pliron's op names are identifiers.
 //!
 //! Each declares its effects from its MIR core row
-//! ([`MemoryEffectsInterface`]). An address is upstream's `!kgen.pointer`;
+//! ([`MemoryEffectsInterface`]). A `pop.load` or `pop.store` carrying an
+//! `ordering` is MIR's atomic load or store ([`crate::pop::atomic`]),
+//! whose dead-code answer is MIR's `atomic` row's. An address is upstream's `!kgen.pointer`;
 //! as gaps, a load or store also reads through a `!lit.ref` or a `Pointer`
 //! ([`address_element`]), and a bitcast also retypes a `Pointer`, where
 //! upstream reaches the `!kgen.pointer` a `Pointer` wraps first
@@ -17,9 +19,10 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::common_traits::Verify;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
@@ -29,11 +32,14 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
+use mojito_mir::mir::core::Effects;
+use mojito_types::mlir::AtomicOp;
 use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{Ty, storage_ty};
 
+use super::atomic::{is_atomic_access, verify_access_ordering};
 use super::types::ArrayType;
-use crate::effects::{MemoryEffectsInterface, side_effects};
+use crate::effects::{MemoryEffectsInterface, core_effects, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefType, StructType};
@@ -188,18 +194,22 @@ impl MemoryEffectsInterface for LoadOp {
     }
 }
 
+/// An atomic load also writes, as MIR's `atomic` row says.
 #[op_interface_impl]
 impl SideEffects for LoadOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(access_effects(ctx, self.get_operation(), self.effects()))
     }
 }
 
+/// Its result is its address's element, and an atomic load's ordering
+/// is one a load takes (AL1).
 impl Verify for LoadOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let address = self.get_operand(ctx).get_type(ctx);
         let result = self.result_type(ctx);
-        verify_accessed(self, ctx, address, result, "result")
+        verify_accessed(self, ctx, address, result, "result")?;
+        verify_access_ordering(self, ctx, AtomicOp::Load)
     }
 }
 
@@ -228,18 +238,21 @@ impl MemoryEffectsInterface for StoreOp {
 
 #[op_interface_impl]
 impl SideEffects for StoreOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
-        side_effects(self.effects())
+    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+        side_effects(access_effects(ctx, self.get_operation(), self.effects()))
     }
 }
 
+/// Its value is its address's element, and an atomic store's ordering is
+/// one a store takes (AS1).
 impl Verify for StoreOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let op = self.get_operation().deref(ctx);
         let value = op.get_operand(0).get_type(ctx);
         let address = op.get_operand(1).get_type(ctx);
         drop(op);
-        verify_accessed(self, ctx, address, value, "value")
+        verify_accessed(self, ctx, address, value, "value")?;
+        verify_access_ordering(self, ctx, AtomicOp::Store)
     }
 }
 
@@ -448,6 +461,16 @@ pub(crate) fn index_attr(ctx: &Context, value: u64) -> IntegerAttr {
         IntegerType::get(ctx, 64, Signedness::Signless),
         APInt::from_u64(value, std::num::NonZero::new(64).expect("64 is no zero")),
     )
+}
+
+/// The effects of the `pop.load` or `pop.store` `op`, whose own row's are
+/// `plain`: MIR's `atomic` row's when it carries an ordering.
+fn access_effects(ctx: &Context, op: Ptr<Operation>, plain: Effects) -> Effects {
+    if is_atomic_access(ctx, op) {
+        core_effects("atomic")
+    } else {
+        plain
+    }
 }
 
 /// A load's result or a store's value, `accessed`, is typed as the

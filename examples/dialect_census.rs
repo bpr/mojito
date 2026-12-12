@@ -57,13 +57,14 @@
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
 //! constant ops, memory ops, aggregate ops, scalar ops, lifecycle ops,
-//! subscript ops, array ops, compile-time ops, and SIMD ops, every register
-//! another instruction defines made an entry register) through
+//! subscript ops, array ops, compile-time ops, SIMD ops, atomics, external
+//! calls, and LLVM intrinsic calls, every register another instruction
+//! defines made an entry register) through
 //! `mojito_dialect::round_trip`, with the program's declarations. It counts
 //! each outcome per body and per call, constant, memory, aggregate, scalar,
-//! lifecycle, subscript, array, compile-time, and SIMD mnemonic, labels a
-//! verifier finding by its reason, keeps the first failures, and counts the call
-//! fields the call ops carry: callee origins, raise edges, compile-time
+//! lifecycle, subscript, array, compile-time, SIMD, and foreign mnemonic,
+//! labels a verifier finding by its reason, keeps the first failures, and
+//! counts the call fields the call ops carry: callee origins, raise edges, compile-time
 //! registers, method-call resolution, and each `call`'s operands and
 //! result against its callee's declared signature by imported Pliron
 //! handle (upstream's identity). It counts the constant forms the
@@ -88,7 +89,9 @@
 //! and what each type construction names, passes, and yields, and the SIMD
 //! forms: how many elements each construction takes, how each operand's
 //! and result's lanes stand to the op's rule, and how each shuffle's mask
-//! spells.
+//! spells, and the foreign forms: how each atomic's, external call's, and
+//! intrinsic call's attributes spell, how its address, operands, and
+//! result stand to its op's rule, and whether a `NoneType` result is read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -261,7 +264,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The families every fixture has since R3049 and R3052–R3061 landed.
+/// The families every fixture has since R3049 and R3052–R3062 landed.
 const BASELINE: &[&str] = &[
     "region",
     "calls",
@@ -274,6 +277,7 @@ const BASELINE: &[&str] = &[
     "arrays",
     "params",
     "simd",
+    "foreign",
 ];
 
 const CATEGORIES: &[(&str, &str)] = &[
@@ -1156,6 +1160,16 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
         round_trip_table(
             &mut text,
             &counted,
+            "foreign_facts",
+            "Foreign forms",
+            |_| {
+                const NONE: &Vec<String> = &Vec::new();
+                NONE
+            },
+        );
+        round_trip_table(
+            &mut text,
+            &counted,
             "constant_facts",
             "Constant forms",
             |_| {
@@ -1287,7 +1301,7 @@ fn greedy_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
     let mut done = complete(&covered);
     let _ = writeln!(
         text,
-        "| 0 | {} (R3049, R3052–R3061) | — | — | {done} |",
+        "| 0 | {} (R3049, R3052–R3062) | — | — | {done} |",
         BASELINE.join(", ")
     );
     let mut step = 1;
@@ -1764,7 +1778,7 @@ fn round_trip_program(census: &mut Census, compiled: &mojito::CompiledProgram) {
     };
     census.add("program_round_trip", label);
     if let Err(error) = outcome
-        && !matches!(&error, RoundTripError::Refused(message) if message.contains("has no dialect op"))
+        && !matches!(&error, RoundTripError::Refused(message) if is_registry_refusal(message))
         && census.program_failures.len() < 3
     {
         census.program_failures.push(error.to_string());
@@ -2288,6 +2302,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     count_array_facts(census, program);
     count_param_facts(census, program);
     count_simd_facts(census, program);
+    count_foreign_facts(census, program);
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
@@ -2338,6 +2353,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
                     | "arrays"
                     | "params"
                     | "simd"
+                    | "foreign"
             ) {
                 census.add("call_round_trip", format!("{label}: {mnemonic}"));
             }
@@ -3142,6 +3158,153 @@ fn count_simd_facts(census: &mut Census, program: &MirProgram) {
     }
 }
 
+/// Count the shapes of `program`'s atomics, external calls, and LLVM
+/// intrinsic calls: how each attribute spells, how each address, operand,
+/// and result stand to the op's rule, and whether a result upstream's op
+/// does not yield is read.
+#[cfg(feature = "pliron-dialect")]
+fn count_foreign_facts(census: &mut Census, program: &MirProgram) {
+    use mojito::ct::CtValue;
+
+    let form = |constant: &Const| -> String {
+        match constant {
+            Const::Value(CtValue::MlirAttr(attribute)) => {
+                let head = attribute.split('<').next().unwrap_or(attribute);
+                format!("attribute {head}")
+            }
+            Const::Value(value) => format!("value {}", variant_name(value)),
+            Const::Param(expr) if matches!(expr.kind(), ParamKind::Constant(_)) => {
+                "constant expression".to_string()
+            }
+            Const::Param(_) => "expression".to_string(),
+            other => variant_name(other),
+        }
+    };
+    for (_, function) in &program.functions {
+        let ty = |reg: &Reg| function.reg_types.get(&reg.0);
+        let mut read = HashSet::new();
+        read_registers(&function.body, &mut read);
+        let none = |dest: &Reg| {
+            ty(dest).is_some_and(|ty| matches!(ty.kind(), TyKind::None) || ty.kind().is_none_type())
+        };
+        let result = |dest: &Reg| -> String {
+            let shape = if none(dest) {
+                "none".to_string()
+            } else {
+                ty(dest).map_or_else(|| "untyped".to_string(), |ty| variant_name(ty.kind()))
+            };
+            let used = if read.contains(&dest.0) {
+                "read"
+            } else {
+                "unread"
+            };
+            format!("{shape} {used}")
+        };
+        for instruction in nested_instructions(&function.body) {
+            let fact = match instruction {
+                MirInstr::Atomic {
+                    dest,
+                    op,
+                    reference,
+                    operands,
+                    ordering,
+                    failure_ordering,
+                    syncscope,
+                } => {
+                    let element = reference
+                        .and_then(|reference| ty(&reference))
+                        .and_then(|ty| match ty.kind() {
+                            TyKind::Ref(reference) => Some(reference.referent.clone()),
+                            TyKind::KgenPointer { element, .. } => Some(element.clone()),
+                            kind => kind.pointer_element().cloned(),
+                        });
+                    let address = reference
+                        .and_then(|reference| ty(&reference))
+                        .map_or_else(|| "none".to_string(), |ty| variant_name(ty.kind()));
+                    let operands = operands
+                        .iter()
+                        .map(|operand| match (ty(operand), &element) {
+                            (Some(found), Some(element)) if found == element => "element",
+                            (Some(_), Some(_)) => "other",
+                            _ => "untyped",
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let held = match (ty(dest), &element) {
+                        (Some(found), Some(element)) if found == element => "the element",
+                        (Some(found), Some(element)) => match found.kind() {
+                            TyKind::Tuple(elements)
+                                if elements.first() == Some(element)
+                                    && elements.get(1)
+                                        == Some(&mojito::types::kgen_simd_ty(
+                                            mojito::ast::Dtype::Bool,
+                                            1,
+                                        )) =>
+                            {
+                                "the element beside a scalar bool"
+                            }
+                            _ => "other",
+                        },
+                        _ => "",
+                    };
+                    format!(
+                        "atomic {} through {address}, ordering {}, failure {}, syncscope {}, \
+                         operands [{operands}], result {} {held}",
+                        op.mnemonic(),
+                        form(ordering),
+                        failure_ordering
+                            .as_ref()
+                            .map_or_else(|| "absent".into(), form),
+                        syncscope.as_ref().map_or_else(|| "absent".into(), form),
+                        result(dest)
+                    )
+                }
+                MirInstr::ExternalCall { dest, args, .. } => format!(
+                    "external_call of {} argument(s), result {}",
+                    args.len(),
+                    result(dest)
+                ),
+                MirInstr::CallLlvmIntrinsic {
+                    dest,
+                    intrinsic,
+                    has_side_effect,
+                    args,
+                    spread,
+                } => format!(
+                    "llvm.intrinsic named by {}, side effect {}, {} argument(s), {}, result {}",
+                    form(intrinsic),
+                    form(has_side_effect),
+                    args.len(),
+                    if spread.is_some() {
+                        "spread"
+                    } else {
+                        "no spread"
+                    },
+                    result(dest)
+                ),
+                _ => continue,
+            };
+            census.add("foreign_facts", fact);
+        }
+    }
+}
+
+/// The registers `block`'s instructions and terminators read, at every
+/// depth, into `read`.
+#[cfg(feature = "pliron-dialect")]
+fn read_registers(block: &MirBlock, read: &mut HashSet<u32>) {
+    let mut operands = Vec::new();
+    for instruction in &block.instrs {
+        operands.clear();
+        instruction_operand_regs(instruction, &mut operands);
+        read.extend(operands.iter().map(|reg| reg.0));
+        for region in mojito::mir::instruction_regions(instruction) {
+            read_registers(region, read);
+        }
+    }
+    read.extend(terminator_regs(&block.term).iter().map(|reg| reg.0));
+}
+
 /// Count the fields of `program`'s calls the call ops carry, and each
 /// `call`'s operands and result against its callee's declared signature
 /// by imported Pliron handle.
@@ -3411,7 +3574,7 @@ fn count_constant_facts(census: &mut Census, program: &MirProgram) {
 /// the form's mnemonic and no symbol.
 #[cfg(feature = "pliron-dialect")]
 fn is_registry_refusal(message: &str) -> bool {
-    message.starts_with('`') && message.contains("` has no dialect op until R")
+    message.starts_with('`') && message.contains("` is never in `elaborated_mir`'s own bodies")
 }
 
 /// The reason a verifier finding gives: the line after its location and

@@ -26,7 +26,7 @@ pub trait MemoryEffectsInterface {
 
     /// What the op may do besides computing its results.
     fn effects(&self) -> Effects {
-        fixed_effects(self.core_mnemonic()).unwrap_or(Effects::ANY)
+        core_effects(self.core_mnemonic())
     }
 
     fn verify(op: &dyn Op, ctx: &Context) -> Result<()>
@@ -46,6 +46,12 @@ pub trait MemoryEffectsInterface {
         }
         Ok(())
     }
+}
+
+/// The fixed effects of the core row of `mnemonic`, or [`Effects::ANY`]
+/// when the row is missing or its effects follow from its operands.
+pub fn core_effects(mnemonic: &str) -> Effects {
+    fixed_effects(mnemonic).unwrap_or(Effects::ANY)
 }
 
 /// Whether an op of `effects` may change what the program observes when

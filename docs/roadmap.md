@@ -923,20 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3062 MIR's atomic, external-call, and LLVM-intrinsic ops have no
-  dialect ops**
-
-  The last family completes the remaining 1045 fixtures: 1007 hold an
-  atomic.
-  - `atomic` (13110 in 1007 fixtures) is one op per `AtomicOp`:
-    `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, and an atomic
-    `pop.load` or `pop.store`, each carrying its ordering.
-  - `external_call` (123 in 42) is `pop.external_call`, and
-    `llvm.intrinsic` (76 in 13) is `pop.call_llvm_intrinsic`.
-  - Each op gets malformed-op diagnostic tests.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3089 A compile-time string list is read at the `Array[String,
   N]` it materializes as, where the constant's own type is the list**
 
@@ -957,6 +943,18 @@ never this one, unless the round trip cannot pass without it.
     `ComptimeTuple` of two `StringLiteral`s typed `Array[String, 2]`.
   - Probe: with the SIMD ops, the whole program fails this rule in
     `assets/ok/reflection_field_name_materialize.mojo` (R3061).
+  - Probe: with the foreign ops, every form has an op, and the whole
+    program fails this rule in 13 fixtures (`dialect_census
+    --round-trip`, R3062): `array_inline_storage_size`,
+    `bracket_capitalized_display_element`,
+    `comptime_for_over_chained_reflect_binding`,
+    `comptime_for_value_pack_iterator`,
+    `comptime_local_display_applications`,
+    `dtype_keyed_overload_beside_keyed`, `list_reflected_fields`,
+    `reflected_names_static_string`, `reflection_comptime_for_served`,
+    `reflection_field_name_materialize`,
+    `reflection_list_materialized_whole`, `reflection_symbolic_fields`,
+    and `template_served_body_call_into_overload_family`.
   - Lever: find how the pin materializes such a list (its `--emit
     mlir` of the probe fixtures), then either type the constant at the
     list and convert explicitly, or give it the `Array` value upstream's

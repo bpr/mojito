@@ -4105,6 +4105,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's atomics, external calls, and LLVM intrinsic calls import into
+  and export from upstream's `pop.atomic.rmw`, `pop.atomic.cmpxchg`,
+  `pop.fence`, an atomic `pop.load` or `pop.store` carrying its ordering,
+  `pop.external_call`, and `pop.call_llvm_intrinsic` (`pliron-dialect`
+  feature), a closed ordering upstream's `#pop.atomic_ordering` and a
+  `NoneType` destination upstream's op does not yield the
+  `mojito_none_result` gap. Each op declares its core row's effects and
+  verifies upstream's rule. Every form `elaborated_mir` holds now has an
+  op, and the whole-program round trip passes on 2,055 corpus fixtures
+  (R3062).
+
 - MIR's SIMD instructions import into and export from upstream's
   `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`,
   `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`,

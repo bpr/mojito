@@ -31,13 +31,11 @@ fn a_program_whose_own_declarations_are_main_alone_round_trips() {
     round_trip_path("assets/ok/origin_delegated_call_with_arguments.mojo").unwrap();
 }
 
+/// With every form `elaborated_mir` holds registered, a program that
+/// prints, whose library bodies hold atomics, round-trips whole.
 #[test]
-fn an_instruction_without_an_op_is_refused_naming_its_entry() {
-    let error = round_trip_path("assets/ok/hello_world.mojo").unwrap_err();
-    let RoundTripError::Refused(message) = &error else {
-        panic!("a refusal, not {error}");
-    };
-    assert!(message.contains("has no dialect op until R30"), "{message}");
+fn a_program_that_prints_round_trips_whole() {
+    round_trip_path("assets/ok/hello_world.mojo").unwrap();
 }
 
 /// A program's own struct declarations cross whole: with its bodies,
@@ -665,4 +663,76 @@ fn a_programs_simd_ops_round_trip() {
 fn programs_that_shuffle_and_select_round_trip_whole() {
     round_trip_path("assets/ok/simd_shuffle_two_operand.mojo").unwrap();
     round_trip_path("assets/ok/simd_bool_masks.mojo").unwrap();
+}
+
+/// A program's atomics, external calls, and LLVM intrinsic calls
+/// round-trip through their `pop` ops: fences and read-modify-writes at a
+/// template's ordering, external calls with a result and `void` ones,
+/// and intrinsic calls named by a template's expression or a closed
+/// string, spreading a pack or not, with a result or none.
+#[test]
+fn a_programs_foreign_ops_round_trip() {
+    use mojito::mir::{Const, MirInstr};
+    use mojito::types::TyKind;
+
+    let mut forms = std::collections::BTreeSet::new();
+    for path in [
+        "assets/ok/atomic_byte_view.mojo",
+        "assets/ok/external_call_write_stdout.mojo",
+        "assets/ok/llvm_intrinsic.mojo",
+        "assets/ok/llvm_intrinsic_shuffles.mojo",
+        "assets/ok/kgen_string_intrinsic_name.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let program = compiled.elaborated_mir();
+        for function in program.functions.iter().map(|(_, function)| function) {
+            let none = |dest: &mojito::mir::Reg| {
+                function
+                    .reg_types
+                    .get(&dest.0)
+                    .is_some_and(|ty| matches!(ty.kind(), TyKind::None) || ty.kind().is_none_type())
+            };
+            forms.extend(
+                mojito::mir::nested_instructions(&function.body)
+                    .into_iter()
+                    .filter_map(|instruction| match instruction {
+                        MirInstr::Atomic { op, .. } => Some(format!("atomic {}", op.name())),
+                        MirInstr::ExternalCall { dest, .. } if none(dest) => {
+                            Some("void external_call".to_string())
+                        }
+                        MirInstr::ExternalCall { .. } => Some("external_call".to_string()),
+                        MirInstr::CallLlvmIntrinsic {
+                            dest,
+                            intrinsic,
+                            spread,
+                            ..
+                        } => Some(format!(
+                            "llvm.intrinsic named by {}{}{}",
+                            if matches!(intrinsic, Const::Param(_)) {
+                                "an expression"
+                            } else {
+                                "a string"
+                            },
+                            if spread.is_some() { ", spread" } else { "" },
+                            if none(dest) { ", no result" } else { "" }
+                        )),
+                        _ => None,
+                    }),
+            );
+        }
+        round_trip_path(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+    for form in [
+        "atomic pop.fence",
+        "atomic pop.atomic.rmw",
+        "external_call",
+        "void external_call",
+        "llvm.intrinsic named by an expression, spread",
+        "llvm.intrinsic named by an expression, spread, no result",
+        "llvm.intrinsic named by a string",
+    ] {
+        assert!(forms.contains(form), "{form}: {forms:?}");
+    }
 }

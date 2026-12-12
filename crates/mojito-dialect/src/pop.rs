@@ -1,5 +1,5 @@
 //! Upstream's POP dialect: its types, memory ops, array ops, scalar ops,
-//! and SIMD vector ops.
+//! SIMD vector ops, atomic ops, and foreign calls.
 //!
 //! - [`types`] (`POPTypes.td`): arrays and the literal types.
 //! - [`array`]: an array's creation, repetition, element read, and element
@@ -10,8 +10,13 @@
 //!   casts, and the string, dtype, and pointer reads.
 //! - [`simd`]: the splat, the lane casts, the shuffle, the lane select,
 //!   the lane read and write, and the reductions.
+//! - [`atomic`]: the atomic read-modify-write, the compare-exchange, the
+//!   fence, and the orderings an atomic load or store carries.
+//! - [`call`]: the external call and the LLVM intrinsic call.
 
 pub mod array;
+pub mod atomic;
+pub mod call;
 pub mod memory;
 pub mod scalar;
 pub mod simd;
