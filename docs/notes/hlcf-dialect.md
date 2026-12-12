@@ -125,7 +125,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Constants | R3053 (landed 2026-12-11) | `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`, and the `mojito.store_to_mem` and `mojito.literal_materialize` gaps, with `#interp.uninitmem` and the constant-form gap (§Constants). |
 | Memory | R3054 (landed 2026-12-11) | `pop.stack_allocation`, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` gap, each declaring its core row's effects (§Memory). |
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
-| Plain op families | R3056–R3062 | In census order (§Greedy order). |
+| Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
+| Plain op families | R3057–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -196,7 +197,8 @@ gap to close: `call.method`, `closure.make`, `drop.reg`, `index.get`,
 `type.construct`, `type.construct_expr`, `value.copy`, and `value.move`.
 `field.get` and `pointer.convert` are gaps only in part: one of their forms
 is an upstream op. `binary`, `unary`, `pop`, and `atomic` are one op per
-operator, named after the `pop` op each operator is.
+operator, named after the `pop` op each operator is, but for `unary not`
+and a resolved `binary` (§Scalars).
 
 Four types are gaps too, in the `mojito` dialect (§Types mapping):
 `mojito.runtime_pack` (`TyKind::RuntimePack`), `mojito.variadic_pack`
@@ -309,6 +311,12 @@ generators hold more (§Module and functions):
   upstream's thin function value spells as its symbol (R1947); and
   `mojito_index_form`, a `kgen.struct_extract` index's MIR constant form
   (R3093).
+- **Scalars** (§Scalars). `mojito.not`, a built-in negation of a `Bool`,
+  where upstream calls `Bool.__invert__` (R3097); `mojito.operator_call`,
+  an operator resolved to a trait-dispatch symbol, where upstream calls a
+  witness (R3087); `pop.cmp` over and into the `Bool` struct (R3079);
+  `pop.string_address` yielding a `Pointer` of `UInt8` (R3095); and
+  `mojito_fastmath_form`, a `fastmathFlags`' MIR constant form (R3093).
 
 Two origin forms have no upstream attribute (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -343,14 +351,14 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `pop.stack_allocation` | memory | `pop.stack_allocation` (R3054) | 94031 | 2083 |
 | `struct.create` | aggregates | `kgen.struct.create` (R3055) | 241572 | 2082 |
 | `field.get` | aggregates | gap `mojito.field_get` (R3055): read by field name, where upstream extracts by index | 138540 | 2082 |
-| `pop` | scalar | one `pop` op per `PopOp` | 60719 | 2082 |
+| `pop` | scalar | one `pop` op per `PopOp` (R3056); an unsigned compare is `index.cmp` | 60719 | 2082 |
 | `call` | calls | `kgen.call` (R3052) | 44878 | 2082 |
 | `call.method` | calls | `mojito.call_method` (R3052); gap: upstream calls the resolved method by symbol | 59965 | 1822 |
 | `pop.load` | memory | `pop.load` (R3054) | 63184 | 1790 |
 | `kgen.struct.gep` | memory | `kgen.struct.gep` (R3054) | 59774 | 1765 |
-| `binary` | scalar | one `pop` op per operator; a resolved one is a `kgen.call` of its dunder | 75380 | 1721 |
+| `binary` | scalar | one `pop` op per operator, or `index` op over `index` (R3056); gap `mojito.operator_call` for a resolved one | 75380 | 1721 |
 | `pointer.bitcast` | memory | `pop.pointer.bitcast` (R3054) | 31780 | 1480 |
-| `builtin.cast` | scalar | `pop.cast_to_builtin`, `pop.cast_from_builtin` | 12092 | 1458 |
+| `builtin.cast` | scalar | `pop.cast_to_builtin`, `pop.cast_from_builtin` (R3056) | 12092 | 1458 |
 | `comptime.if` | region | `hlcf.comptime.if` (R3049) | 37687 | 1334 |
 | `loop` | region | `hlcf.loop` (R3049) | 15142 | 1266 |
 | `comptime.assert` | params | `kgen.param.assert` | 16020 | 1255 |
@@ -359,7 +367,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `simd.select` | simd | `pop.simd.select` | 14667 | 1195 |
 | `literal.materialize` | constants | gap (R3053): upstream converts the literal type's parameter, `#pop.int_literal_convert` in a `kgen.param.constant` | 7449 | 1144 |
 | `simd.cast` | simd | `pop.cast` | 13804 | 1106 |
-| `unary` | scalar | one `pop` op per operator | 6895 | 1053 |
+| `unary` | scalar | `pop.neg` (R3056); gap `mojito.not` for `not` | 6895 | 1053 |
 | `is_run_in_comptime_interpreter` | constants | `kgen.is_run_in_comptime_interpreter` | 6562 | 1009 |
 | `atomic` | foreign | `pop.atomic.rmw`, `pop.fence`, atomic `pop.load` and `pop.store` | 13110 | 1007 |
 | `pointer.destroy` | subscripts | gap: compiler-private `Pointer` storage; upstream's `destroy_pointee` is a library body | 3651 | 798 |
@@ -367,7 +375,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `array.create` | arrays | `pop.array.create` | 1831 | 519 |
 | `value.copy` | lifecycle | gap: the value, or a `kgen.call` of its `__copyinit__` | 1013 | 518 |
 | `comptime.for` | region | `hlcf.comptime.for` (R3049) | 1239 | 382 |
-| `select` | scalar | `pop.select` | 813 | 375 |
+| `select` | scalar | `pop.select` (R3056) | 813 | 375 |
 | `try` | region | `lit.try` (R3049) | 770 | 324 |
 | `value.move` | lifecycle | gap: a `kgen.call` of its `__moveinit__` | 669 | 274 |
 | `drop.reg` | lifecycle | gap: destructor insertion calls `__del__` | 1482 | 203 |
@@ -1407,6 +1415,99 @@ carry:
 
 `tests/dialect_test.rs` round-trips three fixtures' aggregate ops through
 `Compiler`.
+
+## Scalars
+
+R3056 landed MIR's scalar family (`crates/mojito-dialect`: `pop::scalar`,
+`index`, `mojito::scalar`, and the scalar arms of `import` and `export`).
+Arithmetic over MLIR's `index` is the `index` dialect's, as upstream's
+library spells it (`simd_length.mojo`), the seventh dialect `register`
+adds. An inner `.` of an upstream mnemonic is `_`, as Pliron's op names
+are identifiers.
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `pop.add`, `pop.sub`, `pop.mul` | `POP_AddOp`, … | `binary + - *` | `fastmathFlags`, a `kgen.param_expr`; `mojito_fastmath_form` |
+| `pop.div`, `pop.floordiv`, `pop.shl`, `pop.shr`, `pop.simd_and`, `pop.simd_or`, `pop.simd_xor` | `POP_DivOp`, … | `binary / // << >> & \| ^` | — |
+| `pop.cmp` | `POP_CmpOp` | `binary == != < <= > >=` | `pred`, a `#kgen.cmp_pred` |
+| `pop.neg` | `POP_NegOp` | `unary -` | — |
+| `pop.rem`, `pop.max`, `pop.min`, `pop.abs`, `pop.round`, `pop.floor`, `pop.ceil`, `pop.trunc` | `POP_RemOp`, … | `pop` of its name | — |
+| `pop.fma` | `POP_FmaOp` | `pop fma` | `fastmathFlags` |
+| `pop.string_size`, `pop.string_address`, `pop.dtype_to_ui8`, `pop.dtype_from_ui8`, `pop.pointer_to_index`, `pop.offset` | `POP_StringSizeOp`, … | `pop` of its name | — |
+| `pop.cast_to_builtin`, `pop.cast_from_builtin` | `POP_CastToBuiltinOp`, `POP_CastFromBuiltinOp` | `builtin.cast` | — |
+| `pop.select` | `POP_SelectOp` | `select` | — |
+| `index.add`, `index.sub`, `index.mul`, `index.divs`, `index.and`, `index.shrs` | MLIR's `index` ops | `binary` over `index` | — |
+| `index.cmp` | `index::CmpOp` | `binary` compares over `index`; `pop ult`, `ule`, `ugt`, `uge` | `pred`, an `#index.cmp_predicate` |
+| `mojito.not` | none: upstream calls `Bool.__invert__`, a `pop.simd.xor` with `true` | `unary not` | — |
+| `mojito.operator_call` | none: upstream calls the operator's witness | a resolved `binary` | `mojito_operator_call`: the operator, the resolved symbol, and the refined bound |
+
+- **Effects.** Every op is `Pure` or `NoMemoryEffect` upstream:
+  `ScalarEffects` gives a division or remainder `MAY_TRAP` and the rest
+  none, and none is kept when nothing reads it. `mojito.operator_call`
+  calls a method, so it may do anything and is kept.
+- **Refused on import.** A raising operator (the corpus spells none),
+  `pop div` (lowering spells division as `binary /`), `unary ~` and `+`,
+  `unary -` over `index`, and fast-math flags on an op that takes none.
+
+Each op verifies upstream's rule. Each rule has a malformed-op test in
+`pop/scalar/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| N1 | lane ops | operands and result are one type (`SameOperandsAndResultType`) |
+| N2 | lane ops | that type is a `!kgen.simd` |
+| N3 | lane ops | its lanes are a dtype the op admits (`LaneKinds`); a parameter's dtype is judged by its instance |
+| N4 | lane ops | only `pop.add`, `pop.sub`, `pop.mul`, and `pop.fma` carry `fastmathFlags` |
+| K1 | `pop.cmp` | the op carries its `pred` |
+| K2 | `pop.cmp` | the operands are `!kgen.simd` lanes (or, as R3079's gap, `Bool`s) |
+| K3 | `pop.cmp` | the result is `bool` lanes of their width (or a width-one `Bool`) |
+| SL1 | `pop.select` | the condition is a `!kgen.scalar<bool>` |
+| SL2 | `pop.select` | both values are of the result's type (`AllTypesMatch`) |
+| CB1 | `pop.cast_to_builtin` | a width-one `!kgen.simd` into the builtin type it is (`index`, `i1`, `ui8`) |
+| CB2 | `pop.cast_from_builtin` | that builtin type into the `!kgen.simd` |
+| ST1 | `pop.string_size` | a `!kgen.string` into a `!kgen.scalar<index>` |
+| ST2 | `pop.string_address` | a `!kgen.string` into the address of a byte (or, as R3095's gap, a `Pointer` of `UInt8`) |
+| DT1 | `pop.dtype_to_ui8` | a `!kgen.dtype` into a `ui8` |
+| DT2 | `pop.dtype_from_ui8` | a `ui8` into a `!kgen.dtype` |
+| PI1 | `pop.pointer_to_index` | a `!kgen.pointer` into a `!kgen.scalar<index>` |
+| OF1 | `pop.offset` | the first operand is a `!kgen.pointer` |
+| OF2 | `pop.offset` | the second a `!kgen.scalar<index>` |
+| OF3 | `pop.offset` | the result is the pointer's type (`AllTypesMatch`) |
+| IX1 | `index` binary ops | the result is `index` |
+| IC1 | `index.cmp` | the op carries its `pred` |
+| IC2 | `index.cmp` | the operands are `index` |
+| IC3 | `index.cmp` | the result is `i1` |
+| NT1 | `mojito.not` | the operand is a condition |
+| OC1 | `mojito.operator_call` | the gap names a binary operator and its resolved method |
+
+`dialect_census --calls`, its registered parts now holding the scalar
+ops, round-tripped 18,146 of the 18,186 bodies of the 2085 counted
+fixtures exactly and every scalar op of those bodies: 75,208 `binary`s,
+60,517 `pop`s, 12,061 `builtin.cast`s, 6,879 `unary`s, and 814
+`select`s (by root, before the cut fails a body). No scalar op was
+refused or invalid; the other bodies are R3089's and R2327's
+(§Constants) and the cut windows MIR's text verifier refuses. The census
+counted the forms the gaps carry:
+
+- compares: 15,047 in 1,081 fixtures yield a `Bool`, 50 of them over two
+  `Bool`s; 523 over `index` yield an `i1`;
+- `unary not`: 6,837 in 1,035 fixtures, all over a `Bool`;
+- `pop string.address`: 25,455 in 2,081 fixtures, all yielding a
+  `Pointer` of `UInt8`;
+- resolved `binary`s: 9 in 5 fixtures, all naming a
+  `__trait_dispatch.…` symbol, 2 with a refined bound;
+- `fastmathFlags`: 23, on `binary` and `pop fma`;
+- `builtin.cast`: 10,515 `index` into `Int`'s storage and 600 back, 535
+  `i1` into `bool` lanes and 9 back, 430 `ui8` into `uint8` lanes and 3
+  back.
+
+With the four families before it, the scalar family completes whole
+programs: the whole-program round trip (`dialect_census --round-trip`)
+passes on 322 of the 2085 counted fixtures, the first it covers whole.
+Of the rest, 1,760 are refused naming their first instruction of a later
+family, 2 fail R3089's rule, and 1 reads an operand no instruction
+defines (R1263). `tests/dialect_test.rs` round-trips two fixtures' scalar
+ops through `Compiler`.
 
 ## Verification per slice
 

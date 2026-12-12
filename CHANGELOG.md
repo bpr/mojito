@@ -4105,6 +4105,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's scalar ops import into and export from upstream's `pop` ops
+  (`pliron-dialect` feature): the lane arithmetic (`pop.add`, `pop.div`,
+  `pop.fma`, ...), the shifts and `pop.simd.and`/`or`/`xor`, `pop.neg`
+  and the rounding ops, `pop.cmp`,
+  `pop.select`, `pop.cast_to_builtin` and `pop.cast_from_builtin`, and
+  the string, dtype, and pointer reads, with arithmetic over `index` as
+  MLIR's `index` dialect (`index.add`, `index.cmp`, ...). `unary not` and
+  a resolved operator are the `mojito.not` and `mojito.operator_call`
+  gaps. Each op verifies upstream's rule, and the whole-program round
+  trip now passes on 322 corpus fixtures (R3056; filed as R3097).
+
 - MIR's aggregate ops import into and export from upstream's struct ops
   (`pliron-dialect` feature): `kgen.struct.create`, `kgen.struct.extract`,
   `kgen.struct.concat`, and `kgen.struct.load_indirect`, with a field

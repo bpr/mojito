@@ -281,6 +281,201 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`closure.make`",
         entry: "R3055",
     },
+    DialectOp {
+        name: "pop.add",
+        form: "`binary +` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.sub",
+        form: "`binary -` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.mul",
+        form: "`binary *` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.div",
+        form: "`binary /` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.floordiv",
+        form: "`binary //` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.shl",
+        form: "`binary <<` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.shr",
+        form: "`binary >>` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.simd_and",
+        form: "`binary &` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.simd_or",
+        form: "`binary |` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.simd_xor",
+        form: "`binary ^` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.cmp",
+        form: "a compare `binary` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.neg",
+        form: "`unary -` over lanes",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.rem",
+        form: "`pop rem`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.abs",
+        form: "`pop abs`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.round",
+        form: "`pop round`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.floor",
+        form: "`pop floor`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.ceil",
+        form: "`pop ceil`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.trunc",
+        form: "`pop trunc`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.fma",
+        form: "`pop fma`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.max",
+        form: "`pop max`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.min",
+        form: "`pop min`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.string_size",
+        form: "`pop string.size`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.string_address",
+        form: "`pop string.address`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.dtype_to_ui8",
+        form: "`pop dtype.to_ui8`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.dtype_from_ui8",
+        form: "`pop dtype.from_ui8`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.pointer_to_index",
+        form: "`pop pointer_to_index`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.offset",
+        form: "`pop offset`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.cast_to_builtin",
+        form: "`builtin.cast` to a builtin type",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.cast_from_builtin",
+        form: "`builtin.cast` from a builtin type",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "pop.select",
+        form: "`select`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "index.add",
+        form: "`binary +` over `index`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "index.sub",
+        form: "`binary -` over `index`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "index.mul",
+        form: "`binary *` over `index`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "index.divs",
+        form: "`binary /` over `index`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "index.and",
+        form: "`binary &` over `index`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "index.shrs",
+        form: "`binary >>` over `index`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "index.cmp",
+        form: "a compare `binary` over `index`, or an unsigned `pop` compare",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "mojito.not",
+        form: "`unary not`",
+        entry: "R3056",
+    },
+    DialectOp {
+        name: "mojito.operator_call",
+        form: "a resolved `binary`",
+        entry: "R3056",
+    },
 ];
 
 /// One registered op.
@@ -300,8 +495,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// The `pop` scalar operators (R3056).
-    Scalar,
     /// Copies, moves, and drops (R3057).
     Lifecycle,
     /// Subscripts and compiler-private pointer storage (R3058).
@@ -325,7 +518,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Scalar => "R3056",
             Self::Lifecycle => "R3057",
             Self::Subscripts => "R3058",
             Self::Arrays => "R3059",
@@ -337,7 +529,8 @@ impl Family {
 }
 
 /// The family of `instruction`: the region instructions, the calls, the
-/// constants, the memory ops, and the aggregate ops are registered.
+/// constants, the memory ops, the aggregate ops, and the scalar ops are
+/// registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -366,12 +559,12 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::GetField { .. }
         | MirInstr::StructConcat { .. }
         | MirInstr::LoadIndirect { .. }
-        | MirInstr::MakeClosure { .. } => Family::Registered,
-        MirInstr::UnOp { .. }
+        | MirInstr::MakeClosure { .. }
+        | MirInstr::UnOp { .. }
         | MirInstr::BinOp { .. }
         | MirInstr::Pop { .. }
         | MirInstr::BuiltinCast { .. }
-        | MirInstr::Select { .. } => Family::Scalar,
+        | MirInstr::Select { .. } => Family::Registered,
         MirInstr::CopyValue { .. } | MirInstr::MoveValue { .. } | MirInstr::Drop { .. } => {
             Family::Lifecycle
         }
@@ -602,8 +795,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("pop.add", Family::Scalar),
-            "`pop.add` has no dialect op until R3056"
+            refusal("value.copy", Family::Lifecycle),
+            "`value.copy` has no dialect op until R3057"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

@@ -40,6 +40,14 @@
 //! ([`crate::mojito::aggregate`]), a closure's function a
 //! `kgen.func_symbol` typed as a call's callee is.
 //!
+//! A scalar instruction is its `pop` op ([`crate::pop::scalar`]), or, over
+//! the builtin `index`, MLIR's `index` op ([`crate::index`]): a `binary`
+//! or `unary` the op of its operator, a `pop` the op it names, an unsigned
+//! compare `index.cmp`, a `builtin.cast` the cast toward or from the
+//! builtin type, and a `select` `pop.select`. A `unary not` and a resolved
+//! `binary` are the `mojito.not` and `mojito.operator_call` gaps
+//! ([`crate::mojito::scalar`]).
+//!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
@@ -59,11 +67,13 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
 use mojito_mir::mir::{
-    ErrorSlot, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction, MirInstr, MirProgram,
-    MirTerm, Raises, Reg,
+    Const, ErrorSlot, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction, MirInstr,
+    MirProgram, MirTerm, Raises, Reg,
 };
+use mojito_types::mlir::{CmpPredicate, PopOp};
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
@@ -71,6 +81,10 @@ use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence,
     ComptimeIfOp, ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp,
     MatchNextOp, MatchOp, ReturnOp, UnreachableOp, YieldOp, loop_label_name, new_op, set_label,
+};
+use crate::index::{
+    AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
+    MulOp as IndexMulOp, PayloadIndexPred, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
 use crate::inventory::instruction_refusal;
 use crate::kgen::aggregate::{
@@ -87,7 +101,7 @@ use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
 use crate::kgen::param::{ParamDeclAttr, import_param};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
-use crate::kgen::types::{NoneType, PointerType};
+use crate::kgen::types::{DeferredType, NoneType, PointerType};
 use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp,
@@ -103,11 +117,18 @@ use crate::mojito::call::{
 };
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::memory::{PointerConvertOp, StackAllocationAttr};
+use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
     PayloadParamId, TryErrorSlotsAttr,
 };
 use crate::pop::memory::{ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocationOp, StoreOp};
+use crate::pop::scalar::{
+    AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
+    DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PayloadCmpPred,
+    PointerToIndexOp, RemOp, RoundOp, SelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp,
+    StringAddressOp, StringSizeOp, SubOp, TruncOp, set_fastmath,
+};
 use crate::types::{import_ty_args, import_type, read};
 
 /// The symbol of a program's module.
@@ -654,6 +675,11 @@ fn import_instruction(
         | MirInstr::MakeClosure { .. } => {
             return import_aggregate_instruction(ctx, body, instruction);
         }
+        MirInstr::BinOp { .. }
+        | MirInstr::UnOp { .. }
+        | MirInstr::Pop { .. }
+        | MirInstr::BuiltinCast { .. }
+        | MirInstr::Select { .. } => return import_scalar_instruction(ctx, body, instruction),
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, results)
@@ -730,6 +756,271 @@ fn import_aggregate_instruction(
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, std::slice::from_ref(dest))
+}
+
+/// The op standing for the scalar-family `instruction`, its one result
+/// typed by its register. An operator over `index` registers is MLIR's
+/// `index` op, and over `!kgen.simd` lanes its `pop` op; a raising
+/// operator, an operator no op computes, and a `pop div` (MIR's
+/// `binary /`, which no lowering spells as a `pop`) are refused.
+fn import_scalar_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let name = body.name;
+    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, name, body.function, *dest);
+    let over_index = |reg: &Reg| {
+        body.function
+            .reg_types
+            .get(&reg.0)
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::Index))
+    };
+    let flags = |ctx: &Context, fastmath: Option<&Const>| {
+        fastmath
+            .map(|flags| import_constant(ctx, flags, DeferredType::get(ctx).into()))
+            .transpose()
+    };
+    let refuse = |what: String| input_err_noloc!("`{name}`'s {what}");
+    let (op, dest) = match instruction {
+        MirInstr::BinOp {
+            op,
+            dest,
+            a,
+            b,
+            resolved,
+            raises,
+            refined_bound,
+            fastmath,
+        } => {
+            if raises.is_some() {
+                return refuse(format!("`binary {}` raises", op.symbol()));
+            }
+            let ty = typed(ctx, dest)?;
+            let (lhs, rhs) = (body.operand(*a)?, body.operand(*b)?);
+            let op = match (resolved, fastmath) {
+                (Some(resolved), None) => {
+                    let gap = OperatorCallAttr {
+                        operator: op.symbol().to_string(),
+                        resolved: resolved.as_str().to_string(),
+                        refined_bound: OptionalBound::import(refined_bound.as_deref()),
+                    };
+                    OperatorCallOp::new(ctx, gap, lhs, rhs, ty).get_operation()
+                }
+                (None, _) if refined_bound.is_some() => {
+                    return refuse(format!(
+                        "unresolved `binary {}` carries a refined bound",
+                        op.symbol()
+                    ));
+                }
+                (None, None) if over_index(a) => import_index_binary(ctx, *op, lhs, rhs, ty)
+                    .ok_or_else(|| {
+                        pliron::input_error_noloc!(
+                            "`{name}`'s `binary {}` over `index` has no `index` op",
+                            op.symbol()
+                        )
+                    })?,
+                (None, fastmath) => {
+                    let flags = flags(ctx, fastmath.as_ref())?;
+                    import_pop_binary(ctx, *op, lhs, rhs, ty, flags).ok_or_else(|| {
+                        pliron::input_error_noloc!(
+                            "`{name}`'s `binary {}` has no `pop` op taking its operands and flags",
+                            op.symbol()
+                        )
+                    })?
+                }
+                (Some(_), Some(_)) => {
+                    return refuse(format!(
+                        "resolved `binary {}` carries fast-math flags",
+                        op.symbol()
+                    ));
+                }
+            };
+            (op, dest)
+        }
+        MirInstr::UnOp {
+            op,
+            dest,
+            a,
+            raises,
+        } => {
+            if raises.is_some() {
+                return refuse(format!("`unary {}` raises", op.symbol()));
+            }
+            let ty = typed(ctx, dest)?;
+            let operand = body.operand(*a)?;
+            let op = match op {
+                PrefixOp::Neg if !over_index(a) => {
+                    NegOp::new(ctx, vec![operand], ty).get_operation()
+                }
+                PrefixOp::Not => NotOp::new(ctx, operand, ty).get_operation(),
+                other => {
+                    return refuse(format!("`unary {}` has no `pop` op", other.symbol()));
+                }
+            };
+            (op, dest)
+        }
+        MirInstr::Pop {
+            dest,
+            op,
+            operands,
+            fastmath,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let values = body.operands(operands)?;
+            if fastmath.is_some() && *op != PopOp::Fma {
+                return refuse(format!("`pop {}` carries fast-math flags", op.mnemonic()));
+            }
+            let flags = flags(ctx, fastmath.as_ref())?;
+            macro_rules! pop {
+                ($op:ident) => {
+                    $op::new(ctx, values, ty).get_operation()
+                };
+            }
+            let op = match op {
+                PopOp::Div => {
+                    return refuse(
+                        "`pop div` is `binary /`, which no lowering spells as a `pop`".to_string(),
+                    );
+                }
+                PopOp::Ult | PopOp::Ule | PopOp::Ugt | PopOp::Uge => {
+                    let [lhs, rhs] = values.as_slice() else {
+                        return refuse(format!("`pop {}` compares two operands", op.mnemonic()));
+                    };
+                    let predicate = match op {
+                        PopOp::Ult => PayloadIndexPred::Ult,
+                        PopOp::Ule => PayloadIndexPred::Ule,
+                        PopOp::Ugt => PayloadIndexPred::Ugt,
+                        _ => PayloadIndexPred::Uge,
+                    };
+                    let op = IndexCmpOp::new(ctx, predicate, *lhs, *rhs, ty).get_operation();
+                    return define_results(ctx, body, op, std::slice::from_ref(dest));
+                }
+                PopOp::Rem => pop!(RemOp),
+                PopOp::Abs => pop!(AbsOp),
+                PopOp::Round => pop!(RoundOp),
+                PopOp::Floor => pop!(FloorOp),
+                PopOp::Ceil => pop!(CeilOp),
+                PopOp::Trunc => pop!(TruncOp),
+                PopOp::Fma => pop!(FmaOp),
+                PopOp::Max => pop!(MaxOp),
+                PopOp::Min => pop!(MinOp),
+                PopOp::StringSize => pop!(StringSizeOp),
+                PopOp::StringAddress => pop!(StringAddressOp),
+                PopOp::DtypeToUi8 => pop!(DTypeToUi8Op),
+                PopOp::DtypeFromUi8 => pop!(DTypeFromUi8Op),
+                PopOp::PointerToIndex => pop!(PointerToIndexOp),
+                PopOp::Offset => pop!(OffsetOp),
+            };
+            if let Some(flags) = flags {
+                set_fastmath(ctx, op, flags);
+            }
+            (op, dest)
+        }
+        MirInstr::BuiltinCast { dest, value } => {
+            let ty = typed(ctx, dest)?;
+            let to_builtin = body
+                .function
+                .reg_types
+                .get(&value.0)
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::KgenSimd { .. }));
+            let value = vec![body.operand(*value)?];
+            let op = if to_builtin {
+                CastToBuiltinOp::new(ctx, value, ty).get_operation()
+            } else {
+                CastFromBuiltinOp::new(ctx, value, ty).get_operation()
+            };
+            (op, dest)
+        }
+        MirInstr::Select {
+            dest,
+            condition,
+            on_true,
+            on_false,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let values = body.operands(&[*condition, *on_true, *on_false])?;
+            (SelectOp::new(ctx, values, ty).get_operation(), dest)
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
+}
+
+/// The `index` op computing `op` over `lhs` and `rhs`; `None` for an
+/// operator MIR's admitted `index` ops do not lower to.
+fn import_index_binary(
+    ctx: &mut Context,
+    op: InfixOp,
+    lhs: Value,
+    rhs: Value,
+    result: TypeHandle,
+) -> Option<Ptr<Operation>> {
+    let compare = |predicate| PayloadIndexPred::import(predicate);
+    Some(match op {
+        InfixOp::Add => IndexAddOp::new(ctx, lhs, rhs, result).get_operation(),
+        InfixOp::Sub => IndexSubOp::new(ctx, lhs, rhs, result).get_operation(),
+        InfixOp::Mul => IndexMulOp::new(ctx, lhs, rhs, result).get_operation(),
+        InfixOp::Div => IndexDivSOp::new(ctx, lhs, rhs, result).get_operation(),
+        InfixOp::BitAnd => IndexAndOp::new(ctx, lhs, rhs, result).get_operation(),
+        InfixOp::Shr => IndexShrSOp::new(ctx, lhs, rhs, result).get_operation(),
+        other => {
+            let predicate = compare(infix_predicate(other)?);
+            IndexCmpOp::new(ctx, predicate, lhs, rhs, result).get_operation()
+        }
+    })
+}
+
+/// The `pop` op computing `op` over `lhs` and `rhs` under `flags`; `None`
+/// for an operator no `pop` op computes, or flags on one that takes none.
+fn import_pop_binary(
+    ctx: &mut Context,
+    op: InfixOp,
+    lhs: Value,
+    rhs: Value,
+    result: TypeHandle,
+    flags: Option<crate::kgen::constant::Constant>,
+) -> Option<Ptr<Operation>> {
+    let operands = vec![lhs, rhs];
+    macro_rules! pop {
+        ($op:ident) => {
+            $op::new(ctx, operands, result).get_operation()
+        };
+    }
+    let op = match op {
+        InfixOp::Add => pop!(AddOp),
+        InfixOp::Sub => pop!(SubOp),
+        InfixOp::Mul => pop!(MulOp),
+        _ if flags.is_some() => return None,
+        InfixOp::Div => pop!(DivOp),
+        InfixOp::FloorDiv => pop!(FloorDivOp),
+        InfixOp::Shl => pop!(ShlOp),
+        InfixOp::Shr => pop!(ShrOp),
+        InfixOp::BitAnd => pop!(SimdAndOp),
+        InfixOp::BitOr => pop!(SimdOrOp),
+        InfixOp::BitXor => pop!(SimdXorOp),
+        other => {
+            let predicate = PayloadCmpPred::import(infix_predicate(other)?)?;
+            CmpOp::compare(ctx, predicate, lhs, rhs, result).get_operation()
+        }
+    };
+    if let Some(flags) = flags {
+        set_fastmath(ctx, op, flags);
+    }
+    Some(op)
+}
+
+/// The compare predicate of the compare operator `op`.
+const fn infix_predicate(op: InfixOp) -> Option<CmpPredicate> {
+    Some(match op {
+        InfixOp::Eq => CmpPredicate::Eq,
+        InfixOp::Ne => CmpPredicate::Ne,
+        InfixOp::Lt => CmpPredicate::Lt,
+        InfixOp::Le => CmpPredicate::Le,
+        InfixOp::Gt => CmpPredicate::Gt,
+        InfixOp::Ge => CmpPredicate::Ge,
+        _ => return None,
+    })
 }
 
 /// The op standing for the memory-family `instruction`, its result typed

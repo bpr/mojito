@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3097**.
+Next free ID: **R3098**.
 
 ## Ordered Work
 
@@ -922,25 +922,6 @@ MIR's shape differs from upstream's, a dialect session carries the
 difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
-
-- [ ] **R3056 MIR's scalar ops have no dialect ops**
-
-  With the four families before it, the scalar family completes 322
-  fixtures, the first the round trip covers whole.
-  - `pop` (60719 in 2082 fixtures) is one `pop` op per `PopOp`, named
-    after it. The census lists 19 in use, led by `pop.string.size`,
-    `pop.string.address`, and `pop.offset`.
-  - `binary` (75380 in 1721) and `unary` (6895 in 1053) are one `pop` op
-    per operator (`pop.add`, `pop.cmp`, `pop.xor`, ...). A resolved one,
-    a dunder call, is a `kgen.call` instead.
-  - `builtin.cast` (12092 in 1458) is `pop.cast_to_builtin` or
-    `pop.cast_from_builtin`, and `select` (813 in 375) is `pop.select`.
-  - Each op gets malformed-op diagnostic tests.
-  - A resolved operator crosses as R3052's `kgen.call`
-    (`crates/mojito-dialect/src/kgen/call.rs`). The corpus spells no
-    raising unary or binary, so neither op needs a raise edge.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3057 MIR's lifecycle ops have no dialect ops**
 
@@ -13130,6 +13111,10 @@ follow-ups the landed producer stages filed come last.
     fixtures) yields a `Bool` register, which
     `kgen.is_run_in_comptime_interpreter` accepts through `is_condition`
     where upstream yields a `BoolScalar` (`dialect_census --calls`).
+  - Probe: 15,047 compares in 1,081 fixtures yield a `Bool` register,
+    50 of them comparing two `Bool`s, which `pop.cmp` accepts as a gap
+    where upstream compares `!kgen.scalar<bool>` lanes into one
+    (`dialect_census --calls`, R3056).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -13242,6 +13227,11 @@ follow-ups the landed producer stages filed come last.
   carries as `mojito.call_method`.
   - Probe: 23,628 `call.method`s in 1,460 fixtures resolve to a
     trait-dispatch symbol (`dialect_census --calls`).
+  - Probe: 9 resolved `binary`s in 5 fixtures, such as
+    `reflected_comparisons.mojo`, resolve to a
+    `__trait_dispatch.__lt__…` or `__gt__…` symbol no generator defines,
+    so the dialect carries them as the `mojito.operator_call` gap, not a
+    `kgen.call` (R3056).
   - Lever: once every dispatch call binds its requirement, emit the
     witness lookup and a parameter call, and give the dialect
     `kgen.call_param` and `#kgen.get_witness`.
@@ -13329,6 +13319,8 @@ follow-ups the landed producer stages filed come last.
   - Probe: 5,895 `Const::Param`s of a constant node in 1,166 fixtures,
     and 12 function instances with a receiver in 3 (`dialect_census
     --calls`).
+  - Probe: a `fastmathFlags` records its `Const` form the same way, in
+    `mojito_fastmath_form` (23 in the corpus, R3056).
   - Lever: normalize each constant to its value's one spelling where
     lowering builds it, then drop `mojito.const_form`.
   - Found while landing R3053 (2026-12-11).
@@ -13374,6 +13366,9 @@ follow-ups the landed producer stages filed come last.
   - Probe: `Pointer.unsafe_bitcast`'s package body bitcasts one `Pointer`
     to another, which `pop.pointer_bitcast` accepts as a gap. No
     fixture's own body holds one.
+  - Probe: 25,455 `pop.string.address`es in 2,081 fixtures yield a
+    `Pointer` of `UInt8`, which `pop.string_address` accepts as a gap
+    where upstream yields a `!kgen.pointer` of `si8` (R3056).
   - Lever: lower each conversion to or from a `Pointer` as R3055's
     `kgen.struct.extract` or `kgen.struct.create` of its one field, and
     load through the extracted address.
@@ -13413,6 +13408,21 @@ follow-ups the landed producer stages filed come last.
   - Found while landing R3054 (2026-12-11).
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R3097 MIR's `not` is a built-in unary over `Bool`, where upstream
+  calls `Bool.__invert__`**
+
+  Upstream's `not x` calls `Bool.__invert__`, whose body is `pop.simd.xor`
+  of the value's lanes with `true`. MIR's `unary not` negates a `Bool`
+  register directly, so the dialect carries it as the `mojito.not` gap.
+  - Probe: 6,837 `unary not`s in 1,035 fixtures, every one over a `Bool`
+    (`dialect_census --calls`).
+  - Lever: lower `not` as the call of `Bool.__invert__`, or once R3079
+    lowers conditions to their lanes, as `pop.simd.xor` with `true`, then
+    drop `mojito.not`.
+  - Found while landing R3056 (2026-12-11).
+  - Depends on R3079.
+  - Model: Opus, Not Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*
 

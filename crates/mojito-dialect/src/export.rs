@@ -24,6 +24,11 @@
 //!
 //! An aggregate op's one result defines its register; a
 //! `mojito.closure_make`'s operands are its captured addresses.
+//!
+//! A scalar op's one result defines its register: a `pop` or `index` op of
+//! an operator is a `binary` or `unary`, any other the `pop` instruction
+//! of its name, and an `index.cmp` of an unsigned predicate the `pop`
+//! compare of it.
 
 use std::collections::HashMap;
 
@@ -42,6 +47,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_mir::mir::link::ImportedDeclarations;
@@ -50,6 +56,7 @@ use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
     MirInstr, MirProgram, MirTerm, Raises, Reg, SpanTable,
 };
+use mojito_types::mlir::{CmpPredicate, PopOp};
 use mojito_types::param_expr::{ParamContext, ParamId};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
@@ -58,6 +65,10 @@ use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
     ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp, MatchNextOp,
     MatchOp, ReturnOp, UnreachableOp, YieldOp, is_unreachable_block, label, loop_label,
+};
+use crate::index::{
+    AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
+    MulOp as IndexMulOp, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
 use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
@@ -88,10 +99,17 @@ use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::memory::PointerConvertOp;
+use crate::mojito::scalar::{NotOp, OperatorCallOp};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
 };
 use crate::pop::memory::{ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocationOp, StoreOp};
+use crate::pop::scalar::{
+    AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
+    DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PointerToIndexOp,
+    RemOp, RoundOp, SelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp, StringAddressOp,
+    StringSizeOp, SubOp, TruncOp, fastmath,
+};
 use crate::types::{export_ty_args, export_type, read};
 
 /// The packages a module's link dependencies name, by symbol.
@@ -495,6 +513,9 @@ impl BodyExport<'_> {
         if let Some(aggregate) = self.aggregate_instruction(op, &results)? {
             return Ok(aggregate);
         }
+        if let Some(scalar) = self.scalar_instruction(op, &results)? {
+            return Ok(scalar);
+        }
         input_err_noloc!(
             "`{}` holds a `{}` op, which no MIR instruction stands for",
             self.name,
@@ -836,6 +857,93 @@ impl BodyExport<'_> {
         }))
     }
 
+    /// The scalar-family instruction `op` stands for, with `results`;
+    /// `None` when `op` is no scalar op.
+    fn scalar_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let Some(form) = scalar_form(ctx, op) else {
+            return Ok(None);
+        };
+        let shape = || {
+            pliron::input_error_noloc!(
+                "a `{}` of `{}` holds the operands and results its op names",
+                Operation::get_opid(op, ctx),
+                self.name
+            )
+        };
+        let [dest] = results else {
+            return Err(shape());
+        };
+        let dest = *dest;
+        let operands = self.operands(op)?;
+        let fastmath = fastmath(ctx, op)
+            .map(|flags| export_constant(ctx, self.params, &flags))
+            .transpose()?;
+        Ok(Some(match (form, operands.as_slice()) {
+            (ScalarForm::Binary(op), [a, b]) => MirInstr::BinOp {
+                op,
+                dest,
+                a: *a,
+                b: *b,
+                resolved: None,
+                raises: None,
+                refined_bound: None,
+                fastmath,
+            },
+            (ScalarForm::Operator, [a, b]) => {
+                let gap = Operation::get_op::<OperatorCallOp>(op, ctx)
+                    .and_then(|call| call.gap(ctx))
+                    .ok_or_else(|| {
+                        pliron::input_error_noloc!(
+                            "a `mojito.operator_call` carries its `mojito_operator_call`"
+                        )
+                    })?;
+                let Some(operator) = InfixOp::ALL
+                    .into_iter()
+                    .find(|operator| operator.symbol() == gap.operator)
+                else {
+                    return input_err_noloc!(
+                        "a `mojito.operator_call` names no binary operator `{}`",
+                        gap.operator
+                    );
+                };
+                MirInstr::BinOp {
+                    op: operator,
+                    dest,
+                    a: *a,
+                    b: *b,
+                    resolved: Some(SymbolRef::new(gap.resolved)),
+                    raises: None,
+                    refined_bound: gap.refined_bound.export(),
+                    fastmath: None,
+                }
+            }
+            (ScalarForm::Unary(op), [a]) => MirInstr::UnOp {
+                op,
+                dest,
+                a: *a,
+                raises: None,
+            },
+            (ScalarForm::Pop(op), operands) => MirInstr::Pop {
+                dest,
+                op,
+                operands: operands.to_vec(),
+                fastmath,
+            },
+            (ScalarForm::BuiltinCast, [value]) => MirInstr::BuiltinCast {
+                dest,
+                value: *value,
+            },
+            (ScalarForm::Select, [condition, on_true, on_false]) => MirInstr::Select {
+                dest,
+                condition: *condition,
+                on_true: *on_true,
+                on_false: *on_false,
+            },
+            _ => return Err(shape()),
+        }))
+    }
+
     /// A call op's split operands, which must be well formed.
     fn call_operands(&self, operands: Option<CallOperands>) -> Result<CallOperands> {
         operands.map_or_else(
@@ -1052,5 +1160,90 @@ fn param_id(id: &PayloadParamId) -> ParamId {
     ParamId {
         owner: id.owner.as_str().into(),
         slot: id.slot as usize,
+    }
+}
+
+/// The MIR instruction a scalar op stands for.
+#[derive(Debug, Clone, Copy)]
+enum ScalarForm {
+    Binary(InfixOp),
+    Operator,
+    Unary(PrefixOp),
+    Pop(PopOp),
+    BuiltinCast,
+    Select,
+}
+
+/// The form of the scalar op `op`; `None` when `op` is none, or a compare
+/// without its predicate.
+fn scalar_form(ctx: &Context, op: Ptr<Operation>) -> Option<ScalarForm> {
+    macro_rules! first_of {
+        ($($ty:ty => $form:expr),* $(,)?) => {
+            $(if Operation::is_op::<$ty>(op, ctx) {
+                return Some($form);
+            })*
+        };
+    }
+    first_of!(
+        AddOp => ScalarForm::Binary(InfixOp::Add),
+        SubOp => ScalarForm::Binary(InfixOp::Sub),
+        MulOp => ScalarForm::Binary(InfixOp::Mul),
+        DivOp => ScalarForm::Binary(InfixOp::Div),
+        FloorDivOp => ScalarForm::Binary(InfixOp::FloorDiv),
+        ShlOp => ScalarForm::Binary(InfixOp::Shl),
+        ShrOp => ScalarForm::Binary(InfixOp::Shr),
+        SimdAndOp => ScalarForm::Binary(InfixOp::BitAnd),
+        SimdOrOp => ScalarForm::Binary(InfixOp::BitOr),
+        SimdXorOp => ScalarForm::Binary(InfixOp::BitXor),
+        IndexAddOp => ScalarForm::Binary(InfixOp::Add),
+        IndexSubOp => ScalarForm::Binary(InfixOp::Sub),
+        IndexMulOp => ScalarForm::Binary(InfixOp::Mul),
+        IndexDivSOp => ScalarForm::Binary(InfixOp::Div),
+        IndexAndOp => ScalarForm::Binary(InfixOp::BitAnd),
+        IndexShrSOp => ScalarForm::Binary(InfixOp::Shr),
+        OperatorCallOp => ScalarForm::Operator,
+        NegOp => ScalarForm::Unary(PrefixOp::Neg),
+        NotOp => ScalarForm::Unary(PrefixOp::Not),
+        RemOp => ScalarForm::Pop(PopOp::Rem),
+        AbsOp => ScalarForm::Pop(PopOp::Abs),
+        RoundOp => ScalarForm::Pop(PopOp::Round),
+        FloorOp => ScalarForm::Pop(PopOp::Floor),
+        CeilOp => ScalarForm::Pop(PopOp::Ceil),
+        TruncOp => ScalarForm::Pop(PopOp::Trunc),
+        FmaOp => ScalarForm::Pop(PopOp::Fma),
+        MaxOp => ScalarForm::Pop(PopOp::Max),
+        MinOp => ScalarForm::Pop(PopOp::Min),
+        StringSizeOp => ScalarForm::Pop(PopOp::StringSize),
+        StringAddressOp => ScalarForm::Pop(PopOp::StringAddress),
+        DTypeToUi8Op => ScalarForm::Pop(PopOp::DtypeToUi8),
+        DTypeFromUi8Op => ScalarForm::Pop(PopOp::DtypeFromUi8),
+        PointerToIndexOp => ScalarForm::Pop(PopOp::PointerToIndex),
+        OffsetOp => ScalarForm::Pop(PopOp::Offset),
+        CastToBuiltinOp => ScalarForm::BuiltinCast,
+        CastFromBuiltinOp => ScalarForm::BuiltinCast,
+        SelectOp => ScalarForm::Select,
+    );
+    if let Some(compare) = Operation::get_op::<CmpOp>(op, ctx) {
+        let predicate = compare.predicate(ctx)?.export();
+        return Some(compare_form(predicate));
+    }
+    let compare = Operation::get_op::<IndexCmpOp>(op, ctx)?;
+    Some(compare_form(compare.predicate(ctx)?.export()))
+}
+
+/// The instruction computing a compare under `predicate`: the infix
+/// compare, or the `pop` unsigned compare.
+const fn compare_form(predicate: CmpPredicate) -> ScalarForm {
+    match predicate {
+        CmpPredicate::Eq => ScalarForm::Binary(InfixOp::Eq),
+        CmpPredicate::Ne => ScalarForm::Binary(InfixOp::Ne),
+        CmpPredicate::Lt => ScalarForm::Binary(InfixOp::Lt),
+        CmpPredicate::Le => ScalarForm::Binary(InfixOp::Le),
+        CmpPredicate::Gt => ScalarForm::Binary(InfixOp::Gt),
+        CmpPredicate::Ge => ScalarForm::Binary(InfixOp::Ge),
+        CmpPredicate::Ult => ScalarForm::Pop(PopOp::Ult),
+        CmpPredicate::Ule => ScalarForm::Pop(PopOp::Ule),
+        CmpPredicate::Ugt => ScalarForm::Pop(PopOp::Ugt),
+        CmpPredicate::Uge => ScalarForm::Pop(PopOp::Uge),
     }
 }

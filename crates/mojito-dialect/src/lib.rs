@@ -1,6 +1,6 @@
 //! Pliron dialects shaped like upstream Mojo's `hlcf`, `kgen`, `lit`, `pop`,
-//! and `interp`, plus a `mojito` dialect for the MIR forms no upstream op
-//! names.
+//! and `interp`, with MLIR's `index`, plus a `mojito` dialect for the MIR
+//! forms no upstream op names.
 //! They are step 2 of `docs/pliron-future.md`: a shadow beside
 //! `CompiledProgram::elaborated_mir`, checked by round trip, and the one
 //! migration bridge `docs/architecture.md` admits as a second MIR operation
@@ -19,7 +19,10 @@
 //! ([`kgen::constant`], [`mojito::constant`]), and its memory instructions
 //! `pop`, `kgen`, and `lit` memory ops ([`pop::memory`], [`kgen::memory`],
 //! [`lit::pointer`], [`mojito::memory`]) declaring their core rows' effects
-//! ([`effects`]), with MIR spans as locations ([`location`]).
+//! ([`effects`]), its aggregate instructions `kgen` struct ops
+//! ([`kgen::aggregate`], [`mojito::aggregate`]), and its scalar
+//! instructions `pop` and `index` ops ([`pop::scalar`], [`index`],
+//! [`mojito::scalar`]), with MIR spans as locations ([`location`]).
 //! The closed registry ([`inventory`]) refuses every form no op holds yet
 //! by name, and [`round_trip`] checks a program by decision 6.
 //!
@@ -30,6 +33,7 @@ pub mod effects;
 pub mod export;
 pub mod hlcf;
 pub mod import;
+pub mod index;
 pub mod interp;
 pub mod inventory;
 pub mod kgen;
@@ -60,6 +64,9 @@ pub const LIT: &str = "lit";
 /// Upstream's primitive operations: scalars, SIMD, memory (`pop.load`,
 /// `pop.select`, `pop.stack_allocation`).
 pub const POP: &str = "pop";
+/// MLIR's ops over the builtin `index` type, which upstream's library
+/// spells (`index.add`, `index.cmp`).
+pub const INDEX: &str = "index";
 /// Upstream's compile-time interpreter: the attributes of its memory model
 /// (`#interp.uninitmem`).
 pub const INTERP: &str = "interp";
@@ -68,7 +75,7 @@ pub const INTERP: &str = "interp";
 pub const MOJITO: &str = "mojito";
 
 /// Every dialect `register` adds, in registration order.
-pub const DIALECTS: [&str; 6] = [HLCF, KGEN, LIT, POP, INTERP, MOJITO];
+pub const DIALECTS: [&str; 7] = [HLCF, KGEN, LIT, POP, INDEX, INTERP, MOJITO];
 
 /// Register every dialect in `DIALECTS` with `ctx`. Registering again is a
 /// no-op, as Pliron's `Dialect::register` is.

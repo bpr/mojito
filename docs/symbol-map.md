@@ -2697,7 +2697,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `mojito::dialect`; LLVM-free) owns the Pliron dialects shaped like
   upstream's, the step 2 shadow beside `CompiledProgram::elaborated_mir`
   (`docs/notes/hlcf-dialect.md`): `register` adds the `hlcf`, `kgen`, `lit`,
-  `pop`, `interp`, and `mojito` dialects (`DIALECTS`, one `&str` constant each) to a
+  `pop`, `index`, `interp`, and `mojito` dialects (`DIALECTS`, one `&str` constant each) to a
   Pliron `Context`, and the crate re-exports `pliron`.
   `kgen::param::{ParamAttr, ParamPayload, ParamKey, PayloadNode,
   import_param, export_param}` is the uniqued `kgen.param_expr` attribute a
@@ -2799,6 +2799,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `mojito::aggregate::{FieldGetOp, ClosureMakeOp}` gaps
   (`mojito.field_get`, `mojito.closure_make`); a closure's function is a
   symbol use `kgen::call::verify_symbol_uses` checks.
+  A body's scalar ops are `pop::scalar` (the lane ops `AddOp` through
+  `TruncOp`, `CmpOp` with `CmpPredAttr`, `SelectOp`, `CastToBuiltinOp`,
+  `CastFromBuiltinOp`, `StringSizeOp`, `StringAddressOp`,
+  `DTypeToUi8Op`, `DTypeFromUi8Op`, `PointerToIndexOp`, `OffsetOp`; the
+  `ScalarEffects` interface and the `fastmath`/`set_fastmath`,
+  `simd_lanes`, `builtin_of`, and `index_scalar` helpers), MLIR's `index`
+  dialect in `index` (`AddOp`, `SubOp`, `MulOp`, `DivSOp`, `AndOp`,
+  `ShrSOp`, `CmpOp` with `CmpPredicateAttr`), and the
+  `mojito::scalar::{NotOp, OperatorCallOp, OperatorCallAttr}` gaps
+  (`mojito.not`, `mojito.operator_call`).
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,

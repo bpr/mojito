@@ -56,11 +56,11 @@
 //!
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
-//! constant ops, memory ops, and aggregate ops, every register another
+//! constant ops, memory ops, aggregate ops, and scalar ops, every register another
 //! instruction defines made an entry register) through
 //! `mojito_dialect::round_trip`, with the program's declarations. It counts
-//! each outcome per body and per call, constant, memory, and aggregate
-//! mnemonic, labels a verifier finding by
+//! each outcome per body and per call, constant, memory, aggregate, and
+//! scalar mnemonic, labels a verifier finding by
 //! its reason, keeps the first failures, and counts the call
 //! fields the call ops carry: callee origins, raise edges, compile-time
 //! registers, method-call resolution, and each `call`'s operands and
@@ -72,7 +72,9 @@
 //! `!lit.ref` or a `Pointer`, element types alike only once origins
 //! erase, and the `pointer.convert` and `pointer.bitcast` shapes, and the
 //! aggregate forms: what a `struct.create` builds, a `field.get` reads,
-//! a `struct.extract`'s index spells, and a `closure.make` captures.
+//! a `struct.extract`'s index spells, and a `closure.make` captures, and
+//! the scalar forms: each operator's operand and result kinds, whether a
+//! method resolves it, and its fast-math flags.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -245,8 +247,15 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The families every fixture has since R3049 and R3052–R3055 landed.
-const BASELINE: &[&str] = &["region", "calls", "constants", "memory", "aggregates"];
+/// The families every fixture has since R3049 and R3052–R3056 landed.
+const BASELINE: &[&str] = &[
+    "region",
+    "calls",
+    "constants",
+    "memory",
+    "aggregates",
+    "scalar",
+];
 
 const CATEGORIES: &[(&str, &str)] = &[
     ("instr", "Instructions"),
@@ -1083,6 +1092,10 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
                 NONE
             },
         );
+        round_trip_table(&mut text, &counted, "scalar_facts", "Scalar forms", |_| {
+            const NONE: &Vec<String> = &Vec::new();
+            NONE
+        });
         round_trip_table(
             &mut text,
             &counted,
@@ -2212,6 +2225,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     count_constant_facts(census, program);
     count_memory_facts(census, program);
     count_aggregate_facts(census, program);
+    count_scalar_facts(census, program);
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
@@ -2252,7 +2266,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
             let mnemonic = instruction_mnemonic(instruction);
             if matches!(
                 family_of(mnemonic),
-                "calls" | "constants" | "memory" | "aggregates"
+                "calls" | "constants" | "memory" | "aggregates" | "scalar"
             ) {
                 census.add("call_round_trip", format!("{label}: {mnemonic}"));
             }
@@ -2462,6 +2476,104 @@ fn count_aggregate_facts(census: &mut Census, program: &MirProgram) {
                 _ => continue,
             };
             census.add("aggregate_facts", fact);
+        }
+    }
+}
+
+/// Count the shapes of `program`'s scalar ops: each operator's operand
+/// and result kinds, whether a checker-selected method resolves it, and
+/// its fast-math flags; a `builtin.cast`'s direction, and a `select`'s
+/// operands.
+#[cfg(feature = "pliron-dialect")]
+fn count_scalar_facts(census: &mut Census, program: &MirProgram) {
+    use mojito::types::{SimdDtype, SimdWidth};
+
+    let kind = |ty: Option<&Ty>| -> String {
+        let Some(ty) = ty else {
+            return "untyped".to_string();
+        };
+        match ty.kind() {
+            TyKind::KgenSimd { dtype, width } => {
+                let dtype = match dtype {
+                    SimdDtype::Known(dtype) => format!("{dtype:?}").to_lowercase(),
+                    SimdDtype::Expr(_) => "param".to_string(),
+                };
+                match width {
+                    SimdWidth::Known(1) => format!("scalar<{dtype}>"),
+                    SimdWidth::Known(_) => format!("simd<N, {dtype}>"),
+                    SimdWidth::Expr(_) => format!("simd<param, {dtype}>"),
+                }
+            }
+            TyKind::Index => "index".to_string(),
+            TyKind::I1 => "i1".to_string(),
+            TyKind::Ui8 => "ui8".to_string(),
+            TyKind::KgenString => "!kgen.string".to_string(),
+            TyKind::KgenDtype => "!kgen.dtype".to_string(),
+            TyKind::KgenPointer { .. } => "!kgen.pointer".to_string(),
+            TyKind::Struct(symbol, _) => format!("struct {}", symbol.as_str()),
+            TyKind::Param { .. } => "!kgen.param".to_string(),
+            other => variant_name(other),
+        }
+    };
+    for (_, function) in &program.functions {
+        let ty = |reg: &Reg| kind(function.reg_types.get(&reg.0));
+        for instruction in mojito::mir::nested_instructions(&function.body) {
+            let fact = match instruction {
+                MirInstr::BinOp {
+                    op,
+                    dest,
+                    a,
+                    b,
+                    resolved,
+                    raises,
+                    refined_bound,
+                    fastmath,
+                } => format!(
+                    "binary {op:?}{}{}{}{} over {}, {} -> {}",
+                    if resolved.is_some() { " resolved" } else { "" },
+                    if raises.is_some() { " raising" } else { "" },
+                    if refined_bound.is_some() {
+                        " refined"
+                    } else {
+                        ""
+                    },
+                    if fastmath.is_some() { " fastmath" } else { "" },
+                    ty(a),
+                    ty(b),
+                    ty(dest)
+                ),
+                MirInstr::UnOp {
+                    op,
+                    dest,
+                    a,
+                    raises,
+                } => format!(
+                    "unary {op:?}{} over {} -> {}",
+                    if raises.is_some() { " raising" } else { "" },
+                    ty(a),
+                    ty(dest)
+                ),
+                MirInstr::Pop {
+                    dest,
+                    op,
+                    operands,
+                    fastmath,
+                } => format!(
+                    "pop {}{} over {} -> {}",
+                    op.mnemonic(),
+                    if fastmath.is_some() { " fastmath" } else { "" },
+                    operands.iter().map(&ty).collect::<Vec<_>>().join(", "),
+                    ty(dest)
+                ),
+                MirInstr::BuiltinCast { dest, value } => {
+                    format!("builtin.cast {} -> {}", ty(value), ty(dest))
+                }
+                MirInstr::Select {
+                    dest, condition, ..
+                } => format!("select on {} of {}", ty(condition), ty(dest)),
+                _ => continue,
+            };
+            census.add("scalar_facts", fact);
         }
     }
 }
