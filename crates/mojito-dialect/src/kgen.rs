@@ -12,6 +12,7 @@
 //! names its imported package ([`module`]). A struct's conformance tables
 //! are `kgen.conformance` and `kgen.witness` ([`conformance`]).
 
+pub mod call;
 pub mod conformance;
 pub mod constant;
 pub mod decl;

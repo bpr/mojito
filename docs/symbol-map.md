@@ -2760,6 +2760,18 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `TraitDeclaration` to and from its `lit.trait_decl`, its parents a
   `kgen::conformance::TraitSymbolsAttr` and each requirement a bodiless
   `lit.fn` over the signature `kgen::decl` builds.
+  A body's calls are `kgen::call::{CallOp, CallIndirectOp}` (`kgen.call`,
+  `kgen.call_indirect`), the first naming its callee by
+  `kgen::call::FuncSymbolAttr` (`kgen.func_symbol`, typed by the callee's
+  declared `!kgen.generator`), and `mojito::call::CallMethodOp`
+  (`mojito.call_method`); `kgen::call::CallOpInterface` is upstream's
+  `KGEN_CallOpInterface`, `kgen::call::RaiseEdgeInterface` splits a
+  call's operands (`CallOperands`) and ports MIR's `verify_error_region`,
+  and `kgen::call::verify_symbol_uses`, which `round_trip` runs after the
+  op verifiers, checks each `kgen.call`'s callee against the module's
+  generators. `mojito::call::{CallAttr, CallIndirectAttr, MethodCallAttr,
+  PayloadParamArg, import_param_args, export_param_args}` hold what a call
+  keeps beyond upstream's slots.
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,
@@ -2768,14 +2780,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   arguments_location, argument_spans}` maps MIR spans to and from
   locations, `inventory::{instruction_family, terminator_family, Family,
   DIALECT_OPS, instruction_refusal, terminator_refusal}` is the closed
-  registry with its named refusals, and `round_trip::{round_trip,
+  registry with its named refusals, `inventory::registered_part` cuts a
+  body to the forms with ops, and `round_trip::{round_trip,
   RoundTrip, RoundTripError}` is decision 6's driver.
   `CompiledProgram::source_point` places a span for the locations. The
   `dialect` track of `docs/roadmap.md` stages the remaining ops;
   `examples/dialect_census.rs --params --types --decls --round-trip`
   round-trips the corpus's parameter expressions, types, declarations,
   body headers, and programs through them, `--regions` checks every
-  region edge's types by identity, and `tests/dialect_test.rs`
+  region edge's types by identity, `--calls` round-trips every body's
+  registered part, and `tests/dialect_test.rs`
   (feature `pliron-dialect`) pins the whole-program round trip.
 - `machine/` owns the register VM, `backend::VmBackend`
   (`docs/vm-memory-plan.md`): concrete MIR over an emulated byte address

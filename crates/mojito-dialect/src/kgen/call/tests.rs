@@ -1,0 +1,915 @@
+//! The call ops: hand-built MIR bodies MIR's verifier accepts round-trip,
+//! each malformed op is refused with its diagnostic, and each shape export
+//! would not give back is refused on import.
+
+use pliron::attribute::AttrObj;
+use pliron::builtin::attributes::StringAttr;
+use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+use pliron::builtin::ops::ModuleOp;
+use pliron::context::{Context, Ptr};
+use pliron::linked_list::ContainsLinkedList;
+use pliron::op::Op;
+use pliron::operation::{Operation, verify_operation};
+use pliron::printable::Printable;
+use pliron::r#type::Typed;
+use pliron::uniqued_any::Uniqued;
+
+use mojito_checked::checked::CheckedResultAdapter;
+use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
+use mojito_mir::mir::{
+    ErrorSlot, FuncRef, MirBlock, MirCaptureAccess, MirFunction, MirInstr, MirParamArg, MirProgram,
+    MirRefinedBound, MirResultAdapter, MirTerm, Raises, Reg,
+};
+use mojito_types::ct::CtValue;
+use mojito_types::origin::{CallableEnvironment, CaptureAccess, Mutability, Origin, RefTy};
+use mojito_types::param_expr::{ParamContext, ParamId};
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::{
+    AddressSpaceSlot, FuncTy, GenericFuncTy, ParamDecl, TransferSet, Ty, TyArg, TyKind,
+};
+
+use super::{
+    ATTR_KEY_CALLEE, CallIndirectOp, CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface,
+    verify_symbol_uses,
+};
+use crate::import::import_program;
+use crate::kgen::ops::ExternGeneratorOp;
+use crate::kgen::pog::OptionalNumber;
+use crate::lit::origin::OriginPayload;
+use crate::mojito::OptionalName;
+use crate::mojito::call::{
+    ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_METHOD_CALL, CallAttr, CallMethodOp, MethodCallAttr,
+    OptionalParam, PayloadParamArg, PayloadResultAdapter,
+};
+use crate::round_trip::{RoundTripError, round_trip};
+use crate::types::{PayloadOriginKind, PayloadTyArg, import_type};
+
+/// A declaration of `name(params) -> ret`, its parameters named `x0`, ….
+fn declaration(name: &str, params: &[Ty], ret: Ty) -> FunctionDeclaration {
+    let count = params.len();
+    FunctionDeclaration {
+        lowered_name: name.to_string(),
+        param_names: (0..count).map(|index| format!("x{index}")).collect(),
+        param_types: params.to_vec(),
+        required: vec![true; count],
+        defaults: vec![None; count],
+        variadic: None,
+        variadic_convention: None,
+        variadic_index: None,
+        kw_variadic: None,
+        kw_variadic_convention: None,
+        kw_variadic_index: None,
+        positional_only: None,
+        keyword_only: None,
+        param_decls: Vec::new(),
+        has_receiver: false,
+        receiver_convention: None,
+        param_conventions: vec![None; count],
+        ret_ty: ret,
+        returns_reference: false,
+        raises: false,
+        error_ty: None,
+        ref_params: vec![false; count],
+        param_writes: vec![false; count],
+        reference_binders: Vec::new(),
+        availability: Vec::new(),
+        enclosing: None,
+        region_binders: Vec::new(),
+        inline: InlineLevel::Automatic,
+        provenance: FunctionProvenance::default(),
+    }
+}
+
+/// The value parameter `n: Int` of `owner`.
+fn value_param(owner: &str) -> ParamDecl {
+    ParamDecl::Value {
+        id: ParamId::new(owner, 0),
+        name: "n".into(),
+        ty: Ty::int(),
+        default: None,
+        callable_default: None,
+        infer_only: false,
+        keyword_only: false,
+        variadic: false,
+        constraints: Vec::new(),
+    }
+}
+
+fn three() -> TyArg {
+    TyArg::Val(
+        ParamContext::detached()
+            .constant(CtValue::Int(3))
+            .expect("a constant"),
+    )
+}
+
+fn func_ty(params: Vec<Ty>, ret: Ty) -> FuncTy {
+    let count = params.len();
+    FuncTy {
+        environment: CallableEnvironment::default(),
+        params,
+        names: vec![String::new(); count],
+        ret,
+        required: vec![true; count],
+        variadic: None,
+        kw_variadic: None,
+        positional_only: None,
+        keyword_only: None,
+        raises: false,
+        error: None,
+        conventions: vec![None; count],
+        ref_params: vec![None; count],
+        ref_return: None,
+        transfers: TransferSet::default(),
+    }
+}
+
+/// The body `f` with entry registers `entry` and other registers
+/// `defined`, each with its type, holding `instrs` and `term`.
+fn body(
+    entry: &[(u32, Ty)],
+    defined: &[(u32, Ty)],
+    instrs: Vec<MirInstr>,
+    term: MirTerm,
+) -> MirFunction {
+    let count = entry.len();
+    let mut function = MirFunction {
+        body: MirBlock { instrs, term },
+        n_regs: entry
+            .iter()
+            .chain(defined)
+            .map(|(reg, _)| reg + 1)
+            .max()
+            .unwrap_or_default(),
+        n_params: count,
+        entry_regs: entry.iter().map(|(reg, _)| Reg(*reg)).collect(),
+        param_types: entry.iter().map(|(_, ty)| ty.clone()).collect(),
+        owned_params: vec![false; count],
+        deinit_params: vec![false; count],
+        ref_params: vec![false; count],
+        ret_ty: Some(Ty::int()),
+        ..MirFunction::default()
+    };
+    for (reg, ty) in entry.iter().chain(defined) {
+        function.reg_types.insert(*reg, ty.clone());
+    }
+    function
+}
+
+/// `function` as the program's body `f`, beside `callees`.
+fn program(function: MirFunction, callees: Vec<FunctionDeclaration>) -> MirProgram {
+    let mut program = MirProgram {
+        functions: vec![("f".into(), function)],
+        declarations: mojito_mir::mir::MirDeclarations::default(),
+        invariant_errors: Vec::new(),
+    };
+    program.declarations.functions = callees;
+    program
+}
+
+fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {
+    None
+}
+
+/// Round-trip a program MIR's verifier accepts, and count its ops.
+fn crosses(program: &MirProgram) -> usize {
+    assert_eq!(
+        mojito_mir::mir::verify::verify(program),
+        Vec::<String>::new()
+    );
+    round_trip(program, &unplaced, &|_| None)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .ops
+}
+
+/// The import refusal of `program`, which must hold `expected`.
+fn refused(program: &MirProgram, expected: &str) {
+    let error = round_trip(program, &unplaced, &|_| None).unwrap_err();
+    let RoundTripError::Refused(message) = &error else {
+        panic!("expected a refusal `{expected}`, got {error}");
+    };
+    assert!(message.contains(expected), "`{expected}` not in {message}");
+}
+
+/// `program` imported into a fresh context, unverified.
+fn module(program: &MirProgram) -> (Context, ModuleOp) {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).unwrap();
+    let module = import_program(&mut ctx, program, &unplaced).unwrap();
+    (ctx, module)
+}
+
+/// The first op of `T` beneath `op`.
+fn first<T: Op>(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>> {
+    if Operation::is_op::<T>(op, ctx) {
+        return Some(op);
+    }
+    op.deref(ctx).regions().find_map(|region| {
+        region.deref(ctx).iter(ctx).find_map(|block| {
+            block
+                .deref(ctx)
+                .iter(ctx)
+                .find_map(|inner| first::<T>(ctx, inner))
+        })
+    })
+}
+
+/// The verifier's finding on `module`, which must hold `expected`.
+fn invalid(ctx: &Context, module: ModuleOp, expected: &str) {
+    let error = verify_operation(module.get_operation(), ctx)
+        .and_then(|()| verify_symbol_uses(ctx, module))
+        .unwrap_err();
+    let message = error.disp(ctx).to_string();
+    assert!(message.contains(expected), "`{expected}` not in {message}");
+}
+
+fn call(dest: u32, callee: &str, args: &[u32]) -> MirInstr {
+    MirInstr::Call {
+        dest: Reg(dest),
+        func: FuncRef::named(callee),
+        raises: None,
+        args: args.iter().copied().map(Reg).collect(),
+        capture_accesses: Vec::new(),
+        param_arg_regs: Vec::new(),
+        receiver: None,
+        instantiated_args: Vec::new(),
+        spread: None,
+    }
+}
+
+/// `f(x) = g(x)`, with `g(x: Int) -> Int` declared.
+fn plain() -> MirProgram {
+    let function = body(
+        &[(0, Ty::int())],
+        &[(1, Ty::int())],
+        vec![call(1, "g", &[0])],
+        MirTerm::Return(Some(Reg(1))),
+    );
+    program(
+        function,
+        vec![
+            declaration("f", &[Ty::int()], Ty::int()),
+            declaration("g", &[Ty::int()], Ty::int()),
+        ],
+    )
+}
+
+/// `f(x, k) = g[n = 3](x)`, `n`'s argument carried in `%r2` and as an
+/// expression, with `g[n: Int](x: Int) -> Int` declared.
+fn generic() -> MirProgram {
+    let mut instruction = call(1, "g", &[0]);
+    if let MirInstr::Call {
+        param_arg_regs,
+        instantiated_args,
+        ..
+    } = &mut instruction
+    {
+        *instantiated_args = vec![three()];
+        let TyArg::Val(expr) = three() else {
+            unreachable!("a value argument")
+        };
+        *param_arg_regs = vec![MirParamArg {
+            name: Some("n".into()),
+            value: Some(Reg(2)),
+            expr: Some(expr),
+        }];
+    }
+    let function = body(
+        &[(0, Ty::int()), (2, Ty::int())],
+        &[(1, Ty::int())],
+        vec![instruction],
+        MirTerm::Return(Some(Reg(1))),
+    );
+    let mut g = declaration("g", &[Ty::int()], Ty::int());
+    g.param_decls = vec![value_param("g")];
+    program(
+        function,
+        vec![declaration("f", &[Ty::int(), Ty::int()], Ty::int()), g],
+    )
+}
+
+/// The error slot's type.
+fn slot_ty() -> Ty {
+    Ty::kgen_pointer(Ty::error(), AddressSpaceSlot::Known(0))
+}
+
+/// `f(x, slot) raises = h(x)`, raising into `slot` with flag `%r3`, then
+/// `after` and the error region on `%r3`, with `h(x: Int) raises -> Int`
+/// declared.
+fn raising(after: Vec<MirInstr>, slot: ErrorSlot) -> MirProgram {
+    let mut instruction = call(1, "h", &[0]);
+    if let MirInstr::Call { raises, .. } = &mut instruction {
+        *raises = Some(Raises {
+            ty: Ty::error(),
+            flag: Reg(3),
+            error: slot,
+        });
+    }
+    let region = MirInstr::If {
+        results: Vec::new(),
+        cond: Reg(3),
+        then: Box::new(MirBlock {
+            instrs: Vec::new(),
+            term: MirTerm::ErrorReturn,
+        }),
+        elifs: Vec::new(),
+        else_args: Vec::new(),
+        orelse: Box::new(MirBlock {
+            instrs: Vec::new(),
+            term: MirTerm::Yield(Vec::new()),
+        }),
+    };
+    let mut instrs = vec![instruction];
+    instrs.extend(after);
+    instrs.push(region);
+    let mut function = body(
+        &[(0, Ty::int()), (2, slot_ty())],
+        &[(1, Ty::int()), (3, Ty::bool()), (4, Ty::int())],
+        instrs,
+        MirTerm::Return(Some(Reg(1))),
+    );
+    function.raises = true;
+    function.error_ty = Some(Ty::error());
+    function.error_slot = Some(ErrorSlot::Address(Reg(2)));
+    let mut f = declaration("f", &[Ty::int(), slot_ty()], Ty::int());
+    f.raises = true;
+    f.error_ty = Some(Ty::error());
+    let mut h = declaration("h", &[Ty::int()], Ty::int());
+    h.raises = true;
+    h.error_ty = Some(Ty::error());
+    program(
+        function,
+        vec![f, h, declaration("g", &[Ty::int()], Ty::int())],
+    )
+}
+
+fn indirect(
+    callee_ty: Ty,
+    contract: Option<Ty>,
+    args: Vec<TyArg>,
+    decls: Vec<ParamDecl>,
+) -> MirProgram {
+    let instruction = MirInstr::CallIndirect {
+        dest: Reg(2),
+        callee: Reg(1),
+        resolved: None,
+        raises: None,
+        args: vec![Reg(0)],
+        capture_accesses: Vec::new(),
+        param_arg_regs: Vec::new(),
+        param_decls: decls,
+        instantiated_contract: contract,
+        instantiated_args: args,
+        spread: None,
+    };
+    let function = body(
+        &[(0, Ty::int()), (1, callee_ty.clone())],
+        &[(2, Ty::int())],
+        vec![instruction],
+        MirTerm::Return(Some(Reg(2))),
+    );
+    program(
+        function,
+        vec![declaration("f", &[Ty::int(), callee_ty], Ty::int())],
+    )
+}
+
+fn function_value() -> Ty {
+    Ty::new(TyKind::Func(Box::new(func_ty(vec![Ty::int()], Ty::int()))))
+}
+
+fn generic_value() -> Ty {
+    Ty::new(TyKind::GenericFunc(Box::new(GenericFuncTy {
+        decls: vec![value_param("$contract")],
+        func: func_ty(vec![Ty::int()], Ty::int()),
+    })))
+}
+
+fn method_call(dest: u32, method: &str, resolved: &str) -> MirInstr {
+    MirInstr::MethodCall {
+        dest: Reg(dest),
+        recv: Reg(0),
+        method: method.into(),
+        resolved: Some(SymbolRef::new(resolved)),
+        raises: None,
+        reference_result: None,
+        result_adapter: None,
+        args: Vec::new(),
+        recv_writes: true,
+        receiver_convention: None,
+        capture_accesses: Vec::new(),
+        param_arg_regs: Vec::new(),
+        param_decls: Vec::new(),
+        instantiated_args: Vec::new(),
+        spread: None,
+        refined_bound: None,
+    }
+}
+
+fn reference() -> RefTy {
+    RefTy {
+        referent: Ty::int(),
+        origin: Origin::Untracked { mutable: false },
+        mutability: Mutability::Immutable,
+        address_space: AddressSpaceSlot::Known(0),
+    }
+}
+
+/// `f(x)` calling a method of `x` for each of `instrs`' results, then
+/// returning `x`.
+fn methods(instrs: Vec<MirInstr>, defined: &[(u32, Ty)]) -> MirProgram {
+    let function = body(
+        &[(0, Ty::int())],
+        defined,
+        instrs,
+        MirTerm::Return(Some(Reg(0))),
+    );
+    program(function, vec![declaration("f", &[Ty::int()], Ty::int())])
+}
+
+/// A `refresult` call, a `__next__` through a trait-dispatch symbol with
+/// its adapter, and one with every other field set.
+fn every_method_field() -> MirProgram {
+    let mut by_reference = method_call(1, "get", "Int.get");
+    if let MirInstr::MethodCall {
+        reference_result, ..
+    } = &mut by_reference
+    {
+        *reference_result = Some(Box::new(reference()));
+    }
+    let mut next = method_call(2, "__next__", "__trait_dispatch.__next__$ov$");
+    if let MirInstr::MethodCall { result_adapter, .. } = &mut next {
+        *result_adapter = Some(Box::new(MirResultAdapter {
+            kind: CheckedResultAdapter::CopyIteratorReference,
+            constructor: Some(SymbolRef::new("Int.__copyinit__")),
+        }));
+    }
+    let mut rest = method_call(3, "put", "Int.put");
+    if let MirInstr::MethodCall {
+        recv_writes,
+        receiver_convention,
+        refined_bound,
+        param_decls,
+        instantiated_args,
+        ..
+    } = &mut rest
+    {
+        *recv_writes = false;
+        *receiver_convention = Some(mojito_ast::ast::ArgConvention::Mut);
+        *refined_bound = Some(MirRefinedBound::boxed(vec!["Copyable".into()]));
+        *param_decls = vec![value_param("Int.put")];
+        *instantiated_args = vec![three()];
+    }
+    let mut program = methods(
+        vec![by_reference, next, rest],
+        &[
+            (1, Ty::new(TyKind::Ref(reference()))),
+            (2, Ty::int()),
+            (3, Ty::int()),
+        ],
+    );
+    program
+        .declarations
+        .functions
+        .push(declaration("Int.__copyinit__", &[Ty::int()], Ty::int()));
+    program
+}
+
+#[test]
+fn a_call_round_trips() {
+    assert_eq!(
+        crosses(&plain()),
+        5,
+        "the module, two generators, a call, and a return"
+    );
+}
+
+#[test]
+fn a_call_with_a_value_and_compile_time_arguments_round_trips() {
+    crosses(&generic());
+}
+
+#[test]
+fn a_raising_call_and_its_error_region_round_trip() {
+    crosses(&raising(Vec::new(), ErrorSlot::Address(Reg(2))));
+}
+
+#[test]
+fn a_call_with_a_receiver_round_trips() {
+    let mut program = plain();
+    if let MirInstr::Call { receiver, .. } = &mut program.functions[0].1.body.instrs[0] {
+        *receiver = Some(Ty::int());
+    }
+    crosses(&program);
+}
+
+#[test]
+fn an_indirect_call_of_a_function_value_round_trips() {
+    crosses(&indirect(function_value(), None, Vec::new(), Vec::new()));
+}
+
+#[test]
+fn an_indirect_call_of_a_generic_value_round_trips() {
+    let contract = Ty::new(TyKind::Func(Box::new(func_ty(vec![Ty::int()], Ty::int()))));
+    crosses(&indirect(
+        generic_value(),
+        Some(contract),
+        vec![three()],
+        vec![value_param("$contract")],
+    ));
+}
+
+#[test]
+fn a_method_call_round_trips_every_field() {
+    crosses(&every_method_field());
+}
+
+#[test]
+fn a_module_of_call_ops_prints_and_parses() {
+    use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
+    use pliron::irfmt::parsers::spaced;
+    use pliron::parsable::parse_from_str;
+
+    for program in [
+        generic(),
+        raising(Vec::new(), ErrorSlot::Address(Reg(2))),
+        every_method_field(),
+    ] {
+        let (ctx, module) = module(&program);
+        verify_operation(module.get_operation(), &ctx).unwrap();
+        let printed = module.get_operation().disp(&ctx).to_string();
+        let mut other = Context::new();
+        crate::register(&mut other).unwrap();
+        let parsed =
+            parse_from_str(spaced(Operation::top_level_parser()), &mut other, &printed).unwrap();
+        verify_operation(parsed, &other).unwrap();
+        assert_eq!(
+            operation_hash(&other, parsed, &IGNORE_LOC_NAMES),
+            operation_hash(&ctx, module.get_operation(), &IGNORE_LOC_NAMES)
+        );
+    }
+}
+
+#[test]
+fn a_raise_edge_splits_its_operands() {
+    let (ctx, module) = module(&raising(Vec::new(), ErrorSlot::Address(Reg(2))));
+    let op = first::<CallOp>(&ctx, module.get_operation()).unwrap();
+    let call = Operation::get_op::<CallOp>(op, &ctx).unwrap();
+    let operands = call.call_operands(&ctx).unwrap();
+    assert_eq!(operands.arguments.len(), 1);
+    assert!(operands.error_slot.is_some());
+    assert_eq!(call.raise_flag(&ctx), Some(op.deref(&ctx).get_result(0)));
+    assert_eq!(call.value_result(&ctx), Some(op.deref(&ctx).get_result(1)));
+}
+
+/// The first `kgen.call` of `program` imported, with `edit` applied to it.
+fn edited_call(
+    program: &MirProgram,
+    edit: impl FnOnce(&mut Context, Ptr<Operation>),
+) -> (Context, ModuleOp) {
+    let (mut ctx, module) = module(program);
+    let op = first::<CallOp>(&ctx, module.get_operation()).unwrap();
+    edit(&mut ctx, op);
+    (ctx, module)
+}
+
+fn callee(ctx: &Context, op: Ptr<Operation>) -> FuncSymbolAttr {
+    op.deref(ctx)
+        .attributes
+        .get::<FuncSymbolAttr>(&ATTR_KEY_CALLEE)
+        .cloned()
+        .unwrap()
+}
+
+fn set_callee(ctx: &Context, op: Ptr<Operation>, callee: FuncSymbolAttr) {
+    op.deref_mut(ctx)
+        .attributes
+        .set(ATTR_KEY_CALLEE.clone(), callee);
+}
+
+#[test]
+fn a_call_without_a_function_symbol_callee_is_refused() {
+    let (ctx, module) = edited_call(&plain(), |ctx, op| {
+        let callee: AttrObj = StringAttr::new("g".into()).into();
+        op.deref_mut(ctx)
+            .attributes
+            .0
+            .insert(ATTR_KEY_CALLEE.clone(), callee);
+    });
+    invalid(&ctx, module, "requires a `kgen.func_symbol` callee");
+}
+
+#[test]
+fn a_call_short_of_its_compile_time_arguments_is_refused() {
+    let (ctx, module) = edited_call(&generic(), |ctx, op| {
+        let mut attr = callee(ctx, op);
+        attr.arguments.clear();
+        set_callee(ctx, op, attr);
+    });
+    invalid(&ctx, module, "carries 0 of its 1 compile-time arguments");
+}
+
+#[test]
+fn a_call_with_an_unbound_origin_argument_is_refused() {
+    let (ctx, module) = edited_call(&generic(), |ctx, op| {
+        let mut attr = callee(ctx, op);
+        attr.arguments = vec![PayloadTyArg::Origin {
+            origin: Uniqued::new(ctx, OriginPayload::Unbound),
+            kind: PayloadOriginKind::Origin,
+        }];
+        set_callee(ctx, op, attr);
+    });
+    invalid(&ctx, module, "a placeholder (origin_unbound)");
+}
+
+#[test]
+fn a_call_with_two_results_and_no_slot_is_refused() {
+    let mut program = plain();
+    let function = &mut program.functions[0].1;
+    function.body.instrs = vec![call(1, "k", &[])];
+    function.reg_types.insert(3, Ty::bool());
+    program
+        .declarations
+        .functions
+        .push(declaration("k", &[], Ty::int()));
+    let (mut ctx, module) = module(&program);
+    let op = first::<CallOp>(&ctx, module.get_operation()).unwrap();
+    let call = Operation::get_op::<CallOp>(op, &ctx).unwrap();
+    let int = import_type(&ctx, &Ty::int()).unwrap();
+    let bool = import_type(&ctx, &Ty::bool()).unwrap();
+    let (callee, gap) = (call.callee(&ctx).unwrap(), call.gap(&ctx).unwrap());
+    let two = CallOp::new(&mut ctx, callee, gap, Vec::new(), vec![bool, int]);
+    two.get_operation().insert_before(&ctx, op);
+    invalid(&ctx, module, "too few");
+}
+
+#[test]
+fn a_spread_past_the_arguments_is_refused() {
+    let (ctx, module) = edited_call(&plain(), |ctx, op| {
+        op.deref_mut(ctx).attributes.set(
+            ATTR_KEY_MOJITO_CALL.clone(),
+            CallAttr {
+                receiver: crate::kgen::pog::OptionalType::Absent,
+                spread: OptionalNumber::Some(5),
+                param_args: Vec::new(),
+            },
+        );
+    });
+    invalid(&ctx, module, "spreads argument 5 but passes 1 arguments");
+}
+
+#[test]
+fn a_compile_time_register_to_an_instance_is_refused() {
+    let (mut ctx, module) = module(&plain());
+    let op = first::<CallOp>(&ctx, module.get_operation()).unwrap();
+    let call = Operation::get_op::<CallOp>(op, &ctx).unwrap();
+    let argument = op.deref(&ctx).get_operand(0);
+    let int = import_type(&ctx, &Ty::int()).unwrap();
+    let gap = CallAttr {
+        receiver: crate::kgen::pog::OptionalType::Absent,
+        spread: OptionalNumber::Absent,
+        param_args: vec![PayloadParamArg {
+            name: OptionalName::Some("n".into()),
+            value: true,
+            expr: OptionalParam::Absent,
+        }],
+    };
+    let callee = call.callee(&ctx).unwrap();
+    let with_register = CallOp::new(&mut ctx, callee, gap, vec![argument, argument], vec![int]);
+    with_register.get_operation().insert_before(&ctx, op);
+    invalid(
+        &ctx,
+        module,
+        "nongeneric call carrying a compile-time value argument",
+    );
+}
+
+#[test]
+fn a_raise_flag_of_int_type_is_refused() {
+    let (ctx, module) = edited_call(
+        &raising(Vec::new(), ErrorSlot::Address(Reg(2))),
+        |ctx, op| {
+            let int = import_type(ctx, &Ty::int()).unwrap();
+            let flag = op.deref(ctx).get_result(0);
+            flag.set_type(ctx, int);
+        },
+    );
+    invalid(&ctx, module, "raise flag is typed as a condition");
+}
+
+#[test]
+fn a_raising_call_without_its_error_region_is_refused() {
+    let mut program = raising(Vec::new(), ErrorSlot::Address(Reg(2)));
+    program.functions[0].1.body.instrs.pop();
+    let (ctx, module) = module(&program);
+    invalid(&ctx, module, "has no error region on its flag");
+}
+
+#[test]
+fn a_result_read_before_the_error_region_is_refused() {
+    let (ctx, module) = module(&raising(
+        vec![call(4, "g", &[1])],
+        ErrorSlot::Address(Reg(2)),
+    ));
+    invalid(
+        &ctx,
+        module,
+        "is read before the error region decides it is defined",
+    );
+}
+
+#[test]
+fn an_indirect_call_of_an_int_is_refused() {
+    let (ctx, module) = module(&indirect(Ty::int(), None, Vec::new(), Vec::new()));
+    invalid(
+        &ctx,
+        module,
+        "`kgen.call_indirect`'s callee is a `!kgen.func`",
+    );
+}
+
+#[test]
+fn a_generic_indirect_call_without_its_contract_is_refused() {
+    let (ctx, module) = module(&indirect(
+        generic_value(),
+        None,
+        vec![three()],
+        vec![value_param("$contract")],
+    ));
+    invalid(&ctx, module, "carries its instantiated `!kgen.func`");
+}
+
+#[test]
+fn indirect_parameter_metadata_unlike_the_callee_is_refused() {
+    let contract = Ty::new(TyKind::Func(Box::new(func_ty(vec![Ty::int()], Ty::int()))));
+    let (ctx, module) = module(&indirect(
+        generic_value(),
+        Some(contract),
+        vec![three()],
+        Vec::new(),
+    ));
+    invalid(
+        &ctx,
+        module,
+        "parameter metadata does not match its callable contract",
+    );
+}
+
+#[test]
+fn an_indirect_call_keeps_its_callee_first() {
+    let (ctx, module) = module(&indirect(function_value(), None, Vec::new(), Vec::new()));
+    let op = first::<CallIndirectOp>(&ctx, module.get_operation()).unwrap();
+    let call = Operation::get_op::<CallIndirectOp>(op, &ctx).unwrap();
+    let operands = call.call_operands(&ctx).unwrap();
+    assert_eq!(operands.leading, Some(op.deref(&ctx).get_operand(0)));
+    assert_eq!(operands.arguments, vec![op.deref(&ctx).get_operand(1)]);
+}
+
+/// The first `mojito.call_method` of `program` imported, its gap edited.
+fn edited_method(
+    program: &MirProgram,
+    edit: impl FnOnce(&mut MethodCallAttr),
+) -> (Context, ModuleOp) {
+    let (ctx, module) = module(program);
+    let op = first::<CallMethodOp>(&ctx, module.get_operation()).unwrap();
+    let call = Operation::get_op::<CallMethodOp>(op, &ctx).unwrap();
+    let mut gap = call.gap(&ctx).unwrap();
+    edit(&mut gap);
+    op.deref_mut(&ctx)
+        .attributes
+        .set(ATTR_KEY_MOJITO_METHOD_CALL.clone(), gap);
+    (ctx, module)
+}
+
+fn one_method() -> MirProgram {
+    methods(vec![method_call(1, "put", "Int.put")], &[(1, Ty::int())])
+}
+
+#[test]
+fn a_reference_result_of_a_value_type_is_refused() {
+    let (ctx, module) = edited_method(&one_method(), |gap| gap.refresult = true);
+    invalid(
+        &ctx,
+        module,
+        "method-call reference ABI does not match its destination type",
+    );
+}
+
+#[test]
+fn a_copy_adapter_off_next_is_refused() {
+    let (ctx, module) = edited_method(&one_method(), |gap| {
+        gap.result_adapter = PayloadResultAdapter::CopyIteratorReference(OptionalName::Absent);
+    });
+    invalid(
+        &ctx,
+        module,
+        "is not attached to a value-yielding __next__ call",
+    );
+}
+
+#[test]
+fn an_unresolved_spread_is_refused() {
+    let (ctx, module) = edited_method(&one_method(), |gap| {
+        gap.resolved = OptionalName::Absent;
+        gap.spread = OptionalNumber::Some(0);
+    });
+    invalid(&ctx, module, "unresolved method call spreads argument 0");
+}
+
+#[test]
+fn a_callee_unlike_its_generator_is_refused() {
+    let mut program = plain();
+    program
+        .declarations
+        .functions
+        .push(declaration("k", &[], Ty::int()));
+    let (ctx, module) = edited_call(&program, |ctx, op| {
+        let other = callee(ctx, op);
+        let signature =
+            crate::kgen::decl::import_declaration(ctx, &declaration("k", &[], Ty::int()))
+                .unwrap()
+                .0
+                .func_type_generator;
+        set_callee(ctx, op, FuncSymbolAttr { signature, ..other });
+    });
+    verify_operation(module.get_operation(), &ctx).unwrap();
+    invalid(&ctx, module, "but its generator's `funcTypeGenerator` is");
+}
+
+#[test]
+fn a_callee_the_module_neither_defines_nor_links_is_refused() {
+    let (ctx, module) = module(&plain());
+    let g = module
+        .get_body(&ctx, 0)
+        .deref(&ctx)
+        .iter(&ctx)
+        .find(|op| {
+            Operation::is_op::<ExternGeneratorOp>(*op, &ctx)
+                && crate::kgen::ops::Signature::of(&ctx, *op).unwrap().symbol == "g"
+        })
+        .unwrap();
+    g.unlink(&ctx);
+    invalid(&ctx, module, "which the module neither defines nor links");
+}
+
+#[test]
+fn a_capture_access_is_refused() {
+    let mut program = plain();
+    if let MirInstr::Call {
+        capture_accesses, ..
+    } = &mut program.functions[0].1.body.instrs[0]
+    {
+        capture_accesses.push(MirCaptureAccess {
+            root: 0,
+            path: Vec::new(),
+            access: CaptureAccess::Read,
+        });
+    }
+    refused(&program, "captured-owner accesses");
+}
+
+#[test]
+fn a_variable_error_slot_is_refused() {
+    refused(
+        &raising(Vec::new(), ErrorSlot::Var(0)),
+        "raise edge writes a variable",
+    );
+}
+
+#[test]
+fn an_error_slot_of_another_type_is_refused() {
+    refused(
+        &raising(Vec::new(), ErrorSlot::Address(Reg(0))),
+        "which is no pointer to its error type",
+    );
+}
+
+#[test]
+fn an_undeclared_callee_is_refused() {
+    let mut program = plain();
+    program.declarations.functions.pop();
+    refused(&program, "calls `g`, which no declaration declares");
+}
+
+#[test]
+fn a_reference_result_unlike_the_destination_is_refused() {
+    let mut program = one_method();
+    if let MirInstr::MethodCall {
+        reference_result, ..
+    } = &mut program.functions[0].1.body.instrs[0]
+    {
+        *reference_result = Some(Box::new(reference()));
+    }
+    refused(&program, "returns a reference other than %r1's type");
+}
+
+#[test]
+fn a_call_op_names_its_types() {
+    let (ctx, module) = module(&plain());
+    let op = first::<CallOp>(&ctx, module.get_operation()).unwrap();
+    let result = op.deref(&ctx).get_result(0);
+    assert_eq!(
+        result.get_type(&ctx),
+        import_type(&ctx, &Ty::int()).unwrap()
+    );
+}

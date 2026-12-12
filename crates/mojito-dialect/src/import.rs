@@ -18,6 +18,12 @@
 //! one span per result, and a region block's one per argument
 //! ([`arguments_location`]); a terminator's is unknown.
 //!
+//! A call is a `kgen.call`, a `kgen.call_indirect`, or a
+//! `mojito.call_method` ([`crate::kgen::call`]), its results its raise
+//! flag, when it raises, and its value. A `kgen.call`'s callee is typed by
+//! the callee's declared signature, the program's own declaration or its
+//! package's, built once per callee.
+//!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
@@ -34,13 +40,16 @@ use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::TypeHandle;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
-use mojito_mir::mir::{ErrorSlot, MirBlock, MirFunction, MirInstr, MirProgram, MirTerm, Reg};
+use mojito_mir::mir::{
+    ErrorSlot, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction, MirInstr, MirProgram,
+    MirTerm, Raises, Reg,
+};
 use mojito_types::origin::CallableEnvironment;
-use mojito_types::types::{FuncTy, TransferSet, Ty};
+use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence,
@@ -48,6 +57,7 @@ use crate::hlcf::ops::{
     MatchNextOp, MatchOp, ReturnOp, UnreachableOp, YieldOp, loop_label_name, new_op, set_label,
 };
 use crate::inventory::instruction_refusal;
+use crate::kgen::call::{CallIndirectOp, CallOp, FuncSymbolAttr};
 use crate::kgen::constant::import_const;
 use crate::kgen::decl::import_declaration;
 use crate::kgen::func::{import_func, import_generator};
@@ -55,6 +65,7 @@ use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
 use crate::kgen::param::{ParamDeclAttr, import_param};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::kgen::types::{NoneType, PointerType};
 use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp,
@@ -62,11 +73,15 @@ use crate::lit::ops::{
 use crate::lit::structs::import_struct;
 use crate::lit::traits::import_trait;
 use crate::location::{Locate, arguments_location, span_location};
+use crate::mojito::call::{
+    CallAttr, CallIndirectAttr, CallMethodOp, MethodCallAttr, OptionalBound, OptionalConvention,
+    PayloadResultAdapter, import_param_args, import_spread, optional_name,
+};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
     PayloadParamId, TryErrorSlotsAttr,
 };
-use crate::types::import_type;
+use crate::types::{import_ty_args, import_type, read};
 
 /// The symbol of a program's module.
 pub const MODULE_NAME: &str = "main";
@@ -114,11 +129,16 @@ pub fn import_program(
         .iter()
         .map(|(name, _)| name.as_str())
         .collect();
+    let mut callees = Callees {
+        declarations,
+        signatures: HashMap::new(),
+    };
     for (name, function) in &program.functions {
         let generator = import_function(
             ctx,
             locate,
             &mut legaliser,
+            &mut callees,
             name,
             function,
             declared.get(name.as_str()).copied(),
@@ -153,6 +173,7 @@ fn import_function(
     ctx: &mut Context,
     locate: Locate<'_>,
     legaliser: &mut Legaliser,
+    callees: &mut Callees<'_>,
     name: &str,
     function: &MirFunction,
     declaration: Option<&FunctionDeclaration>,
@@ -189,6 +210,7 @@ fn import_function(
         name,
         function,
         locate,
+        callees,
         values: HashMap::new(),
     };
     for (index, reg) in function.entry_regs.iter().enumerate() {
@@ -265,15 +287,38 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
     Ok(())
 }
 
+/// The signature of each callee a program's calls name, built once.
+struct Callees<'a> {
+    declarations: &'a MirDeclarations,
+    signatures: HashMap<String, TypeHandle>,
+}
+
+impl Callees<'_> {
+    /// The `!kgen.generator` `symbol`'s declaration signs, the program's
+    /// own or its package's; a callee nothing declares is refused by name.
+    fn signature(&mut self, ctx: &Context, caller: &str, symbol: &str) -> Result<TypeHandle> {
+        if let Some(signature) = self.signatures.get(symbol) {
+            return Ok(*signature);
+        }
+        let Some(declaration) = self.declarations.function(symbol) else {
+            return input_err_noloc!("`{caller}` calls `{symbol}`, which no declaration declares");
+        };
+        let signature = import_declaration(ctx, declaration)?.0.func_type_generator;
+        self.signatures.insert(symbol.to_string(), signature);
+        Ok(signature)
+    }
+}
+
 /// The registers a body's values define while it imports.
-struct BodyImport<'a> {
+struct BodyImport<'a, 'c> {
     name: &'a str,
     function: &'a MirFunction,
     locate: Locate<'a>,
+    callees: &'a mut Callees<'c>,
     values: HashMap<u32, Value>,
 }
 
-impl BodyImport<'_> {
+impl BodyImport<'_, '_> {
     /// Name `value` after `reg`, which no other value defines.
     fn define(&mut self, ctx: &Context, reg: Reg, value: Value) -> Result<()> {
         value.set_name(ctx, Some(register_name(reg.0)));
@@ -308,6 +353,65 @@ impl BodyImport<'_> {
             .collect()
     }
 
+    /// A call's operands, its result types, and the registers its results
+    /// define: `leading` and `args`, the error slot when it raises, then
+    /// `registers`; its raise flag, when it raises, then `dest`.
+    fn call_values(
+        &self,
+        ctx: &Context,
+        leading: &[Reg],
+        args: &[Reg],
+        raises: Option<&Raises>,
+        registers: &[Reg],
+        dest: Reg,
+    ) -> Result<(Vec<Value>, Vec<TypeHandle>, Vec<Reg>)> {
+        let mut operands = self.operands(leading)?;
+        operands.extend(self.operands(args)?);
+        let mut results = Vec::new();
+        if let Some(raises) = raises {
+            operands.push(self.error_slot(ctx, raises)?);
+            results.push(raises.flag);
+        }
+        operands.extend(self.operands(registers)?);
+        results.push(dest);
+        let types = self.types(ctx, &results)?;
+        Ok((operands, types, results))
+    }
+
+    /// The address of the error slot a raise edge writes, whose
+    /// `!kgen.pointer` holds the edge's error type, as export reads it.
+    fn error_slot(&self, ctx: &Context, raises: &Raises) -> Result<Value> {
+        let ErrorSlot::Address(slot) = raises.error else {
+            return input_err_noloc!(
+                "`{}`'s raise edge writes a variable, `lower-memory`'s input",
+                self.name
+            );
+        };
+        let value = self.operand(slot)?;
+        let pointee = read::<PointerType>(ctx, value.get_type(ctx)).map(|pointer| pointer.element);
+        if pointee != Some(import_type(ctx, &raises.ty)?) {
+            return input_err_noloc!(
+                "`{}`'s raise edge of {} writes %r{}, which is no pointer to its error type",
+                self.name,
+                raises.ty,
+                slot.0
+            );
+        }
+        Ok(value)
+    }
+
+    /// Refuse a call recording captured-owner accesses, which
+    /// `elaborated_mir`'s own bodies never hold.
+    fn refuse_captures(&self, accesses: &[MirCaptureAccess]) -> Result<()> {
+        if accesses.is_empty() {
+            return Ok(());
+        }
+        input_err_noloc!(
+            "`{}` holds a call recording captured-owner accesses, which `elaborated_mir`'s own bodies never hold",
+            self.name
+        )
+    }
+
     /// The location fusing the spans of `regs`.
     fn location(&self, ctx: &Context, regs: &[Reg]) -> Location {
         let spans: Vec<_> = regs
@@ -322,12 +426,12 @@ impl BodyImport<'_> {
 /// then the terminator.
 fn import_block(
     ctx: &mut Context,
-    body: &mut BodyImport<'_>,
+    body: &mut BodyImport<'_, '_>,
     block: &MirBlock,
     into: Ptr<BasicBlock>,
 ) -> Result<()> {
     for instruction in &block.instrs {
-        let op = import_region_op(ctx, body, instruction)?;
+        let op = import_instruction(ctx, body, instruction)?;
         op.insert_at_back(into, ctx);
     }
     let terminator = import_terminator(ctx, body, &block.term)?;
@@ -335,15 +439,15 @@ fn import_block(
     Ok(())
 }
 
-/// The op standing for the region instruction `instruction`, its regions
-/// imported and its results defined after them. Any other instruction is
-/// refused by name.
-fn import_region_op(
+/// The op standing for `instruction`, a region instruction or a call, its
+/// regions imported and its results defined after them. Any other
+/// instruction is refused by name.
+fn import_instruction(
     ctx: &mut Context,
-    body: &mut BodyImport<'_>,
+    body: &mut BodyImport<'_, '_>,
     instruction: &MirInstr,
 ) -> Result<Ptr<Operation>> {
-    let (op, results) = match instruction {
+    let (op, results): (Ptr<Operation>, &[Reg]) = match instruction {
         MirInstr::If {
             results,
             cond,
@@ -498,8 +602,21 @@ fn import_region_op(
             }
             (op, results)
         }
+        MirInstr::Call { .. } | MirInstr::CallIndirect { .. } | MirInstr::MethodCall { .. } => {
+            return import_call(ctx, body, instruction);
+        }
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
+    define_results(ctx, body, op, results)
+}
+
+/// Locate `op` by `results` and define each register after its result.
+fn define_results(
+    ctx: &Context,
+    body: &mut BodyImport<'_, '_>,
+    op: Ptr<Operation>,
+    results: &[Reg],
+) -> Result<Ptr<Operation>> {
     let location = body.location(ctx, results);
     op.deref_mut(ctx).set_loc(location);
     for (index, reg) in results.iter().enumerate() {
@@ -509,10 +626,126 @@ fn import_region_op(
     Ok(op)
 }
 
+/// The op standing for the call `instruction`.
+fn import_call(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let (op, results) = match instruction {
+        MirInstr::Call {
+            dest,
+            func,
+            raises,
+            args,
+            capture_accesses,
+            param_arg_regs,
+            receiver,
+            instantiated_args,
+            spread,
+        } => {
+            body.refuse_captures(capture_accesses)?;
+            let callee = FuncSymbolAttr {
+                symbol: func.0.as_str().to_string(),
+                arguments: import_ty_args(ctx, instantiated_args)?,
+                signature: body.callees.signature(ctx, body.name, &func.0)?,
+            };
+            let (param_args, registers) = import_param_args(ctx, param_arg_regs)?;
+            let gap = CallAttr {
+                receiver: optional_type(ctx, receiver.as_ref())?,
+                spread: import_spread(*spread)?,
+                param_args,
+            };
+            let (operands, types, results) =
+                body.call_values(ctx, &[], args, raises.as_ref(), &registers, *dest)?;
+            let op = CallOp::new(ctx, callee, gap, operands, types).get_operation();
+            (op, results)
+        }
+        MirInstr::CallIndirect {
+            dest,
+            callee,
+            resolved,
+            raises,
+            args,
+            capture_accesses,
+            param_arg_regs,
+            param_decls,
+            instantiated_contract,
+            instantiated_args,
+            spread,
+        } => {
+            body.refuse_captures(capture_accesses)?;
+            let (param_args, registers) = import_param_args(ctx, param_arg_regs)?;
+            let gap = CallIndirectAttr {
+                resolved: optional_name(resolved.as_deref()),
+                param_decls: import_generator(ctx, param_decls, NoneType::get(ctx).into())?,
+                instantiated_args: import_ty_args(ctx, instantiated_args)?,
+                instantiated_contract: optional_type(ctx, instantiated_contract.as_ref())?,
+                spread: import_spread(*spread)?,
+                param_args,
+            };
+            let (operands, types, results) =
+                body.call_values(ctx, &[*callee], args, raises.as_ref(), &registers, *dest)?;
+            let op = CallIndirectOp::new(ctx, gap, operands, types).get_operation();
+            (op, results)
+        }
+        MirInstr::MethodCall {
+            dest,
+            recv,
+            method,
+            resolved,
+            raises,
+            reference_result,
+            result_adapter,
+            args,
+            recv_writes,
+            receiver_convention,
+            capture_accesses,
+            param_arg_regs,
+            param_decls,
+            instantiated_args,
+            spread,
+            refined_bound,
+        } => {
+            body.refuse_captures(capture_accesses)?;
+            if let Some(reference) = reference_result {
+                let expected = Ty::new(TyKind::Ref((**reference).clone()));
+                if body.function.reg_types.get(&dest.0) != Some(&expected) {
+                    return input_err_noloc!(
+                        "`{}`'s call of `{method}` returns a reference other than %r{}'s type",
+                        body.name,
+                        dest.0
+                    );
+                }
+            }
+            let (param_args, registers) = import_param_args(ctx, param_arg_regs)?;
+            let gap = MethodCallAttr {
+                method: method.clone(),
+                resolved: optional_name(resolved.as_deref()),
+                refresult: reference_result.is_some(),
+                result_adapter: PayloadResultAdapter::import(result_adapter.as_deref()),
+                recv_writes: *recv_writes,
+                receiver_convention: OptionalConvention::import(*receiver_convention),
+                param_decls: import_generator(ctx, param_decls, NoneType::get(ctx).into())?,
+                instantiated_args: import_ty_args(ctx, instantiated_args)?,
+                spread: import_spread(*spread)?,
+                refined_bound: OptionalBound::import(refined_bound.as_deref()),
+                param_args,
+            };
+            let (operands, types, results) =
+                body.call_values(ctx, &[*recv], args, raises.as_ref(), &registers, *dest)?;
+            let op = CallMethodOp::new(ctx, gap, operands, types).get_operation();
+            (op, results)
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, &results)
+}
+
 /// Region `index` of `op`: one block taking `args`, holding `block`'s ops.
 fn import_region(
     ctx: &mut Context,
-    body: &mut BodyImport<'_>,
+    body: &mut BodyImport<'_, '_>,
     op: Ptr<Operation>,
     index: usize,
     args: &[Reg],
@@ -533,7 +766,7 @@ fn import_region(
 /// The op standing for `terminator`.
 fn import_terminator(
     ctx: &mut Context,
-    body: &BodyImport<'_>,
+    body: &BodyImport<'_, '_>,
     terminator: &MirTerm,
 ) -> Result<Ptr<Operation>> {
     let plain =

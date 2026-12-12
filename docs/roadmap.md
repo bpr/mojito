@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3084**.
+Next free ID: **R3089**.
 
 ## Ordered Work
 
@@ -923,22 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3052 MIR's call ops have no dialect ops**
-
-  Nearly every fixture holds a call, so no fixture round-trips until
-  `call`, `call.method`, and `call.indirect` have ops.
-  - `call` is `kgen.call` (44878 in 2082 fixtures) and `call.indirect` is
-    `kgen.call_indirect` (198 in 58).
-  - `call.method` (59965 in 1822) has no upstream op, since upstream calls
-    the resolved method by its symbol. It is `mojito.call.method`, a gap
-    the note's §Gaps lists.
-  - Each op carries its raise edge (the flag result and the error slot's
-    address) and its compile-time arguments as R3046's attributes.
-  - Verifiers match `crates/mojito-mir/src/mir/verify/calls.rs`. Each op
-    gets malformed-op diagnostic tests.
-  - Depends on R3049.
-  - Model: Opus, Planned.
-
 - [ ] **R3053 MIR's constant ops have no dialect ops**
 
   Nearly every fixture holds a `const`, so no fixture round-trips until the
@@ -1004,6 +988,9 @@ never this one, unless the round trip cannot pass without it.
   - `builtin.cast` (12092 in 1458) is `pop.cast_to_builtin` or
     `pop.cast_from_builtin`, and `select` (813 in 375) is `pop.select`.
   - Each op gets malformed-op diagnostic tests.
+  - A resolved operator crosses as R3052's `kgen.call`
+    (`crates/mojito-dialect/src/kgen/call.rs`). The corpus spells no
+    raising unary or binary, so neither op needs a raise edge.
   - Depends on R3049.
   - Model: Opus, Not Planned.
 
@@ -1033,6 +1020,9 @@ never this one, unless the round trip cannot pass without it.
     It is `mojito.pointer.destroy`.
   - Each carries its checked call (`MirSubscriptCall`) as attributes, and
     gets malformed-op diagnostic tests.
+  - `index.get` (97 edges in 48 fixtures) and `index.multi` (13 in 3)
+    raise; their ops implement R3052's `RaiseEdgeInterface`
+    (`crates/mojito-dialect/src/kgen/call.rs`), as the call ops do.
   - Depends on R3049.
   - Model: Opus, Not Planned.
 
@@ -10162,6 +10152,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `assets/ok/callable_binder_parameter_conversion.mojo` (`apply`,
     `apply_n`, `apply_kw`, `combine`, `apply_count`) carry no register.
   - Found while landing R2312 (2026-11-17).
+  - Probe: the dialect carries each kept register as a trailing operand
+    of the call op: 1,297 `call`s in 324 fixtures, 128 `call.method`s in
+    45, and 9 `call.indirect`s in 4 (`dialect_census --calls`).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -13151,6 +13144,9 @@ follow-ups the landed producer stages filed come last.
     accepts `Bool` and `i1` as a gap the note's §Gaps lists.
   - Lever: lower each condition to its `_mlir_value` before the op, as
     upstream's parser does, then drop the gap from `is_condition`.
+  - Probe: every call's raise flag (1,108 edges) is a `Bool` register,
+    which `RaiseEdgeInterface` accepts through `is_condition`
+    (`dialect_census --calls`).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -13199,6 +13195,90 @@ follow-ups the landed producer stages filed come last.
     member symbol, then set the `lit.fn`'s effects and `defaultedTraitFn`
     in `crates/mojito-dialect/src/lit/traits.rs`.
   - Found while landing R3078 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3084 A call returns its callee's `out` argument as a value, where
+  upstream passes the result slot's address**
+
+  Upstream's `out` argument is a `byref_result` input, so its call passes
+  the address it initializes. MIR's call has no operand for it and
+  defines the value as its result, so a `kgen.call` is one operand short
+  of its callee's `!kgen.func`.
+  - Probe: 13,519 `call`s in 1,555 fixtures are one operand short of
+    their callee's inputs, nearly all initializers' `out self`
+    (`dialect_census --calls`).
+  - Lever: allocate the result slot at the call site, pass its address as
+    the `byref_result` operand, and read the value from it, as upstream's
+    call emission does.
+  - Related to R3069, whose probe holds the `__result__` argument a typed
+    raise adds.
+  - Found while landing R3052 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3085 A `kgen.call`'s operands are not checked against its callee's
+  instantiated signature**
+
+  Upstream's call verifier compares each operand and result with the
+  callee's function type once its parameters are bound. `kgen.call` types
+  its callee by the declared generator, over unbound binders, so the
+  dialect cannot compare by identity and leaves operand binding to
+  `mir::verify`.
+  - Probe: 12,881 `call`s in 1,524 fixtures pass operands unlike their
+    callee's declared inputs, and 1,378 in 422 define a result unlike its
+    declared result; 5,179 match (`dialect_census --calls`).
+  - Lever: type `FuncSymbolAttr` by the generator applied to the call's
+    compile-time arguments, then compare operands and results by identity
+    in `CallOp`'s verifier (`crates/mojito-dialect/src/kgen/call.rs`).
+  - Found while landing R3052 (2026-12-11).
+  - Depends on R3084.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3086 A method call that resolves to a declared method stays a
+  `call.method`, where upstream calls the method's symbol**
+
+  Upstream calls a resolved method with `kgen.call` of its symbol, the
+  receiver its first argument. MIR keeps `call.method` naming the method,
+  so the dialect carries it as the gap op `mojito.call_method`.
+  - Probe: 36,335 `call.method`s in 1,784 fixtures resolve to a declared
+    method (`dialect_census --calls`).
+  - Lever: lower a resolved `call.method` as a `call` with its receiver,
+    moving its reference-result, adapter, and receiver-write facts onto
+    `call`.
+  - Found while landing R3052 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3087 A method call through a trait bound stays a `call.method` of a
+  dispatch symbol, where upstream calls a witness**
+
+  Upstream's call through a bound is `kgen.call_param` over
+  `#kgen.get_witness` of the bound's conformance. MIR calls a
+  `__trait_dispatch.…` symbol with `call.method`, which the dialect
+  carries as `mojito.call_method`.
+  - Probe: 23,628 `call.method`s in 1,460 fixtures resolve to a
+    trait-dispatch symbol (`dialect_census --calls`).
+  - Lever: once every dispatch call binds its requirement, emit the
+    witness lookup and a parameter call, and give the dialect
+    `kgen.call_param` and `#kgen.get_witness`.
+  - Found while landing R3052 (2026-12-11).
+  - Depends on R2328, R2329, R3086.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3088 An indirect call binds a generic callable's parameters
+  itself, where upstream binds them first**
+
+  Upstream applies a generic callable value with `lit.bind_params` and
+  calls the bound `!kgen.func`. MIR's `call.indirect` takes the generic
+  value and its compile-time arguments together, so the dialect's
+  `kgen.call_indirect` accepts a `!kgen.generator` callee and carries the
+  binding in `mojito.call_indirect`.
+  - Probe: 38 `call.indirect`s in 17 fixtures call a `GenericFunc` value
+    (`dialect_census --calls`).
+  - Lever: split the binding into its own instruction, then narrow
+    `CallIndirectOp`'s callee to `!kgen.func`.
+  - Found while landing R3052 (2026-12-11).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

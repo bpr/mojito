@@ -1,6 +1,7 @@
 //! The round trip of decision 6 in `docs/notes/hlcf-dialect.md`.
 //!
-//! A MIR program goes into a fresh context, is verified, exported, and
+//! A MIR program goes into a fresh context, is verified (each op, then
+//! each call's callee against the module's symbols), exported, and
 //! compared by its canonical text, with the module's hash compared across
 //! a clone into a second fresh context.
 
@@ -22,6 +23,7 @@ use mojito_types::param_expr::ParamContext;
 
 use crate::export::{Packages, export_program};
 use crate::import::import_program;
+use crate::kgen::call::verify_symbol_uses;
 use crate::location::Locate;
 
 /// What a round trip measured: the module's op count and its hash.
@@ -88,6 +90,7 @@ pub fn round_trip(
     let module = import_program(&mut ctx, program, locate).map_err(|error| refused(&error))?;
     let operation = module.get_operation();
     verify_operation(operation, &ctx)
+        .and_then(|()| verify_symbol_uses(&ctx, module))
         .map_err(|error| RoundTripError::Invalid(error.disp(&ctx).to_string()))?;
     let exported = export_program(&ctx, &ParamContext::detached(), module, packages)
         .map_err(|error| refused(&error))?;

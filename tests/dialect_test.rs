@@ -92,3 +92,46 @@ fn a_programs_trait_declarations_round_trip() {
         .unwrap_or_else(|error| panic!("{path}: {error}"));
     }
 }
+
+/// A program's calls cross whole: each body cut to its calls and region
+/// ops (`registered_part`), beside the program's declarations, round-trips
+/// byte-exact, its raising calls' error regions, indirect calls, and
+/// method calls included.
+#[test]
+fn a_programs_calls_round_trip() {
+    use mojito::dialect::inventory::registered_part;
+    use mojito::mir::MirInstr;
+
+    for path in [
+        "assets/ok/explicit_destroy_raise_edges.mojo",
+        "assets/ok/callable_error_type_inference.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let mut program = compiled.elaborated_mir().clone();
+        for (name, function) in &mut program.functions {
+            *function = registered_part(function)
+                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
+        }
+        let calls = program
+            .functions
+            .iter()
+            .flat_map(|(_, function)| mojito::mir::nested_instructions(&function.body))
+            .filter(|instruction| {
+                matches!(
+                    instruction,
+                    MirInstr::Call { .. }
+                        | MirInstr::CallIndirect { .. }
+                        | MirInstr::MethodCall { .. }
+                )
+            })
+            .count();
+        assert!(calls > 0, "{path} holds calls");
+        let imported = program.declarations.imported.clone();
+        round_trip(&program, &|span| compiled.source_point(span), &|name| {
+            imported.clone().filter(|_| name == STD_PACKAGE)
+        })
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+}

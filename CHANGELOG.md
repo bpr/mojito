@@ -4105,6 +4105,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's calls import into and export from upstream's call ops
+  (`pliron-dialect` feature): `call` is `kgen.call` of a
+  `#kgen.func_symbol` callee, `call.indirect` is `kgen.call_indirect`, and
+  `call.method` is the `mojito.call_method` gap. A raising call returns
+  its flag first, an `hlcf.if` decides it, and its error slot is an
+  operand, as upstream emits a raising call. The module verifier checks
+  each callee against its declaration. `dialect_census --calls` round-trips
+  every corpus call (R3052).
+
 - MIR trait declarations import into and export from upstream's trait
   declaration ops (`pliron-dialect` feature): `lit.trait_decl` with its
   parameters and its parents as `immediateParents`

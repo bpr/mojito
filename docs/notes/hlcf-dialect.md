@@ -120,7 +120,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Trait declarations | R3078 (landed 2026-12-11) | `lit.trait_decl` and its bodiless `lit.fn` requirements (§Trait declarations). |
 | Region ops | R3049 (landed 2026-12-11) | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, `lit.try`, and their terminators, with upstream's control-flow interfaces and verifier (§Region ops). |
 | Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
-| Plain op families | R3052–R3062 | In census order (§Greedy order). |
+| Calls | R3052 (landed 2026-12-11) | `kgen.call`, `kgen.call_indirect`, and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
+| Plain op families | R3053–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -132,6 +133,7 @@ R3045 counted what `elaborated_mir` holds, with `examples/dialect_census.rs`:
 cargo run --release --example dialect_census -- [--jobs N] [--tsv PATH] [PATH...]
 cargo run --release --features pliron-dialect --example dialect_census -- --params --types [...]
 cargo run --release --features pliron-dialect --example dialect_census -- --regions [...]
+cargo run --release --features pliron-dialect --example dialect_census -- --calls [...]
 ```
 
 It compiles every `.mojo` file under the paths (by default `assets/ok` and
@@ -264,31 +266,40 @@ generators hold more (§Module and functions):
   overload scan counts. MIR's requirement keeps no raising contract and
   no default body, so its `lit.fn` signs no `throws` and has no
   `defaultedTraitFn` (R3083), and no static flag, so every requirement
-  takes a receiver (static requirements are rejected, R942). Two origin forms have
-no upstream attribute
-(§Origin attributes): `origin_of(o)` and the identity-free index step.
+  takes a receiver (static requirements are rejected, R942).
+- **Calls** (§Calls). `mojito.call_method`, a method call by name, where
+  upstream calls the resolved method's symbol (R3086) or a witness
+  through `kgen.call_param` (R3087); `mojito.call`'s receiver type and
+  spread position, and each call op's trailing compile-time registers
+  (R2327); an `out` argument returned as the call's value, where upstream
+  passes its `byref_result` address (R3084); a `kgen.call` callee typed
+  by its declaration rather than its instantiation (R3085);
+  `mojito.call_indirect`'s binding of a generic callable, which upstream
+  does with `lit.bind_params` first (R3088); and the `Bool` raise flag
+  (R3079).
+
+Two origin forms have no upstream attribute (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
 ### Greedy order
 
-From the region ops, each step adds the family that completes the most
-fixtures, ties broken by how many fixtures use it. The first five families
-are needed together: almost every fixture holds a call, a constant, an
+From the region and call ops, each step adds the family that completes the most
+fixtures, ties broken by how many fixtures use it. The first four families
+are needed together: almost every fixture holds a constant, an
 allocation, a struct, and a `pop` op. The entries are filed in this order.
 
 | Step | Family | Entry | Fixtures using it | Completed by it | Complete after |
 |---:|---|---|---:|---:|---:|
-| 0 | region | R3049 | — | — | 2 |
-| 1 | calls | R3052 | 2083 | 0 | 2 |
-| 2 | constants | R3053 | 2083 | 0 | 2 |
-| 3 | memory | R3054 | 2083 | 0 | 2 |
-| 4 | aggregates | R3055 | 2082 | 0 | 2 |
-| 5 | scalar | R3056 | 2082 | 322 | 324 |
-| 6 | lifecycle | R3057 | 743 | 86 | 410 |
-| 7 | subscripts | R3058 | 847 | 170 | 580 |
-| 8 | arrays | R3059 | 521 | 134 | 714 |
-| 9 | params | R3060 | 1294 | 61 | 775 |
-| 10 | simd | R3061 | 1287 | 265 | 1040 |
-| 11 | foreign | R3062 | 1045 | 1045 | 2085 |
+| 0 | region, calls | R3049, R3052 | — | — | 2 |
+| 1 | constants | R3053 | 2083 | 0 | 2 |
+| 2 | memory | R3054 | 2083 | 0 | 2 |
+| 3 | aggregates | R3055 | 2082 | 0 | 2 |
+| 4 | scalar | R3056 | 2082 | 322 | 324 |
+| 5 | lifecycle | R3057 | 743 | 86 | 410 |
+| 6 | subscripts | R3058 | 847 | 170 | 580 |
+| 7 | arrays | R3059 | 521 | 134 | 714 |
+| 8 | params | R3060 | 1294 | 61 | 775 |
+| 9 | simd | R3061 | 1287 | 265 | 1040 |
+| 10 | foreign | R3062 | 1045 | 1045 | 2085 |
 
 ### Instructions
 
@@ -301,8 +312,8 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `struct.create` | aggregates | `kgen.struct.create` | 241572 | 2082 |
 | `field.get` | aggregates | `kgen.struct.extract`; gap: read by field name | 138540 | 2082 |
 | `pop` | scalar | one `pop` op per `PopOp` | 60719 | 2082 |
-| `call` | calls | `kgen.call` | 44878 | 2082 |
-| `call.method` | calls | gap: upstream calls the resolved method by symbol | 59965 | 1822 |
+| `call` | calls | `kgen.call` (R3052) | 44878 | 2082 |
+| `call.method` | calls | `mojito.call_method` (R3052); gap: upstream calls the resolved method by symbol | 59965 | 1822 |
 | `pop.load` | memory | `pop.load` | 63184 | 1790 |
 | `kgen.struct.gep` | memory | `kgen.struct.gep` | 59774 | 1765 |
 | `binary` | scalar | one `pop` op per operator; a resolved one is a `kgen.call` of its dunder | 75380 | 1721 |
@@ -333,7 +344,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `simd.insert` | simd | `pop.simd.insertelement` | 532 | 161 |
 | `index.get` | subscripts | gap: upstream calls `__getitem__` | 437 | 127 |
 | `index.multi_set` | subscripts | gap: upstream calls `__setitem__` | 170 | 62 |
-| `call.indirect` | calls | `kgen.call_indirect` | 198 | 58 |
+| `call.indirect` | calls | `kgen.call_indirect` (R3052) | 198 | 58 |
 | `simd.extract` | simd | `pop.simd.extractelement` | 146 | 58 |
 | `simd.make` | simd | `pop.simd.splat`, or `kgen.param.constant` | 107 | 44 |
 | `external_call` | foreign | `pop.external_call` | 123 | 42 |
@@ -837,8 +848,8 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   `SyntaxId` is not carried: the text never writes it.
 - **The registry** is two exhaustive matches, `instruction_family` and
   `terminator_family`, so a new MIR form does not compile until it is
-  placed. A form without an op is refused naming its entry (`` `call` has
-  no dialect op until R3052``), and a form `elaborated_mir`'s own bodies
+  placed. A form without an op is refused naming its entry (`` `const`
+  has no dialect op until R3053``), and a form `elaborated_mir`'s own bodies
   never hold as such. It found MIR's `INSTRUCTION_MNEMONICS` missing
   `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
 - **Refusals before text.** Import refuses an invariant error, a
@@ -1005,6 +1016,101 @@ reaches an outer `try` past a nearer one. No corpus fixture round-trips
 whole yet, as every one holding a region op holds a call, a constant, or
 an allocation first; the crate's unit tests round-trip hand-built bodies
 of every op and refuse each malformed shape.
+
+## Calls
+
+R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
+`mojito::call`, and the call arms of `import` and `export`).
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `kgen.call` | `KGEN_CallOp` | `call` | `callee`, a `#kgen.func_symbol<sym, [args] : !kgen.generator<…>>` typed by the callee's declared generator; `mojito_call` |
+| `kgen.call_indirect` | `KGEN_CallIndirectOp` | `call.indirect` | `mojito_call_indirect` |
+| `mojito.call_method` | none: upstream calls the resolved method by symbol | `call.method` | `mojito_method_call` |
+
+- **Operands**, in order: the callee value of `kgen.call_indirect` or
+  the receiver of `mojito.call_method`; the arguments; the error slot's
+  address when the call raises, where upstream passes the callee's
+  `__error__`; then the run-time register of each compile-time argument
+  that holds one. `mojito.call`'s `param_args` (and the other gaps') says
+  which arguments hold one.
+- **Results.** The raise flag first when the call raises, then the
+  value, as upstream's throwing call returns its "did throw" flag first
+  (`emitCallControlFlow`). The error type is not carried: export reads it
+  back as the slot's `!kgen.pointer` pointee.
+- **`RaiseEdgeInterface`** splits the operands and checks the raise edge.
+  It runs for each of the three ops, and `index.get` and `index.multi`
+  will implement it too (R3058).
+- **`mojito.call`** holds the receiver type, the spread position, and
+  the parameter arguments (name, whether a register holds the value, and
+  the `kgen.param_expr`). `mojito.call_indirect` holds the resolved
+  symbol, the parameter declarations as a `!kgen.generator`, the
+  instantiated arguments and `!kgen.func`, the spread, and the parameter
+  arguments. `mojito.method_call` holds the method, the resolved symbol,
+  `refresult`, the result adapter, the receiver writes and convention,
+  the parameter declarations, the instantiated arguments, the spread,
+  the refined bound, and the parameter arguments.
+- **Import refuses** a call that reads a captured owner (`closure.make`
+  lowers those first), a raise edge whose slot is a variable
+  (`lower-memory`'s input) or not a pointer to its error type, a callee
+  no declaration declares, and a method call whose reference result is
+  not its destination's type.
+
+Each op's verifier is upstream's where upstream has one, with MIR's
+structure (`crates/mojito-mir/src/mir/verify/calls.rs`), and each op
+requires its gap attribute. Each rule has a malformed-op test in
+`kgen/call/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| K1 | `kgen.call` | the callee is a `kgen.func_symbol` typed by a `!kgen.generator` over a `!kgen.func` |
+| K2 | `kgen.call` | the callee carries every compile-time argument its generator declares |
+| K3 | `kgen.call` | no compile-time argument is the `origin_unbound` placeholder |
+| K4 | module | each callee is a generator the module defines or links, typed by that generator's `funcTypeGenerator` (`verify_symbol_uses`, MLIR's symbol-use check) |
+| K5 | `kgen.call` | a nongeneric call carries no compile-time value argument |
+| R1 | each | the raise flag is typed as a condition, the error slot a `!kgen.pointer`, and the results the flag and value |
+| R2 | each | a raising call's flag reaches an error region (an `hlcf.if` on it, or the block's last op), and nothing between reads a result before it |
+| I1 | `kgen.call_indirect` | the callee is a `!kgen.func` or a `!kgen.generator` over one |
+| I2 | `kgen.call_indirect` | a generic callee's call carries its instantiated `!kgen.func` and every compile-time argument |
+| I3 | `kgen.call_indirect` | the parameter declarations match the callee's, and a nongeneric call carries none |
+| M1 | `mojito.call_method` | a `refresult` call returns a `!lit.ref` of its destination |
+| M2 | `mojito.call_method` | a copy-reference adapter sits only on a value-yielding `__next__` |
+| M3 | `mojito.call_method` | an unresolved call spreads no argument |
+| S1 | each | the spread position is an argument the call passes |
+
+`mir::verify` keeps what MIR's types decide: operand binding against the
+callee's parameters, by-address arguments, `types_compatible`,
+`owner_arguments`, and that a call raises when its callee does. The
+dialect compares nothing by identity until the callee is typed by its
+instantiation (R3085).
+
+On 2026-12-11, `dialect_census --calls` cut each of the 18,186 bodies of
+the 2085 counted fixtures down to its calls and region ops
+(`inventory::registered_part`), the registers it reads that nothing kept
+defines becoming entry registers, and round-tripped each fixture's cut
+program, then any failing body alone. 18,153 bodies round-tripped
+exactly: 44,852 of 44,878 `call`s, 59,950 of 59,965 `call.method`s, and
+all 198 `call.indirect`s. The other 33 bodies (15 fixtures) are inputs
+MIR's text verifier rejects, as the cut window reads a parameter slot the
+body removed or names a binder nothing keeps. None was invalid, refused,
+or changed. The census also counted:
+
+- 1,108 raise edges on calls (457 `call`, 648 `call.method`, 3
+  `call.indirect`) and 110 on subscripts (97 `index.get`, 13
+  `index.multi`);
+- compile-time arguments held in a register on 1,297 `call`s, 128
+  `call.method`s, and 9 `call.indirect`s (R2327);
+- `call.method` resolving to a declared method 36,335 times, to a
+  trait-dispatch symbol 23,628 times, and to an undeclared symbol twice,
+  with 357 reference results, 8 result adapters, and 22 refined bounds;
+- `call.indirect` of a `Func` value 160 times and of a `GenericFunc`
+  value 38 times (R3088);
+- against the callee's declared signature, 13,519 `call`s one operand
+  short (R3084), 12,881 with other operands and 5,179 identical, and
+  1,378 results unlike it (R3085).
+
+`tests/dialect_test.rs` round-trips two fixtures' calls through
+`Compiler`.
 
 ## Verification per slice
 

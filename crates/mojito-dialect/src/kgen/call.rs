@@ -1,0 +1,587 @@
+//! Upstream KGEN's call ops (`KGENOps.td`): `kgen.call`, a call of a
+//! function symbol, and `kgen.call_indirect`, a call of a callable value,
+//! with the typed callee a `kgen.call` names ([`FuncSymbolAttr`]).
+//!
+//! A call's results are its raise flag, when it raises, and then its
+//! value, as upstream's throwing call returns its "did throw" flag first
+//! (`emitCallControlFlow`). Its operands are, in order:
+//!
+//! - the callee value of a `kgen.call_indirect`, or the receiver of a
+//!   `mojito.call_method` ([`crate::mojito::call`]);
+//! - the arguments;
+//! - the error slot's address when it raises, where upstream passes the
+//!   callee's `__error__`;
+//! - the run-time register of each compile-time argument that holds one, a
+//!   trailing segment upstream has no form of (`mojito.call`'s
+//!   `param_args` say which).
+//!
+//! [`RaiseEdgeInterface`] splits the operands so and checks the raise
+//! edge: the error region MIR's `verify_error_region` requires after a
+//! raising call, which upstream's `emitCallControlFlow` builds.
+//! [`verify_symbol_uses`] checks each `kgen.call`'s callee against the
+//! generator the module defines for it, as MLIR's symbol-use verification
+//! does.
+
+use pliron::builtin::attr_interfaces::TypedAttrInterface;
+use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterface};
+use pliron::builtin::ops::ModuleOp;
+use pliron::common_traits::Verify;
+use pliron::context::{Context, Ptr};
+use pliron::derive::{
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, op_interface,
+    op_interface_impl, pliron_attr, pliron_op,
+};
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
+use pliron::op::{Op, op_cast};
+use pliron::operation::Operation;
+use pliron::printable::Printable;
+use pliron::result::Result;
+use pliron::r#type::{TypeHandle, Typed};
+use pliron::value::Value;
+use pliron::verify_err;
+
+use super::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
+use super::ops::{ExternGeneratorOp, GeneratorOp, Signature};
+use super::pog::OptionalType;
+use super::types::{FuncType, GeneratorType, PointerType};
+use crate::hlcf::interfaces::op_name;
+use crate::hlcf::ops::{IfOp, is_condition, new_op};
+use crate::lit::origin::OriginPayload;
+use crate::mojito::call::{
+    ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_INDIRECT, CallAttr, CallIndirectAttr,
+    PayloadParamArg, spread_position,
+};
+use crate::types::{PayloadTyArg, read};
+
+pliron::dict_key!(
+    /// The key of a `kgen.call`'s callee ([`FuncSymbolAttr`]).
+    ATTR_KEY_CALLEE,
+    "callee"
+);
+
+/// `kgen.func_symbol<symbol, [arguments] : signature>`: upstream's
+/// `FuncSymbolGenerator`, a function symbol and the compile-time arguments
+/// bound to it, typed by the callee's `!kgen.generator`.
+///
+/// The symbol is MIR's string (the note's §Gaps, "Symbol names"), and the
+/// arguments are the call's `instantiated_args`. The type is the callee's
+/// declared signature, where upstream's is the signature its arguments
+/// instantiate.
+#[pliron_attr(
+    name = "kgen.func_symbol",
+    format = "`<` $symbol `, [` vec($arguments, CharSpace(`,`)) `] : ` $signature `>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct FuncSymbolAttr {
+    pub symbol: String,
+    pub arguments: Vec<PayloadTyArg>,
+    pub signature: TypeHandle,
+}
+
+#[attr_interface_impl]
+impl TypedAttrInterface for FuncSymbolAttr {
+    fn get_type(&self, _ctx: &Context) -> TypeHandle {
+        self.signature
+    }
+}
+
+/// A call op's operands, split as [the module docs](self) lay them out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallOperands {
+    /// The callee value or the receiver, for the forms that lead with one.
+    pub leading: Option<Value>,
+    pub arguments: Vec<Value>,
+    pub error_slot: Option<Value>,
+    /// The compile-time arguments' run-time registers.
+    pub registers: Vec<Value>,
+}
+
+/// Upstream's `KGEN_CallOpInterface`: a call of a callee symbol with its
+/// arguments. `prepInline` is not ported, as nothing here inlines.
+#[op_interface]
+pub trait CallOpInterface {
+    /// The callee and the compile-time arguments bound to it.
+    fn callee(&self, ctx: &Context) -> Option<FuncSymbolAttr>;
+
+    /// The run-time arguments passed to the callee.
+    fn arguments(&self, ctx: &Context) -> Vec<Value>;
+
+    fn verify(_op: &dyn Op, _ctx: &Context) -> Result<()>
+    where
+        Self: Sized,
+    {
+        Ok(())
+    }
+}
+
+/// A call that may raise: its results are its raise flag, when it raises,
+/// then its value, and its operands hold the error slot after the
+/// arguments ([the module docs](self)).
+#[op_interface]
+pub trait RaiseEdgeInterface {
+    /// How many operands lead the arguments: one callee value or receiver,
+    /// or none.
+    fn leading_operands(&self) -> usize;
+
+    /// How many compile-time registers trail the operands; `None` when the
+    /// op lacks the gap attribute that says.
+    fn trailing_registers(&self, ctx: &Context) -> Option<usize>;
+
+    /// The operands, split; `None` when they are too few for the shape.
+    fn call_operands(&self, ctx: &Context) -> Option<CallOperands> {
+        let op = self.get_operation().deref(ctx);
+        let operands: Vec<Value> = op.operands().collect();
+        let raising = op.get_num_results() == 2;
+        let leading = self.leading_operands();
+        let trailing = self.trailing_registers(ctx)?;
+        let fixed = leading + usize::from(raising) + trailing;
+        if operands.len() < fixed {
+            return None;
+        }
+        let arguments_end = operands.len() - trailing - usize::from(raising);
+        Some(CallOperands {
+            leading: (leading == 1).then(|| operands[0]),
+            arguments: operands[leading..arguments_end].to_vec(),
+            error_slot: raising.then(|| operands[arguments_end]),
+            registers: operands[operands.len() - trailing..].to_vec(),
+        })
+    }
+
+    /// The flag that is true when the call raised.
+    fn raise_flag(&self, ctx: &Context) -> Option<Value> {
+        let op = self.get_operation().deref(ctx);
+        (op.get_num_results() == 2).then(|| op.get_result(0))
+    }
+
+    /// The value the call returns.
+    fn value_result(&self, ctx: &Context) -> Option<Value> {
+        let op = self.get_operation().deref(ctx);
+        op.get_num_results()
+            .checked_sub(1)
+            .map(|index| op.get_result(index))
+    }
+
+    /// The error slot's address, which the call writes its error into when
+    /// it raises.
+    fn error_slot(&self, ctx: &Context) -> Option<Value> {
+        self.call_operands(ctx)
+            .and_then(|operands| operands.error_slot)
+    }
+
+    fn verify(op: &dyn Op, ctx: &Context) -> Result<()>
+    where
+        Self: Sized,
+    {
+        verify_raise_edge(ctx, op)
+    }
+}
+
+/// `kgen.call`: call the function symbol `callee` names with its
+/// compile-time arguments bound. Its gap attribute is `mojito_call`
+/// ([`CallAttr`]).
+#[pliron_op(name = "kgen.call", format, interfaces = [NRegionsInterface<0>])]
+pub struct CallOp;
+
+impl CallOp {
+    /// A call of `callee` over `operands` with `results`, carrying `gap`.
+    pub fn new(
+        ctx: &mut Context,
+        callee: FuncSymbolAttr,
+        gap: CallAttr,
+        operands: Vec<Value>,
+        results: Vec<TypeHandle>,
+    ) -> Self {
+        let op: Self = new_op(ctx, results, operands, 0);
+        let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_CALLEE.clone(), callee);
+        attributes.set(ATTR_KEY_MOJITO_CALL.clone(), gap);
+        op
+    }
+
+    /// What the call keeps beyond upstream's slots.
+    pub fn gap(&self, ctx: &Context) -> Option<CallAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<CallAttr>(&ATTR_KEY_MOJITO_CALL)
+            .cloned()
+    }
+}
+
+#[op_interface_impl]
+impl CallOpInterface for CallOp {
+    fn callee(&self, ctx: &Context) -> Option<FuncSymbolAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<FuncSymbolAttr>(&ATTR_KEY_CALLEE)
+            .cloned()
+    }
+
+    fn arguments(&self, ctx: &Context) -> Vec<Value> {
+        self.call_operands(ctx)
+            .map_or_else(Vec::new, |operands| operands.arguments)
+    }
+}
+
+#[op_interface_impl]
+impl RaiseEdgeInterface for CallOp {
+    fn leading_operands(&self) -> usize {
+        0
+    }
+
+    fn trailing_registers(&self, ctx: &Context) -> Option<usize> {
+        self.gap(ctx).map(|gap| registers_held(&gap.param_args))
+    }
+}
+
+impl Verify for CallOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let Some(callee) = self.callee(ctx) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call` requires a `kgen.func_symbol` callee"
+            );
+        };
+        let Some(generator) = read::<GeneratorType>(ctx, callee.signature)
+            .filter(|generator| read::<FuncType>(ctx, generator.body).is_some())
+        else {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call`'s callee `{}` is typed by a `!kgen.generator` over a `!kgen.func`, not {}",
+                callee.symbol,
+                callee.signature.disp(ctx)
+            );
+        };
+        if callee.arguments.len() != generator.inputs.len() {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call` of `{}` carries {} of its {} compile-time arguments",
+                callee.symbol,
+                callee.arguments.len(),
+                generator.inputs.len()
+            );
+        }
+        if let Some(index) = callee.arguments.iter().position(|argument| {
+            matches!(argument, PayloadTyArg::Origin { origin, .. }
+                if *origin.get(ctx) == OriginPayload::Unbound)
+        }) {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call` of `{}` leaves its compile-time argument #{index} a placeholder (origin_unbound)",
+                callee.symbol
+            );
+        }
+        let Some(gap) = self.gap(ctx) else {
+            return verify_err!(self.loc(ctx), "`kgen.call` carries its `mojito_call`");
+        };
+        if generator.inputs.is_empty() && registers_held(&gap.param_args) != 0 {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call` of `{}` is a nongeneric call carrying a compile-time value argument",
+                callee.symbol
+            );
+        }
+        verify_spread(self, ctx, spread_position(&gap.spread))
+    }
+}
+
+/// `kgen.call_indirect`: call the callable value operand 0 holds, a
+/// `!kgen.func` or a generic one's `!kgen.generator`. Its gap attribute is
+/// `mojito_call_indirect` ([`CallIndirectAttr`]): MIR binds a generic
+/// value's parameters on the call, where upstream binds them first with
+/// `lit.bind_params`.
+#[pliron_op(name = "kgen.call_indirect", format, interfaces = [NRegionsInterface<0>])]
+pub struct CallIndirectOp;
+
+impl CallIndirectOp {
+    /// A call of the value `operands[0]` over the rest with `results`,
+    /// carrying `gap`.
+    pub fn new(
+        ctx: &mut Context,
+        gap: CallIndirectAttr,
+        operands: Vec<Value>,
+        results: Vec<TypeHandle>,
+    ) -> Self {
+        let op: Self = new_op(ctx, results, operands, 0);
+        op.get_operation()
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_CALL_INDIRECT.clone(), gap);
+        op
+    }
+
+    /// What the call keeps beyond upstream's slots.
+    pub fn gap(&self, ctx: &Context) -> Option<CallIndirectAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<CallIndirectAttr>(&ATTR_KEY_MOJITO_CALL_INDIRECT)
+            .cloned()
+    }
+}
+
+#[op_interface_impl]
+impl RaiseEdgeInterface for CallIndirectOp {
+    fn leading_operands(&self) -> usize {
+        1
+    }
+
+    fn trailing_registers(&self, ctx: &Context) -> Option<usize> {
+        self.gap(ctx).map(|gap| registers_held(&gap.param_args))
+    }
+}
+
+impl Verify for CallIndirectOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let op = self.get_operation().deref(ctx);
+        if op.get_num_operands() == 0 {
+            return verify_err!(self.loc(ctx), "`kgen.call_indirect` takes its callee first");
+        }
+        let callee = op.get_operand(0).get_type(ctx);
+        drop(op);
+        let generator = read::<GeneratorType>(ctx, callee);
+        let callable = match &generator {
+            Some(generator) => read::<FuncType>(ctx, generator.body).is_some(),
+            None => read::<FuncType>(ctx, callee).is_some(),
+        };
+        if !callable {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call_indirect`'s callee is a `!kgen.func` or a `!kgen.generator` over one, not {}",
+                callee.disp(ctx)
+            );
+        }
+        let Some(gap) = self.gap(ctx) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call_indirect` carries its `mojito_call_indirect`"
+            );
+        };
+        let Some(declared) = read::<GeneratorType>(ctx, gap.param_decls) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call_indirect`'s `param_decls` is a `!kgen.generator`"
+            );
+        };
+        if let Some(generator) = &generator {
+            let contract = match gap.instantiated_contract {
+                OptionalType::Some(contract) => Some(contract),
+                OptionalType::Absent => None,
+            };
+            if contract.is_none_or(|contract| read::<FuncType>(ctx, contract).is_none()) {
+                return verify_err!(
+                    self.loc(ctx),
+                    "a `kgen.call_indirect` through a generic callable carries its instantiated `!kgen.func`"
+                );
+            }
+            if gap.instantiated_args.len() != generator.inputs.len() {
+                return verify_err!(
+                    self.loc(ctx),
+                    "a `kgen.call_indirect` through a generic callable carries {} of its {} compile-time arguments",
+                    gap.instantiated_args.len(),
+                    generator.inputs.len()
+                );
+            }
+            if declared.inputs != generator.inputs
+                || declared.params != generator.params
+                || declared.decls != generator.decls
+            {
+                return verify_err!(
+                    self.loc(ctx),
+                    "indirect-call compile-time parameter metadata does not match its callable contract"
+                );
+            }
+        } else {
+            if gap.instantiated_contract != OptionalType::Absent
+                || !gap.instantiated_args.is_empty()
+            {
+                return verify_err!(
+                    self.loc(ctx),
+                    "nongeneric `kgen.call_indirect` carries generic instantiation metadata"
+                );
+            }
+            if !declared.inputs.is_empty() {
+                return verify_err!(
+                    self.loc(ctx),
+                    "nongeneric `kgen.call_indirect` carries compile-time parameter metadata"
+                );
+            }
+        }
+        verify_spread(self, ctx, spread_position(&gap.spread))
+    }
+}
+
+/// Check every `kgen.call` beneath `module` against the symbols it
+/// defines, as MLIR's symbol-use verification does.
+///
+/// A callee the module defines (a generator or extern generator whose MIR
+/// symbol it is) has that op's `funcTypeGenerator` as its type, and a
+/// callee it does not define needs a link dependency to come from.
+pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp) -> Result<()> {
+    let block = module.get_body(ctx, 0);
+    let mut defined = std::collections::HashMap::new();
+    for op in block.deref(ctx).iter(ctx) {
+        if Operation::is_op::<GeneratorOp>(op, ctx)
+            || Operation::is_op::<ExternGeneratorOp>(op, ctx)
+        {
+            let signature = Signature::of(ctx, op)?;
+            defined.insert(signature.symbol, signature.func_type_generator);
+        }
+    }
+    let links = module
+        .get_operation()
+        .deref(ctx)
+        .attributes
+        .get::<LinkDependenciesAttr>(&ATTR_KEY_DEPENDENCIES)
+        .is_some_and(|LinkDependenciesAttr(packages)| !packages.is_empty());
+    let mut calls = Vec::new();
+    collect_calls(ctx, module.get_operation(), &mut calls);
+    for call in calls {
+        let Some(callee) = call.callee(ctx) else {
+            continue;
+        };
+        match defined.get(&callee.symbol) {
+            Some(signature) if *signature != callee.signature => {
+                return verify_err!(
+                    call.loc(ctx),
+                    "`kgen.call`'s callee `{}` is typed {}, but its generator's `funcTypeGenerator` is {}",
+                    callee.symbol,
+                    callee.signature.disp(ctx),
+                    signature.disp(ctx)
+                );
+            }
+            Some(_) => {}
+            None if links => {}
+            None => {
+                return verify_err!(
+                    call.loc(ctx),
+                    "`kgen.call` names `{}`, which the module neither defines nor links",
+                    callee.symbol
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How many of `param_args` hold a run-time register.
+pub fn registers_held(param_args: &[PayloadParamArg]) -> usize {
+    param_args.iter().filter(|argument| argument.value).count()
+}
+
+/// The port of MIR's `verify_error_region`, with the edge's types: a
+/// raising call's flag is typed as a condition and its slot as a
+/// `!kgen.pointer`; later in its block an `hlcf.if` takes the flag as its
+/// condition, or the block's terminator carries it; and nothing between
+/// reads a result of the call, which the raise path leaves undefined.
+fn verify_raise_edge(ctx: &Context, op: &dyn Op) -> Result<()> {
+    let operation = op.get_operation();
+    let name = op_name(ctx, operation);
+    let Some(edge) = op_cast::<dyn RaiseEdgeInterface>(op) else {
+        return Ok(());
+    };
+    let results = operation.deref(ctx).get_num_results();
+    if results != 1 && results != 2 {
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}` returns its value, after its raise flag when it raises, not {results} results"
+        );
+    }
+    let Some(trailing) = edge.trailing_registers(ctx) else {
+        return verify_err!(op.loc(ctx), "`{name}` carries its gap attribute");
+    };
+    let Some(operands) = edge.call_operands(ctx) else {
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}` has {} operands, too few for its {} leading, {trailing} compile-time register, and {} error slot operands",
+            operation.deref(ctx).get_num_operands(),
+            edge.leading_operands(),
+            results - 1
+        );
+    };
+    let (Some(flag), Some(slot)) = (edge.raise_flag(ctx), operands.error_slot) else {
+        return Ok(());
+    };
+    if !is_condition(ctx, flag.get_type(ctx)) {
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}`'s raise flag is typed as a condition, not {}",
+            flag.get_type(ctx).disp(ctx)
+        );
+    }
+    if read::<PointerType>(ctx, slot.get_type(ctx)).is_none() {
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}`'s error slot is a `!kgen.pointer`, not {}",
+            slot.get_type(ctx).disp(ctx)
+        );
+    }
+    let produced: Vec<Value> = operation.deref(ctx).results().collect();
+    let mut next = operation.deref(ctx).get_next();
+    let mut between = Vec::new();
+    let region = loop {
+        let Some(candidate) = next else {
+            break false;
+        };
+        let operands: Vec<Value> = candidate.deref(ctx).operands().collect();
+        let on_flag = Operation::is_op::<IfOp>(candidate, ctx) && operands.first() == Some(&flag);
+        let is_last = candidate.deref(ctx).get_next().is_none();
+        if on_flag || (is_last && operands.contains(&flag)) {
+            break true;
+        }
+        between.push((candidate, operands));
+        next = candidate.deref(ctx).get_next();
+    };
+    if !region {
+        return verify_err!(
+            op.loc(ctx),
+            "raising `{name}` has no error region on its flag"
+        );
+    }
+    for (_, operands) in between {
+        if operands.iter().any(|operand| produced.contains(operand)) {
+            return verify_err!(
+                op.loc(ctx),
+                "a result of raising `{name}` is read before the error region decides it is defined"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A call's `spread` names one of its arguments.
+fn verify_spread(op: &dyn RaiseEdgeInterface, ctx: &Context, spread: Option<usize>) -> Result<()> {
+    let (Some(position), Some(operands)) = (spread, op.call_operands(ctx)) else {
+        return Ok(());
+    };
+    if position >= operands.arguments.len() {
+        return verify_err!(
+            op.loc(ctx),
+            "`{}` spreads argument {position} but passes {} arguments",
+            op_name(ctx, op.get_operation()),
+            operands.arguments.len()
+        );
+    }
+    Ok(())
+}
+
+/// Every `kgen.call` beneath `op`, in order.
+fn collect_calls(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<CallOp>) {
+    if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
+        out.push(call);
+    }
+    for region in op.deref(ctx).regions() {
+        for block in region.deref(ctx).iter(ctx) {
+            for inner in block.deref(ctx).iter(ctx) {
+                collect_calls(ctx, inner, out);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

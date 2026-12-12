@@ -5,10 +5,18 @@
 //! over `MirInstr` and `MirTerm`, so a new MIR form does not compile until
 //! the registry places it. A form whose op has not landed is refused by
 //! name, naming the `dialect` entry that adds it ([`refusal`]); a form
-//! `elaborated_mir` never holds is refused as such.
+//! `elaborated_mir` never holds is refused as such. [`registered_part`]
+//! cuts a body down to the forms that have ops, the window a census and
+//! the tests round-trip while other families have none.
+
+use std::collections::{BTreeSet, HashSet};
 
 use mojito_mir::mir::text::{instruction_mnemonic, terminator_mnemonic};
-use mojito_mir::mir::{MirInstr, MirTerm};
+use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
+use mojito_mir::mir::{
+    MirBlock, MirFunction, MirInstr, MirTerm, Reg, instruction_regions, instruction_regions_mut,
+    terminator_regs,
+};
 
 /// Every op the dialects register, with its dialect, the MIR form it
 /// stands for, and the entry that added it.
@@ -163,6 +171,21 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`error_return`",
         entry: "R3049",
     },
+    DialectOp {
+        name: "kgen.call",
+        form: "`call`",
+        entry: "R3052",
+    },
+    DialectOp {
+        name: "kgen.call_indirect",
+        form: "`call.indirect`",
+        entry: "R3052",
+    },
+    DialectOp {
+        name: "mojito.call_method",
+        form: "`call.method`",
+        entry: "R3052",
+    },
 ];
 
 /// One registered op.
@@ -182,8 +205,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// `kgen.call` and its kin (R3052).
-    Calls,
     /// `kgen.param.constant` and its kin (R3053).
     Constants,
     /// Allocation, loads, stores, and address arithmetic (R3054).
@@ -215,7 +236,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Calls => "R3052",
             Self::Constants => "R3053",
             Self::Memory => "R3054",
             Self::Aggregates => "R3055",
@@ -230,7 +250,8 @@ impl Family {
     }
 }
 
-/// The family of `instruction`: the region instructions are registered.
+/// The family of `instruction`: the region instructions and the calls are
+/// registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -238,10 +259,10 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::Match { .. }
         | MirInstr::ComptimeIf { .. }
         | MirInstr::ComptimeFor { .. }
-        | MirInstr::Try { .. } => Family::Registered,
-        MirInstr::Call { .. } | MirInstr::CallIndirect { .. } | MirInstr::MethodCall { .. } => {
-            Family::Calls
-        }
+        | MirInstr::Try { .. }
+        | MirInstr::Call { .. }
+        | MirInstr::CallIndirect { .. }
+        | MirInstr::MethodCall { .. } => Family::Registered,
         MirInstr::Const { .. }
         | MirInstr::MaterializeLiteral { .. }
         | MirInstr::SourceLoc { .. }
@@ -376,6 +397,64 @@ pub fn refusal(mnemonic: &str, family: Family) -> String {
     }
 }
 
+/// The registered part of `function`, or `None` when it reads an untyped
+/// register nothing kept defines.
+///
+/// It is the body with every instruction whose family is not
+/// [`Family::Registered`] removed, at every depth, and each register a
+/// kept instruction or terminator reads that nothing kept defines made a
+/// trailing entry register, typed from `reg_types` and passed by value.
+pub fn registered_part(function: &MirFunction) -> Option<MirFunction> {
+    let mut part = function.clone();
+    retain_registered(&mut part.body);
+    let mut defined: HashSet<u32> = part.entry_regs.iter().map(|reg| reg.0).collect();
+    let mut read = Vec::new();
+    registers_of(&part.body, &mut defined, &mut read);
+    let added: BTreeSet<u32> = read
+        .into_iter()
+        .map(|reg| reg.0)
+        .filter(|reg| !defined.contains(reg))
+        .collect();
+    for reg in added {
+        let ty = function.reg_types.get(&reg)?.clone();
+        part.entry_regs.push(Reg(reg));
+        part.param_types.push(ty);
+        part.owned_params.push(false);
+        part.deinit_params.push(false);
+        part.ref_params.push(false);
+    }
+    part.n_params = part.entry_regs.len();
+    Some(part)
+}
+
+/// Remove from `block`, at every depth, each instruction no op stands for.
+fn retain_registered(block: &mut MirBlock) {
+    block
+        .instrs
+        .retain(|instruction| instruction_family(instruction) == Family::Registered);
+    for instruction in &mut block.instrs {
+        for region in instruction_regions_mut(instruction) {
+            retain_registered(region);
+        }
+    }
+}
+
+/// The registers `block`'s instructions define, into `defined`, and those
+/// its instructions and terminators read, into `read`, at every depth.
+fn registers_of(block: &MirBlock, defined: &mut HashSet<u32>, read: &mut Vec<Reg>) {
+    let mut results = Vec::new();
+    for instruction in &block.instrs {
+        results.clear();
+        instruction_result_regs(instruction, &mut results);
+        defined.extend(results.iter().map(|reg| reg.0));
+        instruction_operand_regs(instruction, read);
+        for region in instruction_regions(instruction) {
+            registers_of(region, defined, read);
+        }
+    }
+    read.extend(terminator_regs(&block.term));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,8 +516,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("call", Family::Calls),
-            "`call` has no dialect op until R3052"
+            refusal("const", Family::Constants),
+            "`const` has no dialect op until R3053"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

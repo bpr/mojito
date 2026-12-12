@@ -21,6 +21,8 @@ use pliron::r#type::TypeHandle;
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::pog::{ConstraintKey, OptionalNumber, OptionalType};
 
+pub mod call;
+
 pliron::dict_key!(
     /// The key of a `kgen.generator`'s or `kgen.extern.generator`'s MIR
     /// symbol ([`pliron::builtin::attributes::StringAttr`]): Pliron's symbol

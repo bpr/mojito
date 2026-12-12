@@ -10,6 +10,10 @@
 //! their types and spans, as a generator's entry block does. A `lit.try`
 //! whose `else` region is upstream's stub, passing its arguments on, is a
 //! MIR `try` without an `else`.
+//!
+//! A call op's results define its raise flag, when it raises, and its
+//! value; the raise edge's error type is its error slot's pointee, and a
+//! method call's reference result its value result's `!lit.ref`.
 
 use std::collections::HashMap;
 
@@ -33,23 +37,29 @@ use mojito_checked::declaration::FunctionDeclaration;
 use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
-    ErrorSlot, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler, MirInstr,
-    MirProgram, MirTerm, Reg, SpanTable,
+    ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
+    MirInstr, MirProgram, MirTerm, Raises, Reg, SpanTable,
 };
 use mojito_types::param_expr::{ParamContext, ParamId};
-use mojito_types::types::Ty;
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::{Ty, TyKind};
 
 use crate::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp,
     ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp, MatchNextOp,
     MatchOp, ReturnOp, UnreachableOp, YieldOp, is_unreachable_block, label, loop_label,
 };
+use crate::kgen::call::{
+    CallIndirectOp, CallOp, CallOpInterface, CallOperands, RaiseEdgeInterface,
+};
 use crate::kgen::constant::export_const;
 use crate::kgen::decl::export_declaration;
+use crate::kgen::func::export_generator;
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature, function_type};
 use crate::kgen::param::export_param;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::kgen::types::{GeneratorType, PointerType};
 use crate::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
     TryRaiseOp, TryYieldOp, try_label,
@@ -57,10 +67,11 @@ use crate::lit::ops::{
 use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::lit::traits::{TraitDeclOp, export_trait};
 use crate::location::{RegSpan, argument_spans, location_span};
+use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
 };
-use crate::types::export_type;
+use crate::types::{export_ty_args, export_type, read};
 
 /// The packages a module's link dependencies name, by symbol.
 pub type Packages<'a> = &'a dyn Fn(&str) -> Option<ImportedDeclarations>;
@@ -451,11 +462,177 @@ impl BodyExport<'_> {
         if let Some(try_op) = Operation::get_op::<TryOp>(op, ctx) {
             return self.try_instruction(try_op, results);
         }
+        if let Some(call) = self.call_instruction(op, &results)? {
+            return Ok(call);
+        }
         input_err_noloc!(
             "`{}` holds a `{}` op, which no MIR instruction stands for",
             self.name,
             Operation::get_opid(op, ctx)
         )
+    }
+
+    /// The call `op` stands for, with `results`; `None` when `op` is no
+    /// call op.
+    fn call_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let params = self.params;
+        let missing = || {
+            input_err_noloc!(
+                "`{}`'s call op carries its callee and gap attribute",
+                self.name
+            )
+        };
+        Ok(Some(
+            if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
+                let (Some(callee), Some(gap)) = (call.callee(ctx), call.gap(ctx)) else {
+                    return missing();
+                };
+                let operands = self.call_operands(call.call_operands(ctx))?;
+                let (dest, raises) = self.call_results(results, operands.error_slot)?;
+                MirInstr::Call {
+                    dest,
+                    func: FuncRef(SymbolRef::new(callee.symbol)),
+                    raises,
+                    args: self.registers(operands.arguments.into_iter())?,
+                    capture_accesses: Vec::new(),
+                    param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
+                    receiver: self.optional_type(&gap.receiver)?,
+                    instantiated_args: export_ty_args(ctx, params, &callee.arguments)?,
+                    spread: spread_position(&gap.spread),
+                }
+            } else if let Some(call) = Operation::get_op::<CallIndirectOp>(op, ctx) {
+                let Some(gap) = call.gap(ctx) else {
+                    return missing();
+                };
+                let operands = self.call_operands(call.call_operands(ctx))?;
+                let (dest, raises) = self.call_results(results, operands.error_slot)?;
+                let Some(callee) = operands.leading else {
+                    return missing();
+                };
+                MirInstr::CallIndirect {
+                    dest,
+                    callee: Reg(value_register(ctx, callee)?),
+                    resolved: name_of(&gap.resolved).map(SymbolRef::new),
+                    raises,
+                    args: self.registers(operands.arguments.into_iter())?,
+                    capture_accesses: Vec::new(),
+                    param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
+                    param_decls: self.param_decls(gap.param_decls)?,
+                    instantiated_contract: self.optional_type(&gap.instantiated_contract)?,
+                    instantiated_args: export_ty_args(ctx, params, &gap.instantiated_args)?,
+                    spread: spread_position(&gap.spread),
+                }
+            } else if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
+                let Some(gap) = call.gap(ctx) else {
+                    return missing();
+                };
+                let operands = self.call_operands(call.call_operands(ctx))?;
+                let (dest, raises) = self.call_results(results, operands.error_slot)?;
+                let Some(recv) = operands.leading else {
+                    return missing();
+                };
+                let reference_result = if gap.refresult {
+                    match self.reg_types.get(&dest.0).map(Ty::kind) {
+                        Some(TyKind::Ref(reference)) => Some(Box::new(reference.clone())),
+                        _ => {
+                            return input_err_noloc!(
+                                "`{}`'s `refresult` call of `{}` returns a reference",
+                                self.name,
+                                gap.method
+                            );
+                        }
+                    }
+                } else {
+                    None
+                };
+                MirInstr::MethodCall {
+                    dest,
+                    recv: Reg(value_register(ctx, recv)?),
+                    method: gap.method.clone(),
+                    resolved: name_of(&gap.resolved).map(SymbolRef::new),
+                    raises,
+                    reference_result,
+                    result_adapter: gap.result_adapter.export(),
+                    args: self.registers(operands.arguments.into_iter())?,
+                    recv_writes: gap.recv_writes,
+                    receiver_convention: gap.receiver_convention.export()?,
+                    capture_accesses: Vec::new(),
+                    param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
+                    param_decls: self.param_decls(gap.param_decls)?,
+                    instantiated_args: export_ty_args(ctx, params, &gap.instantiated_args)?,
+                    spread: spread_position(&gap.spread),
+                    refined_bound: gap.refined_bound.export(),
+                }
+            } else {
+                return Ok(None);
+            },
+        ))
+    }
+
+    /// A call op's split operands, which must be well formed.
+    fn call_operands(&self, operands: Option<CallOperands>) -> Result<CallOperands> {
+        operands.map_or_else(
+            || {
+                input_err_noloc!(
+                    "a call op of `{}` holds the operands its shape names",
+                    self.name
+                )
+            },
+            Ok,
+        )
+    }
+
+    /// A call's destination and raise edge from its result registers and
+    /// its error slot: the edge's error type is the slot's pointee.
+    fn call_results(&self, results: &[Reg], slot: Option<Value>) -> Result<(Reg, Option<Raises>)> {
+        match (results, slot) {
+            ([dest], None) => Ok((*dest, None)),
+            ([flag, dest], Some(slot)) => {
+                let Some(pointer) = read::<PointerType>(self.ctx, slot.get_type(self.ctx)) else {
+                    return input_err_noloc!(
+                        "a raising call of `{}` writes a `!kgen.pointer` error slot",
+                        self.name
+                    );
+                };
+                Ok((
+                    *dest,
+                    Some(Raises {
+                        ty: export_type(self.ctx, self.params, pointer.element)?,
+                        flag: *flag,
+                        error: ErrorSlot::Address(Reg(value_register(self.ctx, slot)?)),
+                    }),
+                ))
+            }
+            _ => input_err_noloc!(
+                "a call of `{}` returns its value, after its raise flag when it writes an error slot",
+                self.name
+            ),
+        }
+    }
+
+    fn param_args(
+        &self,
+        payloads: &[crate::mojito::call::PayloadParamArg],
+        registers: Vec<Value>,
+    ) -> Result<Vec<mojito_mir::mir::MirParamArg>> {
+        let registers = self.registers(registers.into_iter())?;
+        export_param_args(self.ctx, self.params, payloads, &registers)
+    }
+
+    /// The declarations a `!kgen.generator` over `kgen.none` holds.
+    fn param_decls(&self, handle: TypeHandle) -> Result<Vec<mojito_types::types::ParamDecl>> {
+        let Some(generator) = read::<GeneratorType>(self.ctx, handle) else {
+            return input_err_noloc!("a call's `param_decls` is a `!kgen.generator`");
+        };
+        export_generator(self.ctx, self.params, &generator)
+    }
+
+    fn optional_type(&self, ty: &OptionalType) -> Result<Option<Ty>> {
+        match ty {
+            OptionalType::Some(ty) => export_type(self.ctx, self.params, *ty).map(Some),
+            OptionalType::Absent => Ok(None),
+        }
     }
 
     /// The `try` `try_op` stands for, with `results`.

@@ -53,6 +53,17 @@
 //! terminators that leave more than their own region, the loop labels,
 //! the `comptime if` values, and the `try` shapes, and keeps the first
 //! mismatches.
+//!
+//! `--calls`, in the same build, round-trips each body's registered part
+//! (`mojito_dialect::inventory::registered_part`: its calls and region
+//! ops, every register another instruction defines made an entry
+//! register) through `mojito_dialect::round_trip`, with the program's
+//! declarations. It
+//! counts each outcome per body and per call mnemonic, keeps the first
+//! failures, and counts the call fields the call ops carry: callee
+//! origins, raise edges, compile-time registers, method-call resolution,
+//! and each `call`'s operands and result against its callee's declared
+//! signature by imported Pliron handle (upstream's identity).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -225,8 +236,8 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The family every fixture has since R3049 landed.
-const BASELINE: &str = "region";
+/// The families every fixture has since R3049 and R3052 landed.
+const BASELINE: &[&str] = &["region", "calls"];
 
 const CATEGORIES: &[(&str, &str)] = &[
     ("instr", "Instructions"),
@@ -257,6 +268,9 @@ static PROBE_PROGRAMS: AtomicBool = AtomicBool::new(false);
 
 /// Whether `--regions` asked for the region-edge census.
 static PROBE_REGIONS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `--calls` asked for the call round trip.
+static PROBE_CALLS: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
     match run() {
@@ -290,6 +304,8 @@ struct Census {
     program_failures: Vec<String>,
     /// The first region flows whose types differ by identity.
     region_failures: Vec<String>,
+    /// The first failures of the `--calls` round trip.
+    call_failures: Vec<String>,
 }
 
 impl Census {
@@ -354,6 +370,10 @@ fn run() -> Result<(), String> {
                 PROBE_REGIONS.store(true, Ordering::Relaxed);
             }
             "--regions" => return Err("--regions needs the `pliron-dialect` feature".into()),
+            "--calls" if cfg!(feature = "pliron-dialect") => {
+                PROBE_CALLS.store(true, Ordering::Relaxed);
+            }
+            "--calls" => return Err("--calls needs the `pliron-dialect` feature".into()),
             path => roots.push(PathBuf::from(path)),
         }
     }
@@ -433,6 +453,7 @@ fn census_path(path: &Path) -> Outcome {
                 round_trip_headers(&mut census, &compiled);
                 round_trip_program(&mut census, &compiled);
                 census_regions(&mut census, path, compiled.elaborated_mir());
+                round_trip_calls(&mut census, &compiled);
                 census
             })
             .map_err(|error| error.to_string())
@@ -1027,6 +1048,19 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
             |census| &census.region_failures,
         );
     }
+    if PROBE_CALLS.load(Ordering::Relaxed) {
+        round_trip_table(
+            &mut text,
+            &counted,
+            "call_round_trip",
+            "Call round trip (registered parts)",
+            |census| &census.call_failures,
+        );
+        round_trip_table(&mut text, &counted, "call_facts", "Call fields", |_| {
+            const NONE: &Vec<String> = &Vec::new();
+            NONE
+        });
+    }
     text
 }
 
@@ -1125,7 +1159,7 @@ fn kind_table(
 /// From [`BASELINE`], repeatedly add the family that completes the most
 /// fixtures, ties broken by how many fixtures use it.
 fn greedy_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
-    let mut covered: BTreeSet<&str> = BTreeSet::from([BASELINE]);
+    let mut covered: BTreeSet<&str> = BASELINE.iter().copied().collect();
     let complete = |covered: &BTreeSet<&str>| {
         counted
             .iter()
@@ -1148,7 +1182,11 @@ fn greedy_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
         "| Step | Family | Fixtures using it | Completed by it | Complete after |\n|---:|---|---:|---:|---:|"
     );
     let mut done = complete(&covered);
-    let _ = writeln!(text, "| 0 | {BASELINE} (R3049) | — | — | {done} |");
+    let _ = writeln!(
+        text,
+        "| 0 | {} (R3049, R3052) | — | — | {done} |",
+        BASELINE.join(", ")
+    );
     let mut step = 1;
     while !remaining.is_empty() {
         let using = |family: &str| {
@@ -1777,7 +1815,7 @@ impl RegionWalk<'_> {
     }
 
     /// Whether the scope at `index` is the innermost one.
-    fn locality(&self, index: usize) -> &'static str {
+    const fn locality(&self, index: usize) -> &'static str {
         if index + 1 == self.stack.len() {
             "local"
         } else {
@@ -1999,13 +2037,13 @@ impl RegionWalk<'_> {
             MirTerm::Yield(values) => match innermost {
                 Some(RegionScope::IfArm(results)) => self.edge("yield", values, &results),
                 Some(RegionScope::MatchElse(results)) => {
-                    self.edge("yield (match else)", values, &results)
+                    self.edge("yield (match else)", values, &results);
                 }
                 _ => self.add("misplaced: yield"),
             },
             MirTerm::ComptimeYield(values) => match innermost {
                 Some(RegionScope::ComptimeIfArm(results)) => {
-                    self.edge("comptime.yield", values, &results)
+                    self.edge("comptime.yield", values, &results);
                 }
                 _ => self.add("misplaced: comptime.yield"),
             },
@@ -2021,10 +2059,10 @@ impl RegionWalk<'_> {
             },
             MirTerm::TryYield(values) => match innermost {
                 Some(RegionScope::TryBody { completes, .. }) => {
-                    self.edge("try.yield (body)", values, &completes)
+                    self.edge("try.yield (body)", values, &completes);
                 }
                 Some(RegionScope::TryPart(results)) => {
-                    self.edge("try.yield (part)", values, &results)
+                    self.edge("try.yield (part)", values, &results);
                 }
                 _ => self.add("misplaced: try.yield"),
             },
@@ -2119,6 +2157,252 @@ impl RegionWalk<'_> {
                     }
                     _ => self.add("misplaced: try.raise"),
                 }
+            }
+        }
+    }
+}
+
+/// Round-trip each body's registered part for `--calls`, the whole
+/// program's parts at once and, when that fails, each alone, and count
+/// the call fields.
+#[cfg(feature = "pliron-dialect")]
+fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
+    use mojito::dialect::import::STD_PACKAGE;
+    use mojito::dialect::inventory::registered_part;
+    use mojito::dialect::round_trip::{RoundTripError, round_trip};
+
+    if !PROBE_CALLS.load(Ordering::Relaxed) {
+        return;
+    }
+    let program = compiled.elaborated_mir();
+    count_call_facts(census, program);
+    let imported = program.declarations.imported.clone();
+    let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
+    let locate = |span: &_| compiled.source_point(span);
+    let declarations = program.declarations.clone();
+    let mut parts = Vec::new();
+    for (name, function) in &program.functions {
+        match registered_part(function) {
+            Some(part) => parts.push((name.clone(), part)),
+            None => census.add("call_round_trip", "untyped: body"),
+        }
+    }
+    let program_of = |functions| MirProgram {
+        functions,
+        declarations: declarations.clone(),
+        invariant_errors: Vec::new(),
+    };
+    let whole = round_trip(&program_of(parts.clone()), &locate, &packages).is_ok();
+    for part in parts {
+        let outcome = if whole {
+            Ok(())
+        } else {
+            round_trip(&program_of(vec![part.clone()]), &locate, &packages).map(|_| ())
+        };
+        let label = match &outcome {
+            Ok(()) => "ok".to_string(),
+            Err(RoundTripError::Refused(message)) => {
+                format!("refused: {}", elide_symbols(&first_line(message)))
+            }
+            Err(RoundTripError::Invalid(message)) => {
+                format!("invalid: {}", elide_symbols(&first_line(message)))
+            }
+            Err(RoundTripError::Input(_)) => "input".to_string(),
+            Err(RoundTripError::TextMismatch { .. }) => "text mismatch".to_string(),
+            Err(RoundTripError::HashMismatch { .. }) => "hash mismatch".to_string(),
+        };
+        census.add("call_round_trip", format!("{label}: body"));
+        for instruction in mojito::mir::nested_instructions(&part.1.body) {
+            let mnemonic = instruction_mnemonic(instruction);
+            if family_of(mnemonic) == "calls" {
+                census.add("call_round_trip", format!("{label}: {mnemonic}"));
+            }
+        }
+        if let Err(error) = outcome
+            && census.call_failures.len() < 6
+        {
+            census.call_failures.push(format!("`{}`: {error}", part.0));
+        }
+    }
+}
+
+#[cfg(not(feature = "pliron-dialect"))]
+fn round_trip_calls(_: &mut Census, _: &mojito::CompiledProgram) {}
+
+/// Count the fields of `program`'s calls the call ops carry, and each
+/// `call`'s operands and result against its callee's declared signature
+/// by imported Pliron handle.
+#[cfg(feature = "pliron-dialect")]
+fn count_call_facts(census: &mut Census, program: &MirProgram) {
+    use mojito::dialect::kgen::decl::import_declaration;
+    use mojito::dialect::kgen::ops::signature_func;
+    use mojito::dialect::pliron::builtin::type_interfaces::FunctionTypeInterface;
+    use mojito::dialect::pliron::builtin::types::FunctionType;
+    use mojito::dialect::types::import_type;
+
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    if mojito::dialect::register(&mut ctx).is_err() {
+        return;
+    }
+    let declarations = &program.declarations;
+    let mut signatures = HashMap::new();
+    for (_, function) in &program.functions {
+        let handle = |reg: &Reg| {
+            function
+                .reg_types
+                .get(&reg.0)
+                .and_then(|ty| import_type(&ctx, ty).ok())
+        };
+        for instruction in mojito::mir::nested_instructions(&function.body) {
+            let mnemonic = instruction_mnemonic(instruction);
+            if let Some(raises) = instruction.raise_edge() {
+                census.add("call_facts", format!("{mnemonic}: raise edge"));
+                let slot = raises
+                    .error
+                    .address()
+                    .and_then(|slot| function.reg_types.get(&slot.0));
+                let typed = matches!(slot.map(Ty::kind),
+                    Some(TyKind::KgenPointer { element, .. }) if *element == raises.ty);
+                if !typed {
+                    census.add(
+                        "call_facts",
+                        format!("{mnemonic}: raise edge, slot not of its type"),
+                    );
+                }
+            }
+            let param_args = match instruction {
+                MirInstr::Call { param_arg_regs, .. }
+                | MirInstr::CallIndirect { param_arg_regs, .. }
+                | MirInstr::MethodCall { param_arg_regs, .. } => param_arg_regs.as_slice(),
+                _ => continue,
+            };
+            census.add("call_facts", mnemonic);
+            for argument in param_args {
+                if argument.value.is_some() {
+                    census.add("call_facts", format!("{mnemonic}: compile-time register"));
+                }
+                if argument.expr.is_some() {
+                    census.add("call_facts", format!("{mnemonic}: compile-time expression"));
+                }
+            }
+            match instruction {
+                MirInstr::Call {
+                    func,
+                    args,
+                    dest,
+                    spread,
+                    ..
+                } => {
+                    let own = declarations
+                        .functions
+                        .iter()
+                        .any(|declaration| declaration.lowered_name == *func.0);
+                    let Some(declaration) = declarations.function(&func.0) else {
+                        census.add("call_facts", "call: undeclared callee");
+                        continue;
+                    };
+                    census.add(
+                        "call_facts",
+                        if own {
+                            "call: own callee"
+                        } else {
+                            "call: package callee"
+                        },
+                    );
+                    if spread.is_some() {
+                        continue;
+                    }
+                    let signature = signatures
+                        .entry(func.0.to_string())
+                        .or_insert_with(|| {
+                            let generator = import_declaration(&ctx, declaration)
+                                .ok()?
+                                .0
+                                .func_type_generator;
+                            let values = signature_func(&ctx, generator).ok()?.values;
+                            let values = values.deref(&ctx);
+                            let values = values.downcast_ref::<FunctionType>()?;
+                            Some((values.arg_types(), values.res_types()))
+                        })
+                        .clone();
+                    let Some((mut inputs, results)) = signature else {
+                        census.add("call_facts", "call: signature refused");
+                        continue;
+                    };
+                    if declaration.error_ty.is_some() {
+                        inputs.pop();
+                    }
+                    if inputs.len() == args.len() + 1 {
+                        census.add("call_facts", "call: one operand short of its signature");
+                        continue;
+                    }
+                    if inputs.len() != args.len() {
+                        census.add("call_facts", "call: arity unlike its signature");
+                        continue;
+                    }
+                    let same = args
+                        .iter()
+                        .zip(&inputs)
+                        .all(|(arg, input)| handle(arg) == Some(*input));
+                    census.add(
+                        "call_facts",
+                        if same {
+                            "call: operands identical to its signature"
+                        } else {
+                            "call: operands unlike its signature"
+                        },
+                    );
+                    let result = handle(dest) == results.first().copied();
+                    census.add(
+                        "call_facts",
+                        if result {
+                            "call: result identical to its signature"
+                        } else {
+                            "call: result unlike its signature"
+                        },
+                    );
+                }
+                MirInstr::CallIndirect { callee, .. } => {
+                    let kind = match function.reg_types.get(&callee.0).map(Ty::kind) {
+                        Some(TyKind::Func(_)) => "Func",
+                        Some(TyKind::GenericFunc(_)) => "GenericFunc",
+                        Some(_) => "other",
+                        None => "untyped",
+                    };
+                    census.add("call_facts", format!("call.indirect: callee {kind}"));
+                }
+                MirInstr::MethodCall {
+                    resolved,
+                    reference_result,
+                    result_adapter,
+                    refined_bound,
+                    ..
+                } => {
+                    let resolution = match resolved {
+                        None => "unresolved",
+                        Some(symbol) if declarations.function(symbol).is_some() => {
+                            "a declared method"
+                        }
+                        Some(symbol) if mojito::symbol::is_trait_dispatch_symbol(symbol) => {
+                            "a trait-dispatch symbol"
+                        }
+                        Some(_) => "an undeclared symbol",
+                    };
+                    census.add(
+                        "call_facts",
+                        format!("call.method: resolves to {resolution}"),
+                    );
+                    if reference_result.is_some() {
+                        census.add("call_facts", "call.method: reference result");
+                    }
+                    if result_adapter.is_some() {
+                        census.add("call_facts", "call.method: result adapter");
+                    }
+                    if refined_bound.is_some() {
+                        census.add("call_facts", "call.method: refined bound");
+                    }
+                }
+                _ => {}
             }
         }
     }
