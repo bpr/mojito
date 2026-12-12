@@ -4625,8 +4625,12 @@ fn region_counts(block: &MirBlock) -> (usize, usize) {
         )
 }
 
-/// Maps each generated register to its source span and (if it names one) the
-/// origin variable — so borrow-checker diagnostics can point at real code.
+/// Maps each register the body defines to its source span and (if it names
+/// one) the origin variable.
+///
+/// Borrow-checker diagnostics point at real code through it. An erasure
+/// retires a register's span with its definition (`retire_unnamed_storage`),
+/// as MLIR erases an op's location with the op.
 #[derive(Debug, Clone, Default)]
 pub struct SpanTable(pub HashMap<u32 /*reg*/, (SourceSpan, Option<VarId>)>);
 

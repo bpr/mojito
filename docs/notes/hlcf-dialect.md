@@ -133,7 +133,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
 | Foreign ops | R3062 (landed 2026-12-12) | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load` or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic`, each declaring its core row's effects, and the `mojito_none_result` gap (§Foreign). |
 | Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries (`atomic_scalar_ops`, R2009; `collection_fill_with_raising`, which does not compile, R3063), under the ratchet `round_trips == 2073`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. Exit criterion 1 is met when that list is empty. |
-| Measurement | R3051 (landed 2026-12-12) | A1's harness ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and `scripts/bench-pliron-dialect`; time passes everywhere, memory fails on the stress rows (§Measurement). The module's per-op memory is R3107, Pliron's in-block ordering R3108. |
+| Measurement | R3051 (landed 2026-12-12) | A1's harness ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and `scripts/bench-pliron-dialect`; time and memory pass on both lanes since R3107 retired the spans of erased registers (§Measurement). Pliron's in-block ordering is R3108. |
 
 ## Measurement
 
@@ -142,6 +142,9 @@ R3051 measured exit criterion 3 on 2026-12-12 with A1's harness, ported:
 `examples/pliron_dialect.rs` (one input, one mode per process), and
 `scripts/bench-pliron-dialect` (freezing inputs, paired samples through
 `wait4`).
+Both lanes were rerun the same day once a span stopped outliving its
+register's definition (R3107, §Where the memory goes); the tables below
+are that rerun.
 
 ### What a compile and its shadow are
 
@@ -180,31 +183,31 @@ bounded by three median absolute deviations. Limits: time strictly below
 
 | Input | Baseline ms | Shadow ms | Time ratio (lower to upper) | Peak KiB, baseline / shadow | Memory ratio upper | Verdict |
 |---|---|---|---|---|---|---|
-| `add` | 58.9 | 59.6 | 1.013 (0.970 to 1.057) | 38,024 / 41,952 | 1.116 | pass |
-| `collections_many` | 448.0 | 466.6 | 1.041 (1.030 to 1.052) | 65,340 / 73,876 | 1.142 | pass |
-| `empty` | 2.1 | 2.3 | 1.079 (0.922 to 1.237) | 31,356 / 34,652 | 1.136 | time inconclusive |
-| `generic` | 109.0 | 112.2 | 1.022 (0.987 to 1.058) | 41,600 / 45,836 | 1.114 | pass |
-| `hello` | 90.2 | 92.4 | 1.019 (0.980 to 1.058) | 40,956 / 45,076 | 1.111 | pass |
-| `keyed` | 298.8 | 317.6 | 1.066 (1.040 to 1.091) | 61,096 / 68,888 | 1.134 | pass |
-| `nested_generics` | 248.3 | 252.7 | 1.027 (1.007 to 1.048) | 53,516 / 59,676 | 1.125 | pass |
-| `stdlib_heavy` | 198.4 | 204.9 | 1.027 (0.996 to 1.059) | 50,020 / 54,496 | 1.104 | pass |
-| `trait_defaults` | 331.5 | 352.7 | 1.063 (1.052 to 1.074) | 62,712 / 71,612 | 1.146 | pass |
-| `tstring` | 79.3 | 80.4 | 1.013 (0.998 to 1.027) | 39,972 / 44,052 | 1.120 | pass |
-| `tuple` | 119.8 | 123.0 | 1.026 (1.009 to 1.044) | 44,680 / 49,092 | 1.115 | pass |
-| `trait_defaults` ×16 | 2,521.8 | 2,923.5 | 1.161 (1.152 to 1.170) | 166,492 / 223,848 | 1.352 | **memory fails** |
-| `trait_defaults` ×64 | 15,147.0 | 16,941.6 | 1.116 (1.105 to 1.128) | 496,804 / 717,568 | 1.451 | **memory fails** |
-| All thirteen, summed per run | 19,670.5 | 21,936.5 | 1.115 (1.111 to 1.119) | 496,804 / 717,568 | 1.451 | **memory fails** |
+| `add` | 58.2 | 59.4 | 1.019 (0.975 to 1.063) | 37,680 / 41,808 | 1.118 | pass |
+| `collections_many` | 443.8 | 457.5 | 1.026 (1.011 to 1.041) | 61,900 / 65,720 | 1.073 | pass |
+| `empty` | 2.0 | 2.3 | 1.117 (0.833 to 1.400) | 31,376 / 34,832 | 1.137 | time inconclusive |
+| `generic` | 108.8 | 111.2 | 1.018 (0.995 to 1.041) | 40,812 / 44,920 | 1.111 | pass |
+| `hello` | 89.4 | 91.4 | 1.020 (0.995 to 1.044) | 40,296 / 44,088 | 1.104 | pass |
+| `keyed` | 295.4 | 306.2 | 1.037 (1.026 to 1.047) | 57,424 / 61,112 | 1.073 | pass |
+| `nested_generics` | 241.5 | 248.8 | 1.026 (1.014 to 1.038) | 51,204 / 55,456 | 1.090 | pass |
+| `stdlib_heavy` | 196.2 | 201.0 | 1.024 (0.997 to 1.050) | 48,132 / 51,796 | 1.092 | pass |
+| `trait_defaults` | 330.3 | 342.8 | 1.039 (1.016 to 1.062) | 59,340 / 63,732 | 1.088 | pass |
+| `tstring` | 78.0 | 79.3 | 1.020 (0.986 to 1.054) | 39,472 / 43,204 | 1.112 | pass |
+| `tuple` | 117.6 | 120.9 | 1.020 (0.993 to 1.046) | 43,904 / 47,536 | 1.097 | pass |
+| `trait_defaults` ×16 | 2,500.4 | 2,722.5 | 1.091 (1.077 to 1.105) | 154,124 / 178,700 | 1.184 | pass |
+| `trait_defaults` ×64 | 15,180.1 | 16,282.4 | 1.073 (1.058 to 1.087) | 451,900 / 550,832 | 1.224 | pass |
+| All thirteen, summed per run | 19,651.1 | 21,026.8 | 1.070 (1.059 to 1.081) | 451,900 / 550,832 | 1.224 | pass |
 
 `empty` compiles in about 2 ms, so its bounds are wide. Under A1's rule
-it was repeated once alone: 1.116 (1.072 to 1.161), a pass.
+it was repeated alone; it stays inconclusive (§Corpus lane).
 
 Median exclusive phase times of the shadow on the stress rows, in
 milliseconds:
 
 | Input | Front end | Import | Verify | Hash | Export |
 |---|---|---|---|---|---|
-| ×16 | 2,506 | 218 | 34 | 36 | 96 |
-| ×64 | 15,109 | 919 | 160 | 175 | 459 |
+| ×16 | 2,493 | 81 | 30 | 21 | 71 |
+| ×64 | 15,122 | 379 | 161 | 119 | 324 |
 
 ### Corpus lane
 
@@ -213,18 +216,22 @@ input's pairs serial. Every sample of the 2,086 inputs succeeded.
 
 | Aggregate | Baseline s | Shadow s | Time ratio | Peak KiB, baseline / shadow | Memory ratio | Verdict |
 |---|---|---|---|---|---|---|
-| All 2,086 inputs | 346.1 | 359.8 | 1.040 (1.040 to 1.040) | 497,012 / 717,256 | 1.446 | **memory fails** |
-| Without the two stress inputs | 328.4 | 339.9 | 1.036 (1.035 to 1.036) | 212,620 / 230,652 | 1.085 | pass |
+| All 2,086 inputs | 343.8 | 352.9 | 1.027 (1.025 to 1.028) | 451,968 / 550,412 | 1.220 | pass |
+| Without the two stress inputs | 326.1 | 333.9 | 1.024 (1.024 to 1.024) | 176,884 / 178,960 | 1.011 | pass |
 
 - The aggregate's peak is its largest input's, so the ×64 stress row
   decides the corpus memory verdict, as it does the focused one.
-- Per input, time: median 1.028, p90 1.058, largest 1.165 (×16), then
-  `match_literal_clusters` at 1.140. No input's lower bound reaches 1.20.
-  `tuple_unpack` is inconclusive (1.033, bounds 0.836 to 1.230).
-- Per input, memory: median 1.106, p90 1.131. Only the two stress rows
-  fail. `hashlib_values` is inconclusive (1.286, upper 1.317), the one
-  corpus fixture near the limit. `match_literal_clusters` (1.213) is next.
+- Per input, time: median 1.021, p90 1.040, largest 1.093 (×16) after
+  `empty`'s inconclusive 1.133. No input's lower bound reaches 1.20.
+  `empty`, `application_value_pack`, and `lambda_generic_comptime` are
+  inconclusive, each with a lower bound below 1.0.
+- Per input, memory: median 1.095, p90 1.105, largest 1.220 (×64) and
+  1.175 (×16). Every input passes. `hashlib_values`, inconclusive at
+  1.286 before R3107, is 1.055.
 
+`empty` stays inconclusive repeated alone: 1.111 (0.994 to 1.228) over
+ten pairs and 1.098 (0.959 to 1.237) over thirty. Its shadow adds about
+0.25 ms to a 2.7 ms compile, within the run-to-run noise.
 
 ### What the measurement fixed
 
@@ -239,12 +246,32 @@ input's pairs serial. Every sample of the 2,086 inputs succeeded.
 
 ### Where the memory goes
 
-- The module, not the export. On ×64 the import takes the compile's
-  475 MB to 701 MB, about 540 bytes per op, and verify, hash, and the
-  streamed export add 16 MB more.
-- Each op owns a fused `Location` with a boxed `#mojito.span` and its
-  source, where MLIR uniques locations in the context. Each result's
-  given name is an attribute in the op's dictionary. R3107 owns it.
+- The module, not the export: verify, hash, and the streamed export add
+  about 8 MB at their peaks on ×16. A counting allocator over
+  `import_program` measured the parts on ×16 (1,170 bodies, 56,997 ops).
+- **Orphan spans, before R3107.** The pre-elaboration pipeline erased
+  definitions and `retire_unnamed_storage` retired their registers'
+  types but kept their spans: 84% of `elaborated_mir`'s span entries
+  over the corpus named a register no instruction defined. The import
+  carried each as an orphan in its generator's `mojito.body`: 198,096 of
+  them, 26.3 MB of the module's 70.4 MB (461 of 1,236 bytes per op). An
+  erasure now retires a register's span with its definition, as MLIR
+  erases an op's location with the op, and the module is 44.1 MB, 774
+  bytes per op. The 288 orphans left are `pop.fence`'s
+  `mojito_none_result` registers; the compile's own live heap falls by
+  13 MB, the span entries MIR no longer keeps.
+- **What the 774 bytes are.** Op structure (Pliron's arena
+  `Operation`, its operand, result, and region vectors, blocks, and
+  regions) about 496 per op; attribute maps that spill to a boxed map
+  about 100, 13,888 of the 21,923 only because a given name is a second
+  key beside a one-entry `SmallMap`; result given names about 86; op
+  locations, a fused location with a boxed `#mojito.span`, about 67; all
+  other attribute values about 37.
+- Uniquing locations in the context, as MLIR does, would save at most
+  about 60 bytes per op: 1,490 distinct locations among ×16's 39,056
+  located ops. Not needed for step 2's budget
+  ([`docs/pliron-future.md`](../pliron-future.md), "Pliron-side work"
+  item 8).
 - One long block verifies quadratically. Pliron orders two ops in a block
   by walking it (`strictly_precedes_in_block`), where MLIR caches op
   order. The stress inputs spread their calls over functions. A single
@@ -253,20 +280,17 @@ input's pairs serial. Every sample of the 2,086 inputs succeeded.
 
 ### The step 2 decision
 
-Exit criterion 3 is **not met**, so step 3 does not start.
+Exit criterion 3 is **met**.
 - **Time passes.** Every focused row and both aggregates are below 1.20:
-  1.115 on the focused lane and 1.040 on the corpus. Step 1's hash in
-  place of text holds for the dialect shadow: on ×64 the hash is a tenth
-  of the time the shadow adds.
-- **Memory fails on large programs.** Every benchmark and every corpus
-  fixture but `hashlib_values` (inconclusive) passes, at a median of
-  1.106. The two stress rows fail at 1.35 and 1.45, and each aggregate,
-  which takes the largest peak, fails with them.
-- The cause is the module's per-op memory (R3107), not the export or a
-  per-compile text. Step 3 waits on R3107, and on exit criterion 1's
-  last two fixtures (R2009, R3063).
-- Rerun both lanes when R3107 lands. The corpus lane takes about 25
-  minutes at `--jobs 4`.
+  1.070 on the focused lane and 1.027 on the corpus. Step 1's hash in
+  place of text holds for the dialect shadow: on ×64 the hash is about a
+  tenth of the time the shadow adds. `empty` is inconclusive, never
+  failing.
+- **Memory passes.** Every focused row, every corpus input, and both
+  aggregates are below 1.30. The stress rows, which failed at 1.35 and
+  1.45 before R3107, pass at 1.18 and 1.22.
+- Step 3 waits only on exit criterion 1's last two fixtures (R2009,
+  R3063).
 
 ### Reproducing
 
@@ -280,7 +304,7 @@ scripts/bench-pliron-dialect run --bin target/release/examples/pliron_dialect --
 Run the first `run` alone on a quiet machine. Both exit nonzero while any
 input fails a sample, after writing every raw sample. The machine for the
 numbers above: AMD Ryzen 7 9800X3D, Linux 7.2.15, governor `powersave`,
-Rust 1.100.1, load average about 1.4, 9 GB of 31 GB free.
+Rust 1.100.1, load average about 2, 11 GB of 31 GB available.
 
 ## Census
 

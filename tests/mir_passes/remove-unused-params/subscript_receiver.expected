@@ -46,7 +46,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Arr, arguments: [] } } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 204, end: 205, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 206, end: 207, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 204, end: 208, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 206, end: 207, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 204, end: 208, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
         removed_args: [$v0],
         blocks: [
           bb0 {
@@ -106,7 +106,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 204, end: 205, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 206, end: 207, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 204, end: 208, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 206, end: 207, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 204, end: 208, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
         blocks: [
           bb0 {
             instructions: [

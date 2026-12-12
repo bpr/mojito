@@ -60,9 +60,9 @@ starts there, in this order:
    module, its `kgen.generator` bodies, their declarations, and
    `hlcf.return` round-trip; every other form is refused naming its slice
    (2026-12-11). Its compile-time cost was measured on 2026-12-12: time
-   passes everywhere, but peak memory fails on large programs, so step 3
-   waits on the module's per-op memory (R3107) as well as on the last
-   two fixtures that do not round-trip.
+   and peak memory pass step 2's budget on both lanes once an erasure
+   retires a register's span with its definition (R3107), so step 3
+   waits only on the last two fixtures that do not round-trip.
 3. Declarative legality (a conversion target and an
    `unrealized_conversion_cast`) and the build-time definition generator
    described under "Defining the dialects".
@@ -162,9 +162,11 @@ The remaining work, in order:
    block from one op to the other, so value dominance verifies a long
    block quadratically: a 36,000-op body took 1.05 s. MLIR caches each
    op's order index (`Operation::isBeforeInBlock`). Not taken up.
-8. **Uniqued locations** (a lever for R3107). MLIR uniques locations in
-   the context. A Pliron op owns its `Location`, which for the dialect is
-   a fused location with a boxed metadata attribute per op. Not taken up.
+8. **Uniqued locations.** MLIR uniques locations in the context. A
+   Pliron op owns its `Location`, which for the dialect is a fused
+   location with a boxed metadata attribute per op: about 67 of the
+   module's 774 bytes per op, so uniquing would save at most about 60.
+   Step 2's memory budget passes without it. Not taken up.
 
 A1 finding 3 (the string printer and parser disagreeing on escapes) looks
 fixed in 0.20.0's parser. The printer side is unchecked.
@@ -371,12 +373,14 @@ loop changes.
   The step 2 dialect shadow (import, verify, `operation_hash`, and a
   streamed export over `elaborated_mir`) was measured on 2026-12-12
   ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md) §Measurement).
-  Time passes everywhere: 1.115 on the focused lane and 1.040 on the
-  corpus aggregate of 2,086 inputs. Memory passes on every benchmark and
-  corpus fixture (median 1.106) but fails on the two stress inputs, 1.35
-  and 1.45, and so on both aggregates. The module costs about 540 bytes
-  per op (R3107). A pipeline that replaces MIR rather than shadowing it
-  is unmeasured.
+  Time passes everywhere: 1.070 on the focused lane and 1.027 on the
+  corpus aggregate of 2,086 inputs. Memory passes on every input (corpus
+  median 1.095) and on both aggregates, the two stress inputs at 1.18 and
+  1.22. They failed at 1.35 and 1.45 until an erasure retired a
+  register's span with its definition (R3107): spans of registers no
+  instruction defined were 37% of the module. The module costs about 774
+  bytes per op. A pipeline that replaces MIR rather than shadowing it is
+  unmeasured.
 
 ## Corpus sweep for untaken-branch type errors
 

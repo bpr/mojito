@@ -482,10 +482,10 @@ pub fn erase_forward_chains(
 
 /// Retire the storage no instruction of `function` names any more, which an
 /// erasure left behind: a register's type is dropped (an entry register's
-/// never, as the entry defines it), and a local slot takes
-/// the `Int` placeholder erased callable storage takes and binds no
-/// reference. Neither then names
-/// a parameter an instance removed.
+/// never, as the entry defines it), the span of a register no instruction
+/// defines goes, as MLIR erases an op's location with the op, and a local
+/// slot takes the `Int` placeholder erased callable storage takes and binds
+/// no reference. None then names a parameter an instance removed.
 pub fn retire_unnamed_storage(function: &mut MirFunction) {
     let reads = function_register_reads(function);
     let mut defined: HashSet<u32> = function.entry_regs.iter().map(|reg| reg.0).collect();
@@ -493,6 +493,7 @@ pub fn retire_unnamed_storage(function: &mut MirFunction) {
     function.reg_types.retain(|reg, _| {
         defined.contains(reg) || reads.get(*reg as usize).is_some_and(|count| *count > 0)
     });
+    function.spans.0.retain(|reg, _| defined.contains(reg));
     let mut named = HashSet::new();
     named_slots(&function.body, &mut named);
     let n_params = function.n_params;
@@ -2627,7 +2628,8 @@ impl ser::SerializeStructVariant for &mut Walker<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{Const, MirTerm};
+    use crate::mir::{Const, MirTerm, SpanTable};
+    use mojito_common::token::SourceSpan;
 
     /// A lowered body storing a constant into an allocation, whose address
     /// a `pointer.convert` takes, and returning `ret`.
@@ -2663,6 +2665,19 @@ mod tests {
                 (2, pointer),
                 (3, Ty::int()),
             ]),
+            spans: SpanTable(
+                (0..4)
+                    .map(|reg| {
+                        (
+                            reg,
+                            (
+                                SourceSpan::new(None, (reg as usize, reg as usize + 1)),
+                                None,
+                            ),
+                        )
+                    })
+                    .collect(),
+            ),
             body: MirBlock { instrs, term },
             ..MirFunction::default()
         }
@@ -2698,5 +2713,27 @@ mod tests {
         let mut module = stored_constant(None);
         erase(&mut module, true);
         assert_eq!(module.body.instrs.len(), 3);
+    }
+
+    #[test]
+    fn an_erased_definition_takes_its_span() {
+        let mut function = stored_constant(None);
+        erase(&mut function, false);
+        assert!(function.spans.0.is_empty());
+    }
+
+    #[test]
+    fn a_defined_register_keeps_its_span() {
+        let mut loaded = stored_constant(Some(MirInstr::PopLoad {
+            dest: Reg(3),
+            pointer: Reg(1),
+        }));
+        erase(&mut loaded, false);
+        let kept: BTreeSet<u32> = loaded.spans.0.keys().copied().collect();
+        assert_eq!(kept, BTreeSet::from([0, 1, 3]));
+        let mut module = stored_constant(None);
+        erase(&mut module, true);
+        let kept: BTreeSet<u32> = module.spans.0.keys().copied().collect();
+        assert_eq!(kept, BTreeSet::from([0, 1]));
     }
 }

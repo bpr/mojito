@@ -923,32 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3107 The dialect module costs about 500 bytes per op, past step 2's
-  memory budget on large programs**
-
-  The per-compile shadow passes its time budget everywhere but its peak
-  memory only on inputs below about a thousand bodies
-  (`docs/notes/hlcf-dialect.md` §Measurement, 2026-12-12).
-  - Probe: `scripts/bench-pliron-dialect inputs`, then
-    `examples/pliron_dialect.rs` on
-    `target/pliron-dialect/stress/trait_defaults_x16.mojo` (memory ratio
-    1.35) and `trait_defaults_x64.mojo` (1.45, import adds 226 MB to a
-    475 MB compile).
-  - Every compile benchmark stays at or below 1.17, the largest
-    `trait_defaults`.
-  - The cost is the import's module, not export, which now hands back one
-    item at a time (`export::export_items`).
-  - Where it goes: each op owns its `Location`, a fused location with a
-    boxed `#mojito.span` and its source, where MLIR uniques locations in
-    the context. Each result's given name is an attribute in the op's
-    dictionary.
-  - Lever: measure each part per op first, then unique locations (a
-    Pliron-side change, `docs/pliron-future.md` "Pliron-side work") or
-    carry spans more cheaply in the dialect.
-  - Done when the focused lane's memory column passes on both stress rows.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3108 Pliron's dominance check walks a block to order two ops,
   so verifying one long block is quadratic**
 

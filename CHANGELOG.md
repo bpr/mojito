@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An erasure now retires a register's span with its definition
+  (`retire_unnamed_storage`), as MLIR erases an op's location with the
+  op. Before, 84% of `elaborated_mir`'s span entries over the corpus named
+  a register no instruction defined, and the dialect import carried each
+  as an orphan: 37% of the module. The dialect shadow's peak memory now
+  passes step 2's budget on the two stress inputs (1.18 and 1.22, from
+  1.35 and 1.45), so exit criterion 3 is met. No program's output
+  changes (R3107).
+
 - Placing a span's line and column (`SourceTexts::locate`, behind every
   `kgen.source_loc` and every dialect location) now searches a per-text
   line index rather than counting lines from the text's start on each

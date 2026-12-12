@@ -72,7 +72,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r5, type: struct_type { name: Counter, arguments: [] } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 202, end: 213, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 226, end: 241, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 202, end: 213, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 226, end: 241, origin: absent }) }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 226, end: 241, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [

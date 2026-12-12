@@ -99,7 +99,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r0, type: struct_type { name: Holder, arguments: [value_arg(ct_int(3))] } }, reg_type { reg: %r4, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 178, end: 189, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 201, end: 202, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 201, end: 208, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 201, end: 208, origin: absent }) }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 178, end: 189, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 201, end: 208, origin: absent }) }, reg_loc { reg: %r5, location: absent }],
         blocks: [
           bb0 {
             instructions: [
