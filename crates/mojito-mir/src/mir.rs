@@ -152,10 +152,10 @@ mod unused_args;
 mod write_back;
 pub use unused_args::{
     CallOperands, direct_call_target, erase_removed_operands, erase_retired_spills,
-    read_entry_registers, removed_argument_operands, removed_call_operands,
-    shed_subscript_contract, shed_subscript_operands, unused_arguments, used_parameters,
-    with_removed_argument_forwards_erased, without_removed_argument_forwards,
-    without_removed_arguments,
+    read_entry_registers, removed_argument_clone, removed_argument_operands, removed_call_operands,
+    rewrite_removed_argument_calls, shed_subscript_contract, shed_subscript_operands,
+    unused_arguments, used_parameters, with_removed_argument_forwards_erased,
+    without_removed_argument_forwards, without_removed_arguments,
 };
 pub mod variadics;
 

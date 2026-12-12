@@ -532,7 +532,9 @@ impl Specializer<'_> {
         loop {
             binders.extend(link.region_binders.iter().map(ParamDecl::binder));
             let enclosing = link.enclosing.as_deref()?;
-            if enclosing == template {
+            // A clone without unused arguments declares its generator's
+            // nested bodies.
+            if enclosing == mojito_symbol::symbol::removed_argument_generator(template) {
                 return Some(binders);
             }
             link = self.declarations.get(enclosing)?;

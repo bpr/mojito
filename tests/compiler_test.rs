@@ -4299,12 +4299,12 @@ fn comptime_for_nested_unused_arguments_leave(fixture: &str) {
     };
     for (template, count) in [
         ("looped", 1),
-        ("looped$inner", 1),
-        ("indexed$inner", 1),
-        ("generic$inner", 1),
+        ("looped$inner$REMOVED$ARG", 1),
+        ("indexed$inner$REMOVED$ARG", 1),
+        ("generic$inner$REMOVED$ARG", 1),
         ("keyword", 1),
-        ("keyword$inner", 1),
-        ("reads_index$inner", 2),
+        ("keyword$inner$REMOVED$ARG", 1),
+        ("reads_index$inner$REMOVED$ARG", 2),
     ] {
         assert_eq!(
             instances(template),
@@ -4474,7 +4474,12 @@ fn static_method_unused_arguments_leave_the_instance_key() {
             .find(|row| row.template == template)
             .map_or(0, |row| row.instances)
     };
-    for (template, count) in [("S.st", 1), ("S.sk", 1), ("P.st", 1), ("S.used", 2)] {
+    for (template, count) in [
+        ("S.st$REMOVED$ARG", 1),
+        ("S.sk$REMOVED$ARG", 1),
+        ("P.st$REMOVED$ARG", 1),
+        ("S.used$REMOVED$ARG", 2),
+    ] {
         assert_eq!(instances(template), count, "instances of `{template}`");
     }
     let names: Vec<&str> = concrete
@@ -4505,10 +4510,10 @@ fn dunder_unused_arguments_leave_the_instance_key() {
             .map_or(0, |row| row.instances)
     };
     for (template, count) in [
-        ("Grid.__add__", 1),
-        ("Grid.__getitem__", 1),
-        ("Cell.__getitem__", 1),
-        ("Row.__getitem__", 1),
+        ("Grid.__add__$REMOVED$ARG", 1),
+        ("Grid.__getitem__$REMOVED$ARG", 1),
+        ("Cell.__getitem__$REMOVED$ARG", 1),
+        ("Row.__getitem__$REMOVED$ARG", 1),
         ("Grid.__sub__", 2),
     ] {
         assert_eq!(instances(template), count, "instances of `{template}`");
@@ -4768,10 +4773,10 @@ fn self_forwarded_arguments_leave_the_instance_key() {
             .map_or(0, |row| row.instances)
     };
     for (template, count) in [
-        ("frec", 1),
-        ("fkw", 1),
-        ("fdeep", 1),
-        ("Grid.mrec", 1),
+        ("frec$REMOVED$ARG", 1),
+        ("fkw$REMOVED$ARG", 1),
+        ("fdeep$REMOVED$ARG", 1),
+        ("Grid.mrec$REMOVED$ARG", 1),
         ("fother", 2),
         ("fboth", 2),
         ("Grid.ping", 2),

@@ -303,7 +303,13 @@ pub enum MonoErrorKind {
 impl std::fmt::Display for MonoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let construct = &self.construct;
-        match (&self.function, self.kind) {
+        // A clone without unused arguments is its source function, as the
+        // pin's diagnostics name it.
+        let function = self
+            .function
+            .as_deref()
+            .map(mojito_symbol::symbol::removed_argument_generator);
+        match (function, self.kind) {
             (Some(function), MonoErrorKind::Unsupported) => {
                 write!(f, "in `{function}`: unsupported {construct}")
             }

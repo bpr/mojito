@@ -263,6 +263,18 @@ impl Specializer<'_> {
         // parameters, which no record restates for a static.
         if let Some(spelled) = static_receiver {
             self.bind_static_receiver(owner, target, spelled, &mut bindings)?;
+            // A trait member's clone without its receiver binds `Self`
+            // from the receiver its call spells, as the receiver did.
+            if receiver.is_none()
+                && declaration.enclosing.is_none()
+                && let Some(trait_self) = self
+                    .trait_owner_binders(target)
+                    .and_then(|binders| binders.first())
+            {
+                bind_type(&trait_self.binder(), peel_refs(spelled), &mut bindings).map_err(
+                    |e| self.error(Some(owner), format!("monomorphizing `{target}`: {e}")),
+                )?;
+            }
         }
         let receiver_pattern_for_instance = receiver.and_then(|_| {
             self.functions

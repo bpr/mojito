@@ -109,6 +109,7 @@ pub const INLINE_PARAMETRIC: CallGraphPass = CallGraphPass {
     follows: |declaration, _| is_inlined_before_elaboration(declaration),
     cycles: Cycles::Reached,
     reads_bodies: true,
+    clones: false,
     run: inline_parametric,
 };
 

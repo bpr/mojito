@@ -7,12 +7,14 @@
 //! a value whose drop runs no code ([`mojito_mir::mir::unused_arguments`],
 //! upstream's `identifyUnusedArguments`), and reads the rest of the body
 //! with them gone ([`mojito_mir::mir::without_removed_arguments`]), so a
-//! parameter only an unused argument's type named is unread too. Upstream
-//! clones the generator without them (`_REMOVED_ARG`) for every direct
-//! call and keeps the original for any other use; the elaborator does the
-//! same, instantiating the reduced generator for a direct call, which
-//! passes no argument for them, and the full one, keeping every parameter,
-//! for a function value or any other demand. An argument the body only
+//! parameter only an unused argument's type named is unread too. As
+//! upstream does, the pass then adds the generator's clone without them
+//! (`_REMOVED_ARG`, [`clone_generator`]) and rewrites every direct call in
+//! the program to call it and pass no operand for them, keeping the
+//! original, every parameter included, for a function value or any other
+//! use. A call of a package generator, whose seam makes no clone, still
+//! names it, and the elaborator instantiates the reduced generator for
+//! it. An argument the body only
 //! passes on to a callee's removed argument is unused too, as upstream
 //! rewrote that call before reaching the caller: the pass reads the body
 //! with those operands gone
@@ -48,8 +50,8 @@
 //! the enclosing function reads through a nested body it names only the
 //! binders that body kept. Those removals join the snapshot the verifier
 //! reads. A nested body loses its unused arguments, captures included, like
-//! any other: a call of it by name is a direct call, which names the reduced
-//! generator as any direct call does, and only a body a closure or function
+//! any other: a call of it by name is a direct call, which names its clone
+//! as any direct call does, and only a body a closure or function
 //! value names keeps its full generator too, whose every binder the
 //! enclosing function then reads; such a body joins the snapshot with no
 //! removals.
@@ -84,11 +86,12 @@
 use super::pre_elaboration::{CallGraphPass, Callees, Cycles};
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::{
-    Const, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-    OperandAddresses, OperandSlot, Reg, call_operands, instruction_regions,
+    Const, MODULE_INITIALIZER, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration,
+    MirInstr, OperandAddresses, OperandSlot, Reg, call_operands, instruction_regions,
     instruction_subscript_call, lifecycle_callees, method_owner_params, named_lifted_bodies,
-    operand_addresses, operator_method, removed_argument_operands, supplied_parameter_arguments,
-    terminator_regs, unread_parameters_of, unused_arguments, without_removed_argument_forwards,
+    operand_addresses, operator_method, removed_argument_clone, removed_argument_operands,
+    rewrite_removed_argument_calls, supplied_parameter_arguments, terminator_regs,
+    unread_parameters_of, unused_arguments, without_removed_argument_forwards,
     without_removed_arguments, without_removed_forwards,
 };
 use mojito_types::param_expr::{ParamId, ParamKind};
@@ -100,6 +103,7 @@ pub const REMOVE_UNUSED_PARAMS: CallGraphPass = CallGraphPass {
     follows: has_parameters,
     cycles: Cycles::Refused,
     reads_bodies: false,
+    clones: true,
     run: remove_unused_params,
 };
 
@@ -125,8 +129,12 @@ pub fn remove_unused_params(
 ) -> bool {
     let mut forwarded = BTreeSet::new();
     call_targets(&function.body, &mut forwarded);
+    // A call of a callee the program holds the clone of names it unless no
+    // rewrite fits it ([`clone_generator`]), so the call passes every
+    // argument the callee declares.
     let argument_removals: BTreeMap<&str, &[VarId]> = forwarded
         .iter()
+        .filter(|&&target| !callees.cloned(target))
         .filter_map(|&target| {
             callees
                 .unit_removals(target)
@@ -137,7 +145,7 @@ pub fn remove_unused_params(
     // Assume each self-recursive call removed the arguments it passes as
     // themselves, narrowing to those found unused until none drops out.
     let mut recursive_args = self_forwarded_arguments(name, function, declarations);
-    let (mut arguments_view, removed_args) = loop {
+    let (mut arguments_view, mut removed_args) = loop {
         let removals = |callee: &str| {
             if callee == name {
                 (!recursive_args.is_empty()).then_some(recursive_args.as_slice())
@@ -154,6 +162,12 @@ pub fn remove_unused_params(
             break (view, removed_args);
         }
     };
+    // Every direct call names the clone without the arguments the
+    // generator's record holds, which a call a pass made since is
+    // rewritten to name too ([`clone_generator`]): the record keeps them.
+    if callees.cloned(name) && !function.removed_args.is_empty() {
+        removed_args.clone_from(&function.removed_args);
+    }
     // The rewritten self-recursive call passes none of the removed
     // arguments, as every direct call of the reduced generator does.
     if forwarded.contains(name) && recursive_args != removed_args {
@@ -297,6 +311,83 @@ pub fn remove_unused_params(
     true
 }
 
+/// The clone of a function without its unused arguments, and the calls
+/// rewritten to name it ([`clone_generator`]).
+pub(super) struct ClonedGenerator {
+    /// The clone's name.
+    pub name: String,
+    /// Whether the clone joined the program, as its last function.
+    pub added: bool,
+    /// The rows of the bodies whose calls now name it.
+    pub rewritten: Vec<usize>,
+}
+
+/// Add to the program `functions`, so `declarations`, the clone of the
+/// function at `row` without the arguments its run removed, upstream's
+/// `_REMOVED_ARG` generator, unless `rows`, the program's function rows,
+/// already name it, and rewrite every direct call of the function in the
+/// body of the function and of each row of `callers` to call the clone and
+/// pass no operand for them
+/// ([`mojito_mir::mir::rewrite_removed_argument_calls`]), the module
+/// initializer's included. `None` when the run removed none.
+///
+/// A later run of the pass rewrites the calls a pass made since, of a
+/// function value it folded, as upstream's pass updates every caller each
+/// time it runs; the function's record then keeps the arguments its clone
+/// removed ([`remove_unused_params`]).
+///
+/// The clone takes the record the run made of the generator without those
+/// arguments, its removed parameters and the callee removals they relied
+/// on, and removes no argument itself until a later run over it does; a
+/// call rewritten to name it relies on its removals where it relied on
+/// the function's. The function stays the full generator, whose every
+/// argument and parameter a function value, a closure, or a call no
+/// rewrite fits keeps, until `eliminate-dead-symbols` finds nothing names
+/// it.
+pub(super) fn clone_generator(
+    row: usize,
+    rows: &HashMap<String, usize>,
+    callers: &[usize],
+    functions: &mut Vec<(String, MirFunction)>,
+    declarations: &mut MirDeclarations,
+) -> Option<ClonedGenerator> {
+    let (name, function) = &functions[row];
+    if function.removed_args.is_empty() || name == MODULE_INITIALIZER {
+        return None;
+    }
+    let clone = mojito_symbol::symbol::removed_argument_symbol(name);
+    let added = !rows.contains_key(&clone);
+    let name = name.clone();
+    let slots = function.removed_args.clone();
+    let declaration = declarations.function(&name)?.clone();
+    if added {
+        let (_, cloned) = removed_argument_clone(&clone, function, &declaration, &slots);
+        declarations.functions.push(cloned);
+    }
+    let removed = |callee: &str| (callee == name).then_some(slots.as_slice());
+    let mut rewritten = Vec::new();
+    for at in callers.iter().copied().chain(std::iter::once(row)) {
+        let (caller, body) = &mut functions[at];
+        let module_scope = caller == MODULE_INITIALIZER;
+        if !rewrite_removed_argument_calls(body, declarations, &removed, module_scope).is_empty()
+            && !rewritten.contains(&at)
+        {
+            retarget_removals(body, &name, &clone);
+            rewritten.push(at);
+        }
+    }
+    if added {
+        let (mut body, _) = removed_argument_clone(&clone, &functions[row].1, &declaration, &slots);
+        retarget_removals(&mut body, &name, &clone);
+        functions.push((clone.clone(), body));
+    }
+    Some(ClonedGenerator {
+        name: clone,
+        added,
+        rewritten,
+    })
+}
+
 /// The compile-time parameters of `name` that every call of `name` in the
 /// body `function`, direct, a resolved method call, a resolved operator, or
 /// a subscript read, supplies as the parameter itself, a method's struct's
@@ -362,6 +453,37 @@ fn has_parameters(declaration: &MirFunctionDeclaration, declarations: &MirDeclar
             mojito_symbol::symbol::owns_binder(&declaration.lowered_name, &decl.id().owner)
         })
         || !method_owner_params(&declaration.lowered_name, declarations).is_empty()
+}
+
+/// Retarget the removals `body` relied on of the generator `name` to its
+/// clone `clone`, whose calls replaced the generator's: its removed
+/// parameters join the clone's snapshot entry, and its removed arguments,
+/// which no call passes any more, leave.
+fn retarget_removals(body: &mut MirFunction, name: &str, clone: &str) {
+    body.callee_removed_args
+        .retain(|(callee, _)| callee != name);
+    let Some(at) = body
+        .callee_removed_params
+        .iter()
+        .position(|(callee, _)| callee == name)
+    else {
+        return;
+    };
+    let (_, ids) = body.callee_removed_params.remove(at);
+    match body
+        .callee_removed_params
+        .binary_search_by(|(callee, _)| callee.as_str().cmp(clone))
+    {
+        Ok(at) => {
+            let held = &mut body.callee_removed_params[at].1;
+            held.extend(ids);
+            held.sort_by_key(|id| id.slot);
+            held.dedup();
+        }
+        Err(at) => body
+            .callee_removed_params
+            .insert(at, (clone.to_string(), ids)),
+    }
 }
 
 /// The callee of each call, resolved method call, subscript call,

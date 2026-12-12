@@ -2,7 +2,7 @@
 //! named passes over its bodies in order, and verify the program after
 //! each one, in every build.
 
-use super::pre_elaboration::{Pass, pass_finding, run_call_graph_pass};
+use super::pre_elaboration::{Pass, pass_finding, run_program_call_graph_pass};
 use mojito_mir::mir::MirProgram;
 use mojito_mir::mir::text::{ArtifactReport, load_artifact};
 use std::fmt;
@@ -63,7 +63,12 @@ pub fn opt(
                 (pass.run)(&mut program.functions, &program.declarations);
             }
             Pass::CallGraph(pass) => {
-                run_call_graph_pass(pass, &mut program.functions, &program.declarations, None);
+                run_program_call_graph_pass(
+                    pass,
+                    &mut program.functions,
+                    &mut program.declarations,
+                    None,
+                );
             }
             Pass::Body(pass) => {
                 let MirProgram {

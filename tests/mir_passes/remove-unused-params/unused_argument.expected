@@ -125,5 +125,92 @@
             terminator: return { value: present(%r0) }
           }
         ]
+      },
+      fn {
+        name: "fa$REMOVED$ARG",
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        param_types: [],
+        owned_params: [],
+        deinit_params: [],
+        ref_params: [],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(3))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 149, end: 150, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 149, end: 150, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 149, end: 150, origin: absent }) }, reg_loc { reg: %r3, location: absent }],
+        removed_params: [param_id { owner: "fa", slot: 0 }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int_literal(3) },
+              literal.materialize { dest: %r2, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
+              struct.create { dest: %r1, fields: [%r2] }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: "fav$REMOVED$ARG",
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        param_types: [],
+        owned_params: [],
+        deinit_params: [],
+        ref_params: [],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(3))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 213, end: 214, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 213, end: 214, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 213, end: 214, origin: absent }) }, reg_loc { reg: %r3, location: absent }],
+        removed_params: [param_id { owner: "fav", slot: 0 }],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int_literal(3) },
+              literal.materialize { dest: %r2, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
+              struct.create { dest: %r1, fields: [%r2] }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: "g$REMOVED$ARG",
+        registers: 5,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r3],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 337, end: 338, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r4, name: y },
+              pop.store { value: %r3, pointer: %r4 },
+              pop.load { dest: %r0, pointer: %r4 }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
       }
   ]

@@ -463,7 +463,7 @@ impl BodyImport<'_, '_> {
         self.values.get(&reg.0).copied().map_or_else(
             || {
                 input_err_noloc!(
-                    "`{}` reads %r{}, which no instruction defines (R1263)",
+                    "`{}` reads %r{}, which no instruction defines (R3101)",
                     self.name,
                     reg.0
                 )

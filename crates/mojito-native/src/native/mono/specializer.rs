@@ -650,9 +650,27 @@ impl<'a> Specializer<'a> {
     ) -> Result<String, MonoError> {
         bindings.erase_origins();
         bindings.reduced = self.reduces(template, &bindings);
+        // The generator without the unused arguments is the clone the
+        // pipeline made of it, where the program holds one, whose every
+        // direct call names it: a call the elaborator binds as direct (a
+        // library body's protocol call) names it too. The template's record
+        // holds the arguments the clone removed, which the call drops.
+        let clone = bindings
+            .reduced
+            .then(|| mojito_symbol::symbol::removed_argument_symbol(template))
+            .filter(|clone| self.functions.contains_key(clone.as_str()));
+        let template = match clone.as_deref() {
+            Some(clone) => {
+                bindings.reduced = false;
+                clone
+            }
+            None => template,
+        };
         // A call names the generator without its unused arguments, a clone
         // no backend reaches from the type: only a full demand is an entry.
-        let member = if bindings.reduced {
+        let member = if bindings.reduced
+            || mojito_symbol::symbol::removed_argument_generator(template) != template
+        {
             None
         } else {
             self.table_owner(template, &bindings)
@@ -3160,6 +3178,9 @@ impl<'a> Specializer<'a> {
         reg_types: &HashMap<u32, Ty>,
         block: &mut MirBlock,
     ) -> Result<(), MonoError> {
+        // A clone without unused arguments declares its generator's
+        // nested bodies.
+        let generator = mojito_symbol::symbol::removed_argument_generator(owner);
         for instruction in &mut block.instrs {
             match instruction {
                 MirInstr::Const {
@@ -3195,7 +3216,7 @@ impl<'a> Specializer<'a> {
                         .declarations
                         .get(target.as_str())
                         .is_some_and(|declaration| {
-                            declaration.enclosing.as_deref() == Some(owner)
+                            declaration.enclosing.as_deref() == Some(generator)
                         }) =>
                 {
                     *target = SymbolRef::new(self.nested_value_instance(owner, target, arguments)?);
@@ -3211,7 +3232,7 @@ impl<'a> Specializer<'a> {
                     .declarations
                     .get(target.as_str())
                     .is_some_and(|declaration| {
-                        declaration.enclosing.as_deref() == Some(owner)
+                        declaration.enclosing.as_deref() == Some(generator)
                             && declaration.argument_binders().next().is_none()
                     }) =>
                 {
@@ -3228,7 +3249,9 @@ impl<'a> Specializer<'a> {
                 } if self
                     .declarations
                     .get(target.as_str())
-                    .is_some_and(|declaration| declaration.enclosing.as_deref() == Some(owner)) =>
+                    .is_some_and(|declaration| {
+                        declaration.enclosing.as_deref() == Some(generator)
+                    }) =>
                 {
                     let (bindings, arguments) =
                         self.nested_bindings(target, &self.enclosing, false)?;
@@ -3575,7 +3598,7 @@ impl<'a> Specializer<'a> {
                 .and_then(|declaration| declaration.enclosing.as_deref())
         })
         .skip(1)
-        .any(|enclosing| enclosing == scope)
+        .any(|enclosing| enclosing == mojito_symbol::symbol::removed_argument_generator(scope))
     }
 
     /// The instance of the generic struct whose method the outermost

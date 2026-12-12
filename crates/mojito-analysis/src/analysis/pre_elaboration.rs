@@ -98,6 +98,11 @@ pub struct CallGraphPass {
     /// ([`Callees::unit_removals`]): the package seam then keeps a package
     /// body as its own run of the pass left it, for a caller's run to read.
     pub reads_bodies: bool,
+    /// Whether, at the program seam, a run that removed a function's
+    /// arguments replaces the function, for every direct call, with its
+    /// clone without them, as upstream's `RemoveUnusedParams` does
+    /// ([`super::unused_params::clone_generator`]).
+    pub clones: bool,
     /// Rewrite the body, and say whether it changed, as [`BodyPass::run`].
     pub run: fn(&str, &mut MirFunction, &MirDeclarations, &Callees<'_>) -> bool,
 }
@@ -176,6 +181,13 @@ impl Callees<'_> {
             self.package_callee(name)
                 .and_then(|(package, stage)| package.staged_removals(name, stage))
         }
+    }
+
+    /// Whether the program holds the clone of `name` without its unused
+    /// arguments ([`CallGraphPass::clones`]), which every direct call of
+    /// `name` names, at the program seam.
+    pub fn cloned(&self, name: &str) -> bool {
+        self.defines(&mojito_symbol::symbol::removed_argument_symbol(name))
     }
 
     /// Whether the program defines `name`, at the program seam.
@@ -431,10 +443,10 @@ pub fn pre_elaborate_program(
             }
             Pass::CallGraph(pass) => {
                 let _pass = timing::span(pass.name);
-                let changed = run_call_graph_pass(
+                let changed = run_program_call_graph_pass(
                     pass,
                     &mut program.functions,
-                    &program.declarations,
+                    &mut program.declarations,
                     package.map(|package| (package, index)),
                 );
                 for row in changed {
@@ -517,43 +529,169 @@ pub(super) fn pass_finding(pass: &str, finding: &str) -> String {
 /// one, or calling itself, is no callee's body, or no body to a caller in
 /// its component, and under [`Cycles::Reached`] neither is one whose
 /// followed calls reach such a function ([`Callees::body`]).
+///
+/// A pass that [`CallGraphPass::clones`] runs through
+/// [`run_program_call_graph_pass`] instead.
 pub(super) fn run_call_graph_pass(
     pass: &CallGraphPass,
     functions: &mut [(String, MirFunction)],
     declarations: &MirDeclarations,
     package: Option<(&PackageBodies, usize)>,
 ) -> Vec<usize> {
-    let rows: HashMap<String, usize> = functions
-        .iter()
-        .enumerate()
-        .map(|(row, (name, _))| (name.clone(), row))
-        .collect();
-    let followed: HashSet<usize> = declarations
-        .functions
-        .iter()
-        .filter(|declaration| (pass.follows)(declaration, declarations))
-        .filter_map(|declaration| rows.get(&declaration.lowered_name).copied())
-        .collect();
-    let BottomUp {
-        order,
-        cyclic,
-        reaching,
-        components,
-    } = bottom_up_order(functions, declarations, &rows, &followed);
+    let walk = CallGraphWalk::new(pass, functions, declarations);
     let mut changed = Vec::new();
-    for row in order {
-        if functions[row].0 == "__toplevel__" {
+    for &row in &walk.order {
+        if walk.run(pass, row, functions, declarations, package) {
+            changed.push(row);
+        }
+    }
+    changed.sort_unstable();
+    changed
+}
+
+/// [`run_call_graph_pass`] over a program's own bodies, which a pass that
+/// [`CallGraphPass::clones`] adds to: after each run that removed a
+/// function's arguments, the function's clone without them joins
+/// `functions` and `declarations`, and every direct call of the function
+/// names it ([`super::unused_params::clone_generator`]). The rows changed
+/// include each clone's.
+pub(super) fn run_program_call_graph_pass(
+    pass: &CallGraphPass,
+    functions: &mut Vec<(String, MirFunction)>,
+    declarations: &mut MirDeclarations,
+    package: Option<(&PackageBodies, usize)>,
+) -> Vec<usize> {
+    if !pass.clones {
+        return run_call_graph_pass(pass, functions, declarations, package);
+    }
+    let mut walk = CallGraphWalk::new(pass, functions, declarations);
+    let callers = direct_callers(functions);
+    let mut changed = Vec::new();
+    for row in walk.order.clone() {
+        if walk.run(pass, row, functions, declarations, package) {
+            changed.push(row);
+        }
+        let Some(clone) = super::unused_params::clone_generator(
+            row,
+            &walk.rows,
+            callers
+                .get(functions[row].0.as_str())
+                .map_or(&[], Vec::as_slice),
+            functions,
+            declarations,
+        ) else {
             continue;
+        };
+        changed.extend(clone.rewritten);
+        if clone.added {
+            let at = functions.len() - 1;
+            walk.rows.insert(clone.name, at);
+            if declarations
+                .functions
+                .last()
+                .is_some_and(|declaration| (pass.follows)(declaration, declarations))
+            {
+                walk.followed.insert(at);
+            }
+            if walk.bottom_up.cyclic.contains(&row) {
+                walk.bottom_up.cyclic.insert(at);
+            }
+            if walk.bottom_up.reaching.contains(&row) {
+                walk.bottom_up.reaching.insert(at);
+            }
+            let component = walk.bottom_up.components[row];
+            walk.bottom_up.components.push(component);
+            changed.push(at);
+        }
+    }
+    changed.sort_unstable();
+    changed.dedup();
+    changed
+}
+
+/// The rows of `functions` that call each callee directly
+/// ([`mojito_mir::mir::direct_call_target`]), in their regions too, each
+/// row once, ascending.
+fn direct_callers(functions: &[(String, MirFunction)]) -> HashMap<String, Vec<usize>> {
+    fn walk(block: &mojito_mir::mir::MirBlock, row: usize, out: &mut HashMap<String, Vec<usize>>) {
+        for instruction in &block.instrs {
+            if let Some(callee) = mojito_mir::mir::direct_call_target(instruction) {
+                let rows = out.entry(callee.to_string()).or_default();
+                if rows.last() != Some(&row) {
+                    rows.push(row);
+                }
+            }
+            for region in instruction_regions(instruction) {
+                walk(region, row, out);
+            }
+        }
+    }
+    let mut callers = HashMap::new();
+    for (row, (_, function)) in functions.iter().enumerate() {
+        walk(&function.body, row, &mut callers);
+    }
+    callers
+}
+
+/// A [`CallGraphPass`]'s walk of a program's own bodies, callees first.
+struct CallGraphWalk {
+    rows: HashMap<String, usize>,
+    /// The rows of the functions the pass follows.
+    followed: HashSet<usize>,
+    bottom_up: BottomUp,
+    /// The rows in the order the pass runs over them.
+    order: Vec<usize>,
+}
+
+impl CallGraphWalk {
+    fn new(
+        pass: &CallGraphPass,
+        functions: &[(String, MirFunction)],
+        declarations: &MirDeclarations,
+    ) -> Self {
+        let rows: HashMap<String, usize> = functions
+            .iter()
+            .enumerate()
+            .map(|(row, (name, _))| (name.clone(), row))
+            .collect();
+        let followed: HashSet<usize> = declarations
+            .functions
+            .iter()
+            .filter(|declaration| (pass.follows)(declaration, declarations))
+            .filter_map(|declaration| rows.get(&declaration.lowered_name).copied())
+            .collect();
+        let mut bottom_up = bottom_up_order(functions, declarations, &rows, &followed);
+        let order = std::mem::take(&mut bottom_up.order);
+        Self {
+            rows,
+            followed,
+            bottom_up,
+            order,
+        }
+    }
+
+    /// Run `pass` over the function at `row`, but `__toplevel__`; returns
+    /// whether it changed.
+    fn run(
+        &self,
+        pass: &CallGraphPass,
+        row: usize,
+        functions: &mut [(String, MirFunction)],
+        declarations: &MirDeclarations,
+        package: Option<(&PackageBodies, usize)>,
+    ) -> bool {
+        if functions[row].0 == "__toplevel__" {
+            return false;
         }
         let mut function = std::mem::take(&mut functions[row].1);
         let callees = Callees {
             program: Some(ProgramCallees {
                 functions,
-                rows: &rows,
-                followed: &followed,
-                cyclic: &cyclic,
-                reaching: &reaching,
-                components: &components,
+                rows: &self.rows,
+                followed: &self.followed,
+                cyclic: &self.bottom_up.cyclic,
+                reaching: &self.bottom_up.reaching,
+                components: &self.bottom_up.components,
                 caller: row,
                 cycles: pass.cycles,
             }),
@@ -563,13 +701,10 @@ pub(super) fn run_call_graph_pass(
             pass: pass.name,
             cycles: pass.cycles,
         };
-        if (pass.run)(&functions[row].0, &mut function, declarations, &callees) {
-            changed.push(row);
-        }
+        let changed = (pass.run)(&functions[row].0, &mut function, declarations, &callees);
         functions[row].1 = function;
+        changed
     }
-    changed.sort_unstable();
-    changed
 }
 
 /// The program's own bodies, as a [`CallGraphPass`] reads them.

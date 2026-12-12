@@ -286,7 +286,18 @@ pub fn member_table_name(ty: &Ty) -> Option<Cow<'_, str>> {
 /// clone a direct call instantiates: upstream's `_REMOVED_ARG` suffix,
 /// sanitized as an instance spelling is.
 pub fn removed_argument_symbol(template: &str) -> String {
-    format!("{template}$REMOVED$ARG")
+    format!("{template}{REMOVED_ARG_SUFFIX}")
+}
+
+/// The generator `symbol` is a clone of without its unused arguments
+/// ([`removed_argument_symbol`]), a clone of a clone included; `symbol`
+/// itself when it is none.
+pub fn removed_argument_generator(symbol: &str) -> &str {
+    let mut generator = symbol;
+    while let Some(base) = generator.strip_suffix(REMOVED_ARG_SUFFIX) {
+        generator = base;
+    }
+    generator
 }
 
 /// The canonical mangled spelling of one parameter type. Only this module can
@@ -983,8 +994,10 @@ pub fn declaration_owner_name(owner: &str) -> Option<&str> {
 /// It is when `owner` is the symbol itself (a non-overloaded declaration's
 /// name) or the [`declaration_owner`] of the overload base `symbol`
 /// qualifies. A declaration's binder list holds its own and its struct's,
-/// so the base selects its own among them.
+/// so the base selects its own among them. A generator's clone without
+/// its unused arguments ([`removed_argument_symbol`]) owns the generator's.
 pub fn owns_binder(symbol: &str, owner: &str) -> bool {
+    let symbol = removed_argument_generator(symbol);
     owner == symbol
         || declaration_owner_name(owner).is_some_and(|name| {
             overload_qualifier(symbol)
@@ -1163,6 +1176,7 @@ pub fn lifted_default_name(owner: &str, parameter: &str) -> String {
 /// Whose the lifted function `name` is, or `None` when `name` names no
 /// lifted function.
 pub fn lifted_owner(name: &str) -> Option<LiftedOwner<'_>> {
+    let name = removed_argument_generator(name);
     if let Some(rest) = name.strip_prefix("$default$") {
         let (owner, parameter) = rest.rsplit_once('$')?;
         return Some(LiftedOwner::Default { owner, parameter });
@@ -1603,6 +1617,9 @@ fn spell_residual(residual: Option<&ParamExpr>) -> String {
 
 /// The longest argument spelling [`instance_symbol`] keeps verbatim.
 const INSTANCE_SPELLING_LIMIT: usize = 96;
+
+/// The suffix [`removed_argument_symbol`] spells.
+const REMOVED_ARG_SUFFIX: &str = "$REMOVED$ARG";
 
 /// Lowercase hexadecimal of `bytes`.
 fn hex_digest(bytes: &[u8]) -> String {

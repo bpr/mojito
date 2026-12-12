@@ -33,6 +33,7 @@ pub const AUTOMATIC_INLINE: CallGraphPass = CallGraphPass {
     follows: |_, _| true,
     cycles: Cycles::CallerComponent,
     reads_bodies: true,
+    clones: false,
     run: automatic_inline,
 };
 
@@ -50,6 +51,7 @@ pub const ALWAYS_INLINE: CallGraphPass = CallGraphPass {
     follows: |declaration, _| is_inlined_before_elaboration(declaration),
     cycles: Cycles::CallerComponent,
     reads_bodies: true,
+    clones: false,
     run: |name, function, declarations, callees| {
         inline_calls(name, function, declarations, callees, Admission::Mandatory)
     },

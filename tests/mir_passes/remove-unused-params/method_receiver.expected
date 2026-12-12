@@ -1,0 +1,124 @@
+  functions: [
+      fn {
+        name: "Holder.tag",
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r1, %r2],
+        param_types: [struct_type { name: Holder, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Holder", slot: 0, name: n, type: meta_value(Int) }))] }, Int],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [false, false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Holder, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Holder", slot: 0, name: n, type: meta_value(Int) }))] } } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 103, end: 104, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        removed_params: [param_id { owner: "Holder", slot: 0 }],
+        removed_args: [$v0],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r3, name: k },
+              pop.store { value: %r2, pointer: %r3 },
+              pop.load { dest: %r0, pointer: %r3 }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
+        name: use_tag,
+        registers: 6,
+        vars: 0,
+        var_names: [],
+        params: 2,
+        entry_registers: [%r3, %r4],
+        param_types: [struct_type { name: Holder, arguments: [value_arg(ct_int(3))] }, Int],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [false, false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Holder, arguments: [value_arg(ct_int(3))] } } }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 171, end: 172, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 177, end: 178, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 171, end: 179, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        removed_args: [$v0],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r5, name: k },
+              pop.store { value: %r4, pointer: %r5 },
+              pop.load { dest: %r1, pointer: %r5 },
+              call { dest: %r2, func: "Holder.tag$REMOVED$ARG", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: present(struct_type { name: Holder, arguments: [value_arg(ct_int(3))] }), instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: present(%r2) }
+          }
+        ]
+      },
+      fn {
+        name: "Holder.tag$REMOVED$ARG",
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r2],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 103, end: 104, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        removed_params: [param_id { owner: "Holder", slot: 0 }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r3, name: k },
+              pop.store { value: %r2, pointer: %r3 },
+              pop.load { dest: %r0, pointer: %r3 }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
+        name: "use_tag$REMOVED$ARG",
+        registers: 6,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r4],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 171, end: 172, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 177, end: 178, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 171, end: 179, origin: absent }) }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r5, name: k },
+              pop.store { value: %r4, pointer: %r5 },
+              pop.load { dest: %r1, pointer: %r5 },
+              call { dest: %r2, func: "Holder.tag$REMOVED$ARG", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: present(struct_type { name: Holder, arguments: [value_arg(ct_int(3))] }), instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: present(%r2) }
+          }
+        ]
+      }
+  ]

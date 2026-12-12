@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `remove-unused-params` now clones a function without the arguments it
+  removed (`f$REMOVED$ARG`) and rewrites every direct call in the program,
+  self-calls and method calls with a removed receiver included, to call
+  the clone and pass no operand for them, as upstream's
+  `RemoveUnusedParams` does. A program's direct call no longer keeps a
+  register no instruction defines; a call of a package generator still
+  does (R3101). No program's output or instance count changes (R1263).
+
 - A compile-time position's borrow of a compile-time binding (a local or
   module `comptime` value, a value parameter, a `comptime for` variable)
   is now a reference into compile-time memory, as upstream's

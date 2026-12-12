@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3101**.
+Next free ID: **R3105**.
 
 ## Ordered Work
 
@@ -930,7 +930,7 @@ never this one, unless the round trip cannot pass without it.
   (`round_trips == N`) and zero named refusals as the target.
   - Depends on R3049, R3052, R3053, R3054, R3055, R3056, R3057, R3058,
     R3059, R3060, R3061, R3062, R3077, R3078, R3082, R3089, R2327, and
-    R1263 (operands no instruction defines).
+    R3101 (operands no instruction defines).
   - Model: Opus, Not Planned.
 
 - [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
@@ -12479,59 +12479,119 @@ follow-ups the landed producer stages filed come last.
     struct method called from a sibling that reads no struct parameter
     (`assets/ok/comptime_if_method_struct_parameter_unread.mojo`). That
     tolerance goes once the generator drops the parameter.
+  - The lever is now the clone `remove-unused-params` makes without the
+    removed arguments (`f$REMOVED$ARG`): upstream's clone drops the unused
+    parameters too, and its callers' `instantiated_args` with them.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R1263 A call keeps the operand of an argument its callee removed,
-  which no instruction defines, where `RemoveUnusedParams` rewrites the
-  call**
+- [ ] **R3101 A package body's call keeps the operand of an argument its
+  callee removed, which no instruction defines**
 
-  The pre-elaboration view (`mir::with_removed_argument_forwards_erased`)
-  erases what computed such an operand but keeps its register in the call,
-  so the elaborator binds the call against the callee's full declaration
-  before `drop_removed_arguments` drops it per instance.
-  - A body's walk that maps registers must count such a register as the
-    body's own: the unroller renumbers it per clone
-    (`FrameTables::dangling`, `mono/unroll.rs`), and `materialize_body`
-    sheds its type (`shed_dropped_operand_types`). Upstream's `IRMapping`
-    clone needs no such case.
-  - Probes: `assets/ok/comptime_for_nested_unused_argument_instances.mojo`
-    and `value_parameter_inferred_from_argument_type.mojo` run only with
-    the unroller's `dangling` set.
-  - Such a register breaks the SSA precondition of the dialect round trip
-    (`docs/notes/hlcf-dialect.md` §SSA precondition), which cannot import
-    a value nothing defines.
-  - Probe: `cargo run --release --example dialect_census -- FILE` reports
-    "never defined" uses in `main` of 11 `assets/ok` fixtures. The direct
-    call is `sink` in `always_inline_forward_unused_argument.mojo`.
-  - Probe: the removed receivers of `StringLiteral.byte_length`,
-    `StringLiteral.ptr`, and `IntLiteral.__neg__`, in
+  The program seam now clones a generator without its removed arguments
+  and rewrites every direct call to name the clone, as upstream's
+  `RemoveUnusedParams` does (`unused_params::clone_generator`). The
+  package seam (`PackageBodies`, `run_pipeline`) makes no clone, so a call
+  of a package generator still names it and keeps the removed operand's
+  register, which the pre-elaboration view erased the definition of.
+  - Probe: `cargo run --release --example dialect_census -- --tsv FILE
+    assets benchmarks/compile` reports 47 "never defined" uses, every one
+    a `call.method` receiver of `StringLiteral.byte_length`,
+    `StringLiteral.ptr`, or `IntLiteral.__neg__`, in `main` of
     `always_inline_nodebug_collectors`, `closure_storage_call_collectors`,
     `constructor_reads_no_struct_parameter`, `function_typed_kwargs`,
     `kwargs`, `kwargs_keyed_read`, `nominal_string_split_forms`,
     `string_literal_slice_members`, `string_span_methods`, and
     `trait_default_wrapper_conventions`.
-  - The fix rewrites each direct call of a reduced generator to name it
-    and pass no operand for the removed argument, as upstream's pass
-    rewrites the caller.
-  - The pin's cleanup then erases what built the dropped operand, so a
-    plain `@always_inline` body calling a `@no_inline` callee that never
-    reads its argument prices less there than in `inline_cost`.
-    Remeasure these once calls drop the operand, in a plain
-    `@always_inline` `f[k](x)` holding `comptime assert k < 3`, `var s =
-    x`, the shape, and m padding `s += x`, called as `f[n](x)` from a
-    plain `gen[n]`, a price being 31 less the largest m inlined:
-    - `s += g()` over `g(*xs: Int) -> Int` returning 0: pin 12, Mojito
-      16. `s += g(x)`: pin 20, Mojito 24. Each more element is four at
-      both.
-    - `s += g()` over `g[*Ts: Writable](*xs: *Ts) -> Int` returning 0:
-      pin 2, Mojito 5. `s += g(x)`: pin 6, Mojito 11. A `g` that reads
-      its list or pack prices the same at both.
-    - `var y = x` then `s += h(y)` over `h(ref x: Int) -> Int` returning
-      0: pin 2, Mojito 6.
-  - Found while landing R880 (2026-10-21).
+  - First, a pin probe: does a program's call of a stdlib `@no_inline`
+    function that ignores an argument name its `_REMOVED_ARG` symbol in
+    `mojo build --emit llvm`? Upstream's answer decides whether the program
+    seam rewrites calls of package callees to the package clone.
+  - The package seam then registers each clone a package body's run makes,
+    finishes it through the remaining stages lazily, and answers its name
+    in `ImportedDeclarations::function`.
+  - `inline_parametric::reduced_generator` goes once every direct call
+    names a clone, with `splice.rs`'s `removed`/`dropped` computation.
+  - The rule, sites-first: `mir::verify` checks that every register an
+    instruction or terminator reads is an entry register or defined by an
+    instruction dominating the read, as the census computes it.
+    `crates/mojito-dialect/src/import.rs`'s refusal then names that rule.
+  - Found while landing R1263 (2026-12-12).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Plan: `R1263-a-call-keeps-the-operand-of-plan.md` §S2.
+  - Model: Fable, Planned.
+
+- [ ] **R3102 A resolved operator whose dunder takes its kept operand by
+  address keeps calling the full generator**
+
+  `mir::rewrite_removed_argument_calls` turns a resolved operator of a
+  cloned dunder into the dunder's method call, which passes a value where
+  the dunder receives its receiver or operand by address, so it leaves
+  the operator naming the full generator. The elaborator then drops the
+  removed operand per instance (`Specializer::drop_removed_arguments`).
+  - Probe: `tests/mir_passes/remove-unused-params/operator_forward`:
+    `fwd_add` keeps `a + b` over `Grid.__add__`, whose clone
+    `Grid.__add__$REMOVED$ARG` nothing calls, and so keeps its own `a`.
+  - Upstream's operator is already the call, so the fix is a method call
+    that addresses its operands as the `BinOp` does
+    (`mir::by_address_receiver`, `mir::by_address_parameter`), not a new
+    case in the rewrite.
+  - Found while landing R1263 (2026-12-12).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3103 The elaborator keeps reducing a call per instance though
+  every direct call names its callee's clone**
+
+  Once the package seam clones too and the operator fallback is gone, no
+  direct call names a generator that removed arguments, and the per
+  instance reduction serves nothing.
+  - Delete `InstanceKey::reduced`, `Bindings::reduced`,
+    `Specializer::reduces`, `removes_receiver`,
+    `drop_removed_arguments`, `drop_removed_call_arguments`, and the
+    clone mapping in `Specializer::enqueue`.
+  - Delete the unroller's `FrameTables::dangling` and
+    `dangling_registers`, and `materialize_body`'s
+    `shed_dropped_operand_types` and reduced view.
+  - Delete `mir::with_removed_argument_forwards_erased`, `Operands::Keep`,
+    `ArgumentForwards::undefined`, and `Receivers::fresh`.
+  - Delete `MirFunction::callee_removed_args` with its text field (a MIR
+    schema bump), its `mojito.body` field, and the verifier's
+    `arguments_view`.
+  - Rewrite `mono/tests.rs`' reduced-instance tests to build through
+    `Compiler`.
+  - Probe: `rg "dangling|callee_removed_args|reduced:"
+    crates/mojito-native` finds no removal-related hit, and the R1263 run
+    list (`assets/ok` fixtures in the plan's §Sites) prints as before.
+  - Found while landing R1263 (2026-12-12).
+  - Depends on R3101, R3102.
+  - Plan: `R1263-a-call-keeps-the-operand-of-plan.md` §S3.
+  - Model: Opus, Planned.
+
+- [ ] **R3104 `inline_cost` prices a call that dropped an unused argument
+  higher than the pin**
+
+  The pin's cleanup erases what built an operand its callee removed, so a
+  plain `@always_inline` body calling a `@no_inline` callee that never
+  reads its argument prices less there than in `inline_cost`. Calls now
+  name the clone and drop the operand before `inline-parametric`, so
+  remeasure; fix any residual difference in `inline_cost`.
+  - The harness: a plain `@always_inline` `f[k](x)` holding `comptime
+    assert k < 3`, `var s = x`, the shape, and m padding `s += x`, called
+    as `f[n](x)` from a plain `gen[n]`, a price being 31 less the largest
+    m inlined.
+  - `s += g()` over `g(*xs: Int) -> Int` returning 0: pin 12, Mojito 16.
+    `s += g(x)`: pin 20, Mojito 24. Each more element is four at both.
+  - `s += g()` over `g[*Ts: Writable](*xs: *Ts) -> Int` returning 0: pin
+    2, Mojito 5. `s += g(x)`: pin 6, Mojito 11. A `g` that reads its list
+    or pack prices the same at both.
+  - `var y = x` then `s += h(y)` over `h(ref x: Int) -> Int` returning 0:
+    pin 2, Mojito 6.
+  - The Mojito prices predate R1263's clones (measured landing R880,
+    2026-10-21).
+  - Depends on nothing.
+  - Plan: `R1263-a-call-keeps-the-operand-of-plan.md` §S4.
+  - Model: Opus, Planned.
 
 - [ ] **R1953 A call through a struct's own callable pack element is
   not resolved**

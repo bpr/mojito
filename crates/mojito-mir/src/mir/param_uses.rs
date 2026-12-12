@@ -2087,7 +2087,10 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         {
             frame.reads = layout.map(|_| ArgumentReads::Layout(value.to_string()));
         }
+        // A body's clone without its unused arguments is the body, not
+        // one nested in it.
         let owned = |name: &str| {
+            let name = mojito_symbol::symbol::removed_argument_generator(name);
             self.bodies.iter().any(|owner| {
                 name.strip_prefix(owner)
                     .is_some_and(|rest| rest.starts_with('$'))

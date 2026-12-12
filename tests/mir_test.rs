@@ -357,9 +357,9 @@ fn moves_the_elaborator_names_lower_before_it() {
 #[test]
 fn dying_copy_at_read_receiver_lends_its_source() {
     // `M(copy=a).show()` at `a`'s last use binds no receiver temporary and
-    // runs no copy: `show` drops its unused receiver, so `main` reaches the
-    // elaborator lowered, and the method reads `a`'s own allocation.
-    let source = "struct M(Copyable, Movable):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def show(self):\n        pass\n\ndef main():\n    var a = M(1)\n    M(copy=a).show()\n";
+    // runs no copy: `main` reaches the elaborator lowered, and the method
+    // reads `a`'s own allocation.
+    let source = "struct M(Copyable, Movable):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    @no_inline\n    def show(self):\n        print(self.v)\n\ndef main():\n    var a = M(1)\n    M(copy=a).show()\n";
     let compiled = Compiler::default()
         .compile_source(source, Path::new("mir_test.mojo"))
         .expect("compile");

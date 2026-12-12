@@ -237,9 +237,13 @@ folds the operators over it (R840);
    argument a free function never uses but to drop a value whose drop runs
    no code goes first, as upstream's `identifyUnusedArguments` does
    (`MirFunction::removed_args`, R997): the parameters only its type named
-   are then unread, and the elaborator instantiates the reduced generator,
-   upstream's `_REMOVED_ARG` clone, for each direct call, which passes no
-   argument for it, and the full one for any other use. The pass walks
+   are then unread, and the pass adds the generator's clone without the
+   argument, upstream's `_REMOVED_ARG` clone (`f$REMOVED$ARG`), and
+   rewrites every direct call in the program to call it and pass no
+   operand for the argument (R1263), keeping the full one for any other
+   use. A call of a package generator, whose seam makes no clone yet
+   (R3101), names the full one, and the elaborator instantiates the
+   reduced generator for it. The pass walks
    the call graph callees first, as upstream's does, so a parameter only
    forwarded to a removed callee parameter is removed too (R907); a
    forward around a cycle stays a read, as on the pin. A nested body

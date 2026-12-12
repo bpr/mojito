@@ -9517,7 +9517,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   used by its drop, which runs code. A nested body's captures are its
   leading arguments, candidates like any other (R1014). A call of a
   nested body by name is a direct call of it (R1037), which names the
-  reduced generator and drops the removed operands as any direct call
+  body's clone and drops the removed operands as any direct call
   does; only a body a closure or function value names (a function value
   passed on, a copied or moved capture of a body used other than by name,
   a sibling-captured closure) keeps
@@ -9528,20 +9528,50 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   is a candidate too (R1012): the reduced declaration has no receiver,
   and the `MethodCall` arm becomes a `Call` of the reduced instance with
   no receiver (`Specializer::removes_receiver`), as upstream's
-  `k3(q::Holder)_REMOVED_ARG()`. As upstream calls a `_REMOVED_ARG` clone
-  of the generator from every direct call and keeps the original for any
-  other use, the elaborator instantiates the reduced generator
-  (`InstanceKey::reduced`, named by `symbol::removed_argument_symbol`,
-  `fa$REMOVED$ARG$mono`, `g$REMOVED$ARG`) for a call `infer_call` binds,
-  dropping the call's argument for each removed slot by the call's own
-  binding against the full declaration
-  (`Specializer::drop_removed_arguments`; an omitted argument's default is
-  never evaluated), and the full generator, whose `removed_params` it
-  ignores (`Specializer::removed_params`), for a function value, an
-  export, an entry, or any other demand. Upstream makes the clone and
-  rewrites the calls in the parametric program; Mojito's elaborator makes
-  it per demand, since the parametric program keeps every signature and
-  call (R912). The verifier reports a removed argument the body uses and
+  `k3(q::Holder)_REMOVED_ARG()`. As upstream does, a run that removed a
+  function's arguments adds the function's clone without them to the
+  program (`analysis::unused_params::clone_generator`, for a
+  `CallGraphPass` that `clones`, run by
+  `pre_elaboration::run_program_call_graph_pass`), named by
+  `symbol::removed_argument_symbol` (`f$REMOVED$ARG`), and rewrites every
+  direct call of the function in the program, its self-calls and the
+  module initializer's included, to call the clone and pass no operand for
+  the removed arguments (`mir::rewrite_removed_argument_calls`, R1263). A
+  call drops those operands and the instructions that only computed one,
+  a resolved operator becomes the dunder's method call, a subscript store
+  the setter's, and a subscript read sheds its accessor's removed
+  operands; a method call, operator, or subscript whose callee removed its
+  receiver becomes a `call` of the clone spelling the receiver's type
+  (`Holder.tag$REMOVED$ARG`). The clone (`mir::removed_argument_clone`)
+  declares no positional-only or keyword-only marker that no kept
+  parameter stands behind, as a function type spells none, and takes the
+  run's record of its removed parameters, and the rewritten
+  callers' `callee_removed_params` snapshots move to it; it removes nothing
+  more until a later round over it clones it again
+  (`f$REMOVED$ARG$REMOVED$ARG`), as upstream's does. A clone of a nested
+  body is still nested in its generator's owner:
+  `symbol::removed_argument_generator` sees through the suffix for
+  `owns_binder`, `lifted_owner`, the parameter-use walk, and the
+  elaborator's enclosing checks, and `eliminate-dead-symbols` keeps every
+  live function's enclosing one. The function stays the full generator,
+  whose every argument a function value, a closure, an export, an entry,
+  or a call no rewrite fits keeps (a store whose operands do not fill the
+  setter's slots; a resolved operator whose dunder takes its kept operand
+  by address, R3102), until `eliminate-dead-symbols` finds nothing names
+  it. A later round rewrites a direct call a pass made since (a function
+  value a fold turned into a call), and the generator's record then keeps
+  the arguments its clone removed. A call of a package generator, whose
+  seam makes no clone yet (R3101), and a call no rewrite fits still name
+  the generator: for them the elaborator instantiates the reduced
+  generator (`InstanceKey::reduced`, `fa$REMOVED$ARG$mono`), or the
+  program's clone when it exists (`Specializer::enqueue`), dropping the
+  call's argument for each removed slot by the call's own binding against
+  the full declaration (`Specializer::drop_removed_arguments`; an omitted
+  argument's default is never evaluated). The full generator's
+  `removed_params` the elaborator ignores (`Specializer::removed_params`)
+  for a function value, an export, an entry, or any other demand. The
+  parametric program keeps the full generator's signature and every
+  compile-time argument (R912). The verifier reports a removed argument the body uses and
   reads the body through the same view.
   The pass is a `CallGraphPass` (R907), as upstream's walks its call graph
   callees first and rewrites each call of a generator it pruned before

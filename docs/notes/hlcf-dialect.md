@@ -182,15 +182,16 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
 
 - No register is defined twice, and no use sits outside the scope of its
   definition.
-- 49 uses in 11 fixtures name a register no instruction defines. Each is an
-  operand a call keeps for an argument its callee removed, which R1263
-  owns. Two are direct calls (`sink` in
-  `always_inline_forward_unused_argument.mojo`), and 47 are receivers of
-  `StringLiteral.byte_length`, `StringLiteral.ptr`, and
-  `IntLiteral.__neg__`, whose receiver the package's `RemoveUnusedParams`
-  removed.
+- 47 uses in 10 fixtures name a register no instruction defines. Each is
+  the receiver a method call keeps for `StringLiteral.byte_length`,
+  `StringLiteral.ptr`, or `IntLiteral.__neg__`, whose receiver the
+  package's `RemoveUnusedParams` removed; the package seam makes no clone
+  to rewrite the call to (R3101). A direct call of a program function
+  names the function's clone and passes no such operand (R1263).
 - The round trip cannot import such a register as a Pliron value, so the
-  corpus sweep (R3050) waits for R1263. R3048's input,
+  corpus sweep (R3050) waits for R3101. With the program's own calls
+  rewritten (R1263, 2026-12-12), the whole-program round trip passes on
+  2,075 of the 2,085 counted fixtures, the other 10 these. R3048's input,
   `benchmarks/compile/empty.mojo`, holds none.
 
 ### Gaps: forms with no single upstream op
@@ -933,7 +934,7 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
 - **Refusals before text.** Import refuses an invariant error, a
   slot-form body (`lower-memory`'s
   input), unbound calls or uncleaned splices, and an operand no
-  instruction defines (R1263).
+  instruction defines (R3101).
 
 On 2026-12-11, `dialect_census --decls --round-trip` over the 2085 counted
 fixtures round-tripped all 16,101 own function declarations exactly (by

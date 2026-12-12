@@ -34,7 +34,8 @@ pub const ELIMINATE_DEAD_CONCRETE_SYMBOLS: ProgramPass = ProgramPass {
 /// nor `exports` reach, with their declarations, keeping the rest in order.
 ///
 /// A live function makes live every symbol its body or declaration names,
-/// every member of its overload family, every function nested in it, the
+/// every member of its overload family, every function nested in it and
+/// the one it is nested in, the
 /// destructor of every struct its drops may tear down
 /// ([`destroyed_structs`]), and the copy and move constructors of every
 /// struct it may copy or move ([`relocated_structs`]), as upstream's
@@ -245,6 +246,10 @@ impl<'p> Symbols<'p> {
                 }
                 if let Some(declaration) = self.declarations.get(name) {
                     pending.extend(self.table.uses(*declaration));
+                    // The enclosing declaration scopes a nested body's
+                    // binders, which a clone of the enclosing function
+                    // without its unused arguments names in its place.
+                    pending.extend(declaration.enclosing.as_deref());
                 }
                 if self.resolution == Resolution::Generic {
                     pending.extend(self.families.get(family(name)).into_iter().flatten());

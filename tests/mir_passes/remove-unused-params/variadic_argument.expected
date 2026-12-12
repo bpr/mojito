@@ -151,5 +151,93 @@
             terminator: return { value: present(%r1) }
           }
         ]
+      },
+      fn {
+        name: "fv$REMOVED$ARG",
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r1],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        removed_params: [param_id { owner: "fv", slot: 0 }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r2, name: k },
+              pop.store { value: %r1, pointer: %r2 },
+              pop.load { dest: %r0, pointer: %r2 }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
+        name: "fw$REMOVED$ARG",
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r1],
+        param_types: [Int],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r2, name: k },
+              pop.store { value: %r1, pointer: %r2 },
+              pop.load { dest: %r0, pointer: %r2 }
+            ],
+            terminator: return { value: present(%r0) }
+          }
+        ]
+      },
+      fn {
+        name: "fpre$REMOVED$ARG",
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r3],
+        param_types: [variadic_pack(Int)],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: variadic_pack(Int) }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: variadic_pack(Int) } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        removed_params: [param_id { owner: "fpre", slot: 0 }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.load { dest: %r0, pointer: %r3 },
+              call { dest: %r1, func: len, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
       }
   ]
