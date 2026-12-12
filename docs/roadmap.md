@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3065**.
+Next free ID: **R3068**.
 
 ## Ordered Work
 
@@ -917,29 +917,6 @@ as a shadow beside MIR and checked by round trip. The plan is
 criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
 LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
 
-- [ ] **R3047 MIR types have no Pliron types**
-
-  Every `TyKind` that `elaborated_mir` holds needs a Pliron type, named
-  after upstream's (`!kgen.param`, `!pop.scalar`, `!lit.ref`, and so on).
-  - Import and export each, and round-trip every type R3045's census
-    counts.
-  - If the census shows more than one session's work, land the most used
-    half and file the rest.
-  - A1's `types.rs` is the pattern
-    (`git show 86a25b67a^:crates/mojito-pliron/src/a1/types.rs`).
-  - Replace the interim `mojito.mir_ty` carrier
-    (`crates/mojito-dialect/src/carrier.rs`) kind by kind, and delete it
-    with its last kind.
-  - A type's parameter slots (`TyArg::Val`, `SimdWidth::Expr`,
-    `DependentType::Parameter`) hold `kgen.param_expr` attributes
-    (`kgen::param::ParamAttr`).
-  - Once `MetaTy::Type` and the compile-time aggregate meta-types map to
-    types, give `ParamAttr` upstream's `TypedAttrInterface` and collapse
-    `PayloadMeta` into one `TypeHandle`.
-  - Depends on R3045 (the type census) and R3046 (types carry parameter
-    expressions).
-  - Model: Fable, Planned.
-
 - [ ] **R3064 Origins in parameter attributes are an encoded leaf**
 
   `ParamKind::Origin` and `TyArg::Origin` cross `kgen.param_expr` as
@@ -953,7 +930,66 @@ LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
     corpus's 4 `ParamKind::Origin` nodes (`dialect_census --tsv`).
   - Probe: a `CtValue::FuncSymbol` argument that is a `TyArg::Origin`
     takes the same leaf (`PayloadTyArg::Origin`).
+  - Probe: `lit.ref` and `lit.ref_pack` hold the same leaf, with the
+    reference's mutability beside it as `PayloadMutability`. Join the two
+    into the origin attribute's type (`!lit.origin<m>`), as upstream holds
+    a reference's mutability.
   - Depends on R3047 (the origin types).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3065 MIR's callable types have no Pliron types**
+
+  `Func`, `GenericFunc`, `Generator`, and `Overload` still cross as the
+  interim `mojito.mir_ty` carrier, since their parameter declarations and
+  signature metadata have no attributes.
+  - `Func` is `kgen.func`. `GenericFunc` is `kgen.generator` over
+    `kgen.func`, and `Generator` is `kgen.generator`.
+  - `ParamDecl` (with `CallableDefault` and `GenericConstraint`) becomes
+    upstream's parameter-declaration attributes (`PogListAttr`,
+    `#kgen.param.decl`); `CallableEnvironment`, `RefSig`, conventions,
+    and `TransferSet` become `!kgen.func`'s `FnMetadataAttr`. A1's
+    `mojito.func` encoding is the pattern
+    (`git show 86a25b67a^:crates/mojito-pliron/src/a1/types.rs`, lines
+    ~840–1130).
+  - `Overload` gets a type or a named refusal; the corpus holds none.
+  - Delete `MirTyType` with the last kind, and move `Encoded` to its own
+    module for R3064's leaves.
+  - Probe: `assets/ok/generator_binds_origin_binder.mojo`, the one
+    `Generator` fixture (`dialect_census --types`).
+  - Depends on R3066, so the carrier's last kind goes with it.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3066 Pliron has no MLIR builtin `index` type**
+
+  Upstream's `__mlir_type.index` (`TyKind::Index`, 11134 root types in
+  1434 fixtures) is MLIR's builtin `index`, which Pliron 0.20.0's builtin
+  dialect lacks, so it still crosses as the `mojito.mir_ty` carrier.
+  - Add `IndexType` (`builtin.index`) to Pliron on a branch from master in
+    `~/src/rust/repos/pliron`, used through `[patch.crates-io]` until a
+    release carries it (AGENTS.md's Pliron exception).
+  - Map `Index` to it in `crates/mojito-dialect/src/types.rs` and take it
+    off the carrier.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3067 The parameter attribute's meta-type is a payload enum, not a
+  type**
+
+  `ParamAttr`'s meta-type is `PayloadMeta`, where upstream's expression
+  attribute is typed (`TypedAttrInterface`), because three `MetaTy`
+  shapes have no one Pliron type.
+  - `MetaTy` is not canonical: `Type` against `Value(TypeType)`,
+    `ParamList(m)` against `Value(ParamList(t))`, and `Type` against
+    `Value(Trait(_))` would each share a type. Prove or enforce one
+    spelling first.
+  - `MetaTy::Tuple`, `List`, `Dict`, and `Set` have no `TyKind` and no
+    single upstream type; choose theirs.
+  - Probe: `MetaTy::of_value` types a frozen pointer, a stored reference,
+    a function symbol, and a removed argument as `Value(Infer)`, crossing
+    as the gap type `mojito.infer`, where upstream types each constant.
+  - Then give `ParamAttr` `TypedAttrInterface` and collapse `PayloadMeta`
+    into one `TypeHandle`.
+  - Depends on R3065.
   - Model: Opus, Not Planned.
 
 - [ ] **R3048 MIR modules, functions, and declarations do not round-trip

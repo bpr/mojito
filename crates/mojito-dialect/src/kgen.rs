@@ -1,8 +1,9 @@
-//! Upstream KGEN's attributes.
+//! Upstream KGEN's attributes and types.
 //!
-//! Today that is the parameter expression ([`param`]): upstream's family
-//! of `KGEN_ExprAttr` classes (`#kgen.param.expr`, `#kgen.param.decl.ref`,
+//! The parameter expression ([`param`]) is upstream's family of
+//! `KGEN_ExprAttr` classes (`#kgen.param.expr`, `#kgen.param.decl.ref`,
 //! `#kgen.param_list`, …), carried as one uniqued attribute over one
-//! payload.
+//! payload. The types ([`types`]) are `KGENTypes.td`'s.
 
 pub mod param;
+pub mod types;

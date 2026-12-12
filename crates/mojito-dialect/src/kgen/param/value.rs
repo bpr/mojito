@@ -14,17 +14,16 @@ use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_ast::ast::Dtype;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
-use mojito_types::origin::Origin;
 use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{GeneratorTy, OriginKind, TyArg, TyKind};
+use mojito_types::types::{GeneratorTy, TyKind};
 
-use super::{ParamKey, export_key, export_ty, import_key};
-use crate::carrier::{Encoded, MirTyType};
-use crate::spelled::spelled_leaf;
+use super::{ParamKey, export_key, import_key};
+use crate::types::{
+    PayloadDtype, PayloadTyArg, export_ty_args, export_type, import_ty_args, import_type,
+};
 
 /// A closed compile-time value.
 #[format]
@@ -149,12 +148,6 @@ pub struct PayloadValueField {
     pub value: PayloadValue,
 }
 
-/// A [`Dtype`], spelled by its `DType.<name>`.
-#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy)]
-pub struct PayloadDtype(pub Dtype);
-
-spelled_leaf!(PayloadDtype, Dtype, "dtype", Dtype::name, Dtype::from_name);
-
 /// One SIMD lane ([`CtLane`]).
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -232,28 +225,6 @@ pub struct PayloadTarget {
     pub simd_bit_width: i64,
 }
 
-/// One argument of a function symbol ([`TyArg`]).
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadTyArg {
-    Ty(TypeHandle),
-    Val(ParamKey),
-    /// An origin, an encoded leaf until the `lit` origin attributes land.
-    #[format("`<` $origin `, ` $kind `>`")]
-    Origin {
-        origin: Encoded<Origin>,
-        kind: PayloadOriginKind,
-    },
-}
-
-/// An [`OriginKind`]: `!lit.origin` or `!lit.origin.set`.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
-pub enum PayloadOriginKind {
-    Origin,
-    Set,
-}
-
 /// Save `value` as its payload in `ctx`.
 pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
     let list = |values: &[CtValue]| {
@@ -263,7 +234,7 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
             .collect::<Result<Vec<_>>>()
     };
     let spelling = |ty: &Option<mojito_types::types::Ty>| {
-        ty.as_ref().map(|ty| MirTyType::handle(ctx, ty)).transpose()
+        ty.as_ref().map(|ty| import_type(ctx, ty)).transpose()
     };
     Ok(match value {
         CtValue::Int(value) => PayloadValue::Int(*value),
@@ -330,7 +301,7 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
         } => PayloadValue::Variant {
             alternatives: alternatives
                 .iter()
-                .map(|ty| MirTyType::handle(ctx, ty))
+                .map(|ty| import_type(ctx, ty))
                 .collect::<Result<_>>()?,
             index: *index as u64,
             payload: payload
@@ -357,7 +328,7 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
         CtValue::StoreToMem(referent) => {
             PayloadValue::StoreToMem(vec![import_value(ctx, referent)?])
         }
-        CtValue::Type(ty) => PayloadValue::Type(MirTyType::handle(ctx, ty)?),
+        CtValue::Type(ty) => PayloadValue::Type(import_type(ctx, ty)?),
         CtValue::Trait(traits) => PayloadValue::Trait(traits.clone()),
         CtValue::KgenString(text) => PayloadValue::KgenString(text.clone()),
         CtValue::PopIntLiteral(literal) => PayloadValue::PopIntLiteral(literal.to_string()),
@@ -373,7 +344,7 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
             simd_bit_width: target.simd_bit_width,
         }),
         CtValue::PopArray { element, elements } => PayloadValue::PopArray {
-            element: MirTyType::handle(ctx, element)?,
+            element: import_type(ctx, element)?,
             elements: list(elements)?,
         },
         CtValue::Generator(generator) => {
@@ -382,29 +353,13 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
                 result: generator.result(),
             }));
             PayloadValue::Generator {
-                ty: MirTyType::handle(ctx, &ty.into())?,
+                ty: import_type(ctx, &ty.into())?,
                 body: import_key(ctx, &generator.body)?,
             }
         }
         CtValue::FuncSymbol(reference) => PayloadValue::FuncSymbol {
             symbol: reference.symbol.as_str().to_string(),
-            arguments: reference
-                .arguments
-                .iter()
-                .map(|argument| {
-                    Ok(match argument {
-                        TyArg::Ty(ty) => PayloadTyArg::Ty(MirTyType::handle(ctx, ty)?),
-                        TyArg::Val(expr) => PayloadTyArg::Val(import_key(ctx, expr)?),
-                        TyArg::Origin(origin, kind) => PayloadTyArg::Origin {
-                            origin: Encoded::new(origin)?,
-                            kind: match kind {
-                                OriginKind::Origin => PayloadOriginKind::Origin,
-                                OriginKind::Set => PayloadOriginKind::Set,
-                            },
-                        },
-                    })
-                })
-                .collect::<Result<_>>()?,
+            arguments: import_ty_args(ctx, &reference.arguments)?,
         },
         CtValue::RemovedArg => PayloadValue::RemovedArg,
     })
@@ -418,7 +373,7 @@ pub fn export_value(ctx: &Context, params: &ParamContext, value: &PayloadValue) 
             .map(|value| export_value(ctx, params, value))
             .collect::<Result<Vec<_>>>()
     };
-    let ty = |handle: TypeHandle| export_ty(ctx, params, handle);
+    let ty = |handle: TypeHandle| export_type(ctx, params, handle);
     let spelling = |handle: &Option<TypeHandle>| handle.map(ty).transpose();
     Ok(match value {
         PayloadValue::Int(value) => CtValue::Int(*value),
@@ -546,22 +501,7 @@ pub fn export_value(ctx: &Context, params: &ParamContext, value: &PayloadValue) 
         }
         PayloadValue::FuncSymbol { symbol, arguments } => CtValue::FuncSymbol(FuncSymbolRef {
             symbol: SymbolRef::new(symbol.as_str()),
-            arguments: arguments
-                .iter()
-                .map(|argument| {
-                    Ok(match argument {
-                        PayloadTyArg::Ty(handle) => TyArg::Ty(ty(*handle)?),
-                        PayloadTyArg::Val(key) => TyArg::Val(export_key(ctx, params, *key)?),
-                        PayloadTyArg::Origin { origin, kind } => TyArg::Origin(
-                            origin.decode()?,
-                            match kind {
-                                PayloadOriginKind::Origin => OriginKind::Origin,
-                                PayloadOriginKind::Set => OriginKind::Set,
-                            },
-                        ),
-                    })
-                })
-                .collect::<Result<_>>()?,
+            arguments: export_ty_args(ctx, params, arguments)?,
         }),
         PayloadValue::RemovedArg => CtValue::RemovedArg,
     })

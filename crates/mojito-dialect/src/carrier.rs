@@ -1,9 +1,12 @@
 //! The interim carrier of a MIR type into Pliron, `mojito.mir_ty`.
 //!
-//! One Pliron type stands for any `mojito_types::types::Ty` until each
-//! `TyKind` has its own upstream-named type (R3047). It holds an
-//! [`Encoded`] value, the postcard bytes the parameter attribute's origin
-//! leaves hold too.
+//! [`crate::types`] gives every other `TyKind` its upstream-named type;
+//! this one Pliron type still stands for the five that have none yet:
+//! MLIR's builtin `index` (`TyKind::Index`), which Pliron's builtin
+//! dialect lacks, and the callable kinds (`Func`, `GenericFunc`,
+//! `Generator`, `Overload`), whose parameter declarations and signature
+//! metadata have no attributes yet. It holds an [`Encoded`] value, the
+//! postcard bytes the origin leaves hold too.
 //!
 //! Identity is the bytes, not `Ty`'s equality, which leaves decorations out
 //! (`Ty::carries_decorations`): two types equal by `Ty` but decorated apart
@@ -149,8 +152,8 @@ impl<T> CloneIntoContext for Encoded<T> {
     }
 }
 
-/// Any MIR type, as its encoding: the interim stand-in for the
-/// upstream-named types R3047 adds kind by kind.
+/// A MIR type of the five kinds with no upstream-named type yet, as its
+/// encoding.
 #[pliron_type(
     name = "mojito.mir_ty",
     format = "`<` $0 `>`",

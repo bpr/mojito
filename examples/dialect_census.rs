@@ -23,6 +23,13 @@
 //! kind as `ok`, `refused` (import or export failed), or `mismatch` (the
 //! export differs from the original by equality, display, or its
 //! re-imported key).
+//!
+//! `--types`, in the same build, does the same for every root type a body
+//! holds (each type site, type argument, variant alternative, and value
+//! parameter's type) through `mojito_dialect::types`: each imports as its
+//! upstream-named Pliron type and exports back, compared by equality,
+//! display, the re-imported handle, and, when the type encodes, its
+//! encoding's bytes, which keep decorations.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -216,6 +223,9 @@ const CATEGORIES: &[(&str, &str)] = &[
 /// Whether `--params` asked for the parameter attribute round trip.
 static PROBE_PARAMS: AtomicBool = AtomicBool::new(false);
 
+/// Whether `--types` asked for the type round trip.
+static PROBE_TYPES: AtomicBool = AtomicBool::new(false);
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -238,6 +248,10 @@ struct Census {
     param_roots: Vec<ParamExpr>,
     /// The first failures of the `--params` round trip.
     param_failures: Vec<String>,
+    /// The root types visited, kept for `--types`.
+    type_roots: Vec<Ty>,
+    /// The first failures of the `--types` round trip.
+    type_failures: Vec<String>,
 }
 
 impl Census {
@@ -284,6 +298,10 @@ fn run() -> Result<(), String> {
                 PROBE_PARAMS.store(true, Ordering::Relaxed);
             }
             "--params" => return Err("--params needs the `pliron-dialect` feature".into()),
+            "--types" if cfg!(feature = "pliron-dialect") => {
+                PROBE_TYPES.store(true, Ordering::Relaxed);
+            }
+            "--types" => return Err("--types needs the `pliron-dialect` feature".into()),
             path => roots.push(PathBuf::from(path)),
         }
     }
@@ -358,6 +376,7 @@ fn census_path(path: &Path) -> Outcome {
             .map(|compiled| {
                 let mut census = census_program(compiled.elaborated_mir());
                 round_trip_params(&mut census);
+                round_trip_types(&mut census);
                 census
             })
             .map_err(|error| error.to_string())
@@ -437,18 +456,21 @@ impl TypeVisitor for Sites<'_> {
     type Error = std::convert::Infallible;
 
     fn visit_ty(&mut self, ty: &Ty, _: TySite) -> Result<(), Self::Error> {
-        census_ty(ty, self.0);
+        census_root_ty(ty, self.0);
         Ok(())
     }
 
     fn visit_ty_arg(&mut self, arg: &TyArg) -> Result<(), Self::Error> {
-        census_ty_arg(arg, self.0);
+        match arg {
+            TyArg::Ty(ty) => census_root_ty(ty, self.0),
+            _ => census_ty_arg(arg, self.0),
+        }
         Ok(())
     }
 
     fn visit_variant_alternatives(&mut self, alternatives: &[Ty]) -> Result<(), Self::Error> {
         for ty in alternatives {
-            census_ty(ty, self.0);
+            census_root_ty(ty, self.0);
         }
         Ok(())
     }
@@ -489,7 +511,7 @@ impl TypeVisitor for Sites<'_> {
     ) -> Result<(), Self::Error> {
         for decl in decls {
             if let ParamDecl::Value { ty, .. } = decl {
-                census_ty(ty, self.0);
+                census_root_ty(ty, self.0);
             }
         }
         Ok(())
@@ -565,6 +587,14 @@ fn family_of(mnemonic: &str) -> &'static str {
         .iter()
         .find(|(_, mnemonics)| mnemonics.contains(&mnemonic))
         .map_or("unclassified", |(family, _)| family)
+}
+
+/// Count `ty` and keep it for `--types`.
+fn census_root_ty(ty: &Ty, census: &mut Census) {
+    if PROBE_TYPES.load(Ordering::Relaxed) {
+        census.type_roots.push(ty.clone());
+    }
+    census_ty(ty, census);
 }
 
 fn census_ty(ty: &Ty, census: &mut Census) {
@@ -897,7 +927,22 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
     greedy_table(&mut text, &counted);
     violation_table(&mut text, &counted);
     if PROBE_PARAMS.load(Ordering::Relaxed) {
-        round_trip_table(&mut text, &counted);
+        round_trip_table(
+            &mut text,
+            &counted,
+            "param_round_trip",
+            "Parameter attribute round trip",
+            |census| &census.param_failures,
+        );
+    }
+    if PROBE_TYPES.load(Ordering::Relaxed) {
+        round_trip_table(
+            &mut text,
+            &counted,
+            "type_round_trip",
+            "Type round trip",
+            |census| &census.type_failures,
+        );
     }
     text
 }
@@ -1146,11 +1191,78 @@ fn round_trip_params(census: &mut Census) {
 #[cfg(not(feature = "pliron-dialect"))]
 fn round_trip_params(_: &mut Census) {}
 
-fn round_trip_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
+/// Import each root type as its Pliron type and export it back, counting
+/// the outcome by the root's kind.
+#[cfg(feature = "pliron-dialect")]
+fn round_trip_types(census: &mut Census) {
+    use mojito::dialect::carrier::Encoded;
+    use mojito::dialect::types::{export_type, import_type};
+    use mojito::param_expr::ParamContext;
+
+    let roots = std::mem::take(&mut census.type_roots);
+    if roots.is_empty() {
+        return;
+    }
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    if let Err(error) = mojito::dialect::register(&mut ctx) {
+        census.type_failures.push(format!("register: {error}"));
+        return;
+    }
+    let params = ParamContext::detached();
+    for ty in roots {
+        let kind = variant_name(ty.kind());
+        // The re-imported handle and the encoding's bytes are exact
+        // identity: finer than `==`, they keep spellings and decorations.
+        let outcome = import_type(&ctx, &ty)
+            .and_then(|handle| Ok((export_type(&ctx, &params, handle)?, handle)))
+            .and_then(|(exported, handle)| Ok((handle, import_type(&ctx, &exported)?, exported)))
+            .map_err(|error| format!("`{ty}`: {}", error.err))
+            .and_then(|(handle, again, exported)| {
+                let same_bytes = match (Encoded::new(&ty), Encoded::new(&exported)) {
+                    (Ok(original), Ok(exported)) => original == exported,
+                    (Err(_), Err(_)) => true,
+                    _ => false,
+                };
+                if exported == ty
+                    && exported.to_string() == ty.to_string()
+                    && again == handle
+                    && same_bytes
+                {
+                    Ok(())
+                } else {
+                    Err(format!("`{ty}` exported as `{exported}`"))
+                }
+            });
+        let label = match &outcome {
+            Ok(()) => "ok",
+            Err(message) if message.contains(" exported as ") => "mismatch",
+            Err(_) => "refused",
+        };
+        census.add("type_round_trip", format!("{label}: {kind}"));
+        if let Err(message) = outcome
+            && census.type_failures.len() < 3
+        {
+            census
+                .type_failures
+                .push(format!("{label} {kind}: {message}"));
+        }
+    }
+}
+
+#[cfg(not(feature = "pliron-dialect"))]
+fn round_trip_types(_: &mut Census) {}
+
+fn round_trip_table(
+    text: &mut String,
+    counted: &[(&PathBuf, &Census)],
+    category: &str,
+    title: &str,
+    failures: impl Fn(&Census) -> &Vec<String>,
+) {
     let mut rows: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     for (_, census) in counted {
-        for ((category, kind), count) in &census.counts {
-            if *category == "param_round_trip" {
+        for ((row_category, kind), count) in &census.counts {
+            if *row_category == category {
                 let row = rows.entry(kind.as_str()).or_default();
                 row.0 += count;
                 row.1 += 1;
@@ -1159,14 +1271,14 @@ fn round_trip_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
     }
     let _ = writeln!(
         text,
-        "## Parameter attribute round trip\n\n| Outcome: root kind | Roots | Fixtures |\n|---|---:|---:|"
+        "## {title}\n\n| Outcome: root kind | Roots | Fixtures |\n|---|---:|---:|"
     );
     for (kind, (count, fixtures)) in rows {
         let _ = writeln!(text, "| {kind} | {count} | {fixtures} |");
     }
     text.push('\n');
     for (path, census) in counted {
-        for failure in &census.param_failures {
+        for failure in failures(census) {
             let _ = writeln!(text, "- `{}`: {}", path.display(), first_line(failure));
         }
     }

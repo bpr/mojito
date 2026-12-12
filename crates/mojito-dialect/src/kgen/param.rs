@@ -35,8 +35,9 @@ use mojito_types::param_expr::{
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
 
-use crate::carrier::{Encoded, MirTyType};
+use crate::carrier::Encoded;
 use crate::spelled::spelled_leaf;
+use crate::types::{export_type, import_type};
 
 pub mod value;
 
@@ -69,8 +70,9 @@ pub struct ParamPayload {
     pub node: PayloadNode,
 }
 
-/// A [`MetaTy`]. Upstream's expression attribute is typed; until every
-/// meta-type has a Pliron type (R3047), the meta-type is this payload.
+/// A [`MetaTy`]. Upstream's expression attribute is typed; until the
+/// compile-time aggregate meta-types have Pliron types, the meta-type is
+/// this payload.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadMeta {
@@ -108,7 +110,7 @@ pub struct PayloadBinder {
 }
 
 impl PayloadBinder {
-    fn from_ref(reference: &ParamRef) -> Self {
+    pub(crate) fn from_ref(reference: &ParamRef) -> Self {
         Self {
             owner: reference.id.owner.to_string(),
             slot: reference.id.slot as u64,
@@ -116,7 +118,7 @@ impl PayloadBinder {
         }
     }
 
-    fn reference(&self) -> Result<ParamRef> {
+    pub(crate) fn reference(&self) -> Result<ParamRef> {
         let Ok(slot) = usize::try_from(self.slot) else {
             return input_err_noloc!("binder slot {} is beyond this host's usize", self.slot);
         };
@@ -461,7 +463,7 @@ pub fn export_param(ctx: &Context, params: &ParamContext, attr: &ParamAttr) -> R
     export_key(ctx, params, attr.0)
 }
 
-fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
+pub(crate) fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
     let node = match expr.kind() {
         ParamKind::Constant(value) => PayloadNode::Constant(import_value(ctx, value)?),
         ParamKind::DeclRef(reference) => PayloadNode::DeclRef(PayloadBinder::from_ref(reference)),
@@ -487,12 +489,12 @@ fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
             lifecycle: PayloadLifecycle::from_lifecycle(*lifecycle),
             subject: import_key(ctx, subject)?,
         },
-        ParamKind::TypeShape(ty) => PayloadNode::TypeShape(MirTyType::handle(ctx, ty)?),
+        ParamKind::TypeShape(ty) => PayloadNode::TypeShape(import_type(ctx, ty)?),
         ParamKind::Origin(origin) => PayloadNode::Origin(Encoded::new(origin)?),
         ParamKind::Select { elements, index } => PayloadNode::Select {
             elements: elements
                 .iter()
-                .map(|ty| MirTyType::handle(ctx, ty))
+                .map(|ty| import_type(ctx, ty))
                 .collect::<Result<_>>()?,
             index: import_key(ctx, index)?,
         },
@@ -568,11 +570,7 @@ fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
     Ok(Uniqued::new(ctx, ParamPayload { meta, node }))
 }
 
-fn import_keys(ctx: &Context, exprs: &[ParamExpr]) -> Result<Vec<ParamKey>> {
-    exprs.iter().map(|expr| import_key(ctx, expr)).collect()
-}
-
-fn export_key(ctx: &Context, params: &ParamContext, key: ParamKey) -> Result<ParamExpr> {
+pub(crate) fn export_key(ctx: &Context, params: &ParamContext, key: ParamKey) -> Result<ParamExpr> {
     let payload = key.get(ctx);
     let meta = export_meta(ctx, params, &payload.meta)?;
     let child = |key: &ParamKey| export_key(ctx, params, *key);
@@ -599,12 +597,12 @@ fn export_key(ctx: &Context, params: &ParamContext, key: ParamKey) -> Result<Par
             lifecycle: lifecycle.lifecycle(),
             subject: child(subject)?,
         },
-        PayloadNode::TypeShape(ty) => ParamKind::TypeShape(export_ty(ctx, params, *ty)?),
+        PayloadNode::TypeShape(ty) => ParamKind::TypeShape(export_type(ctx, params, *ty)?),
         PayloadNode::Origin(origin) => ParamKind::Origin(origin.decode()?),
         PayloadNode::Select { elements, index } => ParamKind::Select {
             elements: elements
                 .iter()
-                .map(|ty| export_ty(ctx, params, *ty))
+                .map(|ty| export_type(ctx, params, *ty))
                 .collect::<Result<_>>()?,
             index: child(index)?,
         },
@@ -685,19 +683,14 @@ fn export_key(ctx: &Context, params: &ParamContext, key: ParamKey) -> Result<Par
     Ok(decoded)
 }
 
+fn import_keys(ctx: &Context, exprs: &[ParamExpr]) -> Result<Vec<ParamKey>> {
+    exprs.iter().map(|expr| import_key(ctx, expr)).collect()
+}
+
 fn export_keys(ctx: &Context, params: &ParamContext, keys: &[ParamKey]) -> Result<Vec<ParamExpr>> {
     keys.iter()
         .map(|key| export_key(ctx, params, *key))
         .collect()
-}
-
-/// The MIR type `handle` stands for, interned in `params`.
-fn export_ty(
-    ctx: &Context,
-    params: &ParamContext,
-    handle: TypeHandle,
-) -> Result<mojito_types::types::Ty> {
-    MirTyType::ty(ctx, handle).map(|ty| params.intern_ty(&ty))
 }
 
 fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<PayloadMeta> {
@@ -708,7 +701,7 @@ fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<PayloadMeta> {
             .collect::<Result<Vec<_>>>()
     };
     Ok(match meta {
-        MetaTy::Value(ty) => PayloadMeta::Value(MirTyType::handle(ctx, ty)?),
+        MetaTy::Value(ty) => PayloadMeta::Value(import_type(ctx, ty)?),
         MetaTy::Type => PayloadMeta::Type,
         MetaTy::Tuple(elements) => PayloadMeta::Tuple(list(elements)?),
         MetaTy::List(elements) => PayloadMeta::List(list(elements)?),
@@ -736,7 +729,7 @@ fn export_meta(ctx: &Context, params: &ParamContext, meta: &PayloadMeta) -> Resu
             .collect::<Result<Vec<_>>>()
     };
     Ok(match meta {
-        PayloadMeta::Value(ty) => MetaTy::Value(export_ty(ctx, params, *ty)?),
+        PayloadMeta::Value(ty) => MetaTy::Value(export_type(ctx, params, *ty)?),
         PayloadMeta::Type => MetaTy::Type,
         PayloadMeta::Tuple(elements) => MetaTy::Tuple(list(elements)?),
         PayloadMeta::List(elements) => MetaTy::List(list(elements)?),

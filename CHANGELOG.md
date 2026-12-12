@@ -4095,6 +4095,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR types import into and export from Pliron types named after
+  upstream's, in `mojito-dialect`: `lit.struct`, `lit.ref`,
+  `lit.ref_pack`, `lit.trait`, `lit.meta`, `lit.origin`, `kgen.simd`,
+  `kgen.pointer`, `kgen.param` (binders, `Self`, associated and dependent
+  types), `kgen.struct`, `kgen.variant`, `kgen.param_list`, `pop.array`,
+  the dataless `kgen`/`pop` types, builtin `i1`/`ui8`, and four `mojito`
+  gap types. A type's parameter slots hold `kgen.param_expr` keys, so
+  identity is exact. `dialect_census --types` round-trips all 1,426,057
+  root types of the corpus exactly. `Index` and the callable kinds stay on
+  the interim `mojito.mir_ty` carrier (R3047).
+
 - Parameter expressions import into and export from a uniqued Pliron
   attribute, `kgen.param_expr`, in `mojito-dialect`: one payload node per
   `ParamKind`, one value form per `CtValue`, children shared by key, and a

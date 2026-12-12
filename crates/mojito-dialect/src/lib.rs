@@ -6,14 +6,20 @@
 //! set. Decisions and exit criteria: `docs/notes/hlcf-dialect.md`.
 //!
 //! Parameter expressions cross as one uniqued `kgen.param_expr` attribute
-//! ([`kgen::param`]); a MIR type inside one crosses as the interim
-//! `mojito.mir_ty` carrier ([`carrier`]) until each type kind has its own.
+//! ([`kgen::param`]). MIR types cross as their upstream-named `kgen`, `lit`,
+//! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); the
+//! index and callable kinds still cross as the interim `mojito.mir_ty`
+//! carrier ([`carrier`]).
 //!
 //! The crate never depends on LLVM; the root reaches it only through the
 //! `pliron-dialect` feature.
 
 pub mod carrier;
 pub mod kgen;
+pub mod lit;
+pub mod mojito;
+pub mod pop;
+pub mod types;
 
 pub use pliron;
 

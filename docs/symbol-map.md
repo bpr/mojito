@@ -2704,10 +2704,18 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   attribute a `ParamExpr` imports into and exports from (raw, through
   `ParamContext::decode`), with the constant payload in
   `kgen::param::value::{PayloadValue, import_value, export_value}`;
-  `carrier::{Encoded, MirTyType}` is the interim `mojito.mir_ty` type
-  carrying a `Ty`'s encoding. They hold no ops yet; the `dialect` track of
-  `docs/roadmap.md` stages them, and `examples/dialect_census.rs --params`
-  round-trips the corpus's parameter expressions through the attribute.
+  `types::{import_type, export_type}` maps each `TyKind` to and from its
+  upstream-named Pliron type, defined in `kgen::types` (`kgen.simd`,
+  `kgen.pointer`, `kgen.param`, `kgen.struct`, …), `lit::types`
+  (`lit.struct`, `lit.ref`, `lit.ref_pack`, `lit.meta`, …), `pop::types`
+  (`pop.array` and the literal types), and the `mojito` module's gap types,
+  with the shared leaves (`PayloadTyArg`, `PayloadDtype`,
+  `PayloadMutability`, `PayloadAddressSpace`) beside the dispatch;
+  `carrier::{Encoded, MirTyType}` is the interim `mojito.mir_ty` type that
+  still carries the `Index` and callable kinds' encoding. They hold no ops
+  yet; the `dialect` track of `docs/roadmap.md` stages them, and
+  `examples/dialect_census.rs --params --types` round-trips the corpus's
+  parameter expressions and types through them.
 - `machine/` owns the register VM, `backend::VmBackend`
   (`docs/vm-memory-plan.md`): concrete MIR over an emulated byte address
   space at the native layout, for programs and compile-time applications

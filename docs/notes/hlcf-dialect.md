@@ -111,7 +111,10 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Scaffold | R3044 (landed 2026-12-11) | The crate, the `pliron-dialect` feature, `register` for the five empty dialects, and this note. |
 | Census | R3045 (landed 2026-12-11) | `examples/dialect_census.rs` over `elaborated_mir`: `MirInstr`/`MirTerm`, `TyKind`, `ParamKind`/`ParamOp`, `Const`, `Proj`, and declaration kinds per fixture; the SSA precondition; a greedy op-family order; the op-family entries filed from it. |
 | `kgen` parameter attribute | R3046 (landed 2026-12-11) | A1's `params.rs` ported to today's `ParamKind`/`ParamOp` as `kgen.param_expr` (§Parameter attribute). |
-| Types | R3047 | A Pliron type per `TyKind`, named after upstream's (`!kgen.param`, `!pop.scalar`, `!lit.ref`). |
+| Types | R3047 (landed 2026-12-11) | A Pliron type per `TyKind`, named after upstream's (§Types mapping); the index and callable kinds stay on the carrier. |
+| Callable types | R3065 | `kgen.func` and `kgen.generator` with upstream's parameter-declaration and signature attributes; deletes the carrier. |
+| Builtin `index` | R3066 | Pliron's `builtin.index`, then `TyKind::Index` on it. |
+| Typed parameter attribute | R3067 | A canonical `MetaTy`, types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`. |
 | Module, functions, declarations | R3048 | Ops, locations from MIR spans, the closed-registry importer and exporter, and the round-trip driver, green on `benchmarks/compile/empty.mojo`. |
 | Region ops | R3049 | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime.if`, `hlcf.comptime.for`, `lit.try`, and their terminators. |
 | Plain op families | R3052–R3062 | In census order (§Greedy order). |
@@ -124,7 +127,7 @@ R3045 counted what `elaborated_mir` holds, with `examples/dialect_census.rs`:
 
 ```text
 cargo run --release --example dialect_census -- [--jobs N] [--tsv PATH] [PATH...]
-cargo run --release --features pliron-dialect --example dialect_census -- --params [...]
+cargo run --release --features pliron-dialect --example dialect_census -- --params --types [...]
 ```
 
 It compiles every `.mojo` file under the paths (by default `assets/ok` and
@@ -184,11 +187,19 @@ gap to close: `call.method`, `closure.make`, `drop.reg`, `index.get`,
 is an upstream op. `binary`, `unary`, `pop`, and `atomic` are one op per
 operator, named after the `pop` op each operator is.
 
-Two attribute-side forms are interim too (§Parameter attribute):
+Four types are gaps too, in the `mojito` dialect (§Types mapping):
+`mojito.runtime_pack` (`TyKind::RuntimePack`), `mojito.variadic_pack`
+(`VariadicPack`), `mojito.comptime_list` (`ComptimeList`), and
+`mojito.infer` (`Infer`, the meta-type `MetaTy::of_value` gives a constant
+that does not carry its type, R3067).
 
-- the `mojito.mir_ty` type carrier, which R3047 replaces kind by kind;
-- the encoded origin leaf of `ParamKind::Origin` and `TyArg::Origin`, where
-  upstream has the `lit` origin attributes (R3064).
+Two attribute-side forms are interim (§Parameter attribute):
+
+- the `mojito.mir_ty` type carrier, which still carries `Index` (R3066) and
+  the callable kinds (R3065);
+- the encoded origin leaf of `ParamKind::Origin`, `TyArg::Origin`,
+  `lit.ref`, and `lit.ref_pack`, where upstream has the `lit` origin
+  attributes (R3064).
 
 ### Greedy order
 
@@ -344,7 +355,7 @@ All are R3049's.
 
 ### Types
 
-R3047 covers them. A nested type is counted at each level.
+R3047 covers them (§Types mapping). A nested type is counted at each level.
 
 | Kind | Occurrences | Fixtures |
 |---|---:|---:|
@@ -504,17 +515,18 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
    spelling, a binder's name, a type's decorations, and a hole's token are
    all kept, so the MIR text round trip (decision 6) keeps its bytes. Two
    struct values equal by their fields but spelled apart are two keys.
-3. **Types cross as one interim carrier**, `mojito.mir_ty`
+3. **Types cross as their own Pliron types** (§Types mapping), and five
+   kinds as one interim carrier, `mojito.mir_ty`
    (`crates/mojito-dialect/src/carrier.rs`): a `Ty`'s postcard bytes,
    printed as hex, hashed and compared by the bytes, and validated when
    parsed. Binding owners are carried verbatim under
    `origin::encoding_packaged_owners`, as MIR text spells them (`$v<n>`).
-   R3047 replaces the carrier kind by kind; the payload's type slots are
-   already `TypeHandle`s, so it does not change shape.
+   The carrier holds `Index` until R3066 and the callable kinds until
+   R3065.
 4. **The meta-type is a payload enum** (`PayloadMeta`) until every
-   `MetaTy` has a Pliron type; then `ParamAttr` implements
+   `MetaTy` has one Pliron type; then `ParamAttr` implements
    `TypedAttrInterface`, as upstream's expression attribute is typed
-   (R3047).
+   (R3067).
 5. **Export rebuilds raw.** `ParamContext::decode` is upstream's builder
    for its generated parser beside the canonicalizing one: it builds the
    node as written, so nothing folds (A1 finding 7). An operator node must
@@ -533,6 +545,63 @@ fixtures came back exact, with no refusal: every root kind the corpus holds
 and every `ParamOp` it uses, the `rebuild` fixed point included. The
 crate's unit tests cover the rest: every `ParamKind` and `CtValue` form,
 key sharing, a cross-context clone, and print and parse.
+
+## Types mapping
+
+R3047 landed the types (`crates/mojito-dialect/src/types.rs`, with the
+`kgen`, `lit`, `pop`, and `mojito` type modules). `import_type` maps a
+`TyKind` to the type below and `export_type` maps it back, rebuilding each
+node raw through `Ty::new`, so nothing folds.
+
+| `TyKind` | Pliron type | Upstream (TableGen) | Payload |
+|---|---|---|---|
+| `Struct` | `lit.struct` | `LIT_StructType` | symbol, `Vec<PayloadTyArg>` (types, value keys, encoded origins with their kind) |
+| `KgenSimd`, `KgenAddressSimd` | `kgen.simd` | `KGEN_SIMDType` | width slot `Known(i64) \| Expr(key)`; dtype slot `Known(dtype) \| Address \| Expr(key)` |
+| `KgenPointer` | `kgen.pointer` | `PointerType` | element, address-space slot `Known(u32) \| Expr(key)` |
+| `Ref` | `lit.ref` | `LIT_RefType` | referent, encoded origin (R3064), `PayloadMutability`, address-space slot |
+| `LitRefPack` | `lit.ref_pack` | `LIT_RefPackType` | elements, encoded origin, `PayloadMutability` |
+| `Param`, `SelfType`, `Assoc`, `Dependent` | `kgen.param` | `KGEN_ParamType` | `ParamTypeBody`: `Binder` (binder, bounds, callable bound, trait binder), `SelfType`, `Assoc` (base, name, arguments), `Expr(key)` |
+| `PopArray` | `pop.array` | `POP_ArrayType` | size slot `Known(u64) \| Expr(key)`, element |
+| `Tuple` | `kgen.struct` | `KGEN_StructType` | elements, as upstream's `Tuple` stores them |
+| `Variant` | `kgen.variant` | `KGEN_VariantType` | alternatives |
+| `ParamList` | `kgen.param_list` | `KGEN_ParamListType` | element |
+| `Trait` | `lit.trait` | `LIT_TraitType` | trait symbols |
+| `AnyTrait`, `AnyStruct` | `lit.meta` | `LIT_MetaType` | `lit.meta<lit.trait<…>>` for a trait's; any other type for a struct's (an `AnyStruct` of a `Trait` is refused) |
+| `LitOrigin`, `LitOriginSet` | `lit.origin`, `lit.origin_set` | `LIT_OriginType`, `LIT_OriginSetType` | mutability slot `Known(bool) \| Expr(key)`; none |
+| `I1`, `Ui8` | `builtin.integer` | MLIR's `i1`, `ui8` | Pliron's `IntegerType` |
+| `None`, `Never`, `KgenString`, `KgenDtype`, `KgenDeferred`, `KgenTarget`, `TypeType` | `kgen.none`, `kgen.never`, `kgen.string`, `kgen.dtype`, `kgen.deferred`, `kgen.target`, `kgen.type` | the `KGEN_*Type` of each | none |
+| `PopIntLiteral`, `PopFloatLiteral` | `pop.int_literal`, `pop.float_literal` | `POP_IntLiteralType`, `POP_FloatLiteralType` | none |
+| `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` | gaps (§Gaps) | elements, element, element, none |
+| `Index` | `mojito.mir_ty` | MLIR's `index` | carried until R3066 |
+| `Func`, `GenericFunc`, `Generator`, `Overload` | `mojito.mir_ty` | `KGEN_FuncType`, `KGEN_GeneratorType` | carried until R3065 |
+
+Notes:
+
+- **A Pliron type's name is an identifier**, so an upstream mnemonic's
+  inner `.` is spelled `_`: `!lit.origin.set` is `lit.origin_set` and
+  `!lit.ref.pack` is `lit.ref_pack`.
+- **`!kgen.scalar<dt>` is no type of its own.** It is `KGENTypes.td`'s
+  width-one `ConfinedType` alias of `!kgen.simd<1, dt>`, so `KgenSimd` maps
+  to `kgen.simd` at every width.
+- **One `kgen.param` for four kinds.** Upstream has one
+  `!kgen.param<TypedAttr>`, a type a parameter expression gives: a decl
+  ref for a binder or `Self`, a witness lookup for an associated type, any
+  type-valued expression for a dependent one. A binder keeps its trait
+  bounds, which Mojito's decl-ref meta-type (`MetaTy::Type`) does not
+  carry as upstream's `!lit.trait<…>` does.
+- **Identity is exact.** Each type holds every field its kind holds, and
+  its slots are `kgen.param_expr` keys, so a binder's spelling and a
+  value's decorations are kept: two binders equal by `ParamRef` but
+  spelled apart are two types.
+
+`dialect_census --types` round-trips every root type the census visits
+(each type site, type argument, variant alternative, and value
+parameter's type), comparing the export by `==`, by display, by its
+re-imported handle, and by its encoding's bytes. On 2026-12-11 all
+1,426,057 root types of the 2085 counted fixtures came back exact, with no
+refusal, and `--params` still round-trips all 2,162,802 root expressions.
+The crate's unit tests cover every `TyKind`, each slot known and symbolic,
+and print and parse into a fresh context.
 
 ## Verification per slice
 
