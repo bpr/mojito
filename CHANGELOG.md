@@ -4105,6 +4105,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's copies, moves, and register drops import into and export from
+  the `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps
+  (`pliron-dialect` feature), where upstream's destructor insertion
+  leaves the value or a `kgen.call` of its `__copyinit__`,
+  `__moveinit__`, or `__deinit__`. The member each runs is a
+  `kgen.func_symbol` the module verifier checks as a callee, every corpus
+  lifecycle op round-trips, and the whole-program round trip now passes
+  on 408 corpus fixtures (R3057).
+
 - MIR's scalar ops import into and export from upstream's `pop` ops
   (`pliron-dialect` feature): the lane arithmetic (`pop.add`, `pop.div`,
   `pop.fma`, ...), the shifts and `pop.simd.and`/`or`/`xor`, `pop.neg`

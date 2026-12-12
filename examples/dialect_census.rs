@@ -56,11 +56,11 @@
 //!
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
-//! constant ops, memory ops, aggregate ops, and scalar ops, every register another
-//! instruction defines made an entry register) through
+//! constant ops, memory ops, aggregate ops, scalar ops, and lifecycle ops,
+//! every register another instruction defines made an entry register) through
 //! `mojito_dialect::round_trip`, with the program's declarations. It counts
-//! each outcome per body and per call, constant, memory, aggregate, and
-//! scalar mnemonic, labels a verifier finding by
+//! each outcome per body and per call, constant, memory, aggregate,
+//! scalar, and lifecycle mnemonic, labels a verifier finding by
 //! its reason, keeps the first failures, and counts the call
 //! fields the call ops carry: callee origins, raise edges, compile-time
 //! registers, method-call resolution, and each `call`'s operands and
@@ -74,7 +74,9 @@
 //! aggregate forms: what a `struct.create` builds, a `field.get` reads,
 //! a `struct.extract`'s index spells, and a `closure.make` captures, and
 //! the scalar forms: each operator's operand and result kinds, whether a
-//! method resolves it, and its fast-math flags.
+//! method resolves it, and its fast-math flags, and the lifecycle forms:
+//! whether each copy, move, and drop names its member, and how a copy's or
+//! a move's result type stands to its operand's.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -247,7 +249,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The families every fixture has since R3049 and R3052–R3056 landed.
+/// The families every fixture has since R3049 and R3052–R3057 landed.
 const BASELINE: &[&str] = &[
     "region",
     "calls",
@@ -255,6 +257,7 @@ const BASELINE: &[&str] = &[
     "memory",
     "aggregates",
     "scalar",
+    "lifecycle",
 ];
 
 const CATEGORIES: &[(&str, &str)] = &[
@@ -1096,6 +1099,16 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
             const NONE: &Vec<String> = &Vec::new();
             NONE
         });
+        round_trip_table(
+            &mut text,
+            &counted,
+            "lifecycle_facts",
+            "Lifecycle forms",
+            |_| {
+                const NONE: &Vec<String> = &Vec::new();
+                NONE
+            },
+        );
         round_trip_table(
             &mut text,
             &counted,
@@ -2226,6 +2239,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     count_memory_facts(census, program);
     count_aggregate_facts(census, program);
     count_scalar_facts(census, program);
+    count_lifecycle_facts(census, program);
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
@@ -2266,7 +2280,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
             let mnemonic = instruction_mnemonic(instruction);
             if matches!(
                 family_of(mnemonic),
-                "calls" | "constants" | "memory" | "aggregates" | "scalar"
+                "calls" | "constants" | "memory" | "aggregates" | "scalar" | "lifecycle"
             ) {
                 census.add("call_round_trip", format!("{label}: {mnemonic}"));
             }
@@ -2574,6 +2588,47 @@ fn count_scalar_facts(census: &mut Census, program: &MirProgram) {
                 _ => continue,
             };
             census.add("scalar_facts", fact);
+        }
+    }
+}
+
+/// Count the shapes of `program`'s lifecycle ops: whether each copy, move,
+/// and drop names the member it runs, and whether a copy's or a move's
+/// result is its operand's type, a reference pack's pointer struct, or
+/// another.
+#[cfg(feature = "pliron-dialect")]
+fn count_lifecycle_facts(census: &mut Census, program: &MirProgram) {
+    for (_, function) in &program.functions {
+        let ty = |reg: &Reg| function.reg_types.get(&reg.0);
+        let typing = |dest: &Reg, value: &Reg| match (ty(value), ty(dest)) {
+            (Some(found), Some(result)) if found == result => "at its type",
+            (Some(found), Some(result))
+                if mojito::types::ref_pack_pointers(found).as_ref() == Some(result) =>
+            {
+                "of a !lit.ref_pack at its pointers"
+            }
+            (Some(_), Some(_)) => "at another type",
+            _ => "untyped",
+        };
+        let named = |member: &Option<mojito::symbol_ref::SymbolRef>| {
+            if member.is_some() { "named" } else { "unnamed" }
+        };
+        for instruction in mojito::mir::nested_instructions(&function.body) {
+            let fact = match instruction {
+                MirInstr::CopyValue {
+                    dest,
+                    value,
+                    constructor,
+                } => format!("value.copy {} {}", named(constructor), typing(dest, value)),
+                MirInstr::MoveValue {
+                    dest,
+                    value,
+                    constructor,
+                } => format!("value.move {} {}", named(constructor), typing(dest, value)),
+                MirInstr::Drop { destructor, .. } => format!("drop.reg {}", named(destructor)),
+                _ => continue,
+            };
+            census.add("lifecycle_facts", fact);
         }
     }
 }

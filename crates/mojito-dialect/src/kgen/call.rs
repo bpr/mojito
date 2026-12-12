@@ -18,9 +18,10 @@
 //! [`RaiseEdgeInterface`] splits the operands so and checks the raise
 //! edge: the error region MIR's `verify_error_region` requires after a
 //! raising call, which upstream's `emitCallControlFlow` builds.
-//! [`verify_symbol_uses`] checks each `kgen.call`'s callee, and each
-//! `mojito.closure_make`'s function, against the generator the module
-//! defines for it, as MLIR's symbol-use verification does.
+//! [`verify_symbol_uses`] checks each `kgen.call`'s callee, each
+//! `mojito.closure_make`'s function, and the member each lifecycle op
+//! names, against the generator the module defines for it, as MLIR's
+//! symbol-use verification does.
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterface};
@@ -52,6 +53,7 @@ use crate::mojito::call::{
     ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_INDIRECT, CallAttr, CallIndirectAttr,
     PayloadParamArg, spread_position,
 };
+use crate::mojito::lifecycle::lifecycle_member;
 use crate::types::{PayloadTyArg, read};
 
 pliron::dict_key!(
@@ -416,8 +418,8 @@ impl Verify for CallIndirectOp {
     }
 }
 
-/// Check every `kgen.call` and `mojito.closure_make` beneath `module`
-/// against the symbols it defines, as MLIR's symbol-use verification
+/// Check every `kgen.call`, `mojito.closure_make`, and lifecycle op's
+/// member beneath `module` against the symbols it defines, as MLIR's symbol-use verification
 /// does.
 ///
 /// A callee the module defines (a generator or extern generator whose MIR
@@ -580,7 +582,8 @@ fn collect_symbol_uses(
         .and_then(|call| call.callee(ctx))
         .or_else(|| {
             Operation::get_op::<ClosureMakeOp>(op, ctx).and_then(|closure| closure.callee(ctx))
-        });
+        })
+        .or_else(|| lifecycle_member(ctx, op));
     if let Some(callee) = callee {
         out.push((op, callee));
     }

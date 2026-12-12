@@ -48,6 +48,11 @@
 //! `binary` are the `mojito.not` and `mojito.operator_call` gaps
 //! ([`crate::mojito::scalar`]).
 //!
+//! A `value.copy`, a `value.move`, and a `drop.reg` are the
+//! `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps
+//! ([`crate::mojito::lifecycle`]), the member each runs a
+//! `kgen.func_symbol` typed by its declaration, as a call's callee is.
+//!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
@@ -75,6 +80,7 @@ use mojito_mir::mir::{
 };
 use mojito_types::mlir::{CmpPredicate, PopOp};
 use mojito_types::origin::CallableEnvironment;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
 use crate::hlcf::ops::{
@@ -116,6 +122,7 @@ use crate::mojito::call::{
     PayloadResultAdapter, import_param_args, import_spread, optional_name,
 };
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
+use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::{PointerConvertOp, StackAllocationAttr};
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::{
@@ -374,6 +381,24 @@ impl BodyImport<'_, '_> {
             return input_err_noloc!("`{}` defines %r{} twice", self.name, reg.0);
         }
         Ok(())
+    }
+
+    /// The lifecycle member `symbol` names, if any, as a
+    /// `kgen.func_symbol` typed by its declaration.
+    fn member(
+        &mut self,
+        ctx: &Context,
+        symbol: Option<&SymbolRef>,
+    ) -> Result<Option<FuncSymbolAttr>> {
+        symbol
+            .map(|symbol| {
+                Ok(FuncSymbolAttr {
+                    symbol: symbol.as_str().to_string(),
+                    arguments: Vec::new(),
+                    signature: self.callees.signature(ctx, self.name, symbol.as_str())?,
+                })
+            })
+            .transpose()
     }
 
     /// The value register `reg` holds.
@@ -680,9 +705,58 @@ fn import_instruction(
         | MirInstr::Pop { .. }
         | MirInstr::BuiltinCast { .. }
         | MirInstr::Select { .. } => return import_scalar_instruction(ctx, body, instruction),
+        MirInstr::CopyValue { .. } | MirInstr::MoveValue { .. } | MirInstr::Drop { .. } => {
+            return import_lifecycle_instruction(ctx, body, instruction);
+        }
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, results)
+}
+
+/// The op standing for the lifecycle-family `instruction`: a copy's or a
+/// move's one result typed by its register, and the member it runs a
+/// `kgen.func_symbol` of its declared signature
+/// ([`crate::mojito::lifecycle`]).
+fn import_lifecycle_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let name = body.name;
+    let (op, dest) = match instruction {
+        MirInstr::CopyValue {
+            dest,
+            value,
+            constructor,
+        } => {
+            let constructor = body.member(ctx, constructor.as_ref())?;
+            let ty = register_type(ctx, name, body.function, *dest)?;
+            let value = body.operand(*value)?;
+            let op = ValueCopyOp::new(ctx, value, constructor, ty).get_operation();
+            (op, std::slice::from_ref(dest))
+        }
+        MirInstr::MoveValue {
+            dest,
+            value,
+            constructor,
+        } => {
+            let constructor = body.member(ctx, constructor.as_ref())?;
+            let ty = register_type(ctx, name, body.function, *dest)?;
+            let value = body.operand(*value)?;
+            let op = ValueMoveOp::new(ctx, value, constructor, ty).get_operation();
+            (op, std::slice::from_ref(dest))
+        }
+        MirInstr::Drop { reg, destructor } => {
+            let destructor = body.member(ctx, destructor.as_ref())?;
+            let value = body.operand(*reg)?;
+            (
+                DropRegOp::new(ctx, value, destructor).get_operation(),
+                &[][..],
+            )
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, dest)
 }
 
 /// The op standing for the aggregate-family `instruction`, its one result

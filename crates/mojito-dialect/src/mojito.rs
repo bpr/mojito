@@ -11,7 +11,8 @@
 //! and [`TraitFnAttr`] what a trait requirement's `lit.fn` carries beyond
 //! its own ([`crate::lit::traits`]). The calls' gaps are in [`call`], and
 //! the constants' in [`constant`], the memory ops' in [`memory`], the
-//! aggregate ops' in [`aggregate`], and the scalar ops' in [`scalar`].
+//! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], and the
+//! lifecycle ops' in [`lifecycle`].
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -26,6 +27,7 @@ use crate::kgen::pog::{ConstraintKey, OptionalNumber, OptionalType};
 pub mod aggregate;
 pub mod call;
 pub mod constant;
+pub mod lifecycle;
 pub mod memory;
 pub mod scalar;
 

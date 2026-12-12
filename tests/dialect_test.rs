@@ -311,3 +311,65 @@ fn a_programs_scalar_ops_round_trip() {
         assert!(mnemonics.contains(mnemonic), "{mnemonic}");
     }
 }
+
+/// A program's copies, moves, and drops round-trip through the `mojito`
+/// lifecycle gaps: each with and without the member it runs, and a move
+/// into a register whose type keeps an inlined callee's origin (R3094).
+#[test]
+fn a_programs_lifecycle_ops_round_trip() {
+    use mojito::dialect::inventory::registered_part;
+    use mojito::mir::MirInstr;
+
+    let mut forms = std::collections::BTreeSet::new();
+    for path in [
+        "assets/ok/explicit_transfer_convention.mojo",
+        "assets/ok/pointer_to_tuple_element.mojo",
+        "assets/ok/tstring_template_served.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let mut program = compiled.elaborated_mir().clone();
+        for (name, function) in &mut program.functions {
+            *function = registered_part(function)
+                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
+            forms.extend(
+                mojito::mir::nested_instructions(&function.body)
+                    .into_iter()
+                    .filter_map(|instruction| match instruction {
+                        MirInstr::CopyValue { constructor, .. } => {
+                            Some(("value.copy", constructor.is_some()))
+                        }
+                        MirInstr::MoveValue { constructor, .. } => {
+                            Some(("value.move", constructor.is_some()))
+                        }
+                        MirInstr::Drop { destructor, .. } => {
+                            Some(("drop.reg", destructor.is_some()))
+                        }
+                        _ => None,
+                    }),
+            );
+        }
+        let imported = program.declarations.imported.clone();
+        round_trip(&program, &|span| compiled.source_point(span), &|name| {
+            imported.clone().filter(|_| name == STD_PACKAGE)
+        })
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+    for form in [
+        ("value.copy", false),
+        ("value.move", false),
+        ("value.move", true),
+        ("drop.reg", false),
+        ("drop.reg", true),
+    ] {
+        assert!(forms.contains(&form), "{form:?}");
+    }
+}
+
+/// With the lifecycle ops, a program whose bodies copy and drop values
+/// round-trips whole.
+#[test]
+fn a_program_that_copies_and_drops_round_trips_whole() {
+    round_trip_path("assets/ok/invert_operator.mojo").unwrap();
+}

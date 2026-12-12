@@ -2809,6 +2809,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `ShrSOp`, `CmpOp` with `CmpPredicateAttr`), and the
   `mojito::scalar::{NotOp, OperatorCallOp, OperatorCallAttr}` gaps
   (`mojito.not`, `mojito.operator_call`).
+  A body's copies, moves, and register drops are the
+  `mojito::lifecycle::{ValueCopyOp, ValueMoveOp, DropRegOp}` gaps
+  (`mojito.value_copy`, `mojito.value_move`, `mojito.drop_reg`); the member
+  each names (`lifecycle_member`) is a symbol use
+  `kgen::call::verify_symbol_uses` checks.
   The `mojito` module holds the body, declaration, struct, trait, and
   region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
   `TraitFnAttr`,

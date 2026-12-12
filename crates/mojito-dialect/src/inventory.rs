@@ -476,6 +476,21 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "a resolved `binary`",
         entry: "R3056",
     },
+    DialectOp {
+        name: "mojito.value_copy",
+        form: "`value.copy`",
+        entry: "R3057",
+    },
+    DialectOp {
+        name: "mojito.value_move",
+        form: "`value.move`",
+        entry: "R3057",
+    },
+    DialectOp {
+        name: "mojito.drop_reg",
+        form: "`drop.reg`",
+        entry: "R3057",
+    },
 ];
 
 /// One registered op.
@@ -495,8 +510,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// Copies, moves, and drops (R3057).
-    Lifecycle,
     /// Subscripts and compiler-private pointer storage (R3058).
     Subscripts,
     /// `!pop.array` values (R3059).
@@ -518,7 +531,6 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Lifecycle => "R3057",
             Self::Subscripts => "R3058",
             Self::Arrays => "R3059",
             Self::Params => "R3060",
@@ -529,8 +541,8 @@ impl Family {
 }
 
 /// The family of `instruction`: the region instructions, the calls, the
-/// constants, the memory ops, the aggregate ops, and the scalar ops are
-/// registered.
+/// constants, the memory ops, the aggregate ops, the scalar ops, and the
+/// lifecycle ops are registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -564,10 +576,10 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::BinOp { .. }
         | MirInstr::Pop { .. }
         | MirInstr::BuiltinCast { .. }
-        | MirInstr::Select { .. } => Family::Registered,
-        MirInstr::CopyValue { .. } | MirInstr::MoveValue { .. } | MirInstr::Drop { .. } => {
-            Family::Lifecycle
-        }
+        | MirInstr::Select { .. }
+        | MirInstr::CopyValue { .. }
+        | MirInstr::MoveValue { .. }
+        | MirInstr::Drop { .. } => Family::Registered,
         MirInstr::Index { .. }
         | MirInstr::MultiIndex { .. }
         | MirInstr::MultiSet { .. }
@@ -795,8 +807,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("value.copy", Family::Lifecycle),
-            "`value.copy` has no dialect op until R3057"
+            refusal("index.get", Family::Subscripts),
+            "`index.get` has no dialect op until R3058"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

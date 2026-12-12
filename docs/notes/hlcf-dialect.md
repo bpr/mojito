@@ -126,7 +126,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Memory | R3054 (landed 2026-12-11) | `pop.stack_allocation`, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` gap, each declaring its core row's effects (§Memory). |
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
 | Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
-| Plain op families | R3057–R3062 | In census order (§Greedy order). |
+| Lifecycle | R3057 (landed 2026-12-12) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each naming the member it runs as a symbol use (§Lifecycle). |
+| Plain op families | R3058–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -317,6 +318,14 @@ generators hold more (§Module and functions):
   witness (R3087); `pop.cmp` over and into the `Bool` struct (R3079);
   `pop.string_address` yielding a `Pointer` of `UInt8` (R3095); and
   `mojito_fastmath_form`, a `fastmathFlags`' MIR constant form (R3093).
+- **Lifecycle** (§Lifecycle). `mojito.value_copy`,
+  `mojito.value_move`, and `mojito.drop_reg`, a copy, move, or death
+  naming the member it runs, where upstream's destructor insertion leaves
+  the value or a `kgen.call` of that member; MIR keeps the instruction
+  until the elaborator calls the member per instance. A copy or move is
+  checked at its result's type as `LowerLIT` lowers both, where an
+  inlined callee's origin parameter survives in a register's type
+  (R3094).
 
 Two origin forms have no upstream attribute (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -373,12 +382,12 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `pointer.destroy` | subscripts | gap: compiler-private `Pointer` storage; upstream's `destroy_pointee` is a library body | 3651 | 798 |
 | `array.gep` | memory | `pop.array.gep` (R3054) | 1929 | 524 |
 | `array.create` | arrays | `pop.array.create` | 1831 | 519 |
-| `value.copy` | lifecycle | gap: the value, or a `kgen.call` of its `__copyinit__` | 1013 | 518 |
+| `value.copy` | lifecycle | gap `mojito.value_copy` (R3057): the value, or a `kgen.call` of its `__copyinit__` | 1013 | 518 |
 | `comptime.for` | region | `hlcf.comptime.for` (R3049) | 1239 | 382 |
 | `select` | scalar | `pop.select` (R3056) | 813 | 375 |
 | `try` | region | `lit.try` (R3049) | 770 | 324 |
-| `value.move` | lifecycle | gap: a `kgen.call` of its `__moveinit__` | 669 | 274 |
-| `drop.reg` | lifecycle | gap: destructor insertion calls `__del__` | 1482 | 203 |
+| `value.move` | lifecycle | gap `mojito.value_move` (R3057): a `kgen.call` of its `__moveinit__` | 669 | 274 |
+| `drop.reg` | lifecycle | gap `mojito.drop_reg` (R3057): destructor insertion calls `__deinit__` | 1482 | 203 |
 | `struct.extract` | aggregates | `kgen.struct.extract` (R3055) | 1644 | 185 |
 | `store_to_mem` | constants | gap: upstream's `#interp.store_to_mem` is an attribute | 585 | 181 |
 | `simd.insert` | simd | `pop.simd.insertelement` | 532 | 161 |
@@ -1508,6 +1517,66 @@ Of the rest, 1,760 are refused naming their first instruction of a later
 family, 2 fail R3089's rule, and 1 reads an operand no instruction
 defines (R1263). `tests/dialect_test.rs` round-trips two fixtures' scalar
 ops through `Compiler`.
+
+## Lifecycle
+
+R3057 landed MIR's lifecycle family (`crates/mojito-dialect`:
+`mojito::lifecycle`, and the lifecycle arms of `import` and `export`).
+Upstream has no op for any of them: its destructor insertion leaves a
+copy as the value or a `kgen.call` of its type's `__copyinit__`, a move
+as a call of its `__moveinit__` or the value moved by bits, and a death
+as a call of its `__deinit__`. MIR keeps each as an instruction naming
+the member, which the elaborator calls per instance
+(`lower_copies_and_moves`, `lower_drops`), so all three are gaps.
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `mojito.value_copy` | none: the value, or a `kgen.call` of its `__copyinit__` | `value.copy` | `callee`, a `kgen.func_symbol`, when it names its constructor |
+| `mojito.value_move` | none: a `kgen.call` of its `__moveinit__`, or the value | `value.move` | `callee`, when it names its constructor |
+| `mojito.drop_reg` | none: a `kgen.call` of its `__deinit__` | `drop.reg` | `callee`, when it names its destructor |
+
+- **Members.** The member is a `kgen.func_symbol` typed by its
+  declaration, as a call's callee is, so the module verifier
+  (`verify_symbol_uses`) checks that the module defines or links it.
+  Whether it is the member its type records stays MIR's
+  (`verify_lifecycle_symbol`), as MIR's declarations decide it. A member
+  no declaration declares is refused on import.
+- **Effects.** `mojito.value_copy` follows the `value.copy` core row:
+  it reads, and calls besides when it names its constructor; one naming
+  none is dead when nothing reads it. `value.move` and `drop.reg` have no
+  core row, as concrete MIR holds no move and a backend sees only an
+  unnamed drop, so their ops may do anything and are kept, as MIR's
+  `effects` answers for a form with no row.
+
+Each rule has a malformed-op test in `mojito/lifecycle/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| VC1, VM1, DR1 | every lifecycle op | a `callee` is a `kgen.func_symbol` binding no compile-time arguments (MIR names the member alone) |
+| VC2 | `mojito.value_copy` | the copy is of its result's type as `LowerLIT` lowers both, or a `!lit.ref_pack` copied at its `!kgen.struct` of pointers (`mem-2-reg`'s read of a pack slot) |
+| VM2 | `mojito.value_move` | the move is of its result's type as `LowerLIT` lowers both |
+| VC3, VM3, DR2 | every lifecycle op | the module defines or links the member (symbol use) |
+
+`dialect_census --calls`, its registered parts now holding the
+lifecycle ops, round-tripped every lifecycle op of the corpus: 1,013
+`value.copy`s in 518 fixtures, 669 `value.move`s in 274, and 1,482
+`drop.reg`s in 203, none refused or invalid. Bodies are unchanged at
+18,146 of 18,186 (§Scalars). The census counted the forms the gaps carry:
+
+- `value.copy`: 1,012 naming no constructor at their own type, and 1
+  whose result's type differs in an origin alone (a `StringSpan` of a
+  local origin copied into one of a binder);
+- `value.move`: 601 naming no constructor, 68 naming one, 21 of those
+  into a register whose type holds an inlined callee's origin binder
+  (`VariadicPack`s, R3094);
+- `drop.reg`: 1,473 naming their destructor and 9 naming none;
+- no copy of a `!lit.ref_pack` at its pointers: `mem-2-reg` reads one
+  only in package bodies.
+
+With the lifecycle ops the whole-program round trip (`dialect_census
+--round-trip`) passes on 408 of the 2085 counted fixtures, the 86 the
+greedy order predicted. `tests/dialect_test.rs` round-trips three
+fixtures' lifecycle ops and one whole program through `Compiler`.
 
 ## Verification per slice
 

@@ -29,6 +29,9 @@
 //! an operator is a `binary` or `unary`, any other the `pop` instruction
 //! of its name, and an `index.cmp` of an unsigned predicate the `pop`
 //! compare of it.
+//!
+//! A `mojito.value_copy` or `mojito.value_move`'s one result defines its
+//! register, and a lifecycle op's `callee` is the member it names.
 
 use std::collections::HashMap;
 
@@ -98,6 +101,7 @@ use crate::location::{RegSpan, argument_spans, location_span};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
+use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp, lifecycle_member};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
 use crate::mojito::{
@@ -516,6 +520,9 @@ impl BodyExport<'_> {
         if let Some(scalar) = self.scalar_instruction(op, &results)? {
             return Ok(scalar);
         }
+        if let Some(lifecycle) = self.lifecycle_instruction(op, &results)? {
+            return Ok(lifecycle);
+        }
         input_err_noloc!(
             "`{}` holds a `{}` op, which no MIR instruction stands for",
             self.name,
@@ -853,6 +860,56 @@ impl BodyExport<'_> {
                 captures: Vec::new(),
                 captured: operands.clone(),
                 arguments: export_ty_args(ctx, self.params, &callee.arguments)?,
+            }
+        }))
+    }
+
+    /// The lifecycle-family instruction `op` stands for, with `results`;
+    /// `None` when `op` is no lifecycle op.
+    fn lifecycle_instruction(
+        &self,
+        op: Ptr<Operation>,
+        results: &[Reg],
+    ) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let copy = Operation::is_op::<ValueCopyOp>(op, ctx);
+        let moved = Operation::is_op::<ValueMoveOp>(op, ctx);
+        if !copy && !moved && !Operation::is_op::<DropRegOp>(op, ctx) {
+            return Ok(None);
+        }
+        let member = match lifecycle_member(ctx, op) {
+            Some(member) if !member.arguments.is_empty() => {
+                return input_err_noloc!(
+                    "a `{}` of `{}` names `{}` with compile-time arguments",
+                    Operation::get_opid(op, ctx),
+                    self.name,
+                    member.symbol
+                );
+            }
+            member => member.map(|member| SymbolRef::new(member.symbol)),
+        };
+        let operands = self.operands(op)?;
+        Ok(Some(match (operands.as_slice(), results) {
+            ([value], [dest]) if copy => MirInstr::CopyValue {
+                dest: *dest,
+                value: *value,
+                constructor: member,
+            },
+            ([value], [dest]) if moved => MirInstr::MoveValue {
+                dest: *dest,
+                value: *value,
+                constructor: member,
+            },
+            ([reg], []) if !copy && !moved => MirInstr::Drop {
+                reg: *reg,
+                destructor: member,
+            },
+            _ => {
+                return input_err_noloc!(
+                    "a `{}` of `{}` holds the operands and results its op names",
+                    Operation::get_opid(op, ctx),
+                    self.name
+                );
             }
         }))
     }

@@ -923,20 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3057 MIR's lifecycle ops have no dialect ops**
-
-  `value.copy`, `value.move`, and `drop.reg` have no upstream op, and 743
-  fixtures hold one.
-  - Upstream's destructor insertion leaves calls: a copy is the value or a
-    `kgen.call` of its `__copyinit__`, a move a call of its
-    `__moveinit__`, and a drop a call of its `__del__`.
-  - The ops are `mojito.value.copy` (1013 in 518 fixtures),
-    `mojito.value.move` (669 in 274), and `mojito.drop.reg` (1482 in 203),
-    gaps the note's §Gaps lists.
-  - Each op gets malformed-op diagnostic tests.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3058 MIR's subscript and pointer-storage ops have no dialect ops**
 
   `index.get`, `index.multi`, `index.multi_set`, and `pointer.destroy` have
@@ -13343,6 +13329,14 @@ follow-ups the landed producer stages filed come last.
     in 229 access an element unlike their value's Pliron type
     (`dialect_census --calls`, "alike as LowerLIT lowers them"). Every
     sampled difference is an origin argument.
+  - Probe: 1 `value.copy` and 21 `value.move`s in 10 fixtures copy or
+    move into a register whose type holds an origin binder the source's
+    does not (`dialect_census --calls`, "Lifecycle forms", "at another
+    type"): a `StringSpan` of `Local(379)` into one of `Binder(5)`, and
+    `VariadicPack`s of an untracked origin into ones of
+    `Binder(131072)` (`assets/ok/tstring_template_served.mojo`). The
+    lifecycle ops compare them as `accessible_as` does
+    (`crates/mojito-dialect/src/mojito/lifecycle.rs`).
   - Lever: find the pass that types these allocations (a splice in
     `inline_parametric/splice.rs`, or a temporary it synthesizes), and
     substitute the call's origin arguments into their types.
