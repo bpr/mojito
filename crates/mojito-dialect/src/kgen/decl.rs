@@ -6,7 +6,9 @@
 //!   `!kgen.func` of its signature ([`super::func`]). A method's receiver
 //!   is the function's first input, named `self` and typed
 //!   `kgen.param<Self>`, as upstream's method signature holds it. Each
-//!   argument default is its pog's default ([`PogDefault::Argument`]), each
+//!   argument default is its pog's default ([`PogDefault::Argument`]), and
+//!   an optional argument whose value MIR keeps elsewhere (a defaulted
+//!   trait requirement's) an elided one ([`PogDefault::Elided`]); each
 //!   collector's convention its input's, and a `ref` result the effects'
 //!   `refresult`. A struct member's `where` clauses are the generator's
 //!   function-level body constraints ([`ConstraintOwner::Function`]).
@@ -15,8 +17,7 @@
 //! What has no upstream slot is the `mojito.fn_decl` gap ([`FnDeclAttr`]).
 //! Fields MIR derives are derived again on export, and import refuses a
 //! declaration whose fields break the derivation, by name, so a round trip
-//! is exact: `required` is "no default", `ref_params` the `mut`/`ref`
-//! conventions, and `variadic_index` the `keyword_only` a positional
+//! is exact: `ref_params` is the `mut`/`ref` conventions, and `variadic_index` the `keyword_only` a positional
 //! collector always sets (the parameter count when the collector trails
 //! every parameter, which the function type spells as no keyword-only
 //! argument).
@@ -71,10 +72,10 @@ pub fn import_declaration(
         .required
         .iter()
         .zip(&declaration.defaults)
-        .any(|(required, default)| *required != default.is_none())
+        .any(|(required, default)| *required && default.is_some())
     {
         return input_err_noloc!(
-            "declaration `{}` requires exactly the parameters without a default",
+            "declaration `{}` requires a parameter with a default",
             declaration.lowered_name
         );
     }
@@ -258,7 +259,7 @@ pub fn export_declaration(
             }
             VariadicKind::NotVararg if pog.passing != PassingKind::Implicit => {
                 defaults.push(match &pog.default {
-                    PogDefault::Absent => None,
+                    PogDefault::Absent | PogDefault::Elided => None,
                     PogDefault::Argument(key) => {
                         let default = export_arg_default(ctx, params, *key)?;
                         pog.default = PogDefault::Elided;
@@ -293,7 +294,7 @@ pub fn export_declaration(
             .first()
             .is_some_and(|ty| matches!(ty.kind(), TyKind::SelfType))
             && func.names.first().is_some_and(|name| name == RECEIVER)
-            && defaults.first().is_some_and(Option::is_none)
+            && func.required.first() == Some(&true)
             && func.keyword_only != Some(0);
         if !is_receiver {
             return input_err_noloc!(
@@ -303,6 +304,7 @@ pub fn export_declaration(
         }
         func.params.remove(0);
         func.names.remove(0);
+        func.required.remove(0);
         defaults.remove(0);
         receiver_convention = func.conventions.remove(0);
         func.positional_only = func.positional_only.map(|at| at - 1);
@@ -318,7 +320,7 @@ pub fn export_declaration(
         lowered_name: signature.symbol.clone(),
         param_names: func.names,
         param_types: func.params,
-        required: defaults.iter().map(Option::is_none).collect(),
+        required: func.required,
         defaults,
         variadic_index: func.variadic.as_ref().and(keyword_only),
         variadic: func.variadic,

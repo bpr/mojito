@@ -55,6 +55,7 @@ use crate::lit::ops::{
     TryRaiseOp, TryYieldOp, try_label,
 };
 use crate::lit::structs::{StructDeclOp, export_struct};
+use crate::lit::traits::{TraitDeclOp, export_trait};
 use crate::location::{RegSpan, argument_spans, location_span};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
@@ -83,6 +84,10 @@ pub fn export_program(
             let (name, function, declaration) = export_function(ctx, params, generator)?;
             functions.push((name, function));
             declarations.functions.extend(declaration);
+        } else if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
+            declarations
+                .traits
+                .push(export_trait(ctx, params, declaration)?);
         } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
             declarations
                 .structs
@@ -99,7 +104,9 @@ pub fn export_program(
                 .functions
                 .push(export_declaration(ctx, params, &signature, &extra)?);
         } else {
-            return input_err_noloc!("a program's module holds generators and structs alone");
+            return input_err_noloc!(
+                "a program's module holds generators, traits, and structs alone"
+            );
         }
     }
     declarations.collectors = CollectorParams::of(|name| {

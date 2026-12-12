@@ -220,7 +220,8 @@ impl Signature {
         })
     }
 
-    fn set(&self, ctx: &Context, op: Ptr<Operation>, function_type: TypeHandle) {
+    /// Set the slots of `op` to the signature, with `function_type`.
+    pub(crate) fn set(&self, ctx: &Context, op: Ptr<Operation>, function_type: TypeHandle) {
         let level = IntegerAttr::new(
             IntegerType::get(ctx, 32, Signedness::Signless),
             APInt::from_u64(

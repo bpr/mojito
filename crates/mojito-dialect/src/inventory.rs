@@ -34,6 +34,16 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         entry: "R3048",
     },
     DialectOp {
+        name: "lit.trait_decl",
+        form: "a trait declaration",
+        entry: "R3078",
+    },
+    DialectOp {
+        name: "lit.fn",
+        form: "a trait declaration's requirement",
+        entry: "R3078",
+    },
+    DialectOp {
         name: "lit.struct_decl",
         form: "a struct declaration",
         entry: "R3077",

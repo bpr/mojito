@@ -7,7 +7,9 @@
 //! [`FnDeclAttr`], [`SpanAttr`]) are what a `kgen.generator` and a
 //! location carry beyond upstream's slots ([`crate::import`]), and
 //! [`StructDeclAttr`] and [`ConditionsAttr`] what a `lit.struct_decl` and
-//! its `kgen.conformance` tables carry beyond theirs ([`crate::lit::structs`]).
+//! its `kgen.conformance` tables carry beyond theirs ([`crate::lit::structs`]),
+//! and [`TraitFnAttr`] what a trait requirement's `lit.fn` carries beyond
+//! its own ([`crate::lit::traits`]).
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -42,6 +44,12 @@ pliron::dict_key!(
     /// The key of a `lit.struct_decl`'s [`StructDeclAttr`].
     ATTR_KEY_MOJITO_STRUCT_DECL,
     "mojito_struct_decl"
+);
+
+pliron::dict_key!(
+    /// The key of a trait requirement's `lit.fn`'s [`TraitFnAttr`].
+    ATTR_KEY_MOJITO_TRAIT_FN,
+    "mojito_trait_fn"
 );
 
 pliron::dict_key!(
@@ -331,6 +339,17 @@ pub struct StructDeclAttr {
     pub provided_defaults: Vec<PayloadProvidedDefault>,
     pub parameterized_associated_types: Vec<PayloadAssociatedType>,
     pub parameterized_associated_values: Vec<PayloadAssociatedValue>,
+}
+
+/// `mojito.trait_fn<arity>`: what a trait requirement keeps beyond its
+/// `lit.fn`'s slots: how many parameters it spells, its receiver aside,
+/// as the overload scan counts them.
+#[pliron_attr(name = "mojito.trait_fn", format = "`<` $arity `>`", verifier = "succ")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct TraitFnAttr {
+    pub arity: u64,
 }
 
 /// `mojito.conditions<[…]>`: a `kgen.conformance`'s conditions, any of

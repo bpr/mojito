@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3083**.
+Next free ID: **R3084**.
 
 ## Ordered Work
 
@@ -922,21 +922,6 @@ MIR's shape differs from upstream's, a dialect session carries the
 difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
-
-- [ ] **R3078 MIR trait declarations do not round-trip through Pliron**
-
-  The program importer refuses any program that declares a trait: 172
-  declarations in 130 fixtures (the note's §Census).
-  - Upstream declares a trait with `lit.trait.decl` (`params`,
-    `immediateParents` for `refines`), each requirement a bodiless `lit.fn`
-    over the signature `kgen::decl` builds, with `dispatch` and `arity` as
-    gap attributes.
-  - Upstream's `lower-lit` erases trait declarations, so their presence in
-    `elaborated_mir` is itself a gap; say so in the note's §Gaps.
-  - Probe: the census refusal `trait declaration … has no dialect op
-    until R3078` is gone, over the corpus's 172 trait declarations.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3052 MIR's call ops have no dialect ops**
 
@@ -3551,6 +3536,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: a trait requiring `@staticmethod def __getattr_param__[name:
     StaticString]() -> Int`, read as `T.ab` over `T: HasStatic`, runs
     through the hook at the pin.
+  - Probe: the dialect's `lit.fn` gives every requirement a receiver
+    (`requirement_declaration` in `crates/mojito-dialect/src/lit/traits.rs`),
+    so a static one needs its `TraitRequirement` flag to cross.
   - Found while landing R914 (2026-10-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13191,6 +13179,26 @@ follow-ups the landed producer stages filed come last.
   - Lever: give `MirTerm::ErrorReturn` the flag's register, as a call's
     raise edge carries its flag result, then give the op upstream's
     operand.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3083 MIR's trait requirement keeps no raising contract and no
+  default body**
+
+  Upstream's requirement is a `lit.fn` whose signature carries `throws`
+  and whose `defaultedTraitFn` marks the body a default provides. MIR's
+  `TraitRequirement` holds neither, so the dialect's `lit.fn` signs every
+  requirement as not raising and none as defaulted.
+  - Probe: 6 raising requirements in 6 fixtures, such as
+    `assets/ok/bound_operator_requirement_call.mojo` (a source scan of
+    trait bodies).
+  - Probe: about 48 defaulted requirements in 23 fixtures, such as
+    `assets/ok/trait_default_parameter_defaults.mojo`, whose default is a
+    separate member function.
+  - Lever: give `TraitRequirement` the raising contract and its default's
+    member symbol, then set the `lit.fn`'s effects and `defaultedTraitFn`
+    in `crates/mojito-dialect/src/lit/traits.rs`.
+  - Found while landing R3078 (2026-12-11).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

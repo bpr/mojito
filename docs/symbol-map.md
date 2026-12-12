@@ -2725,8 +2725,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   uniqued contract origin `SigKey`). A program crosses as a
   `builtin.module`: `import::{import_program, MODULE_NAME, STD_PACKAGE,
   register_name}` and `export::{export_program, value_register, Packages}`
-  map a `MirProgram` to and from one, each struct declaration a
-  `lit.struct_decl`, each body a `kgen.generator`, and each bodiless
+  map a `MirProgram` to and from one, each trait declaration a
+  `lit.trait_decl`, each struct declaration a `lit.struct_decl`, each body a `kgen.generator`, and each bodiless
   declaration a `kgen.extern_generator`
   (`kgen::ops::{GeneratorOp, ExternGeneratorOp, Signature,
   signature_func, function_type}`), the imported package named by
@@ -2756,8 +2756,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   TypeConventionAttr, import_struct, export_struct}` maps a
   `StructDeclaration` to and from its `lit.struct_decl`, whose
   conformance tables are `kgen::conformance::{ConformanceOp, WitnessOp}`.
-  The `mojito` module holds the body, declaration, struct, and region gaps
-  (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
+  `lit::traits::{TraitDeclOp, FnOp, import_trait, export_trait}` maps a
+  `TraitDeclaration` to and from its `lit.trait_decl`, its parents a
+  `kgen::conformance::TraitSymbolsAttr` and each requirement a bodiless
+  `lit.fn` over the signature `kgen::decl` builds.
+  The `mojito` module holds the body, declaration, struct, trait, and
+  region gaps (`BodyAttr`, `FnDeclAttr`, `StructDeclAttr`, `ConditionsAttr`,
+  `TraitFnAttr`,
   `SpanAttr`, `TryErrorSlotsAttr`, `ATTR_KEY_MOJITO_NEXT_VALUE`),
   `location::{span_location, location_span,
   arguments_location, argument_spans}` maps MIR spans to and from

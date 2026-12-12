@@ -3,11 +3,13 @@
 //! The origin attributes ([`origin`]) and a function type's origin metadata
 //! ([`signature`]) are `LITAttrs.td`'s. Nominal structs, traits, metatypes,
 //! origins, and references ([`types`]) are `LITTypes.td`'s. `lit.try` and
-//! its terminators ([`ops`]) and the struct declaration ([`structs`]) are
+//! its terminators ([`ops`]), the struct declaration ([`structs`]), and the
+//! trait declaration with its `lit.fn` requirements ([`traits`]) are
 //! `LITOps.td`'s.
 
 pub mod ops;
 pub mod origin;
 pub mod signature;
 pub mod structs;
+pub mod traits;
 pub mod types;

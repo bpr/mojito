@@ -78,7 +78,8 @@ use crate::mojito::{
 use crate::types::{export_type, import_type, read};
 
 pliron::dict_key!(
-    /// The key of a `lit.struct_decl`'s parameter declarations.
+    /// The key of a `lit.struct_decl`'s or a `lit.trait_decl`'s parameter
+    /// declarations.
     ATTR_KEY_PARAMS,
     "params"
 );

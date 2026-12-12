@@ -117,7 +117,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Typed parameter attribute | R3067 (landed 2026-12-11) | A canonical `MetaTy`, `mojito` gap types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`; the untyped constants and the aggregates' upstream structs are filed as R3073 and R3074. |
 | Module, functions, declarations | R3048 (landed 2026-12-11) | `kgen.generator`, `kgen.extern_generator`, and `hlcf.return`; function declarations as generator signatures; locations from MIR spans; the closed registry; the importer, exporter, and round-trip driver, green on `benchmarks/compile/empty.mojo` (§Module and functions). |
 | Struct declarations | R3077 (landed 2026-12-11) | `lit.struct_decl`, its `lit.struct_field`s and `lit.alias_decl`s, and its `kgen.conformance` tables of `kgen.witness` entries (§Struct declarations). |
-| Trait declarations | R3078 | `lit.trait.decl` and its `lit.fn` requirements. |
+| Trait declarations | R3078 (landed 2026-12-11) | `lit.trait_decl` and its bodiless `lit.fn` requirements (§Trait declarations). |
 | Region ops | R3049 (landed 2026-12-11) | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, `lit.try`, and their terminators, with upstream's control-flow interfaces and verifier (§Region ops). |
 | Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
 | Plain op families | R3052–R3062 | In census order (§Greedy order). |
@@ -254,7 +254,17 @@ generators hold more (§Module and functions):
   `!kgen.generator` symbols; and `lit.try`'s `mojito_try_error_slots`,
   each handler's error-slot register, where upstream's raise path names
   the `__try_error__` declaration. The control-flow interfaces drop the
-  constant operands upstream passes its interpreter. Two origin forms have
+  constant operands upstream passes its interpreter.
+- **Trait declarations** (§Trait declarations). Upstream's `lower-lit`
+  erases trait declarations, so their presence in `elaborated_mir` is
+  itself a gap: they sit beside the generators where upstream's
+  post-`lower-lit` IR holds none. `immediateParents` keeps `refines` in
+  declaration order where upstream's `#kgen.trait_symbols` sorts by
+  flattened name. A requirement's `mojito.trait_fn` holds the arity the
+  overload scan counts. MIR's requirement keeps no raising contract and
+  no default body, so its `lit.fn` signs no `throws` and has no
+  `defaultedTraitFn` (R3083), and no static flag, so every requirement
+  takes a receiver (static requirements are rejected, R942). Two origin forms have
 no upstream attribute
 (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -831,8 +841,8 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   no dialect op until R3052``), and a form `elaborated_mir`'s own bodies
   never hold as such. It found MIR's `INSTRUCTION_MNEMONICS` missing
   `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
-- **Refusals before text.** Import refuses an invariant error, a trait
-  (R3078) declaration, a slot-form body (`lower-memory`'s
+- **Refusals before text.** Import refuses an invariant error, a
+  slot-form body (`lower-memory`'s
   input), unbound calls or uncleaned splices, and an operand no
   instruction defines (R1263).
 
@@ -877,10 +887,40 @@ On 2026-12-11, `dialect_census --decls --round-trip` round-tripped all
 2,599 own struct declarations of the 2085 counted fixtures exactly (1386
 in 877 fixtures without parameters, 1213 in 751 generic), each a
 one-struct module compared by disassembled text, which sorts the maps.
-The whole-program round trip now refuses no fixture on a struct: 130
-stop on a trait declaration (R3078) and the rest on their first
-instruction's family (1148 on `const`, R3053). `tests/dialect_test.rs`
+The whole-program round trip now refuses no fixture on a struct; R3078
+then removed the trait refusal (§Trait declarations). `tests/dialect_test.rs`
 pins two fixtures' struct declarations through `Compiler`.
+
+## Trait declarations
+
+R3078 landed the trait declaration (`crates/mojito-dialect`:
+`lit::traits`). The module holds one `lit.trait_decl` per own
+declaration, in `traits` order, before the struct declarations.
+
+| Op | Upstream | Holds |
+|---|---|---|
+| `lit.trait_decl` | `LIT_TraitDeclOp` | `sym_name` (legalised) and `mojito_symbol`; `params`, the one `_Self` binder as a `!kgen.generator` over `kgen.none`; `immediateParents`, the `#kgen.trait_symbols` of `refines`; its body the requirements |
+| `lit.fn` | `LIT_FnOp` | `sym_name` (legalised) and `mojito_symbol`, the dispatch symbol; `sourceName`, the requirement's name; `funcTypeGenerator`, `functionType`, and `inlineLevel` as a generator's; `mojito_trait_fn`, the arity; its body one block taking the `functionType`'s inputs and ending in `hlcf.unreachable` |
+
+A requirement's signature is the one `kgen::decl` builds for a method
+declaration with the requirement's parameters, conventions, defaults,
+collectors, and own parameters, its receiver the first input. Overloads
+share a source name, so the symbol is the dispatch symbol, as upstream
+mangles overloaded `lit.fn` symbols. A parameter a call may leave out
+whose value the requirement does not hold (a defaulted requirement's,
+whose member function declares it) is an elided pog default, which
+`kgen::decl` now reads back for any declaration. Export refuses a
+`lit.fn` whose signature raises, returns a reference, or carries a `where`
+clause or an inline level, none of which a requirement keeps. Each op
+verifies its parent and slots, with a malformed-op test.
+
+On 2026-12-11, `dialect_census --decls --round-trip` round-tripped all
+172 own trait declarations of the 2085 counted fixtures exactly, each a
+one-trait module compared by disassembled text, with every function
+declaration and body header still exact. No program is refused on a
+trait; every refusal is now an instruction family's (1221 on `const`,
+R3053). `tests/dialect_test.rs` pins two fixtures' trait declarations
+through `Compiler`.
 
 ## Region ops
 

@@ -4105,6 +4105,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR trait declarations import into and export from upstream's trait
+  declaration ops (`pliron-dialect` feature): `lit.trait_decl` with its
+  parameters and its parents as `immediateParents`
+  (`#kgen.trait_symbols`), and a bodiless `lit.fn` per requirement, named
+  by its dispatch symbol and spelled by its `sourceName`, over the
+  signature a method declaration crosses as, with a `mojito.trait_fn` gap
+  for its arity. `dialect_census --decls` now round-trips all 172 of the
+  corpus's own trait declarations exactly, and no program is refused on a
+  trait any longer (R3078).
+
 - MIR struct declarations import into and export from upstream's struct
   declaration ops (`pliron-dialect` feature): `lit.struct_decl` with its
   parameters, declared conformances, register-passable convention,
