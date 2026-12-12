@@ -129,7 +129,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Lifecycle | R3057 (landed 2026-12-12) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each naming the member it runs as a symbol use (§Lifecycle). |
 | Subscripts | R3058 (landed 2026-12-12) | The `mojito.index_get`, `mojito.index_multi`, `mojito.index_multi_set`, and `mojito.pointer_destroy` gaps, the subscripts carrying their checked call and raise edge as a call op does (§Subscripts). |
 | Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
-| Plain op families | R3060–R3062 | In census order (§Greedy order). |
+| Compile-time ops | R3060 (landed 2026-12-12) | `kgen.rebind`, `kgen.param.assert`, and the `mojito.type_construct` and `mojito.type_construct_expr` gaps (§Compile-time ops). |
+| Plain op families | R3061–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
 
@@ -337,6 +338,13 @@ generators hold more (§Module and functions):
   (R3086, R3087); and `mojito.pointer_destroy`, the death of an element of
   compiler-private `Pointer` storage, where upstream's `destroy_pointee`
   is a library body.
+- **Compile-time ops** (§Compile-time ops). `mojito.type_construct` and
+  `mojito.type_construct_expr`, a construction of a type parameter or of
+  a type a parameter expression denotes, where upstream calls the
+  initializer the checker selected; `kgen.param_assert`'s message as a
+  `Const::Str`, a `StaticString` or `String` parameter, or absent, where
+  upstream's is a `!kgen.string` (R3098); and `mojito_spliced`, whether a
+  call graph pass spliced the assertion in with its callee's body.
 
 Two origin forms have no upstream attribute (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
@@ -381,9 +389,9 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `builtin.cast` | scalar | `pop.cast_to_builtin`, `pop.cast_from_builtin` (R3056) | 12092 | 1458 |
 | `comptime.if` | region | `hlcf.comptime.if` (R3049) | 37687 | 1334 |
 | `loop` | region | `hlcf.loop` (R3049) | 15142 | 1266 |
-| `comptime.assert` | params | `kgen.param.assert` | 16020 | 1255 |
+| `comptime.assert` | params | `kgen.param.assert` (R3060) | 16020 | 1255 |
 | `if` | region | `hlcf.if` (R3049) | 43040 | 1242 |
-| `value.rebind` | params | `kgen.rebind` | 43718 | 1240 |
+| `value.rebind` | params | `kgen.rebind` (R3060) | 43718 | 1240 |
 | `simd.select` | simd | `pop.simd.select` | 14667 | 1195 |
 | `literal.materialize` | constants | gap (R3053): upstream converts the literal type's parameter, `#pop.int_literal_convert` in a `kgen.param.constant` | 7449 | 1144 |
 | `simd.cast` | simd | `pop.cast` | 13804 | 1106 |
@@ -410,7 +418,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `external_call` | foreign | `pop.external_call` | 123 | 42 |
 | `array.get` | arrays | `pop.array.get` | 333 | 41 |
 | `match` | region | `hlcf.match` (R3049) | 201 | 41 |
-| `type.construct` | params | gap: upstream calls the bound's initializer | 67 | 37 |
+| `type.construct` | params | gap `mojito.type_construct` (R3060): upstream calls the bound's initializer | 67 | 37 |
 | `index.multi` | subscripts | gap `mojito.index_multi` (R3058): upstream calls `__getitem__` | 96 | 34 |
 | `simd.shuffle` | simd | `pop.simd.shuffle` | 52 | 15 |
 | `llvm.intrinsic` | foreign | `pop.call_llvm_intrinsic` | 76 | 13 |
@@ -419,7 +427,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `array.repeat` | arrays | `pop.array.repeat` | 22 | 10 |
 | `closure.make` | aggregates | gap `mojito.closure_make` (R3055): upstream's thin function value is its symbol | 18 | 8 |
 | `simd.bitcast` | simd | `pop.bitcast` | 20 | 5 |
-| `type.construct_expr` | params | gap: upstream calls the `Defaultable` initializer | 5 | 4 |
+| `type.construct_expr` | params | gap `mojito.type_construct_expr` (R3060): upstream calls the `Defaultable` initializer | 5 | 4 |
 | `array.replace` | arrays | `pop.array.replace` | 4 | 4 |
 | `kgen.struct.concat` | aggregates | `kgen.struct.concat` (R3055) | 11 | 1 |
 | `kgen.source_loc` | constants | `kgen.source_loc` | 5 | 1 |
@@ -1756,6 +1764,79 @@ Three fixtures the array ops complete fail a constant's rule instead:
 `simd_length_parameter_default.mojo` and `value_pack_bracket_spread.mojo`
 R2327's (§Constants). `tests/dialect_test.rs` round-trips
 three fixtures' array ops and one whole program through `Compiler`.
+
+## Compile-time ops
+
+R3060 landed MIR's compile-time family (`crates/mojito-dialect`:
+`kgen::comptime`, `mojito::construct`, and the compile-time arms of
+`import` and `export`). A rebind and an assertion are upstream's ops; a
+construction has no upstream op, as upstream calls the initializer the
+checker selected, so both constructions are gaps.
+
+| Op | Upstream | MIR | Attributes |
+|---|---|---|---|
+| `kgen.rebind` | `KGEN_RebindOp` | `value.rebind` | — |
+| `kgen.param_assert` | `KGEN_ParamAssertOp` | `comptime.assert` | `cond`, an `hlcf.comptime_if` condition's attribute; `message`, a constant, absent when the source spells none; `mojito_message_form`; `mojito_spliced` |
+| `mojito.type_construct` | none: a `kgen.call` of the bound's initializer | `type.construct` | `mojito_type_construct`: the binder, each keyword, and a pack element's compile-time argument |
+| `mojito.type_construct_expr` | none: a `kgen.call` of the `Defaultable` initializer | `type.construct_expr` | `type` (a `TypeAttr`) |
+
+- **Rebind.** Upstream declares `kgen.rebind` `Pure` and verifies nothing
+  of its two types: elaboration fails an instance where they differ, as
+  MIR's elaborator does. 42,333 of the corpus's rebinds change their
+  type, so the op checks only its one operand and one result.
+- **Message.** A `Const::Str` message is a constant typed `!kgen.string`
+  over its value, and a parameter message its own expression, typed by
+  its meta-type: `StaticString` or `String`, which `is_message` accepts
+  as a gap where upstream's message is a `!kgen.string` (R3098). Its
+  `Const` form rides in `mojito_message_form` (R3093).
+- **Operands.** A `mojito.type_construct`'s are its keyword arguments in
+  order, then a pack element's run-time register when it holds one, as a
+  call's compile-time registers trail its arguments.
+- **Effects.** A rebind is pure and dead when unread. An assertion fails
+  the instance, and a construction runs an initializer, so each is kept.
+
+Each rule has a malformed-op test in `kgen/comptime/tests.rs` and
+`mojito/construct/tests.rs`:
+
+| Rule | Op | Check |
+|---|---|---|
+| — | `kgen.rebind` | one operand and one result |
+| PA1 | `kgen.param_assert` | it carries a `kgen.param_expr` `cond` |
+| PA2 | `kgen.param_assert` | the `cond` is a `!kgen.scalar<bool>` (or MIR's `Bool`) (`AttrOfType<BoolScalar>`) |
+| PA3 | `kgen.param_assert` | a `message` is a `kgen.param_expr` typed `!kgen.string`, or a `StaticString` or `String` gap (`AttrOfType<KGEN_StringType>`) |
+| TC1 | `mojito.type_construct` | it carries its `mojito_type_construct` |
+| TC2 | `mojito.type_construct` | one operand per keyword, and the element's register |
+| TC3 | `mojito.type_construct` | an element construction names its index |
+| TC4 | `mojito.type_construct` | an element construction passes no keyword |
+| TC5 | `mojito.type_construct` | an element construction yields a pack element's dependent type; any other its binder's `kgen.param` or a struct |
+| TE1 | `mojito.type_construct_expr` | it carries its `type` |
+| TE2 | `mojito.type_construct_expr` | it yields its `type` |
+
+`dialect_census --calls`, its registered parts now holding the
+compile-time ops, round-tripped every compile-time op of the corpus but
+those in bodies R3089 fails first: 43,622 of 43,718 `value.rebind`s in
+1,240 fixtures, 15,988 of 16,020 `comptime.assert`s in 1,255, all 67
+`type.construct`s in 37, and 4 of 5 `type.construct_expr`s in 3, none
+refused. Bodies round-tripped exactly stayed 18,153 of 18,186. The census
+counted the forms:
+
+- `value.rebind`: 1,064 at their own type, 321 alike once origins erase,
+  and 42,333 to another type;
+- `comptime.assert`: 15,968 with a `Const::Str` message, 23 with a
+  parameter message, and 29 with none; 15,951 spliced in; every value a
+  `Const::Param` but 39 `Const::Bool`s;
+- `type.construct`: 33 with no argument and 16 with one keyword, each at
+  its binder's `kgen.param`, and 18 of a pack element by register, at a
+  dependent type;
+- `type.construct_expr`: all 5 of a dependent type, at that type.
+
+With the compile-time ops the whole-program round trip (`dialect_census
+--round-trip`) passes on 767 of the 2085 counted fixtures, up from 707.
+Two fixtures the compile-time ops complete read an operand no
+instruction defines instead (R1263):
+`always_inline_forward_unused_argument.mojo` and
+`constructor_reads_no_struct_parameter.mojo`. `tests/dialect_test.rs` round-trips six
+fixtures' compile-time ops and two whole programs through `Compiler`.
 
 ## Verification per slice
 

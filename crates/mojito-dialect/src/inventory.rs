@@ -531,6 +531,26 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`array.replace`",
         entry: "R3059",
     },
+    DialectOp {
+        name: "kgen.rebind",
+        form: "`value.rebind`",
+        entry: "R3060",
+    },
+    DialectOp {
+        name: "kgen.param_assert",
+        form: "`comptime.assert`",
+        entry: "R3060",
+    },
+    DialectOp {
+        name: "mojito.type_construct",
+        form: "`type.construct`",
+        entry: "R3060",
+    },
+    DialectOp {
+        name: "mojito.type_construct_expr",
+        form: "`type.construct_expr`",
+        entry: "R3060",
+    },
 ];
 
 /// One registered op.
@@ -550,8 +570,6 @@ pub struct DialectOp {
 pub enum Family {
     /// Stands for an op this crate registers ([`DIALECT_OPS`]).
     Registered,
-    /// Compile-time rebinds, assertions, and constructions (R3060).
-    Params,
     /// SIMD vectors (R3061).
     Simd,
     /// Atomics, external calls, and LLVM intrinsics (R3062).
@@ -567,16 +585,17 @@ impl Family {
     pub const fn entry(self) -> Option<&'static str> {
         Some(match self {
             Self::Registered | Self::Absent => return None,
-            Self::Params => "R3060",
             Self::Simd => "R3061",
             Self::Foreign => "R3062",
         })
     }
 }
 
-/// The family of `instruction`: the region instructions, the calls, the
-/// constants, the memory ops, the aggregate ops, the scalar ops, the
-/// lifecycle ops, the subscript ops, and the array ops are registered.
+/// The family of `instruction`.
+///
+/// The region instructions, the calls, the constants, the memory ops, the
+/// aggregate ops, the scalar ops, the lifecycle ops, the subscript ops,
+/// the array ops, and the compile-time ops are registered.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
         MirInstr::If { .. }
@@ -621,11 +640,11 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::MakeArray { .. }
         | MirInstr::ArrayRepeat { .. }
         | MirInstr::ArrayGet { .. }
-        | MirInstr::ArrayReplace { .. } => Family::Registered,
-        MirInstr::Rebind { .. }
+        | MirInstr::ArrayReplace { .. }
+        | MirInstr::Rebind { .. }
         | MirInstr::ComptimeAssert { .. }
         | MirInstr::ConstructTypeParam { .. }
-        | MirInstr::ConstructType { .. } => Family::Params,
+        | MirInstr::ConstructType { .. } => Family::Registered,
         MirInstr::MakeSimd { .. }
         | MirInstr::SimdCast { .. }
         | MirInstr::SimdBitcast { .. }
@@ -841,8 +860,8 @@ mod tests {
     #[test]
     fn refusals_name_their_entry() {
         assert_eq!(
-            refusal("value.rebind", Family::Params),
-            "`value.rebind` has no dialect op until R3060"
+            refusal("simd.select", Family::Simd),
+            "`simd.select` has no dialect op until R3061"
         );
         assert_eq!(
             refusal("var.use", Family::Absent),

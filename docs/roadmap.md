@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3098**.
+Next free ID: **R3099**.
 
 ## Ordered Work
 
@@ -922,20 +922,6 @@ MIR's shape differs from upstream's, a dialect session carries the
 difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
-
-- [ ] **R3060 MIR's compile-time ops have no dialect ops**
-
-  `value.rebind`, `comptime.assert`, `type.construct`, and
-  `type.construct_expr` hold parameter values, and 1294 fixtures hold one.
-  - `value.rebind` (43718 in 1240 fixtures) is `kgen.rebind`, and
-    `comptime.assert` (16020 in 1255) is `kgen.param.assert`, its value
-    and message R3046's attributes.
-  - `type.construct` (67 in 37) and `type.construct_expr` (5 in 4) are
-    gaps: upstream calls the initializer the checker selected. They are
-    `mojito.type.construct` and `mojito.type.construct_expr`.
-  - Each op gets malformed-op diagnostic tests.
-  - Depends on R3049.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3061 MIR's SIMD ops have no dialect ops**
 
@@ -13399,6 +13385,29 @@ follow-ups the landed producer stages filed come last.
     drop `mojito.not`.
   - Found while landing R3056 (2026-12-11).
   - Depends on R3079.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3098 MIR's `comptime assert` message is a source string or a
+  string parameter, where upstream's is a `!kgen.string`**
+
+  Upstream's `kgen.param.assert` takes an `AttrOfType<KGEN_StringType>`
+  message, a parameter message passing through `_get_kgen_string`. MIR
+  keeps `Const::Str`, a `StaticString` or `String` parameter, or no
+  message at all, so `kgen.param_assert` accepts these as gaps
+  (`is_message`, `crates/mojito-dialect/src/kgen/comptime.rs`).
+  - Probe: 15,968 messages are `Const::Str`, which the dialect types
+    `!kgen.string` over a `StringLiteral` value rather than a
+    `#kgen.string` (`dialect_census --calls`, R3060).
+  - Probe: 23 message parameters are typed `StaticString`
+    (`assets/ok/comptime_assert_static_string_message.mojo`) or `String`
+    (`assets/ok/comptime_assert_judged_per_instance.mojo`).
+  - Probe: 29 assertions carry no message, which
+    upstream's op requires.
+  - Lever: find the pin's message for a message-less `comptime assert`
+    (its `--emit mlir`), then lower every message to its `!kgen.string`
+    where the assertion is built, and drop the gaps from `is_message`.
+  - Found while landing R3060 (2026-12-12).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*

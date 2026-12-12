@@ -2797,6 +2797,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `pop.array_get`, `pop.array_replace`), each declaring its core row's
   effects; a read's or a replace's index is checked as a
   `kgen.struct_extract`'s (`kgen::aggregate::index_value`).
+  A body's compile-time ops are `kgen::comptime::{RebindOp,
+  ParamAssertOp, import_assertion}` (`kgen.rebind`, `kgen.param_assert`)
+  and the `mojito::construct::{TypeConstructOp, TypeConstructExprOp,
+  TypeConstructAttr}` gaps (`mojito.type_construct`,
+  `mojito.type_construct_expr`).
   A body's aggregate ops are `kgen::aggregate::{StructCreateOp,
   StructExtractOp, StructConcatOp, StructLoadIndirectOp, LiteralStruct,
   literal_struct}` (`kgen.struct_create`, `kgen.struct_extract`,

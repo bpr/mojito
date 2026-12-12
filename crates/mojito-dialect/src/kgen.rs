@@ -14,10 +14,13 @@
 //! field's address is `kgen.struct_gep` ([`memory`]), and a literal
 //! struct's values are built and read by `kgen.struct_create`,
 //! `kgen.struct_extract`, `kgen.struct_concat`, and
-//! `kgen.struct_load_indirect` ([`aggregate`]).
+//! `kgen.struct_load_indirect` ([`aggregate`]). A value is rebound to
+//! another type by `kgen.rebind`, and a compile-time assertion is
+//! `kgen.param_assert` ([`comptime`]).
 
 pub mod aggregate;
 pub mod call;
+pub mod comptime;
 pub mod conformance;
 pub mod constant;
 pub mod decl;

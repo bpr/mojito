@@ -40,6 +40,10 @@
 //! value, if any, as a call op's do; a store's value is its argument at
 //! its `mojito_value_slot`, or its last. A `mojito.pointer_destroy`'s one
 //! result defines its register.
+//!
+//! A `kgen.rebind`'s and a construction's one result defines its
+//! register; a `mojito.type_construct`'s operands are its keyword
+//! arguments, then its pack element's register when it holds one.
 
 use std::collections::HashMap;
 
@@ -87,6 +91,7 @@ use crate::kgen::aggregate::{
 use crate::kgen::call::{
     CallIndirectOp, CallOp, CallOpInterface, CallOperands, RaiseEdgeInterface,
 };
+use crate::kgen::comptime::{ParamAssertOp, RebindOp};
 use crate::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, export_const, export_constant,
 };
@@ -109,6 +114,7 @@ use crate::location::{RegSpan, argument_spans, location_span};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
+use crate::mojito::construct::{OptionalElement, TypeConstructExprOp, TypeConstructOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp, lifecycle_member};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
@@ -322,6 +328,10 @@ fn export_function(
     Ok((name, function, declaration))
 }
 
+/// A family's reading of an op with its results: the instruction it
+/// stands for, or `None` when the op is none of the family's.
+type FamilyExport<'a> = fn(&BodyExport<'a>, Ptr<Operation>, &[Reg]) -> Result<Option<MirInstr>>;
+
 /// The registers a body's values define while it exports, with their
 /// types and spans.
 struct BodyExport<'a> {
@@ -517,29 +527,21 @@ impl BodyExport<'_> {
         if let Some(try_op) = Operation::get_op::<TryOp>(op, ctx) {
             return self.try_instruction(try_op, results);
         }
-        if let Some(call) = self.call_instruction(op, &results)? {
-            return Ok(call);
-        }
-        if let Some(constant) = self.constant_instruction(op, &results)? {
-            return Ok(constant);
-        }
-        if let Some(memory) = self.memory_instruction(op, &results)? {
-            return Ok(memory);
-        }
-        if let Some(aggregate) = self.aggregate_instruction(op, &results)? {
-            return Ok(aggregate);
-        }
-        if let Some(array) = self.array_instruction(op, &results)? {
-            return Ok(array);
-        }
-        if let Some(scalar) = self.scalar_instruction(op, &results)? {
-            return Ok(scalar);
-        }
-        if let Some(lifecycle) = self.lifecycle_instruction(op, &results)? {
-            return Ok(lifecycle);
-        }
-        if let Some(subscript) = self.subscript_instruction(op, &results)? {
-            return Ok(subscript);
+        let families: [FamilyExport<'_>; 9] = [
+            Self::call_instruction,
+            Self::constant_instruction,
+            Self::memory_instruction,
+            Self::aggregate_instruction,
+            Self::array_instruction,
+            Self::scalar_instruction,
+            Self::lifecycle_instruction,
+            Self::subscript_instruction,
+            Self::comptime_instruction,
+        ];
+        for family in families {
+            if let Some(instruction) = family(self, op, &results)? {
+                return Ok(instruction);
+            }
         }
         input_err_noloc!(
             "`{}` holds a `{}` op, which no MIR instruction stands for",
@@ -985,6 +987,94 @@ impl BodyExport<'_> {
                     self.name
                 );
             }
+        }))
+    }
+
+    /// The compile-time instruction `op` stands for, with `results`;
+    /// `None` when `op` is no compile-time op.
+    fn comptime_instruction(
+        &self,
+        op: Ptr<Operation>,
+        results: &[Reg],
+    ) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let rebind = Operation::is_op::<RebindOp>(op, ctx);
+        let assert = Operation::get_op::<ParamAssertOp>(op, ctx);
+        let construct = Operation::get_op::<TypeConstructOp>(op, ctx);
+        let construct_expr = Operation::get_op::<TypeConstructExprOp>(op, ctx);
+        if !rebind && assert.is_none() && construct.is_none() && construct_expr.is_none() {
+            return Ok(None);
+        }
+        let shape = || {
+            input_err_noloc!(
+                "a `{}` of `{}` holds the operands, results, and attributes its op names",
+                Operation::get_opid(op, ctx),
+                self.name
+            )
+        };
+        let operands = self.operands(op)?;
+        if let Some(assert) = assert {
+            let Some(cond) = assert.cond(ctx) else {
+                return shape();
+            };
+            if !operands.is_empty() || !results.is_empty() {
+                return shape();
+            }
+            return Ok(Some(MirInstr::ComptimeAssert {
+                value: export_const(ctx, self.params, &cond)?,
+                message: assert
+                    .message(ctx)
+                    .map(|message| export_constant(ctx, self.params, &message))
+                    .transpose()?,
+                spliced: assert.spliced(ctx),
+            }));
+        }
+        let [dest] = results else {
+            return shape();
+        };
+        let dest = *dest;
+        if rebind {
+            let [value] = operands.as_slice() else {
+                return shape();
+            };
+            return Ok(Some(MirInstr::Rebind {
+                dest,
+                value: *value,
+            }));
+        }
+        if let Some(construct_expr) = construct_expr {
+            let Some(ty) = construct_expr.ty(ctx) else {
+                return shape();
+            };
+            return Ok(Some(MirInstr::ConstructType {
+                dest,
+                ty: export_type(ctx, self.params, ty)?,
+            }));
+        }
+        let Some(attr) = construct.and_then(|construct| construct.construct(ctx)) else {
+            return shape();
+        };
+        if operands.len() < attr.keywords.len() {
+            return shape();
+        }
+        let (kwargs, registers) = operands.split_at(attr.keywords.len());
+        let element = match &attr.element {
+            OptionalElement::Some(element) => {
+                export_param_args(ctx, self.params, std::slice::from_ref(element), registers)?.pop()
+            }
+            OptionalElement::Absent if registers.is_empty() => None,
+            OptionalElement::Absent => return shape(),
+        };
+        Ok(Some(MirInstr::ConstructTypeParam {
+            dest,
+            param: attr.param.reference()?,
+            kwargs: attr
+                .keywords
+                .iter()
+                .cloned()
+                .zip(kwargs.iter().copied())
+                .collect(),
+            element,
         }))
     }
 

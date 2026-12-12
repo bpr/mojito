@@ -57,11 +57,12 @@
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
 //! constant ops, memory ops, aggregate ops, scalar ops, lifecycle ops,
-//! subscript ops, and array ops, every register another instruction
-//! defines made an entry register) through `mojito_dialect::round_trip`,
-//! with the program's declarations. It counts each outcome per body and per
-//! call, constant, memory, aggregate, scalar, lifecycle, subscript, and
-//! array mnemonic, labels a verifier finding by its reason, keeps the first failures, and counts the call
+//! subscript ops, array ops, and compile-time ops, every register another
+//! instruction defines made an entry register) through
+//! `mojito_dialect::round_trip`, with the program's declarations. It counts
+//! each outcome per body and per call, constant, memory, aggregate, scalar,
+//! lifecycle, subscript, array, and compile-time mnemonic, labels a
+//! verifier finding by its reason, keeps the first failures, and counts the call
 //! fields the call ops carry: callee origins, raise edges, compile-time
 //! registers, method-call resolution, and each `call`'s operands and
 //! result against its callee's declared signature by imported Pliron
@@ -82,7 +83,9 @@
 //! destroy addresses its element and names its member, and the array
 //! forms: whether each array's size is known, how a create's operands
 //! count against it, how a read's or a replace's index spells, and whether
-//! each value is the element's type.
+//! each value is the element's type, and the compile-time forms: how each
+//! rebind's types stand, how each assertion's value and message spell,
+//! and what each type construction names, passes, and yields.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -255,7 +258,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
     ("unsupported", &["unsupported"]),
 ];
 
-/// The families every fixture has since R3049 and R3052–R3059 landed.
+/// The families every fixture has since R3049 and R3052–R3060 landed.
 const BASELINE: &[&str] = &[
     "region",
     "calls",
@@ -266,6 +269,7 @@ const BASELINE: &[&str] = &[
     "lifecycle",
     "subscripts",
     "arrays",
+    "params",
 ];
 
 const CATEGORIES: &[(&str, &str)] = &[
@@ -1131,6 +1135,16 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
             const NONE: &Vec<String> = &Vec::new();
             NONE
         });
+        round_trip_table(
+            &mut text,
+            &counted,
+            "param_facts",
+            "Compile-time forms",
+            |_| {
+                const NONE: &Vec<String> = &Vec::new();
+                NONE
+            },
+        );
         round_trip_table(
             &mut text,
             &counted,
@@ -2264,6 +2278,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     count_lifecycle_facts(census, program);
     count_subscript_facts(census, program);
     count_array_facts(census, program);
+    count_param_facts(census, program);
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
@@ -2312,6 +2327,7 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
                     | "lifecycle"
                     | "subscripts"
                     | "arrays"
+                    | "params"
             ) {
                 census.add("call_round_trip", format!("{label}: {mnemonic}"));
             }
@@ -2858,6 +2874,86 @@ fn count_array_facts(census: &mut Census, program: &MirProgram) {
             for fact in facts {
                 census.add("array_facts", fact);
             }
+        }
+    }
+}
+
+/// Count the shapes of `program`'s compile-time ops: how each rebind's
+/// operand type stands to its result's, how each assertion's value and
+/// message spell, and what each type construction names, passes, and
+/// yields.
+#[cfg(feature = "pliron-dialect")]
+fn count_param_facts(census: &mut Census, program: &MirProgram) {
+    use mojito::mir::Const;
+    use mojito::types::{Ty, TyKind};
+
+    let spelled = |k: &Const| match k {
+        Const::Bool(_) => "Const::Bool",
+        Const::Str(_) => "Const::Str",
+        Const::Param(_) => "Const::Param",
+        Const::Value(_) => "Const::Value",
+        _ => "another Const",
+    };
+    for (_, function) in &program.functions {
+        let ty = |reg: &Reg| function.reg_types.get(&reg.0);
+        let kind = |ty: Option<&Ty>| match ty.map(Ty::kind) {
+            None => "untyped",
+            Some(TyKind::Param { .. }) => "a type parameter",
+            Some(TyKind::Dependent(_)) => "a dependent type",
+            Some(kind) if kind.is_non_simd_struct() => "a struct",
+            Some(_) => "another type",
+        };
+        for instruction in mojito::mir::nested_instructions(&function.body) {
+            let fact = match instruction {
+                MirInstr::Rebind { dest, value } => {
+                    let (from, to) = (ty(value), ty(dest));
+                    let stands = match (from, to) {
+                        (Some(from), Some(to)) if from == to => "at its own type",
+                        (Some(from), Some(to)) if mojito::mir::verify::accessible_as(from, to) => {
+                            "at its own type once lowered"
+                        }
+                        (Some(_), Some(_)) => "to another type",
+                        _ => "untyped",
+                    };
+                    format!("value.rebind {stands}")
+                }
+                MirInstr::ComptimeAssert {
+                    value,
+                    message,
+                    spliced,
+                } => format!(
+                    "comptime.assert of {}, message {}{}",
+                    spelled(value),
+                    message.as_ref().map_or("absent", spelled),
+                    if *spliced { ", spliced" } else { "" }
+                ),
+                MirInstr::ConstructTypeParam {
+                    dest,
+                    kwargs,
+                    element,
+                    ..
+                } => format!(
+                    "type.construct with {} keyword argument(s), {}, result {}",
+                    kwargs.len(),
+                    match element {
+                        None => "no element",
+                        Some(element) if element.value.is_some() => "an element register",
+                        Some(_) => "an element expression",
+                    },
+                    kind(ty(dest))
+                ),
+                MirInstr::ConstructType { dest, ty: built } => format!(
+                    "type.construct_expr of {}, result {}",
+                    kind(Some(built)),
+                    if ty(dest) == Some(built) {
+                        "at its type"
+                    } else {
+                        "at another type"
+                    }
+                ),
+                _ => continue,
+            };
+            census.add("param_facts", fact);
         }
     }
 }

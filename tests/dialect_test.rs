@@ -499,3 +499,83 @@ fn a_programs_array_ops_round_trip() {
 fn a_program_that_rebuilds_an_array_round_trips_whole() {
     round_trip_path("assets/ok/mlir_pop_array_generic_element.mojo").unwrap();
 }
+
+/// A program's compile-time ops round-trip through `kgen.rebind`,
+/// `kgen.param_assert`, and the `mojito.type_construct` and
+/// `mojito.type_construct_expr` gaps: rebinds, assertions with a string,
+/// a `StaticString`, and a `String` message, and constructions of a type
+/// parameter, with a keyword, of a pack element, and of a reflected
+/// field's type.
+#[test]
+fn a_programs_comptime_ops_round_trip() {
+    use mojito::dialect::inventory::registered_part;
+    use mojito::mir::MirInstr;
+
+    let mut forms = std::collections::BTreeSet::new();
+    for path in [
+        "assets/ok/scalar_default_construction.mojo",
+        "assets/ok/type_param_copy_construction.mojo",
+        "assets/ok/pack_element_default_construction.mojo",
+        "assets/ok/reflection_field_type_construction.mojo",
+        "assets/ok/comptime_assert_static_string_message.mojo",
+        "assets/ok/comptime_assert_judged_per_instance.mojo",
+    ] {
+        let compiled = Compiler::default()
+            .compile_path(Path::new(path))
+            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+        let mut program = compiled.elaborated_mir().clone();
+        for (name, function) in &mut program.functions {
+            *function = registered_part(function)
+                .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
+            forms.extend(
+                mojito::mir::nested_instructions(&function.body)
+                    .into_iter()
+                    .filter_map(|instruction| match instruction {
+                        MirInstr::Rebind { .. } => Some("value.rebind"),
+                        MirInstr::ComptimeAssert { message: None, .. } => {
+                            Some("comptime.assert without a message")
+                        }
+                        MirInstr::ComptimeAssert {
+                            message: Some(mojito::mir::Const::Param(_)),
+                            ..
+                        } => Some("comptime.assert of a message parameter"),
+                        MirInstr::ComptimeAssert { .. } => Some("comptime.assert"),
+                        MirInstr::ConstructTypeParam {
+                            element: Some(_), ..
+                        } => Some("type.construct of an element"),
+                        MirInstr::ConstructTypeParam { kwargs, .. } if !kwargs.is_empty() => {
+                            Some("type.construct with a keyword")
+                        }
+                        MirInstr::ConstructTypeParam { .. } => Some("type.construct"),
+                        MirInstr::ConstructType { .. } => Some("type.construct_expr"),
+                        _ => None,
+                    }),
+            );
+        }
+        let imported = program.declarations.imported.clone();
+        round_trip(&program, &|span| compiled.source_point(span), &|name| {
+            imported.clone().filter(|_| name == STD_PACKAGE)
+        })
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+    for form in [
+        "value.rebind",
+        "comptime.assert",
+        "comptime.assert of a message parameter",
+        "type.construct",
+        "type.construct with a keyword",
+        "type.construct of an element",
+        "type.construct_expr",
+    ] {
+        assert!(forms.contains(&form), "{form}: {forms:?}");
+    }
+}
+
+/// With the compile-time ops, a program that default-constructs a type
+/// parameter, and one asserting with a `StaticString` message, round-trip
+/// whole.
+#[test]
+fn programs_that_construct_and_assert_round_trip_whole() {
+    round_trip_path("assets/ok/scalar_default_construction.mojo").unwrap();
+    round_trip_path("assets/ok/comptime_assert_static_string_message.mojo").unwrap();
+}

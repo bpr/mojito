@@ -4105,6 +4105,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's compile-time instructions import into and export from upstream's
+  `kgen.rebind` and `kgen.param.assert` and the `mojito.type_construct`
+  and `mojito.type_construct_expr` gaps (`pliron-dialect` feature), an
+  assertion's message parameter typed `StaticString` or `String` a gap
+  filed as R3098. Each op verifies its rule, every corpus compile-time op
+  round-trips, and the whole-program round trip now passes on 767 corpus
+  fixtures (R3060).
+
 - MIR's array instructions import into and export from upstream's
   `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and
   `pop.array.replace` (`pliron-dialect` feature), a read's or a replace's

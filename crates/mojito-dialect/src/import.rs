@@ -66,6 +66,15 @@
 //! read's or a replace's index a constant typed `index`, as a
 //! `struct.extract`'s is.
 //!
+//! A `value.rebind` is `kgen.rebind`, and a `comptime.assert`
+//! `kgen.param_assert`, its value an `hlcf.comptime_if` condition's
+//! attribute and its message a constant typed `!kgen.string`
+//! ([`crate::kgen::comptime`]). A `type.construct` and a
+//! `type.construct_expr` are the `mojito.type_construct` and
+//! `mojito.type_construct_expr` gaps, the keyword arguments and then a
+//! pack element's register a construction's operands
+//! ([`crate::mojito::construct`]).
+//!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
@@ -110,6 +119,7 @@ use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
 };
 use crate::kgen::call::{CallIndirectOp, CallOp, FuncSymbolAttr};
+use crate::kgen::comptime::{ParamAssertOp, RebindOp, import_assertion};
 use crate::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, import_const, import_constant,
 };
@@ -118,7 +128,7 @@ use crate::kgen::func::{import_func, import_generator};
 use crate::kgen::memory::{GepIndex, StructGepOp};
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
-use crate::kgen::param::{ParamDeclAttr, import_param};
+use crate::kgen::param::{ParamDeclAttr, PayloadBinder, import_param};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{DeferredType, NoneType, PointerType};
 use crate::lit::ops::{
@@ -135,6 +145,9 @@ use crate::mojito::call::{
     PayloadResultAdapter, import_param_args, import_spread, optional_name,
 };
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
+use crate::mojito::construct::{
+    OptionalElement, TypeConstructAttr, TypeConstructExprOp, TypeConstructOp,
+};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::{PointerConvertOp, StackAllocationAttr};
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
@@ -738,9 +751,79 @@ fn import_instruction(
         | MirInstr::PointerStorageDestroy { .. } => {
             return import_subscript_instruction(ctx, body, instruction);
         }
+        MirInstr::Rebind { .. }
+        | MirInstr::ComptimeAssert { .. }
+        | MirInstr::ConstructTypeParam { .. }
+        | MirInstr::ConstructType { .. } => {
+            return import_comptime_instruction(ctx, body, instruction);
+        }
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, results)
+}
+
+/// The op standing for the compile-time `instruction`: a rebind's
+/// `kgen.rebind`, an assertion's `kgen.param_assert`, and a construction's
+/// `mojito` gap, its keyword arguments and then a pack element's register
+/// its operands.
+fn import_comptime_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let (op, dest) = match instruction {
+        MirInstr::Rebind { dest, value } => {
+            let ty = typed(ctx, dest)?;
+            let value = body.operand(*value)?;
+            (RebindOp::new(ctx, value, ty).get_operation(), Some(dest))
+        }
+        MirInstr::ComptimeAssert {
+            value,
+            message,
+            spliced,
+        } => {
+            let (cond, message) = import_assertion(ctx, value, message.as_ref())?;
+            (
+                ParamAssertOp::new(ctx, cond, message, *spliced).get_operation(),
+                None,
+            )
+        }
+        MirInstr::ConstructTypeParam {
+            dest,
+            param,
+            kwargs,
+            element,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let (elements, registers) = import_param_args(ctx, element.as_slice())?;
+            let (keywords, mut operands): (Vec<_>, Vec<_>) = kwargs.iter().cloned().unzip();
+            operands.extend(registers);
+            let operands = body.operands(&operands)?;
+            let attr = TypeConstructAttr {
+                param: PayloadBinder::from_ref(param),
+                keywords,
+                element: elements
+                    .into_iter()
+                    .next()
+                    .map_or(OptionalElement::Absent, OptionalElement::Some),
+            };
+            (
+                TypeConstructOp::new(ctx, attr, operands, ty).get_operation(),
+                Some(dest),
+            )
+        }
+        MirInstr::ConstructType { dest, ty } => {
+            let result = typed(ctx, dest)?;
+            let ty = import_type(ctx, ty)?;
+            (
+                TypeConstructExprOp::new(ctx, ty, result).get_operation(),
+                Some(dest),
+            )
+        }
+        other => return input_err_noloc!("{}", instruction_refusal(other)),
+    };
+    define_results(ctx, body, op, dest.map_or(&[], std::slice::from_ref))
 }
 
 /// The op standing for the subscript-family `instruction`

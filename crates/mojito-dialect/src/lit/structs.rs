@@ -109,7 +109,8 @@ pliron::dict_key!(
     "name"
 );
 pliron::dict_key!(
-    /// The key of a `lit.struct_field`'s type.
+    /// The key of a `lit.struct_field`'s and a `mojito.type_construct_expr`'s
+    /// type.
     ATTR_KEY_TYPE,
     "type"
 );
