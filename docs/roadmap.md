@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3064**.
+Next free ID: **R3065**.
 
 ## Ordered Work
 
@@ -917,25 +917,6 @@ as a shadow beside MIR and checked by round trip. The plan is
 criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
 LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
 
-- [ ] **R3046 Parameter expressions have no Pliron attribute**
-
-  `ParamExpr` must become a uniqued `kgen` attribute before any type or op
-  can carry one.
-  - Port `params.rs` from the removed A1 code
-    (`git show 86a25b67a^:crates/mojito-pliron/src/a1/params.rs`) to today's
-    `ParamKind` and `ParamOp`.
-  - The attribute is a `#[pliron_attr]` over
-    `UniquedKey<ParamExprPayload>`, interned with `uniqued_any::save`, as
-    `docs/notes/param-expr-attributes.md` §Re-homing into a parametric
-    dialect lays out.
-  - Export rebuilds without folding (A1 finding 8).
-  - Add the `mojito-types` dependency to `crates/mojito-dialect`, which the
-    scaffold left out until a slice used it.
-  - Tests: every kind round-trips, equal expressions share one key, a
-    cross-context clone re-interns, and print and parse agree.
-  - Depends on R3044.
-  - Model: Opus, Planned.
-
 - [ ] **R3047 MIR types have no Pliron types**
 
   Every `TyKind` that `elaborated_mir` holds needs a Pliron type, named
@@ -946,9 +927,34 @@ LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
     half and file the rest.
   - A1's `types.rs` is the pattern
     (`git show 86a25b67a^:crates/mojito-pliron/src/a1/types.rs`).
+  - Replace the interim `mojito.mir_ty` carrier
+    (`crates/mojito-dialect/src/carrier.rs`) kind by kind, and delete it
+    with its last kind.
+  - A type's parameter slots (`TyArg::Val`, `SimdWidth::Expr`,
+    `DependentType::Parameter`) hold `kgen.param_expr` attributes
+    (`kgen::param::ParamAttr`).
+  - Once `MetaTy::Type` and the compile-time aggregate meta-types map to
+    types, give `ParamAttr` upstream's `TypedAttrInterface` and collapse
+    `PayloadMeta` into one `TypeHandle`.
   - Depends on R3045 (the type census) and R3046 (types carry parameter
     expressions).
   - Model: Fable, Planned.
+
+- [ ] **R3064 Origins in parameter attributes are an encoded leaf**
+
+  `ParamKind::Origin` and `TyArg::Origin` cross `kgen.param_expr` as
+  postcard bytes (`Encoded<Origin>`), where upstream has the `lit` origin
+  attribute family (`#lit.static.origin`, `#lit.any.origin`,
+  `#lit.origin.set`, `#lit.origin.field`, …).
+  - Give each `origin::Origin` form its `lit` attribute, typed by
+    `!lit.origin` or `!lit.origin.set`, and replace the leaf in
+    `PayloadNode::Origin` and `PayloadTyArg::Origin`.
+  - Probe: `assets/ok/generator_binds_origin_binder.mojo` holds the
+    corpus's 4 `ParamKind::Origin` nodes (`dialect_census --tsv`).
+  - Probe: a `CtValue::FuncSymbol` argument that is a `TyArg::Origin`
+    takes the same leaf (`PayloadTyArg::Origin`).
+  - Depends on R3047 (the origin types).
+  - Model: Opus, Not Planned.
 
 - [ ] **R3048 MIR modules, functions, and declarations do not round-trip
   through Pliron**

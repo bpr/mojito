@@ -7,11 +7,18 @@ publish = false
 
 # LLVM-free: `pliron` alone, never `pliron-llvm`. Reached from the root only
 # through the optional `pliron-dialect` feature, so the default graph keeps
-# no Pliron (tests/backend_isolation_test.rs). Its other edges are
-# `mojito-types`, `mojito-checked`, and `mojito-mir`, each added by the slice
-# that first uses it (docs/notes/hlcf-dialect.md, decision 1).
+# no Pliron (tests/backend_isolation_test.rs). Each Mojito edge is added by
+# the slice that first uses it (docs/notes/hlcf-dialect.md, decision 1): the
+# parameter attribute (R3046) adds `mojito-types`, `mojito-ast` (`Dtype`),
+# `mojito-common` (the literals), and `serde` with `postcard` for the
+# interim type carrier; `mojito-checked` and `mojito-mir` come with R3048.
 [dependencies]
+mojito-ast = { path = "../mojito-ast" }
+mojito-common = { path = "../mojito-common" }
+mojito-types = { path = "../mojito-types" }
 pliron = "0.20.0"
+postcard.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true

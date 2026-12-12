@@ -5,8 +5,19 @@
 //! migration bridge `docs/architecture.md` admits as a second MIR operation
 //! set. Decisions and exit criteria: `docs/notes/hlcf-dialect.md`.
 //!
+//! Parameter expressions cross as one uniqued `kgen.param_expr` attribute
+//! ([`kgen::param`]); a MIR type inside one crosses as the interim
+//! `mojito.mir_ty` carrier ([`carrier`]) until each type kind has its own.
+//!
 //! The crate never depends on LLVM; the root reaches it only through the
 //! `pliron-dialect` feature.
+
+pub mod carrier;
+pub mod kgen;
+
+pub use pliron;
+
+mod spelled;
 
 use pliron::context::Context;
 use pliron::dialect::{Dialect, DialectName};
@@ -49,12 +60,12 @@ mod tests {
         parse_from_str(DialectName::parser(()), ctx, name).is_ok()
     }
 
+    /// A dialect owning a registered attribute or type (`kgen`, `mojito`)
+    /// is in every fresh context already; `register` adds the rest.
     #[test]
     fn register_adds_every_dialect() {
         let mut ctx = Context::new();
-        for name in DIALECTS {
-            assert!(!registered(&mut ctx, name), "{name} before register");
-        }
+        assert!(!registered(&mut ctx, HLCF), "{HLCF} before register");
         register(&mut ctx).unwrap();
         for name in DIALECTS {
             assert!(registered(&mut ctx, name), "{name} after register");

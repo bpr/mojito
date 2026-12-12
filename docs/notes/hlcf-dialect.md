@@ -35,11 +35,16 @@ migration stage lands (step 5 of `docs/pliron-future.md`).
 ## Decisions
 
 1. **An LLVM-free crate, `crates/mojito-dialect`.**
-   - Depends on `pliron = "0.20.0"`, `mojito-types`, `mojito-checked`, and
-     `mojito-mir`, and on nothing that needs LLVM. Each Mojito edge is
-     declared by the slice that first uses it, since Cargo warns about an
-     unused dependency: `mojito-types` with R3046, `mojito-mir` and
-     `mojito-checked` with R3048. The scaffold declares `pliron` alone.
+   - Depends on `pliron = "0.20.0"`, `mojito-common`, `mojito-ast`,
+     `mojito-types`, `mojito-checked`, and `mojito-mir`, and on nothing
+     that needs LLVM. Each Mojito edge is declared by the slice that first
+     uses it, since Cargo warns about an unused dependency. R3046 added
+     `mojito-types`, `mojito-ast` (`Dtype`), `mojito-common` (the literals),
+     and `serde` with `postcard` for the type carrier; `mojito-mir` and
+     `mojito-checked` come with R3048.
+   - Re-exports `pliron` (`mojito::dialect::pliron`), since its functions
+     take a Pliron `Context` and the root's `pliron-dialect` feature does
+     not enable the root's own optional `pliron` dependency.
    - Optional: the root reaches it only through the `pliron-dialect`
      feature, so `tests/backend_isolation_test.rs` keeps `pliron` out of the
      default graph.
@@ -105,7 +110,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 |---|---|---|
 | Scaffold | R3044 (landed 2026-12-11) | The crate, the `pliron-dialect` feature, `register` for the five empty dialects, and this note. |
 | Census | R3045 (landed 2026-12-11) | `examples/dialect_census.rs` over `elaborated_mir`: `MirInstr`/`MirTerm`, `TyKind`, `ParamKind`/`ParamOp`, `Const`, `Proj`, and declaration kinds per fixture; the SSA precondition; a greedy op-family order; the op-family entries filed from it. |
-| `kgen` parameter attribute | R3046 | A1's `params.rs` ported to today's `ParamKind`/`ParamOp`. |
+| `kgen` parameter attribute | R3046 (landed 2026-12-11) | A1's `params.rs` ported to today's `ParamKind`/`ParamOp` as `kgen.param_expr` (§Parameter attribute). |
 | Types | R3047 | A Pliron type per `TyKind`, named after upstream's (`!kgen.param`, `!pop.scalar`, `!lit.ref`). |
 | Module, functions, declarations | R3048 | Ops, locations from MIR spans, the closed-registry importer and exporter, and the round-trip driver, green on `benchmarks/compile/empty.mojo`. |
 | Region ops | R3049 | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime.if`, `hlcf.comptime.for`, `lit.try`, and their terminators. |
@@ -119,6 +124,7 @@ R3045 counted what `elaborated_mir` holds, with `examples/dialect_census.rs`:
 
 ```text
 cargo run --release --example dialect_census -- [--jobs N] [--tsv PATH] [PATH...]
+cargo run --release --features pliron-dialect --example dialect_census -- --params [...]
 ```
 
 It compiles every `.mojo` file under the paths (by default `assets/ok` and
@@ -177,6 +183,12 @@ gap to close: `call.method`, `closure.make`, `drop.reg`, `index.get`,
 `field.get` and `pointer.convert` are gaps only in part: one of their forms
 is an upstream op. `binary`, `unary`, `pop`, and `atomic` are one op per
 operator, named after the `pop` op each operator is.
+
+Two attribute-side forms are interim too (§Parameter attribute):
+
+- the `mojito.mir_ty` type carrier, which R3047 replaces kind by kind;
+- the encoded origin leaf of `ParamKind::Origin` and `TyArg::Origin`, where
+  upstream has the `lit` origin attributes (R3064).
 
 ### Greedy order
 
@@ -368,7 +380,7 @@ R3047 covers them. A nested type is counted at each level.
 
 ### Parameter expressions
 
-R3046 covers them.
+R3046 covers them (§Parameter attribute).
 
 | Kind | Occurrences | Fixtures |
 |---|---:|---:|
@@ -472,6 +484,55 @@ R3048 covers them.
 | `method (generic)` | 2686 | 868 |
 | `struct (generic)` | 1213 | 751 |
 | `trait` | 172 | 130 |
+
+## Parameter attribute
+
+R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
+
+1. **One uniqued attribute over one payload.** `ParamAttr` holds a
+   `ParamKey`, Pliron 0.20.0's `Uniqued<ParamPayload>`, since Pliron
+   attributes are boxed values, not uniqued as MLIR's are. Children are
+   keys, so equal subexpressions share one payload; constant values are
+   inline `PayloadValue` trees inside a uniqued constant node.
+   - Upstream has one `KGEN_ExprAttr` class per node kind. Each
+     `PayloadNode` variant keeps its `ParamKind` name and documents the
+     class it stands for. The classes arrive as their own attributes at
+     step 5, when the payload replaces `ParamKind`.
+   - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
+     Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
+2. **Identity is finer than `ParamExpr` equality.** A struct value's
+   spelling, a binder's name, a type's decorations, and a hole's token are
+   all kept, so the MIR text round trip (decision 6) keeps its bytes. Two
+   struct values equal by their fields but spelled apart are two keys.
+3. **Types cross as one interim carrier**, `mojito.mir_ty`
+   (`crates/mojito-dialect/src/carrier.rs`): a `Ty`'s postcard bytes,
+   printed as hex, hashed and compared by the bytes, and validated when
+   parsed. Binding owners are carried verbatim under
+   `origin::encoding_packaged_owners`, as MIR text spells them (`$v<n>`).
+   R3047 replaces the carrier kind by kind; the payload's type slots are
+   already `TypeHandle`s, so it does not change shape.
+4. **The meta-type is a payload enum** (`PayloadMeta`) until every
+   `MetaTy` has a Pliron type; then `ParamAttr` implements
+   `TypedAttrInterface`, as upstream's expression attribute is typed
+   (R3047).
+5. **Export rebuilds raw.** `ParamContext::decode` is upstream's builder
+   for its generated parser beside the canonicalizing one: it builds the
+   node as written, so nothing folds (A1 finding 7). An operator node must
+   be a fixed point of `ParamContext::rebuild`; export refuses one that is
+   not rather than give it another identity.
+6. **Origins are an encoded leaf** (`Encoded<Origin>`) until the `lit`
+   origin attributes land (R3064).
+7. **A generator constant's type is built over its value's own
+   parameters**, not re-owned as `Ty::generator` owns them, so the binders
+   its body names come back exactly.
+
+`dialect_census --params` round-trips every parameter expression the census
+visits, comparing the export by `==`, by display, and by its re-imported
+key. On 2026-12-11 all 2,162,802 root expressions of the 2085 counted
+fixtures came back exact, with no refusal: every root kind the corpus holds
+and every `ParamOp` it uses, the `rebuild` fixed point included. The
+crate's unit tests cover the rest: every `ParamKind` and `CtValue` form,
+key sharing, a cross-context clone, and print and parse.
 
 ## Verification per slice
 

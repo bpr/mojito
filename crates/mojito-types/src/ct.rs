@@ -786,12 +786,16 @@ impl GeneratorValue {
     /// type, a type-valued body yielding `AnyType`, as the pin types a type
     /// alias read unapplied (`__generator_type[T: Copyable] AnyType`).
     pub fn ty(&self) -> Ty {
-        let result = self
-            .body
+        Ty::generator(self.params.clone(), self.result())
+    }
+
+    /// The type the body yields: its value type, or `AnyType` for a
+    /// type-valued body.
+    pub fn result(&self) -> Ty {
+        self.body
             .meta()
             .value_ty()
-            .unwrap_or_else(|| TyKind::Trait(vec!["AnyType".to_string()]).into());
-        Ty::generator(self.params.clone(), result)
+            .unwrap_or_else(|| TyKind::Trait(vec!["AnyType".to_string()]).into())
     }
 }
 

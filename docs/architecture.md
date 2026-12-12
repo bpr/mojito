@@ -42,7 +42,8 @@ CLI prints before a run's output or at compile time and an executable never
 prints), and `mojito-comptime` sits above the
 checker because it elaborates the program the check consumes. `mojito-dialect`
 (feature `pliron-dialect`) sits directly above `mojito-mir` and may depend
-on `mojito-types`, `mojito-checked`, and `mojito-mir` alone: it holds the Pliron
+on `mojito-common`, `mojito-ast`, `mojito-types`, `mojito-checked`, and
+`mojito-mir` alone: it holds the Pliron
 dialects shaped like upstream's `hlcf`, `kgen`, `lit`, and `pop`, the step 2
 shadow of [`docs/pliron-future.md`](pliron-future.md), and needs `pliron`
 but never LLVM, so nothing in the pipeline reaches it

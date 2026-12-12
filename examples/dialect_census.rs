@@ -16,6 +16,13 @@
 //! ops R3049 covers, which family completes the most fixtures next.
 //! `--tsv` writes the per-fixture counts, one `fixture category kind count`
 //! row each.
+//!
+//! `--params`, in a build with the `pliron-dialect` feature, also imports
+//! every parameter expression the census visits into a fresh Pliron context
+//! as a `kgen.param_expr` attribute, exports it back, and counts each root
+//! kind as `ok`, `refused` (import or export failed), or `mismatch` (the
+//! export differs from the original by equality, display, or its
+//! re-imported key).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -24,7 +31,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use mojito::Compiler;
 use mojito::mir::text::{instruction_mnemonic, terminator_mnemonic};
@@ -206,6 +213,9 @@ const CATEGORIES: &[(&str, &str)] = &[
     ("decl", "Declarations"),
 ];
 
+/// Whether `--params` asked for the parameter attribute round trip.
+static PROBE_PARAMS: AtomicBool = AtomicBool::new(false);
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -224,6 +234,10 @@ struct Census {
     violations: Vec<Violation>,
     functions: usize,
     invariant_errors: usize,
+    /// The root parameter expressions visited, kept for `--params`.
+    param_roots: Vec<ParamExpr>,
+    /// The first failures of the `--params` round trip.
+    param_failures: Vec<String>,
 }
 
 impl Census {
@@ -266,6 +280,10 @@ fn run() -> Result<(), String> {
                     .ok_or("--jobs takes a number")?;
             }
             "--tsv" => tsv = Some(PathBuf::from(rest.next().ok_or("--tsv takes a path")?)),
+            "--params" if cfg!(feature = "pliron-dialect") => {
+                PROBE_PARAMS.store(true, Ordering::Relaxed);
+            }
+            "--params" => return Err("--params needs the `pliron-dialect` feature".into()),
             path => roots.push(PathBuf::from(path)),
         }
     }
@@ -337,7 +355,11 @@ fn census_path(path: &Path) -> Outcome {
     let counted = catch_unwind(AssertUnwindSafe(|| {
         Compiler::default()
             .compile_path(path)
-            .map(|compiled| census_program(compiled.elaborated_mir()))
+            .map(|compiled| {
+                let mut census = census_program(compiled.elaborated_mir());
+                round_trip_params(&mut census);
+                census
+            })
             .map_err(|error| error.to_string())
     }));
     match counted {
@@ -623,6 +645,9 @@ fn census_address_space(slot: &AddressSpaceSlot, census: &mut Census) {
 }
 
 fn census_param(expr: &ParamExpr, census: &mut Census) {
+    if PROBE_PARAMS.load(Ordering::Relaxed) {
+        census.param_roots.push(expr.clone());
+    }
     expr.visit(&mut |node| {
         census.add("param", variant_name(node.kind()));
         if let ParamKind::Op { op, .. } = node.kind() {
@@ -871,6 +896,9 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
     }
     greedy_table(&mut text, &counted);
     violation_table(&mut text, &counted);
+    if PROBE_PARAMS.load(Ordering::Relaxed) {
+        round_trip_table(&mut text, &counted);
+    }
     text
 }
 
@@ -1065,4 +1093,81 @@ fn violation_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
         );
     }
     text.push('\n');
+}
+
+/// Import each root parameter expression as a `kgen.param_expr` attribute
+/// and export it back, counting the outcome by the root's kind.
+#[cfg(feature = "pliron-dialect")]
+fn round_trip_params(census: &mut Census) {
+    use mojito::dialect::kgen::param::{export_param, import_param};
+    use mojito::param_expr::ParamContext;
+
+    let roots = std::mem::take(&mut census.param_roots);
+    if roots.is_empty() {
+        return;
+    }
+    let mut ctx = mojito::dialect::pliron::context::Context::new();
+    if let Err(error) = mojito::dialect::register(&mut ctx) {
+        census.param_failures.push(format!("register: {error}"));
+        return;
+    }
+    let params = ParamContext::detached();
+    for expr in roots {
+        let kind = variant_name(expr.kind());
+        // The re-import's key is exact identity: finer than `==`, it keeps
+        // spellings, binder names, and type decorations apart.
+        let outcome = import_param(&ctx, &expr)
+            .and_then(|attr| Ok((export_param(&ctx, &params, &attr)?, attr)))
+            .and_then(|(exported, attr)| Ok((attr, import_param(&ctx, &exported)?, exported)))
+            .map_err(|error| format!("`{expr}`: {}", error.err))
+            .and_then(|(attr, again, exported)| {
+                if exported == expr && exported.to_string() == expr.to_string() && again == attr {
+                    Ok(())
+                } else {
+                    Err(format!("`{expr}` exported as `{exported}`"))
+                }
+            });
+        let label = match &outcome {
+            Ok(()) => "ok",
+            Err(message) if message.contains(" exported as ") => "mismatch",
+            Err(_) => "refused",
+        };
+        census.add("param_round_trip", format!("{label}: {kind}"));
+        if let Err(message) = outcome
+            && census.param_failures.len() < 3
+        {
+            census
+                .param_failures
+                .push(format!("{label} {kind}: {message}"));
+        }
+    }
+}
+
+#[cfg(not(feature = "pliron-dialect"))]
+fn round_trip_params(_: &mut Census) {}
+
+fn round_trip_table(text: &mut String, counted: &[(&PathBuf, &Census)]) {
+    let mut rows: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (_, census) in counted {
+        for ((category, kind), count) in &census.counts {
+            if *category == "param_round_trip" {
+                let row = rows.entry(kind.as_str()).or_default();
+                row.0 += count;
+                row.1 += 1;
+            }
+        }
+    }
+    let _ = writeln!(
+        text,
+        "## Parameter attribute round trip\n\n| Outcome: root kind | Roots | Fixtures |\n|---|---:|---:|"
+    );
+    for (kind, (count, fixtures)) in rows {
+        let _ = writeln!(text, "| {kind} | {count} | {fixtures} |");
+    }
+    text.push('\n');
+    for (path, census) in counted {
+        for failure in &census.param_failures {
+            let _ = writeln!(text, "- `{}`: {}", path.display(), first_line(failure));
+        }
+    }
 }

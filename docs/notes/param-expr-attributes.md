@@ -22,7 +22,7 @@ has a checked meta-type and is built by a canonicalizing constructor on a
 
 | Kind | Meta-type | Contract |
 |---|---|---|
-| `Constant(CtValue)` | from the value | Closed: no free parameter in the value, its type, or below it. All sixteen concrete `CtValue` forms project here. |
+| `Constant(CtValue)` | from the value | Closed: no free parameter in the value, its type, or below it. All thirty `CtValue` forms project here. |
 | `DeclRef(ParamRef)` | the declaration's | A declared parameter of an enclosing declaration. Identity is `ParamId { owner, slot }`; the spelling is diagnostic metadata. |
 | `IndexRef { depth, index }` | the slot's | Slot `index` of the signature binder `depth` levels out. |
 | `Op { op, operands }` | checked per opcode | A primitive in canonical form. |
@@ -377,14 +377,18 @@ nothing that chooses. 1.0 forms in a 1.1 artifact are errors.
 
 ## Re-homing into a parametric dialect
 
-Payloads and canonicalization are independent of storage, so the later move is
-a re-homing, not a redesign:
+Payloads and canonicalization are independent of storage, so the move is a
+re-homing, not a redesign. R3046 landed its attribute half,
+`kgen.param_expr` in `crates/mojito-dialect` (`docs/notes/hlcf-dialect.md`
+§Parameter attribute):
 
 | Here | Parametric dialect |
 |---|---|
-| `ParamKind` payloads | `#[pliron_attr]` wrapper types holding a `UniquedKey<ParamExprPayload>` and delegating access and printing to the payload. |
-| `ParamContext::intern` | `uniqued_any::save(ctx, payload)` after canonical construction. |
-| `MetaTy` | The dialect's scalar/meta types; `TypedAttrInterface::get_type`. |
+| `ParamKind` payloads | `kgen::param::ParamAttr`, a `#[pliron_attr]` over a `Uniqued<ParamPayload>` (Pliron 0.20.0's key plus `save`/`get`), one `PayloadNode` variant per kind, children keys. Identity is finer than `ParamExpr` equality: spellings, binder names, and type decorations are kept. |
+| `ParamContext::intern` | `Uniqued::new(ctx, payload)` on import, which saves the node as it is. |
+| raw construction | `ParamContext::decode`, the exporter's raw builder, as upstream's generated parser has one beside the canonicalizing builder; an exported operator must be a `rebuild` fixed point. |
+| `Ty` inside a payload | A `TypeHandle`, today the interim `mojito.mir_ty` carrier of the type's encoding, replaced kind by kind by R3047. |
+| `MetaTy` | `PayloadMeta` today; the dialect's scalar/meta types and `TypedAttrInterface::get_type` once R3047 types every meta-type. |
 | `DependentType::Parameter` | The equivalent of `!kgen.param<expr>`, folded away when it becomes a type constant. |
 | `ParamConstraint` | A constraint attribute plus separate location/message metadata. |
 | folding, ordering, replacement, query descriptors | Unchanged pure Rust. |

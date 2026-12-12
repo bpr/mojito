@@ -4095,6 +4095,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- Parameter expressions import into and export from a uniqued Pliron
+  attribute, `kgen.param_expr`, in `mojito-dialect`: one payload node per
+  `ParamKind`, one value form per `CtValue`, children shared by key, and a
+  type inside one carried by the interim `mojito.mir_ty` type. Export
+  rebuilds each node as written through the new raw builder
+  `ParamContext::decode`, so nothing folds and spellings, binder names,
+  and decorations survive. `dialect_census --params` round-trips all
+  2,162,802 root expressions of the corpus exactly (R3046).
+
 - `examples/dialect_census.rs` counts the MIR forms
   `CompiledProgram::elaborated_mir` holds over `assets/ok` and the compile
   benchmarks: instructions, terminators, types, parameter expressions,

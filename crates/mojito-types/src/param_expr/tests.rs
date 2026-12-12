@@ -2239,3 +2239,22 @@ fn unsolved_slots_of_one_meta_type_are_one_node() {
     assert_ne!(unsolved, own);
     assert!(!unsolved.leaves_open(&ParamId::new("S", 0)));
 }
+
+/// The raw decoder rebuilds a canonical node from its own meta-type and
+/// kind without re-canonicalizing: equal, and spelled alike, even where
+/// identity leaves the spelling out.
+#[test]
+fn decode_rebuilds_the_interned_node() {
+    let context = ParamContext::new();
+    let n = int_param(&context, "f", 0, "n");
+    let sum = infix(&context, InfixOp::Add, &n, &literal(&context, 1));
+    let point = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
+    let zero = context.constant(CtValue::Int(0)).expect("constant");
+    let spelling = context.apply("L.__init__$2", &[n.clone(), zero], point);
+    let value = context.struct_value(&[("v".to_string(), n)], &spelling);
+    for expr in [sum, value] {
+        let decoded = context.decode(expr.meta().clone(), expr.kind().clone());
+        assert_eq!(decoded, expr);
+        assert_eq!(decoded.to_string(), expr.to_string());
+    }
+}

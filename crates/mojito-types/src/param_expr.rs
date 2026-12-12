@@ -1885,6 +1885,15 @@ impl ParamContext {
         self.make(meta, ParamKind::Unsolved)
     }
 
+    /// The node `meta` and `kind` encode, built as written and interned: the
+    /// in-memory twin of `ParamExpr`'s `Deserialize`, and upstream's raw
+    /// attribute builder beside its canonicalizing one. Only a decoder of an
+    /// encoding a canonical constructor wrote may call it; it checks and
+    /// folds nothing.
+    pub fn decode(&self, meta: MetaTy, kind: ParamKind) -> ParamExpr {
+        self.make(meta, kind)
+    }
+
     /// The `Bool` constant.
     pub fn boolean(&self, value: bool) -> ParamExpr {
         self.make(MetaTy::bool(), ParamKind::Constant(CtValue::Bool(value)))
