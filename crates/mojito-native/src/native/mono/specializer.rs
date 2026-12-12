@@ -1302,7 +1302,6 @@ impl<'a> Specializer<'a> {
         if let Some(operands) = undefined_operands {
             shed_dropped_operand_types(&mut function, &operands);
         }
-        retire_forwarded_packs(&mut function);
         erase_folded_generic_callees(&mut function);
 
         let mut owned_pack = None;

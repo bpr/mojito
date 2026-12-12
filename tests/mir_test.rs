@@ -1219,12 +1219,31 @@ def main():
     let mojito::mir::Const::Param(condition) = condition else {
         panic!("the condition's value is its expression: {condition:?}");
     };
+    // The call carries the bracket argument as its instantiated argument
+    // alone, as `kgen.call`'s callee attribute does: its slot holds no
+    // register and no expression.
     let argument = nested_instructions(&f.body)
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::Call { param_arg_regs, .. } => param_arg_regs
-                .first()
-                .and_then(|argument| argument.expr.clone()),
+            MirInstr::Call {
+                func,
+                param_arg_regs,
+                instantiated_args,
+                ..
+            } if func.0.ends_with("flag") => {
+                assert!(
+                    param_arg_regs
+                        .iter()
+                        .all(|slot| slot.value.is_none() && slot.expr.is_none()),
+                    "{param_arg_regs:?}"
+                );
+                instantiated_args
+                    .first()
+                    .and_then(|argument| match argument {
+                        mojito::types::TyArg::Val(expr) => Some(expr.clone()),
+                        _ => None,
+                    })
+            }
             _ => None,
         })
         .expect("the bracket argument's expression");
@@ -8399,7 +8418,7 @@ fn closed_aggregate_parameter_argument_has_no_runtime_form() {
     assert!(!main.body.instrs.iter().any(
         |instruction| matches!(instruction, MirInstr::Call { func, .. } if func.0 == "Tuple" || func.0 == "Q")
     ));
-    let arguments = main
+    let (slots, arguments) = main
         .body
         .instrs
         .iter()
@@ -8407,12 +8426,20 @@ fn closed_aggregate_parameter_argument_has_no_runtime_form() {
             MirInstr::Call {
                 func,
                 param_arg_regs,
+                instantiated_args,
                 ..
-            } if func.0 == "tup" => Some(param_arg_regs),
+            } if func.0 == "tup" => Some((param_arg_regs, instantiated_args)),
             _ => None,
         })
         .expect("tup call");
-    assert!(matches!(arguments.as_slice(), [argument] if argument.expr.is_some()));
+    assert!(
+        matches!(slots.as_slice(), [slot] if slot.value.is_none() && slot.expr.is_none()),
+        "{slots:?}"
+    );
+    assert!(
+        matches!(arguments.as_slice(), [argument] if argument.as_residual().is_some()),
+        "{arguments:?}"
+    );
 }
 
 #[test]

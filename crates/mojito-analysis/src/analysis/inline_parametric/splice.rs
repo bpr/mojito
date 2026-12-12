@@ -79,13 +79,12 @@
 //! whose callee raises where the caller has no error storage to bind it to.
 
 use super::{
-    Admission, Arguments, COMPTIME_FOR_ITERATIONS, CallableArgument, Callees, LIFETIME_END_COST,
-    LIFETIME_START_COST, OWNED_TEMPORARY_COST, Owner, PACK_ELEMENTS_COST, PlacedRegion,
-    RAISES_COST, RAISING_CALL_COST, ReturnExit, Returned, TRY_COST, VARIADIC_LIST_COST,
-    VARIADIC_PACK_COST, carried_values, extend_source_locations, instantiated,
-    merge_callee_removals, owner_instance, peel_refs, record_lowered_callees, reduced_generator,
-    references_and_returns, result_of, retype_reference_results, scoped_declaration, splice_region,
-    structured_back_edges,
+    Admission, Arguments, COMPTIME_FOR_ITERATIONS, Callees, LIFETIME_END_COST, LIFETIME_START_COST,
+    OWNED_TEMPORARY_COST, Owner, PACK_ELEMENTS_COST, PlacedRegion, RAISES_COST, RAISING_CALL_COST,
+    ReturnExit, Returned, TRY_COST, VARIADIC_LIST_COST, VARIADIC_PACK_COST, carried_values,
+    extend_source_locations, instantiated, merge_callee_removals, owner_instance, peel_refs,
+    record_lowered_callees, reduced_generator, references_and_returns, result_of,
+    retype_reference_results, scoped_declaration, splice_region, structured_back_edges,
 };
 use mojito_ast::ast::{ArgConvention, PrefixOp};
 use mojito_checked::checked::ComptimeSequence;
@@ -95,13 +94,12 @@ use mojito_mir::mir::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor, w
 use mojito_mir::mir::{
     Const, ErrorSlot, FreshSplice, FuncRef, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirParamArg, MirTerm, ParameterBinding, Proj, Reg, TryLabel,
-    callable_targets, count_register_reads, erase_removed_operands, fresh_register,
-    instruction_regions, instruction_regions_mut, instruction_regs_mut, owned_operands,
-    parameter_bindings, passes_receiver, removed_call_operands, subscript_read_call,
-    subscript_store_call, terminator_regs, terminator_regs_mut,
+    count_register_reads, erase_removed_operands, fresh_register, instruction_regions,
+    instruction_regions_mut, instruction_regs_mut, owned_operands, parameter_bindings,
+    passes_receiver, removed_call_operands, subscript_read_call, subscript_store_call,
+    terminator_regs, terminator_regs_mut,
 };
 use mojito_types::param_expr::{ParamError, ParamExpr, ParamId, ParamRef};
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ArraySize, FieldIndex, LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex,
     erase_origins, is_operand_verification_message, is_symbolic, mentions, referenced_binders,
@@ -179,8 +177,6 @@ pub(super) fn inline_call(
 /// before the walk takes the body out of the function.
 #[derive(Default)]
 pub(super) struct CallerBody {
-    /// The function each register statically holds ([`callable_targets`]).
-    callables: HashMap<u32, (SymbolRef, bool)>,
     /// The function each register holding a capture-free closure the
     /// caller makes calls ([`ClosureWalk`]).
     closures: HashMap<u32, String>,
@@ -212,7 +208,6 @@ impl CallerBody {
         let mut closures = made;
         closures.extend(loaded);
         Self {
-            callables: callable_targets(function),
             closures,
             conversions,
         }
@@ -244,7 +239,7 @@ fn inline_direct_call(
         raises,
         args,
         capture_accesses,
-        param_arg_regs,
+        param_arg_regs: _,
         receiver: None,
         instantiated_args,
         spread: _,
@@ -277,9 +272,9 @@ fn inline_direct_call(
         return None;
     }
     let callee = instance(
-        (function, facts),
+        function,
         (name, generator, declaration, full_declaration),
-        (*dest, args, param_arg_regs, instantiated_args),
+        (*dest, args, instantiated_args),
         (declarations, admission, caller),
     )?;
     let dropped = removed_call_operands(full_declaration, removed, args.len());
@@ -886,21 +881,20 @@ fn caller_instances<'c>(
 /// `generator`, the lowered body of `name` so declared (`full` before
 /// its removed arguments went, whose receiver the call passes), with its
 /// compile-time parameters bound at the call defining `dest` and passing
-/// `args`, `param_arg_regs`, and `compile_time` in `function`, whose
-/// whole body says `facts`, made in
+/// `args` and `compile_time` in `function`, made in
 /// `caller` by a pass admitting callees by `admission` ([`instantiated`]):
 /// its own to the call's arguments, and its struct's to the type of the
 /// receiver or of the constructed value. The generator itself when it
 /// declares none; `None` when the binding keeps the call.
 fn instance<'c>(
-    (function, facts): (&MirFunction, &CallerBody),
+    function: &MirFunction,
     (name, generator, declaration, full): (
         &str,
         &'c MirFunction,
         &MirFunctionDeclaration,
         &MirFunctionDeclaration,
     ),
-    (dest, args, param_arg_regs, compile_time): (Reg, &[Reg], &[MirParamArg], &[TyArg]),
+    (dest, args, compile_time): (Reg, &[Reg], &[TyArg]),
     (declarations, admission, caller): (&MirDeclarations, Admission, &str),
 ) -> Option<Cow<'c, MirFunction>> {
     let owner_ty = if passes_receiver(full) {
@@ -924,28 +918,11 @@ fn instance<'c>(
             Some(Some(Owner::Unbound)) | None => None,
             Some(None) => return None,
         };
-    let callables: Vec<Option<CallableArgument>> = declaration
-        .argument_binders()
-        .map(|decl| {
-            let keyword = mojito_ast::call::CompileTimeParam::keyword(decl);
-            let value = param_arg_regs
-                .iter()
-                .find(|argument| argument.name.as_deref() == Some(keyword))?
-                .value?;
-            match facts.callables.get(&value.0)? {
-                (target, true) => Some(CallableArgument::Function(target.to_string())),
-                (_, false) => None,
-            }
-        })
-        .collect();
     instantiated(
         generator,
         declaration,
         owner.as_ref(),
-        &Arguments {
-            compile_time,
-            callables: &callables,
-        },
+        &Arguments { compile_time },
         (declarations, caller),
     )
 }

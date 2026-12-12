@@ -282,8 +282,7 @@ generators hold more (§Module and functions):
 - **Calls** (§Calls). `mojito.call_method`, a method call by name, where
   upstream calls the resolved method's symbol (R3086) or a witness
   through `kgen.call_param` (R3087); `mojito.call`'s receiver type and
-  spread position, and each call op's trailing compile-time registers
-  (R2327); an `out` argument returned as the call's value, where upstream
+  spread position; an `out` argument returned as the call's value, where upstream
   passes its `byref_result` address (R3084); a `kgen.call` callee typed
   by its declaration rather than its instantiation (R3085);
   `mojito.call_indirect`'s binding of a generic callable, which upstream
@@ -1111,9 +1110,10 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
 - **Operands**, in order: the callee value of `kgen.call_indirect` or
   the receiver of `mojito.call_method`; the arguments; the error slot's
   address when the call raises, where upstream passes the callee's
-  `__error__`; then the run-time register of each compile-time argument
-  that holds one. `mojito.call`'s `param_args` (and the other gaps') says
-  which arguments hold one.
+  `__error__`. A call's compile-time arguments are attributes alone, as
+  `kgen.call`'s are: each call op refuses a `param_args` entry that holds
+  a run-time register (`verify_attribute_arguments`). Only a subscript op
+  (§Subscripts) still trails its compile-time index's register.
 - **Results.** The raise flag first when the call raises, then the
   value, as upstream's throwing call returns its "did throw" flag first
   (`emitCallControlFlow`). The error type is not carried: export reads it
@@ -1288,6 +1288,16 @@ passes on 2,068 of the 2085 counted fixtures, up from 2,055. The other
 17 read a register no instruction defines (11, R1263) or fail P2 on a
 kept compile-time register (6, R2327). `tests/dialect_test.rs`
 round-trips a closed list and a symbolic one whole through `Compiler`.
+
+Later on 2026-12-12, with a call's compile-time arguments attributes
+alone (R2327: no call slot holds a run-time register, and the call ops
+and `mojito.type_construct` refuse one), `dialect_census --calls`
+round-tripped all 18,186 bodies exactly, and the whole-program round
+trip (`dialect_census --round-trip`) passes on 2,074 of the 2,085
+counted fixtures, up from 2,068. The other 11 read a register no
+instruction defines (R1263). The census counts no compile-time register
+on a call; 5 remain on `index.get`s in 2 fixtures, a subscript's
+compile-time index (R3099).
 
 ## Memory
 
@@ -1823,8 +1833,9 @@ checker selected, so both constructions are gaps.
   as a gap where upstream's message is a `!kgen.string` (R3098). Its
   `Const` form rides in `mojito_message_form` (R3093).
 - **Operands.** A `mojito.type_construct`'s are its keyword arguments in
-  order, then a pack element's run-time register when it holds one, as a
-  call's compile-time registers trail its arguments.
+  order. A pack element names its index by its expression alone, and the
+  op refuses an element holding a run-time register, as a call's
+  compile-time arguments are attributes.
 - **Effects.** A rebind is pure and dead when unread. An assertion fails
   the instance, and a construction runs an initializer, so each is kept.
 

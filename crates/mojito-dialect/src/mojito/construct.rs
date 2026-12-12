@@ -10,8 +10,8 @@
 //! - `mojito.type_construct` ([`TypeConstructOp`]) is `type.construct`,
 //!   its binder, keywords, and pack element the `mojito_type_construct`
 //!   attribute ([`TypeConstructAttr`]), its operands the keyword arguments
-//!   in order, then the element's run-time register when it holds one, as
-//!   a call's compile-time registers trail its arguments;
+//!   in order; a pack element's index is its expression alone, as a call's
+//!   compile-time arguments are attributes;
 //! - `mojito.type_construct_expr` ([`TypeConstructExprOp`]) is
 //!   `type.construct_expr`, its type the `type` attribute.
 //!
@@ -57,8 +57,7 @@ pliron::dict_key!(
 /// - `keywords`: the selected initializer's keyword, one per keyword
 ///   argument operand (`T(copy=x)`).
 /// - `element`: for `Ts[i]()`, the compile-time argument naming the pack
-///   element, whose run-time register, when it holds one, is the op's
-///   last operand.
+///   element by its index's expression; it holds no run-time register.
 #[pliron_attr(
     name = "mojito.type_construct",
     format = "`<` $param `, [` vec($keywords, CharSpace(`,`)) `], ` $element `>`",
@@ -125,8 +124,8 @@ impl SideEffects for TypeConstructOp {
 }
 
 /// TC1 to TC5, MIR's `type.construct` rules: the op carries its
-/// attribute and passes one operand per keyword and the element's
-/// register; an element construction names its index, passes no keyword,
+/// attribute and passes one operand per keyword; an element construction
+/// names its index by its expression alone, passes no keyword,
 /// and yields a pack element's dependent type; any other yields its
 /// binder's `kgen.param` or a struct.
 impl Verify for TypeConstructOp {
@@ -141,25 +140,32 @@ impl Verify for TypeConstructOp {
             OptionalElement::Some(element) => Some(element),
             OptionalElement::Absent => None,
         };
-        let expected = attr.keywords.len() + usize::from(element.is_some_and(|e| e.value));
+        if element.is_some_and(|element| element.value) {
+            return verify_err!(
+                self.loc(ctx),
+                "`mojito.type_construct` of a pack element holds a run-time index register"
+            );
+        }
+        let expected = attr.keywords.len();
         let found = self.get_operation().deref(ctx).get_num_operands();
         if found != expected {
             return verify_err!(
                 self.loc(ctx),
-                "`mojito.type_construct` expected {expected} operands, one per keyword and the element's register, but got {found}"
+                "`mojito.type_construct` expected {expected} operands, one per keyword, but got {found}"
             );
         }
         let param = attr.param.reference()?;
         let result = self.result_type(ctx);
         let ty = export_type(ctx, &ParamContext::detached(), result)?;
         if let Some(element) = element {
-            if !element.value && matches!(element.expr, super::call::OptionalParam::Absent) {
+            if matches!(element.expr, super::call::OptionalParam::Absent) {
                 return verify_err!(
                     self.loc(ctx),
                     "`mojito.type_construct` of an element of `{}` names no index",
                     param.name
                 );
             }
+
             if !attr.keywords.is_empty() {
                 return verify_err!(
                     self.loc(ctx),

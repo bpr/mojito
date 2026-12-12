@@ -4,9 +4,9 @@
 //! [`CallAttr`] rides on a `kgen.call`, [`CallIndirectAttr`] on a
 //! `kgen.call_indirect`, and [`MethodCallAttr`] on a `mojito.call_method`
 //! ([`crate::kgen::call`] lays out their operands). Each holds the call's
-//! compile-time arguments as [`PayloadParamArg`]s; an argument whose
-//! `value` is set holds a run-time register, one of the call's trailing
-//! operands.
+//! compile-time arguments as [`PayloadParamArg`]s, none holding a run-time
+//! register; a subscript's index, whose `value` is set, holds one of the
+//! op's trailing operands.
 //!
 //! Upstream calls a declared method by its symbol (`kgen.call`, the
 //! receiver first) and a requirement through a trait bound with
@@ -33,7 +33,7 @@ use mojito_types::symbol_ref::SymbolRef;
 
 use super::OptionalName;
 use crate::hlcf::ops::new_op;
-use crate::kgen::call::{RaiseEdgeInterface, registers_held};
+use crate::kgen::call::{RaiseEdgeInterface, registers_held, verify_attribute_arguments};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::{ParamKey, export_key, import_key};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
@@ -311,6 +311,7 @@ impl Verify for CallMethodOp {
                 "`mojito.call_method` carries its `mojito_method_call`"
             );
         };
+        verify_attribute_arguments(ctx, self, &gap.method, &gap.param_args)?;
         if read::<GeneratorType>(ctx, gap.param_decls).is_none() {
             return verify_err!(
                 self.loc(ctx),

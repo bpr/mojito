@@ -1524,19 +1524,20 @@ pub struct Reg(pub u32);
 /// consumer binds an argument again: `name` is the declaration's (each
 /// element of a pack names the pack, an origin argument its origin
 /// binder), `None` for an argument the check bound to no declaration.
-/// `value` is absent for a type argument, a folded one, and an origin
-/// argument, which is erased.
+/// A call's compile-time argument has no run-time form: its
+/// `instantiated_args` carry the value, as `kgen.call`'s callee attribute
+/// does, so a call's slot holds neither `value` nor `expr`, and a pack
+/// element's holds its index's `expr` alone.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MirParamArg {
     pub name: Option<String>,
-    /// The argument's run-time register; absent for an erased origin
-    /// argument, for a type argument, and for a closed value the call's
-    /// `instantiated_args` carry.
+    /// A subscript's compile-time index register, which is also the
+    /// subscript's index operand; absent at every other site.
     pub value: Option<Reg>,
-    /// A value argument built from the enclosing declaration's value binders
-    /// (`successor[n, 1 + n]()`, `below[Self.n, k]()`), as the expression
-    /// over them that monomorphization evaluates under the caller instance's
-    /// bindings. `value` still carries the runtime register the VM reads.
+    /// The expression a pack element's index (`Ts[i]()`) or a subscript's
+    /// index register denotes over the enclosing declaration's binders,
+    /// which the elaborator evaluates under the caller instance's
+    /// bindings.
     pub expr: Option<mojito_types::param_expr::ParamExpr>,
 }
 
@@ -2249,9 +2250,8 @@ pub enum MirInstr {
         /// initializer borrows.
         kwargs: Vec<(String, Reg)>,
         /// `Ts[i]()`: `param` is a type pack and this argument the index of
-        /// the element constructed, as `Call::param_arg_regs` carries one —
-        /// `value` the register the erased VM reads, `expr` the expression
-        /// the elaborator evaluates.
+        /// the element constructed, its `expr` the expression the
+        /// elaborator evaluates; it holds no register.
         element: Option<MirParamArg>,
     },
     /// Construct the type a compile-time parameter expression denotes,

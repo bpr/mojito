@@ -2320,6 +2320,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A call's compile-time arguments are attributes alone, as `kgen.call`'s
+  callee carries every parameter: a bracket argument over the caller's
+  binders (`twice[k]()`, `twice[k + 1]()`), one an `@implicit`
+  constructor converted (`dbl[4](x)` over `w: SIMDLength`), and a value
+  pack spread whole (`total[*mask]()`) no longer keep a run-time register
+  beside the call's instantiated argument, on `call`, `call.method`, and
+  `call.indirect` alike, and a pack element's construction (`Ts[k]()`)
+  names its index by its expression alone. The MIR verifier rejects a
+  call slot holding a register, a trait-dispatch call's included, and the
+  elaborator binds a forwarded pack from the instantiated list. The
+  dialect's call ops and `mojito.type_construct` refuse one too, so the
+  P2 failures of a kept register typed by its callee's parameter are
+  gone. Only a subscript's compile-time index still keeps a register
+  (R3099). No program's output changes (R2327).
 - A list display at a `List` type is checked as its literal
   constructor's call, `List[T](a, b, __list_literal__=None)`, through
   ordinary overload resolution, as upstream's parser emits it, instead of

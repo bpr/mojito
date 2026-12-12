@@ -580,13 +580,13 @@ pub(super) fn verify_subscript_call(
 /// origin binder and is erased; `instantiated`, when the call carries it,
 /// holds a value for every declared parameter, origins included, as
 /// upstream's call does. A
-/// type argument occupies a slot but has no register, while every supplied
-/// value argument must carry a register compatible with its declared checked
-/// type.
-/// A value slot's register is absent only where the call's `instantiated`
-/// arguments carry the closed value it was folded to, and a value parameter
-/// the call leaves to inference has no slot at all: the call carries each
-/// value as compile-time data, as Mojo's carries a parameter attribute.
+/// type argument occupies a slot but has no register. A value slot with
+/// no register is one the call's `instantiated` arguments hold, as Mojo's
+/// call carries every parameter as an attribute; a call's slots hold no
+/// register at all (`verify_call_instruction`), and only a subscript's
+/// compile-time index keeps one, which must be compatible with its
+/// declared checked type. A value parameter the call leaves to inference
+/// has no slot at all.
 /// Each supplied value is checked against its declared type closed under
 /// the call's `instantiated` arguments and the receiver struct's `owner`
 /// arguments (`h: def(SIMD[d, 2])` at `d = DType.int32`), as the pin
@@ -659,11 +659,9 @@ pub(super) fn verify_param_arguments(
                 ));
             }
             (mojito_types::types::ParamDecl::Value { name, .. }, None) => {
-                if !instantiated_at(index)
-                    .is_some_and(mojito_types::types::TyArg::is_parameter_attribute)
-                {
+                if instantiated_at(index).is_none() {
                     errors.push(format!(
-                        "{prefix}: value parameter '{name}' has no runtime register"
+                        "{prefix}: value parameter '{name}' has no instantiated argument"
                     ));
                 }
             }

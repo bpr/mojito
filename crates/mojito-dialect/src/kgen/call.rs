@@ -10,10 +10,13 @@
 //!   `mojito.call_method` ([`crate::mojito::call`]);
 //! - the arguments;
 //! - the error slot's address when it raises, where upstream passes the
-//!   callee's `__error__`;
-//! - the run-time register of each compile-time argument that holds one, a
-//!   trailing segment upstream has no form of (`mojito.call`'s
-//!   `param_args` say which).
+//!   callee's `__error__`.
+//!
+//! A call's compile-time arguments are attributes alone, its callee's
+//! ([`verify_attribute_arguments`]). The subscript ops
+//! ([`crate::mojito::subscript`]) share this layout and still trail it
+//! with the run-time register of their compile-time index, a segment
+//! upstream has no form of (their `param_args` say which).
 //!
 //! [`RaiseEdgeInterface`] splits the operands so and checks the raise
 //! edge: the error region MIR's `verify_error_region` requires after a
@@ -296,13 +299,7 @@ impl Verify for CallOp {
         let Some(gap) = self.gap(ctx) else {
             return verify_err!(self.loc(ctx), "`kgen.call` carries its `mojito_call`");
         };
-        if generator.inputs.is_empty() && registers_held(&gap.param_args) != 0 {
-            return verify_err!(
-                self.loc(ctx),
-                "`kgen.call` of `{}` is a nongeneric call carrying a compile-time value argument",
-                callee.symbol
-            );
-        }
+        verify_attribute_arguments(ctx, self, &callee.symbol, &gap.param_args)?;
         verify_spread(self, ctx, spread_position(&gap.spread))
     }
 }
@@ -379,6 +376,7 @@ impl Verify for CallIndirectOp {
                 "`kgen.call_indirect` carries its `mojito_call_indirect`"
             );
         };
+        verify_attribute_arguments(ctx, self, "kgen.call_indirect", &gap.param_args)?;
         let Some(declared) = read::<GeneratorType>(ctx, gap.param_decls) else {
             return verify_err!(
                 self.loc(ctx),
@@ -489,6 +487,24 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp) -> Result<()> {
 /// How many of `param_args` hold a run-time register.
 pub fn registers_held(param_args: &[PayloadParamArg]) -> usize {
     param_args.iter().filter(|argument| argument.value).count()
+}
+
+/// A call's compile-time arguments are attributes, as `kgen.call`'s
+/// callee carries every parameter: none of `param_args` holds a run-time
+/// register. Only a subscript's compile-time index still keeps one.
+pub fn verify_attribute_arguments(
+    ctx: &Context,
+    op: &dyn Op,
+    callee: &str,
+    param_args: &[PayloadParamArg],
+) -> Result<()> {
+    match registers_held(param_args) {
+        0 => Ok(()),
+        held => verify_err!(
+            op.loc(ctx),
+            "a call's compile-time arguments are attributes; `{callee}` carries {held} run-time registers"
+        ),
+    }
 }
 
 /// The port of MIR's `verify_error_region`, with the edge's types: a

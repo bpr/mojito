@@ -199,7 +199,7 @@ impl<'a> Flatten<'a> {
             });
             callee_place = place.is_typed().then_some(place);
         }
-        let param_arg_regs = self.param_arg_regs(call);
+        let param_arg_regs = Self::param_arg_regs(call);
         let resolved = callable_target(&node.op);
         let raises = call.raises();
         self.emit_indirect_invocation(
@@ -274,7 +274,7 @@ impl<'a> Flatten<'a> {
         let param_decls = callable_ty
             .as_ref()
             .map_or_default(generic_callable_param_decls);
-        let param_arg_regs = self.param_arg_regs(call);
+        let param_arg_regs = Self::param_arg_regs(call);
         let saved_anchor_permission = self.allow_argument_anchors;
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.open_call_setup();
@@ -337,11 +337,9 @@ impl<'a> Flatten<'a> {
         kwargs: &[(&'a str, Node<'a>)],
     ) -> Reg {
         let node = call.checked;
-        // Compile-time parameter arguments (`Name[param_args](...)`),
-        // evaluated before ordinary call arguments: a
-        // **value** parameter is a comptime `Int` expression flattened to a
-        // register; a **type** parameter is erased (`None`).
-        let param_arg_regs = self.param_arg_regs(call);
+        // Compile-time parameter arguments (`Name[param_args](...)`) name
+        // their slots only: the call's instantiated arguments carry them.
+        let param_arg_regs = Self::param_arg_regs(call);
         // Retain only checker-selected `mut`/`ref` caller places. A
         // syntactically simple copied argument remains eligible for
         // ASAP destruction after its value has been evaluated.
@@ -429,7 +427,7 @@ impl<'a> Flatten<'a> {
             let (param_arg_regs, instantiated_args) = if param_decls.is_empty() {
                 (Vec::new(), Vec::new())
             } else {
-                (self.param_arg_regs(call), call.instantiated_args())
+                (Self::param_arg_regs(call), call.instantiated_args())
             };
             let saved_anchor_permission = self.allow_argument_anchors;
             self.allow_argument_anchors = call.call_anchors_arguments();
@@ -477,10 +475,7 @@ impl<'a> Flatten<'a> {
         let (param_arg_regs, instantiated_args) = if param_decls.is_empty() {
             (Vec::new(), Vec::new())
         } else {
-            (
-                self.outside_call_setup(|this| this.param_arg_regs(call)),
-                call.instantiated_args(),
-            )
+            (Self::param_arg_regs(call), call.instantiated_args())
         };
         let saved_anchor_permission = self.allow_argument_anchors;
         self.allow_argument_anchors = call.call_anchors_arguments();
@@ -564,17 +559,18 @@ impl<'a> Flatten<'a> {
         };
         let pack = pack.clone();
         // The elaborator selects the element by the index's expression,
-        // a literal one included, which a forwarded argument leaves out.
-        let element = self
-            .param_arg_regs(call)
+        // a literal one included; the index has no run-time form.
+        let element = Self::param_arg_regs(call)
             .into_iter()
             .next()
             .map(|mut element| {
-                if let (None, Some(CheckedParamArg::Value(index))) =
-                    (&element.expr, call.param_args().first().copied())
-                {
-                    element.expr = self.value_binder_node(*index);
-                }
+                element.expr = match call.param_args().first().copied() {
+                    Some(CheckedParamArg::Value(index)) => self.value_binder_node(*index),
+                    Some(CheckedParamArg::Attribute {
+                        value: Some(index), ..
+                    }) => index.value_expr(),
+                    _ => None,
+                };
                 element
             });
         let dest = self.fresh(call.location(), None);

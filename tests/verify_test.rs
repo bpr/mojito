@@ -2293,6 +2293,12 @@ fn verifier_rejects_malformed_direct_compile_time_arguments() {
         inline: mojito_checked::declaration::InlineLevel::default(),
         provenance: mojito_checked::declaration::FunctionProvenance::default(),
     });
+    // A call's compile-time argument is an attribute: its slot holds no
+    // register, whatever the register's type.
+    expect_finding(
+        &prog,
+        "compile-time argument 'n' holds a run-time register; the call carries it in its instantiated arguments",
+    );
     expect_finding(&prog, "register type StringLiteral[\"s\"], declared Int");
 
     // An argument binds the declaration it names, never a position: one
@@ -2311,7 +2317,7 @@ fn verifier_rejects_malformed_direct_compile_time_arguments() {
     *param_arg_regs = vec![
         MirParamArg {
             name: Some("n".to_string()),
-            value: Some(Reg(1)),
+            value: None,
             expr: None,
         };
         2
@@ -2320,6 +2326,13 @@ fn verifier_rejects_malformed_direct_compile_time_arguments() {
         &prog,
         "compile-time parameter 'n' is supplied more than once",
     );
+
+    // A value slot no instantiated argument holds is rejected.
+    let MirInstr::Call { param_arg_regs, .. } = &mut prog.functions[0].1.body.instrs[0] else {
+        unreachable!()
+    };
+    param_arg_regs.truncate(1);
+    expect_finding(&prog, "value parameter 'n' has no instantiated argument");
 
     let MirInstr::Call { param_arg_regs, .. } = &mut prog.functions[0].1.body.instrs[0] else {
         unreachable!()
@@ -2380,6 +2393,7 @@ fn verifier_rejects_malformed_indirect_compile_time_arguments() {
         ],
     );
     let mut prog = program(f);
+    expect_finding(&prog, "compile-time argument 'n' holds a run-time register");
     expect_finding(&prog, "register type StringLiteral[\"s\"], declared Int");
     expect_finding(
         &prog,
@@ -2440,6 +2454,75 @@ fn verifier_accepts_an_indirect_call_carrying_its_instantiation() {
 }
 
 #[test]
+fn verifier_rejects_a_compile_time_register_on_any_call() {
+    // A bracket argument over the caller's binders (`twice[k]()`,
+    // `twice[k + 1]()`), one converted by `@implicit` (`dbl[4](x)`), and
+    // one passed through a trait bound (`a.pick[k + 1]()`) is the call's
+    // attribute alone, as `kgen.call`'s callee carries every parameter: no
+    // slot holds a register.
+    const SOURCE: &str = "def twice[n: Int]() -> Int:\n    return n * 2\n\ndef d[k: Int]() -> Int:\n    return twice[k]() + twice[k + 1]()\n\ndef dbl[w: SIMDLength](x: SIMD[DType.float32, w]) -> SIMD[DType.float32, w]:\n    return x + x\n\ntrait Picker:\n    def pick[n: Int](self) -> Int: ...\n\n@fieldwise_init\nstruct P(Picker):\n    var x: Int\n    def pick[n: Int](self) -> Int:\n        return self.x + n\n\ndef use_it[T: Picker, k: Int](a: T) -> Int:\n    return a.pick[k + 1]()\n\ndef main():\n    print(d[3]())\n    print(dbl[4](SIMD[DType.float32, 4](1.5)))\n    print(use_it[k=4](P(1)))\n";
+    let mut prog = lower_linked_source(SOURCE);
+    assert_eq!(verify(&prog), Vec::<String>::new());
+    // A trait-dispatch call reaches no compile-time argument check of its
+    // callee's, so the rule holds before any resolution.
+    let (_, use_it) = prog
+        .functions
+        .iter_mut()
+        .find(|(name, _)| name == "use_it")
+        .expect("use_it lowered");
+    let slot = leaf_instructions_mut(&mut use_it.body)
+        .into_iter()
+        .find_map(|instruction| match instruction {
+            MirInstr::MethodCall {
+                resolved: Some(callee),
+                param_arg_regs,
+                ..
+            } if mojito::symbol::is_trait_dispatch_symbol(callee) => param_arg_regs.first_mut(),
+            _ => None,
+        })
+        .expect("the trait-dispatch `pick` call");
+    slot.value = Some(Reg(0));
+    expect_finding(
+        &prog,
+        "compile-time argument 'n' holds a run-time register; the call carries it in its instantiated arguments",
+    );
+}
+
+#[test]
+fn verifier_rejects_a_pack_element_index_register() {
+    // `Ts[k]()` names its element by the index's expression alone.
+    let mut prog = lower_linked_source(include_str!(
+        "../assets/ok/comptime_for_element_alias_index.mojo"
+    ));
+    assert_eq!(verify(&prog), Vec::<String>::new());
+    fn element(prog: &mut MirProgram) -> &mut MirParamArg {
+        let (_, build) = prog
+            .functions
+            .iter_mut()
+            .find(|(name, _)| name == "build")
+            .expect("build lowered");
+        leaf_instructions_mut(&mut build.body)
+            .into_iter()
+            .find_map(|instruction| match instruction {
+                MirInstr::ConstructTypeParam {
+                    element: Some(element),
+                    ..
+                } => Some(element),
+                _ => None,
+            })
+            .expect("the pack element construction")
+    }
+    let index = element(&mut prog);
+    assert!(index.value.is_none() && index.expr.is_some());
+    index.value = Some(Reg(0));
+    expect_finding(&prog, "holds a run-time index register");
+    let index = element(&mut prog);
+    index.value = None;
+    index.expr = None;
+    expect_finding(&prog, "names no index");
+}
+
+#[test]
 fn verifier_substitutes_retained_dependent_callable_arguments() {
     let declarations = vec![value_parameter("index", Ty::int())];
     let f = function(
@@ -2453,7 +2536,7 @@ fn verifier_substitutes_retained_dependent_callable_arguments() {
                 capture_accesses: Vec::new(),
                 param_arg_regs: vec![MirParamArg {
                     name: Some("index".to_string()),
-                    value: Some(Reg(1)),
+                    value: None,
                     expr: None,
                 }],
                 param_decls: declarations,
@@ -2489,7 +2572,7 @@ fn verifier_rejects_corrupt_or_unbound_dependent_callable_indices() {
                 capture_accesses: Vec::new(),
                 param_arg_regs: vec![MirParamArg {
                     name: Some("index".to_string()),
-                    value: Some(Reg(1)),
+                    value: None,
                     expr: None,
                 }],
                 param_decls: declarations,

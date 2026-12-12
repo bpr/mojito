@@ -1476,19 +1476,10 @@ fn without_origins(arguments: &[TyArg]) -> impl Iterator<Item = &TyArg> {
         .filter(|argument| !matches!(argument, TyArg::Origin(..)))
 }
 
-/// What a callable value binder's argument register holds.
-enum CallableArgument {
-    /// A function capturing nothing.
-    Function(String),
-}
-
-/// A call's compile-time arguments, each beside the capture-free function
-/// its runtime register names when it has one: what a callable value
-/// binder (`f: def(Int) -> Int`) is bound to.
+/// A call's compile-time arguments, as the call's instantiated arguments
+/// carry them.
 struct Arguments<'a> {
     compile_time: &'a [TyArg],
-    /// Per declared parameter, aligned with `compile_time`.
-    callables: &'a [Option<CallableArgument>],
 }
 
 impl Arguments<'_> {
@@ -1497,7 +1488,7 @@ impl Arguments<'_> {
     /// declared parameter, and its origin binders bind nothing an inlined
     /// body reads, their origins erased; their `mut=` binders bind apart
     /// ([`Self::mutabilities`]).
-    fn binding(&self, decls: &[ParamDecl]) -> Vec<(&TyArg, Option<&CallableArgument>)> {
+    fn binding(&self, decls: &[ParamDecl]) -> Vec<&TyArg> {
         let whole = self.compile_time.len() == decls.len();
         self.compile_time
             .iter()
@@ -1509,13 +1500,6 @@ impl Arguments<'_> {
                 },
             )
             .map(|(_, argument)| argument)
-            .enumerate()
-            .map(|(position, argument)| {
-                (
-                    argument,
-                    self.callables.get(position).and_then(Option::as_ref),
-                )
-            })
             .collect()
     }
 
@@ -1649,7 +1633,7 @@ impl<'d> Instantiation<'d> {
                 };
                 match decided {
                     Some(argument) => {
-                        instantiation.bind(decl, &argument, None);
+                        instantiation.bind(decl, &argument);
                     }
                     None => instantiation.open_mutabilities.push(decl.id().clone()),
                 }
@@ -1658,7 +1642,7 @@ impl<'d> Instantiation<'d> {
                 if identity(decl, argument) {
                     continue;
                 }
-                match instantiation.bind(decl, argument, None)? {
+                match instantiation.bind(decl, argument)? {
                     Bound::Value(value)
                         if !owner.fields.iter().any(|(field, _)| field == decl.name()) =>
                     {
@@ -1669,30 +1653,24 @@ impl<'d> Instantiation<'d> {
                 }
             }
         }
-        for (decl, (argument, callable)) in own.iter().zip(own_arguments) {
+        for (decl, argument) in own.iter().zip(own_arguments) {
             if identity(decl, argument) {
                 continue;
             }
-            instantiation.bind(decl, argument, *callable)?;
+            instantiation.bind(decl, argument)?;
         }
         for (decl, argument) in &mutabilities {
-            instantiation.bind(decl, argument, None);
+            instantiation.bind(decl, argument);
         }
         Some(instantiation)
     }
 
     /// Bind the binder `decl` to `argument`, a value binder of function
-    /// type to the function `callable` its register names; `None` for a
-    /// binder or argument this pass does not bind: a value only the
-    /// elaborator folds (a deferred or marker value), a callable the
-    /// caller's dataflow does not name, or an owner pack over a computed
-    /// list.
-    fn bind(
-        &mut self,
-        decl: &ParamDecl,
-        argument: &TyArg,
-        callable: Option<&CallableArgument>,
-    ) -> Option<Bound> {
+    /// type to the function symbol the call carries; `None` for a binder
+    /// or argument this pass does not bind: a value only the elaborator
+    /// folds (a deferred or marker value), a callable binder left open
+    /// over the caller's, or an owner pack over a computed list.
+    fn bind(&mut self, decl: &ParamDecl, argument: &TyArg) -> Option<Bound> {
         match (decl, argument) {
             (
                 ParamDecl::Type {
@@ -1749,39 +1727,11 @@ impl<'d> Instantiation<'d> {
                 self.types.push(decl.binder());
                 Some(Bound::Type)
             }
-            // A callable value binder is bound to the function the call's
-            // register names, as upstream substitutes the parameter value,
-            // or to the closure the caller makes there. The function is
-            // typed at the binder's type under the binders bound before it
-            // (`def(var Int) -> Int` for `def(var T.Element) -> R`).
-            (
-                ParamDecl::Value {
-                    id,
-                    ty,
-                    variadic: false,
-                    callable_default: None,
-                    ..
-                },
-                argument,
-            ) if decl.binds_callables() && argument.leaves_open(decl) => match callable? {
-                CallableArgument::Function(function) => {
-                    let value = self
-                        .context
-                        .constant_as(
-                            CtValue::FuncSymbol(mojito_types::ct::FuncSymbolRef::bare(
-                                function.clone(),
-                            )),
-                            &self.instantiate(ty).ok()?,
-                        )
-                        .ok()?;
-                    self.bindings.bind(id.clone(), value);
-                    Some(Bound::Callable)
-                }
-            },
             // A function symbol the call carries as a parameter attribute
-            // binds the binder directly, with no register to read, unless
-            // the call's register makes a closure of it, which carries the
-            // body's captures.
+            // binds the binder directly, as upstream substitutes the
+            // parameter value. The function is typed at the binder's type
+            // under the binders bound before it (`def(var Int) -> Int` for
+            // `def(var T.Element) -> R`).
             (
                 ParamDecl::Value {
                     id,

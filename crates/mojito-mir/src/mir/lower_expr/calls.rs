@@ -36,7 +36,7 @@ impl<'a> Flatten<'a> {
         let (param_arg_regs, instantiated_args) = if contract.param_decls.is_empty() {
             (Vec::new(), Vec::new())
         } else {
-            (self.param_arg_regs(call), call.instantiated_args())
+            (Self::param_arg_regs(call), call.instantiated_args())
         };
         let saved_anchor_permission = self.allow_argument_anchors;
         self.allow_argument_anchors = call.call_anchors_arguments();
@@ -170,7 +170,7 @@ impl<'a> Flatten<'a> {
             .contract
             .clone()
             .or_else(|| self.f.reg_types.get(&callee.0).cloned());
-        let param_arg_regs = self.param_arg_regs(call);
+        let param_arg_regs = Self::param_arg_regs(call);
         let param_decls = callable_ty
             .as_ref()
             .map_or_default(generic_callable_param_decls);
@@ -297,7 +297,7 @@ impl<'a> Flatten<'a> {
         args: &[Node<'a>],
         kwargs: &[(&'a str, Node<'a>)],
     ) -> Reg {
-        let param_arg_regs = self.param_arg_regs(call);
+        let param_arg_regs = Self::param_arg_regs(call);
         let saved_anchor_permission = self.allow_argument_anchors;
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.open_call_setup();

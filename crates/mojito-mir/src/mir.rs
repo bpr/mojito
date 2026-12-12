@@ -4790,131 +4790,6 @@ impl<'a> Flatten<'a> {
         args.iter().map(|&a| self.expr(a)).collect()
     }
 
-    fn param_arg_reg(
-        &mut self,
-        call: Node<'a>,
-        argument: &CheckedParamArg,
-        site: &SourceSpan,
-    ) -> Option<Reg> {
-        let operand = match argument {
-            CheckedParamArg::Value(_) => call.param_value(argument),
-            CheckedParamArg::Named { value, .. } => match &**value {
-                CheckedParamArg::Value(_) => call.param_value(value),
-                CheckedParamArg::Attribute {
-                    value: Some(argument @ TyArg::Val(_)),
-                    ..
-                } => return self.attribute_value_reg(argument, site),
-                CheckedParamArg::Attribute { .. } | CheckedParamArg::Named { .. } => return None,
-            },
-            CheckedParamArg::Attribute {
-                value: Some(argument @ TyArg::Val(_)),
-                ..
-            } => return self.attribute_value_reg(argument, site),
-            // A type or an origin argument is compile-time data on the call.
-            CheckedParamArg::Attribute { .. } => return None,
-        }?;
-        // An argument read off a local display binding (`g[L[0]]()`) is the
-        // application the elaborator runs; one over the enclosing value
-        // binders (`f[k]()`, `f[n + 1]()`) is the parameter constant of its
-        // expression, as upstream's `kgen.param.constant` is.
-        if let Some((value, _)) = self.display_read(operand) {
-            return Some(value);
-        }
-        Some(
-            match self
-                .node_binder_value(operand)
-                .filter(|value| value.as_constant().is_none() && value.meta().as_value().is_some())
-            {
-                Some(value) => self.param_value_register(operand, value),
-                None => self.expr(operand),
-            },
-        )
-    }
-
-    /// The register of a compile-time value a type-shaped bracket argument
-    /// resolved to. A value pack still a parameter, spread whole (`*vs`,
-    /// `*Self.vs`), is the parameter constant of its list, which the
-    /// elaborator folds per instance and a backend binds to the callee's
-    /// own pack. An enclosing value binder (`Self.n`) is read where it
-    /// lives: the receiver's reified parameter for the struct's own. Any
-    /// other expression is the parameter constant the elaborator
-    /// evaluates. `None` for a binder not in scope.
-    fn attribute_value_reg(&mut self, argument: &TyArg, site: &SourceSpan) -> Option<Reg> {
-        // A type has no value register, closed or not.
-        if argument.as_type_value().is_some() {
-            return None;
-        }
-        let Some(expr) = argument.as_residual() else {
-            let constant = argument.value_expr()?;
-            return Some(self.param_value_register_at(site.clone(), None, constant));
-        };
-        if !matches!(expr.kind(), mojito_types::param_expr::ParamKind::DeclRef(_)) {
-            return Some(self.param_value_register_at(site.clone(), None, expr.clone()));
-        }
-        let mojito_types::param_expr::MetaTy::ParamList(element) = expr.meta() else {
-            return self.enclosing_value_binder_read(expr, site);
-        };
-        let element = element.as_value()?.clone();
-        let dest = self.fresh_typed(site.clone(), None, TyKind::VariadicPack(element).into());
-        self.emit(MirInstr::Const {
-            dest,
-            k: Const::Param(expr.clone()),
-        });
-        Some(dest)
-    }
-
-    /// Whether a bracket argument occupies its slot with no run-time form.
-    ///
-    /// Semantic Origin/OriginSet arguments are retained in source long enough
-    /// for the checker to solve reference and capture contracts, but they have
-    /// no slot in `ParamDecl`.  Drop those arguments from the runtime parameter
-    /// vector instead of emitting an ambiguous `None` that would shift every
-    /// following callable/scalar value parameter. An argument the check
-    /// resolved to an origin (`V[Self.o]`, `Pointer[Int, origin_of(x)]`) is
-    /// one. So is a closed value at a call that carries its instantiated
-    /// arguments (`folds`): the call carries it as a parameter attribute
-    /// alone, as Mojo's does.
-    fn param_arg_has_no_runtime_form(argument: &CheckedParamArg, folds: bool) -> bool {
-        match argument {
-            CheckedParamArg::Value(_) => false,
-            CheckedParamArg::Named { value, .. } => {
-                Self::param_arg_has_no_runtime_form(value, folds)
-            }
-            CheckedParamArg::Attribute { value, .. } => {
-                attribute_has_no_runtime_form(value.as_ref())
-                    || (folds && value.as_ref().is_some_and(TyArg::is_parameter_attribute))
-            }
-        }
-    }
-
-    /// The expression a bracket argument built from the enclosing value
-    /// binders denotes (`1 + n`, `Self.n`), or the construction an
-    /// `@implicit` conversion made of it (`SIMDLength(4)`); none for an
-    /// argument naming no binder, whose register is already its constant.
-    fn forwarded_value(&self, argument: &CheckedParamArg) -> Option<ParamExpr> {
-        let expr = match argument {
-            CheckedParamArg::Named { value, .. } => return self.forwarded_value(value),
-            CheckedParamArg::Attribute {
-                value: Some(argument),
-                ..
-            } if let Some(expr) = argument.as_residual() => match expr.kind() {
-                // An enclosing value binder the argument names (`Self.n`).
-                mojito_types::param_expr::ParamKind::DeclRef(_) => {
-                    self.enclosing_binders.binder_value(expr)
-                }
-                // A converted argument is its constructor's application or
-                // folded value, which the elaborator evaluates per instance
-                // as Mojo's does the call's parameter attribute: a call
-                // through a callable binder has no instance arguments to
-                // carry it (`func[4](x)`).
-                _ => Some(expr.clone()),
-            },
-            CheckedParamArg::Attribute { .. } => None,
-            CheckedParamArg::Value(value) => self.value_binder_node(*value),
-        }?;
-        expr.as_constant().is_none().then_some(expr)
-    }
-
     /// The local display bindings of this function the expression of node
     /// `node` reads by name, in declaration order, with the ones those
     /// displays read in turn. Such a binding has no runtime form here.
@@ -5144,36 +5019,24 @@ impl<'a> Flatten<'a> {
         mojito_types::types::simd_length_image(&ParamContext::detached(), &value).ok()
     }
 
-    /// An erased argument keeps its (empty) slot, named by its declaration.
-    fn param_arg_regs(&mut self, call: Node<'a>) -> Vec<MirParamArg> {
-        let folds = call
-            .selected_callee()
-            .is_some_and(|callee| callee.instantiated_args.is_some());
-        self.param_arg_regs_folding(call, folds)
-    }
-
     /// The compile-time arguments of `call`, each named by the declared
     /// parameter the check bound it to
-    /// ([`mojito_checked::checked::CheckedParameter::declaration`]).
-    fn param_arg_regs_folding(&mut self, call: Node<'a>, folds: bool) -> Vec<MirParamArg> {
-        let site = call.location();
-        let mut registers = Vec::new();
-        for parameter in call.parameters() {
-            for argument in &parameter.arguments {
-                let value = if Self::param_arg_has_no_runtime_form(argument, folds) {
-                    None
-                } else {
-                    self.param_arg_reg(call, argument, &site)
-                };
-                let expr = value.and_then(|_| self.forwarded_value(argument));
-                registers.push(MirParamArg {
+    /// ([`mojito_checked::checked::CheckedParameter::declaration`]). A
+    /// call's compile-time argument has no run-time form: the call's
+    /// instantiated arguments carry it, as `kgen.call`'s callee attribute
+    /// carries every parameter, and a pack element's construction carries
+    /// its index's expression.
+    fn param_arg_regs(call: Node<'a>) -> Vec<MirParamArg> {
+        call.parameters()
+            .iter()
+            .flat_map(|parameter| {
+                parameter.arguments.iter().map(|_| MirParamArg {
                     name: parameter.declaration.clone(),
-                    value,
-                    expr,
-                });
-            }
-        }
-        registers
+                    value: None,
+                    expr: None,
+                })
+            })
+            .collect()
     }
 
     /// The register of a symbolic `DType` slot (`v.dtype`) as upstream's
@@ -6472,17 +6335,6 @@ impl EnclosingBinders {
             .any(|binder| names.contains(binder.name.as_ref()))
     }
 
-    /// `expr` when it is the reference to one of these value binders,
-    /// callable or not.
-    fn binder_value(&self, expr: &ParamExpr) -> Option<ParamExpr> {
-        let mojito_types::param_expr::ParamKind::DeclRef(reference) = expr.kind() else {
-            return None;
-        };
-        (self.values.iter().any(|(binder, _)| binder == reference)
-            || self.callable_binder(reference).is_some())
-        .then(|| expr.clone())
-    }
-
     /// The declared type of the callable binder `reference` names, the
     /// innermost in scope; `None` for a reference to no callable binder.
     fn callable_binder(&self, reference: &mojito_types::param_expr::ParamRef) -> Option<Ty> {
@@ -6691,20 +6543,6 @@ impl Judge<'_> {
             }
             _ => None,
         }
-    }
-}
-
-/// Whether a bracket attribute has no slot value at run time: an origin,
-/// a trait (`g[Copyable]()`), a type list (`L[Ts.values]()`), a closed raw
-/// value list (`ParameterList[vs.values]()`), or a KGEN string
-/// (`g["None".value]()`), which the instantiated arguments carry.
-fn attribute_has_no_runtime_form(value: Option<&TyArg>) -> bool {
-    match value {
-        Some(TyArg::Origin(..)) => true,
-        Some(argument) if argument.is_value() => {
-            argument.is_compile_time_only() || argument.value_list_elements().is_some()
-        }
-        _ => false,
     }
 }
 

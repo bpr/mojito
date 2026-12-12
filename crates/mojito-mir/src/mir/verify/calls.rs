@@ -47,6 +47,7 @@ pub(super) fn verify_call_instruction(
     errors: &mut Vec<String>,
 ) {
     let prefix = cx.prefix;
+    verify_compile_time_arguments(prefix, instruction, errors);
     match instruction {
         MirInstr::Call {
             dest,
@@ -1671,6 +1672,28 @@ fn placeholder_kind(argument: &TyArg) -> Option<&'static str> {
         TyArg::Origin(mojito_types::origin::Origin::Unbound, ..)
     )
     .then_some("origin_unbound")
+}
+
+/// A call's compile-time arguments are attributes: its instantiated
+/// arguments carry each, as `kgen.call`'s callee attribute carries every
+/// parameter, so no slot holds a run-time register. Checked before any
+/// resolution, a trait-dispatch call's included.
+fn verify_compile_time_arguments(prefix: &str, instruction: &MirInstr, errors: &mut Vec<String>) {
+    let (MirInstr::Call { param_arg_regs, .. }
+    | MirInstr::CallIndirect { param_arg_regs, .. }
+    | MirInstr::MethodCall { param_arg_regs, .. }) = instruction
+    else {
+        return;
+    };
+    for argument in param_arg_regs
+        .iter()
+        .filter(|argument| argument.value.is_some())
+    {
+        errors.push(format!(
+            "{prefix}: compile-time argument '{}' holds a run-time register; the call carries it in its instantiated arguments",
+            argument.name.as_deref().unwrap_or("_")
+        ));
+    }
 }
 
 #[cfg(test)]

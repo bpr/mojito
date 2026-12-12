@@ -47,26 +47,6 @@ pub(super) fn expand_pack_spreads(
     expand_in_block(body, &mut tables)
 }
 
-/// Retire the bound list of a value pack spread into a bracket
-/// (`f[*vs]()`, `PL[*vs]()`): the call it fed names its instance, whose key
-/// holds the list, and no register reads it.
-pub(super) fn retire_forwarded_packs(function: &mut MirFunction) {
-    let forwarded: HashSet<u32> = function
-        .reg_types
-        .iter()
-        .filter(|(_, ty)| matches!(ty.kind(), TyKind::VariadicPack(_)))
-        .map(|(register, _)| *register)
-        .collect();
-    if forwarded.is_empty() {
-        return;
-    }
-    let mut retired = HashSet::new();
-    retire_in_blocks(&mut function.body, &forwarded, &mut retired);
-    function
-        .reg_types
-        .retain(|register, _| !retired.contains(register));
-}
-
 struct SpreadTables<'a> {
     template: &'a str,
     n_regs: &'a mut u32,
@@ -469,22 +449,4 @@ impl SpreadTables<'_> {
             construct: construct.to_string(),
         }
     }
-}
-
-fn retire_in_blocks(block: &mut MirBlock, forwarded: &HashSet<u32>, retired: &mut HashSet<u32>) {
-    block.instrs.retain_mut(|instruction| match instruction {
-        MirInstr::Const {
-            dest,
-            k: Const::Value(CtValue::Tuple(_)),
-        } if forwarded.contains(&dest.0) => {
-            retired.insert(dest.0);
-            false
-        }
-        instruction => {
-            for region in mojito_mir::mir::instruction_regions_mut(instruction) {
-                retire_in_blocks(region, forwarded, retired);
-            }
-            true
-        }
-    });
 }

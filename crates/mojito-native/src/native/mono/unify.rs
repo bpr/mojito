@@ -127,6 +127,11 @@ pub(super) fn owner_instance_ty(
     Ok(TyKind::Struct(SymbolRef::new(name), ty_arguments).into())
 }
 
+/// Bind the value parameters a subscript's compile-time index registers
+/// (`MirParamArg::value`) name. A call's slots hold no register, its
+/// instantiated arguments binding every parameter
+/// ([`Specializer::bind_instantiated_arguments`]); only a subscript's
+/// index keeps one, which is also the subscript's index operand.
 pub(super) fn bind_explicit_value_arguments(
     decls: &[ParamDecl],
     removed: &[mojito_types::param_expr::ParamId],

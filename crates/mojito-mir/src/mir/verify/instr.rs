@@ -637,26 +637,7 @@ fn verify_value_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &m
             element,
         } => {
             if let Some(element) = element {
-                if element.value.is_none() && element.expr.is_none() {
-                    errors.push(format!(
-                        "{prefix}: element construction of pack '{}' names no index",
-                        param.name
-                    ));
-                }
-                if !kwargs.is_empty() {
-                    errors.push(format!(
-                        "{prefix}: element construction of pack '{}' passes keyword arguments",
-                        param.name
-                    ));
-                }
-                if let Some(found) = cx.reg_ty(*dest)
-                    && !matches!(found.kind(), TyKind::Dependent(dependent) if dependent.pack_element().is_some())
-                {
-                    errors.push(format!(
-                        "{prefix}: element construction of pack '{}' has result type {found}",
-                        param.name
-                    ));
-                }
+                verify_pack_element_construction(cx, *dest, param, kwargs, element, errors);
                 return;
             }
             if let Some(found) = cx.reg_ty(*dest)
@@ -2295,6 +2276,47 @@ fn same_address(found: &Ty, expected: &Ty) -> bool {
                         == mojito_types::types::erase_origins(&expected_element))
         }
         _ => false,
+    }
+}
+
+/// A pack element's construction (`Ts[k]()`): its index is its
+/// expression alone, with no run-time register, as a call's compile-time
+/// arguments are attributes; it passes no keyword and yields a pack
+/// element's dependent type.
+fn verify_pack_element_construction(
+    cx: &InstrCx<'_>,
+    dest: Reg,
+    param: &mojito_types::param_expr::ParamRef,
+    kwargs: &[(String, Reg)],
+    element: &crate::mir::MirParamArg,
+    errors: &mut Vec<String>,
+) {
+    let prefix = cx.prefix;
+    if element.expr.is_none() {
+        errors.push(format!(
+            "{prefix}: element construction of pack '{}' names no index",
+            param.name
+        ));
+    }
+    if element.value.is_some() {
+        errors.push(format!(
+            "{prefix}: element construction of pack '{}' holds a run-time index register",
+            param.name
+        ));
+    }
+    if !kwargs.is_empty() {
+        errors.push(format!(
+            "{prefix}: element construction of pack '{}' passes keyword arguments",
+            param.name
+        ));
+    }
+    if let Some(found) = cx.reg_ty(dest)
+        && !matches!(found.kind(), TyKind::Dependent(dependent) if dependent.pack_element().is_some())
+    {
+        errors.push(format!(
+            "{prefix}: element construction of pack '{}' has result type {found}",
+            param.name
+        ));
     }
 }
 

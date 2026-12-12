@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3099**.
+Next free ID: **R3101**.
 
 ## Ordered Work
 
@@ -4151,7 +4151,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     side that builds a key (`method_lowered_name`, `callable_lowered_name`,
     `callable_contract_target`).
   - Probe: `def f[a: Int](x: Int)` beside `def f[T: AnyType](x: Int)` fails
-    MIR verification ("value parameter 'a' has no runtime register"), where
+    MIR verification ("required compile-time value parameter 'a' is
+    missing"), where
     the pin prints `4 101` for `f[3](1), f[String](1)`. The key spells the
     explicit compile-time parameter names only for an overload with no
     run-time parameter (`SignatureKey::with_parameter_names`, R1550), and
@@ -9973,54 +9974,55 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2327 A bracket argument over the caller's binders, or converted
-  by `@implicit`, keeps a run-time register beside its instantiated
-  argument**
+- [ ] **R3099 A subscript's compile-time index keeps a run-time register
+  and an index operand**
 
-  `twice[k]()` in `def d[k: Int]()` passes `value: present(%r)` with its
-  `expr` beside `instantiated_args: [k]`, where the pin carries the
-  `#kgen.param.decl.ref`, or the converted value, as an attribute with no
-  operand.
-  - Where: `Flatten::param_arg_has_no_runtime_form` (`mir.rs`) folds only
-    `CtValue::is_parameter_attribute` values; `MirParamArg::expr` and
-    `Flatten::forwarded_value` keep the register for the VM, which now runs
-    only elaborated MIR.
-  - Direct calls and calls through a generic callable share it.
-  - Related to R1471 (where the register's value comes from), distinct
-    from it (whether the register exists).
-  - Probe: `twice[k]()`, `twice[k + 1]()`, `dbl[4](x)` over `w:
-    SIMDLength`, and `F[k]()` through `F: def[n: Int]() thin -> Int` show
-    `value: absent` in `emit-mir`, output unchanged on both backends.
-  - Probe: the converted arguments in
-    `assets/ok/callable_binder_parameter_conversion.mojo` (`apply`,
-    `apply_n`, `apply_kw`, `combine`, `apply_count`) carry no register.
-  - Found while landing R2312 (2026-11-17).
-  - Probe: the dialect carries each kept register as a trailing operand
-    of the call op: 1,297 `call`s in 324 fixtures, 128 `call.method`s in
-    45, and 9 `call.indirect`s in 4 (`dialect_census --calls`).
-  - Probe: a kept compile-time register is typed by the callee's
-    parameter, so its `kgen.param_constant` fails P2: a `ParamList[T]`
-    at `$variadic[T]` (9 in 4 fixtures, e.g.
-    `assets/ok/value_pack_bracket_spread.mojo`), and a `Span` keeping
-    the callee's origin binder where the value has the static origin (4
-    in 2, `assets/ok/math_polynomial_evaluate.mojo`,
-    `assets/ok/comptime_slice_application.mojo`) (`dialect_census
-    --calls`, R3053).
-  - Probe: with the array ops, the whole program fails P2 at a
-    `ParamList[T]` typed `$variadic[T]` in
-    `assets/ok/simd_length_parameter_default.mojo` and
-    `assets/ok/value_pack_bracket_spread.mojo` (`dialect_census
-    --round-trip`, R3059).
-  - Probe: with the SIMD ops, the whole program fails P2 at a `Span`
-    keeping the callee's origin binder in
-    `assets/ok/comptime_slice_application.mojo` and
-    `assets/ok/math_polynomial_evaluate.mojo`, and at a `ParamList[T]`
-    typed `$variadic[T]` in
-    `assets/ok/method_overload_parameter_pack.mojo` and
-    `assets/ok/value_pack_typed_by_type_param.mojo` (`dialect_census
-    --round-trip`, R3061).
+  `t[1]` through `Tuple.__getitem_param__[index]`, and a `comptime for`
+  tuple destructuring's element read, pass the index both as
+  `index.get`'s `index: %rN` and as that register in its subscript call's
+  `param_arg`, where upstream calls `__getitem_param__[1]()` with the
+  index as an attribute and no run-time operand.
+  - A call's slots hold no register since R2327: the MIR verifier rejects
+    one (`verify_call_instruction`). A subscript is the last site.
+  - Built by `Flatten::record_index_parameter` (`mir/facts.rs`) and the
+    destructuring extraction in `mir/lower_stmt.rs` (`value: Some(idx)`).
+  - Read by `rewrite_subscript_call`'s `explicit` loop,
+    `drop_parameter_slots`, `parameter_argument_regs`, and
+    `erase_dropped_argument_reads` (`mono/specializer.rs`),
+    `bind_explicit_value_arguments` (`mono/unify.rs`), and
+    `param_uses.rs`.
+  - The dialect's subscript ops trail it as a compile-time register
+    (`RaiseEdgeInterface::trailing_registers`).
+  - Probe: `MOJITO_PRE_ELABORATION=0 mojito emit-mir` of
+    `assets/ok/comptime_for_tuple_elements.mojo` shows no `value:
+    present` in any `param_arg` (15 today, all on `index.get`s in
+    `Tuple.__moveinit__`, `Writer.write`, `SIMD.__ceildiv__`, and other
+    std bodies), output unchanged on both backends.
+  - Probe: the subscript pass cases
+    (`inline-parametric/{lowered_tuple_members, tuple_members,
+    tuple_members_generic, tuple_reverse_closed}`,
+    `remove-unused-params/subscript`) carry no index register.
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3100 `MirParamArg` keeps a `value` register field that no site
+  sets**
+
+  Once a subscript's index is an attribute (R3099), no compile-time
+  argument holds a run-time register, so the field and everything that
+  carries it are dead weight beside upstream's attribute-only call.
+  - Delete `MirParamArg::value` and the MIR text's `value:` key (bump the
+    minor version; the reader keeps reading older text).
+  - Delete `matched_parameter_arguments` (`mir/ir.rs`),
+    `bind_explicit_value_arguments` (`mono/unify.rs`), and the verifier's
+    register checks in `verify_param_arguments`.
+  - Delete the dialect's `PayloadParamArg::value`, `registers_held`,
+    `verify_attribute_arguments`, and
+    `RaiseEdgeInterface::trailing_registers`.
+  - Probe: `rg "\.value" crates/mojito-mir/src/mir/ir.rs` names no
+    `MirParamArg` field, and the corpus output is unchanged.
+  - Depends on R3099.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2328 A call through a trait bound over a pack element binds no
   requirement**
@@ -11249,23 +11251,30 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R1471 MIR builds a bracket argument's register from its node
+- [ ] **R1471 MIR builds a compile-time value's expression from its node
   beside the expression the check compiled**
 
-  `flag[n + 1]()` in `def f[n: Int]()` carries the check's parameter
-  expression as its instantiated argument, but MIR builds the argument's
-  register again from the argument's checked node, where upstream reads
-  sema's one `kgen.param.constant`.
+  `comptime k = n * 2` in `def f[n: Int]()` is compiled by the check,
+  but MIR builds the expression again from the binding's checked node,
+  where upstream reads sema's one `kgen.param.constant`.
   - The check records what it compiled only for an expression that applies
     a function (`Checker::record_compiled_expression`,
     `checker/comptime_validation.rs`).
   - Arithmetic over binders, and a `comptime for` variable's read, are
     rebuilt by `Flatten::value_binder_node` (`mir.rs`) through the same
     `ParamContext` builder, so the two agree today.
-  - Lever: record every compiled bracket argument, local `comptime` value,
-    and crossing operand, and let `value_binder_node` read records only.
-  - Probe: `flag[n + 1]()` and `comptime k = n * 2` read by `print(k)` keep
-    their output once `value_binder_node` builds nothing.
+  - A call's bracket argument builds nothing since R2327: its
+    instantiated argument is the check's expression. The rebuilt sites
+    left are a local `comptime` value (`lower_comptime_binding`,
+    `lower_stmt.rs`), a pack element's index (`Ts[k]()`,
+    `pack_element_construction`), and a subscript's compile-time index
+    (`mir_subscript_call_contract`, `facts.rs`).
+  - Lever: record every compiled local `comptime` value, pack index, and
+    subscript index, and let `value_binder_node` read records only.
+  - Probe: `comptime k = n * 2` read by `print(k)`, `Ts[k]()` in
+    `assets/ok/comptime_for_element_alias_index.mojo`, and `t[i]` over a
+    tuple in a `comptime for` keep their output once `value_binder_node`
+    builds nothing.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

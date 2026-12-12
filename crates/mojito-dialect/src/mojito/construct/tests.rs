@@ -154,15 +154,13 @@ fn a_construction_missing_a_keyword_argument_is_refused() {
     invalid(
         &ctx,
         module,
-        "`mojito.type_construct` expected 1 operands, one per keyword and the element's register, but got 0",
+        "`mojito.type_construct` expected 1 operands, one per keyword, but got 0",
     );
 }
 
 /// The first `T()` replaced by an element construction whose element
-/// holds a register when `value`, and an index expression when `expr`,
-/// passing `keywords`.
+/// holds an index expression when `expr`, passing `keywords`.
 fn element_edit(
-    value: bool,
     expr: bool,
     keywords: &[&str],
 ) -> (pliron::context::Context, pliron::builtin::ops::ModuleOp) {
@@ -183,7 +181,7 @@ fn element_edit(
     };
     attr.element = OptionalElement::Some(PayloadParamArg {
         name: crate::mojito::OptionalName::Absent,
-        value,
+        value: false,
         expr,
     });
     let result = op.deref(&ctx).get_result(0).get_type(&ctx);
@@ -198,7 +196,7 @@ fn element_edit(
 /// TC3.
 #[test]
 fn an_element_construction_naming_no_index_is_refused() {
-    let (ctx, module) = element_edit(false, false, &[]);
+    let (ctx, module) = element_edit(false, &[]);
     invalid(&ctx, module, "of an element of `T` names no index");
 }
 
@@ -252,7 +250,7 @@ fn keyword_element() -> (pliron::context::Context, pliron::builtin::ops::ModuleO
 /// TC5: an element construction yields a pack element's type.
 #[test]
 fn an_element_construction_of_a_parameter_is_refused() {
-    let (ctx, module) = element_edit(false, true, &[]);
+    let (ctx, module) = element_edit(true, &[]);
     invalid(&ctx, module, "of an element of `T` yields");
 }
 
@@ -292,11 +290,11 @@ fn a_construction_of_another_type_is_refused() {
     invalid(&ctx, module, "`mojito.type_construct_expr` of");
 }
 
-/// MIR's verifier refuses an element construction with no element
-/// register before the dialect sees it, so a register-held element
-/// crosses by import alone.
+/// A pack element's index is its expression alone, as a call's
+/// compile-time arguments are attributes: an element holding a run-time
+/// register is refused.
 #[test]
-fn an_element_register_crosses() {
+fn an_element_register_is_refused() {
     let program = constructions(
         &[(2, nominal())],
         vec![MirInstr::ConstructTypeParam {
@@ -313,5 +311,5 @@ fn an_element_register_crosses() {
     let (ctx, module) = module(&program);
     let op = first::<TypeConstructOp>(&ctx, module.get_operation()).unwrap();
     assert_eq!(op.deref(&ctx).get_num_operands(), 1);
-    invalid(&ctx, module, "not a pack element");
+    invalid(&ctx, module, "holds a run-time index register");
 }

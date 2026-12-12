@@ -556,12 +556,22 @@ impl Specializer<'_> {
                     bindings.bind_constant(decl.binder(), value);
                 }
                 // A value pack's list is the list of values the checker
-                // recorded, closed under the caller's bindings.
+                // recorded, or the caller's own pack forwarded whole
+                // (`total[*mask]()`), closed under the caller's bindings.
                 (ParamDecl::Value { .. }, argument)
-                    if decl.is_pack_list() && argument.value_list_elements().is_some() =>
+                    if decl.is_pack_list()
+                        && (argument.value_list_elements().is_some()
+                            || argument.as_residual().is_some_and(|expr| {
+                                matches!(
+                                    expr.meta(),
+                                    mojito_types::param_expr::MetaTy::ParamList(_)
+                                )
+                            })) =>
                 {
                     let list = match argument.as_residual() {
-                        Some(expr) => eval_ct(expr, &self.enclosing).ok(),
+                        Some(expr) => eval_ct(expr, &self.enclosing)
+                            .ok()
+                            .or_else(|| elementwise_list(expr, &self.enclosing)),
                         None => argument
                             .as_value()
                             .filter(|list| !mojito_types::types::ct_value_is_symbolic(list))
@@ -668,6 +678,20 @@ fn inherit_bindings(bindings: &mut Bindings, inherited: Bindings) {
     if bindings.self_instance.is_none() {
         bindings.self_instance = inherited.self_instance;
     }
+}
+
+/// The list a value pack's residual list (`(SIMDLength(1), SIMDLength(2))`)
+/// closes to under `enclosing`, each element evaluated alone, a
+/// construction freezing to its struct constant. `None` when an element
+/// stays open.
+fn elementwise_list(expr: &ParamExpr, enclosing: &Bindings) -> Option<CtValue> {
+    closed_argument(expr, enclosing)
+        .ok()?
+        .value_list_elements()?
+        .iter()
+        .map(|element| eval_ct(element, enclosing).ok())
+        .collect::<Option<Vec<_>>>()
+        .map(CtValue::Tuple)
 }
 
 impl Specializer<'_> {

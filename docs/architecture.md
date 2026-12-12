@@ -1502,7 +1502,7 @@ parameter, one per element for a pack), and name no argument by its source
 position; only a bracket no declared-parameter binder binds (a compiler
 rule's) is a parameter per argument after the declared ones, naming none.
 MIR lowers each argument as a `MirParamArg` named by its parameter's
-declaration (`Flatten::param_arg_regs_folding`; a subscript contract's by
+declaration (`Flatten::param_arg_regs`; a subscript contract's by
 its `param_decls`), so no consumer binds an argument by position again:
 `mir::supplied_parameter_arguments` and the verifier pair each with the
 declaration it names (`MirParamArg::declaration_index`). A call through a
@@ -1724,7 +1724,8 @@ callable one or a pack of them included: the check records each read of one as i
 `Checker::value_binder_read`), which MIR lowers as `Const::Param`, upstream's
 `kgen.param.constant`, and the elaborator answers per instance. A bracket
 argument over the binders (`f[n + 1]()`), which the check compiles without
-inferring its names, lowers the same way (`Flatten::param_arg_reg`). A
+inferring its names, rides the call's instantiated arguments as that
+expression, with no register (below). A
 call of a callable binder by name calls through its parameter constant
 (`EnclosingBinders::callable`), which the elaborator closes to the bound
 function's symbol (`CtValue::Str` at the function type, read as
@@ -4425,15 +4426,28 @@ generic over `H`) is a `TyKind::Param` there, which substitution closes under
 the caller's bindings (`Bindings.types`, keyed by `ParamRef`), as it closes
 `DefaultHashBuilder.build_hasher`'s `Self.H()`, so an explicit
 `Dict[K, V, DefaultHashBuilder[SumHasher]]` hashes under `SumHasher` on
-insertion as well as lookup. A value argument built from the caller's own value binders
-(`successor[n, 1 + n]()`, `below[Self.n, k]()`) keeps its runtime register
-for the VM and records the expression over those binders beside it
-(`MirParamArg::expr`, built by `Flatten::forwarded_value` through
-`ParamContext`), which the monomorphizer evaluates under the caller
-instance's bindings (`bind_explicit_value_arguments`, `eval_ct`). An
-argument an `@implicit` constructor converted records that construction
-the same way (R2327 removes both registers); a value-pack element
-(`f[1, 2]()` over `*xs: W`) has no instantiated argument to carry it. A
+insertion as well as lookup. A value bracket argument has no run-time
+form either, whatever it denotes: as Mojo's `kgen.call` carries every
+parameter, a `#kgen.param.decl.ref` or a converted value included, as its
+callee attribute, the call carries each in its instantiated arguments, and
+each `MirParamArg` slot of a call (`call`, `call.method`, `call.indirect`)
+names its declaration and holds no register and no expression
+(`Flatten::param_arg_regs`). That holds for a closed argument
+(`tup[(1, Tag(8, "x"))]()`, `s[1 + 2]()`, `f["x"]()`), one over the
+caller's own value binders (`successor[n, 1 + n]()`, `below[Self.n,
+k]()`), one an `@implicit` constructor converted (`dbl[4](x)` over `w:
+SIMDLength`), a callable binder it forwards (`g[f]()`, `g[h[2]]()`), a
+value pack spread whole (`total[*mask]()`), and a construction's
+(`Counter[4](1)`). The verifier rejects a call slot holding a register
+before any resolution, a trait-dispatch call's included
+(`verify_call_instruction`), and the monomorphizer binds every binder from
+the instantiated arguments under the caller instance's bindings
+(`bind_instantiated_arguments`, `eval_ct`), a forwarded pack's list
+element by element (`elementwise_list`). A pack element's construction
+(`Ts[k]()`) names its index by its expression alone (`MirParamArg::expr`
+on `MirInstr::ConstructTypeParam`). Only a subscript's compile-time index
+(`t[1]` through `__getitem_param__`) still keeps a register, which is also
+the subscript's index operand (`bind_explicit_value_arguments`). A
 call through a generic callable, whether a `def[...]` binder (`F[3]()`), a
 generic lambda or nested `def`, an expression callee
 (`(hook.value())(x)`), or a value of a `def[...]` bound (`func(a, b)`
@@ -4442,30 +4456,22 @@ inferred, as its instantiated arguments together with the contract they
 instantiate (`Flatten::indirect_instantiation`), as Mojo's
 `#kgen.bind_params` does; the verifier rejects one that carries none. The
 caller's binders those arguments name stay bound in the instantiated
-contract. A closed
-bracket argument of a generic call (`tup[(1, Tag(8, "x"))]()`, `s[1 + 2]()`,
-`f["x"]()`), a callable binder it forwards (`g[f]()`, `g[h[2]]()`), or a
-construction's (`Counter[4](1)`) has no run-time form: as
-Mojo's call carries a parameter attribute, the call carries the value in its
-instantiated arguments, the checked call carries the argument as that
+contract. The checked call carries a closed argument as a parameter
 attribute (`CheckedParamArg::Attribute`, over
-`CtValue::is_parameter_attribute`), and MIR lowers no code for it and leaves
-its slot's register absent wherever the call carries its instantiated
-arguments. A construction's instantiated arguments are the
+`CtValue::is_parameter_attribute`), and MIR lowers no code for any
+argument. A construction's instantiated arguments are the
 struct's followed by the selected constructor's own, the layout its
 declaration restates them in (`Counter[4](1)` calls `Counter[4].__init__`).
 A value parameter the call leaves to inference (`size(Counter[4](1))` binds
 `n = 4`) has no slot at all: its value rides the same instantiated
-arguments. The verifier accepts an absent register, or a missing inferred
-parameter, only while the call carries the value (`verify_param_arguments`),
-and the monomorphizer binds it from the instantiated arguments
-(`bind_instantiated_arguments`). Only an argument over the caller's binders
-or a callable keeps a register; a type argument has none
-(`verify_param_arguments` rejects one), and concrete MIR keeps no slot
-(`drop_parameter_slots`, `verify_concrete`). A register is checked against
-its declared type closed under the call's instantiated arguments and, for a
-method or static call, the receiver's (`owner_arguments`, a `SIMD`'s
-through `nominal_parts`): the pin
+arguments. The verifier accepts a value slot only where the instantiated
+arguments hold it (`verify_param_arguments`), a type argument's slot never
+holds a register, and concrete MIR keeps no slot
+(`drop_parameter_slots`, `verify_concrete`). A subscript's index register is
+checked against its declared type closed under the call's instantiated
+arguments and the receiver's (`owner_arguments`, a `SIMD`'s
+through `nominal_parts`), and the checker closes a declared contract
+the same way: the pin
 substitutes the whole parameter list into a parameter's type before
 converting its argument, so `h: def(SIMD[d, 2])` takes a
 `def(SIMD[DType.int32, 2])` at `d = DType.int32`. The checker closes a
@@ -9088,8 +9094,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `Self(mlir_value=..)` initializer, and calls on `Self._Mask` (`SIMD[
   DType.bool, Self.length]`), as the pin's does (R3017), a read of a
   value binder (`Self.k` included) becomes its argument as a constant, a
-  callable value binder binds to the function the call's register names,
-  and a construction of a bound type binder is the bound type's own
+  callable value binder binds to the function symbol the call's
+  instantiated arguments carry, and a construction of a bound type binder is the bound type's own
   (`mir::construct_type_parameters`, whose `T(copy=x)` of an addressed
   source loads it with `pop.load`). What only computed a spliced call's
   compile-time argument registers goes with the call

@@ -254,8 +254,8 @@ fn plain() -> MirProgram {
     )
 }
 
-/// `f(x, k) = g[n = 3](x)`, `n`'s argument carried in `%r2` and as an
-/// expression, with `g[n: Int](x: Int) -> Int` declared.
+/// `f(x) = g[n = 3](x)`, `n`'s argument carried by the callee attribute
+/// alone, with `g[n: Int](x: Int) -> Int` declared.
 fn generic() -> MirProgram {
     let mut instruction = call(1, "g", &[0]);
     if let MirInstr::Call {
@@ -265,27 +265,21 @@ fn generic() -> MirProgram {
     } = &mut instruction
     {
         *instantiated_args = vec![three()];
-        let TyArg::Val(expr) = three() else {
-            unreachable!("a value argument")
-        };
         *param_arg_regs = vec![MirParamArg {
             name: Some("n".into()),
-            value: Some(Reg(2)),
-            expr: Some(expr),
+            value: None,
+            expr: None,
         }];
     }
     let function = body(
-        &[(0, Ty::int()), (2, Ty::int())],
+        &[(0, Ty::int())],
         &[(1, Ty::int())],
         vec![instruction],
         MirTerm::Return(Some(Reg(1))),
     );
     let mut g = declaration("g", &[Ty::int()], Ty::int());
     g.param_decls = vec![value_param("g")];
-    program(
-        function,
-        vec![declaration("f", &[Ty::int(), Ty::int()], Ty::int()), g],
-    )
+    program(function, vec![declaration("f", &[Ty::int()], Ty::int()), g])
 }
 
 /// The error slot's type.
@@ -659,8 +653,8 @@ fn a_spread_past_the_arguments_is_refused() {
 }
 
 #[test]
-fn a_compile_time_register_to_an_instance_is_refused() {
-    let (mut ctx, module) = module(&plain());
+fn a_compile_time_register_on_a_call_is_refused() {
+    let (mut ctx, module) = module(&generic());
     let op = first::<CallOp>(&ctx, module.get_operation()).unwrap();
     let call = Operation::get_op::<CallOp>(op, &ctx).unwrap();
     let argument = op.deref(&ctx).get_operand(0);
@@ -680,7 +674,7 @@ fn a_compile_time_register_to_an_instance_is_refused() {
     invalid(
         &ctx,
         module,
-        "nongeneric call carrying a compile-time value argument",
+        "compile-time arguments are attributes; `g` carries 1 run-time registers",
     );
 }
 
