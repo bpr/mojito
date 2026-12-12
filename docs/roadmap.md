@@ -923,21 +923,6 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-- [ ] **R3082 An `if` in `sliced` yields a type its result does not have**
-
-  The dialect's region verifier compares the types along each edge by
-  identity, as upstream's `verifyTypesAlongEdge` does, so the round trip
-  rejects `sliced` in `assets/ok/compile_time_parameter_origin_binders.mojo`.
-  - `%r7`, the result of the `if` lowering `coefficients[:] if dtype ==
-    .float64 else coefficients[:2]`, is a `Span` whose origin is
-    `origin_place{$v419, interior(element)}`.
-  - Both arms yield a `Span` typed with `origin_static` (`%r5`, `%r6`).
-    MIR's verifier accepts this through `types_compatible`.
-  - It is the only such edge among the corpus's 105,952 region flows.
-  - Probe: `dialect_census --regions` reports no `identity mismatch` row.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3077 MIR struct declarations do not round-trip through Pliron**
 
   The program importer refuses any program that declares a struct, so
@@ -7079,6 +7064,14 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `ParamContext::store_to_mem`) is typed `Origin::Static` too, and so is
     the origin binder it binds (`f[Span(l)]()` over a `List[Int]` binder):
     move it with `bind_comptime_memory`.
+  - A compile-time position's borrow of a compile-time binding
+    (`compile_time_memory_reference`, `checker/origins/actuals.rs`) is
+    `Origin::Static` too, and drops the path below it. Probe:
+    `need[coefficients[:]]()` over `def need[c: Span[Float64,
+    ImmStaticOrigin]]()` and a local `comptime coefficients =
+    List([Float64(1.0), 2.0])` runs, where the pin rejects it ("value
+    has type 'Span[Float64, origin_of(ComptimeOrigin["element"])]'"). The
+    variant must carry the interior path.
   - Probe: `comptime b = c[:2]` over `comptime c: List[Int] = [1, 2,
     3]`, then a run-time `print(b[1])`, prints `2` for a module `c` and
     stops in the VM with "use after Pointer deallocation" for a local one.

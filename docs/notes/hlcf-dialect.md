@@ -119,7 +119,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Struct declarations | R3077 | `lit.struct.decl`, its fields and aliases, and the witness tables. |
 | Trait declarations | R3078 | `lit.trait.decl` and its `lit.fn` requirements. |
 | Region ops | R3049 (landed 2026-12-11) | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, `lit.try`, and their terminators, with upstream's control-flow interfaces and verifier (§Region ops). |
-| Edge types | R3082 | The one `if` whose result type its arms do not yield (`sliced`), which the identity-typed edges reject. |
+| Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
 | Plain op families | R3052–R3062 | In census order (§Greedy order). |
 | Corpus sweep | R3050 | A round-trip sweep over `assets/ok` in `tests/heavy/`. |
 | Measurement | R3051 | A1's harness ported; the step 2 decision recorded here and in `docs/pliron-future.md`. |
@@ -906,8 +906,11 @@ identifier after the dialect, so an upstream mnemonic's inner `.` is `_`.
 On 2026-12-11, `dialect_census --regions` walked every region edge of the
 2085 counted fixtures as `verify/structure.rs` resolves it: 245,532 edges
 carrying 105,952 value flows, every region register typed, and no
-terminator without its node. Two flows differ by identity, both in
-`sliced` (`compile_time_parameter_origin_binders.mojo`), R3082. All 657
+terminator without its node. Two flows differed by identity, both in
+`sliced` (`compile_time_parameter_origin_binders.mojo`): the arms of its
+bracket conditional were applications typed in compile-time memory and
+the result the binding's place. Since R3082 none of the 105,950 flows
+differs. All 657
 `error_return`s sit in bodies declared raising. The census also counted
 43,961 non-local `break`s of 58,348, 47 `inlined_cf_scope` breaks that
 skip a nearer loop, 695 `try`s without an `else`, and one raise that

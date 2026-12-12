@@ -5613,8 +5613,9 @@ impl Checker {
     /// The type a compile-time argument `argument` checks to, inferred in
     /// the compile-time position a bracket is: what the call binds the
     /// origin binders its parameter's type names from
-    /// ([`Self::bracket_origin_places`]), whatever origin the value it folds
-    /// to spells.
+    /// ([`Self::bracket_origin_places`]). A borrow of a compile-time
+    /// binding there is of compile-time memory, the origin the value it
+    /// folds to carries.
     pub(super) fn compile_time_argument_ty(
         &self,
         argument: &mojito_ast::ast::ParamArg,

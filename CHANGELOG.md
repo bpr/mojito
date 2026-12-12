@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time position's borrow of a compile-time binding (a local or
+  module `comptime` value, a value parameter, a `comptime for` variable)
+  is now a reference into compile-time memory, as upstream's
+  `store_to_mem` is a `ref[ComptimeOrigin]`, instead of the binding's own
+  place or a materialized temporary. A bracket argument such as
+  `coefficients[:] if dtype == .float64 else coefficients[:2]` now has
+  the type its compile-time application carries, so the conditional's
+  result matches the arms it yields and the callee's origin binder binds
+  that origin, not a place that exists only at run time (R3082).
+
 - A generator read as a run-time value (`var x = Add[1, _]`) again passes
   to a generic function (`id(x)`, `cp(x)`) and fills a pack element, as at
   the pin. The rule that a generic function leaving its own parameters

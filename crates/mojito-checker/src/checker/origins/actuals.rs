@@ -174,6 +174,9 @@ impl Checker {
             return Ok(reference);
         }
 
+        if let Some(reference) = self.compile_time_memory_reference(expr) {
+            return reference;
+        }
         let place = self.origin_place(expr)?;
         let mutability = self.owner_reference_mutability(place.root);
         Ok(RefTy {
@@ -1108,17 +1111,17 @@ impl Checker {
     /// parameter, a `comptime for` variable, a local `comptime` alias, a
     /// struct's own value parameter `Self.k`, a type's compile-time member
     /// `T.S`) or a field chain off one materializes into: a parameter
-    /// constant, not storage, as upstream's `kgen.param.constant` is.
-    /// `None` when `expr` reads no such value.
+    /// constant, not storage, as upstream's `kgen.param.constant` is. In
+    /// a compile-time position the borrow is of compile-time memory, as
+    /// [`Self::compile_time_memory_reference`]'s is, and a lifted body
+    /// anchors the slot there, never destroyed. `None` when `expr` reads
+    /// no such value.
     fn parameter_constant_reference(
         &self,
         expr: &Expr,
     ) -> Option<Result<mojito_types::origin::RefTy, TypeError>> {
         use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
-        if !(self.is_parameter_read(expr)
-            || self.is_parameter_value_read(expr)
-            || self.is_local_comptime_read(expr))
-        {
+        if !self.is_compile_time_value_read(expr) {
             return None;
         }
         let referent = match self.infer(expr) {
@@ -1126,16 +1129,53 @@ impl Checker {
             Err(error) => return Some(Err(error)),
         };
         self.is_materialized_parameter_read(expr).then(|| {
+            let root = self.materialize_borrow_owner(expr, false)?;
             Ok(RefTy {
                 referent,
-                origin: Origin::Place(OriginPlace {
-                    root: self.materialize_borrow_owner(expr, false)?,
-                    path: Vec::new(),
-                }),
+                origin: if self.comptime_positions.get() != 0 {
+                    Origin::Static
+                } else {
+                    Origin::Place(OriginPlace {
+                        root,
+                        path: Vec::new(),
+                    })
+                },
                 mutability: Mutability::Immutable,
                 address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
             })
         })
+    }
+
+    /// The borrow a compile-time position takes of a compile-time value
+    /// (a value parameter, a `comptime for` variable, a local or module
+    /// `comptime` binding, `T.S`) or a field chain off one: an immutable
+    /// reference into compile-time memory, as upstream's `store_to_mem`
+    /// of a parameter-domain value is a `ref[ComptimeOrigin]`, so
+    /// `coefficients[:]` in a bracket is the `Span` its application
+    /// builds. `None` outside a compile-time position, or for any other
+    /// expression.
+    fn compile_time_memory_reference(
+        &self,
+        expr: &Expr,
+    ) -> Option<Result<mojito_types::origin::RefTy, TypeError>> {
+        use mojito_types::origin::{Mutability, Origin, RefTy};
+        if self.comptime_positions.get() == 0 || !self.is_compile_time_value_read(expr) {
+            return None;
+        }
+        Some(self.infer(expr).map(|referent| RefTy {
+            referent,
+            origin: Origin::Static,
+            mutability: Mutability::Immutable,
+            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+        }))
+    }
+
+    /// Whether `expr` reads a compile-time value or a field chain off one
+    /// ([`Self::parameter_constant_reference`]).
+    fn is_compile_time_value_read(&self, expr: &Expr) -> bool {
+        self.is_parameter_read(expr)
+            || self.is_parameter_value_read(expr)
+            || self.is_local_comptime_read(expr)
     }
 
     /// Whether `expr` reads a local `comptime` binding by name: a parameter
