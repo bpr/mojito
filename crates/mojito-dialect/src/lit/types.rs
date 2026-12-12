@@ -4,18 +4,16 @@
 //! is an identifier, so an upstream mnemonic's inner `.` is spelled `_`
 //! (`!lit.origin.set` is `lit.origin_set`).
 //!
-//! An origin is still an encoded leaf ([`Encoded`]) until the `lit` origin
-//! attributes land, and a reference keeps its mutability beside it, where
-//! upstream holds it as the origin's type (`!lit.origin<m>`).
+//! An origin is a `lit` origin attribute ([`super::origin`]); a reference's
+//! is typed by `!lit.origin<m>`, which holds the reference's mutability as
+//! upstream's does.
 
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
 
-use mojito_types::origin::Origin;
-
-use crate::carrier::Encoded;
+use super::origin::TypedOrigin;
 use crate::kgen::param::ParamKey;
-use crate::types::{PayloadAddressSpace, PayloadMutability, PayloadTyArg};
+use crate::types::{PayloadAddressSpace, PayloadTyArg};
 
 /// `!lit.struct<@symbol, …>`: a nominal struct applied to its parameter
 /// arguments, its origin tail included.
@@ -81,32 +79,30 @@ pub enum OriginMutSlot {
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct OriginSetType;
 
-/// `!lit.ref<referent, origin, address_space>`.
+/// `!lit.ref<referent, origin : !lit.origin<m>, address_space>`.
 #[pliron_type(
     name = "lit.ref",
-    format = "`<` $referent `, ` $origin `, ` $mutability `, ` $address_space `>`",
+    format = "`<` $referent `, ` $origin `, ` $address_space `>`",
     generate_get = true,
     verifier = "succ"
 )]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct RefType {
     pub referent: TypeHandle,
-    pub origin: Encoded<Origin>,
-    pub mutability: PayloadMutability,
+    pub origin: TypedOrigin,
     pub address_space: PayloadAddressSpace,
 }
 
-/// `!lit.ref.pack<elements, origin>`: one reference to each element, all
-/// under one origin, in the generic address space.
+/// `!lit.ref.pack<elements, origin : !lit.origin<m>>`: one reference to
+/// each element, all under one origin, in the generic address space.
 #[pliron_type(
     name = "lit.ref_pack",
-    format = "`<[` vec($elements, CharSpace(`,`)) `], ` $origin `, ` $mutability `>`",
+    format = "`<[` vec($elements, CharSpace(`,`)) `], ` $origin `>`",
     generate_get = true,
     verifier = "succ"
 )]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct RefPackType {
     pub elements: Vec<TypeHandle>,
-    pub origin: Encoded<Origin>,
-    pub mutability: PayloadMutability,
+    pub origin: TypedOrigin,
 }

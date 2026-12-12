@@ -4095,6 +4095,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- Origins import into and export from the `lit` origin attributes, in
+  `mojito-dialect`: a uniqued payload with one node per upstream class
+  (`#lit.origin.field`, `#lit.origin.element`, `#lit.interior.origin`,
+  `#lit.origin.subtree`, `#lit.origin.union`, `#lit.origin.mutcast`,
+  `#lit.any.origin`, `#lit.static.origin`, and decl refs), replacing the
+  encoded origin leaf in parameter expressions, struct type arguments,
+  `lit.ref`, and `lit.ref_pack`. A reference's mutability is now its
+  origin's `!lit.origin<m>` type, as upstream holds it. The corpus's
+  parameter expressions and types still round-trip exactly (R3064).
+
 - MIR types import into and export from Pliron types named after
   upstream's, in `mojito-dialect`: `lit.struct`, `lit.ref`,
   `lit.ref_pack`, `lit.trait`, `lit.meta`, `lit.origin`, `kgen.simd`,

@@ -6,7 +6,7 @@
 //! dialect lacks, and the callable kinds (`Func`, `GenericFunc`,
 //! `Generator`, `Overload`), whose parameter declarations and signature
 //! metadata have no attributes yet. It holds an [`Encoded`] value, the
-//! postcard bytes the origin leaves hold too.
+//! type's postcard bytes.
 //!
 //! Identity is the bytes, not `Ty`'s equality, which leaves decorations out
 //! (`Ty::carries_decorations`): two types equal by `Ty` but decorated apart

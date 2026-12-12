@@ -6,7 +6,8 @@
 //! set. Decisions and exit criteria: `docs/notes/hlcf-dialect.md`.
 //!
 //! Parameter expressions cross as one uniqued `kgen.param_expr` attribute
-//! ([`kgen::param`]). MIR types cross as their upstream-named `kgen`, `lit`,
+//! ([`kgen::param`]), and origins as uniqued `lit` origin attributes
+//! ([`lit::origin`]). MIR types cross as their upstream-named `kgen`, `lit`,
 //! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); the
 //! index and callable kinds still cross as the interim `mojito.mir_ty`
 //! carrier ([`carrier`]).

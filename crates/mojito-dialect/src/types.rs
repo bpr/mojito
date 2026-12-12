@@ -38,17 +38,19 @@ use pliron::r#type::{Type, TypeHandle};
 use pliron::{input_err_noloc, input_error_noloc};
 
 use mojito_ast::ast::Dtype;
-use mojito_types::origin::{Mutability, Origin, RefTy};
+use mojito_types::origin::RefTy;
 use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, DependentType, LitOriginMut, OriginKind, SimdDtype, SimdWidth, Ty,
-    TyArg, TyKind,
+    AddressSpaceSlot, ArraySize, DependentType, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
 };
 
-use crate::carrier::{Encoded, MirTyType};
+use crate::carrier::MirTyType;
 use crate::kgen::param::{ParamKey, PayloadBinder, export_key, import_key};
 use crate::kgen::types as kgen;
+use crate::lit::origin::{
+    OriginKey, TypedOrigin, export_origin, export_origin_type, import_origin, origin_type,
+};
 use crate::spelled::spelled_leaf;
 use crate::{lit::types as lit, mojito, pop::types as pop};
 
@@ -104,8 +106,7 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
         }) => lit::RefType::get(
             ctx,
             import_type(ctx, referent)?,
-            Encoded::new(origin)?,
-            PayloadMutability::import(mutability),
+            TypedOrigin::import(ctx, origin, mutability)?,
             PayloadAddressSpace::import(ctx, address_space)?,
         )
         .into(),
@@ -116,8 +117,7 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
         } => lit::RefPackType::get(
             ctx,
             types(elements)?,
-            Encoded::new(origin)?,
-            PayloadMutability::import(mutability),
+            TypedOrigin::import(ctx, origin, mutability)?,
         )
         .into(),
         TyKind::Param {
@@ -178,14 +178,7 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
             }
             lit::MetaType::get(ctx, import_type(ctx, inner)?).into()
         }
-        TyKind::LitOrigin(mutability) => lit::OriginType::get(
-            ctx,
-            match mutability {
-                LitOriginMut::Known(mutable) => lit::OriginMutSlot::Known(*mutable),
-                LitOriginMut::Expr(expr) => lit::OriginMutSlot::Expr(import_key(ctx, expr)?),
-            },
-        )
-        .into(),
+        TyKind::LitOrigin(mutability) => origin_type(ctx, mutability)?,
         TyKind::RuntimePack(elements) => mojito::RuntimePackType::get(ctx, types(elements)?).into(),
         TyKind::VariadicPack(element) => {
             mojito::VariadicPackType::get(ctx, import_type(ctx, element)?).into()
@@ -216,15 +209,16 @@ pub fn export_type(ctx: &Context, params: &ParamContext, handle: TypeHandle) -> 
 pub enum PayloadTyArg {
     Ty(TypeHandle),
     Val(ParamKey),
-    /// An origin, an encoded leaf until the `lit` origin attributes land.
+    /// A `lit` origin attribute, with the kind of its type.
     #[format("`<` $origin `, ` $kind `>`")]
     Origin {
-        origin: Encoded<Origin>,
+        origin: OriginKey,
         kind: PayloadOriginKind,
     },
 }
 
-/// An [`OriginKind`]: `!lit.origin` or `!lit.origin.set`.
+/// An [`OriginKind`]: `!lit.origin` or `!lit.origin.set`. MIR keeps no
+/// `!lit.origin`'s mutability here (R3068).
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
 pub enum PayloadOriginKind {
@@ -237,35 +231,6 @@ pub enum PayloadOriginKind {
 pub struct PayloadDtype(pub Dtype);
 
 spelled_leaf!(PayloadDtype, Dtype, "dtype", Dtype::name, Dtype::from_name);
-
-/// A reference's permission ([`Mutability`]): upstream's `!lit.origin<m>`
-/// holds it as the origin's type, a closed `i1` or the `Bool` binder that
-/// decides it.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadMutability {
-    Immutable,
-    Mutable,
-    Param(PayloadBinder),
-}
-
-impl PayloadMutability {
-    fn import(mutability: &Mutability) -> Self {
-        match mutability {
-            Mutability::Immutable => Self::Immutable,
-            Mutability::Mutable => Self::Mutable,
-            Mutability::Param(binder) => Self::Param(PayloadBinder::from_ref(binder)),
-        }
-    }
-
-    fn export(&self) -> Result<Mutability> {
-        Ok(match self {
-            Self::Immutable => Mutability::Immutable,
-            Self::Mutable => Mutability::Mutable,
-            Self::Param(binder) => Mutability::param(binder.reference()?),
-        })
-    }
-}
 
 /// An address-space slot ([`AddressSpaceSlot`]): upstream's `index`
 /// parameter, a closed space or an `AddressSpace`-valued expression.
@@ -300,7 +265,7 @@ pub(crate) fn import_ty_args(ctx: &Context, args: &[TyArg]) -> Result<Vec<Payloa
                 TyArg::Ty(ty) => PayloadTyArg::Ty(import_type(ctx, ty)?),
                 TyArg::Val(expr) => PayloadTyArg::Val(import_key(ctx, expr)?),
                 TyArg::Origin(origin, kind) => PayloadTyArg::Origin {
-                    origin: Encoded::new(origin)?,
+                    origin: import_origin(ctx, origin)?,
                     kind: match kind {
                         OriginKind::Origin => PayloadOriginKind::Origin,
                         OriginKind::Set => PayloadOriginKind::Set,
@@ -323,7 +288,7 @@ pub(crate) fn export_ty_args(
                 PayloadTyArg::Ty(handle) => TyArg::Ty(export_type(ctx, params, *handle)?),
                 PayloadTyArg::Val(key) => TyArg::Val(export_key(ctx, params, *key)?),
                 PayloadTyArg::Origin { origin, kind } => TyArg::Origin(
-                    origin.decode()?,
+                    export_origin(ctx, params, *origin)?,
                     match kind {
                         PayloadOriginKind::Origin => OriginKind::Origin,
                         PayloadOriginKind::Set => OriginKind::Set,
@@ -398,26 +363,22 @@ fn export_raw(ctx: &Context, params: &ParamContext, handle: TypeHandle) -> Resul
     } else if let Some(lit::RefType {
         referent,
         origin,
-        mutability,
         address_space,
     }) = read(ctx, handle)
     {
+        let (origin, mutability) = origin.export(ctx, params)?;
         TyKind::Ref(RefTy {
             referent: ty(referent)?,
-            origin: origin.decode()?,
-            mutability: mutability.export()?,
+            origin,
+            mutability,
             address_space: address_space.export(ctx, params)?,
         })
-    } else if let Some(lit::RefPackType {
-        elements,
-        origin,
-        mutability,
-    }) = read(ctx, handle)
-    {
+    } else if let Some(lit::RefPackType { elements, origin }) = read(ctx, handle) {
+        let (origin, mutability) = origin.export(ctx, params)?;
         TyKind::LitRefPack {
             elements: types(&elements)?,
-            origin: origin.decode()?,
-            mutability: mutability.export()?,
+            origin,
+            mutability,
         }
     } else if let Some(kgen::ParamType(body)) = read(ctx, handle) {
         match body {
@@ -465,11 +426,8 @@ fn export_raw(ctx: &Context, params: &ParamContext, handle: TypeHandle) -> Resul
             Some(lit::TraitType(traits)) => TyKind::AnyTrait(traits),
             None => TyKind::AnyStruct(ty(inner)?),
         }
-    } else if let Some(lit::OriginType(mutability)) = read(ctx, handle) {
-        TyKind::LitOrigin(match mutability {
-            lit::OriginMutSlot::Known(mutable) => LitOriginMut::Known(mutable),
-            lit::OriginMutSlot::Expr(expr) => LitOriginMut::Expr(key(expr)?),
-        })
+    } else if read::<lit::OriginType>(ctx, handle).is_some() {
+        TyKind::LitOrigin(export_origin_type(ctx, params, handle)?)
     } else if let Some(mojito::RuntimePackType(elements)) = read(ctx, handle) {
         TyKind::RuntimePack(types(&elements)?)
     } else if let Some(mojito::VariadicPackType(element)) = read(ctx, handle) {

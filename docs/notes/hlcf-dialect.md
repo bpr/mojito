@@ -193,13 +193,10 @@ Four types are gaps too, in the `mojito` dialect (§Types mapping):
 `mojito.infer` (`Infer`, the meta-type `MetaTy::of_value` gives a constant
 that does not carry its type, R3067).
 
-Two attribute-side forms are interim (§Parameter attribute):
-
-- the `mojito.mir_ty` type carrier, which still carries `Index` (R3066) and
-  the callable kinds (R3065);
-- the encoded origin leaf of `ParamKind::Origin`, `TyArg::Origin`,
-  `lit.ref`, and `lit.ref_pack`, where upstream has the `lit` origin
-  attributes (R3064).
+One attribute-side form is interim (§Parameter attribute): the
+`mojito.mir_ty` type carrier, which still carries `Index` (R3066) and the
+callable kinds (R3065). Two origin forms have no upstream attribute
+(§Origin attributes): `origin_of(o)` and the identity-free index step.
 
 ### Greedy order
 
@@ -532,8 +529,8 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
    node as written, so nothing folds (A1 finding 7). An operator node must
    be a fixed point of `ParamContext::rebuild`; export refuses one that is
    not rather than give it another identity.
-6. **Origins are an encoded leaf** (`Encoded<Origin>`) until the `lit`
-   origin attributes land (R3064).
+6. **Origins are `lit` origin attributes** (§Origin attributes), a payload
+   uniqued apart from the expression's.
 7. **A generator constant's type is built over its value's own
    parameters**, not re-owned as `Ty::generator` owns them, so the binders
    its body names come back exactly.
@@ -555,11 +552,11 @@ node raw through `Ty::new`, so nothing folds.
 
 | `TyKind` | Pliron type | Upstream (TableGen) | Payload |
 |---|---|---|---|
-| `Struct` | `lit.struct` | `LIT_StructType` | symbol, `Vec<PayloadTyArg>` (types, value keys, encoded origins with their kind) |
+| `Struct` | `lit.struct` | `LIT_StructType` | symbol, `Vec<PayloadTyArg>` (types, value keys, origin keys with their kind) |
 | `KgenSimd`, `KgenAddressSimd` | `kgen.simd` | `KGEN_SIMDType` | width slot `Known(i64) \| Expr(key)`; dtype slot `Known(dtype) \| Address \| Expr(key)` |
 | `KgenPointer` | `kgen.pointer` | `PointerType` | element, address-space slot `Known(u32) \| Expr(key)` |
-| `Ref` | `lit.ref` | `LIT_RefType` | referent, encoded origin (R3064), `PayloadMutability`, address-space slot |
-| `LitRefPack` | `lit.ref_pack` | `LIT_RefPackType` | elements, encoded origin, `PayloadMutability` |
+| `Ref` | `lit.ref` | `LIT_RefType` | referent, `TypedOrigin` (the origin key typed by `!lit.origin<m>`, the reference's mutability), address-space slot |
+| `LitRefPack` | `lit.ref_pack` | `LIT_RefPackType` | elements, `TypedOrigin` |
 | `Param`, `SelfType`, `Assoc`, `Dependent` | `kgen.param` | `KGEN_ParamType` | `ParamTypeBody`: `Binder` (binder, bounds, callable bound, trait binder), `SelfType`, `Assoc` (base, name, arguments), `Expr(key)` |
 | `PopArray` | `pop.array` | `POP_ArrayType` | size slot `Known(u64) \| Expr(key)`, element |
 | `Tuple` | `kgen.struct` | `KGEN_StructType` | elements, as upstream's `Tuple` stores them |
@@ -602,6 +599,62 @@ re-imported handle, and by its encoding's bytes. On 2026-12-11 all
 refusal, and `--params` still round-trips all 2,162,802 root expressions.
 The crate's unit tests cover every `TyKind`, each slot known and symbolic,
 and print and parse into a fresh context.
+
+## Origin attributes
+
+R3064 landed the `lit` origin attributes
+(`crates/mojito-dialect/src/lit/origin.rs`). `import_origin` saves an
+`origin::Origin` as an `OriginKey`, Pliron's `Uniqued<OriginPayload>`, and
+`export_origin` rebuilds it raw. Children are keys, so equal sub-origins
+share one payload, and each `OriginPayload` variant names the upstream
+class it stands for (`LITAttrs.td`, `proposals/origin-design.md`).
+
+| `Origin` | Payload | Upstream |
+|---|---|---|
+| `Param(id)` | `Binder(id)` | `#kgen.param.decl.ref`, by number where upstream names it |
+| `SelfParam` | `SelfRef` | `#kgen.param.decl.ref<"self">` |
+| `Place { root, path }` | `Local(owner)` under one projection node per step | `#kgen.param.decl.ref` to the local, under its projections |
+| `Of(id)` | `OriginOf(id)` | no attribute: compared apart from `o` only in an abstract associated application |
+| `Static` | `Field { StaticRoot, "__constants__" }` | `#lit.origin.field<#lit.static.origin, "__constants__">` (`StaticConstantOrigin`) |
+| `Projected(base, path)` | one projection node per step over `base` | as for a place |
+| `OriginSeg::Field` | `Field` | `#lit.origin.field<base, "name">` |
+| `OriginSeg::Element` | `Element` (index `Known`, `Expr(key)`, or contract `Binder`) | `#lit.origin.element<base, index>` |
+| `OriginSeg::Interior` | `Interior` (tag likewise) | `#lit.interior.origin<base, userName>` |
+| `OriginSeg::Subtree` | `Subtree` | `#lit.origin.subtree<base>` |
+| `OriginSeg::AnyIndex` | `AnyIndex` | no attribute: an index outside the origin's identity |
+| `Union(members)` | `Union` | `#lit.origin.union<…>` |
+| `Untracked { mutable }` | `Untracked(!lit.origin<m>)` | `#lit.origin.union<> : !lit.origin<m>` (`UntrackedOrigin`) |
+| `UnsafeAny { mutable }` | `Any(!lit.origin<m>)` | `#lit.any.origin : !lit.origin<m>` |
+| `MutCast(o, m)` | `MutCast { o, !lit.origin<m> }` | `#lit.origin.mutcast<o> : !lit.origin<m>` |
+| `Unbound` | `Unbound` | `#kgen.unknown` |
+
+Notes:
+
+- **A reference's mutability is its origin's type.** `lit.ref` and
+  `lit.ref_pack` hold a `TypedOrigin`, the origin key with its
+  `!lit.origin<m>`: `Immutable` and `Mutable` are `Known`, and a `Bool`
+  binder's `mut` is the `kgen.param_expr` key of its read
+  (`Mutability::mut_argument`). Export refuses a symbolic type reading no
+  binder.
+- **Only some nodes are typed.** Upstream types every origin attribute;
+  MIR holds a mutability only for a cast, an untracked origin, and an
+  unsafe-any origin, which hold their `!lit.origin<m>`, and for a
+  reference's root. An origin argument of a struct type keeps only its
+  kind (`!lit.origin` or `!lit.origin.set`), and a union member or a
+  projection's base no type (R3068). A `ParamKind::Origin` node is typed by
+  its expression's meta-type.
+- **Import refuses what export would not give back.** A projection with no
+  step, or over a place, a projection, or the static origin, would come
+  back in another shape, so import refuses it by name; export refuses the
+  static root alone or under another field.
+
+`dialect_census --params --types` round-trips every origin these reach.
+On 2026-12-11 all 2,162,802 root expressions and 1,426,057 root types of
+the 2085 counted fixtures came back exact, with no refusal, including the
+corpus's 4 `ParamKind::Origin` nodes
+(`assets/ok/generator_binds_origin_binder.mojo`). The crate's unit tests
+cover every `Origin` form, each projection operand, references at each
+permission through print and parse, key sharing, and the refusals.
 
 ## Verification per slice
 

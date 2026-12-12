@@ -1,0 +1,372 @@
+//! Upstream LIT's origin attributes (`LITAttrs.td`): an [`Origin`]
+//! re-homed as a payload uniqued in a Pliron context, as the parameter
+//! expression is ([`crate::kgen::param`]).
+//!
+//! Each [`OriginPayload`] variant names the upstream attribute class it
+//! stands for, and every child origin is a key, so equal sub-origins share
+//! one payload. Upstream types every origin attribute by `!lit.origin<m>`;
+//! MIR holds an origin's mutability only where its form does (a cast, an
+//! untracked or unsafe-any origin), so those nodes hold their
+//! `!lit.origin<m>`, and a site that knows the rest gives the root its
+//! type: a reference's mutability is its origin's (`!lit.ref`), and an
+//! origin set's arguments are `!lit.origin.set`. MIR keeps no mutability
+//! for any other node, nor for an origin argument of a struct type
+//! (R3068).
+//!
+//! Import refuses an origin whose shape export would not give back (a
+//! projection with no step, or over a place, a projection, or the static
+//! origin), so a round trip is exact: export rebuilds each node raw and
+//! canonicalizes nothing.
+
+use pliron::context::Context;
+use pliron::derive::{CloneIntoContext, StableHash, format};
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
+use pliron::{input_err_noloc, input_error_noloc};
+
+use mojito_types::origin::{
+    ElementIndex, InteriorTag, Mutability, Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId,
+    ProjectionOperand,
+};
+use mojito_types::param_expr::ParamContext;
+use mojito_types::types::LitOriginMut;
+
+use super::types::{OriginMutSlot, OriginType};
+use crate::kgen::param::{ParamKey, export_key, import_key};
+
+/// One origin's node in a Pliron context. Equal keys of one context are
+/// one payload; a clone into another context re-interns.
+pub type OriginKey = Uniqued<OriginPayload>;
+
+/// The origin attributes, one variant per form MIR keeps apart, each
+/// documented with the upstream class it stands for.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub enum OriginPayload {
+    /// `#kgen.param.decl.ref` to an origin binder (`Origin::Param`), by its
+    /// number: MIR names an origin binder by index, not by spelling.
+    Binder(u32),
+    /// `#kgen.param.decl.ref<"self">` in an abstract signature with no
+    /// bound receiver (`Origin::SelfParam`).
+    SelfRef,
+    /// `#kgen.param.decl.ref` to a local value (an `OriginPlace`'s root),
+    /// by its binding owner, as MIR text spells it (`$v<n>`).
+    Local(u32),
+    /// No upstream attribute: `origin_of(o)` over the origin binder `o`
+    /// (`Origin::Of`), which an abstract associated application compares
+    /// apart from `o` itself.
+    OriginOf(u32),
+    /// `#lit.static.origin` at `!lit.origin<false>`: the root of
+    /// `StaticConstantOrigin`, never an origin by itself.
+    StaticRoot,
+    /// `#lit.origin.field<base, "name">`.
+    #[format("`<` $base `, ` $name `>`")]
+    Field { base: OriginKey, name: String },
+    /// `#lit.origin.element<base, index>`.
+    #[format("`<` $base `, ` $index `>`")]
+    Element {
+        base: OriginKey,
+        index: PayloadIndex,
+    },
+    /// `#lit.interior.origin<base, userName>`.
+    #[format("`<` $base `, ` $tag `>`")]
+    Interior { base: OriginKey, tag: PayloadTag },
+    /// `#lit.origin.subtree<base>`.
+    Subtree(OriginKey),
+    /// No upstream attribute: an index projection whose value is not part
+    /// of the origin's identity (`OriginSeg::AnyIndex`).
+    AnyIndex(OriginKey),
+    /// `#lit.origin.union<…>` (`Origin::Union`), kept as MIR built it.
+    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
+    Union(Vec<OriginKey>),
+    /// `#lit.origin.union<> : !lit.origin<m>`, the empty union upstream's
+    /// `UntrackedOrigin` is (`Origin::Untracked`).
+    Untracked(TypeHandle),
+    /// `#lit.any.origin : !lit.origin<m>` (`Origin::UnsafeAny`).
+    Any(TypeHandle),
+    /// `#lit.origin.mutcast<operand> : !lit.origin<m>` (`Origin::MutCast`).
+    #[format("`<` $operand ` : ` $ty `>`")]
+    MutCast { operand: OriginKey, ty: TypeHandle },
+    /// `#kgen.unknown`: a struct origin slot the use site infers
+    /// (`Origin::Unbound`).
+    Unbound,
+}
+
+/// An element projection's index ([`ElementIndex`]): upstream's typed
+/// `index` operand.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub enum PayloadIndex {
+    Known(i64),
+    Expr(ParamKey),
+    /// A callable contract's declared binder at this index.
+    Binder(u64),
+}
+
+/// An interior projection's tag ([`InteriorTag`]): upstream's `userName`
+/// operand, a `!kgen.string`.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub enum PayloadTag {
+    Known(String),
+    Expr(ParamKey),
+    /// A callable contract's declared binder at this index.
+    Binder(u64),
+}
+
+/// An origin with the type its site gives it, `!lit.origin<m>`: a
+/// reference's origin, which holds the reference's mutability as upstream's
+/// `!lit.ref` does.
+#[format("$origin ` : ` $ty")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct TypedOrigin {
+    pub origin: OriginKey,
+    pub ty: TypeHandle,
+}
+
+impl TypedOrigin {
+    /// `origin` typed by the reference permission `mutability`.
+    pub fn import(ctx: &Context, origin: &Origin, mutability: &Mutability) -> Result<Self> {
+        let mutability = mutability.known().map_or_else(
+            || LitOriginMut::Expr(mutability.mut_argument()),
+            LitOriginMut::Known,
+        );
+        Ok(Self {
+            origin: import_origin(ctx, origin)?,
+            ty: origin_type(ctx, &mutability)?,
+        })
+    }
+
+    /// The origin and the reference permission its type holds. A symbolic
+    /// type must read a `Bool` binder as [`Mutability::mut_argument`] does.
+    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<(Origin, Mutability)> {
+        let mutability = match export_origin_type(ctx, params, self.ty)? {
+            LitOriginMut::Known(mutable) => Mutability::of(mutable),
+            LitOriginMut::Expr(read) => match Mutability::of_mut_argument(&read) {
+                Some(mutability @ Mutability::Param(_)) if mutability.mut_argument() == read => {
+                    mutability
+                }
+                _ => {
+                    return input_err_noloc!(
+                        "a reference's origin type `!lit.origin<{read}>` reads no `Bool` binder"
+                    );
+                }
+            },
+        };
+        Ok((export_origin(ctx, params, self.origin)?, mutability))
+    }
+}
+
+/// Save `origin` in `ctx`, children first, as it is. A projection export
+/// would not give back is refused by name.
+pub fn import_origin(ctx: &Context, origin: &Origin) -> Result<OriginKey> {
+    let node = match origin {
+        Origin::Param(id) => OriginPayload::Binder(id.0),
+        Origin::SelfParam => OriginPayload::SelfRef,
+        Origin::Of(id) => OriginPayload::OriginOf(id.0),
+        Origin::Place(place) => {
+            let root = Uniqued::new(ctx, OriginPayload::Local(place.root.0));
+            return project(ctx, root, &place.path);
+        }
+        Origin::Static => OriginPayload::Field {
+            base: Uniqued::new(ctx, OriginPayload::StaticRoot),
+            name: STATIC_CONSTANTS.to_string(),
+        },
+        Origin::Projected(base, path) => {
+            if path.is_empty()
+                || matches!(
+                    **base,
+                    Origin::Place(_) | Origin::Projected(..) | Origin::Static
+                )
+            {
+                return input_err_noloc!(
+                    "`{origin}` is no canonical projection: one holds a step, over a binder"
+                );
+            }
+            return project(ctx, import_origin(ctx, base)?, path);
+        }
+        Origin::Union(members) => OriginPayload::Union(
+            members
+                .iter()
+                .map(|member| import_origin(ctx, member))
+                .collect::<Result<_>>()?,
+        ),
+        Origin::Untracked { mutable } => {
+            OriginPayload::Untracked(origin_type(ctx, &LitOriginMut::Known(*mutable))?)
+        }
+        Origin::UnsafeAny { mutable } => {
+            OriginPayload::Any(origin_type(ctx, &LitOriginMut::Known(*mutable))?)
+        }
+        Origin::MutCast(operand, mutability) => OriginPayload::MutCast {
+            operand: import_origin(ctx, operand)?,
+            ty: origin_type(ctx, mutability)?,
+        },
+        Origin::Unbound => OriginPayload::Unbound,
+    };
+    Ok(Uniqued::new(ctx, node))
+}
+
+/// Rebuild the origin `key` names, its expressions into `params`, raw.
+pub fn export_origin(ctx: &Context, params: &ParamContext, key: OriginKey) -> Result<Origin> {
+    let origin = |key: &OriginKey| export_origin(ctx, params, *key);
+    Ok(match key.get(ctx).clone() {
+        OriginPayload::Binder(id) => Origin::Param(OriginParamId(id)),
+        OriginPayload::SelfRef => Origin::SelfParam,
+        OriginPayload::OriginOf(id) => Origin::Of(OriginParamId(id)),
+        OriginPayload::Local(owner) => Origin::Place(OriginPlace {
+            root: OwnerId(owner),
+            path: Vec::new(),
+        }),
+        OriginPayload::StaticRoot => {
+            return input_err_noloc!(
+                "`#lit.static.origin` is no MIR origin but as `StaticConstantOrigin`'s root"
+            );
+        }
+        OriginPayload::Field { base, name } => {
+            if matches!(base.get(ctx), OriginPayload::StaticRoot) {
+                if name == STATIC_CONSTANTS {
+                    return Ok(Origin::Static);
+                }
+                return input_err_noloc!(
+                    "the static origin's field `{name}` is no MIR origin: only `{STATIC_CONSTANTS}` is"
+                );
+            }
+            extend(origin(&base)?, OriginSeg::Field(name))
+        }
+        OriginPayload::Element { base, index } => extend(
+            origin(&base)?,
+            OriginSeg::Element(match index {
+                PayloadIndex::Known(index) => ElementIndex::Known(index),
+                PayloadIndex::Expr(key) => ElementIndex::Expr(export_key(ctx, params, key)?),
+                PayloadIndex::Binder(slot) => ElementIndex::Binder(binder_slot(slot)?),
+            }),
+        ),
+        OriginPayload::Interior { base, tag } => extend(
+            origin(&base)?,
+            OriginSeg::Interior(match tag {
+                PayloadTag::Known(tag) => InteriorTag::Known(tag),
+                PayloadTag::Expr(key) => InteriorTag::Expr(export_key(ctx, params, key)?),
+                PayloadTag::Binder(slot) => InteriorTag::Binder(binder_slot(slot)?),
+            }),
+        ),
+        OriginPayload::Subtree(base) => extend(origin(&base)?, OriginSeg::Subtree),
+        OriginPayload::AnyIndex(base) => extend(origin(&base)?, OriginSeg::AnyIndex),
+        OriginPayload::Union(members) => {
+            Origin::Union(members.iter().map(origin).collect::<Result<_>>()?)
+        }
+        OriginPayload::Untracked(ty) => Origin::Untracked {
+            mutable: known_mutability(ctx, params, ty, "`#lit.origin.union<>`")?,
+        },
+        OriginPayload::Any(ty) => Origin::UnsafeAny {
+            mutable: known_mutability(ctx, params, ty, "`#lit.any.origin`")?,
+        },
+        OriginPayload::MutCast { operand, ty } => Origin::MutCast(
+            Box::new(origin(&operand)?),
+            export_origin_type(ctx, params, ty)?,
+        ),
+        OriginPayload::Unbound => Origin::Unbound,
+    })
+}
+
+/// The `!lit.origin<m>` type of the mutability slot `mutability`.
+pub(crate) fn origin_type(ctx: &Context, mutability: &LitOriginMut) -> Result<TypeHandle> {
+    let slot = match mutability {
+        LitOriginMut::Known(mutable) => OriginMutSlot::Known(*mutable),
+        LitOriginMut::Expr(expr) => OriginMutSlot::Expr(import_key(ctx, expr)?),
+    };
+    Ok(OriginType::get(ctx, slot).into())
+}
+
+/// The mutability slot the `!lit.origin<m>` type `ty` holds; any other
+/// type is refused.
+pub(crate) fn export_origin_type(
+    ctx: &Context,
+    params: &ParamContext,
+    ty: TypeHandle,
+) -> Result<LitOriginMut> {
+    let slot = ty
+        .deref(ctx)
+        .downcast_ref::<OriginType>()
+        .map(|OriginType(slot)| slot.clone())
+        .ok_or_else(|| input_error_noloc!("an origin's type is `!lit.origin<m>`"))?;
+    Ok(match slot {
+        OriginMutSlot::Known(mutable) => LitOriginMut::Known(mutable),
+        OriginMutSlot::Expr(key) => LitOriginMut::Expr(export_key(ctx, params, key)?),
+    })
+}
+
+/// `StaticConstantOrigin`'s field of `#lit.static.origin`.
+const STATIC_CONSTANTS: &str = "__constants__";
+
+/// `base` one step further down: a place's or a projection's path grows,
+/// and any other origin becomes a projection's base.
+fn extend(base: Origin, segment: OriginSeg) -> Origin {
+    match base {
+        Origin::Place(mut place) => {
+            place.path.push(segment);
+            Origin::Place(place)
+        }
+        Origin::Projected(base, mut path) => {
+            path.push(segment);
+            Origin::Projected(base, path)
+        }
+        base => Origin::Projected(Box::new(base), vec![segment]),
+    }
+}
+
+/// `base` with `path`'s steps applied in order, each a projection node.
+fn project(ctx: &Context, base: OriginKey, path: &[OriginSeg]) -> Result<OriginKey> {
+    path.iter().try_fold(base, |base, segment| {
+        let node = match segment {
+            OriginSeg::Field(name) => OriginPayload::Field {
+                base,
+                name: name.clone(),
+            },
+            OriginSeg::AnyIndex => OriginPayload::AnyIndex(base),
+            OriginSeg::Element(index) => OriginPayload::Element {
+                base,
+                index: match index {
+                    ElementIndex::Known(index) => PayloadIndex::Known(*index),
+                    ElementIndex::Expr(expr) => PayloadIndex::Expr(import_key(ctx, expr)?),
+                    ElementIndex::Binder(slot) => PayloadIndex::Binder(*slot as u64),
+                },
+            },
+            OriginSeg::Interior(tag) => OriginPayload::Interior {
+                base,
+                tag: match tag {
+                    ProjectionOperand::Known(tag) => PayloadTag::Known(tag.clone()),
+                    ProjectionOperand::Expr(expr) => PayloadTag::Expr(import_key(ctx, expr)?),
+                    ProjectionOperand::Binder(slot) => PayloadTag::Binder(*slot as u64),
+                },
+            },
+            OriginSeg::Subtree => OriginPayload::Subtree(base),
+        };
+        Ok(Uniqued::new(ctx, node))
+    })
+}
+
+/// The closed mutability of a singleton's `!lit.origin<m>` type.
+fn known_mutability(
+    ctx: &Context,
+    params: &ParamContext,
+    ty: TypeHandle,
+    what: &str,
+) -> Result<bool> {
+    match export_origin_type(ctx, params, ty)? {
+        LitOriginMut::Known(mutable) => Ok(mutable),
+        LitOriginMut::Expr(expr) => {
+            input_err_noloc!(
+                "{what} at `!lit.origin<{expr}>` is no MIR origin: its `mut` is closed"
+            )
+        }
+    }
+}
+
+fn binder_slot(slot: u64) -> Result<usize> {
+    usize::try_from(slot)
+        .map_err(|_| input_error_noloc!("binder slot {slot} is beyond this host's usize"))
+}
+
+#[cfg(test)]
+mod tests;

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3068**.
+Next free ID: **R3069**.
 
 ## Ordered Work
 
@@ -917,26 +917,6 @@ as a shadow beside MIR and checked by round trip. The plan is
 criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
 LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
 
-- [ ] **R3064 Origins in parameter attributes are an encoded leaf**
-
-  `ParamKind::Origin` and `TyArg::Origin` cross `kgen.param_expr` as
-  postcard bytes (`Encoded<Origin>`), where upstream has the `lit` origin
-  attribute family (`#lit.static.origin`, `#lit.any.origin`,
-  `#lit.origin.set`, `#lit.origin.field`, …).
-  - Give each `origin::Origin` form its `lit` attribute, typed by
-    `!lit.origin` or `!lit.origin.set`, and replace the leaf in
-    `PayloadNode::Origin` and `PayloadTyArg::Origin`.
-  - Probe: `assets/ok/generator_binds_origin_binder.mojo` holds the
-    corpus's 4 `ParamKind::Origin` nodes (`dialect_census --tsv`).
-  - Probe: a `CtValue::FuncSymbol` argument that is a `TyArg::Origin`
-    takes the same leaf (`PayloadTyArg::Origin`).
-  - Probe: `lit.ref` and `lit.ref_pack` hold the same leaf, with the
-    reference's mutability beside it as `PayloadMutability`. Join the two
-    into the origin attribute's type (`!lit.origin<m>`), as upstream holds
-    a reference's mutability.
-  - Depends on R3047 (the origin types).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3065 MIR's callable types have no Pliron types**
 
   `Func`, `GenericFunc`, `Generator`, and `Overload` still cross as the
@@ -952,8 +932,7 @@ LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
     (`git show 86a25b67a^:crates/mojito-pliron/src/a1/types.rs`, lines
     ~840–1130).
   - `Overload` gets a type or a named refusal; the corpus holds none.
-  - Delete `MirTyType` with the last kind, and move `Encoded` to its own
-    module for R3064's leaves.
+  - Delete `MirTyType` and `Encoded` with the last kind.
   - Probe: `assets/ok/generator_binds_origin_binder.mojo`, the one
     `Generator` fixture (`dialect_census --types`).
   - Depends on R3066, so the carrier's last kind goes with it.
@@ -990,6 +969,26 @@ LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
   - Then give `ParamAttr` `TypedAttrInterface` and collapse `PayloadMeta`
     into one `TypeHandle`.
   - Depends on R3065.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3068 MIR origins carry no `!lit.origin<m>` type**
+
+  Upstream types every origin attribute by `!lit.origin<m>`, but MIR's
+  `Origin` holds a mutability only for a cast, an untracked origin, and an
+  unsafe-any origin, so the other `lit` origin nodes cross untyped
+  (`crates/mojito-dialect/src/lit/origin.rs`).
+  - Probe: `TyArg::Origin(_, OriginKind::Origin)` keeps no mutability for
+    its slot, where upstream's struct argument is `:origin<m> #lit…`, so
+    `PayloadTyArg::Origin` holds only its kind.
+  - Probe: a union member and a projection's base have no type of their
+    own, where upstream's `#lit.origin.union` and projections type each
+    operand.
+  - Probe: `Origin::Param` names its binder by number, where upstream's
+    `#kgen.param.decl.ref<"o"> : !lit.origin<m>` names the declaration
+    whose `Origin[mut=m]` gives the type.
+  - Then type every `OriginPayload` node and register the origin
+    attribute as a typed Pliron attribute.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3048 MIR modules, functions, and declarations do not round-trip

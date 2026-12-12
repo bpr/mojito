@@ -2710,7 +2710,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`lit.struct`, `lit.ref`, `lit.ref_pack`, `lit.meta`, …), `pop::types`
   (`pop.array` and the literal types), and the `mojito` module's gap types,
   with the shared leaves (`PayloadTyArg`, `PayloadDtype`,
-  `PayloadMutability`, `PayloadAddressSpace`) beside the dispatch;
+  `PayloadAddressSpace`) beside the dispatch;
+  `lit::origin::{OriginPayload, OriginKey, TypedOrigin, import_origin,
+  export_origin}` is the uniqued payload of the `lit` origin attributes an
+  `Origin` imports into and exports from, a reference's origin typed by
+  `!lit.origin<m>` (`TypedOrigin`, which holds the reference's mutability);
   `carrier::{Encoded, MirTyType}` is the interim `mojito.mir_ty` type that
   still carries the `Index` and callable kinds' encoding. They hold no ops
   yet; the `dialect` track of `docs/roadmap.md` stages them, and

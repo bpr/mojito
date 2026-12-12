@@ -27,7 +27,6 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 use pliron::{input_err_noloc, input_error_noloc};
 
-use mojito_types::origin::Origin;
 use mojito_types::param_expr::{
     HoleKind, MetaTy, PackQuery, ParamContext, ParamExpr, ParamId, ParamKind, ParamOp, ParamRef,
     ReflectQuery, Spelling, TypeNameForm,
@@ -35,7 +34,7 @@ use mojito_types::param_expr::{
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
 
-use crate::carrier::Encoded;
+use crate::lit::origin::{OriginKey, export_origin, import_origin};
 use crate::spelled::spelled_leaf;
 use crate::types::{export_type, import_type};
 
@@ -166,9 +165,9 @@ pub enum PayloadNode {
     },
     /// `#kgen.type`.
     TypeShape(TypeHandle),
-    /// The `lit` origin attributes (`#lit.static.origin`, `#lit.any.origin`,
-    /// `#lit.origin.set`, …), an encoded leaf until that family lands.
-    Origin(Encoded<Origin>),
+    /// A `lit` origin attribute ([`crate::lit::origin`]), typed by the
+    /// node's meta-type.
+    Origin(OriginKey),
     /// No single upstream attribute: upstream reads an element of a
     /// constant type list with `#kgen.param_list.get`.
     #[format("`<[` vec($elements, CharSpace(`,`)) `], ` $index `>`")]
@@ -490,7 +489,7 @@ pub(crate) fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
             subject: import_key(ctx, subject)?,
         },
         ParamKind::TypeShape(ty) => PayloadNode::TypeShape(import_type(ctx, ty)?),
-        ParamKind::Origin(origin) => PayloadNode::Origin(Encoded::new(origin)?),
+        ParamKind::Origin(origin) => PayloadNode::Origin(import_origin(ctx, origin)?),
         ParamKind::Select { elements, index } => PayloadNode::Select {
             elements: elements
                 .iter()
@@ -598,7 +597,7 @@ pub(crate) fn export_key(ctx: &Context, params: &ParamContext, key: ParamKey) ->
             subject: child(subject)?,
         },
         PayloadNode::TypeShape(ty) => ParamKind::TypeShape(export_type(ctx, params, *ty)?),
-        PayloadNode::Origin(origin) => ParamKind::Origin(origin.decode()?),
+        PayloadNode::Origin(origin) => ParamKind::Origin(export_origin(ctx, params, *origin)?),
         PayloadNode::Select { elements, index } => ParamKind::Select {
             elements: elements
                 .iter()
