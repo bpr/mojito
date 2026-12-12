@@ -2715,8 +2715,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   export_origin}` is the uniqued payload of the `lit` origin attributes an
   `Origin` imports into and exports from, a reference's origin typed by
   `!lit.origin<m>` (`TypedOrigin`, which holds the reference's mutability);
-  `carrier::{Encoded, MirTyType}` is the interim `mojito.mir_ty` type that
-  still carries the callable kinds' encoding. They hold no ops
+  `kgen::func::{import_func, export_func, import_generator,
+  export_generator}` maps a callable type to and from `kgen.func` and
+  `kgen.generator`, over `kgen::pog` (`#kgen.pog_list`, its pogs, the
+  uniqued constraint and callable-default payloads, and a declaration's
+  `DeclExtra`) and `lit::signature` (`#lit.fn_origin_metadata`, with the
+  uniqued contract origin `SigKey`). They hold no ops
   yet; the `dialect` track of `docs/roadmap.md` stages them, and
   `examples/dialect_census.rs --params --types` round-trips the corpus's
   parameter expressions and types through them.

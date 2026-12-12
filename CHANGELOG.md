@@ -4095,6 +4095,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- MIR's callable types import into and export from upstream's KGEN types,
+  in `mojito-dialect`: a function type is `kgen.func` (a
+  `builtin.function` value signature, `#kgen.fn_metadata` with each
+  input's convention, the `throws` and `refresult` effects, and
+  `#lit.fn_origin_metadata`, and a `#kgen.pog_list` of the arguments),
+  and a generic function's or a generator's declared parameters are
+  `kgen.generator`, with one input type and one pog per declaration and
+  the `where` clauses as body constraints. A typed `raises` crosses as
+  upstream's implicit `__error__` `byref_error` argument. An overload set
+  is refused by name, as upstream has no overload type, and the interim
+  `mojito.mir_ty` carrier is gone. `dialect_census --types` still
+  round-trips all 1,426,057 root types, its 276 `Func`, 51 `GenericFunc`,
+  and 13 `Generator` roots among them; what MIR keeps beyond upstream's
+  slots is filed as R3069 to R3072 (R3065).
+
 - `__mlir_type.index` (`TyKind::Index`) imports into and exports from
   MLIR's builtin `index`, in `mojito-dialect`: a `builtin.index` type
   Mojito adds to Pliron on the owner's branch `builtin-index-type`, built

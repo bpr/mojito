@@ -3,7 +3,11 @@
 //! The parameter expression ([`param`]) is upstream's family of
 //! `KGEN_ExprAttr` classes (`#kgen.param.expr`, `#kgen.param.decl.ref`,
 //! `#kgen.param_list`, …), carried as one uniqued attribute over one
-//! payload. The types ([`types`]) are `KGENTypes.td`'s.
+//! payload. The types ([`types`]) are `KGENTypes.td`'s; a callable type is
+//! a `!kgen.func` or a `!kgen.generator` ([`func`]), over the argument and
+//! parameter lists ([`pog`]).
 
+pub mod func;
 pub mod param;
+pub mod pog;
 pub mod types;

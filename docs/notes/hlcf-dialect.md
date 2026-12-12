@@ -39,9 +39,9 @@ migration stage lands (step 5 of `docs/pliron-future.md`).
      `mojito-types`, `mojito-checked`, and `mojito-mir`, and on nothing
      that needs LLVM. Each Mojito edge is declared by the slice that first
      uses it, since Cargo warns about an unused dependency. R3046 added
-     `mojito-types`, `mojito-ast` (`Dtype`), `mojito-common` (the literals),
-     and `serde` with `postcard` for the type carrier; `mojito-mir` and
-     `mojito-checked` come with R3048.
+     `mojito-types`, `mojito-ast` (`Dtype`), and `mojito-common` (the
+     literals); `mojito-mir` and `mojito-checked` come with R3048.
+     `postcard` is a test-only dependency, for the encoding comparison.
    - Re-exports `pliron` (`mojito::dialect::pliron`), since its functions
      take a Pliron `Context` and the root's `pliron-dialect` feature does
      not enable the root's own optional `pliron` dependency.
@@ -111,8 +111,8 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Scaffold | R3044 (landed 2026-12-11) | The crate, the `pliron-dialect` feature, `register` for the five empty dialects, and this note. |
 | Census | R3045 (landed 2026-12-11) | `examples/dialect_census.rs` over `elaborated_mir`: `MirInstr`/`MirTerm`, `TyKind`, `ParamKind`/`ParamOp`, `Const`, `Proj`, and declaration kinds per fixture; the SSA precondition; a greedy op-family order; the op-family entries filed from it. |
 | `kgen` parameter attribute | R3046 (landed 2026-12-11) | A1's `params.rs` ported to today's `ParamKind`/`ParamOp` as `kgen.param_expr` (§Parameter attribute). |
-| Types | R3047 (landed 2026-12-11) | A Pliron type per `TyKind`, named after upstream's (§Types mapping); the callable kinds stay on the carrier. |
-| Callable types | R3065 | `kgen.func` and `kgen.generator` with upstream's parameter-declaration and signature attributes; deletes the carrier. |
+| Types | R3047 (landed 2026-12-11) | A Pliron type per `TyKind`, named after upstream's (§Types mapping); the callable kinds stayed on an interim carrier. |
+| Callable types | R3065 (landed 2026-12-11) | `kgen.func` and `kgen.generator` with upstream's argument and parameter lists and function metadata (§Callable types); deleted the carrier. |
 | Builtin `index` | R3066 (landed 2026-12-11) | Pliron's `builtin.index` on the owner's branch `builtin-index-type`, and `TyKind::Index` on it. |
 | Typed parameter attribute | R3067 | A canonical `MetaTy`, types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`. |
 | Module, functions, declarations | R3048 | Ops, locations from MIR spans, the closed-registry importer and exporter, and the round-trip driver, green on `benchmarks/compile/empty.mojo`. |
@@ -193,9 +193,9 @@ Four types are gaps too, in the `mojito` dialect (§Types mapping):
 `mojito.infer` (`Infer`, the meta-type `MetaTy::of_value` gives a constant
 that does not carry its type, R3067).
 
-One attribute-side form is interim (§Parameter attribute): the
-`mojito.mir_ty` type carrier, which still carries the callable kinds
-(R3065). Two origin forms have no upstream attribute
+The callable types hold Mojito halves where MIR keeps more than
+upstream's slots (§Callable types, R3069 to R3072). Two origin forms have
+no upstream attribute
 (§Origin attributes): `origin_of(o)` and the identity-free index step.
 
 ### Greedy order
@@ -512,13 +512,10 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
    spelling, a binder's name, a type's decorations, and a hole's token are
    all kept, so the MIR text round trip (decision 6) keeps its bytes. Two
    struct values equal by their fields but spelled apart are two keys.
-3. **Types cross as their own Pliron types** (§Types mapping), and four
-   kinds as one interim carrier, `mojito.mir_ty`
-   (`crates/mojito-dialect/src/carrier.rs`): a `Ty`'s postcard bytes,
-   printed as hex, hashed and compared by the bytes, and validated when
-   parsed. Binding owners are carried verbatim under
-   `origin::encoding_packaged_owners`, as MIR text spells them (`$v<n>`).
-   The carrier holds the callable kinds until R3065.
+3. **Types cross as their own Pliron types** (§Types mapping, §Callable
+   types). Nothing in the dialect encodes a `Ty`; binding owners cross as
+   the origin attribute's `Local(owner)`, as MIR text spells them
+   (`$v<n>`).
 4. **The meta-type is a payload enum** (`PayloadMeta`) until every
    `MetaTy` has one Pliron type; then `ParamAttr` implements
    `TypedAttrInterface`, as upstream's expression attribute is typed
@@ -569,7 +566,9 @@ node raw through `Ty::new`, so nothing folds.
 | `PopIntLiteral`, `PopFloatLiteral` | `pop.int_literal`, `pop.float_literal` | `POP_IntLiteralType`, `POP_FloatLiteralType` | none |
 | `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` | gaps (§Gaps) | elements, element, element, none |
 | `Index` | `builtin.index` | MLIR's `index` | none; Pliron's `IndexType`, on the owner's Pliron branch until a release carries it |
-| `Func`, `GenericFunc`, `Generator`, `Overload` | `mojito.mir_ty` | `KGEN_FuncType`, `KGEN_GeneratorType` | carried until R3065 |
+| `Func` | `kgen.func` | `KGEN_FuncType` | values, `FnMetadata`, `PogList` (§Callable types) |
+| `GenericFunc`, `Generator` | `kgen.generator` | `KGEN_GeneratorType` (`KGEN_FuncTypeGeneratorType` over a `kgen.func`) | input types, body, `PogList`, `DeclExtra` per declaration (§Callable types) |
+| `Overload` | none | none | refused by name: upstream resolves an overload set at its reference |
 
 Notes:
 
@@ -600,6 +599,64 @@ With `Index` on `builtin.index` (R3066), the rerun the same day gave the
 same totals, its 11,134 `Index` roots in 1434 fixtures among them.
 The crate's unit tests cover every `TyKind`, each slot known and symbolic,
 and print and parse into a fresh context.
+
+## Callable types
+
+R3065 landed the callable types (`crates/mojito-dialect/src/kgen/func.rs`,
+with `kgen/pog.rs` and `lit/signature.rs`), deleting the interim
+`mojito.mir_ty` carrier. Each is upstream's KGEN type (`KGENTypes.td`,
+`KGENAttrs.td`, `LITAttrs.td`), with a documented Mojito half wherever MIR
+keeps more than upstream's slots.
+
+**`Func` is `!kgen.func<values, metadata, argListAttrs>`.**
+
+| Upstream slot | Mojito payload | From `FuncTy` |
+|---|---|---|
+| `FunctionType values` | `builtin.function` | the inputs in call order (`FuncTy::call_layout`: regular arguments, the positional collector at `keyword_only`, the keyword collector), then the implicit `__error__` input for a typed `raises`; one result, `ret` |
+| `FnMetadataAttr` `argConventions` | `PayloadConvention` per input | `conventions`: unspelled as `Unspelled` (R3070), `var` as `owned_in_mem`, `deinit` as `deinit_mem`, `out` as `byref_result`; `byref_error` for `__error__` |
+| `FnMetadataAttr` `fnEffects` | `FnEffects { throws, refresult }` | `raises`; whether `ref_return` is set |
+| `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `environment` as the captures; Mojito halves `ref_args`, `ref_result` (R3069), and `transfers` (R610) |
+| `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__`; `pos_vararg`/`kw_vararg` on the collectors; default `Elided` where `required` is false (R3070) |
+
+**`GenericFunc` and `Generator` are
+`!kgen.generator<inputParamTypes, body, paramListAttrs>`.** A
+`GenericFunc`'s body is its `kgen.func` (upstream's
+`FuncTypeGeneratorType`) and a `Generator`'s is its result's type, so a
+`Generator` yielding a `Func` would be the same type and is refused (R3071).
+Each `ParamDecl` gives:
+
+- an input type: a value binder's declared type, a type binder's
+  `!lit.trait<bounds>`, and an origin binder's `!lit.origin<m>` (a `Bool`
+  binder's `mut` as the `kgen.param_expr` key of its read) or
+  `!lit.origin.set`;
+- a pog: its name; passing kind `inferred` for an infer-only binder, `kw`
+  for a keyword-only one, `pos_or_kw` otherwise; `pack_vararg` for a type
+  pack, `pos_vararg` for a value pack; its default (a type, a value key,
+  or a uniqued callable default);
+- a `DeclExtra`, the Mojito half (R3071): the binder's owner and slot, a
+  type binder's trait binder and callable contract, and an origin binder's
+  number, `lit`, and `mlir_origin`.
+
+Its `where` clauses are the list's body constraints, each a uniqued
+`ConstraintPayload` with its declaration's index (R3072).
+
+Import refuses each shape export would not give back, by name: a
+signature whose per-argument lists differ in length, a `/` before no
+argument or past the last, a `*` after the last argument, an argument both
+positional-only and keyword-only, an error type without `raises`, a
+declaration both infer-only and keyword-only or with both a value and a
+callable default, a `Generator` yielding a `Func`, and an `Overload`.
+
+On 2026-12-11 `dialect_census --params --types` over the 2085 counted
+fixtures gave the same totals as before: all 1,426,057 root types came back
+exact by `==`, display, re-imported handle, and encoding bytes, among them
+276 `Func` roots in 58 fixtures, 51 `GenericFunc` in 18, and 13 `Generator`
+in 1 (`assets/ok/generator_runtime_value.mojo`), and all 2,162,802 root
+expressions. None hit a refusal. The crate's unit tests cover the shapes the
+corpus does not spell: every convention, both markers with both
+collectors, a typed `raises`, each contract origin form, transfers, every
+declaration kind with every field, every constraint and callable default
+form, and each refusal.
 
 ## Origin attributes
 

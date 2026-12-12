@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3069**.
+Next free ID: **R3073**.
 
 ## Ordered Work
 
@@ -917,27 +917,6 @@ as a shadow beside MIR and checked by round trip. The plan is
 criteria are in `docs/notes/hlcf-dialect.md`, and the dialects live in the
 LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
 
-- [ ] **R3065 MIR's callable types have no Pliron types**
-
-  `Func`, `GenericFunc`, `Generator`, and `Overload` still cross as the
-  interim `mojito.mir_ty` carrier, since their parameter declarations and
-  signature metadata have no attributes.
-  - `Func` is `kgen.func`. `GenericFunc` is `kgen.generator` over
-    `kgen.func`, and `Generator` is `kgen.generator`.
-  - `ParamDecl` (with `CallableDefault` and `GenericConstraint`) becomes
-    upstream's parameter-declaration attributes (`PogListAttr`,
-    `#kgen.param.decl`); `CallableEnvironment`, `RefSig`, conventions,
-    and `TransferSet` become `!kgen.func`'s `FnMetadataAttr`. A1's
-    `mojito.func` encoding is the pattern
-    (`git show 86a25b67a^:crates/mojito-pliron/src/a1/types.rs`, lines
-    ~840–1130).
-  - `Overload` gets a type or a named refusal; the corpus holds none.
-  - Delete `MirTyType` and `Encoded` with the last kind.
-  - Probe: `assets/ok/generator_binds_origin_binder.mojo`, the one
-    `Generator` fixture (`dialect_census --types`).
-  - Depends on R3066, so the carrier's last kind goes with it.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3067 The parameter attribute's meta-type is a payload enum, not a
   type**
 
@@ -1190,6 +1169,79 @@ LLVM-free `crates/mojito-dialect` (feature `pliron-dialect`).
   - Depends on R3049, R3052, R3053, R3054, R3055, R3056, R3057, R3058,
     R3059, R3060, R3061, R3062, and R1263 (operands no instruction
     defines).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3069 A `ref` argument's or result's contract is function-type
+  metadata, not a `!lit.ref` argument**
+
+  Upstream types a `ref` argument `!lit.ref<T, o>` over the function's own
+  implicit origin declarations, but MIR's `FuncTy` keeps the argument's
+  type bare and its contract (`RefSig`) beside it, naming argument slots.
+  - `kgen.func` holds the contracts in its `#lit.fn_origin_metadata` as
+    `PayloadRefArg` (`crates/mojito-dialect/src/lit/signature.rs`), a
+    Mojito half with no upstream slot.
+  - Probe: a `ref` result is `refresult` over a `!lit.ref` result upstream.
+    MIR keeps `ref_return` and a bare result type.
+  - Probe: a typed `raises` crosses as an implicit `__error__`
+    `byref_error` argument typed by the error itself, where upstream's is
+    `!lit.ref<E, mut *[0,0]>` beside a `__result__` `byref_result`
+    argument.
+  - Probe: `numImplicitOriginDecls` has no MIR field, since `SigOrigin`
+    names argument slots rather than origin declarations.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3070 MIR's function type keeps argument facts upstream resolves or
+  keeps elsewhere**
+
+  `!kgen.func`'s conventions and argument list hold resolved facts where
+  MIR's `FuncTy` holds source spellings, so `kgen.func` carries Mojito
+  values in upstream's slots (`crates/mojito-dialect/src/kgen/func.rs`).
+  - Probe: an unspelled convention crosses as `Unspelled`, where
+    upstream's parser resolves it to `imm` or `imm_mem` by
+    register-passability.
+  - Probe: `required` crosses as the pog default `Elided`, where upstream's
+    pog holds the default value.
+  - Probe: a collector has no name and no convention in MIR, where
+    upstream's pog is named and its convention is the list's
+    `origVariadicConvention` or the pack's argument convention.
+  - Probe: a capture's write access and the `Default`/`Thin` environment
+    have no slot in upstream's `captureOrigins`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3071 MIR's generator types are not upstream's one
+  `!kgen.generator`**
+
+  `ParamDecl`, `GenericFuncTy`, and `GeneratorTy` keep fields and a kind
+  split upstream's generator type has no room for, so `kgen.generator`
+  holds a Mojito `DeclExtra` per declaration
+  (`crates/mojito-dialect/src/kgen/pog.rs`).
+  - Probe: a binder's owner and slot, an origin binder's number, `lit`,
+    and `mlir_origin` have no slot. Upstream names a declaration by its
+    position.
+  - Probe: a type binder bounded by a trait binder or a callable contract
+    has input type `!lit.trait<bounds>`, where upstream's is the
+    `!kgen.param<…>` or function type itself.
+  - Probe: a `Generator` yielding a `Func` is refused by the dialect, since
+    upstream's `!kgen.generator<…, !kgen.func>` is the one type a
+    `GenericFunc` already crosses as. The corpus holds none.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3072 A `where` constraint is a structured `GenericConstraint`, not
+  upstream's `#kgen.constraint`**
+
+  Upstream's `#kgen.constraint` holds an `i1` parameter expression, a
+  location, and an optional message, but MIR keeps the proposition's
+  structure and no location, so `kgen.generator`'s body constraints hold a
+  `ConstraintPayload` (`crates/mojito-dialect/src/kgen/pog.rs`).
+  - Probe: each body constraint carries the index of its declaration
+    (`BodyConstraint::decl`), where upstream's list holds the constraints
+    alone.
+  - Probe: `assets/ok/function_type_where_bound.mojo`
+    (`dialect_census --types`).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3051 The dialect shadow's compile-time cost is unmeasured**
@@ -11182,6 +11234,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Upstream's uniqued types carry no payload their identity ignores.
   - The lever: transfer effects move to the callable value's checked facts,
     and the display spelling to the display's own record.
+  - Probe: `kgen.func` holds a function type's transfer effects in its
+    `#lit.fn_origin_metadata` as `PayloadTransfer`
+    (`crates/mojito-dialect/src/lit/signature.rs`), which no upstream
+    attribute has a slot for, so two types equal by `Ty` are two Pliron
+    types.
   - Found while landing R585 (2026-10-10).
   - Depends on nothing.
   - Model: Fable, Not Planned.

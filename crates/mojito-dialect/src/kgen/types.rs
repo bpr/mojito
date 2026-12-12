@@ -4,7 +4,9 @@
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
 
+use super::func::FnMetadata;
 use super::param::{ParamKey, PayloadBinder};
+use super::pog::{DeclExtra, PogList};
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 
 /// `!kgen.none`: the type of `None`.
@@ -86,6 +88,41 @@ pub enum SimdDtypeSlot {
 pub struct PointerType {
     pub element: TypeHandle,
     pub address_space: PayloadAddressSpace,
+}
+
+/// `!kgen.func<values, metadata, argListAttrs>`: a function's value
+/// signature (`builtin.function`, one result), its conventions, effects,
+/// and origin metadata (`#kgen.fn_metadata`), and its argument list.
+#[pliron_type(
+    name = "kgen.func",
+    format = "`<` $values `, ` $metadata `, ` $args `>`",
+    generate_get = true,
+    verifier = "succ"
+)]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
+pub struct FuncType {
+    pub values: TypeHandle,
+    pub metadata: FnMetadata,
+    pub args: PogList,
+}
+
+/// `!kgen.generator<inputParamTypes, body, paramListAttrs>`: a generator's
+/// parameter types and list over the type applying them yields.
+///
+/// The body is a `!kgen.func` for a generic function. `decls` holds what
+/// each declaration keeps beyond its input type and pog ([`DeclExtra`]).
+#[pliron_type(
+    name = "kgen.generator",
+    format = "`<[` vec($inputs, CharSpace(`,`)) `], ` $body `, ` $params `, [` vec($decls, CharSpace(`,`)) `]>`",
+    generate_get = true,
+    verifier = "succ"
+)]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
+pub struct GeneratorType {
+    pub inputs: Vec<TypeHandle>,
+    pub body: TypeHandle,
+    pub params: PogList,
+    pub decls: Vec<DeclExtra>,
 }
 
 /// `!kgen.param_list<element>`.

@@ -10,15 +10,17 @@ publish = false
 # no Pliron (tests/backend_isolation_test.rs). Each Mojito edge is added by
 # the slice that first uses it (docs/notes/hlcf-dialect.md, decision 1): the
 # parameter attribute (R3046) adds `mojito-types`, `mojito-ast` (`Dtype`),
-# `mojito-common` (the literals), and `serde` with `postcard` for the
-# interim type carrier; `mojito-checked` and `mojito-mir` come with R3048.
+# and `mojito-common` (the literals); `mojito-checked` and `mojito-mir`
+# come with R3048. `postcard` only checks, in tests, that a round trip
+# keeps a value's encoding.
 [dependencies]
 mojito-ast = { path = "../mojito-ast" }
 mojito-common = { path = "../mojito-common" }
 mojito-types = { path = "../mojito-types" }
 pliron = "0.20.0"
+
+[dev-dependencies]
 postcard.workspace = true
-serde.workspace = true
 
 [lints]
 workspace = true

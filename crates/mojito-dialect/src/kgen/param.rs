@@ -261,7 +261,7 @@ pub enum PayloadLifecycle {
 }
 
 impl PayloadLifecycle {
-    const fn from_lifecycle(lifecycle: TrivialLifecycle) -> Self {
+    pub(crate) const fn from_lifecycle(lifecycle: TrivialLifecycle) -> Self {
         match lifecycle {
             TrivialLifecycle::Movable => Self::Movable,
             TrivialLifecycle::Copyable => Self::Copyable,
@@ -269,7 +269,7 @@ impl PayloadLifecycle {
         }
     }
 
-    const fn lifecycle(self) -> TrivialLifecycle {
+    pub(crate) const fn lifecycle(self) -> TrivialLifecycle {
         match self {
             Self::Movable => TrivialLifecycle::Movable,
             Self::Copyable => TrivialLifecycle::Copyable,
@@ -362,12 +362,7 @@ impl PayloadPackQuery {
             PackQuery::Length => Self::Length,
             PackQuery::Conforms(name) => Self::Conforms(name.clone()),
             PackQuery::Predicate { predicate, all } => Self::Predicate {
-                predicate: match predicate {
-                    PackPredicateRef::Trivial(lifecycle) => {
-                        PayloadPackPredicate::Trivial(PayloadLifecycle::from_lifecycle(*lifecycle))
-                    }
-                    PackPredicateRef::Alias(name) => PayloadPackPredicate::Alias(name.clone()),
-                },
+                predicate: PayloadPackPredicate::import(predicate),
                 all: *all,
             },
             PackQuery::Contains(element) => Self::Contains(import_key(ctx, element)?),
@@ -380,12 +375,7 @@ impl PayloadPackQuery {
             Self::Length => PackQuery::Length,
             Self::Conforms(name) => PackQuery::Conforms(name.clone()),
             Self::Predicate { predicate, all } => PackQuery::Predicate {
-                predicate: match predicate {
-                    PayloadPackPredicate::Trivial(lifecycle) => {
-                        PackPredicateRef::Trivial(lifecycle.lifecycle())
-                    }
-                    PayloadPackPredicate::Alias(name) => PackPredicateRef::Alias(name.clone()),
-                },
+                predicate: predicate.export(),
                 all: *all,
             },
             Self::Contains(element) => PackQuery::Contains(export_key(ctx, params, *element)?),
@@ -400,6 +390,24 @@ impl PayloadPackQuery {
 pub enum PayloadPackPredicate {
     Trivial(PayloadLifecycle),
     Alias(String),
+}
+
+impl PayloadPackPredicate {
+    pub(crate) fn import(predicate: &PackPredicateRef) -> Self {
+        match predicate {
+            PackPredicateRef::Trivial(lifecycle) => {
+                Self::Trivial(PayloadLifecycle::from_lifecycle(*lifecycle))
+            }
+            PackPredicateRef::Alias(name) => Self::Alias(name.clone()),
+        }
+    }
+
+    pub(crate) fn export(&self) -> PackPredicateRef {
+        match self {
+            Self::Trivial(lifecycle) => PackPredicateRef::Trivial(lifecycle.lifecycle()),
+            Self::Alias(name) => PackPredicateRef::Alias(name.clone()),
+        }
+    }
 }
 
 /// A [`HoleKind`].
@@ -443,11 +451,7 @@ pub struct PayloadField {
 }
 
 /// Save `expr` in `ctx`, children first, as it is: nothing is folded or
-/// re-canonicalized. A type holding a parameter hole has no encoding and
-/// is refused by name.
-///
-/// Must not run inside a package's type-section encoding scope
-/// (`mojito_types::type_section`), where a type encodes as a section index.
+/// re-canonicalized.
 pub fn import_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamAttr> {
     import_key(ctx, expr).map(ParamAttr)
 }

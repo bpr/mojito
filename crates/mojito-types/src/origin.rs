@@ -44,9 +44,9 @@ impl<'de> serde::Deserialize<'de> for OwnerId {
 ///
 /// A package's bodies carry the package build's binding owners in their
 /// types verbatim, as their MIR text spelled them (`$v<n>`); only the
-/// package's body records, and the Pliron dialect shadow's type carrier
-/// (`mojito_dialect::carrier`), which holds one compilation's MIR types as
-/// its MIR text spells them, are written and read under this permit.
+/// package's body records are written and read under this permit, and
+/// the Pliron dialect census (`examples/dialect_census.rs`) encodes under
+/// it to compare a round-tripped type's bytes with the original's.
 pub fn encoding_packaged_owners<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {

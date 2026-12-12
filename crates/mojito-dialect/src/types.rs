@@ -28,7 +28,11 @@
 //! | `None`, `Never`, `KgenString`, `KgenDtype`, `KgenDeferred`, `KgenTarget`, `TypeType` | `kgen.none`, `kgen.never`, `kgen.string`, `kgen.dtype`, `kgen.deferred`, `kgen.target`, `kgen.type` |
 //! | `PopIntLiteral`, `PopFloatLiteral` | `pop.int_literal`, `pop.float_literal` |
 //! | `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` |
-//! | `Func`, `GenericFunc`, `Generator`, `Overload` | the interim `mojito.mir_ty` ([`MirTyType`]) |
+//! | `Func` | `kgen.func` ([`crate::kgen::func`]) |
+//! | `GenericFunc`, `Generator` | `kgen.generator`, over a `kgen.func` for a `GenericFunc` |
+//!
+//! An `Overload` has no type: upstream resolves an overload set at its
+//! reference, so import refuses one by name.
 
 use pliron::builtin::types::{IndexType, IntegerType, Signedness};
 use pliron::context::Context;
@@ -46,7 +50,7 @@ use mojito_types::types::{
     AddressSpaceSlot, ArraySize, DependentType, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
 };
 
-use crate::carrier::MirTyType;
+use crate::kgen::func::{export_func, export_generator_kind, import_func, import_generator};
 use crate::kgen::param::{ParamKey, PayloadBinder, export_key, import_key};
 use crate::kgen::types as kgen;
 use crate::lit::origin::{
@@ -56,9 +60,6 @@ use crate::spelled::spelled_leaf;
 use crate::{lit::types as lit, mojito, pop::types as pop};
 
 /// The Pliron type standing for `ty` in `ctx`, children first.
-///
-/// Must not run inside a package's type-section encoding scope
-/// (`mojito_types::type_section`), where a type encodes as a section index.
 pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
     let types = |tys: &[Ty]| import_types(ctx, tys);
     Ok(match ty.kind() {
@@ -189,8 +190,22 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
             mojito::ComptimeListType::get(ctx, import_type(ctx, element)?).into()
         }
         TyKind::Infer => mojito::InferType::get(ctx).into(),
-        TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Generator(_) | TyKind::Overload(_) => {
-            MirTyType::handle(ctx, ty)?
+        TyKind::Func(func) => import_func(ctx, func)?,
+        TyKind::GenericFunc(generic) => {
+            import_generator(ctx, &generic.decls, import_func(ctx, &generic.func)?)?
+        }
+        TyKind::Generator(generator) => {
+            if matches!(generator.result.kind(), TyKind::Func(_)) {
+                return input_err_noloc!(
+                    "`{ty}` yields a function type: `!kgen.generator<…, !kgen.func>` is a `GenericFunc`"
+                );
+            }
+            import_generator(ctx, &generator.params, import_type(ctx, &generator.result)?)?
+        }
+        TyKind::Overload(_) => {
+            return input_err_noloc!(
+                "`{ty}` is an overload set, which has no type: upstream resolves one at its reference"
+            );
         }
     })
 }
@@ -242,14 +257,14 @@ pub enum PayloadAddressSpace {
 }
 
 impl PayloadAddressSpace {
-    fn import(ctx: &Context, slot: &AddressSpaceSlot) -> Result<Self> {
+    pub(crate) fn import(ctx: &Context, slot: &AddressSpaceSlot) -> Result<Self> {
         Ok(match slot {
             AddressSpaceSlot::Known(space) => Self::Known(*space),
             AddressSpaceSlot::Expr(expr) => Self::Expr(import_key(ctx, expr)?),
         })
     }
 
-    fn export(&self, ctx: &Context, params: &ParamContext) -> Result<AddressSpaceSlot> {
+    pub(crate) fn export(&self, ctx: &Context, params: &ParamContext) -> Result<AddressSpaceSlot> {
         Ok(match self {
             Self::Known(space) => AddressSpaceSlot::Known(*space),
             Self::Expr(key) => AddressSpaceSlot::Expr(export_key(ctx, params, *key)?),
@@ -434,8 +449,10 @@ fn export_raw(ctx: &Context, params: &ParamContext, handle: TypeHandle) -> Resul
         TyKind::VariadicPack(ty(element)?)
     } else if let Some(mojito::ComptimeListType(element)) = read(ctx, handle) {
         TyKind::ComptimeList(ty(element)?)
-    } else if read::<MirTyType>(ctx, handle).is_some() {
-        return MirTyType::ty(ctx, handle);
+    } else if let Some(func) = read::<kgen::FuncType>(ctx, handle) {
+        TyKind::Func(Box::new(export_func(ctx, params, &func)?))
+    } else if let Some(generator) = read::<kgen::GeneratorType>(ctx, handle) {
+        export_generator_kind(ctx, params, &generator)?
     } else {
         return Err(input_error_noloc!("`{}` is no MIR type", handle.disp(ctx)));
     };

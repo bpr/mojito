@@ -115,6 +115,86 @@ pub enum PayloadTag {
     Binder(u64),
 }
 
+impl PayloadIndex {
+    /// `index` saved in `ctx`.
+    pub fn import(ctx: &Context, index: &ElementIndex) -> Result<Self> {
+        Ok(match index {
+            ElementIndex::Known(index) => Self::Known(*index),
+            ElementIndex::Expr(expr) => Self::Expr(import_key(ctx, expr)?),
+            ElementIndex::Binder(slot) => Self::Binder(*slot as u64),
+        })
+    }
+
+    /// The index this payload holds, its expression rebuilt into `params`.
+    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<ElementIndex> {
+        Ok(match self {
+            Self::Known(index) => ElementIndex::Known(*index),
+            Self::Expr(key) => ElementIndex::Expr(export_key(ctx, params, *key)?),
+            Self::Binder(slot) => ElementIndex::Binder(binder_slot(*slot)?),
+        })
+    }
+}
+
+impl PayloadTag {
+    /// `tag` saved in `ctx`.
+    pub fn import(ctx: &Context, tag: &InteriorTag) -> Result<Self> {
+        Ok(match tag {
+            ProjectionOperand::Known(tag) => Self::Known(tag.clone()),
+            ProjectionOperand::Expr(expr) => Self::Expr(import_key(ctx, expr)?),
+            ProjectionOperand::Binder(slot) => Self::Binder(*slot as u64),
+        })
+    }
+
+    /// The tag this payload holds, its expression rebuilt into `params`.
+    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<InteriorTag> {
+        Ok(match self {
+            Self::Known(tag) => InteriorTag::Known(tag.clone()),
+            Self::Expr(key) => InteriorTag::Expr(export_key(ctx, params, *key)?),
+            Self::Binder(slot) => InteriorTag::Binder(binder_slot(*slot)?),
+        })
+    }
+}
+
+/// One projection step ([`OriginSeg`]), held apart from its base.
+///
+/// It is the step a projection attribute (`#lit.origin.field`,
+/// `#lit.origin.element`, `#lit.interior.origin`, `#lit.origin.subtree`)
+/// applies, as [`crate::lit::signature`]'s projected contract origin lists
+/// them.
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub enum PayloadSeg {
+    Field(String),
+    AnyIndex,
+    Element(PayloadIndex),
+    Interior(PayloadTag),
+    Subtree,
+}
+
+impl PayloadSeg {
+    /// `segment` saved in `ctx`.
+    pub fn import(ctx: &Context, segment: &OriginSeg) -> Result<Self> {
+        Ok(match segment {
+            OriginSeg::Field(name) => Self::Field(name.clone()),
+            OriginSeg::AnyIndex => Self::AnyIndex,
+            OriginSeg::Element(index) => Self::Element(PayloadIndex::import(ctx, index)?),
+            OriginSeg::Interior(tag) => Self::Interior(PayloadTag::import(ctx, tag)?),
+            OriginSeg::Subtree => Self::Subtree,
+        })
+    }
+
+    /// The step this payload holds, its expressions rebuilt into `params`.
+    pub fn export(&self, ctx: &Context, params: &ParamContext) -> Result<OriginSeg> {
+        Ok(match self {
+            Self::Field(name) => OriginSeg::Field(name.clone()),
+            Self::AnyIndex => OriginSeg::AnyIndex,
+            Self::Element(index) => OriginSeg::Element(index.export(ctx, params)?),
+            Self::Interior(tag) => OriginSeg::Interior(tag.export(ctx, params)?),
+            Self::Subtree => OriginSeg::Subtree,
+        })
+    }
+}
+
 /// An origin with the type its site gives it, `!lit.origin<m>`: a
 /// reference's origin, which holds the reference's mutability as upstream's
 /// `!lit.ref` does.
@@ -236,19 +316,11 @@ pub fn export_origin(ctx: &Context, params: &ParamContext, key: OriginKey) -> Re
         }
         OriginPayload::Element { base, index } => extend(
             origin(&base)?,
-            OriginSeg::Element(match index {
-                PayloadIndex::Known(index) => ElementIndex::Known(index),
-                PayloadIndex::Expr(key) => ElementIndex::Expr(export_key(ctx, params, key)?),
-                PayloadIndex::Binder(slot) => ElementIndex::Binder(binder_slot(slot)?),
-            }),
+            OriginSeg::Element(index.export(ctx, params)?),
         ),
         OriginPayload::Interior { base, tag } => extend(
             origin(&base)?,
-            OriginSeg::Interior(match tag {
-                PayloadTag::Known(tag) => InteriorTag::Known(tag),
-                PayloadTag::Expr(key) => InteriorTag::Expr(export_key(ctx, params, key)?),
-                PayloadTag::Binder(slot) => InteriorTag::Binder(binder_slot(slot)?),
-            }),
+            OriginSeg::Interior(tag.export(ctx, params)?),
         ),
         OriginPayload::Subtree(base) => extend(origin(&base)?, OriginSeg::Subtree),
         OriginPayload::AnyIndex(base) => extend(origin(&base)?, OriginSeg::AnyIndex),
@@ -296,6 +368,12 @@ pub(crate) fn export_origin_type(
     })
 }
 
+/// A slot or index as this host's `usize`.
+pub(crate) fn binder_slot(slot: u64) -> Result<usize> {
+    usize::try_from(slot)
+        .map_err(|_| input_error_noloc!("index {slot} is beyond this host's usize"))
+}
+
 /// `StaticConstantOrigin`'s field of `#lit.static.origin`.
 const STATIC_CONSTANTS: &str = "__constants__";
 
@@ -318,29 +396,12 @@ fn extend(base: Origin, segment: OriginSeg) -> Origin {
 /// `base` with `path`'s steps applied in order, each a projection node.
 fn project(ctx: &Context, base: OriginKey, path: &[OriginSeg]) -> Result<OriginKey> {
     path.iter().try_fold(base, |base, segment| {
-        let node = match segment {
-            OriginSeg::Field(name) => OriginPayload::Field {
-                base,
-                name: name.clone(),
-            },
-            OriginSeg::AnyIndex => OriginPayload::AnyIndex(base),
-            OriginSeg::Element(index) => OriginPayload::Element {
-                base,
-                index: match index {
-                    ElementIndex::Known(index) => PayloadIndex::Known(*index),
-                    ElementIndex::Expr(expr) => PayloadIndex::Expr(import_key(ctx, expr)?),
-                    ElementIndex::Binder(slot) => PayloadIndex::Binder(*slot as u64),
-                },
-            },
-            OriginSeg::Interior(tag) => OriginPayload::Interior {
-                base,
-                tag: match tag {
-                    ProjectionOperand::Known(tag) => PayloadTag::Known(tag.clone()),
-                    ProjectionOperand::Expr(expr) => PayloadTag::Expr(import_key(ctx, expr)?),
-                    ProjectionOperand::Binder(slot) => PayloadTag::Binder(*slot as u64),
-                },
-            },
-            OriginSeg::Subtree => OriginPayload::Subtree(base),
+        let node = match PayloadSeg::import(ctx, segment)? {
+            PayloadSeg::Field(name) => OriginPayload::Field { base, name },
+            PayloadSeg::AnyIndex => OriginPayload::AnyIndex(base),
+            PayloadSeg::Element(index) => OriginPayload::Element { base, index },
+            PayloadSeg::Interior(tag) => OriginPayload::Interior { base, tag },
+            PayloadSeg::Subtree => OriginPayload::Subtree(base),
         };
         Ok(Uniqued::new(ctx, node))
     })
@@ -361,11 +422,6 @@ fn known_mutability(
             )
         }
     }
-}
-
-fn binder_slot(slot: u64) -> Result<usize> {
-    usize::try_from(slot)
-        .map_err(|_| input_error_noloc!("binder slot {slot} is beyond this host's usize"))
 }
 
 #[cfg(test)]

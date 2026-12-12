@@ -8,14 +8,12 @@
 //! Parameter expressions cross as one uniqued `kgen.param_expr` attribute
 //! ([`kgen::param`]), and origins as uniqued `lit` origin attributes
 //! ([`lit::origin`]). MIR types cross as their upstream-named `kgen`, `lit`,
-//! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); the
-//! callable kinds still cross as the interim `mojito.mir_ty` carrier
-//! ([`carrier`]).
+//! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); a
+//! callable type is a `kgen.func` or a `kgen.generator` ([`kgen::func`]).
 //!
 //! The crate never depends on LLVM; the root reaches it only through the
 //! `pliron-dialect` feature.
 
-pub mod carrier;
 pub mod kgen;
 pub mod lit;
 pub mod mojito;

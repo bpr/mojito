@@ -59,9 +59,6 @@ fn kind_name(kind: &TyKind) -> &'static str {
 
 const KINDS: usize = 39;
 
-/// The kinds still on the interim carrier.
-const CARRIED: [&str; 4] = ["Func", "GenericFunc", "Generator", "Overload"];
-
 fn binder(owner: &str, slot: usize, name: &str) -> ParamRef {
     ParamRef {
         id: ParamId::new(owner, slot),
@@ -238,6 +235,9 @@ fn every_kind_round_trips_through_print_and_parse() {
     let params = ParamContext::new();
     let source = context();
     for ty in samples(&params) {
+        if matches!(ty.kind(), TyKind::Overload(_)) {
+            continue;
+        }
         let handle = import_type(&source, &ty).unwrap_or_else(|error| panic!("`{ty}`: {error}"));
         assert_eq!(import_type(&source, &ty).expect("imports again"), handle);
         let text = handle.disp(&source).to_string();
@@ -252,21 +252,14 @@ fn every_kind_round_trips_through_print_and_parse() {
     }
 }
 
-/// Only the four kinds with no upstream-named type go through the
-/// carrier.
+/// Every kind but `Overload` has a named type; an overload set is refused.
 #[test]
-fn the_carrier_holds_only_four_kinds() {
+fn only_an_overload_set_is_refused() {
     let params = ParamContext::new();
     let ctx = context();
     for ty in samples(&params) {
-        let handle = import_type(&ctx, &ty).expect("imports");
-        let carried = handle.deref(&ctx).is::<MirTyType>();
-        assert_eq!(
-            carried,
-            CARRIED.contains(&kind_name(ty.kind())),
-            "`{ty}` is {}",
-            handle.disp(&ctx)
-        );
+        let refused = import_type(&ctx, &ty).is_err();
+        assert_eq!(refused, kind_name(ty.kind()) == "Overload", "`{ty}`");
     }
 }
 

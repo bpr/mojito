@@ -387,7 +387,7 @@ re-homing, not a redesign. R3046 landed its attribute half,
 | `ParamKind` payloads | `kgen::param::ParamAttr`, a `#[pliron_attr]` over a `Uniqued<ParamPayload>` (Pliron 0.20.0's key plus `save`/`get`), one `PayloadNode` variant per kind, children keys. Identity is finer than `ParamExpr` equality: spellings, binder names, and type decorations are kept. |
 | `ParamContext::intern` | `Uniqued::new(ctx, payload)` on import, which saves the node as it is. |
 | raw construction | `ParamContext::decode`, the exporter's raw builder, as upstream's generated parser has one beside the canonicalizing builder; an exported operator must be a `rebuild` fixed point. |
-| `Ty` inside a payload | A `TypeHandle`: the type's upstream-named Pliron type (`crates/mojito-dialect/src/types.rs`), or the interim `mojito.mir_ty` carrier of its encoding for the callable kinds until R3065. |
+| `Ty` inside a payload | A `TypeHandle`: the type's upstream-named Pliron type (`crates/mojito-dialect/src/types.rs`), a callable's `kgen.func` or `kgen.generator` among them. |
 | `MetaTy` | `PayloadMeta` today; the dialect's scalar/meta types and `TypedAttrInterface::get_type` once R3067 gives every meta-type one type. |
 | `DependentType::Parameter` | The equivalent of `!kgen.param<expr>`, folded away when it becomes a type constant. |
 | `ParamConstraint` | A constraint attribute plus separate location/message metadata. |

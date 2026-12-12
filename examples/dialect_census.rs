@@ -1195,8 +1195,8 @@ fn round_trip_params(_: &mut Census) {}
 /// the outcome by the root's kind.
 #[cfg(feature = "pliron-dialect")]
 fn round_trip_types(census: &mut Census) {
-    use mojito::dialect::carrier::Encoded;
     use mojito::dialect::types::{export_type, import_type};
+    use mojito::origin::encoding_packaged_owners;
     use mojito::param_expr::ParamContext;
 
     let roots = std::mem::take(&mut census.type_roots);
@@ -1218,11 +1218,10 @@ fn round_trip_types(census: &mut Census) {
             .and_then(|(exported, handle)| Ok((handle, import_type(&ctx, &exported)?, exported)))
             .map_err(|error| format!("`{ty}`: {}", error.err))
             .and_then(|(handle, again, exported)| {
-                let same_bytes = match (Encoded::new(&ty), Encoded::new(&exported)) {
-                    (Ok(original), Ok(exported)) => original == exported,
-                    (Err(_), Err(_)) => true,
-                    _ => false,
+                let bytes = |ty: &mojito::types::Ty| {
+                    encoding_packaged_owners(|| postcard::to_stdvec(ty)).ok()
                 };
+                let same_bytes = bytes(&ty) == bytes(&exported);
                 if exported == ty
                     && exported.to_string() == ty.to_string()
                     && again == handle
