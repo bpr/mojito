@@ -181,7 +181,7 @@ impl StoreToMemOp {
 /// is.
 #[op_interface_impl]
 impl SideEffects for StoreToMemOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }
@@ -232,7 +232,7 @@ impl LiteralMaterializeOp {
 
 #[op_interface_impl]
 impl SideEffects for LiteralMaterializeOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
     }
 }

@@ -68,7 +68,7 @@ impl ConformanceOp {
     /// The table of `trait_name`, with `conditions` when MIR synthesized an
     /// answer for it, its body empty.
     pub fn new(ctx: &mut Context, trait_name: &str, conditions: Option<ConditionsAttr>) -> Self {
-        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 1);
+        let op = crate::hlcf::ops::new_op::<Self>(ctx, vec![], vec![], 1);
         let block = pliron::basic_block::BasicBlock::new(ctx, None, vec![]);
         block.insert_at_front(op.get_region(ctx), ctx);
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
@@ -143,7 +143,7 @@ pub struct WitnessOp;
 impl WitnessOp {
     /// The entry satisfying `requirement` with `member`.
     pub fn new(ctx: &mut Context, requirement: &str, member: &str) -> Self {
-        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 0);
+        let op = crate::hlcf::ops::new_op::<Self>(ctx, vec![], vec![], 0);
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
         attributes.set(
             ATTR_KEY_MOJITO_SYMBOL.clone(),

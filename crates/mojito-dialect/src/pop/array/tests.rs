@@ -144,7 +144,7 @@ fn each_op_declares_its_effects() {
         assert_eq!(declared, effects);
         let side = pliron::op::op_cast::<dyn SideEffects>(op.as_ref())
             .expect("a dead-code answer")
-            .has_self_side_effects(&ctx);
+            .has_side_effects(&ctx);
         assert!(!side);
     }
 }

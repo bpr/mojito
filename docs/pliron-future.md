@@ -83,13 +83,12 @@ has roadmap entries, and until a stage lands, the MIR waist contract in
 Mojito's Pliron fixes are made in the owner's Pliron checkout
 (`~/src/rust/repos/pliron`), one branch per fix on upstream `master`, and
 proposed upstream from that branch. The owner's steps are in the
-checkout's untracked `.mojito/upstreaming-steps.md`. While Mojito needs a
-fix no release carries, it builds against the checkout through a
-`[patch.crates-io]` table in the root `Cargo.toml`, which today points at
-the checkout for `builtin.index` (item 4 below). Cargo resolves the patch
-in every build, so the checkout must be present, though only the
-`pliron-dialect` and `backend-pliron` builds compile it. Its toolchain
-follows what Pliron `master` needs, Rust 1.100.1 (`rust-toolchain.toml`).
+checkout's untracked `.mojito/upstreaming-steps.md`. Mojito builds only
+against a Pliron release from crates.io, never the checkout, so whoever
+clones Mojito needs nothing else. Until a release carries a fix, Mojito
+carries a stand-in of its own, as `mojito.index` stands in for
+`builtin.index` (item 4 below, roadmap R3109). Mojito's toolchain follows
+what Pliron `master` needs, Rust 1.100.1 (`rust-toolchain.toml`).
 
 **Canonical text needs no Pliron change.** A print-order naming scheme was
 built and dropped on 2026-12-11. Pliron issue #203 records that names
@@ -149,8 +148,9 @@ The remaining work, in order:
 4. **MLIR's builtin `index` type** (R3066), which the `dialect` track's
    `TyKind::Index` maps to. Done on branch `builtin-index-type`
    (`e7a7722`): `IndexType`, `builtin.index`, beside the other fieldless
-   builtin types, its round trip in their test. Committed, not pushed;
-   Mojito builds against it through the patch.
+   builtin types, its round trip in their test. Committed, not pushed.
+   Until a release carries it, the dialect types `index` as its own
+   `mojito.index` (R3109).
 5. **String symbol names.** MLIR's `sym_name` is any string; Pliron's
    `Identifier` is not, so a MIR symbol (`S.__init__`, `f[Int]`) is
    legalised for `sym_name` and kept whole beside it (`mojito_symbol`).
@@ -165,8 +165,8 @@ The remaining work, in order:
    as MLIR's `Operation::isBeforeInBlock` does. A 36,000-op body verifies
    in 0.155 s rather than 1.06 s, as fast as the same ops spread over
    functions (`.mojito/block-op-order-pr-facts.md` in the checkout).
-   Committed, not pushed. Mojito does not need it to build, so the patch
-   does not carry it; Mojito gets it with the release that does.
+   Committed, not pushed. Mojito does not need it to build, and gets it
+   with the release that carries it.
 8. **Uniqued locations.** MLIR uniques locations in the context. A
    Pliron op owns its `Location`, which for the dialect is a fused
    location with a boxed metadata attribute per op: about 67 of the

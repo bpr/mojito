@@ -13,10 +13,10 @@
 //! (`docs/notes/hlcf-dialect.md` §Aggregates). A template's struct over a
 //! pack or a list still open is judged by the instance that closes it.
 
+use crate::mojito::IndexType;
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
 };
-use pliron::builtin::types::IndexType;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{op_interface_impl, pliron_op};
@@ -106,7 +106,7 @@ impl MemoryEffectsInterface for StructCreateOp {
 
 #[op_interface_impl]
 impl SideEffects for StructCreateOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }
@@ -206,7 +206,7 @@ impl MemoryEffectsInterface for StructExtractOp {
 
 #[op_interface_impl]
 impl SideEffects for StructExtractOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }
@@ -272,7 +272,7 @@ impl StructConcatOp {
 /// as the elaborator expands it.
 #[op_interface_impl]
 impl SideEffects for StructConcatOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
     }
 }
@@ -363,7 +363,7 @@ impl StructLoadIndirectOp {
 /// row, as the elaborator expands it.
 #[op_interface_impl]
 impl SideEffects for StructLoadIndirectOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
     }
 }

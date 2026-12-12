@@ -227,7 +227,7 @@ fn each_op_declares_its_core_rows_effects() {
             .effects();
         let side = pliron::op::op_cast::<dyn SideEffects>(op.as_ref())
             .expect("a dead-code answer")
-            .has_self_side_effects(&ctx);
+            .has_side_effects(&ctx);
         (declared, side)
     };
     let expected = [

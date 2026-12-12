@@ -130,7 +130,7 @@ impl MemoryEffectsInterface for ExternalCallOp {
 
 #[op_interface_impl]
 impl SideEffects for ExternalCallOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }
@@ -267,7 +267,7 @@ impl CallLlvmIntrinsicOp {
 
 #[op_interface_impl]
 impl SideEffects for CallLlvmIntrinsicOp {
-    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+    fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(self.effects(ctx))
     }
 }

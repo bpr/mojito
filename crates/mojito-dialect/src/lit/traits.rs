@@ -189,7 +189,7 @@ impl FnOp {
         extra: TraitFnAttr,
     ) -> Result<Self> {
         let function_type = signature_func(ctx, signature.func_type_generator)?.values;
-        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 1);
+        let op = crate::hlcf::ops::new_op::<Self>(ctx, vec![], vec![], 1);
         op.set_symbol_name(ctx, name);
         signature.set(ctx, op.get_operation(), function_type);
         {
@@ -286,7 +286,7 @@ pub fn import_trait(
     declaration: &TraitDeclaration,
 ) -> Result<TraitDeclOp> {
     let params = import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?;
-    let op = Operation::new_op::<TraitDeclOp>(ctx, vec![], vec![], vec![], 1);
+    let op = crate::hlcf::ops::new_op::<TraitDeclOp>(ctx, vec![], vec![], 1);
     op.set_symbol_name(ctx, legaliser.legalise(&declaration.name));
     {
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;

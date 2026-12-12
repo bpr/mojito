@@ -114,12 +114,12 @@ fn each_op_is_kept() {
     let root = imported.get_operation();
     let construct =
         Operation::get_op::<TypeConstructOp>(first::<TypeConstructOp>(&ctx, root).unwrap(), &ctx);
-    assert!(construct.unwrap().has_self_side_effects(&ctx));
+    assert!(construct.unwrap().has_side_effects(&ctx));
     let construct_expr = Operation::get_op::<TypeConstructExprOp>(
         first::<TypeConstructExprOp>(&ctx, root).unwrap(),
         &ctx,
     );
-    assert!(construct_expr.unwrap().has_self_side_effects(&ctx));
+    assert!(construct_expr.unwrap().has_side_effects(&ctx));
 }
 
 /// TC1.

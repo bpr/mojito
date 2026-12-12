@@ -98,7 +98,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
-use pliron::builtin::types::{FunctionType, IndexType};
+use pliron::builtin::types::FunctionType;
+
+use crate::mojito::IndexType;
 use pliron::context::{Context, Ptr};
 use pliron::identifier::{Identifier, Legaliser};
 use pliron::input_err_noloc;

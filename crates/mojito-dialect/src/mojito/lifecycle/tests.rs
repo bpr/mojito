@@ -170,7 +170,7 @@ fn each_op_declares_its_effects() {
     );
     let side: Vec<_> = copies
         .iter()
-        .map(|copy| copy.has_self_side_effects(&ctx))
+        .map(|copy| copy.has_side_effects(&ctx))
         .collect();
     assert_eq!(side, [false, true]);
 
@@ -179,11 +179,11 @@ fn each_op_declares_its_effects() {
     let moves =
         Operation::get_op::<ValueMoveOp>(first::<ValueMoveOp>(&ctx, root).unwrap(), &ctx).unwrap();
     assert_eq!(moves.effects(&ctx), Effects::ANY);
-    assert!(moves.has_self_side_effects(&ctx));
+    assert!(moves.has_side_effects(&ctx));
     let drops =
         Operation::get_op::<DropRegOp>(first::<DropRegOp>(&ctx, root).unwrap(), &ctx).unwrap();
     assert_eq!(drops.effects(&ctx), Effects::ANY);
-    assert!(drops.has_self_side_effects(&ctx));
+    assert!(drops.has_side_effects(&ctx));
 }
 
 /// VC1, VM1, DR1: a `callee` that is no `kgen.func_symbol`.

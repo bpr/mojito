@@ -18,11 +18,11 @@
 //! type; a symbolic [`Const::Param`] crosses as its expression, typed by
 //! its meta-type (`Bool`, a gap the note lists).
 
+use crate::mojito::IndexType;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneResultInterface,
 };
-use pliron::builtin::types::IndexType;
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
@@ -257,7 +257,7 @@ impl ParamConstantOp {
 /// Upstream's op is `Pure`.
 #[op_interface_impl]
 impl SideEffects for ParamConstantOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
     }
 }
@@ -338,7 +338,7 @@ impl IsRunInComptimeInterpreterOp {
 /// Upstream's op is not `Pure`: its answer depends on who runs it.
 #[op_interface_impl]
 impl SideEffects for IsRunInComptimeInterpreterOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }
@@ -420,7 +420,7 @@ impl SourceLocOp {
 /// Upstream's op is `Pure`.
 #[op_interface_impl]
 impl SideEffects for SourceLocOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
     }
 }

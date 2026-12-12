@@ -122,7 +122,7 @@ impl MemoryEffectsInterface for StackAllocationOp {
 
 #[op_interface_impl]
 impl SideEffects for StackAllocationOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }
@@ -197,7 +197,7 @@ impl MemoryEffectsInterface for LoadOp {
 /// An atomic load also writes, as MIR's `atomic` row says.
 #[op_interface_impl]
 impl SideEffects for LoadOp {
-    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+    fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(access_effects(ctx, self.get_operation(), self.effects()))
     }
 }
@@ -238,7 +238,7 @@ impl MemoryEffectsInterface for StoreOp {
 
 #[op_interface_impl]
 impl SideEffects for StoreOp {
-    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+    fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(access_effects(ctx, self.get_operation(), self.effects()))
     }
 }
@@ -288,7 +288,7 @@ impl MemoryEffectsInterface for ArrayGepOp {
 
 #[op_interface_impl]
 impl SideEffects for ArrayGepOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }
@@ -365,7 +365,7 @@ impl MemoryEffectsInterface for PointerBitcastOp {
 
 #[op_interface_impl]
 impl SideEffects for PointerBitcastOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }

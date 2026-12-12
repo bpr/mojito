@@ -100,7 +100,7 @@ impl FieldGetOp {
 
 #[op_interface_impl]
 impl SideEffects for FieldGetOp {
-    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+    fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(self.effects(ctx))
     }
 }
@@ -173,7 +173,7 @@ impl MemoryEffectsInterface for ClosureMakeOp {
 
 #[op_interface_impl]
 impl SideEffects for ClosureMakeOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }

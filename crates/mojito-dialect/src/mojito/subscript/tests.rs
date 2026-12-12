@@ -319,22 +319,22 @@ fn each_op_has_side_effects() {
     assert!(
         Operation::get_op::<IndexGetOp>(get, &ctx)
             .unwrap()
-            .has_self_side_effects(&ctx)
+            .has_side_effects(&ctx)
     );
     assert!(
         Operation::get_op::<IndexMultiOp>(multi, &ctx)
             .unwrap()
-            .has_self_side_effects(&ctx)
+            .has_side_effects(&ctx)
     );
     assert!(
         Operation::get_op::<IndexMultiSetOp>(set, &ctx)
             .unwrap()
-            .has_self_side_effects(&ctx)
+            .has_side_effects(&ctx)
     );
     assert!(
         Operation::get_op::<PointerDestroyOp>(destroy, &ctx)
             .unwrap()
-            .has_self_side_effects(&ctx)
+            .has_side_effects(&ctx)
     );
 }
 

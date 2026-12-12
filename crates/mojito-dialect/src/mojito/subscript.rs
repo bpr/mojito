@@ -423,7 +423,7 @@ impl RaiseEdgeInterface for IndexGetOp {
 
 #[op_interface_impl]
 impl SideEffects for IndexGetOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }
@@ -499,7 +499,7 @@ impl RaiseEdgeInterface for IndexMultiOp {
 
 #[op_interface_impl]
 impl SideEffects for IndexMultiOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }
@@ -577,7 +577,7 @@ impl RaiseEdgeInterface for IndexMultiSetOp {
 
 #[op_interface_impl]
 impl SideEffects for IndexMultiSetOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }
@@ -665,7 +665,7 @@ impl PointerDestroyOp {
 
 #[op_interface_impl]
 impl SideEffects for PointerDestroyOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }

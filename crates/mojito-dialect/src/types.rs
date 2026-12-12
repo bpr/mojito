@@ -24,7 +24,7 @@
 //! | `AnyTrait`, `AnyStruct` | `lit.meta` |
 //! | `LitOrigin`, `LitOriginSet` | `lit.origin`, `lit.origin_set` |
 //! | `I1`, `Ui8` | `builtin.integer` (`i1`, `ui8`) |
-//! | `Index` | `builtin.index` |
+//! | `Index` | `mojito.index` (MLIR's builtin `index`) |
 //! | `None`, `Never`, `KgenString`, `KgenDtype`, `KgenDeferred`, `KgenTarget`, `TypeType` | `kgen.none`, `kgen.never`, `kgen.string`, `kgen.dtype`, `kgen.deferred`, `kgen.target`, `kgen.type` |
 //! | `PopIntLiteral`, `PopFloatLiteral` | `pop.int_literal`, `pop.float_literal` |
 //! | `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` |
@@ -34,7 +34,9 @@
 //! An `Overload` has no type: upstream resolves an overload set at its
 //! reference, so import refuses one by name.
 
-use pliron::builtin::types::{IndexType, IntegerType, Signedness};
+use pliron::builtin::types::{IntegerType, Signedness};
+
+use crate::mojito::IndexType;
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::printable::Printable;

@@ -90,7 +90,7 @@ impl RebindOp {
 /// Upstream's op is `Pure`.
 #[op_interface_impl]
 impl SideEffects for RebindOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
     }
 }
@@ -165,7 +165,7 @@ impl ParamAssertOp {
 /// does not hold.
 #[op_interface_impl]
 impl SideEffects for ParamAssertOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }

@@ -78,10 +78,10 @@ fn each_op_declares_its_effects() {
     let (ctx, imported) = module(&every_form());
     let root = imported.get_operation();
     let rebind = Operation::get_op::<RebindOp>(first::<RebindOp>(&ctx, root).unwrap(), &ctx);
-    assert!(!rebind.unwrap().has_self_side_effects(&ctx));
+    assert!(!rebind.unwrap().has_side_effects(&ctx));
     let assert =
         Operation::get_op::<ParamAssertOp>(first::<ParamAssertOp>(&ctx, root).unwrap(), &ctx);
-    assert!(assert.unwrap().has_self_side_effects(&ctx));
+    assert!(assert.unwrap().has_side_effects(&ctx));
 }
 
 /// A rebind takes exactly one operand.

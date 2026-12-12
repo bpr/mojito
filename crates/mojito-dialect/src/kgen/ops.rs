@@ -98,7 +98,7 @@ impl GeneratorOp {
         signature: &Signature,
         function_type: TypeHandle,
     ) -> Self {
-        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 1);
+        let op = crate::hlcf::ops::new_op::<Self>(ctx, vec![], vec![], 1);
         op.set_symbol_name(ctx, name);
         signature.set(ctx, op.get_operation(), function_type);
         let inputs = function_inputs(ctx, function_type).unwrap_or_default();
@@ -163,7 +163,7 @@ impl ExternGeneratorOp {
     /// A declaration named `name` with `signature`.
     pub fn new(ctx: &mut Context, name: Identifier, signature: &Signature) -> Result<Self> {
         let function_type = signature_func(ctx, signature.func_type_generator)?.values;
-        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 0);
+        let op = crate::hlcf::ops::new_op::<Self>(ctx, vec![], vec![], 0);
         op.set_symbol_name(ctx, name);
         signature.set(ctx, op.get_operation(), function_type);
         Ok(op)
@@ -494,7 +494,7 @@ mod tests {
         let ret = block.deref(&ctx).iter(&ctx).next().unwrap();
         ret.unlink(&ctx);
         let two =
-            Operation::new_op::<ReturnOp>(&mut ctx, vec![], vec![argument, argument], vec![], 0);
+            crate::hlcf::ops::new_op::<ReturnOp>(&mut ctx, vec![], vec![argument, argument], 0);
         two.get_operation().insert_at_back(block, &ctx);
         assert!(message(&ctx, module.get_operation()).contains("at most one value"));
         let mut ctx = Context::new();

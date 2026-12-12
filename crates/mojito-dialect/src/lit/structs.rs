@@ -233,7 +233,7 @@ pub struct StructFieldOp;
 impl StructFieldOp {
     /// The field `name` of type `ty`.
     pub fn new(ctx: &mut Context, name: &str, ty: TypeHandle) -> Self {
-        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 0);
+        let op = crate::hlcf::ops::new_op::<Self>(ctx, vec![], vec![], 0);
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
         attributes.set(ATTR_KEY_NAME.clone(), StringAttr::new(name.to_string()));
         attributes.set(ATTR_KEY_TYPE.clone(), TypeAttr::new(ty));
@@ -297,7 +297,7 @@ impl AliasDeclOp {
     }
 
     fn new(ctx: &mut Context, decl: ParamDeclAttr, value: AliasValue) -> Self {
-        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 0);
+        let op = crate::hlcf::ops::new_op::<Self>(ctx, vec![], vec![], 0);
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
         attributes.set(ATTR_KEY_PARAM_DECL.clone(), decl);
         match value {
@@ -373,7 +373,7 @@ pub fn import_struct(
     .into();
     let extra = struct_extra(ctx, declaration)?;
     let tables = conformance_tables(name, &declaration.conformances, &declaration.witness_tables)?;
-    let op = Operation::new_op::<StructDeclOp>(ctx, vec![], vec![], vec![], 1);
+    let op = crate::hlcf::ops::new_op::<StructDeclOp>(ctx, vec![], vec![], 1);
     op.set_symbol_name(ctx, legaliser.legalise(name));
     {
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;

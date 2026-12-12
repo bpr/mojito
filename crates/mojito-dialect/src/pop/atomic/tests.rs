@@ -256,7 +256,7 @@ fn each_op_declares_its_effects() {
         let op = Operation::get_op_dyn(op.unwrap(), &ctx);
         let side = pliron::op::op_cast::<dyn SideEffects>(op.as_ref())
             .expect("a dead-code answer")
-            .has_self_side_effects(&ctx);
+            .has_side_effects(&ctx);
         assert!(side);
     }
 }

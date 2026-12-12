@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Mojito built against the owner's Pliron checkout through a
+  `[patch.crates-io]` path, so a clone of Mojito did not build without it.
+  It now builds against the Pliron 0.20.0 release: the dialect types
+  `index` as its own `mojito.index` until a release carries
+  `builtin.index` (R3109).
 - Pliron's value-dominance check ordered two ops in a block by walking
   the block, so verifying one long block was quadratic: a 36,000-op
   `main` took 1.06 s. The owner's Pliron branch `block-op-order` caches

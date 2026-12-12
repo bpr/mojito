@@ -159,7 +159,14 @@ pub fn new_op<T: Op>(
     operands: Vec<Value>,
     regions: usize,
 ) -> T {
-    Operation::new_op::<T>(ctx, results, operands, vec![], regions)
+    T::from_operation(Operation::new(
+        ctx,
+        T::get_concrete_op_info(),
+        results,
+        operands,
+        vec![],
+        regions,
+    ))
 }
 
 /// `hlcf.if`: run region 0 (`then`) when the condition holds, else try

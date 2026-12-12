@@ -101,7 +101,7 @@ impl ScalarEffects for NotOp {
 
 #[op_interface_impl]
 impl SideEffects for NotOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
     }
 }
@@ -174,7 +174,7 @@ impl ScalarEffects for OperatorCallOp {
 
 #[op_interface_impl]
 impl SideEffects for OperatorCallOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }

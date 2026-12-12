@@ -118,7 +118,7 @@ impl TypeConstructOp {
 
 #[op_interface_impl]
 impl SideEffects for TypeConstructOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }
@@ -235,7 +235,7 @@ impl TypeConstructExprOp {
 
 #[op_interface_impl]
 impl SideEffects for TypeConstructExprOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
     }
 }

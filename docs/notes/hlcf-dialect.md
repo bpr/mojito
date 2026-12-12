@@ -114,7 +114,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | `kgen` parameter attribute | R3046 (landed 2026-12-11) | A1's `params.rs` ported to today's `ParamKind`/`ParamOp` as `kgen.param_expr` (§Parameter attribute). |
 | Types | R3047 (landed 2026-12-11) | A Pliron type per `TyKind`, named after upstream's (§Types mapping); the callable kinds stayed on an interim carrier. |
 | Callable types | R3065 (landed 2026-12-11) | `kgen.func` and `kgen.generator` with upstream's argument and parameter lists and function metadata (§Callable types); deleted the carrier. |
-| Builtin `index` | R3066 (landed 2026-12-11) | Pliron's `builtin.index` on the owner's branch `builtin-index-type`, and `TyKind::Index` on it. |
+| Builtin `index` | R3066 (landed 2026-12-11) | Pliron's `builtin.index` on the owner's branch `builtin-index-type`, and `TyKind::Index` on it. On 2026-12-12 `TyKind::Index` moved to `mojito.index`, so Mojito builds against Pliron 0.20.0 (R3109). |
 | Typed parameter attribute | R3067 (landed 2026-12-11) | A canonical `MetaTy`, `mojito` gap types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`; the untyped constants and the aggregates' upstream structs are filed as R3073 and R3074. |
 | Module, functions, declarations | R3048 (landed 2026-12-11) | `kgen.generator`, `kgen.extern_generator`, and `hlcf.return`; function declarations as generator signatures; locations from MIR spans; the closed registry; the importer, exporter, and round-trip driver, green on `benchmarks/compile/empty.mojo` (§Module and functions). |
 | Struct declarations | R3077 (landed 2026-12-11) | `lit.struct_decl`, its `lit.struct_field`s and `lit.alias_decl`s, and its `kgen.conformance` tables of `kgen.witness` entries (§Struct declarations). |
@@ -390,7 +390,9 @@ that does not carry its type, R3073). Four more type the compile-time
 aggregate meta-types (§Parameter attribute): `mojito.meta_tuple`,
 `mojito.meta_list`, `mojito.meta_dict`, and `mojito.meta_set`, one
 meta-type per element where upstream types the `Tuple`, `List`, `Dict`, or
-`Set` struct (R3074).
+`Set` struct (R3074). `mojito.index` stands in for MLIR's builtin `index`
+until a Pliron release carries `builtin.index` (R3109). Its gap is in
+Pliron, not in MIR.
 
 The callable types hold Mojito halves where MIR keeps more than
 upstream's slots (§Callable types, R3069 to R3072). The module and its
@@ -910,7 +912,7 @@ node raw through `Ty::new`, so nothing folds.
 | `None`, `Never`, `KgenString`, `KgenDtype`, `KgenDeferred`, `KgenTarget`, `TypeType` | `kgen.none`, `kgen.never`, `kgen.string`, `kgen.dtype`, `kgen.deferred`, `kgen.target`, `kgen.type` | the `KGEN_*Type` of each | none |
 | `PopIntLiteral`, `PopFloatLiteral` | `pop.int_literal`, `pop.float_literal` | `POP_IntLiteralType`, `POP_FloatLiteralType` | none |
 | `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` | gaps (§Gaps) | elements, element, element, none |
-| `Index` | `builtin.index` | MLIR's `index` | none; Pliron's `IndexType`, on the owner's Pliron branch until a release carries it |
+| `Index` | `mojito.index` | MLIR's `index` | none; a gap (§Gaps) until a Pliron release carries `builtin.index` (R3109) |
 | `Func` | `kgen.func` | `KGEN_FuncType` | values, `FnMetadata`, `PogList` (§Callable types) |
 | `GenericFunc`, `Generator` | `kgen.generator` | `KGEN_GeneratorType` (`KGEN_FuncTypeGeneratorType` over a `kgen.func`) | input types, body, `PogList`, `DeclExtra` per declaration (§Callable types) |
 | `Overload` | none | none | refused by name: upstream resolves an overload set at its reference |

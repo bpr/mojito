@@ -125,7 +125,7 @@ impl MemoryEffectsInterface for StructGepOp {
 
 #[op_interface_impl]
 impl SideEffects for StructGepOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }

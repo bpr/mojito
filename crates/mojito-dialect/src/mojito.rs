@@ -89,6 +89,12 @@ pliron::dict_key!(
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct InferType;
 
+/// `mojito.index`: MLIR's builtin `index`, which Pliron's builtin dialect
+/// does not yet provide.
+#[pliron_type(name = "mojito.index", format, generate_get = true, verifier = "succ")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
+pub struct IndexType;
+
 /// `mojito.runtime_pack<(…)>`: a heterogeneous `*args` collector's
 /// storage. Upstream passes a `VariadicPack` of references instead.
 #[pliron_type(

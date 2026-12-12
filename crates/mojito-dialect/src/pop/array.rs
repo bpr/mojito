@@ -64,7 +64,7 @@ impl MemoryEffectsInterface for ArrayCreateOp {
 
 #[op_interface_impl]
 impl SideEffects for ArrayCreateOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }
@@ -119,7 +119,7 @@ impl MemoryEffectsInterface for ArrayRepeatOp {
 
 #[op_interface_impl]
 impl SideEffects for ArrayRepeatOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }
@@ -180,7 +180,7 @@ impl MemoryEffectsInterface for ArrayGetOp {
 
 #[op_interface_impl]
 impl SideEffects for ArrayGetOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }
@@ -239,7 +239,7 @@ impl MemoryEffectsInterface for ArrayReplaceOp {
 
 #[op_interface_impl]
 impl SideEffects for ArrayReplaceOp {
-    fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
         side_effects(self.effects())
     }
 }

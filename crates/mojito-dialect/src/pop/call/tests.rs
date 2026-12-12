@@ -160,7 +160,7 @@ fn each_op_declares_its_effects() {
         .map(|op| {
             let side = pliron::op::op_cast::<dyn SideEffects>(&op as &dyn Op)
                 .expect("a dead-code answer")
-                .has_self_side_effects(&ctx);
+                .has_side_effects(&ctx);
             (op.effects(&ctx), side)
         })
         .collect();

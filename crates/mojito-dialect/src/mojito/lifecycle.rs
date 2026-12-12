@@ -88,7 +88,7 @@ impl ValueCopyOp {
 
 #[op_interface_impl]
 impl SideEffects for ValueCopyOp {
-    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+    fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(self.effects(ctx))
     }
 }
@@ -157,7 +157,7 @@ impl ValueMoveOp {
 
 #[op_interface_impl]
 impl SideEffects for ValueMoveOp {
-    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+    fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(self.effects(ctx))
     }
 }
@@ -221,7 +221,7 @@ impl DropRegOp {
 
 #[op_interface_impl]
 impl SideEffects for DropRegOp {
-    fn has_self_side_effects(&self, ctx: &Context) -> bool {
+    fn has_side_effects(&self, ctx: &Context) -> bool {
         side_effects(self.effects(ctx))
     }
 }

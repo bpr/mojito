@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3109**.
+Next free ID: **R3110**.
 
 ## Ordered Work
 
@@ -651,6 +651,24 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Done when a Pliron release carries the fix and Mojito moves to it.
     The entry then asks whether `EraseDeadBlockArgs` is still needed.
   - Found while landing R927 (2026-10-21).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3109 `index` is the gap type `mojito.index`, since Pliron 0.20.0
+  has no builtin `index`**
+
+  Mojito builds only against a Pliron release, so the dialect types
+  `TyKind::Index` as its own `mojito.index` (`crates/mojito-dialect/src/mojito.rs`),
+  where upstream's is MLIR's builtin `index`.
+  - The upstream fix is the owner's branch `builtin-index-type`
+    (`e7a7722`), not yet proposed.
+  - Done when a Pliron release carries `builtin.index` and Mojito moves to
+    that release. Then use `pliron::builtin::types::IndexType` and delete
+    `mojito.index`.
+  - The same move brings two `master` API changes the dialect was ported
+    off on 2026-12-12: `SideEffects::has_self_side_effects` (#319) for
+    `has_side_effects`, and `Operation::new_op` (#310) inside
+    `hlcf::ops::new_op`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

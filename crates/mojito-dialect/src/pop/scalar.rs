@@ -33,7 +33,9 @@ use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
     SameOperandsAndResultType, SameOperandsType, SameResultsType,
 };
-use pliron::builtin::types::{IndexType, IntegerType, Signedness};
+use pliron::builtin::types::{IntegerType, Signedness};
+
+use crate::mojito::IndexType;
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
@@ -237,7 +239,7 @@ macro_rules! lane_op {
 
         #[op_interface_impl]
         impl SideEffects for $op {
-            fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+            fn has_side_effects(&self, _ctx: &Context) -> bool {
                 false
             }
         }
@@ -280,7 +282,7 @@ macro_rules! scalar_op {
 
         #[op_interface_impl]
         impl SideEffects for $op {
-            fn has_self_side_effects(&self, _ctx: &Context) -> bool {
+            fn has_side_effects(&self, _ctx: &Context) -> bool {
                 false
             }
         }
