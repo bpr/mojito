@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3110**.
+Next free ID: **R3111**.
 
 ## Ordered Work
 
@@ -646,8 +646,8 @@ change that needs a new `MJRT_ABI_VERSION`.
   - A dead op with one block argument as two operands, or a dead argument
     an erased op exposes whose edges repeat a block argument, still
     panics.
-  - Pliron `master` still panics. The upstream fix is the owner's
-    branch `dce-block-arg-twice` (`fadca00`), raised on Discord.
+  - The maintainer fixed it upstream as #332 (2026-12-12). No release
+    carries it yet.
   - Done when a Pliron release carries the fix and Mojito moves to it.
     The entry then asks whether `EraseDeadBlockArgs` is still needed.
   - Found while landing R927 (2026-10-21).
@@ -940,6 +940,30 @@ MIR's shape differs from upstream's, a dialect session carries the
 difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
+
+Step 2's exit criterion 1 waits only on R2009 and R3063, which own the last
+two fixtures that do not round-trip. Step 3 starts in Pliron.
+
+- [ ] **R3110 Pliron's dialect conversion declares no legality target, so a
+  lowering's completeness is checked by hand**
+
+  MLIR's `ConversionTarget` says which dialects and ops are legal after a
+  conversion, and a full conversion fails naming the first illegal op left.
+  Pliron's `irbuild::dialect_conversion` has `can_convert_op` but no target
+  (`docs/notes/pliron-stage0.md`, finding 1).
+  - Step 3 of `docs/pliron-future.md`, and the legality layer
+    `docs/pliron-backend-pivot-plan.md` needs before its commitment point
+    A4.
+  - Work in the owner's Pliron checkout on a new branch from upstream
+    `master`: legal and illegal dialects and ops, a per-op legality
+    callback, and full and partial conversion over a target.
+  - Tests in Pliron, and `./pre-ci.sh` passes.
+  - Write `.mojito/conversion-target-pr-facts.md` in the checkout, as the
+    earlier branches did. Do not push. The owner raises the design on
+    Discord and opens the PR.
+  - Mojito uses it once a release carries it, never through `[patch]`.
+  - Depends on nothing.
+  - Model: Fable, Planned.
 
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
 

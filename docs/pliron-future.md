@@ -134,17 +134,16 @@ The remaining work, in order:
 1. **A public enumeration of a dialect's operations** (A1 finding 2:
    `Dialect::ops` is crate-private). Done on branch
    `dialect-op-enumeration` (`92b3a14`): `Context::get_dialect`, and
-   `Dialect::op_ids`, `type_ids`, and `attr_ids`, each sorted. Pushed to
-   the owner's fork. Mojito has no dialect of its own since A1's removal,
-   so nothing here uses it yet.
+   `Dialect::op_ids`, `type_ids`, and `attr_ids`, each sorted. Merged
+   upstream as #331 (2026-12-12), not yet in a release.
 2. **The DCE crash on a block argument queued twice** (roadmap R1265).
-   It still panics on `master`. Fixed on branch `dce-block-arg-twice`
-   (`fadca00`): `dce` skips an argument already erased, through
-   `Value::try_find_index`. Pushed to the owner's fork and raised on
-   Discord.
+   Fixed upstream by the maintainer as #332 (2026-12-12), not yet in a
+   release.
 3. **Conversion legality:** a conversion target and an
    `unrealized_conversion_cast`. `dialect_conversion` still documents "no
-   unrealized conversion casts". Taken up depending on how 1 and 2 go.
+   unrealized conversion casts". The conversion target is roadmap R3110.
+   Whether Pliron wants casts beside its operand type history is a
+   question for the maintainer.
 4. **MLIR's builtin `index` type** (R3066), which the `dialect` track's
    `TyKind::Index` maps to. Not proposed upstream: a branch adding
    `IndexType` (`builtin.index`) beside the other fieldless builtin types
