@@ -460,9 +460,10 @@ generators hold more (§Module and functions):
   no default body, so its `lit.fn` signs no `throws` and has no
   `defaultedTraitFn` (R3083), and no static flag, so every requirement
   takes a receiver (static requirements are rejected, R942).
-- **Calls** (§Calls). `mojito.call_method`, a method call by name, where
-  upstream calls the resolved method's symbol (R3086) or a witness
-  through `kgen.call_param` (R3087); `mojito.call`'s receiver type and
+- **Calls** (§Calls). `mojito.call_method`, a call through a trait
+  bound by its dispatch symbol, where upstream calls a witness through
+  `kgen.call_param` (R3087); a call of a declared method is already
+  `kgen.call` of its symbol; `mojito.call`'s receiver type and
   spread position; an `out` argument returned as the call's value, where upstream
   passes its `byref_result` address (R3084); a `kgen.call` callee typed
   by its declaration rather than its instantiation (R3085);
@@ -516,8 +517,8 @@ generators hold more (§Module and functions):
   `mojito.index_multi`, and `mojito.index_multi_set`, a subscript
   carrying its checked call (`mojito_subscript_call`), where upstream's
   `a[i]` and `a[i] = v` are `kgen.call`s of the accessor's symbol; the
-  accessor stays a string, as `mojito.call_method`'s resolved method does
-  (R3086, R3087); and `mojito.pointer_destroy`, the death of an element of
+  accessor stays a string, as `mojito.call_method`'s dispatch symbol does
+  (R3087); and `mojito.pointer_destroy`, the death of an element of
   compiler-private `Pointer` storage, where upstream's `destroy_pointee`
   is a library body.
 - **Compile-time ops** (§Compile-time ops). `mojito.type_construct` and
@@ -571,7 +572,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `field.get` | aggregates | gap `mojito.field_get` (R3055): read by field name, where upstream extracts by index | 138540 | 2082 |
 | `pop` | scalar | one `pop` op per `PopOp` (R3056); an unsigned compare is `index.cmp` | 60719 | 2082 |
 | `call` | calls | `kgen.call` (R3052) | 44878 | 2082 |
-| `call.method` | calls | `mojito.call_method` (R3052); gap: upstream calls the resolved method by symbol | 59965 | 1822 |
+| `call.method` | calls | `mojito.call_method` (R3052); gap: upstream calls a bound's witness (R3087), and a call of a declared method is now `call` | 59965 | 1822 |
 | `pop.load` | memory | `pop.load` (R3054) | 63184 | 1790 |
 | `kgen.struct.gep` | memory | `kgen.struct.gep` (R3054) | 59774 | 1765 |
 | `binary` | scalar | one `pop` op per operator, or `index` op over `index` (R3056); gap `mojito.operator_call` for a resolved one | 75380 | 1721 |
@@ -1285,7 +1286,7 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
 |---|---|---|---|
 | `kgen.call` | `KGEN_CallOp` | `call` | `callee`, a `#kgen.func_symbol<sym, [args] : !kgen.generator<…>>` typed by the callee's declared generator; `mojito_call` |
 | `kgen.call_indirect` | `KGEN_CallIndirectOp` | `call.indirect` | `mojito_call_indirect` |
-| `mojito.call_method` | none: upstream calls the resolved method by symbol | `call.method` | `mojito_method_call` |
+| `mojito.call_method` | none: upstream calls a bound's witness through `kgen.call_param` (R3087) | `call.method` | `mojito_method_call` |
 
 - **Operands**, in order: the callee value of `kgen.call_indirect` or
   the receiver of `mojito.call_method`; the arguments; the error slot's
@@ -1368,6 +1369,13 @@ or changed. The census also counted:
 - against the callee's declared signature, 13,519 `call`s one operand
   short (R3084), 12,881 with other operands and 5,179 identical, and
   1,378 results unlike it (R3085).
+
+On 2026-12-13, after R3086 lowered each method call resolving to a
+declared method as the `call` of its symbol, the same census counted no
+`call.method` resolving to a declared method. The 24,287 left (1,449
+fixtures) resolve to a trait-dispatch symbol, except 2 that resolve to an
+undeclared one. All 19,251 bodies of the 2,088 counted fixtures
+round-tripped, with 66,954 `call`s.
 
 `tests/dialect_test.rs` round-trips two fixtures' calls through
 `Compiler`.

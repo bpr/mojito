@@ -920,9 +920,9 @@ fn verifier_requires_a_reference_at_a_keyword_by_address_argument() {
                 MirInstr::Call { func, args, .. } if !method && func.0.contains("__copyinit__") => {
                     Some(args[0])
                 }
-                MirInstr::MethodCall {
-                    method: name, args, ..
-                } if method && name == "take" => Some(args[0]),
+                MirInstr::Call { func, args, .. } if method && func.0.starts_with("Big.take") => {
+                    Some(args[1])
+                }
                 _ => None,
             })
             .expect("main passes the keyword operand");
@@ -1040,9 +1040,9 @@ fn verifier_requires_a_reference_at_a_memory_only_read_receiver() {
         let receiver = leaf_instructions_mut(&mut main.body)
             .into_iter()
             .find_map(|instruction| match instruction {
-                MirInstr::MethodCall {
-                    method: name, recv, ..
-                } if method && name == "show" => Some(*recv),
+                MirInstr::Call { func, args, .. } if method && func.0.starts_with("M.show") => {
+                    Some(args[0])
+                }
                 MirInstr::Index {
                     base,
                     call: Some(_),
@@ -1087,35 +1087,9 @@ fn verifier_binds_a_call_operand_0_as_the_method_receiver() {
     let main = function_named(&mut mir, "main");
     let receiver = leaf_instructions_mut(&mut main.body)
         .into_iter()
-        .find_map(|instruction| {
-            let MirInstr::MethodCall {
-                dest,
-                recv,
-                method,
-                resolved: Some(resolved),
-                raises,
-                capture_accesses,
-                ..
-            } = instruction
-            else {
-                return None;
-            };
-            if method != "show" {
-                return None;
-            }
-            let recv = *recv;
-            *instruction = MirInstr::Call {
-                dest: *dest,
-                func: FuncRef(resolved.clone()),
-                raises: raises.take(),
-                args: vec![recv],
-                capture_accesses: std::mem::take(capture_accesses),
-                param_arg_regs: Vec::new(),
-                receiver: None,
-                instantiated_args: Vec::new(),
-                spread: None,
-            };
-            Some(recv)
+        .find_map(|instruction| match instruction {
+            MirInstr::Call { func, args, .. } if func.0.starts_with("M.show") => Some(args[0]),
+            _ => None,
         })
         .expect("main calls `show`");
     let errors = verify(&mir);
@@ -1236,7 +1210,7 @@ fn verifier_accepts_a_value_at_a_register_passable_read_receiver() {
     let receiver = leaf_instructions_mut(&mut main.body)
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall { method, recv, .. } if method == "get" => Some(*recv),
+            MirInstr::Call { func, args, .. } if func.0.starts_with("P.get") => Some(args[0]),
             _ => None,
         })
         .expect("main calls P.get");
@@ -2887,44 +2861,29 @@ fn verifier_distinguishes_method_result_abi_from_a_reference_shaped_value() {
 #[test]
 fn verifier_rejects_corrupt_concrete_method_result_abis() {
     let reference_source = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def get(ref self) -> ref[origin_of(self.value)] Int:\n        return self.value\n\ndef main():\n    var box = Box(1)\n    ref value = box.get()\n    print(value)\n";
+    // The call's result register is the method's result ABI: a reference
+    // for a reference-returning method, the value otherwise.
+    let retype_result = |mir: &mut MirProgram, ty: Ty| {
+        let main = function_named(mir, "main");
+        let dest = leaf_instructions_mut(&mut main.body)
+            .into_iter()
+            .find_map(|instruction| match instruction {
+                MirInstr::Call { dest, func, .. } if func.0.starts_with("Box.get") => Some(*dest),
+                _ => None,
+            })
+            .expect("main calls Box.get");
+        main.reg_types.insert(dest.0, ty);
+    };
     let mut erased = lower_source(reference_source);
-    let reference_result = erased
-        .functions
-        .iter_mut()
-        .filter(|(name, _)| name == "main")
-        .flat_map(|(_, function)| leaf_instructions_mut(&mut function.body))
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                reference_result,
-                ..
-            } if method == "get" => Some(reference_result),
-            _ => None,
-        })
-        .expect("reference-returning method call");
-    assert!(reference_result.take().is_some());
+    retype_result(&mut erased, Ty::int());
     expect_finding(&erased, "method-call result ABI does not match 'Box.get'");
 
     let value_source = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def get(self) -> Int:\n        return self.value\n\ndef main():\n    var box = Box(1)\n    print(box.get())\n";
     let mut fabricated = lower_source(value_source);
-    let reference_result = fabricated
-        .functions
-        .iter_mut()
-        .filter(|(name, _)| name == "main")
-        .flat_map(|(_, function)| leaf_instructions_mut(&mut function.body))
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                reference_result,
-                ..
-            } if method == "get" => Some(reference_result),
-            _ => None,
-        })
-        .expect("value-returning method call");
-    *reference_result = match (reference_ty(Ty::int(), mojito::Mutability::Immutable)).kind() {
-        TyKind::Ref(reference) => Some(Box::new(reference.clone())),
-        _ => unreachable!("reference_ty constructs TyKind::Ref"),
-    };
+    retype_result(
+        &mut fabricated,
+        reference_ty(Ty::int(), mojito::Mutability::Immutable),
+    );
     expect_finding(
         &fabricated,
         "method-call result ABI does not match 'Box.get'",

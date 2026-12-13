@@ -80,7 +80,7 @@
               pop.store { value: %r15, pointer: %r29 },
               pointer.convert { dest: %r26, value: %r29 },
               call { dest: %r27, func: "len$ov$T$Sized", raises: absent, args: [%r26], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(struct_type { name: VariadicList, arguments: [type_arg(Int), value_arg(ct_bool(false))] })], spread: absent },
-              call.method { dest: %r16, recv: %r15, method: __deinit__, resolved: present("VariadicList.__deinit__"), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              call { dest: %r16, func: "VariadicList.__deinit__", raises: absent, args: [%r15], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               call { dest: %r7, func: print, raises: absent, args: [%r27], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }

@@ -86,7 +86,7 @@
               kgen.struct.gep { dest: %r17, container: %r16, index: 0 },
               pop.load { dest: %r14, pointer: %r17 },
               pointer.convert { dest: %r10, value: %r13 },
-              call.method { dest: %r11, recv: %r10, method: __deinit__, resolved: present("Res.__deinit__"), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              call { dest: %r11, func: "Res.__deinit__", raises: absent, args: [%r10], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               call { dest: %r9, func: print, raises: absent, args: [%r14], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }

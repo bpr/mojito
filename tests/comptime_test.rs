@@ -1729,7 +1729,7 @@ fn a_conformer_inherits_a_trait_default_as_a_forwarding_wrapper() {
     assert!(
         wrapper_fn.body.instrs.iter().any(|instruction| matches!(
             instruction,
-            mojito::mir::MirInstr::MethodCall { resolved: Some(target), .. } if target == "T.d"
+            mojito::mir::MirInstr::Call { func, .. } if func.0 == "T.d"
         )),
         "the wrapper's call is statically resolved to the member: {:#?}",
         wrapper_fn.body.instrs

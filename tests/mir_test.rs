@@ -386,9 +386,10 @@ fn dying_copy_at_read_receiver_lends_its_source() {
     );
     let recv = instrs
         .iter()
-        .find_map(|instr| match instr {
-            MirInstr::MethodCall { recv, method, .. } if method == "show" => Some(*recv),
-            _ => None,
+        .find_map(|instr| {
+            called_method(instr)
+                .filter(|call| call.method == "show")
+                .map(|call| call.recv)
         })
         .expect("show call");
     assert!(
@@ -471,12 +472,9 @@ fn contains_temporary_container_binds_a_read_temporary() {
     let drops = drop_elaborated(&compiled);
     let main = mir_function(&drops, "main");
     assert!(
-        reads_a_read_temporary(main, |instr| match instr {
-            MirInstr::MethodCall { method, recv, .. } if method == "__contains__" => {
-                Some(vec![*recv])
-            }
-            _ => None,
-        }),
+        reads_a_read_temporary(main, |instr| called_method(instr)
+            .filter(|call| call.method == "__contains__")
+            .map(|call| vec![call.recv])),
         "{main:#?}"
     );
 }
@@ -735,9 +733,10 @@ fn owned_iteration_iterator_has_a_slot_of_its_own() {
     let instructions = nested_instructions(&main.body);
     let receiver = instructions
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall { recv, method, .. } if method == "__iter__" => Some(*recv),
-            _ => None,
+        .find_map(|instruction| {
+            called_method(instruction)
+                .filter(|call| call.method == "__iter__")
+                .map(|call| call.recv)
         })
         .unwrap_or_else(|| panic!("an `__iter__` call: {main:#?}"));
     assert!(
@@ -757,14 +756,10 @@ fn raising_next_is_called_in_a_try_whose_handler_breaks() {
     let main = mir_function(&program, "main");
     let element = nested_instructions(&main.body)
         .into_iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                dest,
-                method,
-                raises: Some(_),
-                ..
-            } if method == "__next__" => Some(*dest),
-            _ => None,
+        .find_map(|instruction| {
+            called_method(instruction)
+                .filter(|call| call.method == "__next__" && call.raises.is_some())
+                .map(|call| call.dest)
         })
         .expect("raising `__next__` call");
     let (body, handler) = nested_instructions(&main.body)
@@ -803,9 +798,6 @@ fn read_collector_list_is_not_destroyed() {
         nested_instructions(&function.body)
             .into_iter()
             .any(|instruction| match instruction {
-                MirInstr::MethodCall { resolved, .. } => {
-                    resolved.as_deref() == Some("VariadicList.__deinit__")
-                }
                 MirInstr::Call { func, .. } => func.0 == "VariadicList.__deinit__",
                 MirInstr::Drop { reg, .. } => function.reg_types.get(&reg.0).is_some_and(
                     |ty| matches!(ty.kind(), TyKind::Struct(name, _) if name == "VariadicList"),
@@ -1004,6 +996,62 @@ fn mir_function<'a>(mir: &'a mojito::mir::MirProgram, name: &str) -> &'a MirFunc
         .1
 }
 
+/// A method call one instruction makes: a `call.method`, or the `call` of
+/// a method, which passes its receiver as operand 0.
+struct CalledMethod<'i> {
+    dest: Reg,
+    recv: Reg,
+    /// The member called, without its overload spelling (`__gt__`).
+    method: &'i str,
+    resolved: Option<&'i str>,
+    args: &'i [Reg],
+    /// The error type of a raising call.
+    raises: Option<&'i Ty>,
+}
+
+/// The method call `instruction` makes, if it makes one. A `call` of a
+/// symbol `Owner.member` is one; a test looking for a member by name never
+/// names an initializer or a static method.
+fn called_method(instruction: &MirInstr) -> Option<CalledMethod<'_>> {
+    match instruction {
+        MirInstr::MethodCall {
+            dest,
+            recv,
+            method,
+            resolved,
+            args,
+            raises,
+            ..
+        } => Some(CalledMethod {
+            dest: *dest,
+            recv: *recv,
+            method,
+            resolved: resolved.as_deref(),
+            args,
+            raises: raises.as_ref().map(|raises| &raises.ty),
+        }),
+        MirInstr::Call {
+            dest,
+            func,
+            args,
+            raises,
+            ..
+        } => {
+            let (_, member) = mojito::symbol::split_method_symbol(&func.0)?;
+            let (recv, args) = args.split_first()?;
+            Some(CalledMethod {
+                dest: *dest,
+                recv: *recv,
+                method: member.split('$').next()?,
+                resolved: Some(&func.0),
+                args,
+                raises: raises.as_ref().map(|raises| &raises.ty),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// The operator dunder calls in `function` of `mir`, in program order,
 /// each with its resolved target.
 fn bound_operator_calls<'m>(
@@ -1013,11 +1061,10 @@ fn bound_operator_calls<'m>(
     nested_instructions(&mir_function(mir, function).body)
         .into_iter()
         .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method, resolved, ..
-            } if method.starts_with("__") => Some((method.as_str(), resolved.as_deref())),
             MirInstr::BinOp { .. } => Some(("binary", None)),
-            _ => None,
+            instruction => called_method(instruction)
+                .filter(|call| call.method.starts_with("__"))
+                .map(|call| (call.method, call.resolved)),
         })
         .collect()
 }
@@ -1517,11 +1564,10 @@ fn nominal_membership_retains_the_borrowed_container_place() {
     let addresses = mojito::mir::operand_addresses(main, &mir.declarations);
     let membership_calls = instructions
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall { method, recv, .. } if method == "__contains__" => {
-                Some(addresses.made(*recv))
-            }
-            _ => None,
+        .filter_map(|instruction| {
+            called_method(instruction)
+                .filter(|call| call.method == "__contains__")
+                .map(|call| addresses.made(call.recv))
         })
         .collect::<Vec<_>>();
     assert_eq!(membership_calls.len(), 2, "{instructions:#?}");
@@ -1683,10 +1729,7 @@ fn projected_pointer_actual_retains_one_accessor_handle_and_one_dynamic_index() 
         instructions
             .iter()
             .filter(|instruction| {
-                matches!(
-                    instruction,
-                    MirInstr::MethodCall { method, .. } if method == "next"
-                )
+                called_method(instruction).is_some_and(|call| call.method == "next")
             })
             .count(),
         2,
@@ -1970,16 +2013,15 @@ fn implicitly_copied_tuple_transform_receivers_take_an_owned_copy() {
         .body
         .instrs
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall { method, recv, .. }
-                if matches!(method.as_str(), "reverse" | "concat") =>
-            {
-                Some((
-                    *recv,
-                    consumed_receiver_place(main, &mir.declarations, instruction),
-                ))
-            }
-            _ => None,
+        .filter_map(|instruction| {
+            called_method(instruction)
+                .filter(|call| matches!(call.method, "reverse" | "concat"))
+                .map(|call| {
+                    (
+                        call.recv,
+                        consumed_receiver_place(main, &mir.declarations, instruction),
+                    )
+                })
         })
         .collect::<Vec<_>>();
     assert_eq!(calls.len(), 2, "{calls:#?}");
@@ -2050,11 +2092,10 @@ fn parameterized_explicit_destroy_receiver_consumes_its_place() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall { method, .. } if method == "take_param" => Some(
-                consumed_receiver_place(main, &mir.declarations, instruction),
-            ),
-            _ => None,
+        .find_map(|instruction| {
+            called_method(instruction)
+                .filter(|call| call.method == "take_param")
+                .map(|_| consumed_receiver_place(main, &mir.declarations, instruction))
         })
         .expect("parameterized method call")
         .expect("the explicit destroy addresses its receiver");
@@ -2251,9 +2292,10 @@ fn transferred_temporary_receiver_is_its_call_result_slot() {
     let through = mir_function(&drops, "through");
     let receiver = nested_instructions(&through.body)
         .into_iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall { recv, method, .. } if method == "release" => Some(*recv),
-            _ => None,
+        .find_map(|instruction| {
+            called_method(instruction)
+                .filter(|call| call.method == "release")
+                .map(|call| call.recv)
         })
         .expect("the release call");
     assert!(slot_backed(through, receiver), "{through:#?}");
@@ -2273,11 +2315,10 @@ fn implicitly_copied_consuming_receiver_is_consumed_in_its_call_result_slot() {
     let main = mir_function(&drops, "main");
     let place = nested_instructions(&main.body)
         .into_iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall { method, .. } if method == "unwrap" => Some(
-                consumed_receiver_place(main, &drops.declarations, instruction),
-            ),
-            _ => None,
+        .find_map(|instruction| {
+            called_method(instruction)
+                .filter(|call| call.method == "unwrap")
+                .map(|_| consumed_receiver_place(main, &drops.declarations, instruction))
         })
         .expect("the unwrap call")
         .expect("the copied receiver's address");
@@ -2345,16 +2386,13 @@ fn parameterized_implicit_receiver_copy_consumes_a_call_result_slot() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                param_decls,
-                ..
-            } if method == "take_param" => Some((
+        .find_map(|instruction| {
+            let call = called_method(instruction).filter(|call| call.method == "take_param")?;
+            let callee = mir.declarations.function(call.resolved?)?;
+            Some((
                 consumed_receiver_place(main, &mir.declarations, instruction),
-                param_decls,
-            )),
-            _ => None,
+                &callee.param_decls,
+            ))
         })
         .expect("parameterized method call");
     // The copy lives in a call-result slot the `deinit` receiver consumes,
@@ -2385,32 +2423,25 @@ fn raising_iterator_lowers_to_a_typed_raising_next_call() {
     let program = lower_program(&linked(source)).expect("checked lowering");
     let main = mir_function(&program, "main");
     let instructions = nested_instructions(&main.body);
-    let (dest, reference_result) = instructions
+    // The program's own `StopIteration` is module-qualified beside the
+    // library's.
+    let dest = instructions
         .iter()
-        .copied()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                dest,
-                method,
-                raises: Some(raises),
-                reference_result,
-                ..
-            // The program's own `StopIteration` is module-qualified beside
-            // the library's.
-            } if method == "__next__"
-                && matches!(
-                    raises.ty.kind(),
-                    mojito::TyKind::Struct(name, arguments)
-                        if name.ends_with("$StopIteration") && arguments.is_empty()
-                ) =>
-            {
-                Some((dest, reference_result))
-            }
-            _ => None,
+        .filter_map(|instruction| called_method(instruction))
+        .find(|call| {
+            call.method == "__next__"
+                && call.raises.is_some_and(|raises| {
+                    matches!(
+                        raises.kind(),
+                        mojito::TyKind::Struct(name, arguments)
+                            if name.ends_with("$StopIteration") && arguments.is_empty()
+                    )
+                })
         })
-        .expect("typed raising `__next__` call");
+        .expect("typed raising `__next__` call")
+        .dest;
+    // The step returns its element, not a reference to it.
     assert_eq!(main.reg_types.get(&dest.0), Some(&Ty::int()));
-    assert!(reference_result.is_none());
 }
 
 // Pins the erased machinery via the raw check_program seam; under the
@@ -2491,9 +2522,10 @@ fn bounded_iterator_carries_its_checked_element_type_into_mir() {
     // of its raising `__next__`.
     let element = nested_instructions(&main.body)
         .into_iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall { dest, method, .. } if method == "__next__" => Some(*dest),
-            _ => None,
+        .find_map(|instruction| {
+            called_method(instruction)
+                .filter(|call| call.method == "__next__")
+                .map(|call| call.dest)
         })
         .expect("bounded iterator __next__");
     assert_eq!(main.reg_types.get(&element.0), Some(&Ty::int()));
@@ -3254,21 +3286,29 @@ fn lowered_calls_carry_their_callees_whole_parameter_lists() {
         .find(|(name, _)| name == "main")
         .expect("main lowered")
         .1;
-    let method_decls = main
+    // The method call is the `call` of the method's symbol, which applies
+    // its callee's whole declared list.
+    let (callee, applied) = main
         .body
         .instrs
         .iter()
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                param_decls,
+            MirInstr::Call {
+                func,
+                instantiated_args,
                 ..
-            } if method == "read" => Some(param_decls),
+            } if func.0.starts_with("Holder.read") => Some((&func.0, instantiated_args)),
             _ => None,
         })
         .expect("the method call is lowered");
+    let method_decls = &mir
+        .declarations
+        .function(callee)
+        .expect("the method is declared")
+        .param_decls;
     let names: Vec<&str> = method_decls.iter().map(mojito::ParamDecl::name).collect();
     assert_eq!(names, ["$_mlir_origin_o", "o", "n"]);
+    assert_eq!(applied.len(), method_decls.len());
     let origin_argument = main
         .body
         .instrs
@@ -3286,7 +3326,7 @@ fn lowered_calls_carry_their_callees_whole_parameter_lists() {
         .expect("the free call names its origin argument by its binder");
     assert!(origin_argument.value.is_none());
     assert_eq!(compiler.execute(&compiled).unwrap().output, "10 9\n");
-    // A method call carrying only its callee's argument view is rejected.
+    // A method call applying only its callee's argument view is rejected.
     let mut narrowed = mir.clone();
     let main = &mut narrowed
         .functions
@@ -3295,22 +3335,21 @@ fn lowered_calls_carry_their_callees_whole_parameter_lists() {
         .expect("main lowered")
         .1;
     for instruction in &mut main.body.instrs {
-        if let MirInstr::MethodCall {
-            method,
-            param_decls,
+        if let MirInstr::Call {
+            func,
+            instantiated_args,
             ..
         } = instruction
-            && method == "read"
+            && func.0.starts_with("Holder.read")
         {
-            *param_decls = mojito::ParamDecl::argument_decls(param_decls);
+            instantiated_args.remove(0);
         }
     }
     let errors = mojito::mir::verify::verify(&narrowed);
     assert!(
         errors
             .iter()
-            .any(|error| error
-                .contains("method-call compile-time parameter metadata does not match")),
+            .any(|error| error.contains("carries 2 of its 3 compile-time arguments")),
         "{errors:?}"
     );
 }
@@ -3342,12 +3381,11 @@ fn calls_solve_a_value_for_every_declared_parameter() {
                     func,
                     instantiated_args,
                     ..
-                } if func.0.starts_with(wanted) => Some(instantiated_args.clone()),
-                MirInstr::MethodCall {
-                    method,
-                    instantiated_args,
-                    ..
-                } if method == wanted => Some(instantiated_args.clone()),
+                } if func.0.starts_with(wanted)
+                    || called_method(instruction).is_some_and(|call| call.method == wanted) =>
+                {
+                    Some(instantiated_args.clone())
+                }
                 _ => None,
             })
             .unwrap_or_else(|| panic!("the call of {wanted} is lowered"))
@@ -3594,18 +3632,11 @@ fn ref_receiver_own_origin_binders_record_the_receivers_origin() {
         .instrs
         .iter()
         .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                resolved: Some(callee),
-                instantiated_args,
-                ..
-            } if callee == "S.peek" || callee == "S.first" => {
-                Some((callee.clone(), instantiated_args.clone()))
-            }
             MirInstr::Call {
                 func,
                 instantiated_args,
                 ..
-            } if func.0 == "by" || func.0 == "S.peek" => {
+            } if ["by", "S.peek", "S.first"].contains(&func.0.as_str()) => {
                 Some((func.0.clone(), instantiated_args.clone()))
             }
             _ => None,
@@ -3937,18 +3968,17 @@ fn inferred_generic_method_calls_retain_parameter_declarations() {
         .expect("main lowered")
         .1;
     // The call selects the generic method its template serves
-    // (`Counter.size`), whose declaration the call's retained parameter
-    // declarations mirror.
-    let (target, call_decls) = main
+    // (`Counter.size`), whose whole declared list the call applies.
+    let (target, applied) = main
         .body
         .instrs
         .iter()
         .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                resolved: Some(target),
-                param_decls,
+            MirInstr::Call {
+                func,
+                instantiated_args,
                 ..
-            } if target.starts_with("Counter.size") => Some((target, param_decls)),
+            } if func.0.starts_with("Counter.size") => Some((&func.0, instantiated_args)),
             _ => None,
         })
         .expect("selected generic method call");
@@ -3958,7 +3988,8 @@ fn inferred_generic_method_calls_retain_parameter_declarations() {
         .iter()
         .find(|declaration| &declaration.lowered_name == target)
         .expect("selected method declaration");
-    assert_eq!(call_decls, &declaration.param_decls);
+    assert!(!declaration.param_decls.is_empty());
+    assert_eq!(applied.len(), declaration.param_decls.len());
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -4614,8 +4645,10 @@ fn method_call_temporary_view_argument_anchors_its_source_loan() {
     );
     let call = instructions
         .iter()
-        .position(|instruction| matches!(instruction, MirInstr::MethodCall { .. }))
-        .expect("extend lowers to MethodCall");
+        .position(|instruction| {
+            called_method(instruction).is_some_and(|call| call.method == "extend")
+        })
+        .expect("extend lowers to its method's call");
     let keep_alive = instructions
         .iter()
         .position(
@@ -6006,14 +6039,17 @@ fn reference_list_iteration_lowers_through_the_generic_protocol() {
     }
 
     let instructions = nested_instructions(&main.body);
-    assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
-        MirInstr::MethodCall {
-            method,
-            reference_result: Some(reference),
-            ..
-        } if method == "__next__" && reference.mutability == mojito::Mutability::Mutable
-    )));
+    assert!(
+        instructions
+            .iter()
+            .filter_map(|instruction| called_method(instruction))
+            .any(|call| call.method == "__next__"
+                && matches!(
+                    main.reg_types.get(&call.dest.0).map(Ty::kind),
+                    Some(TyKind::Ref(reference))
+                        if reference.mutability == mojito::Mutability::Mutable
+                ))
+    );
     assert!(
         !main
             .var_names
@@ -6094,12 +6130,16 @@ fn chained_reference_subscript_materializes_a_retained_handle() {
         instruction,
         MirInstr::EstablishLoans { reference, .. } if *reference == reference_slot
     )));
-    assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
-        MirInstr::MethodCall { method, recv, .. } if method == "bump"
-            && addresses.made(*recv).is_some_and(|place| place.root == reference_slot
-                && place.through == Some(reference_slot))
-    )));
+    assert!(
+        instructions
+            .iter()
+            .filter_map(|instruction| called_method(instruction))
+            .any(|call| call.method == "bump"
+                && addresses
+                    .made(call.recv)
+                    .is_some_and(|place| place.root == reference_slot
+                        && place.through == Some(reference_slot)))
+    );
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -6176,15 +6216,9 @@ fn method_call_passes_by_address_operands_as_references() {
     let operands = |method: &str| {
         instructions
             .iter()
-            .find_map(|instruction| match instruction {
-                MirInstr::MethodCall {
-                    method: name,
-                    recv,
-                    args,
-                    ..
-                } if name == method => Some((*recv, args.clone())),
-                _ => None,
-            })
+            .filter_map(|instruction| called_method(instruction))
+            .find(|call| call.method == method)
+            .map(|call| (call.recv, call.args.to_vec()))
             .unwrap_or_else(|| panic!("call of {method}"))
     };
     let addressed = |register: Reg| {
@@ -6233,15 +6267,9 @@ fn requirement_and_temporary_receiver_calls_pass_by_address_operands() {
     let operands = |instructions: &[&MirInstr], method: &str| {
         instructions
             .iter()
-            .find_map(|instruction| match instruction {
-                MirInstr::MethodCall {
-                    method: name,
-                    recv,
-                    args,
-                    ..
-                } if name == method => Some((*recv, args.clone())),
-                _ => None,
-            })
+            .filter_map(|instruction| called_method(instruction))
+            .find(|call| call.method == method)
+            .map(|call| (call.recv, call.args.to_vec()))
             .unwrap_or_else(|| panic!("call of {method}"))
     };
     let addressed = |instructions: &[&MirInstr], register: Reg| {
@@ -6294,9 +6322,10 @@ fn lifecycle_bound_copy_passes_its_receiver_by_address() {
         let instructions = nested_instructions(&function.body);
         let receiver = instructions
             .iter()
-            .find_map(|instruction| match instruction {
-                MirInstr::MethodCall { method, recv, .. } if method == "copy" => Some(*recv),
-                _ => None,
+            .find_map(|instruction| {
+                called_method(instruction)
+                    .filter(|call| call.method == "copy")
+                    .map(|call| call.recv)
             })
             .unwrap_or_else(|| panic!("{name} calls copy"));
         assert!(
@@ -6829,14 +6858,9 @@ fn by_value_operands_name_no_storage() {
     let addresses = mojito::mir::operand_addresses(main, &mir.declarations);
     let receivers: Vec<_> = instructions
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall { method, recv, .. }
-                if method == "unsafe_free" || method == "__int__" =>
-            {
-                Some(addresses.made(*recv))
-            }
-            _ => None,
-        })
+        .filter_map(|instruction| called_method(instruction))
+        .filter(|call| call.method == "unsafe_free" || call.method == "__int__")
+        .map(|call| addresses.made(call.recv))
         .collect();
     assert_eq!(receivers.len(), 2, "{instructions:#?}");
     assert!(receivers.iter().all(Option::is_none), "{receivers:#?}");
@@ -6960,15 +6984,9 @@ fn nested_def_statement_materializes_explicit_capture_modes_once() {
     let method_call = |callee: &str| {
         let calls: Vec<_> = instructions
             .iter()
-            .filter_map(|instruction| match instruction {
-                MirInstr::MethodCall {
-                    resolved: Some(resolved),
-                    args,
-                    recv,
-                    ..
-                } if resolved == callee => Some((args, addresses.made(*recv))),
-                _ => None,
-            })
+            .filter_map(|instruction| called_method(instruction))
+            .filter(|call| call.resolved == Some(callee))
+            .map(|call| (call.args, addresses.made(call.recv)))
             .collect();
         assert_eq!(calls.len(), 1, "one call of {callee}");
         calls[0]
@@ -7059,14 +7077,9 @@ fn sibling_capture_holds_a_reference_to_the_sibling_storage() {
     let caller_instructions: Vec<_> = caller.body.instrs.iter().collect();
     let argument = caller_instructions
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                recv,
-                resolved: Some(resolved),
-                ..
-            } if resolved == "main$helper$__storage.helper" => Some(*recv),
-            _ => None,
-        })
+        .filter_map(|instruction| called_method(instruction))
+        .find(|call| call.resolved == Some("main$helper$__storage.helper"))
+        .map(|call| call.recv)
         .expect("caller calls helper directly");
     assert!(caller_instructions.iter().any(|instruction| matches!(
         instruction,
@@ -7125,10 +7138,8 @@ fn lifted_body_takes_its_storage_and_reads_captures_through_its_fields() {
         .body
         .instrs
         .iter()
-        .filter(|instruction| {
-            matches!(instruction, MirInstr::MethodCall { resolved: Some(resolved), args, .. }
-                if resolved == "main$get$__storage.get" && args.is_empty())
-        })
+        .filter_map(called_method)
+        .filter(|call| call.resolved == Some("main$get$__storage.get") && call.args.is_empty())
         .count();
     assert_eq!(calls, 2, "twice calls get's method on its storage");
 }
@@ -7235,21 +7246,13 @@ fn nested_call_by_name_passes_its_closure_storage() {
         ("outer$cap$__storage.cap", slot("cap")),
         ("outer$bump$__storage.bump", slot("bump")),
     ] {
-        let (recv, args, writes) = instructions
+        let (recv, args) = instructions
             .iter()
-            .find_map(|instruction| match instruction {
-                MirInstr::MethodCall {
-                    recv,
-                    resolved: Some(resolved),
-                    args,
-                    recv_writes,
-                    ..
-                } if resolved == callee => Some((*recv, args, *recv_writes)),
-                _ => None,
-            })
+            .filter_map(|instruction| called_method(instruction))
+            .find(|call| call.resolved == Some(callee))
+            .map(|call| (call.recv, call.args))
             .unwrap_or_else(|| panic!("direct call of {callee}"));
         assert_eq!(args.len(), 1);
-        assert!(!writes, "{callee} writes no storage");
         assert!(instructions.iter().any(|instruction| matches!(
             instruction,
             MirInstr::LoadPlace { dest, place } if *dest == recv && place.root == storage
@@ -7270,13 +7273,17 @@ fn nested_call_by_name_passes_its_closure_storage() {
     );
     for storage in ["outer$cap$__storage", "outer$bump$__storage"] {
         assert!(
-            mir.functions
+            mir.declarations
+                .functions
                 .iter()
-                .flat_map(|(_, function)| nested_instructions(&function.body))
-                .all(|instruction| !matches!(
-                    instruction,
-                    MirInstr::MethodCall { resolved: Some(resolved), recv_writes: true, .. }
-                        if resolved.starts_with(&format!("{storage}."))
+                .filter(|declaration| declaration.lowered_name.starts_with(&format!("{storage}.")))
+                .all(|declaration| !matches!(
+                    declaration.receiver_convention,
+                    Some(
+                        mojito::ast::ArgConvention::Mut
+                            | mojito::ast::ArgConvention::Var
+                            | mojito::ast::ArgConvention::Deinit
+                    )
                 )),
             "{storage}'s methods write no `self`"
         );
@@ -7463,11 +7470,10 @@ fn copied_capture_lives_in_the_storage_slot() {
         MirInstr::DefVar { var, .. } if *var == storage
     )));
     assert!(!outer.var_names.iter().any(|name| name == "vc$m"));
-    assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
-        MirInstr::MethodCall { resolved: Some(resolved), .. }
-            if resolved == "outer$vc$__storage.vc"
-    )));
+    assert!(instructions.iter().any(|instruction| {
+        called_method(instruction)
+            .is_some_and(|call| call.resolved == Some("outer$vc$__storage.vc"))
+    }));
     assert!(
         !instructions
             .iter()
@@ -7498,11 +7504,10 @@ fn closure_value_is_its_storage_struct() {
         outer.var_tys.get(&slot).map(Ty::kind),
         Some(TyKind::Struct(name, _)) if name == "outer$vc$__storage"
     ));
-    assert!(outer.body.instrs.iter().any(|instruction| matches!(
-        instruction,
-        MirInstr::MethodCall { resolved: Some(resolved), .. }
-            if resolved == "outer$vc$__storage.__call__"
-    )));
+    assert!(outer.body.instrs.iter().any(|instruction| {
+        called_method(instruction)
+            .is_some_and(|call| call.resolved == Some("outer$vc$__storage.__call__"))
+    }));
     assert!(
         mir.functions
             .iter()
@@ -7792,9 +7797,9 @@ fn callable_type_bound_is_retained_and_verifies_its_requirement_calls() {
 #[test]
 fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
     /// The selected target of `main`'s `__call__` method call: a call on a
-    /// struct value is that method call, as upstream's `CallNode` resolves
-    /// it; only the `def(...)` value goes indirect.
-    fn nominal(program: &mut mojito::mir::MirProgram) -> &mut Option<SymbolRef> {
+    /// struct value is the call of that method, as upstream's `CallNode`
+    /// resolves it; only the `def(...)` value goes indirect.
+    fn nominal(program: &mut mojito::mir::MirProgram) -> &mut SymbolRef {
         program
             .functions
             .iter_mut()
@@ -7805,9 +7810,9 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
             .instrs
             .iter_mut()
             .find_map(|instruction| match instruction {
-                MirInstr::MethodCall {
-                    method, resolved, ..
-                } if method == "__call__" => Some(resolved),
+                MirInstr::Call { func, .. } if func.0.starts_with("Choose.__call__") => {
+                    Some(&mut func.0)
+                }
                 _ => None,
             })
             .expect("nominal __call__ method call lowered")
@@ -7846,7 +7851,7 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
         "{:?}",
         mir.invariant_errors
     );
-    assert_eq!(nominal(&mut mir).as_deref(), Some("Choose.__call__$ov$Int"));
+    assert_eq!(&**nominal(&mut mir), "Choose.__call__$ov$Int");
     assert_eq!(
         bounded_target(&mut mir, "invoke").as_deref(),
         Some("__trait_dispatch.__call__$ov$Int")
@@ -7862,7 +7867,7 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
     );
     *bounded_target(&mut mir, "invoke") = Some(SymbolRef::new("__trait_dispatch.__call__$ov$Int"));
 
-    *nominal(&mut mir) = Some(SymbolRef::new("Choose.__call__$ov$Bool"));
+    *nominal(&mut mir) = SymbolRef::new("Choose.__call__$ov$Bool");
     let errors = mojito::mir::verify::verify(&mir);
     assert!(
         errors
@@ -7870,7 +7875,7 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
             .any(|error| error.contains("argument 0 of") && error.contains("declared Bool")),
         "the verifier must reject a stale/wrong nominal overload target: {errors:?}"
     );
-    *nominal(&mut mir) = Some(SymbolRef::new("Choose.__call__$ov$Int"));
+    *nominal(&mut mir) = SymbolRef::new("Choose.__call__$ov$Int");
 
     // A struct value's call is its `__call__` method call: an indirect call
     // on one is no checked program's. Only the `def(...)` value's call in
@@ -7885,12 +7890,9 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
         main.body
             .instrs
             .iter()
-            .find_map(|instruction| match instruction {
-                MirInstr::MethodCall { recv, method, .. } if method == "__call__" => {
-                    main.reg_types.get(&recv.0).cloned()
-                }
-                _ => None,
-            })
+            .filter_map(|instruction| called_method(instruction))
+            .find(|call| call.method == "__call__")
+            .and_then(|call| main.reg_types.get(&call.recv.0).cloned())
             .expect("the receiver is typed")
     };
     let direct = &mut mir
@@ -8282,17 +8284,9 @@ fn bare_element_call_lowers_subscript_then_call_method() {
     );
     let call = instructions
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                resolved,
-                raises,
-                ..
-            } if method == "__call__" && resolved.as_deref() == Some("Doubler.__call__") => {
-                Some(raises.clone())
-            }
-            _ => None,
-        })
+        .filter_map(|instruction| called_method(instruction))
+        .find(|call| call.method == "__call__" && call.resolved == Some("Doubler.__call__"))
+        .map(|call| call.raises)
         .expect("the element's call is its __call__ method call");
     assert!(call.is_none(), "__call__ carries no raise of its own");
     assert!(
@@ -8332,11 +8326,12 @@ fn multi_index_element_call_lowers_variadic_subscript_then_call_method() {
         args.iter()
             .all(|argument| matches!(argument, MirSubscriptArg::Index(_)))
     );
-    assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
-        MirInstr::MethodCall { method, resolved, .. }
-            if method == "__call__" && resolved.as_deref() == Some("Doubler.__call__")
-    )));
+    assert!(
+        instructions
+            .iter()
+            .filter_map(|instruction| called_method(instruction))
+            .any(|call| call.method == "__call__" && call.resolved == Some("Doubler.__call__"))
+    );
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -8585,10 +8580,9 @@ fn chained_comparison_links_name_their_dunders() {
         .into_iter()
         .filter_map(|instruction| match instruction {
             MirInstr::BinOp { resolved, .. } => Some(resolved.as_deref()),
-            MirInstr::MethodCall {
-                method, resolved, ..
-            } if method == "__lt__" => Some(resolved.as_deref()),
-            _ => None,
+            instruction => called_method(instruction)
+                .filter(|call| call.method == "__lt__")
+                .map(|call| call.resolved),
         })
         .collect::<Vec<_>>();
     resolved.sort_unstable();
@@ -8738,10 +8732,9 @@ def main():
         .body
         .instrs
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall { method, args, .. } if method == "get" => Some(args.len()),
-            _ => None,
-        })
+        .filter_map(called_method)
+        .filter(|call| call.method == "get")
+        .map(|call| call.args.len())
         .collect();
     assert_eq!(get_arities, [1, 1]);
 }
@@ -8800,14 +8793,9 @@ def main() raises:
     // `y`, filled or written.
     let inner_arities: Vec<usize> = outer
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall { resolved, args, .. }
-                if resolved.as_deref() == Some("outer$inner$__storage.inner") =>
-            {
-                Some(args.len())
-            }
-            _ => None,
-        })
+        .filter_map(called_method)
+        .filter(|call| call.resolved == Some("outer$inner$__storage.inner"))
+        .map(|call| call.args.len())
         .collect();
     assert_eq!(inner_arities, [2, 2]);
     let main = calls("main");
@@ -8820,10 +8808,9 @@ def main() raises:
     );
     let seek_arities: Vec<usize> = main
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall { method, args, .. } if method == "seek" => Some(args.len()),
-            _ => None,
-        })
+        .filter_map(called_method)
+        .filter(|call| call.method == "seek")
+        .map(|call| call.args.len())
         .collect();
     assert_eq!(seek_arities, [2]);
 }
@@ -8856,13 +8843,18 @@ fn augmented_reference_getter_store_calls_the_dunder_in_place() {
         "{bump:#?}"
     );
     assert!(
-        bump.iter().any(|instr| matches!(
-            instr,
-            MirInstr::MethodCall { method, recv, args, .. }
-                if method == "__iadd__"
-                    && addresses.made(*recv).is_some_and(|place| place.through.is_some())
-                    && args.first().is_some_and(|arg| addresses.made(*arg).is_some())
-        )),
+        bump.iter()
+            .filter_map(|instr| called_method(instr))
+            .any(|call| {
+                call.method == "__iadd__"
+                    && addresses
+                        .made(call.recv)
+                        .is_some_and(|place| place.through.is_some())
+                    && call
+                        .args
+                        .first()
+                        .is_some_and(|arg| addresses.made(*arg).is_some())
+            }),
         "{bump:#?}"
     );
     let (store, addresses) = instrs("store");

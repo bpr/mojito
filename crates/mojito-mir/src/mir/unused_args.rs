@@ -380,8 +380,10 @@ pub fn with_removed_argument_forwards_erased<'a>(
 /// whose callee removed its receiver becomes a `call` of the clone whose
 /// spelled receiver is the receiver's type, which still names the struct
 /// parameters the clone binds, as upstream's `k3(q::Holder)_REMOVED_ARG()`
-/// does. A call no such rewrite fits, a store whose operands do not fill
-/// the setter's slots, keeps calling the full generator. A `module_scope`
+/// does, and any other the `call` of its method
+/// ([`crate::mir::call_resolved_methods`]). A call no such rewrite fits, a
+/// store whose operands do not fill the setter's slots, keeps calling the
+/// full generator. A `module_scope`
 /// body keeps its slots, which are the module's bindings.
 ///
 /// Each clone must be declared in `declarations`.
@@ -400,6 +402,7 @@ pub fn rewrite_removed_argument_calls<'a>(
     ) {
         Some(view) => {
             *function = view.function;
+            crate::mir::call_resolved_methods(function, declarations);
             view.discounted
         }
         None => Vec::new(),

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A method call that resolved to a declared method stayed a `call.method`
+  naming the method, so the dialect carried it as the gap op
+  `mojito.call_method`, where upstream calls the method's symbol. MIR
+  lowering now emits it as the `call` of that symbol, its receiver the
+  first operand, reading the receiver's facts from the declaration and a
+  reference result's adapter as a read and copy after the call, as
+  `kgen.call` does; the inliner and `remove-unused-params` call the
+  methods they expose the same way. Only a call through a trait bound
+  stays `mojito.call_method` (R3086).
+
 - A drop of a value whose destructor is available only under a `where`
   clause (`Optional.__deinit__`, `List.__deinit__`) stayed a `drop.reg`
   naming its destructor until the elaborator, and a copy or move whose

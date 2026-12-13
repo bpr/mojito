@@ -278,6 +278,7 @@ pub fn inline_calls(
     let changed = splice::inline_calls(name, function, declarations, callees, admission);
     if changed {
         name_spliced_lifecycles(function, declarations);
+        mojito_mir::mir::call_resolved_methods(function, declarations);
         super::simplify_cf::fold_inlined_scopes(function);
     }
     changed

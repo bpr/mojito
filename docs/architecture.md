@@ -4244,11 +4244,19 @@ signature gives each operand its convention. MIR's `call` has that operand
 convention (`mir::passes_receiver`): a `call` of a function that declares a
 receiver, other than an initializer's `out self`, passes it as operand 0,
 and the remaining operands bind the callee's call layout, so operand *i*
-binds body slot *i*. Before elaboration, lowering still emits `call.method`,
-whose trait-requirement form names the witness; the elaborator rewrites
-every method call it resolves into the `call` of the method's instance,
-drop lowering writes each destructor call as a receiver `call`, and
-`canonicalize` devirtualizes a closure's method call into one. Concrete
+binds body slot *i*. MIR lowering emits a method call that resolves to a
+declared method taking its receiver as the `call` of that method's symbol
+(`mir::call_resolved_methods`, `mir/method_calls.rs`, rerun after an
+`inline-parametric` splice and `RemoveUnusedParams`' removed-argument
+rewrite; `mir::directly_called_method` answers which do), reading the
+receiver's facts from the declaration and the receiver operand's
+mutability, a reference result's copy adapter becoming a read and copy
+after the call's error region. Only a call through a trait bound (its
+`__trait_dispatch.*` symbol), a `def(...)` bound's `__call__`, and an
+unresolved call stay `call.method`; the elaborator rewrites every one it
+resolves into the `call` of the method's instance, drop lowering writes
+each destructor call as a receiver `call`, and `canonicalize`
+devirtualizes a closure's method call into one. Concrete
 verification rejects a `call.method`. Every reader that binds a `call`'s
 operands to a declaration asks `passes_receiver`: the verifier, the
 by-address operand contract (`call_addresses.rs`), `RemoveUnusedParams`'

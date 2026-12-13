@@ -1746,16 +1746,27 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         match instruction {
             MirInstr::Call {
                 func,
+                args,
                 raises,
                 receiver,
                 param_arg_regs,
                 instantiated_args,
                 ..
-            } if declarations.function(&func.0).is_some() => {
+            } if let Some(declaration) = declarations.function(&func.0) => {
                 self.visit(raises);
                 self.visit(receiver);
                 self.visit(param_arg_regs);
                 self.visit(instantiated_args);
+                // A receiver operand 0 the call of a member its struct does
+                // not declare passes (a trait's default) binds the callee's
+                // `Self` whole, as upstream's call binds `_Self` to it.
+                if let Some(value) = args
+                    .first()
+                    .filter(|_| crate::mir::passes_receiver(declaration))
+                    .and_then(|recv| function.reg_types.get(&recv.0))
+                {
+                    self.visit(crate::mir::receiver_value_ty(value));
+                }
             }
             MirInstr::Const { k, .. } => self.visit(k),
             MirInstr::PointerBitcast { dest, value }

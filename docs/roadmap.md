@@ -13140,21 +13140,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on R3084.
   - Model: Opus, Not Planned.
 
-- [ ] **R3086 A method call that resolves to a declared method stays a
-  `call.method`, where upstream calls the method's symbol**
-
-  Upstream calls a resolved method with `kgen.call` of its symbol, the
-  receiver its first argument. MIR keeps `call.method` naming the method,
-  so the dialect carries it as the gap op `mojito.call_method`.
-  - Probe: 36,335 `call.method`s in 1,784 fixtures resolve to a declared
-    method (`dialect_census --calls`).
-  - Lever: lower a resolved `call.method` as a `call` with its receiver,
-    moving its reference-result, adapter, and receiver-write facts onto
-    `call`.
-  - Found while landing R3052 (2026-12-11).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3087 A method call through a trait bound stays a `call.method` of a
   dispatch symbol, where upstream calls a witness**
 

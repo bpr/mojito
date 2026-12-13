@@ -492,6 +492,7 @@ pub(super) fn loan_accesses(
         MirInstr::Call {
             dest,
             func,
+            args,
             capture_accesses,
             spread,
             ..
@@ -500,22 +501,55 @@ pub(super) fn loan_accesses(
             // the parameter its operand binds (`CalleeRefParams`): a write where that parameter
             // writes through its place, a shared read elsewhere. An unknown
             // callee (a builtin, an unresolved dispatch) stays conservatively
-            // exclusive.
-            let mut accesses = operands
-                .positional
-                .iter()
-                .enumerate()
-                .filter_map(|(parameter, place)| {
-                    place.cloned().map(|place| {
-                        let access = callees.positional_access(&func.0, parameter, false, *spread);
-                        (place, access, span_for(*dest))
-                    })
+            // exclusive. A call of a method passes its receiver as operand
+            // 0, which writes through its place where the method's receiver
+            // convention does ([`receiver_access`]).
+            let method = callees
+                .declaration(&func.0)
+                .filter(|declaration| mojito_mir::mir::passes_receiver(declaration));
+            let (receiver, positional) = match (method, operands.positional.split_first()) {
+                (Some(_), Some((receiver, positional))) => (*receiver, positional),
+                _ => (None, operands.positional.as_slice()),
+            };
+            let spread = match method {
+                Some(_) => spread.and_then(|position| position.checked_sub(1)),
+                None => *spread,
+            };
+            let receiver_ty = method
+                .and_then(|_| args.first())
+                .and_then(|recv| f.reg_types.get(&recv.0));
+            let mut accesses = receiver
+                .zip(method)
+                .map(|(place, declaration)| {
+                    (
+                        place.clone(),
+                        receiver_access(declaration, receiver_ty),
+                        span_for(*dest),
+                    )
                 })
+                .into_iter()
+                .chain(
+                    positional
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(parameter, place)| {
+                            place.cloned().map(|place| {
+                                let access =
+                                    callees.positional_access(&func.0, parameter, false, spread);
+                                (place, access, span_for(*dest))
+                            })
+                        }),
+                )
                 .collect::<Vec<_>>();
+            // A closure storage's own body charges its capture accesses to
+            // the storage its receiver names.
+            let storage = receiver
+                .filter(|_| receiver_ty.is_some_and(is_closure_storage))
+                .map(|place| place.root);
             accesses.extend(
                 capture_accesses
                     .iter()
-                    .map(|access| captured(access, *dest)),
+                    .map(|access| captured_through(access, *dest, storage)),
             );
             accesses
         }
@@ -584,16 +618,8 @@ pub(super) fn loan_accesses(
             // charge their capture accesses to the storage their receiver
             // names.
             let bound = mojito_mir::mir::bound_call_contract(instr, &f.reg_types);
-            let calls_closure = method == "__call__"
-                && f.reg_types.get(&recv.0).is_some_and(|ty| {
-                    let mut ty = ty;
-                    while let mojito_types::types::TyKind::Ref(reference) = ty.kind() {
-                        ty = &reference.referent;
-                    }
-                    ty.kind().as_non_simd_struct().is_some_and(|(name, _)| {
-                        mojito_symbol::symbol::is_closure_storage_name(name)
-                    })
-                });
+            let calls_closure =
+                method == "__call__" && f.reg_types.get(&recv.0).is_some_and(is_closure_storage);
             let argument_access = |argument: usize| match bound {
                 Some(contract) => contract
                     .conventions
@@ -853,4 +879,41 @@ impl ForwardScan for LoanScan<'_> {
     fn enters(&self, _instr: &MirInstr) -> bool {
         true
     }
+}
+
+/// The access a call of the method `declaration` performs through the
+/// place its receiver operand, of type `receiver`, addresses: a write
+/// through a `mut`, `var`, or `deinit` receiver, or a `ref` one the
+/// operand lends mutably, as upstream reads a `ref self`'s access off the
+/// `!lit.ref` it passes; a read through any other.
+fn receiver_access(
+    declaration: &MirFunctionDeclaration,
+    receiver: Option<&mojito_types::types::Ty>,
+) -> LoanAccess {
+    use mojito_ast::ast::ArgConvention;
+    let writes = match declaration.receiver_convention {
+        Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit) => true,
+        Some(ArgConvention::Ref) => receiver
+            .and_then(mojito_mir::mir::addressed_receiver)
+            .is_some_and(|reference| {
+                reference.mutability == mojito_types::origin::Mutability::Mutable
+            }),
+        _ => false,
+    };
+    if writes {
+        LoanAccess::Write
+    } else {
+        LoanAccess::Read
+    }
+}
+
+/// Whether `ty`, through any references, is a closure's storage struct.
+fn is_closure_storage(ty: &mojito_types::types::Ty) -> bool {
+    let mut ty = ty;
+    while let mojito_types::types::TyKind::Ref(reference) = ty.kind() {
+        ty = &reference.referent;
+    }
+    ty.kind()
+        .as_non_simd_struct()
+        .is_some_and(|(name, _)| mojito_symbol::symbol::is_closure_storage_name(name))
 }
