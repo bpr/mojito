@@ -5,8 +5,7 @@
 //! `kgen.call_indirect`, and [`MethodCallAttr`] on a `mojito.call_method`
 //! ([`crate::kgen::call`] lays out their operands). Each holds the call's
 //! compile-time arguments as [`PayloadParamArg`]s, none holding a run-time
-//! register; a subscript's index, whose `value` is set, holds one of the
-//! op's trailing operands.
+//! register.
 //!
 //! Upstream calls a declared method by its symbol (`kgen.call`, the
 //! receiver first) and a requirement through a trait bound with

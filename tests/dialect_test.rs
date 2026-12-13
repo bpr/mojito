@@ -372,13 +372,12 @@ fn a_program_that_copies_and_drops_round_trips_whole() {
     round_trip_path("assets/ok/invert_operator.mojo").unwrap();
 }
 
-/// A program's subscripts and storage destroys round-trip through the
-/// `mojito` subscript gaps: reads and multi-index reads that raise, a
-/// read binding a compile-time register through an accessor taking no
-/// run-time index, stores with the value last and before an index, and
-/// destroys with and without a destructor.
+/// A program's subscripts are calls of their accessors, as upstream's
+/// `a[i]` and `a[i] = v` are `kgen.call`s of `__getitem__` and
+/// `__setitem__`: no body holds a subscript instruction, and every
+/// registered part round-trips.
 #[test]
-fn a_programs_subscript_ops_round_trip() {
+fn a_programs_subscripts_import_as_calls() {
     use mojito::dialect::inventory::registered_part;
     use mojito::mir::MirInstr;
 
@@ -395,31 +394,26 @@ fn a_programs_subscript_ops_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
+            for instruction in mojito::mir::nested_instructions(&function.body) {
+                match instruction {
+                    MirInstr::Index { .. }
+                    | MirInstr::MultiIndex { .. }
+                    | MirInstr::MultiSet { .. } => {
+                        panic!("{path}: `{name}` holds a subscript instruction")
+                    }
+                    MirInstr::Call { func, .. } => {
+                        let symbol = func.0.as_str();
+                        if symbol.contains(".__getitem__") {
+                            forms.insert("__getitem__");
+                        } else if symbol.contains(".__setitem__") {
+                            forms.insert("__setitem__");
+                        }
+                    }
+                    _ => {}
+                }
+            }
             *function = registered_part(function)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
-            forms.extend(
-                mojito::mir::nested_instructions(&function.body)
-                    .into_iter()
-                    .filter_map(|instruction| match instruction {
-                        MirInstr::Index {
-                            call: Some(call), ..
-                        } => Some((
-                            "index.get",
-                            call.raises.is_some(),
-                            call.param_arg_regs.iter().any(|arg| arg.value.is_some()),
-                        )),
-                        MirInstr::MultiIndex {
-                            call: Some(call), ..
-                        } => Some(("index.multi", call.raises.is_some(), false)),
-                        MirInstr::MultiSet { value_slot, .. } => {
-                            Some(("index.multi_set", value_slot.is_some(), false))
-                        }
-                        MirInstr::PointerStorageDestroy { destructor, .. } => {
-                            Some(("pointer.destroy", destructor.is_some(), false))
-                        }
-                        _ => None,
-                    }),
-            );
         }
         let imported = program.declarations.imported.clone();
         round_trip(&program, &|span| compiled.source_point(span), &|name| {
@@ -427,21 +421,13 @@ fn a_programs_subscript_ops_round_trip() {
         })
         .unwrap_or_else(|error| panic!("{path}: {error}"));
     }
-    for form in [
-        ("index.get", true, false),
-        ("index.get", false, true),
-        ("index.multi", true, false),
-        ("index.multi_set", false, false),
-        ("index.multi_set", true, false),
-        ("pointer.destroy", false, false),
-        ("pointer.destroy", true, false),
-    ] {
-        assert!(forms.contains(&form), "{form:?}");
+    for accessor in ["__getitem__", "__setitem__"] {
+        assert!(forms.contains(accessor), "no call of a `{accessor}`");
     }
 }
 
-/// With the subscript ops, a program whose bodies read and store a
-/// dictionary by subscript round-trips whole.
+/// A program whose bodies read and store a dictionary by subscript, each
+/// a call of its accessor, round-trips whole.
 #[test]
 fn a_program_that_subscripts_a_dictionary_round_trips_whole() {
     round_trip_path("assets/ok/optional_dict_keys.mojo").unwrap();

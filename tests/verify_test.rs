@@ -154,19 +154,32 @@ fn leaf_instructions_mut(block: &mut MirBlock) -> Vec<&mut MirInstr> {
     leaves
 }
 
-fn first_index_call(program: &mut MirProgram) -> &mut mojito::mir::MirSubscriptCall {
-    program
-        .functions
-        .iter_mut()
-        .filter(|(name, _)| name == "main")
-        .flat_map(|(_, function)| leaf_instructions_mut(&mut function.body))
-        .find_map(|instruction| match instruction {
-            MirInstr::Index {
-                call: Some(call), ..
-            } => Some(call),
-            _ => None,
+/// The first call in `function` of the method whose lowered name starts
+/// with `accessor`, passing `operands` operands, the receiver among them.
+fn accessor_call<'p>(
+    program: &'p mut MirProgram,
+    function: &str,
+    accessor: &str,
+    operands: usize,
+) -> &'p mut MirInstr {
+    leaf_instructions_mut(&mut function_named(program, function).body)
+        .into_iter()
+        .find(|instruction| {
+            matches!(
+                instruction,
+                MirInstr::Call { func, args, .. }
+                    if func.0.starts_with(accessor) && args.len() == operands
+            )
         })
-        .expect("lowered Index call")
+        .expect("the function calls the accessor")
+}
+
+/// The operands of a `call`, none for any other instruction.
+fn call_operands(instruction: &MirInstr) -> Vec<Reg> {
+    match instruction {
+        MirInstr::Call { args, .. } => args.clone(),
+        _ => Vec::new(),
+    }
 }
 
 fn projected_reference_loan_place(program: &mut MirProgram) -> &mut MirPlace {
@@ -1025,7 +1038,8 @@ fn verifier_compares_a_variadic_call_keyword_operand_type() {
 /// A memory-only `read self` receiver is received by address, as
 /// upstream's `lit.call` takes a `!lit.ref` of it: every verify point, the
 /// whole program's and one loaded function's alike, rejects a method call or
-/// a subscript accessor passing the value read from the receiver's place.
+/// a call of a subscript accessor passing the value read from the
+/// receiver's place.
 #[test]
 fn verifier_requires_a_reference_at_a_memory_only_read_receiver() {
     let source = "struct M(Movable):\n    var s: String\n\n    def __init__(out self, s: String):\n        self.s = s\n\n    def show(self):\n        print(self.s)\n\n    def __getitem__(self, i: Int) -> Int:\n        return i\n\ndef main():\n    var m = M(\"a\")\n    m.show()\n    print(m[1])\n";
@@ -1035,33 +1049,21 @@ fn verifier_requires_a_reference_at_a_memory_only_read_receiver() {
         errors.is_empty(),
         "the receivers through ref.make verify: {errors:?}"
     );
-    let receiver = |mir: &mut MirProgram, method: bool| {
-        let main = function_named(mir, "main");
-        let receiver = leaf_instructions_mut(&mut main.body)
-            .into_iter()
-            .find_map(|instruction| match instruction {
-                MirInstr::Call { func, args, .. } if method && func.0.starts_with("M.show") => {
-                    Some(args[0])
-                }
-                MirInstr::Index {
-                    base,
-                    call: Some(_),
-                    ..
-                } if !method => Some(*base),
-                _ => None,
-            })
-            .expect("main calls the receiver's method");
-        load_in_place_of_address(main, receiver);
-    };
-    for (method, needle) in [
+    for (method, operands, needle) in [
         (
-            true,
+            "M.show",
+            1,
             "receiver of 'M.show' is received by address but passes a",
         ),
-        (false, "receiver of 'M.__getitem__"),
+        (
+            "M.__getitem__",
+            2,
+            "receiver of 'M.__getitem__' is received by address but passes a M value",
+        ),
     ] {
         let mut mir = mir.clone();
-        receiver(&mut mir, method);
+        let receiver = call_operands(accessor_call(&mut mir, "main", method, operands))[0];
+        load_in_place_of_address(function_named(&mut mir, "main"), receiver);
         let errors = verify(&mir);
         assert!(
             errors.iter().any(|error| error.contains(needle)),
@@ -1106,7 +1108,7 @@ fn verifier_binds_a_call_operand_0_as_the_method_receiver() {
 /// requirement's signature: the verifier rejects a value where the
 /// requirement takes the receiver (`mut self`, or a `read self` of a
 /// memory-only type parameter) or an argument (`mut n`) by address, at a
-/// method call and a subscript alike.
+/// method call and a call of a subscript accessor alike.
 #[test]
 fn verifier_requires_a_reference_at_a_requirement_operand() {
     let source = "trait Shape:\n    def area(self) -> Int: ...\n    def grow(mut self, by: Int): ...\n    def bump(self, mut n: Int): ...\n    def __getitem__(self, i: Int) -> Int: ...\n\ndef use_it[T: Shape](mut t: T) -> Int:\n    t.grow(2)\n    var n = 1\n    t.bump(n)\n    return t.area() + n + t[3]\n";
@@ -1124,11 +1126,6 @@ fn verifier_requires_a_reference_at_a_requirement_operand() {
                 MirInstr::MethodCall {
                     method, recv, args, ..
                 } if method == target => Some(if target == "bump" { args[0] } else { *recv }),
-                MirInstr::Index {
-                    base,
-                    call: Some(_),
-                    ..
-                } if target == "__getitem__" => Some(*base),
                 _ => None,
             })
             .expect("use_it calls the requirement");
@@ -1158,8 +1155,8 @@ fn verifier_requires_a_reference_at_a_requirement_operand() {
 /// A memory-only `read` index of a subscript accessor is its place's
 /// address, as upstream's accessor `lit.call` takes a `!lit.ref` wherever
 /// the accessor's signature does: the verifier rejects the value read from
-/// the place at a getter (`index.get`), a multi-index getter
-/// (`index.multi`), and a setter (`index.multi_set`) alike.
+/// the place at a call of a getter, a multi-index getter, and a setter
+/// alike.
 #[test]
 fn verifier_requires_a_reference_at_a_memory_only_read_subscript_argument() {
     let source = "struct M(Movable):\n    var n: Int\n\n    def __init__(out self):\n        self.n = 0\n\n    def __getitem__(self, k: String) -> Int:\n        return k.byte_length()\n\n    def __getitem__(self, a: String, b: String) -> Int:\n        return a.byte_length() + b.byte_length()\n\n    def __setitem__(mut self, k: String, value: Int):\n        self.n = value\n\ndef main():\n    var m = M()\n    var k = String(\"a\")\n    print(m[k])\n    print(m[k, k])\n    m[k] = 2\n";
@@ -1169,33 +1166,14 @@ fn verifier_requires_a_reference_at_a_memory_only_read_subscript_argument() {
         errors.is_empty(),
         "the subscript arguments through ref.make verify: {errors:?}"
     );
-    for (shape, needle) in [
-        ("get", "argument 0 of 'M.__getitem__"),
-        ("multi", "argument 1 of 'M.__getitem__"),
-        ("set", "argument 0 of 'M.__setitem__"),
+    for (accessor, operands, operand, needle) in [
+        ("M.__getitem__", 2, 1, "argument 0 of 'M.__getitem__"),
+        ("M.__getitem__", 3, 2, "argument 1 of 'M.__getitem__"),
+        ("M.__setitem__", 3, 1, "argument 0 of 'M.__setitem__"),
     ] {
         let mut mir = mir.clone();
-        let main = function_named(&mut mir, "main");
-        let argument = leaf_instructions_mut(&mut main.body)
-            .into_iter()
-            .find_map(|instruction| match instruction {
-                MirInstr::Index {
-                    index,
-                    call: Some(_),
-                    ..
-                } if shape == "get" => Some(*index),
-                MirInstr::MultiIndex { args, .. } if shape == "multi" => match args.as_slice() {
-                    [_, MirSubscriptArg::Index(second)] => Some(*second),
-                    _ => None,
-                },
-                MirInstr::MultiSet { args, .. } if shape == "set" => match args.as_slice() {
-                    [MirSubscriptArg::Index(key)] => Some(*key),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .expect("main indexes m");
-        load_in_place_of_address(main, argument);
+        let argument = call_operands(accessor_call(&mut mir, "main", accessor, operands))[operand];
+        load_in_place_of_address(function_named(&mut mir, "main"), argument);
         expect_finding(&mir, needle);
     }
 }
@@ -1336,44 +1314,30 @@ fn verifier_requires_a_reference_at_an_indirect_memory_only_read_argument() {
 }
 
 #[test]
-fn verifier_requires_references_at_a_subscript_s_by_address_operands() {
+fn verifier_requires_references_at_a_subscript_accessor_s_by_address_operands() {
     const SOURCE: &str = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def __getitem__(ref self, mut index: Int) -> Int:\n        index += 1\n        return self.value\n\ndef main():\n    var box = Box(40)\n    var index = 0\n    print(box[index])\n";
-    let operands = |program: &mut MirProgram| {
-        leaf_instructions_mut(&mut function_named(program, "main").body)
-            .into_iter()
-            .find_map(|instruction| match instruction {
-                MirInstr::Index {
-                    base,
-                    index,
-                    call: Some(_),
-                    ..
-                } => Some((*base, *index)),
-                _ => None,
-            })
-            .expect("main subscripts the box")
-    };
     let valid = lower_linked_source(SOURCE);
     let errors = verify(&valid);
     assert!(
         errors.is_empty(),
-        "the lowered subscript verifies: {errors:?}"
+        "the lowered accessor call verifies: {errors:?}"
     );
-
-    let mut loaded_index = valid.clone();
-    let (_, index) = operands(&mut loaded_index);
-    load_in_place_of_address(function_named(&mut loaded_index, "main"), index);
-    expect_finding(
-        &loaded_index,
-        "selected subscript mut/ref argument Positional(0) passes no reference",
-    );
-
-    let mut loaded_base = valid;
-    let (base, _) = operands(&mut loaded_base);
-    load_in_place_of_address(function_named(&mut loaded_base, "main"), base);
-    expect_finding(
-        &loaded_base,
-        "selected subscript reference receiver passes no reference",
-    );
+    for (operand, needle) in [
+        (
+            1,
+            "argument 0 of 'Box.__getitem__' is received by address but passes a Int value",
+        ),
+        (
+            0,
+            "receiver of 'Box.__getitem__' is received by address but passes a Box value",
+        ),
+    ] {
+        let mut loaded = valid.clone();
+        let register =
+            call_operands(accessor_call(&mut loaded, "main", "Box.__getitem__", 2))[operand];
+        load_in_place_of_address(function_named(&mut loaded, "main"), register);
+        expect_finding(&loaded, needle);
+    }
 }
 
 #[test]
@@ -1403,139 +1367,139 @@ fn verifier_requires_an_immutable_def_bound_receiver() {
     );
 }
 
-#[test]
-fn verifier_rejects_corrupt_subscript_argument_contracts() {
-    const SOURCE: &str = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def __getitem__(ref self, mut index: Int) -> Int:\n        index += 1\n        return self.value\n\ndef main():\n    var box = Box(40)\n    var index = 0\n    print(box[index])\n";
-
-    let mut missing = lower_linked_source(SOURCE);
-    first_index_call(&mut missing).arguments.clear();
-    expect_finding(&missing, "declares 1 fixed parameter");
-
-    let mut out_of_range = lower_linked_source(SOURCE);
-    first_index_call(&mut out_of_range).arguments[0].source =
-        mojito::checked::CheckedCallArgumentSource::Positional(1);
-    expect_finding(&out_of_range, "positional source 1 is out of range");
-    expect_finding(&out_of_range, "positional source 0 is represented 0 times");
-
-    let mut duplicate = lower_linked_source(SOURCE);
-    let extra = first_index_call(&mut duplicate).arguments[0].clone();
-    first_index_call(&mut duplicate).arguments.push(extra);
-    expect_finding(&duplicate, "positional source 0 is represented 2 times");
-    expect_finding(&duplicate, "has no matching variadic collector");
-
-    let mut missing_place_requirement = lower_linked_source(SOURCE);
-    first_index_call(&mut missing_place_requirement).arguments[0].requires_place = false;
-    expect_finding(
-        &missing_place_requirement,
-        "place requirement does not match",
-    );
-
-    let mut wrong_type = lower_linked_source(SOURCE);
-    first_index_call(&mut wrong_type).arguments[0].parameter_ty = Ty::string_literal_of("s");
-    expect_finding(&wrong_type, "subscript source has type Int");
-    expect_finding(
-        &wrong_type,
-        "does not match 'Box.__getitem__' declaration Int",
-    );
-
-    let mut wrong_result = lower_linked_source(SOURCE);
-    first_index_call(&mut wrong_result).result_ty = Ty::string_literal_of("s");
-    expect_finding(&wrong_result, "subscript result has type Int");
-    expect_finding(
-        &wrong_result,
-        "selected result type StringLiteral[\"s\"] does not match 'Box.__getitem__' declaration Int",
-    );
-
-    let mut missing_receiver_place_requirement = lower_linked_source(SOURCE);
-    first_index_call(&mut missing_receiver_place_requirement).receiver_requires_place = false;
-    expect_finding(
-        &missing_receiver_place_requirement,
-        "receiver place requirement does not match",
-    );
-
-    let mut wrong_receiver_convention = lower_linked_source(SOURCE);
-    first_index_call(&mut wrong_receiver_convention).receiver_convention =
-        Some(mojito::ast::ArgConvention::Mut);
-    expect_finding(
-        &wrong_receiver_convention,
-        "subscript receiver convention Some(Mut)",
-    );
-
-    let mut wrong_argument_convention = lower_linked_source(SOURCE);
-    first_index_call(&mut wrong_argument_convention).arguments[0].convention =
-        Some(mojito::ast::ArgConvention::Imm);
-    expect_finding(
-        &wrong_argument_convention,
-        "subscript parameter 0 convention Some(Imm)",
-    );
-
-    let mut receiverless_declaration = lower_linked_source(SOURCE);
-    let target = first_index_call(&mut receiverless_declaration)
-        .target
-        .clone();
-    receiverless_declaration
-        .declarations
-        .functions
-        .iter_mut()
-        .find(|declaration| declaration.lowered_name == target)
-        .expect("selected declaration")
-        .has_receiver = false;
-    expect_finding(&receiverless_declaration, "has no declared receiver");
-}
-
 /// A subscript is a call of its accessor, so it carries one compile-time
 /// argument per binder the accessor declares, and none for an accessor
 /// declaring none.
 #[test]
-fn verifier_rejects_a_subscript_call_missing_its_application() {
+fn verifier_rejects_an_accessor_call_missing_its_application() {
     const GENERIC: &str = "struct Echo:\n    var x: Int\n    def __init__(out self, x: Int):\n        self.x = x\n    def __getitem__[T: Intable](self, i: T) -> Int:\n        return self.x + Int(i)\n\ndef main():\n    var e = Echo(3)\n    print(e[4])\n";
     // A `ref self` receiver would declare its origin's binders.
     const NONGENERIC: &str = "@fieldwise_init\nstruct Box:\n    var value: Int\n    def __getitem__(self, mut index: Int) -> Int:\n        index += 1\n        return self.value\n\ndef main():\n    var box = Box(40)\n    var index = 0\n    print(box[index])\n";
-    let mut applied = lower_linked_source(GENERIC);
-    assert_eq!(first_index_call(&mut applied).instantiated_args.len(), 1);
-    let errors = verify(&applied);
+    fn instantiated_args(instruction: &mut MirInstr) -> Option<&mut Vec<TyArg>> {
+        match instruction {
+            MirInstr::Call {
+                instantiated_args, ..
+            } => Some(instantiated_args),
+            _ => None,
+        }
+    }
+    let mut missing = lower_linked_source(GENERIC);
+    let errors = verify(&missing);
     assert!(errors.is_empty(), "{errors:?}");
-
-    let mut missing = applied;
-    first_index_call(&mut missing).instantiated_args.clear();
+    let arguments = instantiated_args(accessor_call(&mut missing, "main", "Echo.__getitem__", 2))
+        .expect("an accessor call");
+    assert_eq!(arguments.len(), 1);
+    arguments.clear();
     expect_finding(
         &missing,
         "call of 'Echo.__getitem__' carries 0 of its 1 compile-time arguments",
     );
 
     let mut extra = lower_linked_source(NONGENERIC);
-    first_index_call(&mut extra)
-        .instantiated_args
+    instantiated_args(accessor_call(&mut extra, "main", "Box.__getitem__", 2))
+        .expect("an accessor call")
         .push(TyArg::Ty(Ty::int()));
-    expect_finding(
-        &extra,
-        "call of instance 'Box.__getitem__' carries a compile-time application",
+    expect_finding(&extra, "call of instance 'Box.__getitem__");
+}
+
+/// A subscript naming an accessor is the `call` of that accessor, as
+/// upstream's subscript is the `kgen.call` of its `__getitem__` or
+/// `__setitem__`, so the verifier rejects a getter, multi-index getter, or
+/// setter subscript kept in its subscript form, with or without its
+/// accessor named.
+#[test]
+fn verifier_rejects_a_subscript_that_names_an_accessor() {
+    let source = "@fieldwise_init\nstruct Access:\n    var value: Int\n    def __getitem__(self, index: Int) -> Int:\n        return self.value\n    def __getitem__(self, row: Int, column: Int) -> Int:\n        return self.value\n    def __setitem__(mut self, row: Int, column: Int, value: Int):\n        self.value = value\n\ndef main():\n    var access = Access(1)\n    print(access[0])\n    print(access[0, 0])\n    access[0, 0] = 1\n";
+    let valid = lower_source(source);
+    assert_eq!(verify(&valid), Vec::<String>::new());
+    let contract = |target: &FuncRef| {
+        Box::new(mojito::mir::MirSubscriptCall {
+            target: target.0.clone(),
+            raises: None,
+            result_ty: Ty::int(),
+            receiver_requires_place: false,
+            receiver_convention: None,
+            arguments: Vec::new(),
+            capture_accesses: Vec::new(),
+            reference_result: None,
+            param_arg_regs: Vec::new(),
+            param_decls: Vec::new(),
+            instantiated_args: Vec::new(),
+            refined_bound: None,
+        })
+    };
+    let subscript = |accessor: &str, operands: usize, named: bool, needle: &str| {
+        let mut mir = valid.clone();
+        let instruction = accessor_call(&mut mir, "main", accessor, operands);
+        let (dest, call, args) = match &*instruction {
+            MirInstr::Call {
+                dest, func, args, ..
+            } => Some((*dest, contract(func), args.clone())),
+            _ => None,
+        }
+        .expect("an accessor call");
+        let indexes = |range: std::ops::Range<usize>| {
+            args[range]
+                .iter()
+                .map(|register| MirSubscriptArg::Index(*register))
+                .collect()
+        };
+        let kept = match (accessor, operands) {
+            ("Access.__setitem__", _) => MirInstr::MultiSet {
+                receiver: args[0],
+                args: indexes(1..3),
+                value: args[3],
+                call,
+                value_slot: None,
+            },
+            (_, 2) => MirInstr::Index {
+                dest,
+                base: args[0],
+                index: args[1],
+                call: Some(call),
+                intrinsic: None,
+            },
+            _ => MirInstr::MultiIndex {
+                dest,
+                object: args[0],
+                args: indexes(1..3),
+                call: named.then_some(call),
+            },
+        };
+        *instruction = kept;
+        expect_finding(&mir, needle);
+    };
+    subscript(
+        "Access.__getitem__",
+        2,
+        true,
+        "keeps the subscript `index.get` of `Access.__getitem__",
+    );
+    subscript(
+        "Access.__getitem__",
+        3,
+        true,
+        "keeps the subscript `index.multi` of `Access.__getitem__",
+    );
+    subscript(
+        "Access.__getitem__",
+        3,
+        false,
+        "keeps the subscript `index.multi`, which MIR lowering names as the call of its accessor",
+    );
+    subscript(
+        "Access.__setitem__",
+        4,
+        true,
+        "keeps the subscript `index.multi_set` of `Access.__setitem__",
     );
 }
 
 #[test]
-fn verifier_rejects_missing_nominal_subscript_contracts() {
-    let source = "struct Columns:\n    var n: Int\n    def __init__(out self, start: NoneType, end: NoneType, stride: NoneType, __slice_literal__: NoneType = None):\n        self.n = 0\n\n@fieldwise_init\nstruct Access:\n    var value: Int\n    def __getitem__(self, index: Int) -> Int:\n        return self.value\n    def __getitem__(self, columns: Columns) -> Int:\n        return self.value\n    def __getitem__(self, row: Int, column: Int) -> Int:\n        return self.value\n\ndef main():\n    var access = Access(1)\n    print(access[0])\n    print(access[:])\n    print(access[0, 0])\n";
-    let mut mir = lower_source(source);
-    for instruction in mir
-        .functions
-        .iter_mut()
-        .flat_map(|(_, function)| leaf_instructions_mut(&mut function.body))
-    {
-        match instruction {
-            MirInstr::Index { call, .. } | MirInstr::MultiIndex { call, .. } => *call = None,
-            _ => {}
-        }
-    }
-    expect_finding(&mir, "index operation must carry exactly one");
-    expect_finding(&mir, "multi-index operation lacks a checked call contract");
-}
-
-#[test]
-fn verifier_rejects_missing_conflicting_and_mistyped_intrinsic_subscripts() {
+fn verifier_rejects_missing_and_mistyped_intrinsic_subscripts() {
     // A lane read is `simd.extract`; a compile-time list subscript of the
-    // vector is rejected.
-    let lane_read_as = |intrinsic: MirIntrinsicSubscript| {
+    // vector, or one naming no dispatch, is rejected.
+    let lane_read_as = |intrinsic: Option<MirIntrinsicSubscript>| {
         let mut mir = lower_linked_source(
             "def main():\n    var lanes = SIMD[DType.int, 2](1, 2)\n    print(Int(mlir_value=__mlir_op.`pop.simd.extractelement`(lanes._mlir_value, Int(0)._mlir_value)))\n",
         );
@@ -1553,28 +1517,18 @@ fn verifier_rejects_missing_conflicting_and_mistyped_intrinsic_subscripts() {
             base: value,
             index,
             call: None,
-            intrinsic: Some(intrinsic),
+            intrinsic,
         };
         mir
     };
     expect_finding(
-        &lane_read_as(MirIntrinsicSubscript::ComptimeList),
+        &lane_read_as(Some(MirIntrinsicSubscript::ComptimeList)),
         "ComptimeList is incompatible with checked base type",
     );
-
-    let source = "@fieldwise_init\nstruct Access:\n    var value: Int\n    def __getitem__(self, index: Int) -> Int:\n        return self.value\n\ndef main():\n    print(Access(1)[0])\n";
-    let mut conflicting = lower_source(source);
-    conflicting
-        .functions
-        .iter_mut()
-        .flat_map(|(_, function)| leaf_instructions_mut(&mut function.body))
-        .find_map(|instruction| match instruction {
-            MirInstr::Index { intrinsic, .. } => Some(intrinsic),
-            _ => None,
-        })
-        .expect("nominal Index lowered")
-        .replace(MirIntrinsicSubscript::TupleStorage);
-    expect_finding(&conflicting, "index operation must carry exactly one");
+    expect_finding(
+        &lane_read_as(None),
+        "index operation must carry exactly one",
+    );
 }
 
 #[test]
@@ -1734,59 +1688,42 @@ fn verifier_checks_llvm_intrinsic_calls() {
     );
 }
 
+/// A call of a reference-returning accessor is checked as any method call:
+/// its destination is a reference to the accessor's declared result, never
+/// the result's value or a reference to another type.
 #[test]
-fn verifier_rejects_cross_receiver_and_fabricated_reference_subscript_contracts() {
-    let source = "@fieldwise_init\nstruct Item:\n    var value: Int\n\n@fieldwise_init\nstruct Box:\n    var item: Item\n    def __getitem__(ref self, index: Int) -> ref[origin_of(self.item)] Item:\n        return self.item\n\n@fieldwise_init\nstruct Other:\n    var item: Item\n    def __getitem__(ref self, index: Int) -> ref[origin_of(self.item)] Item:\n        return self.item\n\ndef main():\n    var box = Box(Item(1))\n    print(box[0].value)\n";
-
-    let mut wrong_owner = lower_source(source);
-    first_index_call(&mut wrong_owner).target = SymbolRef::new("Other.__getitem__".to_string());
-    expect_finding(&wrong_owner, "does not belong to receiver type Box");
-
-    let mut wrong_family = lower_source(source);
-    first_index_call(&mut wrong_family).target = SymbolRef::new("Box.__setitem__".to_string());
-    expect_finding(&wrong_family, "is not in the __getitem__ method family");
-
-    let mut wrong_referent = lower_source(source);
-    first_index_call(&mut wrong_referent)
-        .reference_result
-        .as_mut()
-        .expect("reference-returning contract")
-        .referent = Ty::string_literal_of("s");
-    expect_finding(
-        &wrong_referent,
-        "reference-result referent StringLiteral[\"s\"] does not match 'Box.__getitem__' declaration Item",
-    );
-
-    let mut missing_reference_abi = lower_source(source);
-    first_index_call(&mut missing_reference_abi).reference_result = None;
-    expect_finding(
-        &missing_reference_abi,
-        "reference-result ABI does not match 'Box.__getitem__' declaration",
-    );
-
-    let mut wrong_reference_permission = lower_source(source);
-    let reference = first_index_call(&mut wrong_reference_permission)
-        .reference_result
-        .as_mut()
-        .expect("reference-returning contract");
-    reference.mutability = match reference.mutability {
-        mojito::Mutability::Immutable | mojito::Mutability::Param(_) => mojito::Mutability::Mutable,
-        mojito::Mutability::Mutable => mojito::Mutability::Immutable,
+fn verifier_rejects_a_mistyped_reference_accessor_result() {
+    let source = "@fieldwise_init\nstruct Item:\n    var value: Int\n\n@fieldwise_init\nstruct Box:\n    var item: Item\n    def __getitem__(ref self, index: Int) -> ref[origin_of(self.item)] Item:\n        return self.item\n\ndef main():\n    var box = Box(Item(1))\n    print(box[0].value)\n";
+    let valid = lower_source(source);
+    assert_eq!(verify(&valid), Vec::<String>::new());
+    let retyped = |result: &dyn Fn(Ty) -> Ty| {
+        let mut mir = valid.clone();
+        let dest = match accessor_call(&mut mir, "main", "Box.__getitem__", 2) {
+            MirInstr::Call { dest, .. } => Some(*dest),
+            _ => None,
+        }
+        .expect("an accessor call");
+        let main = function_named(&mut mir, "main");
+        let referent = match main.reg_types[&dest.0].kind() {
+            TyKind::Ref(reference) => Some(reference.referent.clone()),
+            _ => None,
+        }
+        .expect("a reference result");
+        main.reg_types.insert(dest.0, result(referent));
+        mir
     };
-    // The metadata's flipped mutability shows in its origin; the origin's
-    // id is the program's own.
     expect_finding(
-        &wrong_reference_permission,
-        "reference-result metadata ref[ImmOrigin(origin@",
+        &retyped(&|referent| referent),
+        "method-call result ABI does not match 'Box.__getitem__'",
     );
     expect_finding(
-        &wrong_reference_permission,
-        "does not match selected result type ref[origin@",
+        &retyped(&|_| reference_ty(Ty::string_literal_of("s"), mojito::Mutability::Immutable)),
+        "method-call result ABI does not match 'Box.__getitem__'",
     );
 }
 
 #[test]
-fn verifier_classifies_every_raising_subscript_instruction() {
+fn verifier_rejects_unprotected_raising_accessor_calls() {
     let source = "struct Columns:\n    var n: Int\n    def __init__(out self, start: NoneType, end: NoneType, stride: NoneType, __slice_literal__: NoneType = None):\n        self.n = 0\n\n@fieldwise_init\nstruct Access:\n    var value: Int\n    def __getitem__(self, index: Int) raises -> Int:\n        raise Error(\"index\")\n    def __getitem__(self, columns: Columns) raises -> Int:\n        raise Error(\"slice\")\n    def __getitem__(self, row: Int, column: Int) raises -> Int:\n        raise Error(\"multi\")\n    def __setitem__(mut self, row: Int, column: Int, value: Int) raises:\n        raise Error(\"set\")\n\ndef main() raises:\n    var access = Access(0)\n    print(access[0])\n    print(access[:])\n    print(access[0, 0])\n    access[0, 0] = 1\n";
     let mut mir = lower_source(source);
     let (_, main) = mir
@@ -1794,6 +1731,19 @@ fn verifier_classifies_every_raising_subscript_instruction() {
         .iter_mut()
         .find(|(name, _)| name == "main")
         .expect("main lowered");
+    let accessor_calls = leaf_instructions_mut(&mut main.body)
+        .into_iter()
+        .filter(|instruction| {
+            matches!(
+                instruction,
+                MirInstr::Call { func, raises: Some(_), .. } if func.0.starts_with("Access.__")
+            )
+        })
+        .count();
+    assert_eq!(
+        accessor_calls, 4,
+        "each subscript is a raising accessor call"
+    );
     main.raises = false;
     let errors = verify(&mir);
     let unprotected = errors

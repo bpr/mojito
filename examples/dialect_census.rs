@@ -57,7 +57,7 @@
 //! `--calls`, in the same build, round-trips each body's registered part
 //! (`mojito_dialect::inventory::registered_part`: its calls, region ops,
 //! constant ops, memory ops, aggregate ops, scalar ops, lifecycle ops,
-//! subscript ops, array ops, compile-time ops, SIMD ops, atomics, external
+//! storage destroys, array ops, compile-time ops, SIMD ops, atomics, external
 //! calls, and LLVM intrinsic calls, every register another instruction
 //! defines made an entry register) through
 //! `mojito_dialect::round_trip`, with the program's declarations. It counts
@@ -79,10 +79,9 @@
 //! the scalar forms: each operator's operand and result kinds, whether a
 //! method resolves it, and its fast-math flags, and the lifecycle forms:
 //! whether each copy, move, and drop names its member, and how a copy's or
-//! a move's result type stands to its operand's, and the subscript forms:
-//! how each subscript dispatches, raises, binds compile-time registers,
-//! returns a reference, and places a store's value, and how each storage
-//! destroy addresses its element and names its member, and the array
+//! a move's result type stands to its operand's, and the storage forms:
+//! how each storage destroy addresses its element and names its member,
+//! and the array
 //! forms: whether each array's size is known, how a create's operands
 //! count against it, how a read's or a replace's index spells, and whether
 //! each value is the element's type, and the compile-time forms: how each
@@ -227,16 +226,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
             "place.move",
         ],
     ),
-    (
-        "subscripts",
-        &[
-            "index.get",
-            "index.multi",
-            "index.multi_set",
-            "pointer.take",
-            "pointer.destroy",
-        ],
-    ),
+    ("subscripts", &["pointer.take", "pointer.destroy"]),
     (
         "lifecycle",
         &[
@@ -2707,105 +2697,35 @@ fn count_lifecycle_facts(census: &mut Census, program: &MirProgram) {
     }
 }
 
-/// Count the shapes of `program`'s subscript ops: how each subscript
-/// dispatches (its accessor, or an intrinsic of a storage family), whether
-/// it raises, binds compile-time registers, or returns a reference at its
-/// register's type, where a store places its value, and how each storage
-/// destroy addresses its element and whether it names its destructor.
+/// Count the shapes of `program`'s storage destroys: how each addresses
+/// its element and whether it names its destructor. A subscript has no
+/// op: MIR lowering names it as the call of its accessor.
 #[cfg(feature = "pliron-dialect")]
 fn count_subscript_facts(census: &mut Census, program: &MirProgram) {
-    use mojito::mir::MirSubscriptCall;
-
     for (_, function) in &program.functions {
         let ty = |reg: &Reg| function.reg_types.get(&reg.0);
         let mut facts = Vec::new();
-        let call_facts = |facts: &mut Vec<String>,
-                          mnemonic: &str,
-                          call: &MirSubscriptCall,
-                          dest: Option<&Reg>| {
-            facts.push(format!("{mnemonic} through its accessor"));
-            if call.raises.is_some() {
-                facts.push(format!("{mnemonic}: raise edge"));
-            }
-            if call
-                .param_arg_regs
-                .iter()
-                .any(|argument| argument.value.is_some())
-            {
-                facts.push(format!("{mnemonic}: compile-time register"));
-            }
-            if call.arguments.is_empty() {
-                facts.push(format!("{mnemonic}: no run-time argument"));
-            }
-            if let Some(reference) = &call.reference_result {
-                let typed = dest.and_then(ty).is_some_and(|dest| {
-                    matches!(dest.kind(), mojito::types::TyKind::Ref(found) if found == reference)
-                });
-                facts.push(format!(
-                    "{mnemonic}: reference result {}",
-                    if typed {
-                        "at its register's type"
-                    } else {
-                        "at another type"
-                    }
-                ));
-            }
-            if call.refined_bound.is_some() {
-                facts.push(format!("{mnemonic}: refined bound"));
-            }
-            if call.target.as_str().starts_with("__trait_dispatch.") {
-                facts.push(format!("{mnemonic}: trait-dispatch target"));
-            }
-        };
         for instruction in mojito::mir::nested_instructions(&function.body) {
-            match instruction {
-                MirInstr::Index {
-                    dest,
-                    call: Some(call),
-                    ..
-                } => call_facts(&mut facts, "index.get", call, Some(dest)),
-                MirInstr::Index {
-                    intrinsic: Some(intrinsic),
-                    ..
-                } => facts.push(format!("index.get intrinsic {intrinsic:?}")),
-                MirInstr::MultiIndex {
-                    dest,
-                    call: Some(call),
-                    ..
-                } => call_facts(&mut facts, "index.multi", call, Some(dest)),
-                MirInstr::MultiSet {
-                    call, value_slot, ..
-                } => {
-                    call_facts(&mut facts, "index.multi_set", call, None);
-                    facts.push(format!(
-                        "index.multi_set: value {}",
-                        if value_slot.is_some() {
-                            "before an index"
-                        } else {
-                            "last"
-                        }
-                    ));
-                }
-                MirInstr::PointerStorageDestroy {
-                    pointer,
-                    destructor,
-                    ..
-                } => {
-                    let address = match ty(pointer).map(mojito::types::Ty::kind) {
-                        Some(mojito::types::TyKind::Ref(_)) => "through a !lit.ref",
-                        Some(kind) if kind.is_pointer() => "through a Pointer",
-                        Some(_) => "through another type",
-                        None => "untyped",
-                    };
-                    let named = if destructor.is_some() {
-                        "named"
-                    } else {
-                        "unnamed"
-                    };
-                    facts.push(format!("pointer.destroy {named} {address}"));
-                }
-                _ => {}
-            }
+            let MirInstr::PointerStorageDestroy {
+                pointer,
+                destructor,
+                ..
+            } = instruction
+            else {
+                continue;
+            };
+            let address = match ty(pointer).map(mojito::types::Ty::kind) {
+                Some(mojito::types::TyKind::Ref(_)) => "through a !lit.ref",
+                Some(kind) if kind.is_pointer() => "through a Pointer",
+                Some(_) => "through another type",
+                None => "untyped",
+            };
+            let named = if destructor.is_some() {
+                "named"
+            } else {
+                "unnamed"
+            };
+            facts.push(format!("pointer.destroy {named} {address}"));
         }
         for fact in facts {
             census.add("subscript_facts", fact);

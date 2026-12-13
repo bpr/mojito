@@ -709,31 +709,6 @@ pub(super) fn subscript_arg_regs(argument: &crate::mir::MirSubscriptArg, out: &m
     }
 }
 
-pub(super) fn subscript_argument_ty(
-    function: &MirFunction,
-    argument: &crate::mir::MirSubscriptArg,
-) -> Option<Ty> {
-    match argument {
-        crate::mir::MirSubscriptArg::Index(register) => {
-            function.reg_types.get(&register.0).cloned()
-        }
-    }
-}
-
-pub(super) fn effective_call_convention_matches(
-    declared: Option<mojito_ast::ast::ArgConvention>,
-    effective: Option<mojito_ast::ast::ArgConvention>,
-) -> bool {
-    declared == effective
-        || matches!(
-            (declared, effective),
-            (
-                Some(mojito_ast::ast::ArgConvention::Ref),
-                Some(mojito_ast::ast::ArgConvention::Imm)
-            )
-        )
-}
-
 /// The whole declared list of the generic callable `ty`, which a call
 /// through it carries.
 pub(super) fn generic_callable_decls(ty: &Ty) -> Option<&[mojito_types::types::ParamDecl]> {

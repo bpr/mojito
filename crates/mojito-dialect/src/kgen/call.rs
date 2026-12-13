@@ -13,10 +13,7 @@
 //!   callee's `__error__`.
 //!
 //! A call's compile-time arguments are attributes alone, its callee's
-//! ([`verify_attribute_arguments`]). The subscript ops
-//! ([`crate::mojito::subscript`]) share this layout and still trail it
-//! with the run-time register of their compile-time index, a segment
-//! upstream has no form of (their `param_args` say which).
+//! ([`verify_attribute_arguments`]).
 //!
 //! [`RaiseEdgeInterface`] splits the operands so and checks the raise
 //! edge: the error region MIR's `verify_error_region` requires after a
@@ -137,9 +134,7 @@ pub trait RaiseEdgeInterface {
     /// op lacks the gap attribute that says.
     fn trailing_registers(&self, ctx: &Context) -> Option<usize>;
 
-    /// How many values the op returns after its raise flag: one, or none
-    /// for a store (`mojito.index_multi_set`), as upstream's call of a
-    /// `__setitem__` uses no value.
+    /// How many values the op returns after its raise flag.
     fn value_results(&self) -> usize {
         1
     }
@@ -494,7 +489,7 @@ pub fn registers_held(param_args: &[PayloadParamArg]) -> usize {
 
 /// A call's compile-time arguments are attributes, as `kgen.call`'s
 /// callee carries every parameter: none of `param_args` holds a run-time
-/// register. Only a subscript's compile-time index still keeps one.
+/// register.
 pub fn verify_attribute_arguments(
     ctx: &Context,
     op: &dyn Op,

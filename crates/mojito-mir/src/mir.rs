@@ -121,6 +121,8 @@ pub use lower_memory::{
 mod lower_stmt;
 mod method_calls;
 pub use method_calls::{call_resolved_methods, directly_called_method};
+mod subscript_calls;
+pub use subscript_calls::call_subscript_accessors;
 mod node;
 mod pack_drops;
 pub use pack_drops::refine_pack_drops;
@@ -1603,6 +1605,7 @@ pub fn lower_package_unit(
         close_register_types(name, function, declarations, &mut invariant_errors);
         name_constructors(function, declarations);
         name_teardown_destructors(function, declarations);
+        call_subscript_accessors(name, function, declarations, &mut invariant_errors);
         call_resolved_methods(function, declarations);
         let registers = function.n_regs;
         function.spans.0.retain(|reg, _| *reg < registers);
@@ -1854,6 +1857,7 @@ fn lower_program(
             close_register_types(name, function, &declarations, &mut invariant_errors);
             name_constructors(function, &declarations);
             name_teardown_destructors(function, &declarations);
+            call_subscript_accessors(name, function, &declarations, &mut invariant_errors);
             call_resolved_methods(function, &declarations);
         }
     }

@@ -558,6 +558,22 @@ pub fn shed_subscript_operands(
     shed
 }
 
+/// Count into `reads` how many times `block` and its regions read each
+/// register, its terminators included.
+pub fn count_operand_reads(block: &MirBlock, reads: &mut HashMap<u32, u32>) {
+    let mut operands = Vec::new();
+    for instruction in &block.instrs {
+        instruction_operand_regs(instruction, &mut operands);
+        for region in instruction_regions(instruction) {
+            count_operand_reads(region, reads);
+        }
+    }
+    operands.extend(terminator_regs(&block.term));
+    for reg in operands {
+        *reads.entry(reg.0).or_default() += 1;
+    }
+}
+
 /// Whether `name`, so declared, is a function whose arguments the pass may
 /// remove ([`unused_arguments`]).
 fn reducible(name: &str, function: &MirFunction, declaration: &MirFunctionDeclaration) -> bool {
@@ -886,7 +902,7 @@ fn drop_removed_operands<'a>(
             // A store whose operands do not fill the setter's slots is no
             // call, and keeps them as the elaborator's store does.
             let rewritten = operands == Operands::Drop
-                && subscript_store_call(instruction, receivers.unit(), declaration);
+                && subscript_store_call(instruction, receivers.unit(), &declaration.call_layout());
             if !rewritten {
                 if keep_store_operands(instruction, receivers, declaration, slots, dropped) {
                     discounted.insert(target);
@@ -1097,7 +1113,7 @@ impl Retarget<'_> {
         }
         if matches!(instruction, MirInstr::MultiSet { .. }) {
             let unit = receivers.unit();
-            if !subscript_store_call(instruction, unit, self.declaration) {
+            if !subscript_store_call(instruction, unit, &self.declaration.call_layout()) {
                 return false;
             }
         }
@@ -1356,22 +1372,6 @@ fn erase_results(block: &mut MirBlock, erased: &HashSet<u32>) {
         instruction_result_regs(instruction, &mut results);
         results.is_empty() || !results.iter().all(|reg| erased.contains(&reg.0))
     });
-}
-
-/// Count into `reads` how many times `block` and its regions read each
-/// register, its terminators included.
-fn count_operand_reads(block: &MirBlock, reads: &mut HashMap<u32, u32>) {
-    let mut operands = Vec::new();
-    for instruction in &block.instrs {
-        instruction_operand_regs(instruction, &mut operands);
-        for region in instruction_regions(instruction) {
-            count_operand_reads(region, reads);
-        }
-    }
-    operands.extend(terminator_regs(&block.term));
-    for reg in operands {
-        *reads.entry(reg.0).or_default() += 1;
-    }
 }
 
 /// Each store, as its value and allocation, of an entry register of the

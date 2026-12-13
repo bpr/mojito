@@ -44,9 +44,9 @@ instruction	call.method	partial	positional and keyword contracts on compiled tar
 instruction	pointer.take	unsupported	`lower-lit` makes it a `ref.read` through an untracked `!lit.ref`; one that survives rejects
 instruction	pointer.destroy	unsupported	`lower-lit` makes it a `ref.read` and its destructor's call; one that survives rejects
 instruction	field.get	partial	layoutable base aggregates
-instruction	index.get	unsupported	elaboration names every subscript as the call of its accessor, and a literal struct's element read is `struct.extract`; one that survives rejects
-instruction	index.multi	supported	variadic `__getitem__` dispatch with index actuals, a slice literal's constructed value among them, positional or keyword
-instruction	index.multi_set	supported	`__setitem__` dispatch with the keyword or trailing-positional value slot and `mut self` write-back
+instruction	index.get	unsupported	MIR lowering names every subscript as the call of its accessor; one that survives rejects
+instruction	index.multi	unsupported	MIR lowering names every subscript as the call of its accessor; one that survives rejects
+instruction	index.multi_set	unsupported	MIR lowering names every subscript as the call of its accessor; one that survives rejects
 instruction	place.store	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store` to the place's address; one that survives rejects
 instruction	place.store_ref	unsupported	`lower-memory`, which runs first, lowers it to a `pop.store` of the reference; one that survives rejects
 instruction	place.load	unsupported	`lower-memory`, which runs first, lowers it to a `pop.load` of the place's address; one that survives rejects

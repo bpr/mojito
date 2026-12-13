@@ -809,7 +809,9 @@ policy or data-model responsibilities to focused children:
   ones and keeps their names in the call's `LoweredCall` record
   (`LoweredCall::keywords`), the binding state the fill consumes and
   clears, and only a subscript (`index.multi`, `index.multi_set`) still
-  carries keyword operands to the matcher. A
+  carries keyword operands to the matcher; the fill places them, and the
+  subscript then ends as its accessor's call
+  (`mir::call_subscript_accessors`). A
   compile-time bracket list binds through its `match_parameter_slots`, as
   Mojo binds one: positional arguments first, each to the next parameter
   that is not infer-only (a pack takes the rest), then each keyword by
@@ -3042,11 +3044,11 @@ to its parameter. A method call's receiver is one more such operand
 (`mir::by_address_receiver`): a `mut`/`ref` receiver, or a `read` one of a
 memory-only type, is a `ref.make` of the receiver's storage,
 so `p.bump(q)` and `Big.bump(p, q)` pass two addresses; its arguments map
-to parameters past the receiver. A checked subscript (`index.get`,
-`index.multi`, `index.multi_set`) is its accessor's call on the base, as
-upstream emits `__getitem__`/`__setitem__`: its base is the receiver and
-its index operands, and a store's value, bind the accessor's parameters by
-its declaration, so `b[k]` over a memory-only `b` and `k` passes two
+to parameters past the receiver. A subscript is its accessor's call on
+the base (`mir::call_subscript_accessors`), as upstream emits
+`__getitem__`/`__setitem__`: its base is the receiver and its index
+operands, and a store's value, bind the accessor's parameters by its
+declaration, so `b[k]` over a memory-only `b` and `k` passes two
 addresses. The
 elaborator infers from a by-address operand's referent, the move check
 reads the addressed storage at the `ref.make`, copy elision reads a
@@ -3192,8 +3194,8 @@ op's callee (the display being its constructor's call) as it records a
 list, set, or dictionary display's literal constructor (`List(a, b, __list_literal__=None)`, upstream's
 `InitializerUValue` lowering), and those, an
 array literal's, and a subscript (`index.multi` and `index.multi_set`,
-whose contract names the collector as one argument) build theirs the same
-way; a call through a bound whose requirement has no body builds its
+whose contract names the collector as one argument, before it becomes its
+accessor's call) build theirs the same way; a call through a bound whose requirement has no body builds its
 collector from the requirement's call shape (`TraitRequirement::{required,
 positional_only, keyword_only, variadic, kw_variadic, variadic_convention}`,
 MIR text 1.96), and the verifier
@@ -4244,7 +4246,17 @@ signature gives each operand its convention. MIR's `call` has that operand
 convention (`mir::passes_receiver`): a `call` of a function that declares a
 receiver, other than an initializer's `out self`, passes it as operand 0,
 and the remaining operands bind the callee's call layout, so operand *i*
-binds body slot *i*. MIR lowering emits a method call that resolves to a
+binds body slot *i*. Upstream has no subscript op either: `a[i]` and
+`a[i] = v` are `kgen.call`s of `__getitem__` and `__setitem__`. Lowering
+builds a subscript as `index.get`, `index.multi`, or `index.multi_set`,
+which the argument fill reads to place its keyword operands and a store's
+value; once the fill has run, each one naming an accessor becomes the
+`call.method` of that accessor in its layout, its compile-time arguments
+its instantiated arguments alone, an accessor taking no index
+(`__getitem_param__`, `p[]`) passed none and the index's effect-free
+definition chain removed (`mir::call_subscript_accessors`,
+`mir/subscript_calls.rs`), and `mir::verify` rejects one that survives.
+MIR lowering then emits a method call that resolves to a
 declared method taking its receiver as the `call` of that method's symbol
 (`mir::call_resolved_methods`, `mir/method_calls.rs`, rerun after an
 `inline-parametric` splice and `RemoveUnusedParams`' removed-argument
@@ -4454,9 +4466,11 @@ the instantiated arguments under the caller instance's bindings
 (`bind_instantiated_arguments`, `eval_ct`), a forwarded pack's list
 element by element (`elementwise_list`). A pack element's construction
 (`Ts[k]()`) names its index by its expression alone (`MirParamArg::expr`
-on `MirInstr::ConstructTypeParam`). Only a subscript's compile-time index
-(`t[1]` through `__getitem_param__`) still keeps a register, which is also
-the subscript's index operand (`bind_explicit_value_arguments`). A
+on `MirInstr::ConstructTypeParam`). A subscript's compile-time index
+(`t[1]` through `__getitem_param__`) keeps a register only until the
+subscript becomes its accessor's call (`mir::call_subscript_accessors`),
+which clears it and drops the index operand: the call's instantiated
+arguments carry the index, as `kgen.call`'s callee attribute does. A
 call through a generic callable, whether a `def[...]` binder (`F[3]()`), a
 generic lambda or nested `def`, an expression callee
 (`(hook.value())(x)`), or a value of a `def[...]` bound (`func(a, b)`
@@ -4476,7 +4490,7 @@ A value parameter the call leaves to inference (`size(Counter[4](1))` binds
 arguments. The verifier accepts a value slot only where the instantiated
 arguments hold it (`verify_param_arguments`), a type argument's slot never
 holds a register, and concrete MIR keeps no slot
-(`drop_parameter_slots`, `verify_concrete`). A subscript's index register is
+(`drop_parameter_slots`, `verify_concrete`). A compile-time value is
 checked against its declared type closed under the call's instantiated
 arguments and the receiver's (`owner_arguments`, a `SIMD`'s
 through `nominal_parts`), and the checker closes a declared contract
@@ -6096,7 +6110,9 @@ read of a slot it split. Its type's drop may run code, but the op itself
 runs none, so it is free of effects.
 
 Every method-dispatched nominal subscript carries a `MirSubscriptCall`
-containing the exact target,
+until the argument fill has placed its operands, when it becomes the call
+of its accessor (`mir::call_subscript_accessors`), so no verified body
+holds one: the contract holds the exact target,
 typed raising effect and executable result type, receiver place requirement and
 effective convention,
 source-bound argument types/conventions/places, capture accesses,
@@ -6376,8 +6392,8 @@ and gives the `except` binding that type. Effect checking therefore happens
 after candidate selection instead of conservatively attaching one effect to
 every declaration sharing a source name, and before lowering. The same path is
 used for trait requirements and bounded method calls. `Call`, `CallIndirect`,
-`MethodCall`, `Index`, `Slice`, `MultiIndex`, and `MultiSet` retain the selected
-optional error type for MIR verification; the VM does not rediscover an effect
+and `MethodCall` (a subscript among them, as its accessor's call) retain the
+selected optional error type for MIR verification; the VM does not rediscover an effect
 from a source declaration.
 
 A `TyKind::GenericFunc` closed over its own binders
@@ -10456,9 +10472,9 @@ Method calls are normal function calls with a receiver convention:
   the caller's storage
 - ordinary `mut` and `ref` method parameters bind their operands' addresses
 
-Nominal `Index`, `MultiIndex`, and `MultiSet` subscripts are such calls of
-the instance the elaborator selected; the VM never chooses a dunder by
-name or arity.
+A subscript is such a call of the instance the elaborator selected, since
+MIR lowering names it as its accessor's call; the VM never chooses a dunder
+by name or arity.
 
 ### Moves And Drops At Runtime
 

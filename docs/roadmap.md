@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3125**.
+Next free ID: **R3128**.
 
 ## Ordered Work
 
@@ -10005,37 +10005,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R3099 A subscript's compile-time index keeps a run-time register
-  and an index operand**
-
-  `t[1]` through `Tuple.__getitem_param__[index]`, and a `comptime for`
-  tuple destructuring's element read, pass the index both as
-  `index.get`'s `index: %rN` and as that register in its subscript call's
-  `param_arg`, where upstream calls `__getitem_param__[1]()` with the
-  index as an attribute and no run-time operand.
-  - A call's slots hold no register since R2327: the MIR verifier rejects
-    one (`verify_call_instruction`). A subscript is the last site.
-  - Built by `Flatten::record_index_parameter` (`mir/facts.rs`) and the
-    destructuring extraction in `mir/lower_stmt.rs` (`value: Some(idx)`).
-  - Read by `rewrite_subscript_call`'s `explicit` loop,
-    `drop_parameter_slots`, `parameter_argument_regs`, and
-    `erase_dropped_argument_reads` (`mono/specializer.rs`),
-    `bind_explicit_value_arguments` (`mono/unify.rs`), and
-    `param_uses.rs`.
-  - The dialect's subscript ops trail it as a compile-time register
-    (`RaiseEdgeInterface::trailing_registers`).
-  - Probe: `MOJITO_PRE_ELABORATION=0 mojito emit-mir` of
-    `assets/ok/comptime_for_tuple_elements.mojo` shows no `value:
-    present` in any `param_arg` (15 today, all on `index.get`s in
-    `Tuple.__moveinit__`, `Writer.write`, `SIMD.__ceildiv__`, and other
-    std bodies), output unchanged on both backends.
-  - Probe: the subscript pass cases
-    (`inline-parametric/{lowered_tuple_members, tuple_members,
-    tuple_members_generic, tuple_reverse_closed}`,
-    `remove-unused-params/subscript`) carry no index register.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3100 `MirParamArg` keeps a `value` register field that no site
   sets**
 
@@ -10168,6 +10137,27 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing R2324 (2026-11-18).
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R3127 The verifier holds a method `call` to neither its receiver
+  type nor its reference result's mutability, and accepts an undeclared
+  callee**
+
+  Upstream verifies a `kgen.call` against its callee's whole function
+  type, the receiver operand and the result included, and a callee
+  symbol must resolve. `verify_direct_call` (`mir/verify/calls.rs`)
+  never compares operand 0 with the method's owner,
+  `verify_method_result` compares a reference result's referent alone,
+  and a `call` naming no declaration passes.
+  - The subscript contract checks R3116 deleted held a subscript to all
+    three; a subscript is now its accessor's `call`.
+  - Probe: rename a lowered `Box.__getitem__` call to
+    `Other.__getitem__` (same signature): no finding.
+  - Probe: retype a `ref[...] Item` accessor call's destination from an
+    immutable to a mutable reference: no finding.
+  - Probe: rename it to an undeclared `Box.__setitem__`: no finding.
+  - Found landing R3116 (2026-12-13).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2336 The verifier does not compare a spread pack against its
   collector's element type**
@@ -11647,25 +11637,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     target: kgen_simd { dtype: int, width: 1 } }` with `%r1` typed `Int`
     passes `mojito opt`.
   - Found while landing R1837 (2026-11-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R1618 A compile-time argument computed by an inlined dunder keeps
-  its function's parameter**
-
-  `subscript_expr_fwd[n]`, returning `Grid(7)[n + 1]` over a
-  `__getitem_param__[i]` that never reads `i`, keeps `n` and makes one
-  instance per `n`.
-  - Since R1551 `n + 1` is `SIMD.__add__`'s inlined body, a region whose
-    result is the argument. The forward analysis (`mir::param_uses`) does
-    not trace it into the removed binder.
-  - Upstream folds the `@always_inline("builtin")` dunder into the
-    parameter expression `n + 1`, which forwards as any other.
-  - `Grid(5)[10 // n]` (`subscript_div_fwd`) forwards since R2826: the
-    check lifts `10 // n`, and MIR reads its parameter constant.
-  - `forwarded_parameters_leave_the_instance_key` in
-    `tests/compiler_test.rs` expects two instances of
-    `subscript_expr_fwd` until this lands.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13430,22 +13401,68 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R3116 A subscript stays a MIR instruction carrying its checked
-  call, where upstream calls the accessor**
+- [ ] **R3125 Lowering builds a subscript as an instruction the argument
+  fill rewrites, where upstream's call binding emits the accessor's call**
 
-  Upstream's `a[i]` and `a[i] = v` are `kgen.call`s of `__getitem__` and
-  `__setitem__`. MIR keeps `index.get`, `index.multi`, and
-  `index.multi_set`, each carrying its checked call, which the dialect
-  carries as `mojito.index_get`, `mojito.index_multi`, and
-  `mojito.index_multi_set` with `mojito_subscript_call`
-  (`docs/notes/hlcf-dialect.md`, §Subscripts).
-  - Probe: 437 `index.get`, 96 `index.multi`, and 170 `index.multi_set`
-    sites in the census.
-  - Lever: lower a subscript to the call of its resolved accessor when
-    MIR is built, and delete the three gap ops.
-  - Found writing the internals book (2026-12-13).
-  - Depends on R3086 (the accessor must be a resolved symbol).
-  - Model: Fable, Planned.
+  Upstream binds a subscript's arguments as a call's: `s[byte=i]` is
+  `s.__getitem__(i)` after sema. Lowering builds `index.get`,
+  `index.multi`, and `index.multi_set`, the fill places their keyword
+  operands and a store's value, and only then does
+  `mir::call_subscript_accessors` make each the call of its accessor.
+  - Lever: emit the `call.method` of the accessor directly, with a
+    `LoweredCall` record whose `keywords` name the keyword operands and a
+    store's value parameter, so the fill places them through the method
+    call path.
+  - Subscript-only fill code to retire: `widen_index`,
+    `place_stored_value`, `name_by_position`,
+    `collect_contract_arguments`, the `MultiSet` record in `fill_blocks`,
+    and the `subscript` flag in `fill_call` (`mir/call_defaults.rs`).
+  - Builders to move: `index_expr` and `multi_index_expr`
+    (`lower_expr/expr_access.rs`), `lower_augmented_index`,
+    `lower_augmented_multi_index`, `emit_subscript_set`,
+    `lower_subscript_reference_set`, `multi_index_reference_handle`, and
+    `lower_destructure_elements` (`lower_stmt.rs`), `emit_write_back` and
+    `materialize_write_back_place` (`write_back.rs`), and `widen_index`.
+  - Probe: no lowering site constructs `MirInstr::Index { call: Some }`,
+    `MultiIndex`, or `MultiSet` (`rg` over `crates/mojito-mir/src/mir/`),
+    and `call_subscript_accessors` is gone.
+  - Probe: a `__getitem_param__` subscript evaluates no index.
+    `subscript_expr_fwd` (`Grid(7)[n + 1]`,
+    `assets/ok/forwarded_parameter_instances.mojo`) still lowers a dead
+    `SIMD.__add__` call on `n`, which upstream never emits, since its
+    index is the parameter expression `n + 1`.
+  - Found landing R3116 (2026-12-13).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3126 MIR still declares subscript instructions no verified body
+  holds**
+
+  Upstream has no subscript instruction at any stage. Once lowering builds
+  the accessor's call (R3125), nothing builds `MirInstr::Index` with a
+  call, `MultiIndex`, or `MultiSet`, and no corpus or std body builds a
+  storage `index.get` (R3116's probe).
+  - Lever: delete the three variants with `MirSubscriptCall`,
+    `MirSubscriptArg` (R1423's subject, which this lands), and
+    `MirIntrinsicSubscript`, and every reader arm the compiler then names
+    (about 90 in 30 files).
+  - Among them: the elaborator's `rewrite_subscript_call`,
+    `subscript_read_as_call`, and `shed_subscript_read`;
+    `RemoveUnusedParams`' `shed_subscript_operands`,
+    `receiverless_subscript_call`, and `shed_subscript_contract`; the
+    inliner's subscript arms in `direct_call`; the analyses' subscript
+    accesses; `verify/subscripts.rs`; and the dialect inventory's
+    subscript rows.
+  - Bump the MIR text schema, and keep the reader reading older
+    `index.*` text as the `call.method` it denotes.
+  - Find what reaches `index_expr` with no contract
+    (`intrinsic_index_dispatch`); if no program spells it, reject it in
+    the checker and record it in `docs/non-goals.md`.
+  - Probe: `rg "MirInstr::(Index|MultiIndex|MultiSet)" crates/` finds
+    nothing; delete R1423 with this entry.
+  - Found landing R3116 (2026-12-13).
+  - Depends on R3125.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3117 Constructing a type parameter stays a MIR instruction,
   where upstream calls the initializer the checker selected**

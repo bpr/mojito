@@ -508,18 +508,17 @@ pub fn dunder_method_call(
 /// layout ([`placed_operands`]), its `None` result `dest`, as upstream's
 /// `a[i] = v` is that call: the value binds its own slot
 /// ([`store_operands`]), the setter's last unless a keyword-only index
-/// follows it. Where
-/// the setter, so `declared`, collects its
-/// indexes, each with its place, the collector
-/// the store builds is the operand the call spreads, as a call building
-/// one passes it. The call takes the contract's target, compile-time
-/// parameter list and application, error edge, receiver convention, and
-/// capture accesses. A store whose operands do not fill the setter's
-/// slots is no call and stays as it is.
+/// follows it. Where the setter, whose operands are in `layout`, collects
+/// its indexes, each with its place, the collector the store builds is the
+/// operand the call spreads, as a call building one passes it. The call
+/// takes the contract's target, compile-time parameter list and
+/// application, error edge, receiver convention, and capture accesses. A
+/// store whose operands do not fill the setter's slots is no call and
+/// stays as it is.
 pub fn subscript_store_call(
     instruction: &mut MirInstr,
     dest: Reg,
-    declared: &MirFunctionDeclaration,
+    layout: &mojito_ast::call::CallLayout,
 ) -> bool {
     let MirInstr::MultiSet {
         args,
@@ -537,7 +536,7 @@ pub fn subscript_store_call(
         *value,
         *value_slot,
     );
-    let Some((positional, spread)) = placed_operands(declared, operands) else {
+    let Some((positional, spread)) = placed_operands(layout, operands) else {
         return false;
     };
     let MirInstr::MultiSet { receiver, call, .. } =
@@ -589,16 +588,16 @@ pub fn store_operands<T>(mut indexes: Vec<T>, value: T, value_slot: Option<usize
 /// keyed on value parameters of its own (`__getitem_param__`) takes no
 /// runtime index. A read whose operands do not fill the accessor's slots
 /// is no call and stays as it is.
-pub fn subscript_read_call(instruction: &mut MirInstr, declared: &MirFunctionDeclaration) -> bool {
+pub fn subscript_read_call(
+    instruction: &mut MirInstr,
+    layout: &mojito_ast::call::CallLayout,
+) -> bool {
     let operands = match &*instruction {
         MirInstr::Index {
             index,
             call: Some(_),
             ..
-        } => (!declared.call_layout().is_empty())
-            .then_some(*index)
-            .into_iter()
-            .collect(),
+        } => (!layout.is_empty()).then_some(*index).into_iter().collect(),
         MirInstr::MultiIndex {
             args,
             call: Some(_),
@@ -609,7 +608,7 @@ pub fn subscript_read_call(instruction: &mut MirInstr, declared: &MirFunctionDec
             .collect(),
         _ => return false,
     };
-    let Some((positional, spread)) = placed_operands(declared, operands) else {
+    let Some((positional, spread)) = placed_operands(layout, operands) else {
         return false;
     };
     let (MirInstr::Index {
@@ -686,7 +685,7 @@ pub fn receiverless_subscript_call(
         ),
         _ => return false,
     };
-    let Some((args, spread)) = placed_operands(declared, args) else {
+    let Some((args, spread)) = placed_operands(&declared.call_layout(), args) else {
         return false;
     };
     let (MirInstr::Index {
@@ -1353,16 +1352,15 @@ pub fn addressed_slots(block: &MirBlock) -> BTreeSet<VarId> {
 }
 
 /// The operands of the call a subscript passing `operands` to a function
-/// so `declared` becomes, beside the position of the collector the
-/// subscript builds: they are in `declared`'s layout
-/// ([`mojito_ast::call::CallLayout`]) already, as upstream's `a[i] = v` is
-/// the positional `__setitem__` call. `None` for a subscript whose operands
-/// do not fill every slot, which no call can pass.
+/// whose operands are in `layout` becomes, beside the position of the
+/// collector the subscript builds: they are in that layout already, as
+/// upstream's `a[i] = v` is the positional `__setitem__` call. `None` for
+/// a subscript whose operands do not fill every slot, which no call can
+/// pass.
 fn placed_operands(
-    declared: &MirFunctionDeclaration,
+    layout: &mojito_ast::call::CallLayout,
     operands: Vec<Reg>,
 ) -> Option<(Vec<Reg>, Option<usize>)> {
-    let layout = declared.call_layout();
     (operands.len() == layout.len()).then(|| {
         (
             operands,

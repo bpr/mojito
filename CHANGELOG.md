@@ -8,6 +8,23 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A subscript stayed an `index.get`, `index.multi`, or `index.multi_set`
+  instruction carrying its checked call until the elaborator, so the
+  dialect carried it as the gap ops `mojito.index_get`,
+  `mojito.index_multi`, and `mojito.index_multi_set`, and a
+  compile-time index (`t[1]` through `__getitem_param__`) kept a run-time
+  register. MIR lowering now names each subscript as the call of its
+  accessor once the argument fill has placed its operands, as upstream's
+  `a[i]` and `a[i] = v` are `kgen.call`s of `__getitem__` and
+  `__setitem__`, its compile-time index an instantiated argument alone;
+  the verifier rejects a subscript that survives, and the three gap ops
+  are gone. An index such an accessor never takes is no longer
+  evaluated for it, so `Grid(7)[n + 1]` through a `__getitem_param__`
+  that ignores its index no longer keeps `n`. A call's compile-time
+  argument with no register, such as that index, is dropped with its
+  callee's removed parameter, so a parameter forwarded only there is
+  removed (R3116, R3099, R1618).
+
 - A method call that resolved to a declared method stayed a `call.method`
   naming the method, so the dialect carried it as the gap op
   `mojito.call_method`, where upstream calls the method's symbol. MIR

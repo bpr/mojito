@@ -263,17 +263,17 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
         "index.get",
         CapabilityStatus::Unsupported,
-        "elaboration names every subscript as the call of its accessor, and a literal struct's element read is `struct.extract`; one that survives rejects",
+        "MIR lowering names every subscript as the call of its accessor; one that survives rejects",
     ),
     (
         "index.multi",
-        CapabilityStatus::Supported,
-        "variadic `__getitem__` dispatch with index actuals, a slice literal's constructed value among them, positional or keyword",
+        CapabilityStatus::Unsupported,
+        "MIR lowering names every subscript as the call of its accessor; one that survives rejects",
     ),
     (
         "index.multi_set",
-        CapabilityStatus::Supported,
-        "`__setitem__` dispatch with the keyword or trailing-positional value slot and `mut self` write-back",
+        CapabilityStatus::Unsupported,
+        "MIR lowering names every subscript as the call of its accessor; one that survives rejects",
     ),
     (
         "place.store",

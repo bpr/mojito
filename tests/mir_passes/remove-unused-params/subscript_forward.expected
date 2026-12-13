@@ -98,7 +98,7 @@
               kgen.struct.gep { dest: %r21, container: %r18, index: 0 },
               pop.load { dest: %r0, pointer: %r21 },
               binary { op: gt, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
-              if { results: [], condition: %r3, then: [bb0 { instructions: [const { dest: %r6, value: int_literal(1) }, literal.materialize { dest: %r15, value: %r6, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r7, fields: [%r15] }, kgen.struct.gep { dest: %r22, container: %r18, index: 0 }, pop.load { dest: %r5, pointer: %r22 }, binary { op: sub, dest: %r8, a: %r5, b: %r7, resolved: absent, raises: absent }, call { dest: %r9, func: "Ring.__init__", raises: absent, args: [%r8], capture_accesses: [], param_arg_regs: [param_arg { name: present(n), value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "Ring", slot: 0, name: n, type: meta_value(Int) }))], spread: absent }, pop.store { value: %r9, pointer: %r20 }, pointer.convert { dest: %r17, value: %r20 }, index.multi { dest: %r11, object: %r17, args: [], call: present(subscript_call { target: "Ring.__getitem__$REMOVED$ARG", raises: absent, result_type: Int, receiver_requires_place: false, receiver_convention: absent, arguments: [], capture_accesses: [], reference_result: absent, param_arg_regs: [], param_decls: [] }) }], terminator: return { value: present(%r11) } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },
+              if { results: [], condition: %r3, then: [bb0 { instructions: [const { dest: %r6, value: int_literal(1) }, literal.materialize { dest: %r15, value: %r6, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r7, fields: [%r15] }, kgen.struct.gep { dest: %r22, container: %r18, index: 0 }, pop.load { dest: %r5, pointer: %r22 }, binary { op: sub, dest: %r8, a: %r5, b: %r7, resolved: absent, raises: absent }, call { dest: %r9, func: "Ring.__init__", raises: absent, args: [%r8], capture_accesses: [], param_arg_regs: [param_arg { name: present(n), value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "Ring", slot: 0, name: n, type: meta_value(Int) }))], spread: absent }, pop.store { value: %r9, pointer: %r20 }, pointer.convert { dest: %r17, value: %r20 }, call { dest: %r11, func: "Ring.__getitem__$REMOVED$ARG", raises: absent, args: [%r17], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: return { value: present(%r11) } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },
               const { dest: %r12, value: int_literal(9) },
               literal.materialize { dest: %r16, value: %r12, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r13, fields: [%r16] }
@@ -164,7 +164,7 @@
           bb0 {
             instructions: [
               pointer.convert { dest: %r0, value: %r3 },
-              index.multi { dest: %r2, object: %r0, args: [], call: present(subscript_call { target: "Grid.__getitem__$REMOVED$ARG", raises: absent, result_type: Int, receiver_requires_place: false, receiver_convention: absent, arguments: [], capture_accesses: [], reference_result: absent, param_arg_regs: [], param_decls: [] }) }
+              call { dest: %r2, func: "Grid.__getitem__$REMOVED$ARG", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r2) }
           }
@@ -198,7 +198,7 @@
               pop.store { value: %r5, pointer: %r6 },
               pointer.convert { dest: %r0, value: %r4 },
               pop.load { dest: %r1, pointer: %r6 },
-              index.multi { dest: %r3, object: %r0, args: [index(%r1)], call: present(subscript_call { target: "Pair.__getitem__$REMOVED$ARG", raises: absent, result_type: Int, receiver_requires_place: false, receiver_convention: absent, arguments: [call_argument { source: positional(0), parameter_type: Int, requires_place: false, convention: absent }], capture_accesses: [], reference_result: absent, param_arg_regs: [], param_decls: [] }) }
+              call { dest: %r3, func: "Pair.__getitem__$REMOVED$ARG", raises: absent, args: [%r0, %r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r3) }
           }
@@ -300,7 +300,7 @@
               kgen.struct.gep { dest: %r21, container: %r18, index: 0 },
               pop.load { dest: %r0, pointer: %r21 },
               binary { op: gt, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
-              if { results: [], condition: %r3, then: [bb0 { instructions: [const { dest: %r6, value: int_literal(1) }, literal.materialize { dest: %r15, value: %r6, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r7, fields: [%r15] }, kgen.struct.gep { dest: %r22, container: %r18, index: 0 }, pop.load { dest: %r5, pointer: %r22 }, binary { op: sub, dest: %r8, a: %r5, b: %r7, resolved: absent, raises: absent }, call { dest: %r9, func: "Ring.__init__", raises: absent, args: [%r8], capture_accesses: [], param_arg_regs: [param_arg { name: present(n), value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "Ring", slot: 0, name: n, type: meta_value(Int) }))], spread: absent }, pop.store { value: %r9, pointer: %r20 }, pointer.convert { dest: %r17, value: %r20 }, index.multi { dest: %r11, object: %r17, args: [], call: present(subscript_call { target: "Ring.__getitem__$REMOVED$ARG", raises: absent, result_type: Int, receiver_requires_place: false, receiver_convention: absent, arguments: [], capture_accesses: [], reference_result: absent, param_arg_regs: [], param_decls: [] }) }], terminator: return { value: present(%r11) } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },
+              if { results: [], condition: %r3, then: [bb0 { instructions: [const { dest: %r6, value: int_literal(1) }, literal.materialize { dest: %r15, value: %r6, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r7, fields: [%r15] }, kgen.struct.gep { dest: %r22, container: %r18, index: 0 }, pop.load { dest: %r5, pointer: %r22 }, binary { op: sub, dest: %r8, a: %r5, b: %r7, resolved: absent, raises: absent }, call { dest: %r9, func: "Ring.__init__", raises: absent, args: [%r8], capture_accesses: [], param_arg_regs: [param_arg { name: present(n), value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "Ring", slot: 0, name: n, type: meta_value(Int) }))], spread: absent }, pop.store { value: %r9, pointer: %r20 }, pointer.convert { dest: %r17, value: %r20 }, call { dest: %r11, func: "Ring.__getitem__$REMOVED$ARG", raises: absent, args: [%r17], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: return { value: present(%r11) } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },
               const { dest: %r12, value: int_literal(9) },
               literal.materialize { dest: %r16, value: %r12, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r13, fields: [%r16] }
@@ -333,7 +333,7 @@
           bb0 {
             instructions: [
               pointer.convert { dest: %r0, value: %r3 },
-              index.multi { dest: %r2, object: %r0, args: [], call: present(subscript_call { target: "Grid.__getitem__$REMOVED$ARG", raises: absent, result_type: Int, receiver_requires_place: false, receiver_convention: absent, arguments: [], capture_accesses: [], reference_result: absent, param_arg_regs: [], param_decls: [] }) }
+              call { dest: %r2, func: "Grid.__getitem__$REMOVED$ARG", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r2) }
           }
@@ -366,7 +366,7 @@
               pop.store { value: %r5, pointer: %r6 },
               pointer.convert { dest: %r0, value: %r4 },
               pop.load { dest: %r1, pointer: %r6 },
-              index.multi { dest: %r3, object: %r0, args: [index(%r1)], call: present(subscript_call { target: "Pair.__getitem__$REMOVED$ARG", raises: absent, result_type: Int, receiver_requires_place: false, receiver_convention: absent, arguments: [call_argument { source: positional(0), parameter_type: Int, requires_place: false, convention: absent }], capture_accesses: [], reference_result: absent, param_arg_regs: [], param_decls: [] }) }
+              call { dest: %r3, func: "Pair.__getitem__$REMOVED$ARG", raises: absent, args: [%r0, %r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r3) }
           }

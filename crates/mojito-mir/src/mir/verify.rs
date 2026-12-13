@@ -390,14 +390,6 @@ impl<'a> InstrCx<'a> {
     }
 }
 
-struct SubscriptSources<'a> {
-    receiver_ty: Option<&'a Ty>,
-    method: &'static str,
-    /// The type of each operand, in the accessor's layout.
-    positional_types: &'a [Option<Ty>],
-    dest: Option<Reg>,
-}
-
 #[derive(Clone)]
 struct ReferenceCapability<'a> {
     target: &'a Ty,

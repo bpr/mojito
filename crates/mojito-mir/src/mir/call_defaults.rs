@@ -203,6 +203,19 @@ pub fn replace_abstract_self(ty: &Ty, replacement: &Ty) -> Option<Ty> {
     mojito_types::types::rewrite_ty(ty, &mut SelfAs(replacement)).ok()
 }
 
+/// The operand layout the fill places a call of `name` in: its declared
+/// callee's, a requirement member's, or, through a bound whose requirement
+/// has no body, the requirement's.
+pub fn callee_layout(
+    name: &str,
+    receiver: Option<&Ty>,
+    refined_bound: Option<&[String]>,
+    declarations: &MirDeclarations,
+) -> Option<CallLayout> {
+    resolve_callee(name, receiver, refined_bound, declarations)
+        .map(|(_, callee)| callee.shape().layout)
+}
+
 /// The body whose calls are filled: its name, the declarations its callees
 /// are found in, and the function each of its registers statically holds.
 struct Caller<'a> {

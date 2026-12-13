@@ -514,7 +514,7 @@ impl<'a> Specializer<'a> {
             && dest
                 .and_then(|dest| function.reg_types.get(&dest.0))
                 .is_some_and(|ty| mojito_mir::mir::addressed_receiver(ty).is_none());
-        if !mojito_mir::mir::subscript_read_call(instruction, declared) {
+        if !mojito_mir::mir::subscript_read_call(instruction, &declared.call_layout()) {
             self.shed_subscript_read(instruction, accessor);
             return Vec::new();
         }
@@ -4417,7 +4417,11 @@ impl<'a> Specializer<'a> {
                         let dest = Reg(function.n_regs);
                         function.n_regs += 1;
                         function.reg_types.insert(dest.0, Ty::none());
-                        if !mojito_mir::mir::subscript_store_call(instruction, dest, declared) {
+                        if !mojito_mir::mir::subscript_store_call(
+                            instruction,
+                            dest,
+                            &declared.call_layout(),
+                        ) {
                             return Err(self.error(
                                 Some(owner),
                                 format!(

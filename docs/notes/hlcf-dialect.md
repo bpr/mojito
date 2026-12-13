@@ -127,7 +127,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
 | Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
 | Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none (§Lifecycle). |
-| Subscripts | R3058 (landed 2026-12-12) | The `mojito.index_get`, `mojito.index_multi`, `mojito.index_multi_set`, and `mojito.pointer_destroy` gaps, the subscripts carrying their checked call and raise edge as a call op does (§Subscripts). |
+| Subscripts | R3058 (landed 2026-12-12), R3116 (landed 2026-12-13) | The `mojito.pointer_destroy` gap; a subscript is its accessor's `kgen.call`, since MIR lowering names it so (§Subscripts). |
 | Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
 | Compile-time ops | R3060 (landed 2026-12-12) | `kgen.rebind`, `kgen.param.assert`, and the `mojito.type_construct` and `mojito.type_construct_expr` gaps (§Compile-time ops). |
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
@@ -375,8 +375,8 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
 ### Gaps: forms with no single upstream op
 
 Decision 3 puts each in the `mojito` dialect, inside its family's entry, as a
-gap to close: `call.method`, `closure.make`, `drop.reg`, `index.get`,
-`index.multi`, `index.multi_set`, `literal.materialize`,
+gap to close: `call.method`, `closure.make`, `drop.reg`,
+`literal.materialize`,
 `pointer.destroy`, `store_to_mem`,
 `type.construct`, `type.construct_expr`, `value.copy`, and `value.move`.
 `field.get` and `pointer.convert` are gaps only in part: one of their forms
@@ -513,14 +513,10 @@ generators hold more (§Module and functions):
   every named member and makes a trivial copy or move the value (R3115).
   A copy or move is checked at its result's type as `LowerLIT` lowers
   both.
-- **Subscripts** (§Subscripts). `mojito.index_get`,
-  `mojito.index_multi`, and `mojito.index_multi_set`, a subscript
-  carrying its checked call (`mojito_subscript_call`), where upstream's
-  `a[i]` and `a[i] = v` are `kgen.call`s of the accessor's symbol; the
-  accessor stays a string, as `mojito.call_method`'s dispatch symbol does
-  (R3087); and `mojito.pointer_destroy`, the death of an element of
-  compiler-private `Pointer` storage, where upstream's `destroy_pointee`
-  is a library body.
+- **Subscripts** (§Subscripts). `mojito.pointer_destroy`, the death of
+  an element of compiler-private `Pointer` storage, where upstream's
+  `destroy_pointee` is a library body (R3118). A subscript has no gap
+  since R3116: MIR lowering names it as its accessor's call.
 - **Compile-time ops** (§Compile-time ops). `mojito.type_construct` and
   `mojito.type_construct_expr`, a construction of a type parameter or of
   a type a parameter expression denotes, where upstream calls the
@@ -601,8 +597,6 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `struct.extract` | aggregates | `kgen.struct.extract` (R3055) | 1644 | 185 |
 | `store_to_mem` | constants | gap: upstream's `#interp.store_to_mem` is an attribute | 585 | 181 |
 | `simd.insert` | simd | `pop.simd.insertelement` | 532 | 161 |
-| `index.get` | subscripts | gap `mojito.index_get` (R3058): upstream calls `__getitem__` | 437 | 127 |
-| `index.multi_set` | subscripts | gap `mojito.index_multi_set` (R3058): upstream calls `__setitem__` | 170 | 62 |
 | `call.indirect` | calls | `kgen.call_indirect` (R3052) | 198 | 58 |
 | `simd.extract` | simd | `pop.simd.extractelement` | 146 | 58 |
 | `simd.make` | simd | `pop.simd.splat`, or `kgen.param.constant` | 107 | 44 |
@@ -610,7 +604,6 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `array.get` | arrays | `pop.array.get` | 333 | 41 |
 | `match` | region | `hlcf.match` (R3049) | 201 | 41 |
 | `type.construct` | params | gap `mojito.type_construct` (R3060): upstream calls the bound's initializer | 67 | 37 |
-| `index.multi` | subscripts | gap `mojito.index_multi` (R3058): upstream calls `__getitem__` | 96 | 34 |
 | `simd.shuffle` | simd | `pop.simd.shuffle` | 52 | 15 |
 | `llvm.intrinsic` | foreign | `pop.call_llvm_intrinsic` (R3062) | 76 | 13 |
 | `simd.reduce` | simd | `pop.simd.reduce_and`, `pop.simd.reduce_or` | 67 | 13 |
@@ -1293,15 +1286,13 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
   address when the call raises, where upstream passes the callee's
   `__error__`. A call's compile-time arguments are attributes alone, as
   `kgen.call`'s are: each call op refuses a `param_args` entry that holds
-  a run-time register (`verify_attribute_arguments`). Only a subscript op
-  (§Subscripts) still trails its compile-time index's register.
+  a run-time register (`verify_attribute_arguments`).
 - **Results.** The raise flag first when the call raises, then the
   value, as upstream's throwing call returns its "did throw" flag first
   (`emitCallControlFlow`). The error type is not carried: export reads it
   back as the slot's `!kgen.pointer` pointee.
 - **`RaiseEdgeInterface`** splits the operands and checks the raise edge.
-  It runs for each of the three ops and for the subscript ops
-  (§Subscripts), a store's results its raise flag alone.
+  It runs for each of the three ops.
 - **`mojito.call`** holds the receiver type, the spread position, and
   the parameter arguments (name, whether a register holds the value, and
   the `kgen.param_expr`). `mojito.call_indirect` holds the resolved
@@ -1484,8 +1475,9 @@ round-tripped all 18,186 bodies exactly, and the whole-program round
 trip (`dialect_census --round-trip`) passes on 2,074 of the 2,085
 counted fixtures, up from 2,068. The other 11 read a register no
 instruction defines (R1263). The census counts no compile-time register
-on a call; 5 remain on `index.get`s in 2 fixtures, a subscript's
-compile-time index (R3099).
+on a call; 5 remained on `index.get`s in 2 fixtures, a subscript's
+compile-time index, until R3116 made each subscript its accessor's call,
+its index an instantiated argument alone.
 
 ## Memory
 
@@ -1849,95 +1841,48 @@ a type only an instance decides (R3123), and 24 copies of tuple or
 ## Subscripts
 
 R3058 landed MIR's subscript family (`crates/mojito-dialect`:
-`mojito::subscript`, and the subscript arms of `import` and `export`).
-Upstream has no op for any of them: `a[i]` is `a.__getitem__(i)` and
-`a[i] = v` is `a.__setitem__(i, v)`, `kgen.call`s of the accessor's
-symbol, the receiver operand 0, and a collection's element dies in
-`destroy_pointee`, a library body. MIR keeps each subscript as an
-instruction carrying its checked call (`MirSubscriptCall`), which the
-elaborator rewrites into the call per instance (`subscript_read_call`),
-and each storage destroy as an instruction naming the element's
-`__deinit__`, so all four are gaps.
+`mojito::subscript`, and its arms of `import` and `export`), and R3116
+removed its subscript ops. Upstream has no op for a subscript: `a[i]` is
+`a.__getitem__(i)` and `a[i] = v` is `a.__setitem__(i, v)`, `kgen.call`s
+of the accessor's symbol, the receiver operand 0. MIR lowering names each
+subscript so once the argument fill has placed its operands
+(`mir::call_subscript_accessors`), its compile-time index an
+instantiated argument alone, and `mir::verify` rejects a subscript that
+names an accessor, so no body holds one and the import refuses one as a
+form `elaborated_mir` never holds. A subscript through a trait bound is
+the `call.method` of its dispatch symbol, R3087's gap. A collection's
+element dies in `destroy_pointee`, a library body, where MIR keeps a
+storage destroy naming the element's `__deinit__`, the one gap left
+(R3118).
 
 | Op | Upstream | MIR | Attributes |
 |---|---|---|---|
-| `mojito.index_get` | `kgen.call` of `__getitem__` | `index.get` | `mojito_subscript_call`, or `mojito_subscript_intrinsic` for compiler-private tuple, variadic, or compile-time list storage |
-| `mojito.index_multi` | `kgen.call` of `__getitem__` | `index.multi` | `mojito_subscript_call` |
-| `mojito.index_multi_set` | `kgen.call` of `__setitem__` | `index.multi_set` | `mojito_subscript_call`; `mojito_value_slot` when an index follows the value |
 | `mojito.pointer_destroy` | none: `destroy_pointee`'s body calls `__del__` | `pointer.destroy` | `element` (a `TypeAttr`); `callee`, a `kgen.func_symbol`, when it names its destructor |
 
-- **Operands and results.** A subscript's are a call's (§Calls): the
-  receiver first, then the arguments in the accessor's order, the error
-  slot when it raises, then the compile-time registers its
-  `param_args` say hold one; the raise flag first when it raises, then
-  the value. A store's value sits among its indexes at its
-  `mojito_value_slot`, or last, as upstream binds `a[k=i] = v`'s value
-  to the setter's parameter; a store returns nothing but its raise flag.
-  `RaiseEdgeInterface` (`value_results`) says so, and checks every
-  subscript's raise edge as a call's.
-- **`mojito.subscript_call`** holds every field of the checked call but
-  its registers: the target, the executable result type, the receiver's
-  place requirement and convention, each argument's source, parameter
-  type, place requirement, convention, and by-address flag, the
-  reference result's `!lit.ref`, the parameter declarations as a
-  `!kgen.generator` over `kgen.none`, the instantiated arguments, the
-  refined bound, and the parameter arguments. A call recording
-  captured-owner accesses is refused, as a call's is. Whether the target
-  is the receiver's accessor stays MIR's (`verify_subscript_call`).
 - **Members.** A storage destroy's member is a lifecycle op's
   (§Lifecycle): a `kgen.func_symbol` the module verifier checks as a
   symbol use, typed by its declaration; whether it is the element's
   destructor stays MIR's (`verify_lifecycle_symbol`).
-- **Effects.** No subscript or storage destroy has a core row, so each op
-  may do anything and is kept.
+- **Effects.** A storage destroy has no core row, so the op may do
+  anything and is kept.
 
 Each rule has a malformed-op test in `mojito/subscript/tests.rs`:
 
 | Rule | Op | Check |
 |---|---|---|
-| IG1 | `mojito.index_get` | exactly one of its checked call and its intrinsic (none: the raise edge finds no gap) |
-| IG2 | `mojito.index_get` | its base read at one index |
-| IG3 | `mojito.index_get` | an intrinsic read does not raise |
-| SC0 | `mojito.index_multi`, `mojito.index_multi_set` | the op carries its checked call |
-| SC1 | every subscript | `param_decls` is a `!kgen.generator` |
-| SC2 | every subscript | a `reference_result` is a `!lit.ref` |
-| SC3 | every subscript | each positional argument names an operand the op passes |
-| MS1 | `mojito.index_multi_set` | the store passes its value, and a `mojito_value_slot` names a position an index follows |
 | PD1 | `mojito.pointer_destroy` | it carries its `element` type |
 | PD2 | `mojito.pointer_destroy` | operand 0 is a `Pointer` or `!lit.ref` not known immutable, of the element as `LowerLIT` lowers both |
 | PD3 | `mojito.pointer_destroy` | its index is an `Int`, its result `None` |
 | PD4 | `mojito.pointer_destroy` | its `callee` is a `kgen.func_symbol` binding no compile-time arguments, which the module defines or links |
-| raise edge | every subscript | `RaiseEdgeInterface`: the results, the operand count, the flag, the slot, and the error region |
 
-`dialect_census --calls`, its registered parts now holding the subscript
-ops, round-tripped every subscript op of the corpus: 437 `index.get`s in
-127 fixtures, 96 `index.multi`s in 34, 170 `index.multi_set`s in 62, and
-3,622 of the 3,651 `pointer.destroy`s (the rest in bodies R3089 and R2327
-fail first), none refused or invalid. Bodies round-tripped exactly rose
-from 18,146 to 18,153 of 18,186, the 7 cut windows MIR's text verifier
-refused once a subscript was cut out now whole; the other 33 are R3089's
-and R2327's (§Constants). The census counted the forms the gaps carry:
-
-- `index.get`: all 437 through their accessor, none intrinsic; 97 raise,
-  126 return a reference at their register's type, 18 take no run-time
-  argument (`__getitem_param__`), 5 bind a compile-time register, 4
-  name a trait-dispatch target, and 1 a refined bound;
-- `index.multi`: 96 through their accessor, 13 raising, 8 returning a
-  reference, 1 naming a trait-dispatch target;
-- `index.multi_set`: 162 with the value last and 8 (in
-  `subscript_store_value_before_keyword_index.mojo`) with an index after
-  it; none raises;
-- `pointer.destroy`: 2,433 naming their destructor and 1,190 naming none
-  through a `!lit.ref`, 6 and 22 through a `Pointer`.
-
-With the subscript ops the whole-program round trip (`dialect_census
---round-trip`) passes on 574 of the 2085 counted fixtures, up from 408.
-Of the 170 the greedy order predicted, 2 now fail R3089's rule
-(`reflected_names_static_string.mojo`,
-`template_served_body_call_into_overload_family.mojo`) and 2 read an
-operand no instruction defines (R1263: `function_typed_kwargs.mojo`,
-`kwargs.mojo`). `tests/dialect_test.rs` round-trips five fixtures'
-subscript ops and one whole program through `Compiler`.
+When R3058 landed, `dialect_census --calls` round-tripped 437 `index.get`s
+in 127 fixtures, 96 `index.multi`s in 34, and 170 `index.multi_set`s in
+62 through the subscript gaps, and 3,622 of the 3,651 `pointer.destroy`s;
+the `pointer.destroy`s named their destructor 2,433 times and none 1,190
+times through a `!lit.ref`, 6 and 22 times through a `Pointer`.
+`tests/dialect_test.rs` checks that five fixtures' subscripts are calls
+of their accessors and round-trips their registered parts, and
+round-trips one whole program that subscripts a dictionary.
 
 ## Arrays
 

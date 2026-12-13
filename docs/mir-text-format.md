@@ -1670,6 +1670,14 @@ folded body of every `@always_inline("builtin")` member of `struct
 DType`, which the check decides a `DType` predicate through. The package
 format moves to `mojito-package 351` (R2008).
 
+The verifier rejects an `index.get`, `index.multi`, or `index.multi_set`
+that names an accessor: MIR lowering names each as the call of its
+accessor once the argument fill has placed its operands
+(`mir::call_subscript_accessors`), as upstream's `a[i]` and `a[i] = v` are
+`kgen.call`s of `__getitem__` and `__setitem__`, its compile-time index an
+instantiated argument alone. The text and the reader are unchanged, and
+no package holds MIR, so neither format moves (R3116).
+
 Schema 1.273 gives `pop.stack_allocation` the optional `ends` field
 (`MirInstr::StackAllocation::ends`), written only when it differs from
 `lifetimes`: how many `lit.var.lifetime.end`s `CheckLifetimes` places

@@ -12,7 +12,7 @@
 //! its own ([`crate::lit::traits`]). The calls' gaps are in [`call`], and
 //! the constants' in [`constant`], the memory ops' in [`memory`], the
 //! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], the
-//! lifecycle ops' in [`lifecycle`], the subscript ops' in [`subscript`],
+//! lifecycle ops' in [`lifecycle`], the storage destroy's in [`subscript`],
 //! the compile-time constructions' in [`construct`], and the atomic,
 //! external-call, and LLVM-intrinsic ops' in [`foreign`].
 

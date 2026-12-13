@@ -491,21 +491,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         entry: "R3057",
     },
     DialectOp {
-        name: "mojito.index_get",
-        form: "`index.get`",
-        entry: "R3058",
-    },
-    DialectOp {
-        name: "mojito.index_multi",
-        form: "`index.multi`",
-        entry: "R3058",
-    },
-    DialectOp {
-        name: "mojito.index_multi_set",
-        form: "`index.multi_set`",
-        entry: "R3058",
-    },
-    DialectOp {
         name: "mojito.pointer_destroy",
         form: "`pointer.destroy`",
         entry: "R3058",
@@ -648,8 +633,8 @@ pub enum Family {
 ///
 /// Every form `elaborated_mir`'s own bodies hold is registered: the
 /// region instructions, the calls, the constants, the memory ops, the
-/// aggregate ops, the scalar ops, the lifecycle ops, the subscript ops,
-/// the array ops, the compile-time ops, the SIMD ops, the atomics, the
+/// aggregate ops, the scalar ops, the lifecycle ops, the storage
+/// destroy, the array ops, the compile-time ops, the SIMD ops, the atomics, the
 /// external calls, and the LLVM intrinsic calls.
 pub const fn instruction_family(instruction: &MirInstr) -> Family {
     match instruction {
@@ -688,9 +673,6 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::CopyValue { .. }
         | MirInstr::MoveValue { .. }
         | MirInstr::Drop { .. }
-        | MirInstr::Index { .. }
-        | MirInstr::MultiIndex { .. }
-        | MirInstr::MultiSet { .. }
         | MirInstr::PointerStorageDestroy { .. }
         | MirInstr::MakeArray { .. }
         | MirInstr::ArrayRepeat { .. }
@@ -744,6 +726,9 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::DropPlace { .. }
         | MirInstr::MarkInitialized { .. }
         | MirInstr::MarkDestroyed { .. }
+        | MirInstr::Index { .. }
+        | MirInstr::MultiIndex { .. }
+        | MirInstr::MultiSet { .. }
         | MirInstr::Unsupported(_) => Family::Absent,
     }
 }

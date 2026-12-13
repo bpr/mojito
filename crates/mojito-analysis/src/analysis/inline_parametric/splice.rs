@@ -970,7 +970,9 @@ fn direct_call(
         } => {
             let declared = declarations.function(&accessor.target)?;
             let value = !is_address(function.reg_types.get(&dest.0)?);
-            if declared.returns_reference && value || !subscript_read_call(&mut call, declared) {
+            if declared.returns_reference && value
+                || !subscript_read_call(&mut call, &declared.call_layout())
+            {
                 return None;
             }
         }
@@ -986,7 +988,7 @@ fn direct_call(
                 .get(&receiver.0)
                 .map(|(span, _)| span.clone());
             let dest = fresh_register(function, Ty::none(), span.as_ref());
-            if !subscript_store_call(&mut call, dest, declared) {
+            if !subscript_store_call(&mut call, dest, &declared.call_layout()) {
                 return None;
             }
         }

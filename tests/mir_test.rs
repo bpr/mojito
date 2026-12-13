@@ -6,9 +6,8 @@ use mojito::checked::{CheckedOp, ImplicitOp};
 use mojito::hir::Cfg;
 use mojito::lang_items::LangItem;
 use mojito::mir::{
-    LoopLabel, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirProgram,
-    MirSubscriptArg, MirTerm, Proj, Reg, SpanTable, UseMode, lower_cfg, lower_program,
-    nested_instructions,
+    LoopLabel, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirProgram, MirTerm,
+    Proj, Reg, SpanTable, UseMode, lower_cfg, lower_program, nested_instructions,
 };
 use mojito::symbol_ref::SymbolRef;
 use mojito::types::TyKind;
@@ -1052,6 +1051,15 @@ fn called_method(instruction: &MirInstr) -> Option<CalledMethod<'_>> {
     }
 }
 
+/// The call `instruction` makes of an accessor whose symbol starts with
+/// `prefix` (`Counter.__getitem__`), as a subscript lowers to one.
+fn accessor_call<'i>(instruction: &'i MirInstr, prefix: &str) -> Option<CalledMethod<'i>> {
+    called_method(instruction).filter(|call| {
+        call.resolved
+            .is_some_and(|symbol| symbol.starts_with(prefix))
+    })
+}
+
 /// The operator dunder calls in `function` of `mir`, in program order,
 /// each with its resolved target.
 fn bound_operator_calls<'m>(
@@ -1595,24 +1603,24 @@ fn consuming_nominal_element_read_retains_explicit_accessor_dispatch() {
         .compile_source(source, Path::new("owned_nominal_element_copy.mojo"))
         .expect("compile owned nominal element copy");
     let mir = compiled.mir().clone();
-    let dispatches = mir
-        .functions
+    let main = mir_function(&mir, "main");
+    let dispatches = main
+        .body
+        .instrs
         .iter()
-        .filter(|(name, _)| name == "main")
-        .flat_map(|(_, function)| &function.body.instrs)
-        .filter_map(|instruction| match instruction {
-            MirInstr::Index {
-                call, intrinsic, ..
-            } => Some((call.as_ref(), intrinsic)),
-            _ => None,
-        })
+        .filter_map(|instruction| called_method(instruction))
+        .filter(|call| call.method == "__getitem__")
+        .map(|call| call.resolved)
         .collect::<Vec<_>>();
-    assert_eq!(dispatches.len(), 1, "{mir:#?}");
-    assert_eq!(
-        dispatches[0].0.map(|call| call.target.as_str()),
-        Some("Array.__getitem__$ov$Int")
+    assert_eq!(dispatches, [Some("Array.__getitem__$ov$Int")], "{mir:#?}");
+    assert!(
+        !main
+            .body
+            .instrs
+            .iter()
+            .any(|instruction| matches!(instruction, MirInstr::Index { .. })),
+        "the element read is no intrinsic storage read: {mir:#?}"
     );
-    assert_eq!(*dispatches[0].1, None);
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -1629,26 +1637,27 @@ fn consuming_dict_element_arguments_retain_explicit_accessor_dispatch() {
         .compile_source(source, Path::new("owned_dict_element_copy.mojo"))
         .expect("compile owned Dict element copies");
     let mir = compiled.mir().clone();
-    let dispatches = mir
-        .functions
+    let main = mir_function(&mir, "main");
+    let dispatches = main
+        .body
+        .instrs
         .iter()
-        .filter(|(name, _)| name == "main")
-        .flat_map(|(_, function)| &function.body.instrs)
-        .filter_map(|instruction| match instruction {
-            MirInstr::Index {
-                call, intrinsic, ..
-            } => Some((call.as_ref(), intrinsic)),
-            _ => None,
-        })
+        .filter_map(|instruction| called_method(instruction))
+        .filter(|call| call.method == "__getitem__")
         .collect::<Vec<_>>();
     assert_eq!(dispatches.len(), 2, "{mir:#?}");
-    assert!(dispatches.iter().all(|(call, _)| call.is_some()));
+    assert!(dispatches.iter().all(|call| {
+        call.resolved
+            .is_some_and(|symbol| symbol.starts_with("Dict.__getitem__"))
+    }));
     assert!(
-        dispatches
+        !main
+            .body
+            .instrs
             .iter()
-            .all(|(call, _)| call.is_some_and(|call| call.target.starts_with("Dict.__getitem__")))
+            .any(|instruction| matches!(instruction, MirInstr::Index { .. })),
+        "no element read is an intrinsic storage read: {mir:#?}"
     );
-    assert!(dispatches.iter().all(|(_, intrinsic)| intrinsic.is_none()));
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -1674,16 +1683,7 @@ fn projected_nominal_reference_executes_accessor_before_extending_the_place() {
     let instructions = main.body.instrs.iter().collect::<Vec<_>>();
     let dict_calls = instructions
         .iter()
-        .filter(|instruction| {
-            matches!(
-                instruction,
-                MirInstr::Index {
-                    call: Some(call),
-                    intrinsic: None,
-                    ..
-                } if call.target.starts_with("Dict.__getitem__")
-            )
-        })
+        .filter(|instruction| accessor_call(instruction, "Dict.__getitem__").is_some())
         .count();
     assert_eq!(dict_calls, 4, "{instructions:#?}");
     assert!(
@@ -1760,22 +1760,14 @@ fn projected_pointer_actual_retains_one_accessor_handle_and_one_dynamic_index() 
         assert!(place.proj.is_empty(), "{place:#?}");
         let base = instructions
             .iter()
-            .find_map(|instruction| match instruction {
-                MirInstr::Index {
-                    dest,
-                    base,
-                    call: Some(call),
-                    ..
-                } if call.target.starts_with("Pointer.__getitem__")
-                    && instructions.iter().any(|bind| {
-                        matches!(bind, MirInstr::DefVar { var, src, .. }
-                            if src == dest && *var == place.root)
-                    }) =>
-                {
-                    Some(*base)
-                }
-                _ => None,
+            .filter_map(|instruction| accessor_call(instruction, "Pointer.__getitem__"))
+            .find(|call| {
+                instructions.iter().any(|bind| {
+                    matches!(bind, MirInstr::DefVar { var, src, .. }
+                        if *src == call.dest && *var == place.root)
+                })
             })
+            .map(|call| call.recv)
             .expect("the actual's pointer accessor");
         assert!(
             instructions.iter().any(|instruction| matches!(
@@ -1818,20 +1810,10 @@ fn augmented_nominal_subscript_retains_both_calls_and_one_operand_evaluation() {
             .position(|instruction| predicate(instruction))
             .expect("expected MIR instruction")
     };
-    let index_call = position(&|instruction| {
-        matches!(
-            instruction,
-            MirInstr::Index { call: Some(call), .. }
-                if call.target.starts_with("Counter.__getitem__")
-        )
-    });
-    let setter_call = position(&|instruction| {
-        matches!(
-            instruction,
-            MirInstr::MultiSet { call, .. }
-                if call.target.starts_with("Counter.__setitem__")
-        )
-    });
+    let index_call =
+        position(&|instruction| accessor_call(instruction, "Counter.__getitem__").is_some());
+    let setter_call =
+        position(&|instruction| accessor_call(instruction, "Counter.__setitem__").is_some());
     let index_evaluation = position(
         &|instruction| matches!(instruction, MirInstr::Call { func, .. } if func.0 == "next_index"),
     );
@@ -1845,28 +1827,14 @@ fn augmented_nominal_subscript_retains_both_calls_and_one_operand_evaluation() {
         "current Mojo order is index, RHS, getter, setter: {instructions:#?}"
     );
 
-    let MirInstr::Index {
-        base,
-        index,
-        call: Some(getter),
-        ..
-    } = instructions[index_call]
-    else {
-        unreachable!()
-    };
+    let getter = called_method(instructions[index_call]).expect("the getter call");
+    let (base, index) = (getter.recv, getter.args);
     let addresses = mojito::mir::operand_addresses(main, &mir.declarations);
     let base_place = addresses
-        .made(*base)
+        .made(base)
         .expect("the getter addresses its receiver's place");
-    let MirInstr::MultiSet {
-        receiver,
-        args,
-        call: setter,
-        ..
-    } = instructions[setter_call]
-    else {
-        unreachable!()
-    };
+    let setter = called_method(instructions[setter_call]).expect("the setter call");
+    let receiver = setter.recv;
     // A value-returning `ref self` getter with no recorded parametric write
     // classifies as a read of its receiver, so the setter addresses the same
     // retained place the getter did: no reload of it sits between the two
@@ -1881,7 +1849,7 @@ fn augmented_nominal_subscript_retains_both_calls_and_one_operand_evaluation() {
         })
     };
     assert!(
-        *receiver == *base || (addresses_base(*receiver) && addresses_base(*base)),
+        receiver == base || (addresses_base(receiver) && addresses_base(base)),
         "the setter addresses the getter's place: {instructions:#?}"
     );
     assert!(
@@ -1895,9 +1863,10 @@ fn augmented_nominal_subscript_retains_both_calls_and_one_operand_evaluation() {
             )),
         "a read-only `ref self` getter needs no receiver reload before the setter: {instructions:#?}"
     );
-    assert!(matches!(args.as_slice(), [MirSubscriptArg::Index(value)] if value == index));
-    assert!(getter.target.starts_with("Counter.__getitem__"));
-    assert!(setter.target.starts_with("Counter.__setitem__"));
+    assert!(
+        matches!((index, setter.args), ([getter_index], [setter_index, _]) if getter_index == setter_index),
+        "the setter takes the getter's one index evaluation: {instructions:#?}"
+    );
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -1928,14 +1897,13 @@ fn augmented_mutating_index_reloads_typed_source_before_setter() {
     );
     let errors = mojito::mir::verify::verify(&mir);
     assert!(errors.is_empty(), "{errors:?}\n{instructions:#?}");
-    let getter = instructions
-        .iter()
-        .position(|instruction| matches!(instruction, MirInstr::Index { .. }))
-        .expect("getter");
-    let setter = instructions
-        .iter()
-        .position(|instruction| matches!(instruction, MirInstr::MultiSet { .. }))
-        .expect("setter");
+    let calls_member = |member: &str| {
+        instructions.iter().position(|instruction| {
+            called_method(instruction).is_some_and(|call| call.method == member)
+        })
+    };
+    let getter = calls_member("__getitem__").expect("getter");
+    let setter = calls_member("__setitem__").expect("setter");
     let reload = instructions[getter + 1..setter]
         .iter()
         .find_map(|instruction| match instruction {
@@ -2131,18 +2099,9 @@ fn memory_only_slice_literal_is_read_from_its_call_result_slot() {
     let addresses = mojito::mir::operand_addresses(main, &drops.declarations);
     let subscripts = nested_instructions(&main.body)
         .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Index { call: Some(_), .. } => Some(addresses.operands(instruction).index),
-            MirInstr::MultiIndex { .. } => Some(
-                addresses
-                    .operands(instruction)
-                    .positional
-                    .first()
-                    .copied()
-                    .flatten(),
-            ),
-            _ => None,
-        })
+        .filter_map(|instruction| called_method(instruction))
+        .filter(|call| call.method == "__getitem__")
+        .map(|call| call.args.first().and_then(|index| addresses.made(*index)))
         .collect::<Vec<_>>();
     assert_eq!(subscripts.len(), 2, "{main:#?}");
     assert!(slot_place(subscripts[0]), "{main:#?}");
@@ -2345,14 +2304,8 @@ fn memory_only_slice_subscript_result_is_read_from_its_call_result_slot() {
     // as, so the subscript is `List`'s one-operand slice accessor.
     let result = instructions
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::Index {
-                dest,
-                call: Some(call),
-                ..
-            } if call.target.starts_with("List.__getitem__") => Some(*dest),
-            _ => None,
-        })
+        .find_map(|instruction| accessor_call(instruction, "List.__getitem__"))
+        .map(|call| call.dest)
         .expect("slice subscript");
     assert!(
         instructions.iter().any(|instruction| matches!(
@@ -2799,7 +2752,7 @@ fn checked_mir_places_carry_root_projection_and_storage_types() {
 }
 
 #[test]
-fn index_write_lowers_to_a_store_with_an_index_projection() {
+fn index_write_stores_through_its_accessor_handle() {
     // `xs[0] = 1` ⇒ `Pointer`'s library `__getitem__` returns a mutable
     // reference to the element, as upstream's does, and the write goes
     // through that handle: one accessor call, then `WriteRef`.
@@ -4451,23 +4404,17 @@ fn cast_pointer_deref_reads_through_its_handle() {
     let (a, p) = (slot("a"), slot("p"));
     let handle = instrs
         .iter()
-        .find_map(|instr| match instr {
-            MirInstr::Index {
-                dest,
-                base,
-                call: Some(call),
-                ..
-            } if call.target.starts_with("Pointer.__getitem__")
-                && instrs.iter().any(|load| {
-                    matches!(load, MirInstr::LoadPlace { dest, place } if dest == base && place.root == p)
-                }) =>
-            {
-                instrs.iter().find_map(|bind| match bind {
-                    MirInstr::DefVar { var, src, .. } if src == dest => Some(*var),
-                    _ => None,
-                })
-            }
-            _ => None,
+        .filter_map(|instr| accessor_call(instr, "Pointer.__getitem__"))
+        .find(|call| {
+            instrs.iter().any(|load| {
+                matches!(load, MirInstr::LoadPlace { dest, place } if *dest == call.recv && place.root == p)
+            })
+        })
+        .and_then(|call| {
+            instrs.iter().find_map(|bind| match bind {
+                MirInstr::DefVar { var, src, .. } if *src == call.dest => Some(*var),
+                _ => None,
+            })
         })
         .expect("the deref's accessor handle over `p`");
     assert!(
@@ -6085,19 +6032,19 @@ fn ref_returning_subscript_retains_a_typed_receiver_place() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::Index {
-                base,
-                call: Some(call),
-                ..
-            } => addresses.made(*base).map(|place| (place, call)),
-            _ => None,
-        })
+        .filter_map(|instruction| called_method(instruction))
+        .filter(|call| call.method == "__getitem__")
+        .find_map(|call| addresses.made(call.recv).map(|place| (place, call)))
         .expect("nominal subscript retained its receiver place");
     assert!(receiver.is_typed(), "receiver place must cross typed MIR");
-    assert_eq!(call.target, "Box.__getitem__");
-    assert!(call.receiver_requires_place);
-    assert!(call.reference_result.is_some());
+    assert_eq!(call.resolved, Some("Box.__getitem__"));
+    assert!(
+        matches!(
+            main.reg_types.get(&call.dest.0).map(Ty::kind),
+            Some(TyKind::Ref(_))
+        ),
+        "the getter's reference result types its destination: {main:#?}"
+    );
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -6347,8 +6294,8 @@ fn lifecycle_bound_copy_passes_its_receiver_by_address() {
 fn subscript_store_value_binds_its_slot_before_a_keyword_only_index() {
     // `c[1, off=Key(1)] = 9` passes its value by the first setter's last
     // parameter name, `v`, which the selected overload declares before its
-    // keyword-only `off`: the placed store passes `(1, 9, Key(1))`, its
-    // value at operand 1, as upstream's call binds it.
+    // keyword-only `off`: the setter call passes `(1, 9, Key(1))` after its
+    // receiver, its value at operand 1, as upstream's call binds it.
     let src = "struct Key(Copyable, Movable):\n    var k: Int\n    def __init__(out self, k: Int):\n        self.k = k\n\nstruct C:\n    var n: Int\n    def __init__(out self):\n        self.n = 0\n    def __getitem__(self, k: Key) -> Int:\n        return self.n\n    def __getitem__(self, i: Int, *, off: Key) -> Int:\n        return self.n\n    def __setitem__(mut self, k: Key, v: Int):\n        self.n = v\n    def __setitem__(mut self, i: Int, v: Int, *, off: Key):\n        self.n = i + v + off.k\n\ndef main():\n    var c = C()\n    c[1, off=Key(1)] = 9\n    c[Key(0)] = 4\n";
     let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
     let checked =
@@ -6364,16 +6311,47 @@ fn subscript_store_value_binds_its_slot_before_a_keyword_only_index() {
         .iter()
         .find(|(name, _)| name == "main")
         .expect("main lowered");
-    let slots: Vec<_> = nested_instructions(&main.body)
-        .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MultiSet {
-                args, value_slot, ..
-            } => Some((args.len(), *value_slot)),
-            _ => None,
+    let instructions = nested_instructions(&main.body);
+    let stores: Vec<_> = instructions
+        .iter()
+        .filter_map(|instruction| accessor_call(instruction, "C.__setitem__"))
+        .map(|call| {
+            call.args
+                .iter()
+                .map(|operand| int_literal(&instructions, *operand))
+                .collect::<Vec<_>>()
         })
         .collect();
-    assert_eq!(slots, [(2, Some(1)), (1, None)], "{main:#?}");
+    assert_eq!(
+        stores,
+        [vec![Some(1), Some(9), None], vec![None, Some(4)]],
+        "{main:#?}"
+    );
+}
+
+/// The integer literal `reg` of `instructions` holds: its constant, or the
+/// `Int` made of the constant's materialization.
+fn int_literal(instructions: &[&MirInstr], reg: Reg) -> Option<i64> {
+    instructions
+        .iter()
+        .find_map(|instruction| match instruction {
+            MirInstr::Const {
+                dest,
+                k: mojito::mir::Const::IntLiteral(value),
+            } if *dest == reg => value.to_string().parse().ok(),
+            MirInstr::Const {
+                dest,
+                k: mojito::mir::Const::Int(value),
+            } if *dest == reg => Some(*value),
+            MirInstr::MaterializeLiteral { dest, value, .. } if *dest == reg => {
+                int_literal(instructions, *value)
+            }
+            MirInstr::MakeStruct { dest, fields } if *dest == reg => match fields.as_slice() {
+                [field] => int_literal(instructions, *field),
+                _ => None,
+            },
+            _ => None,
+        })
 }
 
 #[test]
@@ -6397,49 +6375,31 @@ fn subscript_passes_by_address_operands_as_references() {
             .iter()
             .any(|instruction| matches!(instruction, MirInstr::MakeRef { dest, .. } if *dest == register))
     };
-    let index = |register: &MirSubscriptArg| match register {
-        MirSubscriptArg::Index(register) => *register,
-    };
-    let mut seen = 0;
-    for instruction in &instructions {
-        match instruction {
-            MirInstr::Index {
-                base,
-                index: key,
-                call: Some(_),
-                ..
-            } => {
-                assert!(addressed(*base) && addressed(*key), "{main:#?}");
-                seen += 1;
-            }
-            MirInstr::MultiIndex { object, args, .. } => {
-                assert!(
-                    addressed(*object) && addressed(index(&args[0])),
-                    "{main:#?}"
-                );
-                assert!(!addressed(index(&args[1])), "{main:#?}");
-                seen += 1;
-            }
-            MirInstr::MultiSet {
-                receiver,
-                args,
-                value,
-                ..
-            } => {
-                assert!(
-                    addressed(*receiver) && addressed(index(&args[0])),
-                    "{main:#?}"
-                );
-                assert!(
-                    !addressed(index(&args[1])) && addressed(*value),
-                    "{main:#?}"
-                );
-                seen += 1;
-            }
-            _ => {}
-        }
-    }
-    assert_eq!(seen, 3, "{main:#?}");
+    // Each accessor call's receiver, then its operands, as passed by address.
+    let calls: Vec<_> = instructions
+        .iter()
+        .filter_map(|instruction| called_method(instruction))
+        .filter(|call| matches!(call.method, "__getitem__" | "__setitem__"))
+        .map(|call| {
+            (
+                call.method,
+                addressed(call.recv),
+                call.args
+                    .iter()
+                    .map(|operand| addressed(*operand))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("__getitem__", true, vec![true]),
+            ("__getitem__", true, vec![true, false]),
+            ("__setitem__", true, vec![true, false, true]),
+        ],
+        "{main:#?}"
+    );
     assert!(
         mir.invariant_errors.is_empty(),
         "{:?}",
@@ -6678,7 +6638,7 @@ fn nominal_setter_mir_orders_receiver_index_and_rhs_evaluation() {
     let index = call_position("index");
     let setter = instructions
         .iter()
-        .position(|instruction| matches!(instruction, MirInstr::MultiSet { .. }))
+        .position(|instruction| accessor_call(instruction, "Box.__setitem__").is_some())
         .expect("nominal setter lowered");
     assert!(receiver < index && index < rhs && rhs < setter);
     assert!(
@@ -6866,14 +6826,8 @@ fn by_value_operands_name_no_storage() {
     assert!(receivers.iter().all(Option::is_none), "{receivers:#?}");
     let pointer_reads: Vec<_> = instructions
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Index {
-                base,
-                call: Some(call),
-                ..
-            } if call.target.starts_with("Pointer.__getitem__") => Some(addresses.made(*base)),
-            _ => None,
-        })
+        .filter_map(|instruction| accessor_call(instruction, "Pointer.__getitem__"))
+        .map(|call| addresses.made(call.recv))
         .collect();
     assert!(!pointer_reads.is_empty(), "{instructions:#?}");
     assert!(pointer_reads.iter().all(Option::is_none));
@@ -6892,25 +6846,22 @@ fn by_value_operands_name_no_storage() {
     assert!(copies[0].iter().all(Option::is_none));
     let getters: Vec<_> = instructions
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::Index {
-                base,
-                call: Some(call),
-                ..
-            } if call.target.contains("__getitem__") && !call.target.starts_with("Pointer.") => {
-                Some(addresses.made(*base))
-            }
-            _ => None,
+        .filter_map(|instruction| called_method(instruction))
+        .filter(|call| {
+            call.method.starts_with("__getitem")
+                && !call
+                    .resolved
+                    .is_some_and(|symbol| symbol.starts_with("Pointer."))
         })
+        .map(|call| addresses.made(call.recv))
         .collect();
     assert_eq!(getters.len(), 2, "{instructions:#?}");
     assert!(getters.iter().all(Option::is_none), "{getters:#?}");
     let stored: Vec<_> = instructions
         .iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MultiSet { value, .. } => Some(addresses.made(*value)),
-            _ => None,
-        })
+        .filter_map(|instruction| called_method(instruction))
+        .filter(|call| call.method == "__setitem__")
+        .map(|call| call.args.last().and_then(|value| addresses.made(*value)))
         .collect();
     assert_eq!(stored.len(), 1, "{instructions:#?}");
     assert!(stored[0].is_none());
@@ -8227,7 +8178,7 @@ fn subtree_loan_shapes_verify_terminal_only() {
 }
 
 #[test]
-fn bare_element_call_lowers_subscript_then_call_method() {
+fn bare_element_call_lowers_getter_call_then_call_method() {
     fn collect_instructions<'mir>(
         block: &'mir mojito::mir::MirBlock,
         out: &mut Vec<&'mir MirInstr>,
@@ -8252,10 +8203,10 @@ fn bare_element_call_lowers_subscript_then_call_method() {
         }
     }
 
-    // One source Call node yields the getter-contract subscript read feeding
-    // the element's `__call__` method call, as upstream resolves
-    // `c[0](3)` as `c[0].__call__(3)`; a raising getter keeps its raise on
-    // the subscript instruction while the non-raising __call__ stays clean.
+    // One source Call node yields the getter call feeding the element's
+    // `__call__` method call, as upstream resolves `c[0](3)` as
+    // `c[0].__call__(3)`; a raising getter keeps its raise on the getter
+    // call while the non-raising __call__ stays clean.
     let source = "@fieldwise_init\nstruct Doubler(def(Int) -> Int, ImplicitlyCopyable):\n    var gain: Int\n    def __call__(self, x: Int) -> Int:\n        return x * self.gain\n\n@fieldwise_init\nstruct Container(Copyable):\n    var first: Doubler\n    def __getitem__(self, index: Int) raises -> Doubler:\n        if index != 0:\n            raise Error(\"index out of range\")\n        return self.first\n\ndef main():\n    var c: Container = Container(Doubler(2))\n    try:\n        print(c[0](3))\n    except e:\n        print(\"caught\")\n";
     let compiler = Compiler::default().with_snippet_module_scope();
     let compiled = compiler
@@ -8271,16 +8222,12 @@ fn bare_element_call_lowers_subscript_then_call_method() {
     collect_instructions(&main.body, &mut instructions);
     let getter = instructions
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::Index {
-                call: Some(call), ..
-            } if call.target == "Container.__getitem__" => Some(call),
-            _ => None,
-        })
-        .expect("subscript read carries the getter contract");
+        .filter_map(|instruction| called_method(instruction))
+        .find(|call| call.resolved == Some("Container.__getitem__"))
+        .expect("the subscript calls its getter");
     assert!(
         getter.raises.is_some(),
-        "getter raise stays on the subscript"
+        "getter raise stays on the getter call"
     );
     let call = instructions
         .iter()
@@ -8297,7 +8244,7 @@ fn bare_element_call_lowers_subscript_then_call_method() {
 }
 
 #[test]
-fn multi_index_element_call_lowers_variadic_subscript_then_call_method() {
+fn multi_index_element_call_lowers_getter_call_then_call_method() {
     let source = "@fieldwise_init\nstruct Doubler(def(Int) -> Int, ImplicitlyCopyable):\n    var gain: Int\n    def __call__(self, x: Int) -> Int:\n        return x * self.gain\n\n@fieldwise_init\nstruct Grid(Copyable):\n    var first: Doubler\n    def __getitem__(self, row: Int, column: Int) -> Doubler:\n        return self.first\n\ndef main():\n    var g: Grid = Grid(Doubler(3))\n    print(g[1, 1](4))\n";
     let compiler = Compiler::default().with_snippet_module_scope();
     let compiled = compiler
@@ -8310,22 +8257,12 @@ fn multi_index_element_call_lowers_variadic_subscript_then_call_method() {
         .find(|(name, _)| name == "main")
         .expect("main lowered");
     let instructions = main.body.instrs.iter().collect::<Vec<_>>();
-    let args = instructions
+    let getter = instructions
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MultiIndex {
-                args,
-                call: Some(call),
-                ..
-            } if call.target == "Grid.__getitem__" => Some(args),
-            _ => None,
-        })
-        .expect("variadic subscript read carries the getter contract");
-    assert_eq!(args.len(), 2);
-    assert!(
-        args.iter()
-            .all(|argument| matches!(argument, MirSubscriptArg::Index(_)))
-    );
+        .filter_map(|instruction| called_method(instruction))
+        .find(|call| call.resolved == Some("Grid.__getitem__"))
+        .expect("the two-index subscript calls its getter");
+    assert_eq!(getter.args.len(), 2, "{instructions:#?}");
     assert!(
         instructions
             .iter()
@@ -8859,10 +8796,13 @@ fn augmented_reference_getter_store_calls_the_dunder_in_place() {
     );
     let (store, addresses) = instrs("store");
     assert!(
-        store.iter().any(|instr| matches!(
-            instr,
-            MirInstr::MultiSet { value, .. } if addresses.made(*value).is_some()
-        )),
+        store
+            .iter()
+            .filter_map(|instr| accessor_call(instr, "Lent.__setitem__"))
+            .any(|call| call
+                .args
+                .last()
+                .is_some_and(|value| addresses.made(*value).is_some())),
         "{store:#?}"
     );
 }

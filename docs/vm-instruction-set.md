@@ -132,10 +132,10 @@ stepped through only by a dereferencing segment.
 | Mnemonic | MIR operation | Purpose |
 |---|---|---|
 | `field.get` | `GetField` | Read a named field from a register value |
-| `index.get` | `Index` | None in concrete MIR: one naming its `__getitem__` reaches the VM as that accessor's `call`, and a literal struct's element read is `struct.extract`; only a compile-time list's read runs, under compile-time evaluation |
+| `index.get` | `Index` | None in verified MIR: MIR lowering names one naming its `__getitem__` as that accessor's call, and a literal struct's element read is `struct.extract`; only a compile-time list's read runs, under compile-time evaluation |
 | `struct.extract` | `StructExtract` | Read element `index` of a literal struct (a `!kgen.struct`, or a `!lit.ref.pack` as the struct of its element references): upstream's `kgen.struct.extract` |
-| `index.multi` | `MultiIndex` | None in concrete MIR: the elaborator names it as the `call` of its `__getitem__`, the receiver operand 0 |
-| `index.multi_set` | `MultiSet` | None in concrete MIR: the elaborator names it as the `call` of its `__setitem__`, the receiver operand 0 and the value last |
+| `index.multi` | `MultiIndex` | None in verified MIR: MIR lowering names it as the call of its `__getitem__`, the receiver operand 0 |
+| `index.multi_set` | `MultiSet` | None in verified MIR: MIR lowering names it as the call of its `__setitem__`, the receiver operand 0 and the value at its slot |
 | `place.load` | `LoadPlace` | Read a place without reevaluating it |
 | `place.store` | `Store` | Write a value through a place |
 | `place.store_ref` | `StoreRef` | Initialize reference-valued storage with an existing handle |
@@ -657,9 +657,11 @@ index expression has already been evaluated once and converted by an explicit
 checker-selected `__mlir_index__` call. A direct accessor overload accepting the
 source index type bypasses that normalization.
 
-Concrete MIR holds none: the elaborator names a nominal subscript as the
-`call` of its selected accessor, and a literal struct's element read is
-`struct.extract`. The VM runs only a compile-time list's read, during
+No verified MIR holds one naming an accessor: once the argument fill has
+placed its operands, MIR lowering names a nominal subscript as the call
+of its selected accessor (`mir::call_subscript_accessors`), its
+compile-time index an instantiated argument alone, and a literal
+struct's element read is `struct.extract`. The VM runs only a compile-time list's read, during
 restricted CTFE execution.
 
 Bare String positional indexing is intentionally absent, matching current
@@ -686,9 +688,10 @@ instruction builds a slice value of its own.
 
 ### `index.multi` / `index.multi_set` — Mixed Subscripts
 
-Parametric MIR only: the elaborator names every subscript naming its
-accessor as that accessor's receiver `call` (R2731), and concrete
-verification rejects one.
+Lowering-internal only: once the argument fill has placed their
+operands, MIR lowering names every subscript naming its accessor as that
+accessor's call, the receiver operand 0 (`mir::call_subscript_accessors`),
+and `mir::verify` rejects one that survives.
 
 ```text
 index.multi %dest, %object, [%row, %slice]

@@ -36,10 +36,7 @@
 //! A `mojito.value_copy` or `mojito.value_move`'s one result defines its
 //! register, and a lifecycle op's `callee` is the member it names.
 //!
-//! A subscript op's results define its raise flag, when it raises, and its
-//! value, if any, as a call op's do; a store's value is its argument at
-//! its `mojito_value_slot`, or its last. A `mojito.pointer_destroy`'s one
-//! result defines its register.
+//! A `mojito.pointer_destroy`'s one result defines its register.
 //!
 //! A SIMD op's one result defines its register; a splat's, a cast's, and
 //! a bitcast's slots are its result type's, and a `pop.simd_shuffle`'s
@@ -79,7 +76,7 @@ use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirProgram, MirSubscriptArg, MirTerm, Raises, Reg, SpanTable,
+    MirInstr, MirProgram, MirTerm, Raises, Reg, SpanTable,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::{ParamContext, ParamId};
@@ -129,9 +126,7 @@ use crate::mojito::foreign::none_result;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
-use crate::mojito::subscript::{
-    IndexGetOp, IndexMultiOp, IndexMultiSetOp, PointerDestroyOp, SubscriptCallAttr,
-};
+use crate::mojito::subscript::PointerDestroyOp;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
 };
@@ -594,7 +589,7 @@ impl BodyExport<'_> {
             Self::array_instruction,
             Self::scalar_instruction,
             Self::lifecycle_instruction,
-            Self::subscript_instruction,
+            Self::storage_destroy_instruction,
             Self::comptime_instruction,
             Self::simd_instruction,
         ];
@@ -1369,86 +1364,23 @@ impl BodyExport<'_> {
         }))
     }
 
-    /// The subscript-family instruction `op` stands for, with `results`;
-    /// `None` when `op` is no subscript op.
-    fn subscript_instruction(
+    /// The storage destroy `op` stands for, with `results`; `None` when
+    /// `op` is no `mojito.pointer_destroy`.
+    fn storage_destroy_instruction(
         &self,
         op: Ptr<Operation>,
         results: &[Reg],
     ) -> Result<Option<MirInstr>> {
         let ctx = self.ctx;
+        let Some(destroy) = Operation::get_op::<PointerDestroyOp>(op, ctx) else {
+            return Ok(None);
+        };
         let shape = || {
             input_err_noloc!(
                 "a `{}` of `{}` holds the operands and results its op names",
                 Operation::get_opid(op, ctx),
                 self.name
             )
-        };
-        let call = |gap: Option<SubscriptCallAttr>, raises, registers: Vec<Value>| {
-            let registers = self.registers(registers.into_iter())?;
-            gap.map(|gap| gap.export(ctx, self.params, raises, &registers))
-                .transpose()
-        };
-        if let Some(get) = Operation::get_op::<IndexGetOp>(op, ctx) {
-            let operands = self.call_operands(get.call_operands(ctx))?;
-            let (dest, raises) = self.call_results(results, operands.error_slot)?;
-            let (Some(base), [index]) = (operands.leading, operands.arguments.as_slice()) else {
-                return shape();
-            };
-            let gap = get.gap(ctx);
-            if gap.is_none() && (raises.is_some() || !operands.registers.is_empty()) {
-                return shape();
-            }
-            return Ok(Some(MirInstr::Index {
-                dest,
-                base: Reg(value_register(ctx, base)?),
-                index: Reg(value_register(ctx, *index)?),
-                call: call(gap, raises, operands.registers)?.map(Box::new),
-                intrinsic: get.intrinsic(ctx).map(|intrinsic| intrinsic.export()),
-            }));
-        }
-        if let Some(get) = Operation::get_op::<IndexMultiOp>(op, ctx) {
-            let operands = self.call_operands(get.call_operands(ctx))?;
-            let (dest, raises) = self.call_results(results, operands.error_slot)?;
-            let (Some(object), Some(gap)) = (operands.leading, get.gap(ctx)) else {
-                return shape();
-            };
-            return Ok(Some(MirInstr::MultiIndex {
-                dest,
-                object: Reg(value_register(ctx, object)?),
-                args: self.subscript_args(operands.arguments)?,
-                call: call(Some(gap), raises, operands.registers)?.map(Box::new),
-            }));
-        }
-        if let Some(set) = Operation::get_op::<IndexMultiSetOp>(op, ctx) {
-            let operands = self.call_operands(set.call_operands(ctx))?;
-            let raises = match (results, operands.error_slot) {
-                ([], None) => None,
-                ([flag], Some(slot)) => Some(self.raise_edge(*flag, slot)?),
-                _ => return shape(),
-            };
-            let (Some(receiver), Some(gap)) = (operands.leading, set.gap(ctx)) else {
-                return shape();
-            };
-            let mut indexes = operands.arguments;
-            let value_slot = set.value_slot(ctx);
-            let Some(last) = indexes.len().checked_sub(1) else {
-                return shape();
-            };
-            let value = indexes.remove(value_slot.map_or(last, |slot| slot.min(last)));
-            let Some(call) = call(Some(gap), raises, operands.registers)? else {
-                return shape();
-            };
-            return Ok(Some(MirInstr::MultiSet {
-                receiver: Reg(value_register(ctx, receiver)?),
-                args: self.subscript_args(indexes)?,
-                value: Reg(value_register(ctx, value)?),
-                call: Box::new(call),
-                value_slot,
-            }));
-        }
-        let Some(destroy) = Operation::get_op::<PointerDestroyOp>(op, ctx) else {
-            return Ok(None);
         };
         let operands = self.operands(op)?;
         let (Some(element), [pointer, index], [dest]) =
@@ -1467,15 +1399,6 @@ impl BodyExport<'_> {
             element: export_type(ctx, self.params, element)?,
             destructor,
         }))
-    }
-
-    /// A subscript's index operands.
-    fn subscript_args(&self, values: Vec<Value>) -> Result<Vec<MirSubscriptArg>> {
-        Ok(self
-            .registers(values.into_iter())?
-            .into_iter()
-            .map(MirSubscriptArg::Index)
-            .collect())
     }
 
     /// The scalar-family instruction `op` stands for, with `results`;

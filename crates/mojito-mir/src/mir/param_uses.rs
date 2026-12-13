@@ -56,8 +56,7 @@ use crate::mir::{
     ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     MirParamArg, MirPlace, MirSubscriptArg, MirTerm, Reg, TyArg, UseMode, destroyed_structs,
     function_register_reads, instruction_regions, instruction_regions_mut, instruction_slots,
-    instruction_subscript_call, loop_breaks_mut, matched_parameter_arguments, receiver_value_ty,
-    supplied_parameter_arguments,
+    instruction_subscript_call, loop_breaks_mut, receiver_value_ty, supplied_parameter_arguments,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
@@ -1130,10 +1129,10 @@ fn drop_arguments(
         })
         .map(|(index, _)| index)
         .collect();
-    let arguments: Vec<usize> = matched_parameter_arguments(decls, param_arg_regs)
+    let arguments: Vec<usize> = supplied_parameter_arguments(decls, param_arg_regs)
         .into_iter()
-        .filter(|(decl, _, _)| dropped.iter().any(|index| decls[*index].id() == decl.id()))
-        .filter_map(|(_, _, argument)| {
+        .filter(|(decl, _)| dropped.iter().any(|index| decls[*index].id() == decl.id()))
+        .filter_map(|(_, argument)| {
             param_arg_regs
                 .iter()
                 .position(|candidate| std::ptr::eq(candidate, argument))

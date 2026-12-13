@@ -4630,7 +4630,8 @@ fn dunder_unused_arguments_leave_the_instance_key() {
     ] {
         assert!(names.contains(&name), "no concrete `{name}`: {names:?}");
     }
-    // A subscript whose one operand bound the removed argument passes none.
+    // A subscript is the call of its accessor, which passes no operand for
+    // the removed argument: the receiver and the index the body reads.
     let main = &concrete.program.functions[concrete
         .program
         .functions
@@ -4638,18 +4639,28 @@ fn dunder_unused_arguments_leave_the_instance_key() {
         .position(|(name, _)| name == "main")
         .expect("main")]
     .1;
-    let index_gets = mojito::mir::nested_instructions(&main.body)
+    let accessor_calls: Vec<(&str, usize)> = mojito::mir::nested_instructions(&main.body)
         .into_iter()
-        .filter(|instruction| {
-            matches!(
-                instruction,
-                mojito::mir::MirInstr::Index { call: Some(_), .. }
-            )
+        .filter_map(|instruction| match instruction {
+            mojito::mir::MirInstr::Call { func, args, .. }
+                if func.0.as_str().contains(".__getitem__") =>
+            {
+                Some((func.0.as_str(), args.len()))
+            }
+            _ => None,
         })
-        .count();
+        .collect();
     assert_eq!(
-        index_gets, 0,
-        "subscripts of reduced accessors keep an operand"
+        accessor_calls,
+        [
+            ("Grid.__getitem__$REMOVED$ARG$mono", 2),
+            ("Grid.__getitem__$REMOVED$ARG$mono", 2),
+            ("Cell.__getitem__$REMOVED$ARG$mono", 1),
+            ("Cell.__getitem__$REMOVED$ARG$mono", 1),
+            ("Row.__getitem__$REMOVED$ARG$mono", 1),
+            ("Row.__getitem__$REMOVED$ARG$mono", 1),
+        ],
+        "each subscript calls its reduced accessor without the removed operand"
     );
 }
 
@@ -4684,9 +4695,7 @@ fn forwarded_parameters_leave_the_instance_key() {
         ("method_fwd", 1),
         ("Holder.get", 1),
         ("subscript_fwd", 1),
-        // `n + 1` is an inlined `SIMD.__add__` region the forward analysis
-        // does not trace (R1618).
-        ("subscript_expr_fwd", 2),
+        ("subscript_expr_fwd", 1),
         ("Grid.__getitem_param__", 1),
         ("mixed", 2),
         ("to_reader", 2),
