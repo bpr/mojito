@@ -56,7 +56,7 @@ mod toolchain;
 /// lowers the resulting `LoweredMir`, as the VM does: entry registers,
 /// stack allocations, GEPs, loads, and stores, never a slot or a place.
 /// It verifies the constructed IR, runs the mem2reg/DCE cleanup pipeline,
-/// verifies again, and caches the canonical Pliron text. `specialized` is the elaborator's output, which this backend never
+/// and verifies again. `specialized` is the elaborator's output, which this backend never
 /// elaborates again; every entry in `options.entries` must be one of its
 /// entry roots. The supported-subset contract applies to the reachable set;
 /// the first construct outside it fails compilation with a contextual
@@ -289,8 +289,9 @@ pub fn runtime_declarations() -> String {
     out
 }
 
-/// A compiled LLVM-dialect module plus its cached canonical text and the
-/// MIR-name to native-symbol map.
+/// A compiled LLVM-dialect module with its target, the MIR-name to
+/// native-symbol map, and per-function debug facts. Canonical text is
+/// rendered on demand by [`Self::plir_text`].
 pub struct NativeModule {
     context: Context,
     module: ModuleOp,

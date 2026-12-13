@@ -4,7 +4,7 @@
 //! return that output (`parity` is a historical helper name); `run` returns a
 //! `Result` for error cases.
 //!
-//! Coverage tracks `backend/vm.rs`: scalars/operators, literal coercion,
+//! Coverage spans the VM (`crates/mojito-vm`): scalars/operators, literal coercion,
 //! short-circuit `and`/`or`, `if`/`while`, `for`/`range` (iterator protocol) and
 //! `for` over lists, variables, user `def` calls (default/keyword/variadic ABI,
 //! `mut`/`ref` reference-param write-back) + recursion, `return`, structs

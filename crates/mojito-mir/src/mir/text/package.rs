@@ -26,7 +26,7 @@
 //! The container is a header followed by records:
 //!
 //! ```text
-//! mojito-package 85
+//! <PACKAGE_FORMAT, the line "mojito-package N">
 //! <the header's length, 8 bytes little-endian>
 //! <the header, as bytecode>
 //! <the payload: every record, as bytecode, then the type section>

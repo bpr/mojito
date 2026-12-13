@@ -46,6 +46,11 @@ cargo nextest run --no-fail-fast --features backend-pliron \
 echo "==> cargo nextest run -p mojito-pliron (crate unit + upstream-contract tests)"
 cargo nextest run -p mojito-pliron --no-fail-fast
 
+echo "==> cargo nextest run --features pliron-dialect (dialect round-trip tests)"
+# tests/dialect_test.rs needs the root `pliron-dialect` feature; no other
+# gate step runs it.
+cargo nextest run --no-fail-fast --features pliron-dialect -E 'binary(dialect_test)'
+
 echo "==> bench smoke (machinery validation only; no performance claims)"
 # Debug builds are fine here: the smoke lane validates the driver, the
 # --timings channel, and the corpus, never performance. The pinned

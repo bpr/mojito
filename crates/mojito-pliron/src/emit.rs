@@ -5,10 +5,10 @@
 //! front by [`ResolvedToolchain`] and invoked through recorded absolute
 //! paths with a pinned locale and deterministic, target-explicit argument
 //! lists. The `release` profile runs the resolved `opt` with the LLVM
-//! pipeline selected by [`Pipeline`] over the bitcode — pliron-llvm 0.17
-//! keeps its raw `LLVMModuleRef` private, so the new-pass-manager is
-//! unreachable in-process. Every binary artifact is written failure-
-//! atomically through [`write_atomic`].
+//! pipeline selected by [`Pipeline`] over the bitcode, since pliron-llvm
+//! exposes neither a pass-manager entry point nor the raw `LLVMModuleRef`
+//! one would need. Every binary artifact is written failure-atomically
+//! through [`write_atomic`].
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -32,9 +32,8 @@ use super::{DebugInfo, OptLevel, PlironError, PlironErrorKind};
 /// target's triple and pinned data-layout string. The returned [`LLVMContext`]
 /// owns the module's storage and must stay alive with it.
 ///
-/// Stamping goes through print → prepend → reparse: pliron-llvm 0.17 keeps
-/// its raw `LLVMModuleRef` private, so `LLVMSetTarget`/`LLVMSetDataLayout`
-/// are unreachable in-process. The reparsed module re-verifies before use.
+/// Stamping prints the converted module, prepends the target header, and
+/// reparses; the reparsed module re-verifies before use.
 pub fn to_llvm(
     ctx: &Context,
     module: ModuleOp,

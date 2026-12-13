@@ -3474,7 +3474,8 @@ an explicit semantic arena. Every checked expression has a `CheckedNodeId`, its
 own operation (`CheckedOp`: the node's `ExprKind` with each child expression
 replaced by the child's node, so its operands are its child edges and a type
 operand is the attribute the check resolved), its occurrence, resolved runtime type, value/place/type category, stable owner identity for
-binding uses, extensible effect facts, and a list of semantic adjustments. A statement is a
+binding uses, and extensible effect facts; a call's argument adjustments sit on its checked
+arguments (`CheckedCallValueAdjustment`). A statement is a
 checked node too (`CheckedStmt`, with a `CheckedStmtId`): its own operation
 (`CheckedStmtOp`: its `StmtKind` with each expression operand a node and each
 body a list of statement nodes, so `if`, `while`, `for`, `try`, `with`, and
@@ -10430,21 +10431,19 @@ Nominal `Index`, `MultiIndex`, and `MultiSet` subscripts are such calls of
 the instance the elaborator selected; the VM never chooses a dunder by
 name or arity.
 
-### Moves At Runtime
+### Moves And Drops At Runtime
 
-Static ownership analysis rejects invalid moves before execution. The VM
-still models move effects in the init mask: a move copies the source's
-bytes and clears their init bits, a field move clears the field's, and a
-checked read of a moved scalar or address traps as a read of uninitialized
-memory. This makes the VM a backstop and executable model for ownership
-semantics.
-
-### DropVar At Runtime
-
-Drop elaboration has already spelled every destructor call, so a
-`DropVar` reaching the VM ends its slot's value: it clears the slot's init
-bits. A struct's destructor is an ordinary call of the instance the drop
-names.
+Static ownership analysis rejects invalid moves before execution, and the
+verifier's slot-end rule makes every slot's state static, so the VM tracks
+no move state. `lower-memory` makes a move a plain `pop.load` of the
+source's storage, as at the pin, or a call of the `__moveinit__` the
+elaborator names; the source keeps its init bits. The VM's per-byte init
+mask records only whether storage has been written since its
+`pop.stack_allocation` or `mjrt_alloc`: a checked scalar load of a byte
+never written traps as a read of uninitialized memory. Drop elaboration has
+already spelled every destructor call, and concrete MIR holds no
+`drop.var`, `drop.place`, or `consume.var`, so a destructor reaches the VM
+as an ordinary call of the instance the drop names.
 
 ### Exceptions And Non-Normal Flow
 

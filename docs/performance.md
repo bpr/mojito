@@ -2178,3 +2178,22 @@ elaborator reached almost always anyway. Mean of three release runs of
 On `stdlib_heavy`, post-elaboration `eliminate-duplicate-functions`
 merges 13 instances (22 before) and `eliminate-dead-symbols` removes 70
 (82 before). No corpus fixture's output changed.
+
+## The dialect shadow (2026-12-12, R3051)
+
+The cost of mirroring `CompiledProgram::elaborated_mir` into the Pliron
+dialects (`--features pliron-dialect`): import into a fresh context, the
+verifiers, one `operation_hash`, and export, with no text. Measured by
+`scripts/bench-pliron-dialect` against step 2's budget of 1.20 time and
+1.30 peak memory; the full tables, phase times, and method are in
+[`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md), §Measurement.
+
+| Lane | Time ratio | Memory ratio |
+|---|---|---|
+| Focused, all thirteen inputs summed | 1.070 | 1.224 |
+| Corpus, all 2,086 inputs | 1.027 | 1.220 |
+| Corpus without the two stress inputs | 1.024 | 1.011 |
+
+The stress row `trait_defaults` ×64 sets both memory peaks. Its shadow
+phases take 379 ms to import, 161 ms to verify, 119 ms to hash, and 324 ms
+to export, beside a 15.1 s front end.

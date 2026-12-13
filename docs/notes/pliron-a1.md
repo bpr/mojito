@@ -283,10 +283,18 @@ A drop of an already-empty slot stays legal. The gate has several.
 
 ### Canonical text
 
-`C(module)` is the print of the module after a parse into a fresh context.
-Pliron names values by arena index, so text depends on allocation history.
-The parser allocates in the order of the text's structure, which no name and
-no history affects. `C(m) == C(parse(C(m)))` holds from the first parse.
+`C(module)` is the print of the module after a parse into a fresh context,
+with given names erased before the first print and again after the parse
+(`a1/text.rs`'s `canonical_text`). Pliron names values by arena index, so
+text depends on allocation history. The parser allocates in the order of the
+text's structure, which no name and no history affects. `C(m) == C(parse(C(m)))`
+holds from the first parse.
+
+The erasure is what makes it a fixpoint. The parser keeps every name it reads
+as a given name, so a plain print, parse, print is not one: at Pliron 0.20.0
+a label `^block1v1` reprints as `^block1v1_block1v1` and grows on every
+round, while the structural hash (`operation_hash`, `IGNORE_LOC_NAMES`)
+stays equal.
 
 The wrapper's first line is `mojito-a1-core 1`. Production `exec` refuses
 it. v1 text exported from unoptimized core is byte-identical to the input.

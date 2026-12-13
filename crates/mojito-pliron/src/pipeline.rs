@@ -4,8 +4,7 @@
 //! between module verifications by `compile`);
 //! profiles diverge only at the LLVM stage, where `release` runs the pinned
 //! `default<O1>` pipeline through an external `opt` over emitted bitcode
-//! (pliron-llvm 0.17 keeps its raw `LLVMModuleRef` private, so the
-//! new-pass-manager is unreachable in-process). Changing a pass list, the
+//! (pliron-llvm exposes no in-process pass manager). Changing a pass list, the
 //! LLVM pipeline string, or the `opt` invocation shape is a reviewed policy
 //! change and must update the snapshot tests below.
 

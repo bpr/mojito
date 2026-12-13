@@ -133,7 +133,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
 | Foreign ops | R3062 (landed 2026-12-12) | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load` or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic`, each declaring its core row's effects, and the `mojito_none_result` gap (§Foreign). |
 | Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries, under the ratchet `round_trips == 2077`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. The list is empty since R3111, so exit criterion 1 is met. |
-| Measurement | R3051 (landed 2026-12-12) | A1's harness ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and `scripts/bench-pliron-dialect`; time and memory pass on both lanes since R3107 retired the spans of erased registers (§Measurement). Pliron's in-block ordering is fixed on its branch `block-op-order` (R3108). |
+| Measurement | R3051 (landed 2026-12-12) | A1's harness ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and `scripts/bench-pliron-dialect`; time and memory pass on both lanes since R3107 retired the spans of erased registers (§Measurement). Pliron's in-block ordering is fixed on master by `OpOrderAnalysis` (#333), not yet released. |
 
 ## Measurement
 
@@ -171,8 +171,8 @@ are that rerun.
   fixture used direct `ref` fields, since withdrawn, so `trait_defaults`
   replaces it.
 - **Corpus lane:** every `assets/ok` fixture the heavy round trip sweeps,
-  less the two `NOT_ROUND_TRIPPED` names (the shadow cannot cover them),
-  and the focused set: 2,086 inputs.
+  less the two fixtures `NOT_ROUND_TRIPPED` then named (since fixed by
+  R3063 and R3111), and the focused set: 2,086 inputs.
 
 ### Focused lane
 
@@ -275,11 +275,12 @@ ten pairs and 1.098 (0.959 to 1.237) over thirty. Its shadow adds about
 - One long block verified quadratically. Pliron ordered two ops in a
   block by walking it (`strictly_precedes_in_block`), where MLIR caches op
   order. The stress inputs spread their calls over functions. A single
-  36,000-op `main` verified in 1.06 s, against 0.16 s spread out. Pliron's
-  branch `block-op-order` caches the order as MLIR does, and the single
-  `main` verifies in 0.155 s (R3108, 2026-12-12). The build has it once a
-  Pliron release does ([`docs/pliron-future.md`](../pliron-future.md),
-  "Pliron-side work" item 7).
+  36,000-op `main` verified in 1.06 s, against 0.16 s spread out. With
+  the order cached as MLIR does, the single `main` verified in 0.155 s.
+  Pliron master caches it in `OpOrderAnalysis` (#333, 2026-12-13); the
+  build has it once a Pliron release does
+  ([`docs/pliron-future.md`](../pliron-future.md), "Pliron-side work"
+  item 7).
 
 ### The step 2 decision
 

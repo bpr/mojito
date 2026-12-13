@@ -5,10 +5,11 @@
 # premise, and the corpus round trip through the dialects (which needs the
 # `pliron-dialect` feature beside `backend-pliron`).
 #
-# Deliberately NOT part of scripts/check-pliron or the overnight gate. Each
-# sweep compiles several hundred fixtures through the front end and the
-# native backend with a worker pool whose every thread holds a checked
-# standard library and an LLVM module, so one peaks around 5 GB. Run as
+# Deliberately NOT part of scripts/check-pliron: scripts/run-overnight-gates
+# runs it as its own step, after check-pliron. Each sweep compiles several
+# hundred fixtures through the front end and the native backend with a
+# worker pool whose every thread holds a checked standard library and an
+# LLVM module, so one peaks around 5 GB. Run as
 # sibling nextest processes beside the rest of the Pliron suite they
 # exhausted a 31 GB machine and the OOM killer took the parity harness
 # (gate run 2026-09-12).

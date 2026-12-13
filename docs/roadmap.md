@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3112**.
+Next free ID: **R3122**.
 
 ## Ordered Work
 
@@ -942,8 +942,59 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 never this one, unless the round trip cannot pass without it.
 
 Step 2's exit criterion 1 is met: every `assets/ok` fixture
-round-trips (R3111). Step 3 starts in Pliron: its conversion target is on the
-owner's Pliron branch `conversion-target`.
+round-trips (R3111). Step 3 starts in Pliron. Its conversion legality check
+is under discussion with the maintainer, who proposed a
+`DialectConversion::is_legal` method in place of the owner's branch
+`conversion-target` (2026-12-13).
+
+- [ ] **R3112 `kgen.struct_create` of a nominal `!lit.struct` checks
+  neither its operand count nor its operand types**
+
+  The verifier (`crates/mojito-dialect/src/kgen/aggregate.rs`,
+  `impl Verify for StructCreateOp`) returns at once for a nominal result,
+  leaving its fields to MIR's verifier. So a dialect module whose
+  creation passes the wrong number or type of fields verifies.
+  - MIR's `verify_struct_creation` (`mir/verify/instr.rs`) always checks
+    the count, and checks the types only for a concrete instance.
+  - Lever: resolve the `lit.struct_decl` the result's `symbol` names in
+    the enclosing `builtin.module`, compare the operand count with its
+    `lit.struct_field` ops, and compare the types when the result's
+    `args` are empty, as MIR does.
+  - Add a malformed-op test for each, beside the closed-literal ones.
+  - Found writing the internals book (2026-12-13).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3113 No command prints a program's dialect module**
+
+  The round trip makes no text by design, and `dialect_census` reports
+  only outcomes. So a reader cannot see the dialect form of a program
+  without writing a driver (the internals book keeps one in its
+  `tutorial/mojito-print/`).
+  - Lever: an `emit-dialect` subcommand beside `emit-mir`
+    (`src/main.rs`), built only with `--features pliron-dialect`, that
+    imports `CompiledProgram::elaborated_mir` and prints the module with
+    given names erased, as `NativeModule::plir_text` prints its module.
+  - Document it in `docs/usage.md`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3114 `DIALECT_OPS` is never compared with the ops the dialects
+  register**
+
+  The tests in `crates/mojito-dialect/src/inventory.rs` check each
+  entry's form, but nothing checks the inventory against what
+  `register` adds to a context. An op added without an entry, or an
+  entry left after its op is gone, goes unnoticed.
+  - Pliron 0.20.0 keeps a dialect's op table crate-private.
+    `Dialect::get` and `Dialect::op_ids` (#331) are on Pliron master, not
+    in a release.
+  - Done when Mojito moves to a release carrying #331: a test compares
+    `DIALECT_OPS` with the `op_ids` of every Mojito dialect, both ways.
+  - The same enumeration lets a test check exit criterion 2, a
+    malformed-op test per op, which each family claims today.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
 
@@ -2458,6 +2509,13 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     length at compile time. The bundled `stdlib/std/simd.mojo` keeps the
     previous pin's single initializer with `__list_literal__: NoneType =
     None`.
+  - Probe (wrong result): beside `def area(s: Some[Sized]) -> Int`, a
+    `def area(x: Int) -> Int` makes `print(area([1, 2]), area([1, 2,
+    3]))` print `1 1`. Both pick the `Int` overload, so the display builds
+    a `SIMD[int, 1]`. The pin rejects it with "expected 1 elements in the
+    SIMD list literal, found 2". Mojito's runtime `assert` is off by
+    default and the initializer copies only `elems[0]`
+    (`target/probes/ovl/a.mojo`, found writing the internals book).
   - The pin prints the binding as a keyword of the initializer
     (`Array[__literal_size__=Int(2)](…)`), so it is a callee parameter
     the call binds, not a type argument.
@@ -13350,6 +13408,121 @@ follow-ups the landed producer stages filed come last.
   - Found while landing R3060 (2026-12-12).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3115 A copy, move, or death stays a MIR instruction naming its
+  member until the elaborator calls the member**
+
+  Upstream's destructor insertion leaves a copy as the value or a
+  `kgen.call` of `__copyinit__`, a move as a call of `__moveinit__`, and a
+  death as a call of `__deinit__`. MIR keeps `value.copy`, `value.move`,
+  and `drop.reg`, and the elaborator calls the member per instance. The
+  dialect carries them as the gaps `mojito.value_copy`,
+  `mojito.value_move`, and `mojito.drop_reg` (`docs/notes/hlcf-dialect.md`,
+  §Lifecycle).
+  - Probe: the census counts 1,013 `value.copy`, 669 `value.move`, and
+    1,482 `drop.reg` sites (`dialect_census`).
+  - Lever: emit the call, or the value, where drop elaboration emits the
+    instruction today, for every instance the elaborator would resolve the
+    same way, and delete the three gap ops.
+  - Found writing the internals book (2026-12-13).
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3116 A subscript stays a MIR instruction carrying its checked
+  call, where upstream calls the accessor**
+
+  Upstream's `a[i]` and `a[i] = v` are `kgen.call`s of `__getitem__` and
+  `__setitem__`. MIR keeps `index.get`, `index.multi`, and
+  `index.multi_set`, each carrying its checked call, which the dialect
+  carries as `mojito.index_get`, `mojito.index_multi`, and
+  `mojito.index_multi_set` with `mojito_subscript_call`
+  (`docs/notes/hlcf-dialect.md`, §Subscripts).
+  - Probe: 437 `index.get`, 96 `index.multi`, and 170 `index.multi_set`
+    sites in the census.
+  - Lever: lower a subscript to the call of its resolved accessor when
+    MIR is built, and delete the three gap ops.
+  - Found writing the internals book (2026-12-13).
+  - Depends on R3086 (the accessor must be a resolved symbol).
+  - Model: Fable, Planned.
+
+- [ ] **R3117 Constructing a type parameter stays a MIR instruction,
+  where upstream calls the initializer the checker selected**
+
+  MIR keeps `type.construct` and `type.construct_expr` for a construction
+  of a type parameter, or of a type a parameter expression denotes. The
+  dialect carries them as the gaps `mojito.type_construct` and
+  `mojito.type_construct_expr` (`docs/notes/hlcf-dialect.md`,
+  §Compile-time ops). Upstream calls the bound's initializer, or the
+  `Defaultable` one.
+  - Probe: 67 `type.construct` and 5 `type.construct_expr` sites in the
+    census.
+  - Lever: lower the construction to a call of the selected initializer,
+    a witness call through the bound, and delete the two gap ops.
+  - Found writing the internals book (2026-12-13).
+  - Depends on R3087 (a witness call through `kgen.call_param`).
+  - Model: Fable, Planned.
+
+- [ ] **R3118 An element of compiler-private `Pointer` storage dies
+  through `pointer.destroy`, where upstream runs the library's
+  `destroy_pointee`**
+
+  MIR's `pointer.destroy` ends an element of storage the compiler
+  allocates. The dialect carries it as the gap `mojito.pointer_destroy`
+  (`docs/notes/hlcf-dialect.md`, §Subscripts). Upstream's
+  `destroy_pointee` is a library body the program calls.
+  - Probe: 3,651 `pointer.destroy` sites in 798 fixtures (census).
+  - Lever: find each storage the compiler allocates, call the library's
+    `destroy_pointee` on it as upstream does, and delete the gap op.
+  - Found writing the internals book (2026-12-13).
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3119 A stack allocation counts its lifetimes, where upstream
+  marks each one with an op**
+
+  MIR's `pop.stack_allocation` records how many lifetimes begin and end
+  in its storage (`lifetimes`, `ends`), and the dialect carries the counts
+  and the variable's name in `mojito.stack_allocation`
+  (`docs/notes/hlcf-dialect.md`, §Memory). Upstream marks each lifetime
+  with a `pop.stack_alloc.lifetime.start` or `.end` op and keeps the name
+  in its debug location.
+  - Every corpus allocation counts lifetimes.
+  - Lever: emit the lifetime ops where MIR counts them, give the native
+    backend the same markers, and delete `mojito.stack_allocation`.
+  - Found writing the internals book (2026-12-13).
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R3120 An op that yields nothing upstream defines a `NoneType`
+  register in MIR**
+
+  An atomic store, a fence, or a foreign call that yields nothing defines a
+  `NoneType` register in MIR, which the dialect carries as the gap
+  attribute `mojito_none_result` (`docs/notes/hlcf-dialect.md`,
+  §Foreign). Upstream's op has no result.
+  - Lever: give those MIR instructions an optional destination, drop the
+    register where nothing reads it, and delete the gap attribute.
+  - Found writing the internals book (2026-12-13).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3121 A MIR body keeps facts upstream's generator does not:
+  a register count, its own signature, an error register, undefined
+  registers, and removed parameters**
+
+  The dialect carries them in `mojito.body` (`docs/notes/hlcf-dialect.md`,
+  §Module and functions), each a gap with no upstream slot.
+  - Its register count: upstream's values are unnumbered.
+  - Its own copy of its signature, which upstream reads from the
+    generator's.
+  - Its error slot's register, where upstream passes `byref_error`.
+  - The registers no value defines, with their types and spans.
+  - The parameters `remove-unused-params` removed, which upstream applies
+    rather than keeps.
+  - The plan splits these into one entry per fact.
+  - Found writing the internals book (2026-12-13).
+  - Depends on nothing.
+  - Model: Fable, Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*
 

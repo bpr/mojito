@@ -1,9 +1,9 @@
 //! Source-level LLVM debug information (Stage 6, S6.3).
 //!
-//! pliron-llvm 0.17's converter drops pliron locations entirely, so debug
-//! info is attached after conversion: the stamped LLVM IR text is reparsed
-//! into our own `llvm_sys` context and annotated through the C `DIBuilder`
-//! API, then written to bitcode directly — no pliron fork.
+//! Debug info is attached after conversion: the stamped LLVM IR text is
+//! reparsed into our own `llvm_sys` context and annotated through the C
+//! `DIBuilder` API, then written to bitcode directly. pliron-llvm's
+//! location-driven `ToLLVMOptions::debug_info` is not used.
 //!
 //! Correlation is call-granular: pliron `CallOp`/`CallIntrinsicOp` are the
 //! only operations that convert to LLVM `call` instructions, they never

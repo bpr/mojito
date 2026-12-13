@@ -132,27 +132,27 @@ What this does to A1's budget:
 The remaining work, in order:
 
 1. **A public enumeration of a dialect's operations** (A1 finding 2:
-   `Dialect::ops` is crate-private). Done on branch
-   `dialect-op-enumeration` (`92b3a14`): `Context::get_dialect`, and
-   `Dialect::op_ids`, `type_ids`, and `attr_ids`, each sorted. Merged
-   upstream as #331 (2026-12-12), not yet in a release.
+   `Dialect::ops` is crate-private). Merged upstream as #331
+   (2026-12-12), not yet in a release: `Dialect::get`,
+   `Dialect::sorted_all`, and `Dialect::op_ids`, `type_ids`, and
+   `attr_ids`.
 2. **The DCE crash on a block argument queued twice** (roadmap R1265).
    Fixed upstream by the maintainer as #332 (2026-12-12), not yet in a
    release.
-3. **Conversion legality:** a conversion target and an
-   `unrealized_conversion_cast`. The target is done on branch
-   `conversion-target` (`2dc13f5`): MLIR's `ConversionTarget` (legal,
-   illegal, and dynamically legal ops and dialects, an unknown-op
-   callback, recursive legality) and full and partial conversion over it,
-   which fail with MLIR's `failed to legalize operation` at the first op
-   left that the mode rejects. Legality is checked once after the
-   rewrites, and nothing rolls back, since Pliron's rewrites are not
-   transactional (`.mojito/conversion-target-pr-facts.md` in the
-   checkout). Committed, not pushed: it adds public API, so the design
-   goes to the Pliron Discord first. Mojito uses it from the release that
-   carries it. `dialect_conversion` still documents "no unrealized
-   conversion casts"; whether Pliron wants casts beside its operand type
-   history is a question for the maintainer.
+3. **Conversion legality:** a legality check after conversion, and an
+   `unrealized_conversion_cast`. The owner's branch `conversion-target`
+   (`2dc13f5`, not pushed) ports MLIR's `ConversionTarget` with full and
+   partial conversion. On the Pliron Discord (2026-12-13) the maintainer
+   proposed a smaller design instead: one `DialectConversion::is_legal`
+   method, `true` by default, checked once after the rewrites, with
+   `can_convert_op` still deciding what is rewritten. The branch is to be
+   reworked into that once the details are settled
+   (`.mojito/conversion-target-discord.md` in the checkout). Casts were
+   declined before (#147) for want of a use case that operand type
+   history does not cover; the case for them, a value converted in one
+   per-dialect pass whose user a later pass converts, is drafted in
+   `.mojito/unrealized-conversion-cast-discord.md`, with Mojito's own
+   `mojito` dialect cast as the fallback.
 4. **MLIR's builtin `index` type** (R3066), which the `dialect` track's
    `TyKind::Index` maps to. Not proposed upstream: a branch adding
    `IndexType` (`builtin.index`) beside the other fieldless builtin types
@@ -166,23 +166,27 @@ The remaining work, in order:
 6. **Per-argument block locations.** MLIR gives each block argument a
    location; Pliron gives the block one, so the dialect fuses one span
    per argument into it. Not taken up.
-7. **Op order in a block** (R3108). `strictly_precedes_in_block` walked
-   the block from one op to the other, so value dominance verified a long
-   block quadratically. Done on branch `block-op-order` (`63d2b9b`): each
-   op caches its order index in its block, invalidated when it is linked,
-   as MLIR's `Operation::isBeforeInBlock` does. A 36,000-op body verifies
-   in 0.155 s rather than 1.06 s, as fast as the same ops spread over
-   functions (`.mojito/block-op-order-pr-facts.md` in the checkout).
-   Committed, not pushed. Mojito does not need it to build, and gets it
-   with the release that carries it.
+7. **Op order in a block.** `strictly_precedes_in_block` walked the
+   block from one op to the other, so value dominance verified a long
+   block quadratically. Merged upstream as #333 (2026-12-13), not yet in a
+   release: `OpOrderAnalysis` (`src/analyses/relative_order.rs`) numbers a
+   block's ops with gaps, as MLIR's `Operation::isBeforeInBlock` does, but
+   caches the numbers in an analysis rather than in each op, and the
+   dominance queries take it as an argument. #334 adds
+   `BlockOrderAnalysis` for blocks in a region. The owner's branch, which
+   cached the index in each op, verified a 36,000-op body in 0.155 s
+   rather than 1.06 s. Mojito calls no dominance query directly, so the
+   move to the release that carries it changes no Mojito code.
 8. **Uniqued locations.** MLIR uniques locations in the context. A
    Pliron op owns its `Location`, which for the dialect is a fused
    location with a boxed metadata attribute per op: about 67 of the
    module's 774 bytes per op, so uniquing would save at most about 60.
    Step 2's memory budget passes without it. Not taken up.
 
-A1 finding 3 (the string printer and parser disagreeing on escapes) looks
-fixed in 0.20.0's parser. The printer side is unchecked.
+A1 finding 3 (the string printer and parser disagreeing on escapes) is
+fixed in 0.20.0: the printer still uses Rust's `{:?}`, and the parser
+(`irfmt::parsers::quoted_string_parse`) accepts every escape it emits,
+`\\`, `\"`, `\'`, `\0`, `\n`, `\r`, `\t`, and `\u{…}`.
 
 The rest of this document is the assessment as recorded before that
 reopening; its first two recommendations have landed.
@@ -589,8 +593,9 @@ The same at the pin and at master:
 - **Shipped dialects.** Only `builtin` and `llvm`. There is no structured
   control flow and no `func`/`cf` dialect.
 
-Mojito uses none of the definition macros yet: `mojito-pliron` builds
-`builtin` and `llvm` ops and runs mem2reg and DCE.
+`mojito-pliron` builds `builtin` and `llvm` ops and runs mem2reg and DCE;
+`crates/mojito-dialect` defines its dialects with `#[pliron_op]`,
+`#[pliron_type]`, and `#[pliron_attr]`.
 
 ### What an ODS layer would add
 

@@ -208,13 +208,12 @@ implementation would be the wrong shape, not a better one.
 - allocation
 - traps
 
-The integer arms of the VM's `Display for Value` stay Rust too, for a
-different reason: every program-visible text path, sized `SIMD` lanes
-included, formats integers through `SIMD.write_to`'s stdlib `_write_int`,
-and what is left has no VM to run them and is not program output.
-Those callers are runtime diagnostics, which upstream's C++ compiler writes,
-and the CLI's stdin binding echo, which runs after execution and is excluded
-from differential comparison.
+The VM's own integer formatting (`ExactNum`'s `Display`,
+`crates/mojito-vm/src/runtime.rs`) stays Rust too, for a different reason:
+every program-visible text path, sized `SIMD` lanes included, formats
+integers through `SIMD.write_to`'s stdlib `_write_int`, and what is left is
+not program output. Its callers are runtime diagnostics, which upstream's
+C++ compiler writes.
 
 ## Not To Be Fixed
 
