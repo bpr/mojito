@@ -1,10 +1,10 @@
 //! The lifecycle ops: a hand-built MIR body MIR's verifier accepts
 //! round-trips with every copy, move, and drop form, each op declares its
-//! effects, and each malformed op is refused with its diagnostic.
+//! effects, and each malformed op, a named one among them, is refused with
+//! its diagnostic.
 
 use pliron::builtin::attributes::StringAttr;
 use pliron::context::{Context, Ptr};
-use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
@@ -60,8 +60,8 @@ fn drop(reg: u32, destructor: Option<&str>) -> MirInstr {
 }
 
 /// `f(%r0: Int, %r1: S, %r2: !lit.ref_pack<Int>) -> Int` over `defined`,
-/// holding `instrs`, returning `%r0`, beside the members its lifecycle
-/// ops name.
+/// holding `instrs`, returning `%r0`, beside a destructor a malformed
+/// drop may name.
 fn lifecycle(defined: &[(u32, Ty)], instrs: Vec<MirInstr>) -> MirProgram {
     program(
         body(
@@ -70,17 +70,13 @@ fn lifecycle(defined: &[(u32, Ty)], instrs: Vec<MirInstr>) -> MirProgram {
             instrs,
             MirTerm::Return(Some(Reg(0))),
         ),
-        vec![
-            declaration("S.__copyinit__", &[nominal()], nominal()),
-            declaration("S.__moveinit__", &[nominal()], nominal()),
-            declaration("I.__deinit__", &[Ty::int()], Ty::none()),
-        ],
+        vec![declaration("I.__deinit__", &[Ty::int()], Ty::none())],
     )
 }
 
-/// Every lifecycle form: copies with and without a constructor and of a
-/// reference pack at its pointers, moves with and without one, and drops
-/// of a register-passable value with and without a destructor.
+/// Every lifecycle form: copies of a value and of a reference pack at its
+/// pointers, moves, and drops of a register-passable value and of a
+/// struct, none naming a member, as drop elaboration leaves them.
 fn every_form() -> MirProgram {
     let pointers = ref_pack_pointers(&pack()).unwrap();
     lifecycle(
@@ -95,14 +91,14 @@ fn every_form() -> MirProgram {
         ],
         vec![
             copy(3, 0, None),
-            copy(4, 1, Some("S.__copyinit__")),
+            copy(4, 1, None),
             copy(5, 2, None),
             moved(6, 3, None),
-            moved(7, 4, Some("S.__moveinit__")),
+            moved(7, 4, None),
             moved(8, 7, None),
             copy(9, 0, None),
             drop(9, None),
-            drop(6, Some("I.__deinit__")),
+            drop(6, None),
         ],
     )
 }
@@ -145,37 +141,16 @@ fn every_lifecycle_form_round_trips() {
     crosses(&every_form());
 }
 
-/// A copy reads, and calls besides when it names its constructor, by
-/// `value.copy`'s core row; a move and a drop have no row, so they may
-/// do anything. Only a copy naming no constructor is dead when unread.
+/// A copy reads, by `value.copy`'s core row, so one unread is dead; a
+/// move and a drop have no row, so they may do anything.
 #[test]
 fn each_op_declares_its_effects() {
-    let program = lifecycle(
-        &[(3, Ty::int()), (4, nominal())],
-        vec![copy(3, 0, None), copy(4, 1, Some("S.__copyinit__"))],
-    );
-    let (ctx, imported) = module(&program);
-    let root = imported.get_operation();
-    let unnamed = first::<ValueCopyOp>(&ctx, root).unwrap();
-    let block = unnamed.deref(&ctx).get_parent_block().unwrap();
-    let copies: Vec<_> = block
-        .deref(&ctx)
-        .iter(&ctx)
-        .filter_map(|op| Operation::get_op::<ValueCopyOp>(op, &ctx))
-        .collect();
-    let effects: Vec<_> = copies.iter().map(|copy| copy.effects(&ctx)).collect();
-    assert_eq!(
-        effects,
-        [Effects::READS, Effects::READS.with(Effects::CALLS)]
-    );
-    let side: Vec<_> = copies
-        .iter()
-        .map(|copy| copy.has_side_effects(&ctx))
-        .collect();
-    assert_eq!(side, [false, true]);
-
     let (ctx, imported) = module(&every_form());
     let root = imported.get_operation();
+    let copies =
+        Operation::get_op::<ValueCopyOp>(first::<ValueCopyOp>(&ctx, root).unwrap(), &ctx).unwrap();
+    assert_eq!(copies.effects(&ctx), Effects::READS);
+    assert!(!copies.has_side_effects(&ctx));
     let moves =
         Operation::get_op::<ValueMoveOp>(first::<ValueMoveOp>(&ctx, root).unwrap(), &ctx).unwrap();
     assert_eq!(moves.effects(&ctx), Effects::ANY);
@@ -186,9 +161,22 @@ fn each_op_declares_its_effects() {
     assert!(drops.has_side_effects(&ctx));
 }
 
-/// VC1, VM1, DR1: a `callee` that is no `kgen.func_symbol`.
+/// VC1, VM1, DR1: an op naming a member, which drop elaboration calls.
 #[test]
-fn a_member_of_another_attribute_is_refused() {
+fn a_named_lifecycle_op_is_refused() {
+    let edits = edited_each(&every_form(), |ctx, op| {
+        let member = member(ctx, "I.__deinit__", Vec::new());
+        op.deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_CALLEE.clone(), member);
+    });
+    for (name, ctx, module) in edits {
+        invalid(
+            &ctx,
+            module,
+            &format!("`{name}` names a member, which drop elaboration calls"),
+        );
+    }
     let edits = edited_each(&every_form(), |ctx, op| {
         op.deref_mut(ctx)
             .attributes
@@ -198,27 +186,7 @@ fn a_member_of_another_attribute_is_refused() {
         invalid(
             &ctx,
             module,
-            &format!("`{name}`'s `callee` is no `kgen.func_symbol`"),
-        );
-    }
-}
-
-/// VC1, VM1, DR1: a member binding compile-time arguments, which MIR's
-/// member names cannot hold.
-#[test]
-fn a_member_binding_arguments_is_refused() {
-    let edits = edited_each(&every_form(), |ctx, op| {
-        let argument = PayloadTyArg::Ty(import_type(ctx, &Ty::int()).unwrap());
-        let member = member(ctx, "S.__copyinit__", vec![argument]);
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_CALLEE.clone(), member);
-    });
-    for (name, ctx, module) in edits {
-        invalid(
-            &ctx,
-            module,
-            &format!("`{name}`'s member `S.__copyinit__` binds compile-time arguments"),
+            &format!("`{name}` names a member, which drop elaboration calls"),
         );
     }
 }
@@ -239,30 +207,13 @@ fn a_move_at_another_type_is_refused() {
     invalid(&ctx, module, "`mojito.value_move` moves a");
 }
 
-/// VC3, VM3, DR2: MLIR's symbol-use verification of the member.
+/// A site naming its member is refused on import, as MIR's verifier
+/// refuses it in a lowered body.
 #[test]
-fn a_member_the_module_does_not_know_is_refused() {
-    let edits = edited_each(&every_form(), |ctx, op| {
-        let member = member(ctx, "T.__deinit__", Vec::new());
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_CALLEE.clone(), member);
-    });
-    for (name, ctx, module) in edits {
-        invalid(
-            &ctx,
-            module,
-            &format!("`{name}` names `T.__deinit__`, which the module neither defines nor links"),
-        );
-    }
-}
-
-/// A member no declaration declares is refused on import, by name.
-#[test]
-fn an_undeclared_member_is_refused_on_import() {
-    let program = lifecycle(&[], vec![drop(1, Some("T.__deinit__"))]);
+fn a_named_site_is_refused_on_import() {
+    let program = lifecycle(&[], vec![drop(0, Some("I.__deinit__"))]);
     crate::kgen::call::tests::refused(
         &program,
-        "`f` calls `T.__deinit__`, which no declaration declares",
+        "a lifecycle site of `f` names `I.__deinit__`, which drop elaboration calls",
     );
 }

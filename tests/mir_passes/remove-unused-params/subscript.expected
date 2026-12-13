@@ -15,17 +15,16 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Grid, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Grid, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 118, end: 124, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 118, end: 124, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         removed_params: [param_id { owner: "Grid.__getitem_param__", slot: 0 }],
         blocks: [
           bb0 {
             instructions: [
               kgen.struct.gep { dest: %r3, container: %r2, index: 0 },
-              pop.load { dest: %r0, pointer: %r3 },
-              value.copy { dest: %r1, value: %r0 }
+              pop.load { dest: %r0, pointer: %r3 }
             ],
-            terminator: return { value: present(%r1) }
+            terminator: return { value: present(%r0) }
           }
         ]
       },

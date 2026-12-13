@@ -32,9 +32,9 @@
 //! `ref.read` through an untracked `!lit.ref`, and a destroy's destructor
 //! to its call ([`mojito_mir::mir::lower_pointer_consumes`]), once the
 //! ownership analysis and drop elaboration have read them. A destroy of a
-//! symbolic element stays for the elaborator, which names its destructor
-//! per instance and lowers it then; concrete verification refuses either
-//! op, and neither backend runs one.
+//! symbolic element naming no destructor stays for the elaborator, which
+//! names its destructor per instance and lowers it then; concrete
+//! verification refuses either op, and neither backend runs one.
 //!
 //! A `scalar.cast` to `Bool`, the truthiness test of a scalar, is the
 //! `@always_inline("builtin")` `__bool__` upstream inlines as it emits the
@@ -71,7 +71,8 @@
 use super::pre_elaboration::BodiesPass;
 use mojito_common::timing;
 use mojito_mir::mir::{
-    ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut,
+    ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, forward_trivial_lifecycles,
+    instruction_regions, instruction_regions_mut, lower_copies_and_moves, lower_drops,
     lower_functions_memory, lower_parametric_function_memory, lower_parametric_functions_memory,
     lower_pointer_consumes, lower_scalar_truth,
 };
@@ -109,6 +110,14 @@ pub fn lower_lit(
         .filter_map(|(at, (_, function))| lower_lit_ops(function, declarations).then_some(at))
         .collect();
     changed.extend(lower_parametric_functions_memory(functions, declarations));
+    changed.extend(
+        functions
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(at, (_, function))| {
+                forward_trivial_copies_and_moves(function, declarations).then_some(at)
+            }),
+    );
     changed.sort_unstable();
     changed.dedup();
     changed
@@ -119,6 +128,7 @@ pub fn lower_lit(
 pub fn lower_lit_function(name: &str, function: &mut MirFunction, declarations: &MirDeclarations) {
     lower_lit_ops(function, declarations);
     lower_parametric_function_memory(name, function, declarations);
+    _ = forward_trivial_copies_and_moves(function, declarations);
 }
 
 /// Upstream's `lowerLITOps` over `function`: erase its lifetime-only
@@ -145,14 +155,16 @@ fn lower_lit_ops(function: &mut MirFunction, declarations: &MirDeclarations) -> 
         .0
         .retain(|reg, _| !erased_markers.contains(reg));
     timing::count("erased_lifetime_markers", erased as u64);
+    // Drop elaboration called each drop naming its destructor; one a
+    // body read from text still names is called here, so the memory
+    // lowering below makes no named death.
+    let called = named_drops(&function.body);
+    if called > 0 {
+        lower_drops(function, &|ty| declarations.register_passable(ty));
+    }
     let lowered = lower_pointer_consumes(
         function,
         &ConsumeJudge {
-            unconditional: &|destructor| {
-                declarations
-                    .function(destructor)
-                    .is_none_or(|declaration| declaration.availability.is_empty())
-            },
             register_passable: &|ty| declarations.register_passable(ty),
             runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
             instance: false,
@@ -161,7 +173,77 @@ fn lower_lit_ops(function: &mut MirFunction, declarations: &MirDeclarations) -> 
     );
     let tested = lower_scalar_truth(function);
     let packs = lower_ref_packs(&mut function.body);
-    erased > 0 || lowered > 0 || tested > 0 || packs > 0
+    erased > 0 || called > 0 || lowered > 0 || tested > 0 || packs > 0
+}
+
+/// How many drops of `block` and its regions name their destructor.
+fn named_drops(block: &MirBlock) -> usize {
+    block
+        .instrs
+        .iter()
+        .map(|instruction| {
+            usize::from(matches!(
+                instruction,
+                MirInstr::DropVar {
+                    destructor: Some(_),
+                    ..
+                } | MirInstr::DropPlace {
+                    destructor: Some(_),
+                    ..
+                } | MirInstr::Drop {
+                    destructor: Some(_),
+                    ..
+                }
+            )) + instruction_regions(instruction)
+                .into_iter()
+                .map(named_drops)
+                .sum::<usize>()
+        })
+        .sum()
+}
+
+/// Make each copy and move of `function` naming its constructor the
+/// constructor's call ([`lower_copies_and_moves`]), and each that runs no
+/// code in any instance the value itself ([`forward_trivial_lifecycles`]),
+/// as upstream's copy and move insertion leaves the call, or a trivially
+/// copyable or movable value. Returns whether any changed.
+///
+/// It runs after the memory lowering, which makes a use drop elaboration
+/// kept (a moved collector a call spreads, `TString(*args^)`) a
+/// `value.move`; before it, a copy follows the `ref.read` the ownership
+/// analysis and drop elaboration read it by.
+fn forward_trivial_copies_and_moves(
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+) -> bool {
+    let named = named_lifecycle_sites(&function.body);
+    lower_copies_and_moves(function, &|name| declarations.function(name), true);
+    let called = named != named_lifecycle_sites(&function.body);
+    forward_trivial_lifecycles(function, declarations) > 0 || called
+}
+
+/// How many `value.copy` and `value.move` of `block` and its regions name
+/// their constructor.
+fn named_lifecycle_sites(block: &MirBlock) -> usize {
+    block
+        .instrs
+        .iter()
+        .map(|instruction| {
+            usize::from(matches!(
+                instruction,
+                MirInstr::CopyValue {
+                    constructor: Some(_),
+                    ..
+                } | MirInstr::MoveValue {
+                    constructor: Some(_),
+                    ..
+                }
+            )) + instruction_regions(instruction)
+                .into_iter()
+                .map(named_lifecycle_sites)
+                .sum::<usize>()
+        })
+        .sum()
 }
 
 /// Erase the lifetime-only markers of `block` and its regions, adding

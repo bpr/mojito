@@ -79,14 +79,14 @@ use mojito_mir::mir::visit::{
     MutTypeVisitor, ParamArgSite, ParamDeclSite, TySite, walk_function_mut,
 };
 use mojito_mir::mir::{
-    Const, ConstructionTypes, LoopLabel, MirBlock, MirDeclarations, MirFunction,
+    Const, ConstructionTypes, ConsumeJudge, LoopLabel, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirTerm, Proj, Raises, Reg,
     RegionFrame, RegisterTable, TypeConstructionError, construct_type_parameters,
-    defined_registers, dunder_method_call, for_each_register, fresh_register, instruction_regions,
-    instruction_regions_mut, instruction_subscript_call, instruction_subscript_call_mut,
-    loop_breaks_mut, loop_continues_mut, lower_copies_and_moves, member_receiver_ty,
-    name_constructors, operator_method, region_exit, with_removed_argument_forwards_erased,
-    without_removed_arguments,
+    defined_registers, dunder_method_call, for_each_register, forward_trivial_lifecycles,
+    fresh_register, instruction_regions, instruction_regions_mut, instruction_subscript_call,
+    instruction_subscript_call_mut, loop_breaks_mut, loop_continues_mut, lower_copies_and_moves,
+    lower_pointer_consumes, member_receiver_ty, name_constructors, operator_method, region_exit,
+    with_removed_argument_forwards_erased, without_removed_arguments,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Origin;
@@ -285,7 +285,10 @@ pub fn inline_calls(
 
 /// Name the constructor of every copy and move, and the destructor of
 /// every drop and storage destroy, of `function` after a splice, and lower
-/// each named one to its call.
+/// each named one to its call, a storage destroy's as `lower-lit` lowers
+/// it ([`lower_pointer_consumes`]); then make each copy and move that
+/// runs no code in any instance the value itself
+/// ([`forward_trivial_lifecycles`]).
 ///
 /// A splice binds a generic callee's parameters, so a lifecycle site of a
 /// symbolic type, which named none in the callee, has a concrete type in
@@ -295,7 +298,17 @@ pub fn inline_calls(
 fn name_spliced_lifecycles(function: &mut MirFunction, declarations: &MirDeclarations) {
     name_constructors(function, declarations);
     super::name_destructors(function, declarations);
+    lower_pointer_consumes(
+        function,
+        &ConsumeJudge {
+            register_passable: &|ty| declarations.register_passable(ty),
+            runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
+            instance: false,
+            lowered: function.is_lowered(),
+        },
+    );
     lower_copies_and_moves(function, &|name| declarations.function(name), true);
+    _ = forward_trivial_lifecycles(function, declarations);
 }
 
 /// How many times the pin counts each operation of a `comptime for`'s

@@ -184,14 +184,17 @@ pub(super) fn verify_instruction(
             destructor.as_deref(),
             errors,
         ),
-        MirInstr::Drop { reg, destructor } => verify_lifecycle_symbol(
-            &cx,
-            "drop",
-            function.reg_types.get(&reg.0),
-            Some("__deinit__"),
-            destructor.as_deref(),
-            errors,
-        ),
+        MirInstr::Drop { reg, destructor } => {
+            verify_lifecycle_symbol(
+                &cx,
+                "drop",
+                function.reg_types.get(&reg.0),
+                Some("__deinit__"),
+                destructor.as_deref(),
+                errors,
+            );
+            verify_called_member(&cx, "drop.reg", destructor.as_deref(), errors);
+        }
         MirInstr::DropPlace { place, destructor } => verify_lifecycle_symbol(
             &cx,
             "drop",
@@ -424,6 +427,30 @@ fn verify_register_move(
         constructor,
         errors,
     );
+    verify_called_member(cx, "value.move", constructor, errors);
+}
+
+/// A copy, move, or death in a lowered body names no member: drop
+/// elaboration, and the elaborator in an instance, made each one naming
+/// its member the call of it, as upstream's destructor and copy/move
+/// insertion leave the call. What stays is a site whose member only an
+/// instance decides, which names none until then. A body that is both
+/// forms at once ([`MirFunction::is_lowered_only`]) may be drop
+/// elaboration's input, whose sites name their member.
+fn verify_called_member(
+    cx: &InstrCx<'_>,
+    mnemonic: &str,
+    named: Option<&str>,
+    errors: &mut Vec<String>,
+) {
+    if let Some(named) = named
+        && cx.function.is_lowered_only()
+    {
+        errors.push(format!(
+            "{}: {mnemonic} in a lowered body names `{named}`, which drop elaboration calls",
+            cx.prefix
+        ));
+    }
 }
 
 fn verify_reference_instruction(
@@ -720,6 +747,7 @@ fn verify_value_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &m
                 constructor.as_deref(),
                 errors,
             );
+            verify_called_member(cx, "value.copy", constructor.as_deref(), errors);
         }
         MirInstr::DefVar {
             var,
@@ -877,6 +905,7 @@ fn verify_storage_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: 
                     destructor.as_deref(),
                     errors,
                 );
+                verify_called_member(cx, "pointer.destroy", destructor.as_deref(), errors);
             }
             match cx.reg_ty(*pointer).map(Ty::kind) {
                 Some(pointer_ty)

@@ -1273,9 +1273,9 @@ fn subscript_gap(
 }
 
 /// The op standing for the lifecycle-family `instruction`: a copy's or a
-/// move's one result typed by its register, and the member it runs a
-/// `kgen.func_symbol` of its declared signature
-/// ([`crate::mojito::lifecycle`]).
+/// move's one result typed by its register ([`crate::mojito::lifecycle`]).
+/// A site naming its member is refused, as MIR's verifier refuses it in a
+/// lowered body: drop elaboration called it.
 fn import_lifecycle_instruction(
     ctx: &mut Context,
     body: &mut BodyImport<'_, '_>,
@@ -1284,34 +1284,36 @@ fn import_lifecycle_instruction(
     let name = body.name;
     let (op, dest) = match instruction {
         MirInstr::CopyValue {
-            dest,
-            value,
-            constructor,
+            constructor: Some(member),
+            ..
+        }
+        | MirInstr::MoveValue {
+            constructor: Some(member),
+            ..
+        }
+        | MirInstr::Drop {
+            destructor: Some(member),
+            ..
         } => {
-            let constructor = body.member(ctx, constructor.as_ref())?;
+            return input_err_noloc!(
+                "a lifecycle site of `{name}` names `{member}`, which drop elaboration calls"
+            );
+        }
+        MirInstr::CopyValue { dest, value, .. } => {
             let ty = register_type(ctx, name, body.function, *dest)?;
             let value = body.operand(*value)?;
-            let op = ValueCopyOp::new(ctx, value, constructor, ty).get_operation();
+            let op = ValueCopyOp::new(ctx, value, ty).get_operation();
             (op, std::slice::from_ref(dest))
         }
-        MirInstr::MoveValue {
-            dest,
-            value,
-            constructor,
-        } => {
-            let constructor = body.member(ctx, constructor.as_ref())?;
+        MirInstr::MoveValue { dest, value, .. } => {
             let ty = register_type(ctx, name, body.function, *dest)?;
             let value = body.operand(*value)?;
-            let op = ValueMoveOp::new(ctx, value, constructor, ty).get_operation();
+            let op = ValueMoveOp::new(ctx, value, ty).get_operation();
             (op, std::slice::from_ref(dest))
         }
-        MirInstr::Drop { reg, destructor } => {
-            let destructor = body.member(ctx, destructor.as_ref())?;
+        MirInstr::Drop { reg, .. } => {
             let value = body.operand(*reg)?;
-            (
-                DropRegOp::new(ctx, value, destructor).get_operation(),
-                &[][..],
-            )
+            (DropRegOp::new(ctx, value).get_operation(), &[][..])
         }
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };

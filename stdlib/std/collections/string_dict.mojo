@@ -168,6 +168,7 @@ struct StringDict[V: Movable](
         while len(self.entries) > 0:
             var entry = self.entries.pop(0)
             entry^.reap_with(deinit_func)
+        self.entries^._unsafe_assume_destroyed_and_deallocate()
 
     def get(self, key: String) -> Optional[Self.V] where conforms_to(
         Self.V, Copyable

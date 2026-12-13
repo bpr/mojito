@@ -25,11 +25,16 @@
 //! A use naming none, a symbolic type's until the elaborator names its
 //! instance's, stays a use, which the backends copy or move by type. So
 //! does the read of a variadic collector a call spreads (`show(*args)`),
-//! which the elaborator expands into the pack's element places.
+//! which the elaborator expands into the pack's element places; once
+//! `lower-lit` makes a moved one a `value.move`, it is the call.
+//!
+//! A copy or move that runs no code in any instance of its type is the
+//! value itself ([`forward_trivial_lifecycles`]), as upstream's copy and
+//! move insertion leaves a trivially copyable or movable value.
 
 use super::{
-    FuncRef, MirBlock, MirFunction, MirFunctionDeclaration, MirInstr, MirPlace, Reg, UseMode,
-    VarId, addressed_operand, fresh_register, instruction_regions_mut,
+    FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirPlace,
+    Reg, UseMode, VarId, addressed_operand, fresh_register, instruction_regions_mut,
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
@@ -68,8 +73,99 @@ pub fn lower_copies_and_moves(
 /// the loaded register already holds, as upstream's elaborated trivial
 /// move is the value itself.
 pub fn forward_unnamed_moves(function: &mut MirFunction) {
+    _ = forward_where(function, &|instruction, _| {
+        matches!(
+            instruction,
+            MirInstr::MoveValue {
+                constructor: None,
+                ..
+            }
+        )
+    });
+}
+
+/// Erase every `value.copy` and `value.move` of `function` naming no
+/// constructor that runs no code in any instance of its type, regions
+/// included, reading its result as its operand.
+///
+/// Upstream's copy and move insertion leaves a trivially copyable or
+/// movable value itself, calling no member. A copy is the value where its
+/// type's copy runs no code ([`MirDeclarations::copy_runs_no_code`],
+/// upstream's `IsTriviallyCopyable`), decided only where the struct's row
+/// holds at its arguments, so a symbolic struct qualifies only when every
+/// instance does. A move is the value where no instance of its type names
+/// a `__moveinit__`: a type with no symbolic part, a struct whose member
+/// table records none, and compiler-private tuple, pack, `Variant`, or
+/// `!pop.array` storage, which moves by its bits in every instance. What
+/// stays is a copy or move of a type parameter's value, or of a type an
+/// instance decides, which the elaborator names per instance. Returns how
+/// many went.
+pub fn forward_trivial_lifecycles(
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+) -> usize {
+    forward_where(function, &|instruction, reg_types| match instruction {
+        MirInstr::CopyValue {
+            dest,
+            value,
+            constructor: None,
+        } => reg_types
+            .get(&dest.0)
+            .filter(|ty| reg_types.get(&value.0) == Some(*ty))
+            .is_some_and(|ty| declarations.copy_runs_no_code(ty)),
+        MirInstr::MoveValue {
+            dest,
+            value,
+            constructor: None,
+        } => reg_types
+            .get(&dest.0)
+            .filter(|ty| reg_types.get(&value.0) == Some(*ty))
+            .is_some_and(|ty| moves_by_bits_in_every_instance(ty, declarations)),
+        _ => false,
+    })
+}
+
+/// Erase each trivial `value.copy` of the instance `function`.
+///
+/// Each copy naming no constructor whose type's copy `copy_runs_no_code`
+/// judges to run no code, regions included, goes, its result read as its
+/// operand, as upstream's elaborated trivial copy is the value itself.
+/// Returns how many went.
+pub fn forward_trivial_copies(
+    function: &mut MirFunction,
+    copy_runs_no_code: &dyn Fn(&Ty) -> bool,
+) -> usize {
+    forward_where(function, &|instruction, reg_types| match instruction {
+        MirInstr::CopyValue {
+            dest,
+            value,
+            constructor: None,
+        } => reg_types
+            .get(&dest.0)
+            .filter(|ty| reg_types.get(&value.0) == Some(*ty))
+            .is_some_and(copy_runs_no_code),
+        _ => false,
+    })
+}
+
+/// Which copies and moves [`forward_where`] erases, judged with the
+/// body's register types.
+type Forwarded<'f> = dyn Fn(&MirInstr, &HashMap<u32, Ty>) -> bool + 'f;
+
+/// Erase each `value.copy` or `value.move` of `function` that `forwarded`
+/// holds of, regions included, reading its result as its operand, and
+/// return how many went.
+fn forward_where(function: &mut MirFunction, forwarded: &Forwarded<'_>) -> usize {
     let mut moved = HashMap::new();
-    erase_unnamed_moves(&mut function.body, &mut moved);
+    erase_forwarded(
+        &mut function.body,
+        &function.reg_types,
+        forwarded,
+        &mut moved,
+    );
+    if moved.is_empty() {
+        return 0;
+    }
     let operand = |mut reg: Reg| {
         while let Some(value) = moved.get(&reg.0) {
             reg = *value;
@@ -84,6 +180,7 @@ pub fn forward_unnamed_moves(function: &mut MirFunction) {
     for dest in moved.keys() {
         function.reg_types.remove(dest);
     }
+    moved.len()
 }
 
 fn lower_blocks(
@@ -401,7 +498,9 @@ fn constructor_argument(
 /// list of those types and the pack's visible binder to its `TypeList`
 /// ([`mojito_types::types::declared_pack_arguments`]), as its
 /// construction does; one restating a value parameter besides its pack
-/// takes none here. `None` when `ty` applies too few.
+/// takes none here. A pack struct spelled with its pack as one argument
+/// (`VariadicPack[mut, origin, Trait, owned, *Ts]`) binds each parameter
+/// to its argument in declared order. `None` when `ty` applies too few.
 fn restated_arguments(decls: &[ParamDecl], ty: &Ty) -> Option<Vec<TyArg>> {
     let variadic = |decl: &ParamDecl| {
         matches!(
@@ -410,7 +509,8 @@ fn restated_arguments(decls: &[ParamDecl], ty: &Ty) -> Option<Vec<TyArg>> {
         )
     };
     let (name, arguments) = ty.kind().as_non_simd_struct()?;
-    if decls.iter().any(variadic)
+    if mojito_types::types::binds_pack_elementwise(name)
+        && decls.iter().any(variadic)
         && !ParamDecl::argument_binders(decls)
             .all(|decl| variadic(decl) || matches!(decl, ParamDecl::Type { .. }))
     {
@@ -525,22 +625,40 @@ enum Lowered {
     Loaded(usize, VarId, MirInstr, MirInstr),
 }
 
-/// Take every `value.move` naming no constructor out of `block` and its
-/// regions, recording its result's operand in `moved`.
-fn erase_unnamed_moves(block: &mut MirBlock, moved: &mut HashMap<u32, Reg>) {
+/// Take every `value.copy` or `value.move` `forwarded` holds of out of
+/// `block` and its regions, recording its result's operand in `moved`.
+fn erase_forwarded(
+    block: &mut MirBlock,
+    reg_types: &HashMap<u32, Ty>,
+    forwarded: &Forwarded<'_>,
+    moved: &mut HashMap<u32, Reg>,
+) {
     block.instrs.retain_mut(|instruction| {
-        if let MirInstr::MoveValue {
-            dest,
-            value,
-            constructor: None,
-        } = instruction
+        if let MirInstr::CopyValue { dest, value, .. } | MirInstr::MoveValue { dest, value, .. } =
+            &*instruction
+            && forwarded(instruction, reg_types)
         {
             moved.insert(dest.0, *value);
             return false;
         }
         for region in instruction_regions_mut(instruction) {
-            erase_unnamed_moves(region, moved);
+            erase_forwarded(region, reg_types, forwarded, moved);
         }
         true
     });
+}
+
+/// Whether a move of a value of `ty` runs no `__moveinit__` in any
+/// instance ([`forward_trivial_lifecycles`]).
+fn moves_by_bits_in_every_instance(ty: &Ty, declarations: &MirDeclarations) -> bool {
+    match ty.kind() {
+        TyKind::Tuple(_)
+        | TyKind::RuntimePack(_)
+        | TyKind::Variant(_)
+        | TyKind::PopArray { .. } => true,
+        struct_ty if struct_ty.as_non_simd_struct().is_some() => {
+            declarations.struct_member(ty, "__moveinit__").is_none()
+        }
+        _ => !mojito_types::types::is_symbolic(ty),
+    }
 }

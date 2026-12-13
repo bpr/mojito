@@ -8,6 +8,23 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A drop of a value whose destructor is available only under a `where`
+  clause (`Optional.__deinit__`, `List.__deinit__`) stayed a `drop.reg`
+  naming its destructor until the elaborator, and a copy or move whose
+  type runs no code stayed a `value.copy` or `value.move`. Drop
+  elaboration now calls every named destructor, as upstream's destructor
+  insertion does, and `lower-lit` makes each trivial copy or move the
+  value, the elaborator an instance's trivial copy too; the verifier
+  refuses a named copy, move, or death in a lowered body, and the dialect
+  gaps `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg`
+  name no member. A destructor call now reads the dying value's arguments
+  for `remove-unused-params` as the drop did, so a synthesized
+  `__deinit__` no longer removes a parameter its field's destructor
+  reads. `Dict`, `Set`, and `StringDict`'s `deinit_with` free their entry
+  list through `List._unsafe_assume_destroyed_and_deallocate`, as the
+  pin's `List.deinit_with` does, rather than letting a list of linear
+  entries die (R3115).
+
 - A dialect module's `kgen.struct_create` of a nominal `!lit.struct`
   verified whatever operands it passed. The module verifier now resolves
   the `lit.struct_decl` the type names, as MIR's `verify_struct_creation`

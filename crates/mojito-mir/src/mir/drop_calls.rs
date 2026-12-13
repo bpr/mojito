@@ -29,21 +29,14 @@ use mojito_types::types::{Ty, TyKind};
 /// Lower every named drop of `function`, in its regions too, to a call of
 /// its destructor.
 ///
-/// A destructor `unconditional` does not hold of, one available only where
-/// a `where` clause holds, stays a drop for the elaborator to name per
-/// instance. `register_passable` judges a dying slot's or part's type,
-/// which decides whether the call takes it by address or as a value.
-pub fn lower_drops(
-    function: &mut MirFunction,
-    unconditional: &dyn Fn(&str) -> bool,
-    register_passable: &dyn Fn(&Ty) -> bool,
-) {
-    let judge = Judge {
-        unconditional,
-        register_passable,
-    };
+/// A destructor available only where a `where` clause holds is called
+/// too, as upstream's destructor insertion calls `__del__` whatever its
+/// clause: the elaborator checks the clause where it instantiates the
+/// callee. `register_passable` judges a dying slot's or part's type, which
+/// decides whether the call takes it by address or as a value.
+pub fn lower_drops(function: &mut MirFunction, register_passable: &dyn Fn(&Ty) -> bool) {
     let mut blocks = std::mem::take(&mut function.body);
-    lower_list(&mut blocks, &judge, function);
+    lower_list(&mut blocks, register_passable, function);
     function.body = blocks;
 }
 
@@ -68,21 +61,19 @@ pub fn upgrade_deinit_receivers(
     }
 }
 
-/// The predicates [`lower_drops`] lowers by.
-struct Judge<'p> {
-    unconditional: &'p dyn Fn(&str) -> bool,
-    register_passable: &'p dyn Fn(&Ty) -> bool,
-}
-
 /// Lower the named drops of the block list `list` and of its regions.
-fn lower_list(block: &mut MirBlock, judge: &Judge<'_>, function: &mut MirFunction) {
+fn lower_list(
+    block: &mut MirBlock,
+    register_passable: &dyn Fn(&Ty) -> bool,
+    function: &mut MirFunction,
+) {
     let instructions = std::mem::take(&mut block.instrs);
     block.instrs = Vec::with_capacity(instructions.len());
     for mut instruction in instructions {
         for region in instruction_regions_mut(&mut instruction) {
-            lower_list(region, judge, function);
+            lower_list(region, register_passable, function);
         }
-        match lowered(&instruction, judge, function) {
+        match lowered(&instruction, register_passable, function) {
             Some(lowered) => block.instrs.extend(lowered),
             None => block.instrs.push(instruction),
         }
@@ -93,7 +84,7 @@ fn lower_list(block: &mut MirBlock, judge: &Judge<'_>, function: &mut MirFunctio
 /// instruction.
 fn lowered(
     instruction: &MirInstr,
-    judge: &Judge<'_>,
+    register_passable: &dyn Fn(&Ty) -> bool,
     function: &mut MirFunction,
 ) -> Option<Vec<MirInstr>> {
     let (dying, destructor) = match instruction {
@@ -111,15 +102,12 @@ fn lowered(
         } => (Dying::Reg(*reg), destructor),
         _ => return None,
     };
-    if !(judge.unconditional)(destructor) {
-        return None;
-    }
     let (recv, load) = match dying {
         Dying::Reg(reg) => (reg, None),
         Dying::Var(var) => {
             let ty = function.var_tys.get(&var).cloned()?;
             let span = death_span(function, var);
-            if (judge.register_passable)(&ty) {
+            if register_passable(&ty) {
                 let recv = fresh_register(function, ty, span.as_ref());
                 let load = MirInstr::UseVar {
                     dest: recv,
@@ -136,7 +124,7 @@ fn lowered(
         Dying::Place(place) => {
             let ty = place.ty.clone()?;
             let span = death_span(function, place.root);
-            if (judge.register_passable)(&ty) {
+            if register_passable(&ty) {
                 let recv = fresh_register(function, ty, span.as_ref());
                 (recv, Some(MirInstr::take_place(recv, place.clone())))
             } else {

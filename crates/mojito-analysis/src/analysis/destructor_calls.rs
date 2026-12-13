@@ -14,8 +14,9 @@
 //! once its type is concrete. Every named drop, decided where drop
 //! elaboration placed it, then becomes the call upstream leaves
 //! (`mir::lower_drops`), the elaborator doing the same once it has named an
-//! instance's; one whose destructor is available only under a `where`
-//! clause waits for that.
+//! instance's. A destructor available only under a `where` clause is
+//! called too, as upstream calls `__del__` whatever its clause; the
+//! elaborator checks the clause where it instantiates the callee.
 
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::{
@@ -36,15 +37,7 @@ pub fn name_destructors(function: &mut MirFunction, declarations: &MirDeclaratio
         declarations,
     );
     name_teardown_destructors(function, declarations);
-    lower_drops(
-        function,
-        &|destructor| {
-            declarations
-                .function(destructor)
-                .is_none_or(|declaration| declaration.availability.is_empty())
-        },
-        &|ty| declarations.register_passable(ty),
-    );
+    lower_drops(function, &|ty| declarations.register_passable(ty));
 }
 
 fn name_in_blocks(

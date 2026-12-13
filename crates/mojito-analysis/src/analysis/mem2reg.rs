@@ -32,7 +32,7 @@ use mojito_mir::mir::{
     loop_continues_mut, match_nexts_mut, region_exit, replace_register_reads, resolve_replacements,
     store_owned_in_memory_operands, try_raises_mut,
 };
-use mojito_types::types::Ty;
+use mojito_types::types::{Ty, ref_pack_pointers};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -115,6 +115,7 @@ pub fn mem_2_reg(_name: &str, function: &mut MirFunction, _declarations: &MirDec
     let mut blocks = std::mem::take(&mut function.body);
     let mut promoter = Promoter {
         var_tys: &types,
+        reg_types: &function.reg_types,
         slots: &promoted,
         mention: &mention,
         replaced: HashMap::new(),
@@ -230,6 +231,8 @@ struct Frame {
 struct Promoter<'a> {
     /// Each location's type.
     var_tys: &'a HashMap<Location, Ty>,
+    /// The body's register types.
+    reg_types: &'a HashMap<u32, Ty>,
     slots: &'a BTreeSet<Location>,
     /// The location an instruction mentions as a promotable use, and how.
     mention: &'a dyn Fn(&MirInstr) -> Option<(Location, Mention)>,
@@ -287,6 +290,23 @@ impl Promoter<'_> {
                     Mention::Declare => self.bind(var, None),
                     Mention::Read { dest } => {
                         let value = self.current_or_undef(var, &mut out);
+                        // A reference pack's slot read at the `!kgen.struct`
+                        // of pointers it lowers to (a discharged
+                        // `get_as_kgen_pack` rebind) is a copy at that type.
+                        if self
+                            .var_tys
+                            .get(&var)
+                            .and_then(ref_pack_pointers)
+                            .is_some_and(|pointers| self.reg_types.get(&dest.0) == Some(&pointers))
+                        {
+                            out.push(MirInstr::CopyValue {
+                                dest,
+                                value,
+                                constructor: None,
+                            });
+                            self.erased += 1;
+                            continue;
+                        }
                         self.replaced.insert(dest.0, value);
                     }
                 }

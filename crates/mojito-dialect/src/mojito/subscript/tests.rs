@@ -183,7 +183,8 @@ fn subscripts(defined: &[(u32, Ty)], instrs: Vec<MirInstr>) -> MirProgram {
 /// Every subscript and storage-destroy form: reads through an accessor
 /// (one with every field of the checked call set) and through an
 /// intrinsic, a multi-index read, stores with the value last and before
-/// its index, and destroys with and without a destructor.
+/// its index, and destroys naming no destructor, as drop elaboration
+/// leaves them (it calls a destroy's named destructor).
 fn every_form() -> MirProgram {
     let mut by_reference = accessor("S.__getitem__$ref", 1, Ty::new(TyKind::Ref(reference())));
     by_reference.reference_result = Some(reference());
@@ -213,7 +214,7 @@ fn every_form() -> MirProgram {
             multi(7, accessor("S.__getitem__", 1, Ty::int())),
             set(None),
             set(Some(0)),
-            destroy(8, Some("I.__deinit__")),
+            destroy(8, None),
             destroy(9, None),
         ],
     )

@@ -1864,6 +1864,36 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
                 }
                 true
             }
+            // A call of the destructor the dying value's member table
+            // records, which a drop lowers to, reads as the drop did: the
+            // value's arguments at the struct parameters the destructor
+            // kept.
+            MirInstr::Call {
+                func,
+                args,
+                raises,
+                param_arg_regs,
+                instantiated_args,
+                ..
+            } if let Some(dying) = args
+                .first()
+                .and_then(register)
+                .map(crate::mir::receiver_value_ty)
+                .filter(|dying| {
+                    declarations.struct_member(dying, "__deinit__") == Some(&*func.0)
+                }) =>
+            {
+                let parts = (raises, param_arg_regs, instantiated_args);
+                if !self.member_call(declarations, &func.0, Some(dying), &parts, |own| {
+                    own.is_empty() || instantiated_args.len() >= own.len()
+                }) {
+                    if let Some(reads) = self.member_reads(dying, "__deinit__") {
+                        self.visit(&reads);
+                    }
+                    self.visit(&parts);
+                }
+                true
+            }
             MirInstr::MethodCall {
                 resolved: Some(callee),
                 raises,

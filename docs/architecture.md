@@ -7571,8 +7571,16 @@ operand (`memConsume`), the shape `x.f^.finish()` lowers to. This covers
 a synthesized or written destructor's field ends, a `deinit self`'s
 remaining fields, a store's overwritten field, through a `mut self` too,
 and a whole value a store through a reference replaces. A destructor
-available only under a `where` clause stays a drop before elaboration, for
-the elaborator to name per instance (R302). A drop still naming no
+available only under a `where` clause is called too, as upstream's
+destructor insertion calls `__del__` whatever its clause: the elaborator
+checks the clause where it instantiates the callee, and the call reads
+the dying value's arguments at the destructor's kept parameters for
+`remove-unused-params`, as the drop did (`param_uses.rs`,
+`member_instruction`). So after drop elaboration no drop names its
+destructor; the verifier refuses a named `drop.reg`, `value.copy`,
+`value.move`, or `pointer.destroy` in a lowered body
+(`verify_called_member`), and `lower-lit` calls a named drop a body read
+from text still holds before its memory lowering. A drop still naming no
 destructor once the elaborator has named an instance's is the drop of a
 value whose type has no `__deinit__` of its own, and the elaborator writes
 it as the named drops of its parts (`mir::expand_by_type_drops`,
@@ -7755,7 +7763,20 @@ symbolic type or one naming its constructor), becomes the call alone
 over its register, which the `deinit` argument owns, and the elaborator
 reads a `value.move` an instance names no `__moveinit__` for as its
 register, a move by bits (`mir::forward_unnamed_moves`), so concrete MIR
-holds none; a `value.copy` becomes
+holds none. A copy or move that runs no code in any instance is the value
+itself, as upstream's copy and move insertion leaves a trivially copyable
+or movable value (`mir::forward_trivial_lifecycles`, run at the end of
+`lower-lit`, after it calls each copy or move its memory lowering made
+naming a constructor, and after an `inline-parametric` splice): a copy
+whose type's copy runs no code (`IsTriviallyCopyable` holding at its
+arguments), and a move of a type no instance of which names a
+`__moveinit__` (a type with no symbolic part, a struct whose member table
+records none, and compiler-private tuple, pack, `Variant`, or
+`!pop.array` storage). The elaborator forwards an instance's trivially
+copyable copy too (`mir::forward_trivial_copies`). What stays a
+`value.copy`, `value.move`, or `drop.reg` naming no member is a site of a
+type only an instance decides, where upstream calls the bound's witness;
+a `value.copy` becomes
 the call alone over its register, or, where its block read the register
 through a reference with nothing written since, over that reference, or,
 where its block loaded the register from a place with nothing written

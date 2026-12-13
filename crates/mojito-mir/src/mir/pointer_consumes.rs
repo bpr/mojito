@@ -15,9 +15,10 @@
 //! `lower-lit` runs this on each body after drop elaboration, which reads
 //! both ops, as upstream's lifetime check reads the consume. A destroy it
 //! cannot decide there, of a symbolic element whose destructor the
-//! elaborator names per instance or whose destructor is available only
-//! under a `where` clause, stays for the elaborator, which runs this again
-//! on each instance once it has named the destructor.
+//! elaborator names per instance, stays for the elaborator, which runs this
+//! again on each instance once it has named the destructor. A destructor
+//! available only under a `where` clause is called like any other: the
+//! elaborator checks the clause where it instantiates the callee.
 
 use super::{Const, FuncRef, MirBlock, MirFunction, MirInstr, Reg, fresh_register};
 use mojito_types::origin::{Mutability, Origin, RefTy};
@@ -28,9 +29,6 @@ use std::collections::HashSet;
 /// What [`lower_pointer_consumes`] judges a destroy's element and
 /// destructor by.
 pub struct ConsumeJudge<'p> {
-    /// Whether the named destructor is available unconditionally, not
-    /// only where a `where` clause holds.
-    pub unconditional: &'p dyn Fn(&str) -> bool,
     /// Whether a value of the type is passed in registers.
     pub register_passable: &'p dyn Fn(&Ty) -> bool,
     /// Whether destroying a value of the type runs no code.
@@ -136,7 +134,7 @@ fn lowered_consume(
         );
     };
     let register_passable = (judge.register_passable)(element);
-    match destructor.filter(|destructor| (judge.unconditional)(destructor)) {
+    match destructor {
         Some(destructor) => {
             let (reference, convert) = untracked_reference(function, pointer, element, dest)?;
             let mut lowered: Vec<MirInstr> = convert.into_iter().collect();

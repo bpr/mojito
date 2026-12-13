@@ -567,6 +567,11 @@ struct List[T: AnyType](
                 i
             ).unsafe_deinit_pointee_with(deinit_func)
             i += 1
+        self^._unsafe_assume_destroyed_and_deallocate()
+
+    # Frees the buffer of a list whose elements are already destroyed,
+    # running no element's destructor, as upstream's member does.
+    def _unsafe_assume_destroyed_and_deallocate(deinit self):
         dealloc(self._storage^)
 
     def reverse(mut self) where conforms_to(Self.T, Movable):

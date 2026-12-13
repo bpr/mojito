@@ -189,6 +189,7 @@ struct Set[
     def deinit_with[F: def(var Self.T)](deinit self, deinit_func: F, /):
         while len(self.items) > 0:
             deinit_func(self.items.pop(0))
+        self.items^._unsafe_assume_destroyed_and_deallocate()
 
     # Consume the set for its element list.
     def _take_items(deinit self) -> List[Self.T]:

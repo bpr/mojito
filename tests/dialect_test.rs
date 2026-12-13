@@ -311,8 +311,9 @@ fn a_programs_scalar_ops_round_trip() {
 }
 
 /// A program's copies, moves, and drops round-trip through the `mojito`
-/// lifecycle gaps: each with and without the member it runs, and a move
-/// into a register whose type keeps an inlined callee's origin (R3094).
+/// lifecycle gaps, each a site whose member only an instance decides, as
+/// drop elaboration leaves no named one, and the program holds no named
+/// one.
 #[test]
 fn a_programs_lifecycle_ops_round_trip() {
     use mojito::dialect::inventory::registered_part;
@@ -357,12 +358,11 @@ fn a_programs_lifecycle_ops_round_trip() {
     for form in [
         ("value.copy", false),
         ("value.move", false),
-        ("value.move", true),
         ("drop.reg", false),
-        ("drop.reg", true),
     ] {
         assert!(forms.contains(&form), "{form:?}");
     }
+    assert!(forms.iter().all(|(_, named)| !named), "{forms:?}");
 }
 
 /// With the lifecycle ops, a program whose bodies copy and drop values

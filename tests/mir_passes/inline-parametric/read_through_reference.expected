@@ -15,16 +15,15 @@
         return_type: present(None),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Pt, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Pt, arguments: [] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Pt, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Pt, arguments: [] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 193, end: 199, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 193, end: 199, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
         blocks: [
           bb0 {
             instructions: [
               kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
               pop.load { dest: %r0, pointer: %r4 },
-              value.copy { dest: %r1, value: %r0 },
               kgen.struct.gep { dest: %r5, container: %r2, index: 0 },
-              pop.store { value: %r1, pointer: %r5 }
+              pop.store { value: %r0, pointer: %r5 }
             ],
             terminator: return { value: absent }
           }

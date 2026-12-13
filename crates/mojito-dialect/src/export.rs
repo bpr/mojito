@@ -126,7 +126,7 @@ use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_posit
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::construct::{OptionalElement, TypeConstructExprOp, TypeConstructOp};
 use crate::mojito::foreign::none_result;
-use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp, lifecycle_member};
+use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
 use crate::mojito::subscript::{
@@ -1255,32 +1255,21 @@ impl BodyExport<'_> {
         if !copy && !moved && !Operation::is_op::<DropRegOp>(op, ctx) {
             return Ok(None);
         }
-        let member = match lifecycle_member(ctx, op) {
-            Some(member) if !member.arguments.is_empty() => {
-                return input_err_noloc!(
-                    "a `{}` of `{}` names `{}` with compile-time arguments",
-                    Operation::get_opid(op, ctx),
-                    self.name,
-                    member.symbol
-                );
-            }
-            member => member.map(|member| SymbolRef::new(member.symbol)),
-        };
         let operands = self.operands(op)?;
         Ok(Some(match (operands.as_slice(), results) {
             ([value], [dest]) if copy => MirInstr::CopyValue {
                 dest: *dest,
                 value: *value,
-                constructor: member,
+                constructor: None,
             },
             ([value], [dest]) if moved => MirInstr::MoveValue {
                 dest: *dest,
                 value: *value,
-                constructor: member,
+                constructor: None,
             },
             ([reg], []) if !copy && !moved => MirInstr::Drop {
                 reg: *reg,
-                destructor: member,
+                destructor: None,
             },
             _ => {
                 return input_err_noloc!(

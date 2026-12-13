@@ -1357,7 +1357,7 @@ impl<'a> Specializer<'a> {
         // A copy of `Variant` storage naming no constructor copies its
         // payload by the constructor each alternative names.
         self.expand_by_type_copies(&key.template, &mut function)?;
-        mojito_mir::mir::lower_drops(&mut function, &|_| true, &|ty| {
+        mojito_mir::mir::lower_drops(&mut function, &|ty| {
             self.source.declarations.register_passable(ty)
         });
         mojito_mir::mir::lower_copies_and_moves(
@@ -1371,6 +1371,10 @@ impl<'a> Specializer<'a> {
         // A register move whose type names no `__moveinit__` moves its
         // bits.
         mojito_mir::mir::forward_unnamed_moves(&mut function);
+        // A copy whose type's copy runs no code is the value itself.
+        mojito_mir::mir::forward_trivial_copies(&mut function, &|ty| {
+            self.instance_copy_runs_no_code(ty)
+        });
         // A lowered body's instance is lowered MIR, which holds no slot.
         if self.lowered_body && !function.is_lowered() {
             return Err(self.error(
@@ -4900,7 +4904,6 @@ impl<'a> Specializer<'a> {
         mojito_mir::mir::lower_pointer_consumes(
             function,
             &mojito_mir::mir::ConsumeJudge {
-                unconditional: &|_| true,
                 register_passable: &|ty| self.source.declarations.register_passable(ty),
                 // A struct element names its `__deinit__` by now when it
                 // has one.
@@ -4912,6 +4915,28 @@ impl<'a> Specializer<'a> {
                 lowered: self.lowered_body,
             },
         );
+    }
+
+    /// Whether copying a value of the instance type `ty` runs no code: as
+    /// the source declarations answer
+    /// ([`mojito_mir::mir::MirDeclarations::copy_runs_no_code`]), or, for a
+    /// struct instance, as its laid-out declaration's `IsTriviallyCopyable`
+    /// row holds.
+    fn instance_copy_runs_no_code(&self, ty: &Ty) -> bool {
+        self.source.declarations.copy_runs_no_code(ty)
+            || ty
+                .kind()
+                .as_non_simd_struct()
+                .and_then(|(name, _)| self.output_struct_positions.get(name.as_str()))
+                .is_some_and(|&position| {
+                    self.output_structs[position]
+                        .conformances
+                        .iter()
+                        .any(|row| {
+                            row.trait_name == "IsTriviallyCopyable"
+                                && row.conditions == [GenericConstraint::Bool(true)]
+                        })
+                })
     }
 
     /// Write every drop of `function`, an instance of `owner`, that names no

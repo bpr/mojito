@@ -529,6 +529,7 @@ struct Dict[
         while len(self.entries) > 0:
             var entry = self.entries.pop(0)
             entry^.reap_with(deinit_func)
+        self.entries^._unsafe_assume_destroyed_and_deallocate()
 
     @inline(.always)
     def get(self, key: Self.K) -> Optional[Self.V] where conforms_to(Self.V, Copyable):

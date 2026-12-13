@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3123**.
+Next free ID: **R3125**.
 
 ## Ordered Work
 
@@ -13280,14 +13280,12 @@ follow-ups the landed producer stages filed come last.
     in 229 access an element unlike their value's Pliron type
     (`dialect_census --calls`, "alike as LowerLIT lowers them"). Every
     sampled difference is an origin argument.
-  - Probe: 1 `value.copy` and 21 `value.move`s in 10 fixtures copy or
-    move into a register whose type holds an origin binder the source's
-    does not (`dialect_census --calls`, "Lifecycle forms", "at another
-    type"): a `StringSpan` of `Local(379)` into one of `Binder(5)`, and
-    `VariadicPack`s of an untracked origin into ones of
-    `Binder(131072)` (`assets/ok/tstring_template_served.mojo`). The
-    lifecycle ops compare them as `accessible_as` does
-    (`crates/mojito-dialect/src/mojito/lifecycle.rs`).
+  - Probe: 1 copy and 21 moves in 10 fixtures copy or move into a
+    register whose type holds an origin binder the source's does not: a
+    `StringSpan` of `Local(379)` into one of `Binder(5)`, and
+    `VariadicPack`s of an untracked origin into ones of `Binder(131072)`
+    (`assets/ok/tstring_template_served.mojo`). Since R3115 they are
+    calls of the constructor (or the value) into the same registers.
   - Lever: find the pass that types these allocations (a splice in
     `inline_parametric/splice.rs`, or a temporary it synthesizes), and
     substitute the call's origin arguments into their types.
@@ -13398,24 +13396,54 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3115 A copy, move, or death stays a MIR instruction naming its
-  member until the elaborator calls the member**
+- [ ] **R3123 A copy, move, or death of a value whose type only an
+  instance decides stays a MIR instruction, where upstream calls the
+  bound's witness**
 
-  Upstream's destructor insertion leaves a copy as the value or a
-  `kgen.call` of `__copyinit__`, a move as a call of `__moveinit__`, and a
-  death as a call of `__deinit__`. MIR keeps `value.copy`, `value.move`,
-  and `drop.reg`, and the elaborator calls the member per instance. The
-  dialect carries them as the gaps `mojito.value_copy`,
-  `mojito.value_move`, and `mojito.drop_reg` (`docs/notes/hlcf-dialect.md`,
-  §Lifecycle).
-  - Probe: the census counts 1,013 `value.copy`, 669 `value.move`, and
-    1,482 `drop.reg` sites (`dialect_census`).
-  - Lever: emit the call, or the value, where drop elaboration emits the
-    instruction today, for every instance the elaborator would resolve the
-    same way, and delete the three gap ops.
-  - Found writing the internals book (2026-12-13).
+  Drop elaboration calls every member a copy, move, or death names, and
+  makes one that runs no code in any instance the value (R3115). What
+  stays is a `value.copy`, `value.move`, or `drop.reg` naming no member,
+  of a type parameter's value (`T`, `Ts[i]`, an associated type) or of a
+  type an application decides, which the elaborator names and calls per
+  instance. Upstream calls `Copyable.__copyinit__`,
+  `Movable.__moveinit__`, or `Deinitable.__deinit__` through the bound's
+  witness (`kgen.call_param` over `#kgen.get_witness`). The dialect
+  carries them as `mojito.value_copy`, `mojito.value_move`, and
+  `mojito.drop_reg` (`docs/notes/hlcf-dialect.md`, §Lifecycle).
+  - Probe: 278 `value.copy`s in 149 fixtures, 398 `value.move`s in 199,
+    and 9 `drop.reg`s in 8, in the own bodies of `assets/ok` and
+    `benchmarks/compile` (`CompiledProgram::elaborated_mir`).
+  - Probe: 103 of the moves are of a type an application decides
+    (`type_sequence[Bool, Int]` in
+    `assets/ok/always_inline_nodebug_collectors.mojo`), and 3 of a
+    conditional type (`Int if 0 < n else Float64`).
+  - Probe: the std package's bodies hold 14 such copies, 85 moves, and
+    18 drops.
+  - Lever: emit the witness call, as R3087 does for a method call through
+    a bound, and delete the three gap ops.
+  - Found landing R3115 (2026-12-13).
+  - Depends on R3087.
+  - Model: Fable, Not Planned.
+- [ ] **R3124 A copy of compiler-private tuple or `Variant` storage whose
+  copy runs code stays a `value.copy`, where upstream calls the storage's
+  copy initializer**
+
+  Upstream copies `Tuple`'s storage through its synthesized
+  `__copyinit__` and `Variant`'s through
+  `_DefaultVariantStorage.__init__(copy=)`. MIR keeps an unnamed
+  `value.copy` of the storage. The elaborator expands only a `Variant`
+  storage copy (`expand_by_type_copies`), so a tuple storage copy of
+  elements whose copy runs code reaches the VM as a bit copy.
+  - Probe: 24 `value.copy`s in 20 fixtures' own bodies (3 of concrete
+    tuple storage, 1 of concrete `Variant` storage, 19 of symbolic tuple
+    storage, 1 of symbolic `Variant` storage), and 10 in the std
+    package's bodies.
+  - Lever: write a tuple storage copy as the element copies, as
+    `expand_by_type_copies` writes a `Variant`'s, or call the storage's
+    copy initializer where the type has one.
+  - Found landing R3115 (2026-12-13).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3116 A subscript stays a MIR instruction carrying its checked
   call, where upstream calls the accessor**

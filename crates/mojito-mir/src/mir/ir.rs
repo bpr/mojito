@@ -2190,7 +2190,11 @@ pub enum MirInstr {
     /// Keeping the operation explicit prevents the VM from guessing whether a
     /// handle read is a borrow, a forwarding read, or a lifecycle copy.
     /// `constructor` names the `__copyinit__` the copy runs, as on
-    /// [`MirInstr::UseVar`].
+    /// [`MirInstr::UseVar`]. A lowered body holds no named one, as drop
+    /// elaboration and `lower-lit` call the constructor, and none whose
+    /// type's copy runs no code, which is the value itself
+    /// ([`crate::mir::forward_trivial_lifecycles`]): only a copy of a type
+    /// an instance decides stays, for the elaborator.
     CopyValue {
         dest: Reg,
         value: Reg,
@@ -2201,8 +2205,10 @@ pub enum MirInstr {
     /// insertion leaves a move a call of its type's `__moveinit__` (through
     /// its witness for a parameter type). Only a body `lower-memory`
     /// lowered before the elaborator holds one, for a `var.use move` of a
-    /// symbolic type or one naming a constructor it could not call: the
-    /// elaborator names each instance's constructor and calls it
+    /// symbolic type: `lower-lit` calls a named one and makes one no
+    /// instance of whose type names a `__moveinit__` the value itself
+    /// ([`crate::mir::forward_trivial_lifecycles`]), and the elaborator
+    /// names each remaining instance's constructor and calls it
     /// ([`crate::mir::lower_copies_and_moves`]), or, naming none, reads
     /// `dest` as `value`, a move by bits. Concrete MIR holds none.
     MoveValue {
@@ -3230,8 +3236,9 @@ pub enum MirInstr {
     /// drop elaboration's death of an owned register that no instruction
     /// consumes. `destructor` names the `__deinit__` the drop runs, as on
     /// [`MirInstr::DropVar`]; `lower_drops` rewrites a named one into that
-    /// call on `reg`, so a backend sees only an unnamed one, whose value's
-    /// fields are dropped by their types.
+    /// call on `reg`, so no lowered body holds a named one: what stays is
+    /// the death of a value whose type only an instance decides, which the
+    /// elaborator names and calls, or drops by its fields' types.
     Drop {
         reg: Reg,
         destructor: Option<SymbolRef>,
@@ -3243,7 +3250,9 @@ pub enum MirInstr {
     /// template member in a parametric body, its instance in concrete MIR.
     /// `None` when the value's type has no destructor of its own; such a
     /// value's fields are dropped by their types, in reverse order. A no-op
-    /// for values without anything to destroy.
+    /// for values without anything to destroy. Drop elaboration lowers a
+    /// named one to its destructor's call (`lower_drops`), so a named drop
+    /// does not outlive it.
     DropVar {
         var: VarId,
         destructor: Option<SymbolRef>,

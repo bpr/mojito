@@ -60,7 +60,7 @@
               pop.store { value: %r2, pointer: %r8 },
               pointer.convert { dest: %r9, value: %r8 },
               const { dest: %r10, value: int(0) },
-              pointer.destroy { dest: %r11, pointer: %r9, index: %r10, element: struct_type { name: S, arguments: [] }, destructor: "S.__deinit__" }
+              call { dest: %r11, func: "S.__deinit__", raises: absent, args: [%r9], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }
           }

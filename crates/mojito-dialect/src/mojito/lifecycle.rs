@@ -1,23 +1,25 @@
 //! Gaps of the lifecycle ops: MIR's copies, moves, and drops of a
-//! register.
+//! register whose member only an instance decides.
 //!
 //! Upstream's destructor insertion leaves none of them as an op: a copy is
 //! the value itself or a `kgen.call` of its type's `__copyinit__`, a move a
 //! call of its `__moveinit__` (or the value, moved by bits), and a death a
-//! call of its `__deinit__`. MIR keeps each as an instruction naming the
-//! member it runs, which the elaborator calls per instance, so the dialect
-//! does too:
+//! call of its `__deinit__`, through the bound's witness for a type
+//! parameter's value. Drop elaboration leaves MIR the same: each site
+//! naming its member is the member's call, and each that runs no code in
+//! any instance the value. What MIR keeps is a site of a type only an
+//! instance decides (a type parameter's value), naming no member, which
+//! the elaborator names and calls per instance, where upstream calls the
+//! witness. The dialect carries those:
 //!
 //! - `mojito.value_copy` ([`ValueCopyOp`]) is MIR's `value.copy`;
 //! - `mojito.value_move` ([`ValueMoveOp`]) is MIR's `value.move`;
 //! - `mojito.drop_reg` ([`DropRegOp`]) is MIR's `drop.reg`.
 //!
-//! The member an op runs is its `callee`, a `kgen.func_symbol` as a
-//! `kgen.call`'s is, absent when the value's type has none. The module
-//! verifier ([`crate::kgen::call::verify_symbol_uses`]) checks that the
-//! module defines or links it; whether it is the member the type records
-//! is MIR's verifier's (`verify_lifecycle_symbol`), as MIR's declarations
-//! decide it.
+//! None of them names a member: one carrying a `callee` is refused, as
+//! MIR's verifier refuses a named site in a lowered body. A
+//! `mojito.pointer_destroy` still names its destructor
+//! ([`pointer_destroy_member`]).
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
@@ -47,7 +49,7 @@ use crate::pop::memory::accessible_as;
 use crate::types::export_type;
 
 /// `mojito.value_copy`: an owned copy of its operand, running the
-/// `__copyinit__` its `callee` names, if any.
+/// `__copyinit__` its instance's type decides.
 #[pliron_op(
     name = "mojito.value_copy",
     format,
@@ -62,27 +64,14 @@ use crate::types::export_type;
 pub struct ValueCopyOp;
 
 impl ValueCopyOp {
-    /// A copy of `value`, typed `result`, running `constructor`.
-    pub fn new(
-        ctx: &mut Context,
-        value: Value,
-        constructor: Option<FuncSymbolAttr>,
-        result: TypeHandle,
-    ) -> Self {
-        let op: Self = new_op(ctx, vec![result], vec![value], 0);
-        set_member(ctx, op.get_operation(), constructor);
-        op
+    /// A copy of `value`, typed `result`.
+    pub fn new(ctx: &mut Context, value: Value, result: TypeHandle) -> Self {
+        new_op(ctx, vec![result], vec![value], 0)
     }
 
-    /// The `__copyinit__` the copy runs.
-    pub fn constructor(&self, ctx: &Context) -> Option<FuncSymbolAttr> {
-        member(ctx, self.get_operation())
-    }
-
-    /// What the copy may do, by MIR's `value.copy` core row: it reads, and
-    /// calls besides when it names its constructor.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        member_effects("value.copy", self.constructor(ctx).is_some())
+    /// What the copy may do, by MIR's `value.copy` core row: it reads.
+    pub fn effects(&self, _ctx: &Context) -> Effects {
+        row_effects("value.copy")
     }
 }
 
@@ -93,14 +82,13 @@ impl SideEffects for ValueCopyOp {
     }
 }
 
-/// VC1 and VC2: the named member is a `kgen.func_symbol` binding no
-/// compile-time arguments, and the copy is of its result's type as
+/// VC1 and VC2: the copy names no member, and it is of its result's type as
 /// `LowerLIT` lowers both ([`accessible_as`]), or, as `mem-2-reg` reads a
 /// reference pack's slot, a `!lit.ref_pack` copied at the `!kgen.struct`
 /// of pointers it lowers to.
 impl Verify for ValueCopyOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        verify_member(ctx, self.get_operation())?;
+        verify_unnamed(ctx, self.get_operation())?;
         let found = self.get_operand(ctx).get_type(ctx);
         let result = self.result_type(ctx);
         if !accessible_as(ctx, found, result) && !pack_pointers(ctx, found, result) {
@@ -116,7 +104,7 @@ impl Verify for ValueCopyOp {
 }
 
 /// `mojito.value_move`: its operand, moved into its result, running the
-/// `__moveinit__` its `callee` names, if any; a move by bits otherwise.
+/// `__moveinit__` its instance's type decides, or by bits.
 #[pliron_op(
     name = "mojito.value_move",
     format,
@@ -131,27 +119,15 @@ impl Verify for ValueCopyOp {
 pub struct ValueMoveOp;
 
 impl ValueMoveOp {
-    /// `value` moved into a result typed `result`, running `constructor`.
-    pub fn new(
-        ctx: &mut Context,
-        value: Value,
-        constructor: Option<FuncSymbolAttr>,
-        result: TypeHandle,
-    ) -> Self {
-        let op: Self = new_op(ctx, vec![result], vec![value], 0);
-        set_member(ctx, op.get_operation(), constructor);
-        op
-    }
-
-    /// The `__moveinit__` the move runs.
-    pub fn constructor(&self, ctx: &Context) -> Option<FuncSymbolAttr> {
-        member(ctx, self.get_operation())
+    /// `value` moved into a result typed `result`.
+    pub fn new(ctx: &mut Context, value: Value, result: TypeHandle) -> Self {
+        new_op(ctx, vec![result], vec![value], 0)
     }
 
     /// What the move may do: MIR's `value.move` has no core row, as
     /// concrete MIR holds none, so it may do anything.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        member_effects("value.move", self.constructor(ctx).is_some())
+    pub fn effects(&self, _ctx: &Context) -> Effects {
+        row_effects("value.move")
     }
 }
 
@@ -162,13 +138,12 @@ impl SideEffects for ValueMoveOp {
     }
 }
 
-/// VM1 and VM2: the named member is a `kgen.func_symbol` binding no
-/// compile-time arguments, and the move is of its result's type as
+/// VM1 and VM2: the move names no member, and it is of its result's type as
 /// `LowerLIT` lowers both ([`accessible_as`]): upstream's lowered types
 /// hold no origins, and MIR's keep them (R3094).
 impl Verify for ValueMoveOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        verify_member(ctx, self.get_operation())?;
+        verify_unnamed(ctx, self.get_operation())?;
         let found = self.get_operand(ctx).get_type(ctx);
         let result = self.result_type(ctx);
         if !accessible_as(ctx, found, result) {
@@ -184,8 +159,8 @@ impl Verify for ValueMoveOp {
 }
 
 /// `mojito.drop_reg`: the death of the owned value its operand holds,
-/// running the `__deinit__` its `callee` names, if any; its fields are
-/// dropped by their types otherwise.
+/// running the `__deinit__` its instance's type decides, or dropping its
+/// fields by their types.
 #[pliron_op(
     name = "mojito.drop_reg",
     format,
@@ -199,23 +174,16 @@ impl Verify for ValueMoveOp {
 pub struct DropRegOp;
 
 impl DropRegOp {
-    /// The death of `value`, running `destructor`.
-    pub fn new(ctx: &mut Context, value: Value, destructor: Option<FuncSymbolAttr>) -> Self {
-        let op: Self = new_op(ctx, Vec::new(), vec![value], 0);
-        set_member(ctx, op.get_operation(), destructor);
-        op
-    }
-
-    /// The `__deinit__` the drop runs.
-    pub fn destructor(&self, ctx: &Context) -> Option<FuncSymbolAttr> {
-        member(ctx, self.get_operation())
+    /// The death of `value`.
+    pub fn new(ctx: &mut Context, value: Value) -> Self {
+        new_op(ctx, Vec::new(), vec![value], 0)
     }
 
     /// What the drop may do: MIR's `drop.reg` has no core row, as
     /// `lower_drops` leaves a backend only an unnamed one, so it may do
     /// anything.
-    pub fn effects(&self, ctx: &Context) -> Effects {
-        member_effects("drop.reg", self.destructor(ctx).is_some())
+    pub fn effects(&self, _ctx: &Context) -> Effects {
+        row_effects("drop.reg")
     }
 }
 
@@ -226,25 +194,22 @@ impl SideEffects for DropRegOp {
     }
 }
 
-/// DR1: the named member is a `kgen.func_symbol` binding no compile-time
-/// arguments.
+/// DR1: the drop names no member.
 impl Verify for DropRegOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        verify_member(ctx, self.get_operation())
+        verify_unnamed(ctx, self.get_operation())
     }
 }
 
-/// The member `op` runs when it is a lifecycle op, or a
-/// `mojito.pointer_destroy`, naming one.
-pub fn lifecycle_member(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
-    let lifecycle = Operation::is_op::<ValueCopyOp>(op, ctx)
-        || Operation::is_op::<ValueMoveOp>(op, ctx)
-        || Operation::is_op::<DropRegOp>(op, ctx)
-        || Operation::is_op::<PointerDestroyOp>(op, ctx);
-    lifecycle.then(|| member(ctx, op)).flatten()
+/// The destructor `op` runs when it is a `mojito.pointer_destroy` naming
+/// one.
+pub fn pointer_destroy_member(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
+    Operation::is_op::<PointerDestroyOp>(op, ctx)
+        .then(|| member(ctx, op))
+        .flatten()
 }
 
-/// The member a lifecycle op, or a `mojito.pointer_destroy`, runs.
+/// The member a `mojito.pointer_destroy` runs.
 pub(crate) fn member(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
     op.deref(ctx)
         .attributes
@@ -261,9 +226,9 @@ pub(crate) fn set_member(ctx: &Context, op: Ptr<Operation>, member: Option<FuncS
     }
 }
 
-/// A lifecycle op's or a `mojito.pointer_destroy`'s `callee`, when
-/// present, is a `kgen.func_symbol` binding no compile-time arguments: MIR
-/// names the member alone.
+/// A `mojito.pointer_destroy`'s `callee`, when present, is a
+/// `kgen.func_symbol` binding no compile-time arguments: MIR names the
+/// member alone.
 pub(crate) fn verify_member(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
     let present = op.deref(ctx).attributes.0.contains_key(&ATTR_KEY_CALLEE);
     let Some(member) = member(ctx, op) else {
@@ -287,12 +252,23 @@ pub(crate) fn verify_member(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
     Ok(())
 }
 
-/// What an op standing for the MIR form `mnemonic` may do, naming a member
-/// when `named`: its core row's effects, a call besides when it names a
-/// member, or anything for a form with no row.
-fn member_effects(mnemonic: &str, named: bool) -> Effects {
+/// A lifecycle op names no member: drop elaboration called each site
+/// naming one, so a `callee` is refused.
+fn verify_unnamed(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
+    if op.deref(ctx).attributes.0.contains_key(&ATTR_KEY_CALLEE) {
+        return verify_err!(
+            op.deref(ctx).loc(),
+            "`{}` names a member, which drop elaboration calls",
+            op_name(ctx, op)
+        );
+    }
+    Ok(())
+}
+
+/// What an op standing for the MIR form `mnemonic` may do: its core row's
+/// effects, or anything for a form with no row.
+fn row_effects(mnemonic: &str) -> Effects {
     match core_op(mnemonic).map(|row| row.effects) {
-        Some(EffectRule::Constructor(effects)) if named => effects.with(Effects::CALLS),
         Some(EffectRule::Constructor(effects)) => effects,
         _ => Effects::ANY,
     }
