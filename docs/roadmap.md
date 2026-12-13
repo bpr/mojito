@@ -968,20 +968,6 @@ is under discussion with the maintainer, who proposed a
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3113 No command prints a program's dialect module**
-
-  The round trip makes no text by design, and `dialect_census` reports
-  only outcomes. So a reader cannot see the dialect form of a program
-  without writing a driver (the internals book keeps one in its
-  `tutorial/mojito-print/`).
-  - Lever: an `emit-dialect` subcommand beside `emit-mir`
-    (`src/main.rs`), built only with `--features pliron-dialect`, that
-    imports `CompiledProgram::elaborated_mir` and prints the module with
-    given names erased, as `NativeModule::plir_text` prints its module.
-  - Document it in `docs/usage.md`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3114 `DIALECT_OPS` is never compared with the ops the dialects
   register**
 

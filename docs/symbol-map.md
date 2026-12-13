@@ -2868,8 +2868,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   DIALECT_OPS, instruction_refusal, terminator_refusal}` is the closed
   registry, every form `elaborated_mir`'s own bodies hold registered and
   the rest refused by name, `inventory::registered_part` cuts a body to
-  the forms with ops, and `round_trip::{round_trip, RoundTrip,
-  RoundTripError}` is decision 6's driver.
+  the forms with ops, `round_trip::{round_trip, RoundTrip,
+  RoundTripError}` is decision 6's driver, and `print::module_text`
+  prints a program's verified module, its given names erased, behind
+  `mojito emit-dialect` (`src/main.rs` `stage_emit_dialect`).
   `measure::{shadow, ShadowRun, summarize, summary_tsv, Sample, Spread,
   Row, Verdict, TIME_LIMIT, MEMORY_LIMIT}` times what the shadow adds per
   compile (import, verify, `operation_hash`, and `export::export_items`,

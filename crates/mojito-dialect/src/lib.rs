@@ -30,7 +30,8 @@
 //! [`mojito::construct`]), and its SIMD instructions `pop` vector ops
 //! ([`pop::simd`]), with MIR spans as locations ([`location`]).
 //! The closed registry ([`inventory`]) refuses every form no op holds yet
-//! by name, and [`round_trip`] checks a program by decision 6. [`measure`]
+//! by name, [`round_trip`] checks a program by decision 6, and [`print`]
+//! prints a program's module for `mojito emit-dialect`. [`measure`]
 //! times the shadow a compile would add, for exit criterion 3.
 //!
 //! The crate never depends on LLVM; the root reaches it only through the
@@ -49,6 +50,7 @@ pub mod location;
 pub mod measure;
 pub mod mojito;
 pub mod pop;
+pub mod print;
 pub mod round_trip;
 pub mod types;
 

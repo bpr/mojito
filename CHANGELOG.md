@@ -4217,6 +4217,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- `mojito emit-dialect [FILE]`, in a build with `--features
+  pliron-dialect`, prints a program's Pliron dialect module: its
+  elaborated MIR imported and verified as the round trip does, its given
+  names erased, and printed from a fresh context as `compile --emit plir`
+  prints the native module. Before, seeing a program's dialect form took
+  a hand-written driver (R3113).
 - The dialect shadow's compile-time cost is measured, with A1's harness
   ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and
   `scripts/bench-pliron-dialect`. Time passes step 2's budget everywhere

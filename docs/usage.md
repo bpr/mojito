@@ -128,6 +128,7 @@ Commands:
 | `own` | `check`, naming an ownership error's source byte range |
 | `run` | compile and execute on the register VM |
 | `emit-mir` | compile and print canonical executable MIR |
+| `emit-dialect` | compile as `emit-mir` does and print the program's Pliron dialect module, verified, its given names erased (requires the `pliron-dialect` feature; no LLVM) |
 | `compile` | native-compile via the supported Pliron backend (requires the `backend-pliron` feature and LLVM 23.1) |
 | `exec` | execute a verified textual MIR artifact |
 | `opt` | load a textual MIR artifact, run each `--pass NAME` in order (verifying after each), and print the canonical artifact |
@@ -144,6 +145,7 @@ cargo run -- check -
 echo 'def main(): print(1)' | cargo run -- lex
 cargo run -- run assets/ok/list_and_struct.mojo
 cargo run -- emit-mir assets/ok/defines_main.mojo | cargo run -- exec -
+cargo run --features pliron-dialect -- emit-dialect assets/ok/defines_main.mojo
 ```
 
 `-D NAME[=VALUE]` (also `-DNAME=VALUE` and `--define NAME[=VALUE]`;

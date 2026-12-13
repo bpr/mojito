@@ -16,6 +16,7 @@ use std::process::ExitCode;
 /// mojito check [FILE]   # compile through ownership; report ok / the error
 /// mojito run   [FILE]   # the full pipeline; print output + final bindings
 /// mojito emit-mir [FILE] # compile and print executable textual MIR
+/// mojito emit-dialect [FILE] # print the program's Pliron dialect module
 /// mojito exec  [FILE]   # execute a verified textual MIR artifact
 /// mojito opt [--pass NAME]... [FILE] # run named MIR passes, print the artifact
 /// mojito demo           # the built-in showcase (also the no-arg default)
@@ -95,6 +96,7 @@ fn run_command(command: Option<&str>, file: Option<&str>, cli: &CliArgs) -> Exit
         Some("own") => stage_check("own", file, cli, describe_ownership),
         Some("run") => stage_run(file, cli),
         Some("emit-mir") => stage_emit_mir(file, cli),
+        Some("emit-dialect") => stage_emit_dialect(file, cli),
         Some("compile") => stage_compile(file, cli),
         Some("link") => stage_link(file, cli),
         Some("precompile") => stage_precompile(file, cli),
@@ -517,6 +519,39 @@ fn stage_emit_mir(file: Option<&str>, cli: &CliArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `emit-dialect`: compile source like `emit-mir`, import its elaborated
+/// MIR into the Pliron dialects, verify, and print the module.
+#[cfg(feature = "pliron-dialect")]
+fn stage_emit_dialect(file: Option<&str>, cli: &CliArgs) -> ExitCode {
+    let compiler = cli.compiler(cli.backend);
+    let result = compile_input(&compiler, file).and_then(|compiled| {
+        mojito::dialect::print::module_text(compiled.elaborated_mir(), &|span| {
+            compiled.source_point(span)
+        })
+        .map_err(|error| error.to_string())
+    });
+    match result {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("emit-dialect error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `emit-dialect` in a build without the dialects: explain how to get one.
+#[cfg(not(feature = "pliron-dialect"))]
+fn stage_emit_dialect(_file: Option<&str>, _cli: &CliArgs) -> ExitCode {
+    eprintln!(
+        "emit-dialect error: this mojito build lacks the `pliron-dialect` feature; \
+         rebuild with `cargo build --features pliron-dialect` (no LLVM needed)"
+    );
+    ExitCode::FAILURE
 }
 
 /// `compile`: native compilation of the scalar subset through the Pliron
@@ -972,6 +1007,7 @@ fn print_usage() {
          \x20 check [FILE]   compile and report ok or the first error\n\
          \x20 run   [FILE]   evaluate and print output + final bindings\n\
          \x20 emit-mir [FILE] compile and print executable textual MIR\n\
+         \x20 emit-dialect [FILE] print the Pliron dialect module (--features pliron-dialect)\n\
          \x20 compile [FILE] native-compile via --backend pliron\n\
          \x20 link  OBJ      link a saved object via its .link.tsv manifest (--backend pliron)\n\
          \x20 exec  [FILE]   execute a verified textual MIR artifact\n\
