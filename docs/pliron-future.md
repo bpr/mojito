@@ -43,12 +43,12 @@ budget on the canonical-text round trip
 starts there, in this order:
 
 1. A canonical form without a reparse. Pliron 0.20.0 already has one: clone
-   into a fresh context, then print (#309). Equality checks need no text at
-   all (`operation_hash`). See "Pliron-side work" below. A1's focused lane,
+   into a fresh context, then print (pliron#309). Equality checks need no text
+   at all (`operation_hash`). See "Pliron-side work" below. A1's focused lane,
    rerun with a hash in place of the round trip, passes every row: Gate ×64
    1.09, `stdlib_heavy` 1.02 (2026-12-11,
-   [`docs/notes/pliron-a1.md`](notes/pliron-a1.md), "Focused lane rerun").
-   The corpus aggregate A1 did not measure remains.
+   [`docs/notes/pliron-a1.md`](notes/pliron-a1.md), "Focused lane rerun"). The
+   corpus aggregate A1 did not measure remains.
 2. An `hlcf`-shaped dialect from MIR's region ops and the uniqued
    parameter-expression attribute ([`docs/notes/param-expr-attributes.md`](notes/param-expr-attributes.md)),
    as a shadow beside MIR checked by round trip. Its decisions, exit
@@ -91,14 +91,14 @@ carries a stand-in of its own, as `mojito.index` stands in for
 what Pliron `master` needs, Rust 1.100.1 (`rust-toolchain.toml`).
 
 **Canonical text needs no Pliron change.** A print-order naming scheme was
-built and dropped on 2026-12-11. Pliron issue #203 records that names
+built and dropped on 2026-12-11. Issue pliron#203 records that names
 deliberately stay stable across transforms, so IR can be compared before and
 after a pass, and Pliron already has the tools:
 - **Canonical text.** Clone into a fresh context
-  (`irbuild::cloning::clone_operation_into_context`, #309, in 0.20.0), then
-  print. Equal IR prints identically, whatever built it. `NativeModule::plir_text`
-  (`crates/mojito-pliron/src/lib.rs`) does this, on demand rather than on
-  every compile.
+  (`irbuild::cloning::clone_operation_into_context`, pliron#309, in 0.20.0),
+  then print. Equal IR prints identically, whatever built it.
+  `NativeModule::plir_text` (`crates/mojito-pliron/src/lib.rs`) does this, on
+  demand rather than on every compile.
 - **Equality.** `irbuild::equivalence::operation_hash` with
   `IGNORE_LOC_NAMES`, or `operation_eq`. No text at all.
 
@@ -122,7 +122,7 @@ one.
 What this does to A1's budget:
 - Clone and print on every compile, projected from A1's phase medians:
   Gate ×64 near 1.22, just over the 1.20 limit, and `stdlib_heavy` near
-  1.15. Not measured: A1's pin lacks #309.
+  1.15. Not measured: A1's pin lacks pliron#309.
 - Hash on every compile, measured by rerunning A1's focused lane
   (2026-12-11): Gate ×64 1.09 and `stdlib_heavy` 1.02, where the round trip
   gave 1.54 and 1.39 in the same run. Every row passes.
@@ -132,12 +132,12 @@ What this does to A1's budget:
 The remaining work, in order:
 
 1. **A public enumeration of a dialect's operations** (A1 finding 2:
-   `Dialect::ops` is crate-private). Merged upstream as #331
+   `Dialect::ops` is crate-private). Merged upstream as pliron#331
    (2026-12-12), not yet in a release: `Dialect::get`,
    `Dialect::sorted_all`, and `Dialect::op_ids`, `type_ids`, and
    `attr_ids`.
 2. **The DCE crash on a block argument queued twice** (roadmap R1265).
-   Fixed upstream by the maintainer as #332 (2026-12-12), not yet in a
+   Fixed upstream by the maintainer as pliron#332 (2026-12-12), not yet in a
    release.
 3. **Conversion legality:** a legality check after conversion, and an
    `unrealized_conversion_cast`. The owner's branch `conversion-target`
@@ -148,7 +148,7 @@ The remaining work, in order:
    `can_convert_op` still deciding what is rewritten. The branch is to be
    reworked into that once the details are settled
    (`.mojito/conversion-target-discord.md` in the checkout). Casts were
-   declined before (#147) for want of a use case that operand type
+   declined before (pliron#147) for want of a use case that operand type
    history does not cover; the case for them, a value converted in one
    per-dialect pass whose user a later pass converts, is drafted in
    `.mojito/unrealized-conversion-cast-discord.md`, with Mojito's own
@@ -166,13 +166,13 @@ The remaining work, in order:
 6. **Per-argument block locations.** MLIR gives each block argument a
    location; Pliron gives the block one, so the dialect fuses one span
    per argument into it. Not taken up.
-7. **Op order in a block.** `strictly_precedes_in_block` walked the
-   block from one op to the other, so value dominance verified a long
-   block quadratically. Merged upstream as #333 (2026-12-13), not yet in a
+7. **Op order in a block.** `strictly_precedes_in_block` walked the block
+   from one op to the other, so value dominance verified a long block
+   quadratically. Merged upstream as pliron#333 (2026-12-13), not yet in a
    release: `OpOrderAnalysis` (`src/analyses/relative_order.rs`) numbers a
    block's ops with gaps, as MLIR's `Operation::isBeforeInBlock` does, but
    caches the numbers in an analysis rather than in each op, and the
-   dominance queries take it as an argument. #334 adds
+   dominance queries take it as an argument. pliron#334 adds
    `BlockOrderAnalysis` for blocks in a region. The owner's branch, which
    cached the index in each op, verified a 36,000-op body in 0.155 s
    rather than 1.06 s. Mojito calls no dominance query directly, so the
@@ -620,20 +620,19 @@ Where the note goes wrong:
   declarative forms are missing.
 - **Several API and trait names are wrong.** `op.get_interface::<dyn I>()` is
   `op_cast`, and Pliron has no `Pure` or `Commutative` traits.
-- **Its crate layout was judged a poor fit, and that judgment was wrong.**
-  The 2026-09-16 reading said a separate generator and schema crate would
-  sit beside Pliron's per-item proc-macro registration rather than inside
-  it. Pliron's own history says the per-item model is the cost: open PR
-  #282 (2026-09-17, from the cubecl project) halves macro expansions for a
-  30% incremental-build gain and names rust-analyzer as the motivation,
-  generic `Type`/`Attribute` derives were added and reverted the next day
-  (`71da105`, `c244710`), and the walkers were de-macroed "at the cost of
-  some duplication" (`e514bc5`). A build-time generator that emits plain
-  Rust over Pliron's existing runtime registration (`OpId`,
-  `Dialect::register`, the interface verifier tables) is the fix those
-  signals point at, and the note's `pliron-build` shape is that design.
-  `pliron-pr.md` (repo root, untracked) holds the evidence and the upstream
-  proposal.
+- **Its crate layout was judged a poor fit, and that judgment was wrong.** The
+  2026-09-16 reading said a separate generator and schema crate would sit
+  beside Pliron's per-item proc-macro registration rather than inside it.
+  Pliron's own history says the per-item model is the cost: open PR pliron#282
+  (2026-09-17, from the cubecl project) halves macro expansions for a 30%
+  incremental-build gain and names rust-analyzer as the motivation, generic
+  `Type`/`Attribute` derives were added and reverted the next day (`71da105`,
+  `c244710`), and the walkers were de-macroed "at the cost of some
+  duplication" (`e514bc5`). A build-time generator that emits plain Rust over
+  Pliron's existing runtime registration (`OpId`, `Dialect::register`, the
+  interface verifier tables) is the fix those signals point at, and the note's
+  `pliron-build` shape is that design. `pliron-pr.md` (repo root, untracked)
+  holds the evidence and the upstream proposal.
 - **Most Mojo names beyond the walkthrough are invented.**
   - The note lists `lit.yield`, `lit.destroy`, `kgen.param.bind`/`get`,
     `kgen.field.*`, `kgen.alloc`, `pop.broadcast`, `pop.extract`/`insert`,
@@ -672,26 +671,25 @@ onto code Mojito already has:
    then `mojito.core`.
 3. **Grow any declarative layer upstream, as a build-time generator rather
    than more derive macros.** Propose it to Pliron in line with the pivot
-   plan's "upstream narrow additions" stance, as the answer to Pliron issue
-   #42 and the structural fix behind PR #282 (see the crate-layout bullet
-   above). The shape: a per-dialect definition file parsed into a schema
-   crate independent of code generation, a `build.rs` step that emits
-   deterministic plain Rust into `OUT_DIR` (checked in where a project
-   wants definition changes visible in `git diff`, as Mojito does), and
-   output that targets the same runtime registration the derives use, so
-   both paths coexist during a transition and nothing already written
-   against `#[pliron_op]` is lost. The existing `#[pliron_op(...)]`
-   argument grammar is already the schema, so the first generator accepts
-   the same fields. The first pieces worth generating are the ones missing
-   above that every dialect repeats: variadic groups, builders, and
-   declared type constraints. Documentation and descriptors come after.
-   The generator does not touch the `linkme`/`inventory` registration
+   plan's "upstream narrow additions" stance, as the answer to issue pliron#42
+   and the structural fix behind PR pliron#282 (see the crate-layout bullet
+   above). The shape: a per-dialect definition file parsed into a schema crate
+   independent of code generation, a `build.rs` step that emits deterministic
+   plain Rust into `OUT_DIR` (checked in where a project wants definition
+   changes visible in `git diff`, as Mojito does), and output that targets the
+   same runtime registration the derives use, so both paths coexist during a
+   transition and nothing already written against `#[pliron_op]` is lost. The
+   existing `#[pliron_op(...)]` argument grammar is already the schema, so the
+   first generator accepts the same fields. The first pieces worth generating
+   are the ones missing above that every dialect repeats: variadic groups,
+   builders, and declared type constraints. Documentation and descriptors come
+   after. The generator does not touch the `linkme`/`inventory` registration
    fork, and verifiers, folding, lowering, and the elaborator stay
-   handwritten. Fallback: if the maintainer keeps the derive-only model,
-   the same three pieces as `pliron-derive` extensions. Either way, any
-   attribute Mojito proposes upstream first (the uniqued parameter
-   expression, `docs/notes/param-expr-attributes.md`) is written as plain trait code over `uniqued_any`,
-   not as a new macro option.
+   handwritten. Fallback: if the maintainer keeps the derive-only model, the
+   same three pieces as `pliron-derive` extensions. Either way, any attribute
+   Mojito proposes upstream first (the uniqued parameter expression,
+   `docs/notes/param-expr-attributes.md`) is written as plain trait code over
+   `uniqued_any`, not as a new macro option.
 
 ## How Mojo's pipeline uses its dialects
 
