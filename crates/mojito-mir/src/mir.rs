@@ -566,14 +566,7 @@ impl MirDeclarations {
     /// template it names at its own arguments, a numeric literal's
     /// field-less `IntLiteral` or `FloatLiteral` among them.
     pub fn struct_instance<'t>(&self, ty: &'t Ty) -> Option<(&MirStructDeclaration, &'t [TyArg])> {
-        let TyKind::Struct(name, arguments) = ty.kind() else {
-            return None;
-        };
-        mojito_symbol::symbol::member_table_name(ty)
-            .filter(|instance| **instance != **name)
-            .and_then(|instance| self.structure(&instance))
-            .map(|declaration| (declaration, &[][..]))
-            .or_else(|| Some((self.structure(name)?, arguments.as_slice())))
+        struct_instance_in(ty, |name| self.structure(name))
     }
 
     /// The fields of a value of the declared struct type `ty` at its
@@ -1177,6 +1170,27 @@ impl MirDeclarations {
             .ok()
             .map(|position| &self.traits[position])
     }
+}
+
+/// The declaration `structure` finds for a value of the struct type
+/// `ty`, beside the arguments it is read at.
+///
+/// It reads `ty` as [`MirDeclarations::struct_instance`] does: a closed
+/// instance's own declaration
+/// ([`mojito_symbol::symbol::member_table_name`]) at no arguments, or else
+/// the template `ty` names at its own arguments.
+pub fn struct_instance_in<'d, 't, D>(
+    ty: &'t Ty,
+    structure: impl Fn(&str) -> Option<&'d D>,
+) -> Option<(&'d D, &'t [TyArg])> {
+    let TyKind::Struct(name, arguments) = ty.kind() else {
+        return None;
+    };
+    mojito_symbol::symbol::member_table_name(ty)
+        .filter(|instance| **instance != **name)
+        .and_then(|instance| structure(&instance))
+        .map(|declaration| (declaration, &[][..]))
+        .or_else(|| Some((structure(name)?, arguments.as_slice())))
 }
 
 /// Build the native layout's struct-field index from MIR declaration metadata.

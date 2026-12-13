@@ -219,6 +219,7 @@ use scope::verify_scope;
 use structure::{verify_region_terminator, verify_regions};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use subscripts::*;
+pub use types::types_compatible;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use types::*;
 

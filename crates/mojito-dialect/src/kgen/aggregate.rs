@@ -11,16 +11,25 @@
 //! `kgen.struct_create` also builds a nominal `!lit.struct`, which
 //! upstream lowers to its fields' `!kgen.struct` first
 //! (`docs/notes/hlcf-dialect.md` §Aggregates). A template's struct over a
-//! pack or a list still open is judged by the instance that closes it.
+//! pack or a list still open is judged by the instance that closes it. A
+//! nominal creation is judged against the `lit.struct_decl` its type
+//! names, by the module's symbol-use verification
+//! ([`verify_struct_creations`]).
+
+use std::collections::HashMap;
 
 use crate::mojito::IndexType;
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
+    SingleBlockRegionInterface,
 };
+use pliron::builtin::ops::ModuleOp;
 use pliron::common_traits::Verify;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
@@ -28,6 +37,8 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_mir::mir::struct_instance_in;
+use mojito_mir::mir::verify::types_compatible;
 use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{Ty, list_spread, literal_struct_elements, pack_spread};
 
@@ -37,6 +48,7 @@ use super::types::{PointerType, StructType};
 use crate::effects::{MemoryEffectsInterface, side_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
+use crate::lit::structs::{StructDeclOp, StructFieldOp};
 use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
 use crate::pop::memory::accessible_as;
@@ -113,8 +125,8 @@ impl SideEffects for StructCreateOp {
 
 /// Upstream's `TypesMatchWith`: one operand per element of a closed
 /// literal struct, each typed as its element (a reference to its referent
-/// in a reference pack). A nominal `!lit.struct`'s fields are MIR's
-/// verifier's to check.
+/// in a reference pack). A nominal `!lit.struct`'s fields are its
+/// declaration's, which [`verify_struct_creations`] resolves.
 impl Verify for StructCreateOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let result = self.result_type(ctx);
@@ -441,6 +453,37 @@ pub(crate) fn index_value(
         .and_then(|index| index.index_attribute()))
 }
 
+/// Check each `kgen.struct_create` of a nominal `!lit.struct` beneath
+/// `module` against the `lit.struct_decl` its type names.
+///
+/// MLIR's symbol-use verification resolves the symbol, and MIR's
+/// `verify_struct_creation` judges the creation: one operand per
+/// `lit.struct_field`, and, for a concrete instance, each operand of its
+/// field's type (`types_compatible`). The declaration is a closed
+/// instance's own or else its template's ([`struct_instance_in`]). A
+/// struct the module does not declare needs a link dependency (`links`)
+/// to come from, and a linked package's struct goes unresolved (R3122).
+pub fn verify_struct_creations(ctx: &Context, module: ModuleOp, links: bool) -> Result<()> {
+    let mut declared = HashMap::new();
+    for structure in module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter_map(|op| Operation::get_op::<StructDeclOp>(op, ctx))
+    {
+        if let Some(symbol) = structure.symbol(ctx) {
+            declared
+                .entry(symbol)
+                .or_insert_with(|| struct_fields(ctx, structure));
+        }
+    }
+    let mut creations = Vec::new();
+    nominal_creations(ctx, module.get_operation(), &mut creations);
+    creations
+        .into_iter()
+        .try_for_each(|create| verify_nominal_creation(ctx, create, &declared, links))
+}
+
 /// Whether `elements` is a list still open: one pack spread, or one list
 /// computed from packs, as MIR's verifier reads one
 /// (`mojito_types::types::pack_spread`, `list_spread`).
@@ -466,6 +509,84 @@ fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<Ty>> {
 /// Whether `ty` is upstream's `index`, or MIR's `Int`.
 fn is_index(ctx: &Context, ty: TypeHandle) -> Result<bool> {
     Ok(ty.deref(ctx).is::<IndexType>() || ty == import_type(ctx, &Ty::int())?)
+}
+
+/// The field types of `structure`, in order.
+fn struct_fields(ctx: &Context, structure: StructDeclOp) -> Vec<TypeHandle> {
+    structure
+        .body(ctx)
+        .deref(ctx)
+        .iter(ctx)
+        .filter_map(|inner| Operation::get_op::<StructFieldOp>(inner, ctx))
+        .filter_map(|field| field.field(ctx).map(|(_, ty)| ty))
+        .collect()
+}
+
+/// Each `kgen.struct_create` of a nominal `!lit.struct` beneath `op`,
+/// itself included.
+fn nominal_creations(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<StructCreateOp>) {
+    if let Some(create) = Operation::get_op::<StructCreateOp>(op, ctx)
+        && read::<NominalStructType>(ctx, create.result_type(ctx)).is_some()
+    {
+        out.push(create);
+    }
+    for region in op.deref(ctx).regions() {
+        for block in region.deref(ctx).iter(ctx) {
+            for inner in block.deref(ctx).iter(ctx) {
+                nominal_creations(ctx, inner, out);
+            }
+        }
+    }
+}
+
+/// The port of MIR's `verify_struct_creation` for the nominal `create`,
+/// its declarations' fields `declared` by MIR symbol.
+fn verify_nominal_creation(
+    ctx: &Context,
+    create: StructCreateOp,
+    declared: &HashMap<String, Vec<TypeHandle>>,
+    links: bool,
+) -> Result<()> {
+    let params = ParamContext::detached();
+    let result = create.result_type(ctx);
+    let ty = export_type(ctx, &params, result)?;
+    let Some((fields, arguments)) = struct_instance_in(&ty, |name| declared.get(name)) else {
+        if links {
+            return Ok(());
+        }
+        return verify_err!(
+            create.loc(ctx),
+            "`kgen.struct_create` builds `{ty}`, which the module neither declares nor links"
+        );
+    };
+    let operands: Vec<_> = create.get_operation().deref(ctx).operands().collect();
+    if operands.len() != fields.len() {
+        return verify_err!(
+            create.loc(ctx),
+            "`kgen.struct_create` passes {} operands for the {} fields of `{ty}`",
+            operands.len(),
+            fields.len()
+        );
+    }
+    if !arguments.is_empty() {
+        return Ok(());
+    }
+    for (index, (operand, field)) in operands.iter().zip(fields).enumerate() {
+        let found = operand.get_type(ctx);
+        if found != *field
+            && !types_compatible(
+                &export_type(ctx, &params, found)?,
+                &export_type(ctx, &params, *field)?,
+            )
+        {
+            return verify_err!(
+                create.loc(ctx),
+                "`kgen.struct_create`'s operand {index} is a {}, not field {index} of `{ty}`",
+                found.disp(ctx)
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

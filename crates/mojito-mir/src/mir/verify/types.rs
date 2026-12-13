@@ -8,14 +8,16 @@ use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, TySubst};
 
 /// Compatibility for verification purposes: either direction of the checker's
-/// coercion predicate. Lowering emits checker-approved conversions before
-/// values flow, so remaining differences are representational (erased
-/// origins, generic instantiation), not errors to re-litigate. A literal,
-/// string or numeric, is never one of them: it is compatible only with its
-/// own type. A
-/// type mentioning an unsubstituted parameter is not compared — instantiation
-/// is the checker's domain and the verifier never re-derives it.
-pub(super) fn types_compatible(found: &Ty, expected: &Ty) -> bool {
+/// coercion predicate.
+///
+/// Lowering emits checker-approved conversions before values flow, so
+/// remaining differences are representational (erased origins, generic
+/// instantiation), not errors to re-litigate. A literal, string or
+/// numeric, is never one of them: it is compatible only with its own type.
+/// A type mentioning an unsubstituted parameter is not compared —
+/// instantiation is the checker's domain and the verifier never
+/// re-derives it.
+pub fn types_compatible(found: &Ty, expected: &Ty) -> bool {
     pub(super) fn callable_environment(
         ty: &Ty,
     ) -> Option<&mojito_types::origin::CallableEnvironment> {

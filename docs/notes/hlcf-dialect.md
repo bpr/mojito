@@ -1606,6 +1606,9 @@ R3055 landed MIR's aggregate family (`crates/mojito-dialect`:
   it.
 - **Symbols.** A closure's function is a symbol use: the module verifier
   (`verify_symbol_uses`) checks it as it checks a `kgen.call`'s callee.
+  A nominal creation's struct is one too: the module verifier resolves
+  its `lit.struct_decl` as MIR's `struct_instance` resolves the
+  declaration (the shared `struct_instance_in`) and checks its fields.
   A closure still holding its captured places, `lower-memory`'s input, is
   refused on import.
 
@@ -1621,6 +1624,10 @@ malformed-op test in `kgen/aggregate/tests.rs`:
 | SC1 | `kgen.struct_create` | the result is a `!kgen.struct`, a `!lit.ref_pack`, or a `!lit.struct` |
 | SC2 | `kgen.struct_create` | a closed literal struct gets one operand per element (`TypesMatchWith`) |
 | SC3 | `kgen.struct_create` | each operand is its element (a reference to its referent, in a reference pack) |
+| SC4 | `kgen.struct_create` | a nominal `!lit.struct` gets one operand per `lit.struct_field` of the declaration it names (module verifier, `verify_struct_creations`) |
+| SC5 | `kgen.struct_create` | and, for a concrete instance, each operand is its field's type (`types_compatible`) |
+| SC6 | `kgen.struct_create` | an application's operands are counted alone, as MIR's are |
+| SC7 | `kgen.struct_create` | the struct is one the module declares or a link dependency brings (R3122: a linked struct is not resolved) |
 | SE1 | `kgen.struct_extract` | the operand is a `!kgen.struct` or a `!lit.ref_pack` |
 | SE2 | `kgen.struct_extract` | the op carries a `kgen.param_expr` `index` |
 | SE3 | `kgen.struct_extract` | the index is an `index` (or MIR's `Int`) (`AttrOfType<Index>`) |

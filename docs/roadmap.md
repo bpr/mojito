@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3122**.
+Next free ID: **R3123**.
 
 ## Ordered Work
 
@@ -947,21 +947,24 @@ is under discussion with the maintainer, who proposed a
 `DialectConversion::is_legal` method in place of the owner's branch
 `conversion-target` (2026-12-13).
 
-- [ ] **R3112 `kgen.struct_create` of a nominal `!lit.struct` checks
-  neither its operand count nor its operand types**
+- [ ] **R3122 The dialect verifier resolves no symbol a linked package
+  defines**
 
-  The verifier (`crates/mojito-dialect/src/kgen/aggregate.rs`,
-  `impl Verify for StructCreateOp`) returns at once for a nominal result,
-  leaving its fields to MIR's verifier. So a dialect module whose
-  creation passes the wrong number or type of fields verifies.
-  - MIR's `verify_struct_creation` (`mir/verify/instr.rs`) always checks
-    the count, and checks the types only for a concrete instance.
-  - Lever: resolve the `lit.struct_decl` the result's `symbol` names in
-    the enclosing `builtin.module`, compare the operand count with its
-    `lit.struct_field` ops, and compare the types when the result's
-    `args` are empty, as MIR does.
-  - Add a malformed-op test for each, beside the closed-literal ones.
-  - Found writing the internals book (2026-12-13).
+  `verify_symbol_uses` (`crates/mojito-dialect/src/kgen/call.rs`) resolves
+  a symbol only among the module's own ops. A symbol from a link
+  dependency is accepted unchecked. A program linking `std` names most of
+  its callees and structs there, so its uses of them go unverified, where
+  MIR's verifier reads them through `MirDeclarations::imported`.
+  - Probe: a `kgen.call` of a `std` function, its `FuncSymbolAttr`
+    signature edited to another type, verifies.
+  - Probe: a `kgen.struct_create` of `!lit.struct<@Int []>` passing two
+    operands, or a `Bool` operand, verifies
+    (`verify_struct_creations` in `kgen/aggregate.rs` takes the `links`
+    skip).
+  - Lever: pass the round trip's `Packages` resolver to
+    `verify_symbol_uses`. Look a symbol the module does not define up in
+    the linked package's declarations, as MLIR resolves a symbol through
+    the symbol table that defines it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

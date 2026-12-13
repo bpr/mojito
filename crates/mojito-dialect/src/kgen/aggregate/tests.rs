@@ -2,26 +2,29 @@
 //! round-trips with every aggregate form, each op declares its effects,
 //! and each malformed op is refused with its diagnostic.
 
+use std::collections::HashMap;
+
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
-use pliron::operation::Operation;
+use pliron::operation::{Operation, verify_operation};
 use pliron::opts::dce::SideEffects;
 use pliron::r#type::Typed;
 
+use mojito_checked::declaration::StructDeclaration;
 use mojito_mir::mir::core::Effects;
 use mojito_mir::mir::{Const, MirInstr, MirProgram, MirTerm, Reg};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, TyKind};
 
 use super::{StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp};
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{
     body, crosses, declaration, first, func_ty, invalid, module, program,
 };
-use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
+use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr, verify_symbol_uses};
 use crate::kgen::constant::{bool_scalar, import_constant};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::aggregate::{ATTR_KEY_FIELD, ClosureMakeOp, FieldGetOp};
@@ -253,6 +256,93 @@ fn a_create_of_another_type_is_refused() {
     let program = aggregates(&[(5, pair())], vec![create(5, &[1, 0])]);
     let (ctx, module) = module(&program);
     invalid(&ctx, module, "`kgen.struct_create`'s operand 0 is a");
+}
+
+/// `S`'s declaration: `x: Int, y: Bool`.
+fn structure() -> StructDeclaration {
+    StructDeclaration {
+        name: "S".to_string(),
+        module: "probe".to_string(),
+        fields: vec![("x".to_string(), Ty::int()), ("y".to_string(), Ty::bool())],
+        param_decls: Vec::new(),
+        explicit_destructors: HashMap::new(),
+        provided_defaults: Vec::new(),
+        explicit_destroy: None,
+        conformances: Vec::new(),
+        declared: Vec::new(),
+        register_passable: false,
+        transparent_wrapper: false,
+        associated_types: Vec::new(),
+        parameterized_associated_types: Vec::new(),
+        associated_values: Vec::new(),
+        parameterized_associated_values: Vec::new(),
+        members: Vec::new(),
+        witness_tables: Vec::new(),
+    }
+}
+
+/// [`aggregates`] creating `%r5` of type `result` from `fields`, beside
+/// `S`'s declaration.
+fn nominal_creation(result: Ty, fields: &[u32]) -> MirProgram {
+    let mut program = aggregates(&[(5, result)], vec![create(5, fields)]);
+    program.declarations.structs = vec![structure()];
+    program
+}
+
+/// `S` applied to `Int`, read at its template's fields.
+fn applied() -> Ty {
+    Ty::new(TyKind::Struct(
+        SymbolRef::new("S"),
+        vec![TyArg::Ty(Ty::int())],
+    ))
+}
+
+/// The verifier's verdict on `program` imported: its ops, then the
+/// module's symbol uses.
+fn verified(program: &MirProgram) -> pliron::result::Result<()> {
+    let (ctx, module) = module(program);
+    verify_operation(module.get_operation(), &ctx).and_then(|()| verify_symbol_uses(&ctx, module))
+}
+
+#[test]
+fn a_nominal_create_round_trips() {
+    crosses(&nominal_creation(nominal(), &[0, 1]));
+}
+
+/// SC4: MIR's `verify_struct_creation`, one operand per declared field.
+#[test]
+fn a_nominal_create_of_too_few_operands_is_refused() {
+    let (ctx, module) = module(&nominal_creation(nominal(), &[0]));
+    invalid(&ctx, module, "passes 1 operands for the 2 fields of `S`");
+}
+
+/// SC5: a concrete instance's operands are its fields' types.
+#[test]
+fn a_nominal_create_of_another_type_is_refused() {
+    let (ctx, module) = module(&nominal_creation(nominal(), &[1, 0]));
+    invalid(&ctx, module, "`kgen.struct_create`'s operand 0 is a");
+}
+
+/// SC6: an application's fields are the instance's to type, so only its
+/// count is checked.
+#[test]
+fn a_template_create_checks_its_count_alone() {
+    assert!(verified(&nominal_creation(applied(), &[1, 0])).is_ok());
+    let (ctx, module) = module(&nominal_creation(applied(), &[1]));
+    invalid(&ctx, module, "passes 1 operands for the 2 fields of");
+}
+
+/// SC7: MLIR's symbol-use verification.
+#[test]
+fn a_create_of_an_undeclared_struct_is_refused() {
+    let mut program = nominal_creation(nominal(), &[0, 1]);
+    program.declarations.structs.clear();
+    let (ctx, module) = module(&program);
+    invalid(
+        &ctx,
+        module,
+        "`kgen.struct_create` builds `S`, which the module neither declares nor links",
+    );
 }
 
 /// SE1.

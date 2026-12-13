@@ -23,8 +23,9 @@
 //! raising call, which upstream's `emitCallControlFlow` builds.
 //! [`verify_symbol_uses`] checks each `kgen.call`'s callee, each
 //! `mojito.closure_make`'s function, and the member each lifecycle op
-//! names, against the generator the module defines for it, as MLIR's
-//! symbol-use verification does.
+//! names, against the generator the module defines for it, and each
+//! nominal `kgen.struct_create` against the struct the module declares
+//! for it, as MLIR's symbol-use verification does.
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterface};
@@ -437,7 +438,9 @@ impl Verify for CallIndirectOp {
 ///
 /// A callee the module defines (a generator or extern generator whose MIR
 /// symbol it is) has that op's `funcTypeGenerator` as its type, and a
-/// callee it does not define needs a link dependency to come from.
+/// callee it does not define needs a link dependency to come from. A
+/// nominal struct creation is judged against its struct's declaration
+/// ([`crate::kgen::aggregate::verify_struct_creations`]).
 pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp) -> Result<()> {
     let block = module.get_body(ctx, 0);
     let mut defined = std::collections::HashMap::new();
@@ -481,7 +484,7 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp) -> Result<()> {
             }
         }
     }
-    Ok(())
+    crate::kgen::aggregate::verify_struct_creations(ctx, module, links)
 }
 
 /// How many of `param_args` hold a run-time register.

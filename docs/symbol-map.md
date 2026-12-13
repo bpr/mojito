@@ -2831,7 +2831,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `kgen.struct_concat`, `kgen.struct_load_indirect`) and the
   `mojito::aggregate::{FieldGetOp, ClosureMakeOp}` gaps
   (`mojito.field_get`, `mojito.closure_make`); a closure's function is a
-  symbol use `kgen::call::verify_symbol_uses` checks.
+  symbol use `kgen::call::verify_symbol_uses` checks, and a nominal
+  creation's fields are checked against its `lit.struct_decl` by
+  `kgen::aggregate::verify_struct_creations`, which it runs, resolving
+  the declaration through MIR's `struct_instance_in`.
   A body's scalar ops are `pop::scalar` (the lane ops `AddOp` through
   `TruncOp`, `CmpOp` with `CmpPredAttr`, `SelectOp`, `CastToBuiltinOp`,
   `CastFromBuiltinOp`, `StringSizeOp`, `StringAddressOp`,

@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A dialect module's `kgen.struct_create` of a nominal `!lit.struct`
+  verified whatever operands it passed. The module verifier now resolves
+  the `lit.struct_decl` the type names, as MIR's `verify_struct_creation`
+  resolves its declaration (one shared `struct_instance_in`), and checks
+  one operand per field, each of its field's type for a concrete
+  instance. A struct from a linked package is still unresolved (R3122;
+  R3112).
 - `assets/ok/atomic_scalar_ops.mojo` did not round-trip through the
   Pliron dialects: an atomic `pop.store` of a `Scalar`'s storage through a
   pointer to the `Scalar`, as the pin's `Atomic.store` spells it, failed
