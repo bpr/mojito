@@ -577,6 +577,11 @@ pub struct Checker {
     /// beside the parameter-scope depth it was bound at: a compile-time
     /// position reads the expression, as it reads a value parameter.
     local_comptime_parameters: Vec<HashMap<String, (usize, ParamExpr)>>,
+    /// The declared type of each function-local `comptime` binding of a
+    /// raw parameter list, scoped as `local_comptime_parameters` is:
+    /// `MetaTy::ParamList` keeps no element trait, so this keeps
+    /// `KGENParamList[AnyType]` and `KGENParamList[!kgen.type]` apart.
+    local_comptime_list_types: Vec<HashMap<String, Ty>>,
     /// Per-scope function-local `comptime NAME = <display>` bindings over
     /// the binders of the template body being checked, whose display the
     /// elaborator evaluates per instance: a `comptime for` over the name
@@ -1191,6 +1196,7 @@ impl Checker {
             local_type_alias_values: vec![HashMap::new()],
             local_comptime_values: vec![HashMap::new()],
             local_comptime_parameters: vec![HashMap::new()],
+            local_comptime_list_types: vec![HashMap::new()],
             local_comptime_displays: vec![HashMap::new()],
             comptime_binding_owners: HashSet::new(),
             installed: None,

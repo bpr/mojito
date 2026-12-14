@@ -1631,6 +1631,21 @@ impl Checker {
         }
     }
 
+    /// The declared type of the function-local `comptime` binding of a raw
+    /// parameter list `name` names (its initializer's type, or its
+    /// annotation's), as upstream types an alias by its attribute. `None`
+    /// where the innermost binding of `name` is no raw list's.
+    pub(super) fn local_comptime_list_type(&self, name: &str) -> Option<Ty> {
+        let depth = self
+            .local_comptime_parameters
+            .iter()
+            .rposition(|scope| scope.contains_key(name))?;
+        self.local_comptime_list_types
+            .get(depth)?
+            .get(name)
+            .cloned()
+    }
+
     /// The application a local `comptime NAME = f(…)` binding denotes, or a
     /// field chain of one (`comptime s = H(mk(3)).c`), which each of its
     /// reads materializes as upstream's alias reference does: the binding
@@ -4871,10 +4886,13 @@ impl Checker {
     /// `TypeList.of[Trait=AnyType, Int].values`), at the type's arguments.
     /// `None` when `expr` reads no member whose annotation names a type; a
     /// pack's `ParameterList` / `TypeList` members type through their
-    /// values. A local `comptime` binding of a raw list read types as the
-    /// read.
+    /// values. A local `comptime` binding of a raw list reads at the
+    /// binding's declared type.
     pub(super) fn member_value_type(&self, expr: &Expr) -> Option<Ty> {
         if let ExprKind::Identifier(name) = &expr.kind {
+            if let Some(ty) = self.local_comptime_list_type(name) {
+                return Some(ty);
+            }
             return self
                 .local_comptime_value(name)
                 .filter(|bound| self.reads_raw_list(bound))

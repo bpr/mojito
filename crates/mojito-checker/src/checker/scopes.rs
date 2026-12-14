@@ -457,6 +457,7 @@ impl Checker {
         self.local_type_alias_values.push(HashMap::new());
         self.local_comptime_values.push(HashMap::new());
         self.local_comptime_parameters.push(HashMap::new());
+        self.local_comptime_list_types.push(HashMap::new());
         self.comptime_dtypes.push(HashMap::new());
         self.local_comptime_displays.push(HashMap::new());
         self.compile_time_bindings.push(HashSet::new());
@@ -481,6 +482,7 @@ impl Checker {
         self.local_type_alias_values.pop();
         self.local_comptime_values.pop();
         self.local_comptime_parameters.pop();
+        self.local_comptime_list_types.pop();
         self.comptime_dtypes.pop();
         self.local_comptime_displays.pop();
         self.compile_time_bindings.pop();

@@ -3788,7 +3788,11 @@ It is responsible for:
   its types agree, else a node the elaborator judges per instance as it
   judges a value rebind. A struct `comptime` member bound to a call takes
   the call's result type, not the folded value's, as upstream types an
-  alias by its initializer.
+  alias by its initializer, and so does a function-local one, which emits
+  no code: a local binding of a raw parameter list is the folded list at
+  its initializer's type (or its annotation's, which must accept it), and
+  a later compile-time call or a `TypeList`/`ParameterList` reads it at
+  that type.
   Each fold attempt is typed inside a
   probe (`Checker::probe_mut`), so the builtin's own body check reads no
   fact the fold typed, as upstream's fold clones the callee's emitted body

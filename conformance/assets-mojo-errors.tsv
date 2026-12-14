@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1523
+# swept-count	1525
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -86,6 +86,8 @@ assets/type_error/interior_tag_parametric_at_call.mojo	compile-reject	agree	erro
 assets/type_error/interior_tag_parametric_ref_parameter.mojo	compile-reject	agree	error: interior origin name must be a string literal, it cannot be parametric when used
 assets/type_error/list_display_hole_first_element_deduces.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/lit_origin_rejects_non_bool_mutability.mojo	compile-reject	agree	error: invalid MLIR type: !lit.origin<#lit.struct.extract<:!lit.struct<@std::@simd::@SIMD<:!lit.struct<@std::@builtin::@dtype::@DType> {:dtype index}, :!lit.struct<@std::@builtin::@simd_length::@SIMDLength> {1}>> n, "_mlir_value"> : !kgen.scalar<index>>
+assets/type_error/local_comptime_param_list_annotation_mismatch.mojo	compile-reject	agree	error: can not convert 'KGENParamList[AnyType]' to 'KGENParamList[Copyable]'
+assets/type_error/local_comptime_param_list_call_element_mismatch.mojo	compile-reject	agree	error: 'TypeList' parameter 'values' has 'KGENParamList[Copyable]' type, but value has type 'KGENParamList[AnyType]'
 assets/type_error/match_enum_case_missing_payload.mojo	compile-reject	agree	error: enum case 'some' requires a payload pattern inside the parentheses
 assets/type_error/match_enum_case_two_payloads.mojo	compile-reject	agree	error: expected 1 subpattern for enum case 'some', found 2
 assets/type_error/match_optional_none_payload_pattern.mojo	compile-reject	agree	error: enum case 'none' has no associated value

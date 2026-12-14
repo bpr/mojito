@@ -4483,7 +4483,7 @@ impl Checker {
         // struct's parameter, is compile-time only before any probe below
         // types it as a template's expression.
         if self.reads_raw_list(value) {
-            self.check_raw_list_annotation(name, annotation, value)?;
+            self.check_raw_list_annotation(name, annotation, self.member_value_type(value))?;
             return self.bind_compile_time_only_value(name, annotation, value);
         }
         if self.reads_literal_value(value) || self.builds_attribute(value) {
@@ -4667,8 +4667,27 @@ impl Checker {
                     mojito_types::param_expr::MetaTy::ParamList(_)
                 );
             let expression = self.alias_value(value, expression);
+            // The binding is typed by its initializer, typed where a
+            // compile-time position reads it (a call's result type), or by
+            // its annotation, as upstream types an alias.
+            let list_ty = if matches!(
+                expression.meta(),
+                mojito_types::param_expr::MetaTy::ParamList(_)
+            ) {
+                let found = {
+                    let _position = self.comptime_position();
+                    self.evaluating(|| self.infer(value)).ok()
+                }
+                .filter(|ty| matches!(ty.kind(), TyKind::ParamList(_)));
+                self.check_raw_list_annotation(name, annotation, found)?
+            } else {
+                None
+            };
             if let Some(scope) = self.local_comptime_parameters.last_mut() {
                 scope.insert(name.to_string(), (level, expression));
+            }
+            if let (Some(ty), Some(scope)) = (list_ty, self.local_comptime_list_types.last_mut()) {
+                scope.insert(name.to_string(), ty);
             }
             if raw_list {
                 return Ok(true);
@@ -4755,23 +4774,23 @@ impl Checker {
         }
     }
 
-    /// Require a raw list binding's annotation, if any, to name the list's
-    /// type (`comptime raw: _MLIR.KGENParamListType[Int] =
-    /// ParameterList.of[4, 5].values`).
+    /// Require a raw list binding's annotation, if any, to accept the
+    /// list's type `found` (`comptime raw: _MLIR.KGENParamListType[Int] =
+    /// ParameterList.of[4, 5].values`), and answer the binding's type: the
+    /// annotation's where one is spelled, else `found`.
     fn check_raw_list_annotation(
         &self,
         name: &str,
         annotation: Option<&Expr>,
-        value: &Expr,
-    ) -> Result<(), TypeError> {
-        let (Some(annotation), Some(found)) = (annotation, self.member_value_type(value)) else {
-            return Ok(());
+        found: Option<Ty>,
+    ) -> Result<Option<Ty>, TypeError> {
+        let (Some(annotation), Some(found)) = (annotation, found.as_ref()) else {
+            return Ok(found);
         };
         let expected =
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
-        if self.coerces_by_origins(&found, &expected) || self.param_list_converts(&found, &expected)
-        {
-            return Ok(());
+        if self.coerces_by_origins(found, &expected) || self.param_list_converts(found, &expected) {
+            return Ok(Some(expected));
         }
         Err(TypeError::TypeMismatch {
             expected: expected.to_string(),

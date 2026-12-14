@@ -3480,8 +3480,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `Specializer::answer_type_argument_applications` answers those nested in
   a type argument (`bitcast[_unsigned_integral_type_of[dt](), 1]` inlined)
   before the instance is keyed, setting the caller's pending entries aside.
-  `Flatten::lower_comptime_binding` (`mir/lower_stmt.rs`) records the
-  binding with its value's node handle and sequence (`DisplayBinding`, in
+  `Flatten::lower_comptime_binding` (`mir/lower_stmt.rs`) emits nothing
+  for a binding of a raw parameter list, which has no run-time form, and
+  records a display binding with its value's node handle and sequence (`DisplayBinding`, in
   the scoped `Flatten::displays`; `ComptimeThunks::bind_display`) and gives
   it no runtime form, lifting the
   display under the name and over the binders the check's sequence spells,
@@ -3739,7 +3740,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   struct `comptime` member bound to a call is typed by the call's result
   (`Checker::call_result_type` over `run_time_result_type`), a read of a
   parameter-list member by its declaration
-  (`Checker::declared_member_value_ty`). ``__mlir_op.`pop.cmp` `` and `pop.simd.reduce_and`/`reduce_or`
+  (`Checker::declared_member_value_ty`). A function-local `comptime`
+  binding of a raw parameter list is typed likewise
+  (`Checker::local_comptime_list_type` over the scoped
+  `local_comptime_list_types`, filled by `bind_template_comptime` through
+  `check_raw_list_annotation`), and `member_value_type` and the
+  `raw_list_named` read in `infer` read it at that type. ``__mlir_op.`pop.cmp` `` and `pop.simd.reduce_and`/`reduce_or`
   (`builtin_fold::mask_op`, read by `scalar_storage_expression`'s first
   arm) build `ParamContext::simd_cmp` and `simd_reduce`, the
   `ParamOp::{SimdCmpEq, SimdCmpNe, SimdCmpLt, SimdCmpLe, SimdReduceAnd,

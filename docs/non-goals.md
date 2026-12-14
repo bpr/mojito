@@ -551,3 +551,19 @@ its raise like any other site.
   `take(-2)`), which is a call whose error converts in its error region,
   or move the raising iteration into its own `try`.
 - Revisit when a library function spells one.
+
+### A function-local `comptime` of a list-valued `__mlir_attr` is rejected
+
+A function-local `comptime ptrs = __mlir_attr[`#kgen.param.expr<variadic_ptr_map, `,
+L, `, 0: index>: `, _MLIR.KGENParamListType[__mlir_type.`!kgen.type`]]` over a
+pack's list (`Ts.values`, or a local `comptime L` bound to it or to a
+compile-time call over it) is rejected with "type mismatch for the
+attribute ...: expected a value, found ParamList[Type]", where the pin
+runs it. A function-local attribute binding takes a value, and a
+parameter list is none.
+
+- No corpus fixture or bundled library body spells one (2026-12-13): the
+  bundled `VariadicPack` spells its `variadic_ptr_map` as a struct member.
+- Spelling that runs: a struct `comptime` member, as
+  `assets/ok/builtin_rebind_param_list.mojo`'s `P._pointers`.
+- Revisit when a library body spells one.

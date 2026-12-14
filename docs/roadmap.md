@@ -4715,34 +4715,6 @@ Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R3130 A function-local `comptime` bound to a builtin call over a
-  parameter list runs the call at run time**
-
-  `comptime L = myrb[_MLIR.KGENParamListType[__mlir_type.`!kgen.type`]](Ts.values)`
-  in `def f[*Ts: AnyType]()`, over a user `@always_inline("builtin")`
-  by-value `myrb` (`kgen.rebind[_type=DestType](src)`), fails `f`'s
-  instance with "rebind input type 'KGENParamList[AnyType]' does not
-  match result type 'KGENParamList[__TypeOfAllTypes]'". The pin prints
-  `f`. A struct member over the same call runs (R3025).
-  - Cause: the local binding's statement still lowers the call as a
-    run-time call, whose value rebind `discharge_rebinds` judges
-    nominally. Upstream's local alias is the folded parameter value, and
-    no run-time call exists.
-  - The struct-member typing rule of R3025 (a binding over a call takes
-    the call's result type) has two local sites that land with this:
-    `member_value_type`'s identifier arm and `compile_time_value_type`.
-  - Probe: `target/probes/R3025/v3.mojo` (pin `f`).
-  - Probe: `target/probes/R3025/v6a.mojo`, the same rebound to
-    `KGENParamList[AnyType]` then `TypeList[Trait=AnyType, L].length`
-    (pin `3`), fails with "register r0 holds the compile-time-only raw
-    parameter list type `KGENParamList[AnyType]`".
-  - Probe: `target/probes/R3025/v6ar.mojo`, the same over the checker
-    `rebind`, prints `3` today and regresses once R3026 makes `rebind`
-    the library builtin.
-  - Found while landing R3025 (2026-12-13).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3131 A closed pack's `values` is no member**
 
   `comptime L = Q[Int, String, Bool].Ts.values` then
@@ -12882,9 +12854,8 @@ follow-ups the landed producer stages filed come last.
     `W(rebind[Float64](a)).v` 7 and 4, and `sinkf(gwv(x))` over a generic
     `gwv(a)` returning `W(rebind[Float64](a)).v` 11 and 10.
   - Found while landing R3018 (2026-12-09).
-  - Depends on R3025, R3130 (a local `comptime L = rebind[…](Ts.values)`
-    stays a run-time call that fails its instance), R3132 (`var k =
-    rebind[Int](v)` over `v: T` would fail the verifier).
+  - Depends on R3025, R3132 (`var k = rebind[Int](v)` over `v: T` would
+    fail the verifier).
   - Model: Fable, Planned.
 
 - [ ] **R3023 `Bool == Bool` is a primitive compare, where the pin

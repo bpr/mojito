@@ -3692,11 +3692,14 @@ impl<'a> Flatten<'a> {
             return;
         }
         // A binding of an untyped attribute (`comptime f = flag._mlir_attr()`)
-        // is compile-time only, read where an op's attribute takes it.
+        // is compile-time only, read where an op's attribute takes it, and
+        // so is one of a raw parameter list (`comptime L = rb[…](Ts.values)`),
+        // which has no run-time form: the check puts the folded list in place
+        // of each read, as upstream's alias is its attribute.
         if statement_binding.is_none()
             && value
                 .ty()
-                .is_none_or(|ty| matches!(ty.kind(), TyKind::KgenDeferred))
+                .is_none_or(|ty| matches!(ty.kind(), TyKind::KgenDeferred | TyKind::ParamList(_)))
         {
             return;
         }

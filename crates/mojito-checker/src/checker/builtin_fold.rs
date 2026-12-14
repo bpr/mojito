@@ -474,8 +474,10 @@ impl Checker {
             checker.push_param_scope(&slots);
             let level = checker.param_depth() - 1;
             checker.local_comptime_parameters.push(HashMap::new());
+            checker.local_comptime_list_types.push(HashMap::new());
             let result = f(checker, level);
             checker.local_comptime_parameters.pop();
+            checker.local_comptime_list_types.pop();
             checker.pop_param_scope();
             Some(result)
         })

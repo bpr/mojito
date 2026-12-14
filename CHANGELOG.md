@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A function-local `comptime` bound to a compile-time call over a pack's
+  `values` (`comptime L = rb[_MLIR.KGENParamListType[AnyType]](Ts.values)`)
+  ran the call at run time and failed its instance with a rebind mismatch,
+  and a later call over the binding was an undefined variable. It is now
+  the folded list at the call's result type, or its annotation's, with no
+  run-time form, as upstream's alias is. A function-local binding of a
+  pack's `values` now checks its annotation, rejecting
+  `comptime L: _MLIR.KGENParamListType[Copyable] = Ts.values` over an
+  `AnyType` pack as the pin does (R3130).
+
 - A compile-time call of an `@always_inline("builtin")` function could not
   take a pack's `values` (`rb[_MLIR.KGENParamListType[…]](Self.Ts.values)`,
   the bundled `VariadicPack._kgen_element_types` shape): a raw parameter

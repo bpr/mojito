@@ -1122,9 +1122,9 @@ impl Checker {
                         || match self.raw_list_named(name) {
                             // A compile-time position reads a raw parameter
                             // list as the value it is; it has no runtime form.
-                            Some(raw) if !self.crosses_to_runtime() => raw
-                                .meta()
-                                .value_ty()
+                            Some(raw) if !self.crosses_to_runtime() => self
+                                .local_comptime_list_type(name)
+                                .or_else(|| raw.meta().value_ty())
                                 .ok_or_else(|| TypeError::UndefinedVariable(name.clone())),
                             Some(raw) => Err(super::comptime_validation::raw_list_runtime_read(
                                 raw.meta(),
