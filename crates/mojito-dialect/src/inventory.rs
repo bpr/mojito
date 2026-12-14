@@ -496,11 +496,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         entry: "R3057",
     },
     DialectOp {
-        name: "mojito.pointer_destroy",
-        form: "`pointer.destroy`",
-        entry: "R3058",
-    },
-    DialectOp {
         name: "pop.array_create",
         form: "`array.create`",
         entry: "R3059",
@@ -669,7 +664,6 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::CopyValue { .. }
         | MirInstr::MoveValue { .. }
         | MirInstr::Drop { .. }
-        | MirInstr::PointerStorageDestroy { .. }
         | MirInstr::MakeArray { .. }
         | MirInstr::ArrayRepeat { .. }
         | MirInstr::ArrayGet { .. }
@@ -700,6 +694,7 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::DefVar { .. }
         | MirInstr::DeclareVar { .. }
         | MirInstr::PointerStorageTake { .. }
+        | MirInstr::PointerStorageDestroy { .. }
         | MirInstr::Store { .. }
         | MirInstr::StoreRef { .. }
         | MirInstr::LoadPlace { .. }

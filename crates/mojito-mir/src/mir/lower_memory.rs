@@ -94,7 +94,8 @@ pub fn lower_functions_memory(
 ///
 /// A drop becomes the destroy of its storage the elaborator names per
 /// instance ([`MirInstr::Drop`] of a register-passable value loaded from
-/// it, a `pointer.destroy` of any other), and a copy or move of a symbolic
+/// it, a `pointer.destroy` of any other, which `lower-lit` lowers next),
+/// and a copy or move of a symbolic
 /// type a `value.copy` or `value.move` of the loaded value. A body some op
 /// of which the lowering cannot address keeps its slots, which the concrete pipelines lower in
 /// each instance. A body's `remove-unused-params` removals stay: each
@@ -807,8 +808,9 @@ impl Lowering<'_> {
     /// The destroy of the value of type `ty` at `address`, naming
     /// `destructor`: a register-passable value loaded and dropped, any
     /// other destroyed through its storage (`pointer.destroy`), as upstream
-    /// destroys a memory-only value through its address. A destroy that
-    /// runs no code is nothing.
+    /// destroys a memory-only value through its address, which `lower-lit`
+    /// then makes its destructor's call or the call of `Deinitable`'s
+    /// witness. A destroy that runs no code is nothing.
     fn lower_drop(
         &mut self,
         address: Reg,

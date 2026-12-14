@@ -36,8 +36,6 @@
 //! A `mojito.value_copy` or `mojito.value_move`'s one result defines its
 //! register, and a lifecycle op's `callee` is the member it names.
 //!
-//! A `mojito.pointer_destroy`'s one result defines its register.
-//!
 //! A SIMD op's one result defines its register; a splat's, a cast's, and
 //! a bitcast's slots are its result type's, and a `pop.simd_shuffle`'s
 //! second operand is the shuffle's `other`.
@@ -123,7 +121,6 @@ use crate::mojito::foreign::none_result;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
-use crate::mojito::subscript::PointerDestroyOp;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
 };
@@ -577,7 +574,7 @@ impl BodyExport<'_> {
         if let Some(try_op) = Operation::get_op::<TryOp>(op, ctx) {
             return self.try_instruction(try_op, results);
         }
-        let families: [FamilyExport<'_>; 11] = [
+        let families: [FamilyExport<'_>; 10] = [
             Self::foreign_instruction,
             Self::call_instruction,
             Self::constant_instruction,
@@ -586,7 +583,6 @@ impl BodyExport<'_> {
             Self::array_instruction,
             Self::scalar_instruction,
             Self::lifecycle_instruction,
-            Self::storage_destroy_instruction,
             Self::comptime_instruction,
             Self::simd_instruction,
         ];
@@ -1360,43 +1356,6 @@ impl BodyExport<'_> {
         Ok(Some(MirInstr::Rebind {
             dest: *dest,
             value: *value,
-        }))
-    }
-
-    /// The storage destroy `op` stands for, with `results`; `None` when
-    /// `op` is no `mojito.pointer_destroy`.
-    fn storage_destroy_instruction(
-        &self,
-        op: Ptr<Operation>,
-        results: &[Reg],
-    ) -> Result<Option<MirInstr>> {
-        let ctx = self.ctx;
-        let Some(destroy) = Operation::get_op::<PointerDestroyOp>(op, ctx) else {
-            return Ok(None);
-        };
-        let shape = || {
-            input_err_noloc!(
-                "a `{}` of `{}` holds the operands and results its op names",
-                Operation::get_opid(op, ctx),
-                self.name
-            )
-        };
-        let operands = self.operands(op)?;
-        let (Some(element), [pointer, index], [dest]) =
-            (destroy.element(ctx), operands.as_slice(), results)
-        else {
-            return shape();
-        };
-        let destructor = match destroy.destructor(ctx) {
-            Some(member) if !member.arguments.is_empty() => return shape(),
-            member => member.map(|member| SymbolRef::new(member.symbol)),
-        };
-        Ok(Some(MirInstr::PointerStorageDestroy {
-            dest: *dest,
-            pointer: *pointer,
-            index: *index,
-            element: export_type(ctx, self.params, element)?,
-            destructor,
         }))
     }
 

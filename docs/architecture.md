@@ -7754,10 +7754,21 @@ name theirs the same way, from MIR lowering on
 untracked `!lit.ref` and a `ref.read`, and a destroy to the `call` of the
 destructor it names, on the value read for a register-passable element
 and through the reference for a memory-only one
-(`mir::lower_pointer_consumes`, `mir/pointer_consumes.rs`). A destroy of
-an element that runs no code reads nothing; one of a symbolic element, or
-naming a destructor available only under a `where` clause, waits for the
-elaborator, which lowers it after `name_lifecycle_calls`. The
+(`mir::lower_pointer_consumes`, `mir/pointer_consumes.rs`), and again
+over the destroys its memory lowering writes for a parametric slot's
+drop. A destroy of an element that runs no code reads nothing. One it
+cannot call, of an element whose type only an instance decides or of
+storage whose destroy names nothing, becomes the call of
+`Deinitable.__deinit__`'s witness on the reference
+(`mir::destroy_witness_call`), a `call.param` with a `deinit` receiver,
+as upstream's destructor insertion calls the bound's witness; the
+verifier refuses `pointer.take` and `pointer.destroy` in a lowered body.
+The elaborator folds each such witness call in an instance, and
+`inline-parametric` each one a splice closes, back into the unnamed
+destroy of its element (`mir::fold_destroy_witnesses`), which
+`name_lifecycle_calls` (or `name_destructors`) names and the consume
+lowering calls, as upstream's elaborator folds the `kgen.call_param` into
+the `kgen.call` of the witness's member. The
 pre-elaboration inliner binds a `deinit` receiver passed by such a
 reference as the parameter's handle, and `canonicalize` keeps a call's
 by-address operand the `!lit.ref` it was converted to, since the backends
@@ -7773,7 +7784,7 @@ destructor of its own either, but owns its elements: a `drop.var` or
 code, then, for a whole slot and in drop elaboration alone, a
 `consume.var` of it, which `lower-lit` erases (`mir::refine_pack_drops`,
 `mir/pack_drops.rs`), as upstream's
-`VariadicPack.__deinit__` unrolls a `comptime for` of `destroy_pointee`,
+`VariadicPack.__deinit__` unrolls a `comptime for` of `unsafe_deinit_pointee`,
 the collector's last to first. Drop elaboration refines a concrete pack's before
 `name_destructors`, and the elaborator an instance's before
 `name_lifecycle_calls`, so each element's drop names its destructor as a

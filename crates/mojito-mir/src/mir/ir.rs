@@ -2677,20 +2677,26 @@ pub enum MirInstr {
         /// Like `MethodCall::spread`.
         spread: Option<usize>,
     },
-    /// Move an initialized element from compiler-private `Pointer`
-    /// collection storage. The source slot becomes uninitialized, so subsequent
-    /// reads/takes/destroys are invalid until an explicit store initializes it.
+    /// Move the initialized element at an address out, upstream's
+    /// `lit.load.consume` of `__get_address_as_owned_value(k)`. The storage
+    /// becomes uninitialized, so later reads, takes, and destroys are invalid
+    /// until a store initializes it. `lower-lit` makes it a plain load, so a
+    /// lowered body holds none.
     PointerStorageTake {
         dest: Reg,
         pointer: Reg,
         index: Reg,
         element: Ty,
     },
-    /// Destroy an initialized element in compiler-private `Pointer`
-    /// collection storage and mark its slot uninitialized. `destructor`
-    /// names the element's `__deinit__`, as on [`MirInstr::DropVar`]:
-    /// upstream's `destroy_pointee` is a library body in which destructor
-    /// insertion names the `__del__`.
+    /// Destroy the initialized element at an address and leave its
+    /// storage uninitialized: the discard of `__get_address_as_owned_value`
+    /// (the body of the library's `unsafe_deinit_pointee`), an assignment
+    /// through a handle, or a parametric slot's drop. It is upstream's
+    /// `lit.load.consume` whose value destructor insertion destroys.
+    /// `destructor` names the element's `__deinit__`, as on
+    /// [`MirInstr::DropVar`]. `lower-lit` makes it its destructor's call, or
+    /// the call of `Deinitable.__deinit__`'s witness where only an instance
+    /// decides it, so a lowered body holds none.
     PointerStorageDestroy {
         dest: Reg,
         pointer: Reg,

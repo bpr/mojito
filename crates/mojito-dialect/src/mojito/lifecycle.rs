@@ -17,9 +17,7 @@
 //! - `mojito.drop_reg` ([`DropRegOp`]) is MIR's `drop.reg`.
 //!
 //! None of them names a member: one carrying a `callee` is refused, as
-//! MIR's verifier refuses a named site in a lowered body. A
-//! `mojito.pointer_destroy` still names its destructor
-//! ([`pointer_destroy_member`]).
+//! MIR's verifier refuses a named site in a lowered body.
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
@@ -43,8 +41,7 @@ use mojito_types::types::ref_pack_pointers;
 use crate::effects::side_effects;
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
-use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
-use crate::mojito::subscript::PointerDestroyOp;
+use crate::kgen::call::ATTR_KEY_CALLEE;
 use crate::pop::memory::accessible_as;
 use crate::types::export_type;
 
@@ -199,57 +196,6 @@ impl Verify for DropRegOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         verify_unnamed(ctx, self.get_operation())
     }
-}
-
-/// The destructor `op` runs when it is a `mojito.pointer_destroy` naming
-/// one.
-pub fn pointer_destroy_member(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
-    Operation::is_op::<PointerDestroyOp>(op, ctx)
-        .then(|| member(ctx, op))
-        .flatten()
-}
-
-/// The member a `mojito.pointer_destroy` runs.
-pub(crate) fn member(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
-    op.deref(ctx)
-        .attributes
-        .get::<FuncSymbolAttr>(&ATTR_KEY_CALLEE)
-        .cloned()
-}
-
-/// Name `member` as the member `op` runs, if any.
-pub(crate) fn set_member(ctx: &Context, op: Ptr<Operation>, member: Option<FuncSymbolAttr>) {
-    if let Some(member) = member {
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_CALLEE.clone(), member);
-    }
-}
-
-/// A `mojito.pointer_destroy`'s `callee`, when present, is a
-/// `kgen.func_symbol` binding no compile-time arguments: MIR names the
-/// member alone.
-pub(crate) fn verify_member(ctx: &Context, op: Ptr<Operation>) -> Result<()> {
-    let present = op.deref(ctx).attributes.0.contains_key(&ATTR_KEY_CALLEE);
-    let Some(member) = member(ctx, op) else {
-        if present {
-            return verify_err!(
-                op.deref(ctx).loc(),
-                "`{}`'s `callee` is no `kgen.func_symbol`",
-                op_name(ctx, op)
-            );
-        }
-        return Ok(());
-    };
-    if !member.arguments.is_empty() {
-        return verify_err!(
-            op.deref(ctx).loc(),
-            "`{}`'s member `{}` binds compile-time arguments",
-            op_name(ctx, op),
-            member.symbol
-        );
-    }
-    Ok(())
 }
 
 /// A lifecycle op names no member: drop elaboration called each site

@@ -1803,6 +1803,81 @@ fn dispatched_copy_through_reference_binding_is_value_copy() {
 }
 
 #[test]
+fn a_destroy_witness_folds_to_the_instance_destructor_call() {
+    let source = "from std.memory.alloc import unsafe_alloc\n\
+                  \n\
+                  struct Res(Movable, Deinitable):\n\
+                  \x20   var id: Int\n\
+                  \x20   def __init__(out self, id: Int):\n\
+                  \x20       self.id = id\n\
+                  \x20   def __deinit__(deinit self):\n\
+                  \x20       print(\"deinit\", self.id)\n\
+                  \n\
+                  @no_inline\n\
+                  def kill[T: Movable & Deinitable](var value: T):\n\
+                  \x20   var p = unsafe_alloc[T](1)\n\
+                  \x20   p.unsafe_write(value^)\n\
+                  \x20   p.unsafe_deinit_pointee()\n\
+                  \x20   p.unsafe_free()\n\
+                  \n\
+                  def main():\n\
+                  \x20   kill(Res(1))\n\
+                  \x20   kill(2)\n";
+    let compiled = mojito::Compiler::default()
+        .compile_source(source, std::path::Path::new("mono_test.mojo"))
+        .expect("compile destroy program");
+    let mir = compiled.drop_elaborated_mir();
+    let is_destroy = |instruction: &&MirInstr| {
+        matches!(instruction, MirInstr::CallParam { callee, .. }
+            if mojito_mir::mir::is_destroy_witness(callee))
+    };
+    let (_, template) = mir
+        .functions
+        .iter()
+        .find(|(name, _)| name == "kill")
+        .expect("the `kill` template");
+    let template_body = nested_instructions(&template.body);
+    assert!(
+        template_body.iter().any(is_destroy),
+        "the template destroys its `T` pointee through `Deinitable`'s witness"
+    );
+    assert!(
+        !template_body
+            .iter()
+            .any(|instruction| matches!(instruction, MirInstr::PointerStorageDestroy { .. })),
+        "a lowered template holds no storage destroy"
+    );
+    let specialized =
+        specialize(mir, &["main".to_string()], host_target().as_ref()).expect("specialize");
+    let instances: Vec<_> = specialized
+        .program
+        .functions
+        .iter()
+        .filter(|(name, _)| name.starts_with("kill$mono$"))
+        .collect();
+    assert_eq!(instances.len(), 2, "one instance per element type");
+    let mut called = 0;
+    for (name, instance) in instances {
+        let body = nested_instructions(&instance.body);
+        assert!(
+            !body.iter().any(is_destroy)
+                && !body.iter().any(|instruction| matches!(
+                    instruction,
+                    MirInstr::PointerStorageDestroy { .. }
+                )),
+            "{name}: the instance folds the witness"
+        );
+        called += body
+            .iter()
+            .filter(|instruction| {
+                matches!(instruction, MirInstr::Call { func, .. } if func.0.contains("__deinit__"))
+            })
+            .count();
+    }
+    assert_eq!(called, 1, "only `Res`'s instance calls a destructor");
+}
+
+#[test]
 fn reflected_field_type_construction_closes_per_unrolled_copy() {
     let source = "struct Zero(Copyable, Defaultable, Writable):\n\
                   \x20   var v: Int\n\

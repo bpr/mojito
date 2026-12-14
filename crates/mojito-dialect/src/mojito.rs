@@ -12,8 +12,7 @@
 //! its own ([`crate::lit::traits`]). The calls' gaps are in [`call`], and
 //! the constants' in [`constant`], the memory ops' in [`memory`], the
 //! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], the
-//! lifecycle ops' in [`lifecycle`], the storage destroy's in [`subscript`],
-//! and the atomic, external-call, and LLVM-intrinsic ops' in [`foreign`].
+//! lifecycle ops' in [`lifecycle`], and the atomic, external-call, and LLVM-intrinsic ops' in [`foreign`].
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -32,7 +31,6 @@ pub mod foreign;
 pub mod lifecycle;
 pub mod memory;
 pub mod scalar;
-pub mod subscript;
 
 pliron::dict_key!(
     /// The key of a `kgen.generator`'s or `kgen.extern.generator`'s MIR

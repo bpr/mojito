@@ -407,15 +407,16 @@ expression`.
 
 ### A pointee destroy of compiler-private storage is refused
 
-`destroy_pointee()` of a pointer to `Variant` or tuple storage, a value whose
-type has no `__deinit__` but whose destroy runs code, stays a
-`pointer.destroy` naming no destructor, which concrete verification refuses.
+`unsafe_deinit_pointee()` of a pointer to `Variant` or tuple storage, a value
+whose type has no `__deinit__` but whose destroy runs code, names no
+destructor (`lower-lit` makes it the call of `Deinitable.__deinit__`'s
+witness), and an instance that cannot expand it by type is refused.
 
 - No program spells such a pointee: the storage types are the private fields
   of `Variant` and `Tuple`, and every struct with droppable fields has a
   `__deinit__`, synthesized where it declares none.
 - A pointer to the `Variant` or `Tuple` itself destroys it through that
-  struct's `__deinit__` (`(p + i).destroy_pointee()` over a
+  struct's `__deinit__` (`(p + i).unsafe_deinit_pointee()` over a
   `List[Variant[Int, String]]`'s elements).
 
 ### An untracked origin cast frees its source

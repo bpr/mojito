@@ -148,6 +148,9 @@ impl Walk<'_> {
                 Some(destructor) => self.named(Some(element), Some(destructor)),
                 None => self.pending.push((element.clone(), true)),
             },
+            MirInstr::CallParam { callee, .. } if crate::mir::is_destroy_witness(callee) => {
+                self.pending.push((callee.ty.clone(), true));
+            }
             _ => {}
         }
     }

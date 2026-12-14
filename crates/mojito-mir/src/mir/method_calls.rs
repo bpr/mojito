@@ -137,7 +137,8 @@ pub fn directly_called_method<'d>(
 /// the witness's trait (`refined_bound`). A pass folding a witness to its
 /// member names the member as the call's `resolved` and makes it the
 /// member's `call` ([`call_resolved_methods`]); `None` for any other
-/// instruction.
+/// instruction, and for a destroy through `Deinitable`'s witness, which
+/// [`crate::mir::fold_destroy_witnesses`] folds.
 #[must_use]
 pub fn witness_method_call(instruction: &MirInstr) -> Option<MirInstr> {
     let MirInstr::CallParam {
@@ -159,6 +160,9 @@ pub fn witness_method_call(instruction: &MirInstr) -> Option<MirInstr> {
     else {
         return None;
     };
+    if crate::mir::is_destroy_witness(callee) {
+        return None;
+    }
     Some(MirInstr::MethodCall {
         dest: *dest,
         recv: *recv,

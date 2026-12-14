@@ -226,7 +226,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
             "place.move",
         ],
     ),
-    ("subscripts", &["pointer.take", "pointer.destroy"]),
+    ("consumes", &["pointer.take", "pointer.destroy"]),
     (
         "lifecycle",
         &[
@@ -256,7 +256,6 @@ const BASELINE: &[&str] = &[
     "aggregates",
     "scalar",
     "lifecycle",
-    "subscripts",
     "arrays",
     "params",
     "simd",
@@ -2281,7 +2280,6 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     count_aggregate_facts(census, program);
     count_scalar_facts(census, program);
     count_lifecycle_facts(census, program);
-    count_subscript_facts(census, program);
     count_array_facts(census, program);
     count_param_facts(census, program);
     count_simd_facts(census, program);
@@ -2332,7 +2330,6 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
                     | "aggregates"
                     | "scalar"
                     | "lifecycle"
-                    | "subscripts"
                     | "arrays"
                     | "params"
                     | "simd"
@@ -2685,42 +2682,6 @@ fn count_lifecycle_facts(census: &mut Census, program: &MirProgram) {
                 _ => continue,
             };
             census.add("lifecycle_facts", fact);
-        }
-    }
-}
-
-/// Count the shapes of `program`'s storage destroys: how each addresses
-/// its element and whether it names its destructor. A subscript has no
-/// op: MIR lowering names it as the call of its accessor.
-#[cfg(feature = "pliron-dialect")]
-fn count_subscript_facts(census: &mut Census, program: &MirProgram) {
-    for (_, function) in &program.functions {
-        let ty = |reg: &Reg| function.reg_types.get(&reg.0);
-        let mut facts = Vec::new();
-        for instruction in mojito::mir::nested_instructions(&function.body) {
-            let MirInstr::PointerStorageDestroy {
-                pointer,
-                destructor,
-                ..
-            } = instruction
-            else {
-                continue;
-            };
-            let address = match ty(pointer).map(mojito::types::Ty::kind) {
-                Some(mojito::types::TyKind::Ref(_)) => "through a !lit.ref",
-                Some(kind) if kind.is_pointer() => "through a Pointer",
-                Some(_) => "through another type",
-                None => "untyped",
-            };
-            let named = if destructor.is_some() {
-                "named"
-            } else {
-                "unnamed"
-            };
-            facts.push(format!("pointer.destroy {named} {address}"));
-        }
-        for fact in facts {
-            census.add("subscript_facts", fact);
         }
     }
 }

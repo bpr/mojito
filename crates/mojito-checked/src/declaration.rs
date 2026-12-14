@@ -549,13 +549,21 @@ impl TraitDeclaration {
         &REQUIREMENT
     }
 
+    /// `Deinitable`'s destructor requirement, `__deinit__(deinit self, /)`,
+    /// which the death of a value whose type only an instance decides calls
+    /// the witness of, as upstream's destructor insertion does.
+    pub fn deinitializer() -> &'static TraitRequirement {
+        static REQUIREMENT: LazyLock<TraitRequirement> = LazyLock::new(deinitializer_requirement);
+        &REQUIREMENT
+    }
+
     /// The declaration upstream's `std.builtin` gives the compiler-known
     /// lifecycle trait `name` (`Copyable`, `ImplicitlyCopyable`, `Movable`,
     /// `Deinitable`), which no program or package declares here: its
     /// parents (`mojito_types::conformance::compiler_trait_parents`) and
     /// the requirements a call through a bound on it selects, `Copyable`'s
     /// `__init__(out self, *, copy: Self)` and `copy(self) -> Self` with a
-    /// `read` receiver.
+    /// `read` receiver, and `Deinitable`'s `__deinit__(deinit self, /)`.
     pub fn lifecycle(name: &str) -> Option<&'static Self> {
         static DECLARATIONS: LazyLock<Vec<TraitDeclaration>> = LazyLock::new(|| {
             ["Copyable", "ImplicitlyCopyable", "Movable", "Deinitable"]
@@ -598,6 +606,10 @@ impl TraitDeclaration {
                         })
                         .into_iter()
                         .flatten()
+                        .chain(
+                            (name == "Deinitable")
+                                .then(|| TraitDeclaration::deinitializer().clone()),
+                        )
                         .collect(),
                 })
                 .collect()
@@ -1170,6 +1182,30 @@ fn copy_initializer_requirement() -> TraitRequirement {
         kw_variadic: None,
         variadic_convention: None,
         receiver_convention: Some(ArgConvention::Out),
+        param_decls: Vec::new(),
+        return_type: Ty::none(),
+    }
+}
+
+/// `Deinitable`'s `__deinit__(deinit self, /)`: no parameter beside its
+/// `deinit` receiver, and no result.
+fn deinitializer_requirement() -> TraitRequirement {
+    TraitRequirement {
+        name: "__deinit__".to_string(),
+        arity: 0,
+        dispatch: method_symbol(TRAIT_DISPATCH, "__deinit__", &SignatureKey::from_tys([])),
+        param_names: Vec::new(),
+        param_types: Vec::new(),
+        defaults: Vec::new(),
+        param_conventions: Vec::new(),
+        variadic_index: None,
+        required: Vec::new(),
+        positional_only: None,
+        keyword_only: None,
+        variadic: None,
+        kw_variadic: None,
+        variadic_convention: None,
+        receiver_convention: Some(ArgConvention::Deinit),
         param_decls: Vec::new(),
         return_type: Ty::none(),
     }

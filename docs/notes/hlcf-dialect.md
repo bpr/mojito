@@ -127,7 +127,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
 | Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
 | Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none (§Lifecycle). |
-| Subscripts | R3058 (landed 2026-12-12), R3116 (landed 2026-12-13) | The `mojito.pointer_destroy` gap; a subscript is its accessor's `kgen.call`, since MIR lowering names it so (§Subscripts). |
+| Subscripts | R3058 (landed 2026-12-12), R3116 (landed 2026-12-13), R3118 (landed 2026-12-14) | No op: a subscript is its accessor's `kgen.call`, since MIR lowering names it so, and an element's death its destructor's call or the `Deinitable` witness's `kgen.call_param` (§Subscripts). |
 | Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
 | Compile-time ops | R3060 (landed 2026-12-12), R3117 (landed 2026-12-14) | `kgen.rebind` and `kgen.param.assert`; a construction of a type parameter or type expression is the receiverless `kgen.call_param` of its initializer's witness since R3117 (§Compile-time ops). |
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
@@ -376,8 +376,7 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
 
 Decision 3 puts each in the `mojito` dialect, inside its family's entry, as a
 gap to close: `call.method`, `closure.make`, `drop.reg`,
-`literal.materialize`,
-`pointer.destroy`, `store_to_mem`, `value.copy`, and `value.move`.
+`literal.materialize`, `store_to_mem`, `value.copy`, and `value.move`.
 `field.get` and `pointer.convert` are gaps only in part: one of their forms
 is an upstream op. `binary`, `unary`, `pop`, and `atomic` are one op per
 operator, named after the `pop` op each operator is, but for `unary not`
@@ -515,10 +514,9 @@ generators hold more (§Module and functions):
   every named member and makes a trivial copy or move the value (R3115).
   A copy or move is checked at its result's type as `LowerLIT` lowers
   both.
-- **Subscripts** (§Subscripts). `mojito.pointer_destroy`, the death of
-  an element of compiler-private `Pointer` storage, where upstream's
-  `destroy_pointee` is a library body (R3118). A subscript has no gap
-  since R3116: MIR lowering names it as its accessor's call.
+- **Subscripts** (§Subscripts). None: a subscript is its accessor's
+  call since R3116, and an element's death its destructor's call or the
+  `Deinitable` witness's `kgen.call_param` since R3118.
 - **Compile-time ops** (§Compile-time ops). `kgen.param_assert`'s message as a
   `Const::Str`, a `StaticString` or `String` parameter, or absent, where
   upstream's is a `!kgen.string` (R3098); and `mojito_spliced`, whether a
@@ -584,7 +582,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `unary` | scalar | `pop.neg` (R3056); gap `mojito.not` for `not` | 6895 | 1053 |
 | `is_run_in_comptime_interpreter` | constants | `kgen.is_run_in_comptime_interpreter` | 6562 | 1009 |
 | `atomic` | foreign | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, atomic `pop.load` and `pop.store` (R3062) | 13110 | 1007 |
-| `pointer.destroy` | subscripts | gap `mojito.pointer_destroy` (R3058): compiler-private `Pointer` storage; upstream's `destroy_pointee` is a library body | 3651 | 798 |
+| `pointer.destroy` | consumes | none in `elaborated_mir`: `lower-lit` makes each its destructor's call or the `kgen.call_param` of the `Deinitable` witness (R3118) | 3651 | 798 |
 | `array.gep` | memory | `pop.array.gep` (R3054) | 1929 | 524 |
 | `array.create` | arrays | `pop.array.create` | 1831 | 519 |
 | `value.copy` | lifecycle | gap `mojito.value_copy` (R3057, R3123): a witness call of `__copyinit__`; drop elaboration makes every other copy the value or the call (R3115) | 1013 | 518 |
@@ -1805,9 +1803,7 @@ lowered body (`verify_called_member`), and import refuses one too.
 | `mojito.drop_reg` | none: a witness call of `__deinit__` | `drop.reg` | none |
 
 - **Members.** An op carrying a `callee` is refused
-  (`verify_unnamed`). `mojito.pointer_destroy` still names its
-  destructor as a symbol use (`pointer_destroy_member`, §Subscripts),
-  though MIR feeds it none: drop elaboration calls a named destroy.
+  (`verify_unnamed`).
 - **Effects.** `mojito.value_copy` follows the `value.copy` core row: it
   reads, and is dead when nothing reads it. `value.move` and `drop.reg`
   have no core row, as concrete MIR holds no move and a backend sees only
@@ -1853,8 +1849,9 @@ a type only an instance decides (R3123), and 24 copies of tuple or
 ## Subscripts
 
 R3058 landed MIR's subscript family (`crates/mojito-dialect`:
-`mojito::subscript`, and its arms of `import` and `export`), and R3116
-removed its subscript ops. Upstream has no op for a subscript: `a[i]` is
+`mojito::subscript`, and its arms of `import` and `export`), R3116
+removed its subscript ops, and R3118 its storage destroy, so the family
+has no op. Upstream has no op for a subscript: `a[i]` is
 `a.__getitem__(i)` and `a[i] = v` is `a.__setitem__(i, v)`, `kgen.call`s
 of the accessor's symbol, the receiver operand 0. MIR lowering names each
 subscript so once the argument fill has placed its operands
@@ -1862,39 +1859,26 @@ subscript so once the argument fill has placed its operands
 instantiated argument alone, and `mir::verify` rejects a subscript that
 names an accessor, so no body holds one and the import refuses one as a
 form `elaborated_mir` never holds. A subscript through a trait bound is
-the `kgen.call_param` of its requirement's witness. A collection's
-element dies in `destroy_pointee`, a library body, where MIR keeps a
-storage destroy naming the element's `__deinit__`, the one gap left
-(R3118).
+the `kgen.call_param` of its requirement's witness.
 
-| Op | Upstream | MIR | Attributes |
-|---|---|---|---|
-| `mojito.pointer_destroy` | none: `destroy_pointee`'s body calls `__del__` | `pointer.destroy` | `element` (a `TypeAttr`); `callee`, a `kgen.func_symbol`, when it names its destructor |
-
-- **Members.** A storage destroy's member is a lifecycle op's
-  (§Lifecycle): a `kgen.func_symbol` the module verifier checks as a
-  symbol use, typed by its declaration; whether it is the element's
-  destructor stays MIR's (`verify_lifecycle_symbol`).
-- **Effects.** A storage destroy has no core row, so the op may do
-  anything and is kept.
-
-Each rule has a malformed-op test in `mojito/subscript/tests.rs`:
-
-| Rule | Op | Check |
-|---|---|---|
-| PD1 | `mojito.pointer_destroy` | it carries its `element` type |
-| PD2 | `mojito.pointer_destroy` | operand 0 is a `Pointer` or `!lit.ref` not known immutable, of the element as `LowerLIT` lowers both |
-| PD3 | `mojito.pointer_destroy` | its index is an `Int`, its result `None` |
-| PD4 | `mojito.pointer_destroy` | its `callee` is a `kgen.func_symbol` binding no compile-time arguments, which the module defines or links |
+An element's death at an address (the discard of
+`__get_address_as_owned_value` in the library's `unsafe_deinit_pointee`,
+an assignment through a handle, a parametric slot's drop) is MIR's
+`pointer.destroy`, upstream's `lit.load.consume` whose value destructor
+insertion destroys. `lower-lit` makes each its destructor's call, and one
+whose destructor only an instance decides the `kgen.call_param` of
+`Deinitable.__deinit__`'s witness (`mir::destroy_witness_call`), which the
+elaborator and `inline-parametric` fold at the bound type
+(`mir::fold_destroy_witnesses`). `mir::verify` refuses `pointer.destroy`
+and `pointer.take` in a lowered body, and the import refuses both as forms
+`elaborated_mir` never holds (R3118).
 
 When R3058 landed, `dialect_census --calls` round-tripped 437 `index.get`s
 in 127 fixtures, 96 `index.multi`s in 34, and 170 `index.multi_set`s in
-62 through the subscript gaps, and 3,622 of the 3,651 `pointer.destroy`s;
-the `pointer.destroy`s named their destructor 2,433 times and none 1,190
-times through a `!lit.ref`, 6 and 22 times through a `Pointer`.
-`tests/dialect_test.rs` checks that five fixtures' subscripts are calls
-of their accessors and round-trips their registered parts, and
-round-trips one whole program that subscripts a dictionary.
+62 through the subscript gaps. `tests/dialect_test.rs` checks that five
+fixtures' subscripts are calls of their accessors and round-trips their
+registered parts, and round-trips one whole program that subscripts a
+dictionary.
 
 ## Arrays
 

@@ -117,7 +117,7 @@
               pop.store { value: %r3, pointer: %r4 },
               pointer.convert { dest: %r5, value: %r4 },
               const { dest: %r6, value: int(0) },
-              pointer.destroy { dest: %r7, pointer: %r5, index: %r6, element: variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fo", slot: 0, name: n, type: meta_value(Int) }))] }) },
+              call.param { dest: %r7, callee: get_witness { type: variadic_pack(struct_type { name: Arr, arguments: [value_arg(ct_expr(param_decl_ref { owner: "fo", slot: 0, name: n, type: meta_value(Int) }))] }), trait: Deinitable, requirement: "__trait_dispatch.__deinit__$ov$" }, recv: present(%r5), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
               pop.load { dest: %r0, pointer: %r2 }
             ],
             terminator: return { value: present(%r0) }

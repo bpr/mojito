@@ -31,10 +31,12 @@
 //! which `LowerLIT` makes a plain load: this pass lowers each to a
 //! `ref.read` through an untracked `!lit.ref`, and a destroy's destructor
 //! to its call ([`mojito_mir::mir::lower_pointer_consumes`]), once the
-//! ownership analysis and drop elaboration have read them. A destroy of a
-//! symbolic element naming no destructor stays for the elaborator, which
-//! names its destructor per instance and lowers it then; concrete
-//! verification refuses either op, and neither backend runs one.
+//! ownership analysis and drop elaboration have read them, and again over
+//! the destroys the memory lowering writes for a slot's drop. A destroy it
+//! cannot call, of an element whose type only an instance decides or of
+//! storage whose destroy names nothing, becomes the call of
+//! `Deinitable.__deinit__`'s witness, which the elaborator folds per
+//! instance. A lowered body holds neither op, which the verifier checks.
 //!
 //! A `scalar.cast` to `Bool`, the truthiness test of a scalar, is the
 //! `@always_inline("builtin")` `__bool__` upstream inlines as it emits the
@@ -109,7 +111,11 @@ pub fn lower_lit(
         .enumerate()
         .filter_map(|(at, (_, function))| lower_lit_ops(function, declarations).then_some(at))
         .collect();
-    changed.extend(lower_parametric_functions_memory(functions, declarations));
+    let lowered = lower_parametric_functions_memory(functions, declarations);
+    for &at in &lowered {
+        lower_memory_destroys(&mut functions[at].1, declarations);
+    }
+    changed.extend(lowered);
     changed.extend(
         functions
             .iter_mut()
@@ -127,7 +133,9 @@ pub fn lower_lit(
 /// package, as the package seam finishes it.
 pub fn lower_lit_function(name: &str, function: &mut MirFunction, declarations: &MirDeclarations) {
     lower_lit_ops(function, declarations);
-    lower_parametric_function_memory(name, function, declarations);
+    if lower_parametric_function_memory(name, function, declarations) {
+        lower_memory_destroys(function, declarations);
+    }
     _ = forward_trivial_copies_and_moves(function, declarations);
 }
 
@@ -162,18 +170,35 @@ fn lower_lit_ops(function: &mut MirFunction, declarations: &MirDeclarations) -> 
     if called > 0 {
         lower_drops(function, &|ty| declarations.register_passable(ty));
     }
-    let lowered = lower_pointer_consumes(
+    let lowered = consume_loads(function, declarations, false);
+    let tested = lower_scalar_truth(function);
+    let packs = lower_ref_packs(&mut function.body);
+    erased > 0 || called > 0 || lowered > 0 || tested > 0 || packs > 0
+}
+
+/// Lower each storage destroy the memory lowering wrote into `function`
+/// for a slot's drop ([`lower_pointer_consumes`]), so a lowered body holds
+/// its destructor's call or the `Deinitable` witness's.
+fn lower_memory_destroys(function: &mut MirFunction, declarations: &MirDeclarations) {
+    _ = consume_loads(function, declarations, true);
+}
+
+/// [`lower_pointer_consumes`] over `function`, a body `lower-lit` lowers,
+/// its memory already `lowered` or not: how many went.
+fn consume_loads(
+    function: &mut MirFunction,
+    declarations: &MirDeclarations,
+    lowered: bool,
+) -> usize {
+    lower_pointer_consumes(
         function,
         &ConsumeJudge {
             register_passable: &|ty| declarations.register_passable(ty),
             runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
             instance: false,
-            lowered: false,
+            lowered,
         },
-    );
-    let tested = lower_scalar_truth(function);
-    let packs = lower_ref_packs(&mut function.body);
-    erased > 0 || called > 0 || lowered > 0 || tested > 0 || packs > 0
+    )
 }
 
 /// How many drops of `block` and its regions name their destructor.

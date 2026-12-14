@@ -243,7 +243,7 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
         "pointer.destroy",
         CapabilityStatus::Unsupported,
-        "`lower-lit` makes it a `ref.read` and its destructor's call; one that survives rejects",
+        "`lower-lit` makes it its destructor's call or the `Deinitable` witness call; one that survives rejects",
     ),
     (
         "field.get",

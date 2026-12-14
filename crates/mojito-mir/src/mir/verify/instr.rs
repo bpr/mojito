@@ -856,8 +856,18 @@ fn verify_value_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &m
     }
 }
 
+/// A consuming pointer load: `pointer.take` or `pointer.destroy`, which
+/// `lower-lit` lowers to a load, a destroy to its destructor's call or the
+/// call of `Deinitable.__deinit__`'s witness, so a lowered body holds
+/// neither ([`MirFunction::is_lowered_only`]).
 fn verify_storage_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
     let prefix = cx.prefix;
+    if cx.function.is_lowered_only() {
+        errors.push(format!(
+            "{prefix}: `{}` in a lowered body, which `lower-lit` lowers",
+            crate::mir::text::instruction_mnemonic(instruction)
+        ));
+    }
     match instruction {
         MirInstr::PointerStorageTake {
             dest,
@@ -898,7 +908,7 @@ fn verify_storage_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: 
                         )
                         && types_compatible(&reference.referent, element) => {}
                 Some(found) => errors.push(format!(
-                    "{prefix}: compiler-private pointer storage operation expects a mutable Pointer[{element}], got {found}"
+                    "{prefix}: consuming pointer load expects a mutable Pointer[{element}], got {found}"
                 )),
                 None => {}
             }
@@ -906,7 +916,7 @@ fn verify_storage_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: 
                 && (found.is_int_literal() || !types_compatible(found, &Ty::int()))
             {
                 errors.push(format!(
-                    "{prefix}: compiler-private pointer storage index has type {found}, expected Int"
+                    "{prefix}: consuming pointer load's index has type {found}, expected Int"
                 ));
             }
             let none = Ty::none();
@@ -919,7 +929,7 @@ fn verify_storage_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: 
                 && !types_compatible(found, expected)
             {
                 errors.push(format!(
-                    "{prefix}: compiler-private pointer storage result has type {found}, expected {expected}"
+                    "{prefix}: consuming pointer load's result has type {found}, expected {expected}"
                 ));
             }
         }

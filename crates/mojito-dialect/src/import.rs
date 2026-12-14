@@ -54,8 +54,9 @@
 //! ([`crate::mojito::lifecycle`]), the member each runs a
 //! `kgen.func_symbol` typed by its declaration, as a call's callee is.
 //!
-//! A `pointer.destroy` is `mojito.pointer_destroy`, its member a
-//! lifecycle op's ([`crate::mojito::subscript`]). A subscript is refused:
+//! A `pointer.destroy` is refused: `lower-lit` makes each its
+//! destructor's call or the `kgen.call_param` of `Deinitable.__deinit__`'s
+//! witness. A subscript is refused:
 //! MIR lowering names every one that names an accessor as that accessor's
 //! call (`mir::call_subscript_accessors`), as upstream's `a[i]` is a
 //! `kgen.call` of `__getitem__`, and no body holds a storage `index.get`.
@@ -115,7 +116,6 @@ use mojito_mir::mir::{
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::CallableEnvironment;
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, SimdDtype, SimdWidth, TransferSet, Ty, TyKind, kgen_simd_slots};
 
 use crate::hlcf::ops::{
@@ -162,7 +162,6 @@ use crate::mojito::foreign::set_none_result;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::{PointerConvertOp, StackAllocationAttr};
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
-use crate::mojito::subscript::PointerDestroyOp;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
     PayloadParamId, TryErrorSlotsAttr,
@@ -456,24 +455,6 @@ impl BodyImport<'_, '_> {
             return input_err_noloc!("`{}` defines %r{} twice", self.name, reg.0);
         }
         Ok(())
-    }
-
-    /// The lifecycle member `symbol` names, if any, as a
-    /// `kgen.func_symbol` typed by its declaration.
-    fn member(
-        &mut self,
-        ctx: &Context,
-        symbol: Option<&SymbolRef>,
-    ) -> Result<Option<FuncSymbolAttr>> {
-        symbol
-            .map(|symbol| {
-                Ok(FuncSymbolAttr {
-                    symbol: symbol.as_str().to_string(),
-                    arguments: Vec::new(),
-                    signature: self.callees.signature(ctx, self.name, symbol.as_str())?,
-                })
-            })
-            .transpose()
     }
 
     /// The value register `reg` holds.
@@ -791,9 +772,6 @@ fn import_instruction(
         | MirInstr::Select { .. } => return import_scalar_instruction(ctx, body, instruction),
         MirInstr::CopyValue { .. } | MirInstr::MoveValue { .. } | MirInstr::Drop { .. } => {
             return import_lifecycle_instruction(ctx, body, instruction);
-        }
-        MirInstr::PointerStorageDestroy { .. } => {
-            return import_storage_destroy(ctx, body, instruction);
         }
         MirInstr::Rebind { .. } | MirInstr::ComptimeAssert { .. } => {
             return import_comptime_instruction(ctx, body, instruction);
@@ -1126,32 +1104,6 @@ fn import_comptime_instruction(
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
     define_results(ctx, body, op, dest.map_or(&[], std::slice::from_ref))
-}
-
-/// The op standing for a storage destroy ([`crate::mojito::subscript`]):
-/// its member a `kgen.func_symbol` of its declared signature, as a
-/// lifecycle op's is.
-fn import_storage_destroy(
-    ctx: &mut Context,
-    body: &mut BodyImport<'_, '_>,
-    instruction: &MirInstr,
-) -> Result<Ptr<Operation>> {
-    let MirInstr::PointerStorageDestroy {
-        dest,
-        pointer,
-        index,
-        element,
-        destructor,
-    } = instruction
-    else {
-        return input_err_noloc!("{}", instruction_refusal(instruction));
-    };
-    let destructor = body.member(ctx, destructor.as_ref())?;
-    let element = import_type(ctx, element)?;
-    let ty = register_type(ctx, body.name, body.function, *dest)?;
-    let (pointer, index) = (body.operand(*pointer)?, body.operand(*index)?);
-    let op = PointerDestroyOp::new(ctx, pointer, index, element, destructor, ty);
-    define_results(ctx, body, op.get_operation(), &[*dest])
 }
 
 /// The op standing for the lifecycle-family `instruction`: a copy's or a

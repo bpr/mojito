@@ -1401,6 +1401,9 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<MirFunction, MonoError> {
         let mut function = template.clone();
+        // A destroy through `Deinitable`'s witness is the destroy of its
+        // element, which substitution closes and the instance names.
+        mojito_mir::mir::fold_destroy_witnesses(&mut function, &|_| true);
         // The instance folds each witness call as the call of its
         // requirement, which `rewrite_blocks` resolves to the member the
         // receiver's conformance records, as upstream's elaborator folds a

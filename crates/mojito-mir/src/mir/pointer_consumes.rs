@@ -14,13 +14,22 @@
 //!
 //! `lower-lit` runs this on each body after drop elaboration, which reads
 //! both ops, as upstream's lifetime check reads the consume. A destroy it
-//! cannot decide there, of a symbolic element whose destructor the
-//! elaborator names per instance, stays for the elaborator, which runs this
-//! again on each instance once it has named the destructor. A destructor
+//! cannot call there, of an element whose type only an instance decides
+//! or of storage whose destroy names nothing, becomes the call of
+//! `Deinitable.__deinit__`'s witness on the reference
+//! ([`destroy_witness_call`]), as upstream's destructor insertion calls
+//! the bound's witness (`kgen.call_param` over `#kgen.get_witness`). The
+//! elaborator and `inline-parametric` fold that witness at the type they
+//! bind ([`fold_destroy_witnesses`]) and run this again on the destroy it
+//! folds to, once the instance names its destructor. A destructor
 //! available only under a `where` clause is called like any other: the
 //! elaborator checks the clause where it instantiates the callee.
 
-use super::{Const, FuncRef, MirBlock, MirFunction, MirInstr, Reg, fresh_register};
+use super::{
+    Const, FuncRef, MirBlock, MirFunction, MirInstr, MirWitness, Reg, TraitDeclaration,
+    fresh_register,
+};
+use mojito_ast::ast::ArgConvention;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
@@ -55,6 +64,58 @@ pub fn lower_pointer_consumes(function: &mut MirFunction, judge: &ConsumeJudge<'
     let lowered = lower_list(&mut body, judge, function, &zero);
     function.body = body;
     lowered
+}
+
+/// The call of `Deinitable.__deinit__`'s witness at `element` on
+/// `reference`, into `dest`.
+///
+/// `reference` is the untracked mutable `!lit.ref` to the element it
+/// destroys, as upstream's destructor insertion calls the bound's witness
+/// (`kgen.call_param` over `#kgen.get_witness<T, @Deinitable,
+/// "__deinit__">`). The receiver is the address, as a destructor's call
+/// consumes a memory-only value's.
+pub fn destroy_witness_call(dest: Reg, reference: Reg, element: Ty) -> MirInstr {
+    MirInstr::CallParam {
+        dest,
+        callee: Box::new(MirWitness {
+            ty: element,
+            trait_name: DEINITABLE.to_string(),
+            requirement: SymbolRef::new(TraitDeclaration::deinitializer().dispatch.as_str()),
+        }),
+        recv: Some(reference),
+        raises: None,
+        reference_result: None,
+        result_adapter: None,
+        args: Vec::new(),
+        recv_writes: true,
+        receiver_convention: Some(ArgConvention::Deinit),
+        capture_accesses: Vec::new(),
+        param_arg_regs: Vec::new(),
+        param_decls: Vec::new(),
+        instantiated_args: Vec::new(),
+        spread: None,
+    }
+}
+
+/// Whether `witness` names `Deinitable.__deinit__`, the destroy
+/// [`destroy_witness_call`] writes.
+pub fn is_destroy_witness(witness: &MirWitness) -> bool {
+    witness.requirement.as_str() == TraitDeclaration::deinitializer().dispatch
+}
+
+/// Fold each destroy witness call of `function` whose type `folds` admits
+/// into the unnamed destroy of its element. Returns how many folded.
+///
+/// The regions are folded too. The destroy is through the reference the
+/// call passes, naming no destructor: the
+/// `pointer.destroy` that [`lower_pointer_consumes`] then calls once the
+/// instance names its destructor, as upstream's elaborator folds the
+/// `kgen.call_param` into the `kgen.call` of the witness's member.
+pub fn fold_destroy_witnesses(function: &mut MirFunction, folds: &dyn Fn(&Ty) -> bool) -> usize {
+    let mut body = std::mem::take(&mut function.body);
+    let folded = fold_witness_list(&mut body, function, folds);
+    function.body = body;
+    folded
 }
 
 /// The span of `reg`'s definition, which a register lowered for it takes.
@@ -178,9 +239,63 @@ fn lowered_consume(
                     .collect(),
             )
         }
-        None => None,
+        None if judge.instance => None,
+        None => {
+            let (reference, convert) = untracked_reference(function, pointer, element, dest)?;
+            Some(
+                convert
+                    .into_iter()
+                    .chain([destroy_witness_call(dest, reference, element.clone())])
+                    .collect(),
+            )
+        }
     }
 }
+
+/// [`fold_destroy_witnesses`] over `block` and its regions.
+fn fold_witness_list(
+    block: &mut MirBlock,
+    function: &mut MirFunction,
+    folds: &dyn Fn(&Ty) -> bool,
+) -> usize {
+    let instructions = std::mem::take(&mut block.instrs);
+    block.instrs = Vec::with_capacity(instructions.len());
+    let mut folded = 0;
+    for mut instruction in instructions {
+        for region in super::instruction_regions_mut(&mut instruction) {
+            folded += fold_witness_list(region, function, folds);
+        }
+        match instruction {
+            MirInstr::CallParam {
+                dest,
+                callee,
+                recv: Some(pointer),
+                ..
+            } if is_destroy_witness(&callee) && folds(&callee.ty) => {
+                folded += 1;
+                let index = fresh_register(function, Ty::int(), span(function, dest).as_ref());
+                block.instrs.extend([
+                    MirInstr::Const {
+                        dest: index,
+                        k: Const::Int(0),
+                    },
+                    MirInstr::PointerStorageDestroy {
+                        dest,
+                        pointer,
+                        index,
+                        element: callee.ty,
+                        destructor: None,
+                    },
+                ]);
+            }
+            instruction => block.instrs.push(instruction),
+        }
+    }
+    folded
+}
+
+/// The trait whose requirement a destroy witness names.
+const DEINITABLE: &str = "Deinitable";
 
 /// The read of `reference` into `dest`: a `ref.read`, or in a lowered
 /// body ([`ConsumeJudge::lowered`]) a `pop.load`.

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3142**.
+Next free ID: **R3143**.
 
 ## Ordered Work
 
@@ -13342,6 +13342,11 @@ follow-ups the landed producer stages filed come last.
     18 drops.
   - Lever: emit the witness call, as R3087 does for a method call through
     a bound, and delete the three gap ops.
+  - Lever: `Deinitable.__deinit__`'s requirement
+    (`TraitDeclaration::deinitializer`), its witness call
+    (`mir::destroy_witness_call`), and its fold
+    (`mir::fold_destroy_witnesses`) exist since R3118, so a `drop.reg`'s
+    witness reuses them.
   - Found landing R3115 (2026-12-13).
   - Depends on R3087.
   - Model: Fable, Not Planned.
@@ -13429,20 +13434,28 @@ follow-ups the landed producer stages filed come last.
   - Depends on R3125.
   - Model: Fable, Not Planned.
 
-- [ ] **R3118 An element of compiler-private `Pointer` storage dies
-  through `pointer.destroy`, where upstream runs the library's
-  `destroy_pointee`**
+- [ ] **R3142 MIR fuses a consuming load and its destroy into
+  `pointer.destroy`, where upstream's discard of
+  `__get_address_as_owned_value(k)` is a `lit.load.consume` whose value
+  destructor insertion destroys**
 
-  MIR's `pointer.destroy` ends an element of storage the compiler
-  allocates. The dialect carries it as the gap `mojito.pointer_destroy`
-  (`docs/notes/hlcf-dialect.md`, §Subscripts). Upstream's
-  `destroy_pointee` is a library body the program calls.
-  - Probe: 3,651 `pointer.destroy` sites in 798 fixtures (census).
-  - Lever: find each storage the compiler allocates, call the library's
-    `destroy_pointee` on it as upstream does, and delete the gap op.
-  - Found writing the internals book (2026-12-13).
-  - Depends on nothing.
-  - Model: Fable, Planned.
+  `lower-lit` no longer leaves a `pointer.destroy` in a lowered body
+  (R3118), but MIR lowering still emits one, and the elaborator still
+  makes one transiently inside each instance.
+  - Probe: `rg "PointerStorageDestroy" crates/mojito-mir/src/mir/lower_expr/address_op.rs crates/mojito-mir/src/mir/lower_stmt.rs crates/mojito-mir/src/mir/lower_memory.rs crates/mojito-mir/src/mir/by_type_drops.rs`
+    finds the four producers: the discard of
+    `__get_address_as_owned_value`, an assignment through a handle, a
+    parametric slot's drop, and the elaborator's by-type expansion.
+  - Probe: `mir::fold_destroy_witnesses` folds the `Deinitable` witness
+    back into an unnamed `pointer.destroy` in each instance.
+  - Lever: lower the discard as `pointer.take` into a discarded owned
+    register, which drop elaboration ends with a `drop.reg`.
+  - Lever: write the other producers as the destructor's call or the
+    `Deinitable` witness directly, fold the witness to the member's call,
+    and delete `MirInstr::PointerStorageDestroy` and its reader arms.
+  - Found landing R3118 (2026-12-14).
+  - Depends on R3123.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3119 A stack allocation counts its lifetimes, where upstream
   marks each one with an op**

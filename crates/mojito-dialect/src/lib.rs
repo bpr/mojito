@@ -23,11 +23,9 @@
 //! ([`kgen::aggregate`], [`mojito::aggregate`]), and its scalar
 //! instructions `pop` and `index` ops ([`pop::scalar`], [`index`],
 //! [`mojito::scalar`]), its copies, moves, and drops `mojito` gaps
-//! ([`mojito::lifecycle`]), its storage destroys a `mojito` gap
-//! ([`mojito::subscript`]), its array instructions `pop` array ops
+//! ([`mojito::lifecycle`]), its array instructions `pop` array ops
 //! ([`pop::array`]), its rebinds and assertions `kgen` compile-time ops
-//! and its type constructions `mojito` gaps ([`kgen::comptime`],
-//! [`mojito::construct`]), and its SIMD instructions `pop` vector ops
+//! ([`kgen::comptime`]), and its SIMD instructions `pop` vector ops
 //! ([`pop::simd`]), with MIR spans as locations ([`location`]).
 //! The closed registry ([`inventory`]) refuses every form no op holds yet
 //! by name, [`round_trip`] checks a program by decision 6, and [`print`]

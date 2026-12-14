@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An element's death at an address whose destructor only an instance
+  decides (the library's `unsafe_deinit_pointee` at a type parameter, an
+  assignment through a handle, a parametric slot's drop) stayed MIR's
+  `pointer.destroy` past `lower-lit`, carried in the dialect as the gap op
+  `mojito.pointer_destroy`, where upstream's destructor insertion calls
+  the bound's witness. `lower-lit` now writes it as the `call.param` of
+  `Deinitable.__deinit__`'s witness on the element's reference, which the
+  elaborator and `inline-parametric` fold to the instance's destructor
+  call; the verifier refuses `pointer.destroy` and `pointer.take` in a
+  lowered body, and the gap op is deleted (R3118).
+
 - Constructing a type parameter (`T()`, `Ts[i]()`, a reflected `FT()`,
   `T(copy=x)`) stayed MIR's `type.construct` or `type.construct_expr`,
   carried in the dialect as gap ops, where upstream calls the initializer

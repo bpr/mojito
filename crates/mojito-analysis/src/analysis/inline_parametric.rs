@@ -61,7 +61,9 @@
 //! witness call at a bound type binder (`T()`, `Ts[i]()`, `T(copy=x)`) is
 //! the bound type's own construction (`mir::construct_type_parameters`),
 //! and one the binding leaves open stays the witness call, as upstream's
-//! substitution leaves a `kgen.call_param` it cannot fold. What still
+//! substitution leaves a `kgen.call_param` it cannot fold; a destroy
+//! through `Deinitable`'s witness at a type the binding closes is that
+//! element's destroy (`mir::fold_destroy_witnesses`). What still
 //! keeps the call: a value only the elaborator folds (a deferred or marker
 //! value), and a type that still names a bound pack after substitution.
 //!
@@ -1166,6 +1168,11 @@ fn instantiated<'c>(
         },
     )
     .ok()?;
+    // A destroy through `Deinitable`'s witness at a type the binding
+    // closes is the destroy of its element, which the splice names.
+    mojito_mir::mir::fold_destroy_witnesses(&mut function, &|ty| {
+        !mojito_types::types::is_symbolic(ty)
+    });
     instantiation.read_binders(&mut function);
     let mut blocks = std::mem::take(&mut function.body);
     fold_witnesses(&mut blocks, &function, declarations);
@@ -1560,7 +1567,10 @@ fn witness_of(
             resolved: Some(target),
             ..
         } => target,
-        MirInstr::CallParam { callee, .. } => &callee.requirement,
+        MirInstr::CallParam { callee, .. } if !mojito_mir::mir::is_destroy_witness(callee) => {
+            &callee.requirement
+        }
+        MirInstr::CallParam { .. } => return None,
         instruction => &instruction_subscript_call(instruction)?.target,
     };
     if !mojito_symbol::symbol::is_trait_dispatch_symbol(requirement) {
