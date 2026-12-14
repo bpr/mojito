@@ -89,10 +89,7 @@ impl Checker {
     /// rooted at a mutable place (so `foo().x = e` or `self.x` in a read-only
     /// method are rejected).
     pub(super) fn check_place(&self, place: &Expr) -> Result<Ty, TypeError> {
-        let result = self.check_place_impl(place).and_then(|ty| {
-            self.check_rebind_place(place, &ty)?;
-            self.apply_rebind_target(place, ty)
-        });
+        let result = self.check_place_impl(place);
         if let Ok(ty) = &result {
             self.record_at(place.source_span()).ty = Some(ty.clone());
             if let ExprKind::Identifier(name) = &place.kind
@@ -411,15 +408,13 @@ impl Checker {
                     Some(_) => Err(TypeError::ImmutableBinding(format!(
                         "immutable reference returned by {callee}"
                     ))),
-                    None => Err(TypeError::InvalidAssignTarget(format!(
-                        "the temporary result of {callee}"
-                    ))),
+                    // A by-value result is no place, which upstream's
+                    // `emitLValue` rejects naming no operand.
+                    None => Err(TypeError::ImmutableExpression),
                 }
             }
             // Upstream's `emitLValue` rejects any other expression.
-            _ => Err(TypeError::InvalidAssignTarget(
-                "expression must be mutable in assignment".to_string(),
-            )),
+            _ => Err(TypeError::ImmutableExpression),
         }
     }
 

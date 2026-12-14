@@ -32,12 +32,16 @@ impl Specializer<'_> {
     /// `template`: a value rebind's `dest` register becomes its operand's,
     /// and a rebound place loses its step, whose type now names the
     /// storage's own. A chain's root takes the type of its outermost rebind,
-    /// the one the program reads the value at, when only the chain reads it:
+    /// the one the program reads the value at, when only chains read it and
+    /// all at one type ([`read_at_one_type`]):
     /// a `SIMD` built from its storage (`Self(mlir_value=...)`), built from
     /// a `SIMD`, is the `SIMD`; a root a `copy` defines passes that type on
     /// to the copied register when only the copy reads it
-    /// ([`collect_copies`]), and a root a load defines reads through its
-    /// address bitcast to that type ([`retype_loaded_roots`]). A rebind of
+    /// ([`collect_copies`]), a root a load defines reads through its
+    /// address bitcast to that type ([`retype_loaded_roots`]), and a root a
+    /// `struct.create` or `lit.ref.pack.create` defines passes each element
+    /// reference as its `!kgen.pointer`, as `LowerLIT` lowers
+    /// `lit.ref.pack.create` ([`retype_created_roots`]). A rebind of
     /// a constant others read too
     /// ([`shared_constants`]) becomes the constant at its own type instead,
     /// and one of a reference whose referent `LowerLIT` types apart the
@@ -91,10 +95,19 @@ impl Specializer<'_> {
                     .copied()
                     .filter(|value| reads.get(*value as usize) == Some(&1))
             };
+            let mut readers: HashMap<u32, Vec<u32>> = HashMap::new();
+            for (dest, root) in &aliases {
+                readers.entry(root.0).or_default().push(*dest);
+            }
             let retyped: Vec<(u32, Ty)> = aliases
                 .iter()
                 .filter(|(_, root)| !aliases.contains_key(&root.0))
-                .filter(|(_, root)| reads.get(root.0 as usize) == Some(&1))
+                .filter(|(_, root)| {
+                    let count = reads.get(root.0 as usize).copied().unwrap_or_default();
+                    read_at_one_type(&readers[&root.0], count, |dest| {
+                        function.reg_types.get(&outermost(dest))
+                    })
+                })
                 .filter_map(|(dest, root)| {
                     let read_at = function.reg_types.get(&outermost(*dest))?;
                     Some(
@@ -109,6 +122,7 @@ impl Specializer<'_> {
             function.reg_types.extend(retyped);
             let mut body = std::mem::take(&mut function.body);
             retype_loaded_roots(&mut body, function, &roots);
+            retype_created_roots(&mut body, function, &roots);
             function.body = body;
             rename_blocks(&mut function.body, &aliases);
         }
@@ -340,6 +354,72 @@ fn retypes_reference(reg_types: &HashMap<u32, Ty>, value: Reg, dest: Reg) -> boo
     referent(value)
         .zip(referent(dest))
         .is_some_and(|(input, result)| !mojito_mir::mir::verify::accessible_as(result, input))
+}
+
+/// Make each `struct.create` or `lit.ref.pack.create` of `block` and its
+/// regions that defines one of the `roots` a chain of rebinds retyped to a
+/// `!kgen.struct` of `!kgen.pointer`s pass each element reference as its
+/// pointer, as `LowerLIT` lowers a `lit.ref.pack.create` to the
+/// `kgen.struct.create` of its elements' addresses.
+fn retype_created_roots(block: &mut MirBlock, function: &mut MirFunction, roots: &HashSet<u32>) {
+    let mut out = Vec::with_capacity(block.instrs.len());
+    for mut instruction in std::mem::take(&mut block.instrs) {
+        for region in instruction_regions_mut(&mut instruction) {
+            retype_created_roots(region, function, roots);
+        }
+        if let MirInstr::MakeStruct { dest, fields }
+        | MirInstr::MakeRefPack {
+            dest,
+            elems: fields,
+        } = &mut instruction
+            && roots.contains(&dest.0)
+            && let Some(TyKind::Tuple(elements)) = function.reg_types.get(&dest.0).map(Ty::kind)
+        {
+            let (dest, elements) = (*dest, elements.clone());
+            let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
+            let mut converted = Vec::with_capacity(fields.len());
+            for (field, element) in fields.iter().zip(&elements) {
+                let is_reference = matches!(
+                    function.reg_types.get(&field.0).map(Ty::kind),
+                    Some(TyKind::Ref(_))
+                );
+                if is_reference && matches!(element.kind(), TyKind::KgenPointer { .. }) {
+                    let pointer =
+                        mojito_mir::mir::fresh_register(function, element.clone(), span.as_ref());
+                    out.push(MirInstr::PointerConvert {
+                        dest: pointer,
+                        value: *field,
+                    });
+                    converted.push(pointer);
+                } else {
+                    converted.push(*field);
+                }
+            }
+            instruction = MirInstr::MakeStruct {
+                dest,
+                fields: converted,
+            };
+        }
+        out.push(instruction);
+    }
+    block.instrs = out;
+}
+
+/// Whether the rebinds `readers` alone read a chain's root, read `reads`
+/// times, and the program reads every one of them at the same type
+/// (`read_at`), so the root may take that type. One root has several
+/// readers where `cse` merged the identical `struct.create`s of the
+/// rebinds' operands, as MLIR's `CSE` merges the `lit.ref.pack.create`s two
+/// `VariadicPack.get_as_kgen_pack` splices make of one variable.
+fn read_at_one_type<'a>(
+    readers: &[u32],
+    reads: u32,
+    read_at: impl Fn(u32) -> Option<&'a Ty>,
+) -> bool {
+    let mut types = readers.iter().map(|reader| read_at(*reader));
+    let first = types.next();
+    u32::try_from(readers.len()).is_ok_and(|count| count == reads)
+        && types.all(|ty| ty == first.flatten() && ty.is_some())
 }
 
 /// Whether the rebind of the address `value` to `dest` retypes the storage

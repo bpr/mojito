@@ -2379,6 +2379,42 @@ fn decode_rebuilds_the_interned_node() {
     }
 }
 
+/// `param_list.get` of a `kgen.rebind` of one list of types to another is
+/// the operand list's element, typed by the rebound list's trait: the rebind
+/// retypes the list, not its types (`_ldexp_impl`'s rebound tabulation).
+#[test]
+fn a_rebound_type_list_gets_its_operands_element() {
+    let context = ParamContext::new();
+    let pack = context.register(ParamId::new("S", 0), "Ts", MetaTy::type_pack_of(&[], None));
+    let space = crate::types::AddressSpaceSlot::Known(0);
+    let pointers = context.list_pointer_map(&pack, space).expect("a pack maps");
+    let any: Ty = TyKind::Trait(vec!["AnyType".to_string()]).into();
+    let target = context.type_shape(TyKind::ParamList(any.clone()).into());
+    let rebound = context
+        .op(ParamOp::Rebind, &[target, pointers.clone()])
+        .expect("a rebind builds");
+    assert!(
+        matches!(
+            rebound.kind(),
+            ParamKind::Op {
+                op: ParamOp::Rebind,
+                ..
+            }
+        ),
+        "{rebound}"
+    );
+    let i = int_param(&context, "f", 0, "i");
+    let element = context.list_get(&rebound, &i).expect("an element");
+    assert!(
+        !matches!(element.kind(), ParamKind::ListGet { .. }),
+        "{element}"
+    );
+    assert_eq!(
+        Ok(element),
+        context.list_get_as(&pointers, &i, Some(&MetaTy::Trait(any)))
+    );
+}
+
 /// `kgen.rebind` of a value already at its result type is the value, as
 /// upstream folds it; any other stays a node at the result type, which a
 /// replacement collapses once the binder it names closes to that type, and

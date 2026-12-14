@@ -3778,7 +3778,12 @@ fn rejects_mut_self_call_on_a_temporary() {
     let e = err_std(
         "@fieldwise_init\nstruct C:\n    var n: Int\n\n    def inc(mut self):\n        self.n = self.n + 1\n\nC(0).inc()\n",
     );
-    assert!(matches!(e, TypeError::InvalidAssignTarget(_)), "got {e:?}");
+    // The pin: "invalid use of mutating method on rvalue of type 'C'".
+    assert!(
+        matches!(&e, TypeError::BadCall { func, reason }
+            if func == "inc" && reason.contains("mutating method on rvalue")),
+        "got {e:?}"
+    );
 }
 
 #[test]
@@ -3798,7 +3803,8 @@ fn rejects_write_to_a_call_result() {
     let e = err(&format!(
         "{MUTPT}def mk() -> Point:\n    return Point(0, 0)\n\nmk().x = 5\n"
     ));
-    assert!(matches!(e, TypeError::InvalidAssignTarget(_)), "got {e:?}");
+    // The pin: "expression must be mutable in assignment".
+    assert_eq!(e, TypeError::ImmutableExpression);
 }
 
 // --- Augmented assignment ---
@@ -10404,10 +10410,12 @@ fn library_type_parameters_take_their_pascal_case_keywords() {
     ok_std(
         "def main():\n    var x = 3\n    print(rebind[DestType=Int](x))\n    print(ParameterList.of[T=Int8, 1, 2]())\n",
     );
+    // Neither library overload takes a `dest_type` keyword.
     let error = err_std("def main():\n    var x = 3\n    print(rebind[dest_type=Int](x))\n");
     assert!(
-        matches!(&error, TypeError::BadCall { func, reason }
-            if func == "rebind" && reason.contains("unexpected keyword parameter 'dest_type'")),
+        error
+            .to_string()
+            .contains("invalid call to 'rebind': no overload matches"),
         "{error}"
     );
     let error = err_std("def main():\n    print(ParameterList.of[type=Int8, 1, 2]())\n");

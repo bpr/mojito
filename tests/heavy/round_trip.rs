@@ -84,7 +84,7 @@ fn the_corpus_round_trips_through_the_dialects() {
         .filter(|(_, failure)| failure.is_none())
         .count();
     assert!(
-        round_trips == 2084,
+        round_trips == 2085,
         "round-trip coverage changed: {round_trips} of {} `assets/ok` fixtures",
         outcomes.len()
     );

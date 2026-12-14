@@ -252,6 +252,12 @@ pub enum TypeError {
     NotMutableInCollectionLiteral(String),
     /// An augmented assignment whose destination binding is immutable.
     ImmutableInPlaceDestination(String),
+    /// An assignment whose target expression is no mutable place, such as
+    /// a call's by-value result: the pin names no operand.
+    ImmutableExpression,
+    /// An augmented assignment whose destination expression is no mutable
+    /// place: the pin names no operand.
+    ImmutableInPlaceExpression,
     /// A `^` transfer out of a place rooted at an immutable binding, such as
     /// a parameter with no owning convention.
     ImmutableTransfer(String),
@@ -957,6 +963,10 @@ impl fmt::Display for TypeError {
                     f,
                     "expression must be mutable for in-place operator destination ('{name}')"
                 )
+            }
+            Self::ImmutableExpression => f.write_str("expression must be mutable in assignment"),
+            Self::ImmutableInPlaceExpression => {
+                f.write_str("expression must be mutable for in-place operator destination")
             }
             Self::ImmutableTransfer(name) => {
                 write!(f, "cannot transfer out of immutable reference ('{name}')")

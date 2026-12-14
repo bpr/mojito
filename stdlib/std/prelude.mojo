@@ -105,7 +105,7 @@ from std.math import (
 )
 from std.builtin.enum_like import EnumLike, SumType, UnionLike
 from std.builtin.tuple import Tuple
-from std.builtin.rebind import rebind_var
+from std.builtin.rebind import rebind, rebind_var
 from std.builtin.variadics import (
     ParameterList,
     TypeList,

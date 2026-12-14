@@ -213,7 +213,8 @@ fn dying_copy_at_read_parameter_lends_its_source() {
 
 #[test]
 fn place_steps_the_elaborator_closes_lower_before_it() {
-    // A `rebind` step lowers to a `value.rebind` of its address, a
+    // The spliced `ref` overload of `rebind` rebinds the reference to its
+    // target's referent, a
     // `field_ref` at a parameter index to a `kgen.struct.gep` at that
     // parameter, and a union payload at a parameter index to a
     // `pop.variant.bitcast` at it, as upstream's `LowerLIT` lowers each, so
@@ -234,7 +235,7 @@ fn place_steps_the_elaborator_closes_lower_before_it() {
             instr,
             MirInstr::Rebind { dest, .. } if matches!(
                 bump.reg_types.get(&dest.0).map(Ty::kind),
-                Some(TyKind::KgenPointer { element, .. }) if *element == Ty::int()
+                Some(TyKind::Ref(reference)) if reference.referent == Ty::int()
             )
         )),
         "{bump:#?}"

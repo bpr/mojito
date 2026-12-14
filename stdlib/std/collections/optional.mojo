@@ -8,6 +8,7 @@
 # `_size == 1`, and `unsafe_take_pointee`/`unsafe_deinit_pointee` are the raw
 # vocabulary over that storage, as in List and Array.
 
+from std.builtin.rebind import rebind
 from std.reflection.type_info import _unqualified_type_name
 from std.iter import Iterable, IterableOwned, Iterator, StopIteration
 

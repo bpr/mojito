@@ -16,6 +16,7 @@
 # hand-maintained essentials classifier plus arithmetic Hangul, with GB11
 # simplified to "never break after ZWJ" and GB9b (Prepend) omitted.
 
+from std.builtin.rebind import rebind
 from std.memory.alloc import alloc, dealloc, Layout, ThinAllocation
 from std.atomic import Atomic, Ordering, fence
 from std._plugin import CurrentPlugin

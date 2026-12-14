@@ -76,6 +76,7 @@ components, including tensor operations, linear algebra routines, and
 domain-specific libraries for machine learning and scientific computing.
 """
 
+from std.builtin.rebind import rebind
 import std.math
 
 # `abs`, `all`, `divmod`, `max`, and `min` are upstream's prelude names, which

@@ -77,7 +77,11 @@ impl Checker {
         resolved: &MethodCallResolution,
     ) -> Result<(), TypeError> {
         let MethodCallSite {
-            span, object, call, ..
+            span,
+            object,
+            method,
+            call,
+            obj_ty,
         } = site;
         let MethodCallArguments {
             preserves_receiver_interiors,
@@ -104,7 +108,17 @@ impl Checker {
                     self.record_at(object.source_span()).reference_value_use = Some(true);
                 }
             } else {
-                self.check_place(object)?;
+                // An rvalue receiver is upstream's "invalid use of mutating
+                // method on rvalue".
+                self.check_place(object).map_err(|error| match error {
+                    TypeError::ImmutableExpression => TypeError::BadCall {
+                        func: method.to_string(),
+                        reason: format!(
+                            "invalid use of mutating method on rvalue of type '{obj_ty}'"
+                        ),
+                    },
+                    other => other,
+                })?;
             }
             if !preserves_receiver_interiors {
                 self.record_interior_invalidation(span.clone(), object);

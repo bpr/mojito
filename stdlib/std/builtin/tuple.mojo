@@ -8,6 +8,7 @@
 # take upstream's `__unsafe_is_trivially_copyable` and
 # `__unsafe_is_trivially_movable` fast paths.
 
+from std.builtin.rebind import rebind
 from std.reflection.type_info import _unqualified_type_name
 from std.range import range
 from std.hash.hasher import Hasher

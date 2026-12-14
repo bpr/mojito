@@ -723,11 +723,19 @@ impl Checker {
         index: &ParamExpr,
     ) -> Result<Ty, TypeError> {
         // A generic struct's own fields at its parameters are types no
-        // constant holds: the element is their selection.
+        // constant holds: the element is their selection, typed `AnyType`
+        // as the pin's `_field_types_of[T]` is a
+        // `!kgen.param_list<AnyType>`.
         if let Some(types) = list.type_list_elements() {
             return self
                 .param_context
-                .select(types, index)
+                .select_as(
+                    types,
+                    index,
+                    &mojito_types::param_expr::MetaTy::Trait(
+                        TyKind::Trait(vec!["AnyType".to_string()]).into(),
+                    ),
+                )
                 .map(DependentType::resolve)
                 .map_err(param_error);
         }

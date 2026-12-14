@@ -43,7 +43,6 @@ use overload_support::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use places::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
-use rebind::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -216,7 +215,6 @@ fn check_program_carrying(
         let _rekey = timing::span("syntax_rekey");
         mojito_ast::ast::rekey_syntax(&mut expanded);
     }
-    let rebind_targets = erase_rebinds(&mut expanded);
     // The previous pass: none for the first, then each stale pass for the
     // next. Its committed maps seed the pass and its records serve the
     // unchanged bodies.
@@ -234,7 +232,6 @@ fn check_program_carrying(
             checker.fresh_owner_cursor.set(previous.next_owner());
         }
         checker.previous = previous.take();
-        checker.rebind_targets.clone_from(&rebind_targets);
         checker.param_context = context.param_context().clone();
         checker.context.replace(std::mem::take(context));
         let body_check = {
@@ -692,15 +689,6 @@ pub struct Checker {
     /// operations when it ends ([`Self::record_lifted_applications`]), after
     /// every inference of the expression has recorded its own.
     lifted_expressions: RefCell<FactMap<SourceSpan, ParamExpr>>,
-    /// The retypings the erased `rebind[DestType](value)` calls left behind (see
-    /// `rebind.rs`).
-    rebind_targets: RebindTargets,
-    /// The bodies a `rebind` keys, scanned before the erasure removed the
-    /// calls. Source validation checks exactly these beside the
-    /// compile-time-keyed ones; empty in the executable check, which sees
-    /// only clones.
-    /// The bodies this validation run reached no verdict on
-    /// (`symbolic_verdict`), keyed at the body's first statement.
     /// The positional collectors declared `var *args`: forwarding one as a
     /// whole needs the `^`, and a read one cannot be transferred.
     owned_packs: HashSet<mojito_types::origin::OwnerId>,
@@ -1224,7 +1212,6 @@ impl Checker {
             comptime_iterator_elements: RefCell::new(HashMap::new()),
             lifted_displays: RefCell::new(HashMap::new()),
             lifted_expressions: RefCell::new(FactMap::default()),
-            rebind_targets: RebindTargets::default(),
             owned_packs: HashSet::new(),
             value_parameter_owners: HashSet::new(),
             nested_function_owners: HashSet::new(),

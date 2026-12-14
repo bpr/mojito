@@ -1,4 +1,4 @@
-# expect: invalid assignment target
+# expect: expression must be mutable in assignment
 # A literal is not an assignment target: destructuring distributes a value
 # to places and declarations, it does not compare.
 def main():

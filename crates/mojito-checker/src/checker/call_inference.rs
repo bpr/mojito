@@ -83,9 +83,6 @@ impl Checker {
                 }
                 self.infer_variant_construction(span, param_args, args, kwargs)
             }
-            // A well-formed `rebind` was erased before checking; one
-            // that reaches here is malformed.
-            "rebind" => Err(Self::rebind_shape_error(param_args, args)),
             // One the elaborator left is over a binder of a template
             // body (`materialize[names[i]]()`): the runtime value of its
             // compile-time operand, which MIR lowers in its place.

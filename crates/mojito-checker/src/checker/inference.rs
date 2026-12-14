@@ -493,14 +493,14 @@ impl Checker {
         }
         let result = self
             .infer_impl(expr)
-            .and_then(|ty| match expr.kind {
+            .map(|ty| match expr.kind {
                 ExprKind::Identifier(_)
                 | ExprKind::Member { .. }
                 | ExprKind::MethodCall { .. }
                 | ExprKind::Call { .. }
                 | ExprKind::Invoke { .. }
                 | ExprKind::Index { .. } => self.use_ty(expr, ty),
-                _ => self.apply_rebind_target(expr, ty),
+                _ => ty,
             })
             .map(|ty| match expr.kind {
                 ExprKind::MethodCall { .. } | ExprKind::Invoke { .. } => {

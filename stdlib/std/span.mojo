@@ -10,6 +10,7 @@
 # members are absent (R2959): the comparisons keep
 # `@__unsafe_nested_origins_read_only` in their place.
 
+from std.builtin.rebind import rebind
 from std.collections.array import Array
 from std.collections.list import List
 

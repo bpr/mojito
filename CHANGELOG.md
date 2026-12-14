@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `rebind` was a checker builtin, erased to its operand before the check,
+  where the pin declares two library overloads. `std/builtin/rebind.mojo`
+  now declares the pin's by-value overload over `TrivialRegisterPassable`
+  types and its `ref[src]` overload over `AnyType`, ordinary overload
+  resolution picks one, and the first `inline-parametric` run splices it.
+  `rebind[S](x) = S(9)` over a `Copyable`-bound `x` now destroys the old
+  value as an `S` (R515), a closed mismatch fails the instance with the
+  pin's "rebind input type … does not match result type …", and a by-value
+  call result as an assignment target reports the pin's operand-less
+  "expression must be mutable in assignment" (R3136).
+
 - The `!kgen.struct` of pointers a pack's `get_as_kgen_pack` rebinds to
   was not `TrivialRegisterPassable`, so a `rebind`-shaped overload pair
   picked the `ref` candidate where the pin picks the by-value one. An MLIR

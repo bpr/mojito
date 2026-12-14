@@ -26,6 +26,7 @@ from std.io import IOError, IOErrorKind
 # `_Subject.addr` and its two `write` arms because `std.net` is not bundled,
 # and imports `String` and `StaticString`, since `std.io` loads while the
 # prelude bootstraps.
+from std.builtin.rebind import rebind
 import std.format._utils as fmt
 from std.ffi import ErrNo, get_errno
 from std.hash.hasher import Hasher

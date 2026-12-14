@@ -3,10 +3,9 @@
 #
 # The pin (2026-10-08, `1.6.0.dev2026092105`) prints `9`: the assignment goes
 # through the reference its `ref` overload returns, typed `S`, so the old
-# value is destroyed as an `S`, which is `Deinitable`. Mojito rewrites the
-# statement into the plain assignment `x = S(9)` and rejects it at `T`
-# ("'x' abandoned without being explicitly destroyed: unhandled explicitly
-# destroyed type 'AnyType'"). docs/roadmap.md R515.
+# value is destroyed as an `S`, which is `Deinitable`. Mojito matches since
+# R3136, where `rebind` is the library's two overloads
+# (`assets/ok/rebind_assignment_destroys_at_target.mojo`).
 @fieldwise_init
 struct S(Copyable):
     var f: Int

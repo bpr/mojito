@@ -8895,44 +8895,15 @@ Track: `divergences`.
   - Following the pin needs a lowered-type identity in the elaborator,
     from `native-core`'s layouts, which judges the value and place forms
     alike.
-  - Probe: `rebind[Float32](__mlir_attr.`#kgen.simd<"inf"> :
-    !kgen.scalar<f32>`)` prints `inf` at the pin, a scalar's storage and
-    its `SIMD` lowering alike. Mojito rejects the closed rebind in the
-    checker first (`Checker::rebound_ty`, `checker/rebind.rs`: "the input
-    type does not match the result type"). The pin rejects
-    `!kgen.scalar<f32>` into `Float64` ("rebind input type
-    '!kgen.scalar<f32>' does not match result type '!kgen.scalar<f64>'").
   - A trivially register-passable struct of one field already agrees
-    with that field's type: the checker (`rebind_translated_ty`) and the
-    elaborator (`MirDeclarations::translated_type`) compare so, which
-    `rebind[NoneType](None)` in `llvm_intrinsic` needs.
-  - Probe: `rebind[Bool](b._mlir_value)` prints `True` at the pin, and
-    the elaborator rejects it here ("rebind input type
-    '!kgen.scalar<bool>' does not match result type 'Bool'"):
-    `MirDeclarations::translated_type` does not unwrap `Bool`.
-  - Probe: `rebind[Int](i._mlir_value)` prints `3` at the pin, and the
-    checker rejects it here: `rebind_translated_ty` skips `SIMD`.
+    with that field's type in the elaborator
+    (`MirDeclarations::translated_type`). Since R3136 the closed
+    `rebind[Float32](…)` of a `!kgen.scalar<f32>` attribute,
+    `rebind[Int](i._mlir_value)`, and `rebind[Bool](b._mlir_value)` print
+    `inf`, `3`, and `True` on both backends, as at the pin. Both reject
+    `!kgen.scalar<f32>` into `Float64`.
   - Pinned by `conformance/probes/rebind_layout_identical_struct.mojo`.
   - Ledger name: `rebind-layout-identical-struct`.
-  - Found while landing R314 (2026-10-08).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R515 Assigning through a whole `rebind` destroys the old value at
-  the operand's type, where the pin destroys it at the target's**
-
-  Problem: `rebind[S](x) = S(9)` with `x: T`, `T: Copyable`, is rejected
-  in Mojito ("'x' abandoned without being explicitly destroyed"), while the
-  pin prints `9`.
-  - The pin assigns through the reference its `ref` overload returns,
-    typed `S`, so the old value is destroyed as an `S`.
-  - Mojito's `erase_rebinds` rewrites the statement into the plain
-    assignment `x = S(9)`, whose destruction is judged at `T`, which is not
-    `Deinitable`.
-  - Following the pin means lowering the statement as a store through the
-    rebound place (its `Proj::Rebind` step) rather than rewriting it.
-  - Pinned by `conformance/probes/rebind_assignment_without_deinitable_bound.mojo`.
-  - Ledger name: `rebind-assignment-without-deinitable-bound`.
   - Found while landing R314 (2026-10-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -12784,60 +12755,6 @@ follow-ups the landed producer stages filed come last.
   - Found while landing R1416 (2026-12-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R3136 `rebind` is the checker builtin, where the pin's is two
-  library overloads its first run splices**
-
-  The pin's two `rebind` overloads (`std/builtin/rebind.mojo`) are an
-  `@always_inline("builtin")` by-value one over `TrivialRegisterPassable`
-  types, returning `kgen.rebind[_type=DestType](src)`, and an
-  `@inline(.nodebug)` `ref[src]` one over `AnyType`. Mojito's is the
-  checker builtin (`checker/rebind.rs`), erased to its operand before the
-  check.
-  - Plan: `R3026-rebind-is-the-checker-builtin-where-plan.md`, slices S1
-    (declare the overloads verbatim, the nine std imports, delete
-    `erase_rebinds` and `RebindTargets`, keep the refinement rebinds), S2,
-    and S3. Its trial is `target/probes/R3026/trial.patch`, and its HEAD
-    sweep is `target/probes/R3026/sbase/` (`sweep2.sh`, `diffsweep.sh`).
-  - S2 item 2 has landed: the elaborator judges a `ref`-level rebind by
-    its referents and bitcasts one across `mut=`
-    (`assets/ok/rebind_reference_across_mut_argument.mojo`).
-  - S2 item 3, the plan's unlocated `struct.create` (finding 4):
-    `discharge_rebinds` (`mono/rebind.rs`) retypes the chain root to the
-    rebind's `!kgen.struct` of `!kgen.pointer`s. Once the spliced
-    by-value `src` forwards to the pack's `lit.ref.pack.create`, that root
-    is the create, whose operands stay `ref`s.
-  - Fix, checked on the trial: a `retype_created_roots` beside
-    `retype_loaded_roots` turns such a root into a `struct.create` of each
-    element's `pointer.convert` to the item's `!kgen.pointer`, as
-    `LowerLIT` lowers a `lit.ref.pack.create`
-    (`target/probes/R3026/struct_create_fix.patch`, and the whole trial
-    with it in `trial2.patch`). Probes:
-    `bit_count_ops.mojo`, `target/probes/R3026/q/s2.mojo` (`pop_count`),
-    and `q/r8.mojo` (`rotate_left`).
-  - S2 item 4 (finding 5, `SIMD.reduce`) has no cause of its own.
-    `reduce`'s `comptime for … in range(log2_floor(…))` runs `log2_floor`
-    at compile time through `llvm_intrinsic`, which fails until R3135 and
-    the fix above are in. With both in, `p/red_w2.mojo`, `p/red.mojo`, and
-    `simd_bitwise_reductions.mojo` print HEAD's output.
-  - The failed application surfaced as `split`'s "the simd width must be
-    at least 2" (`q/r6.mojo`, a user copy of `reduce`), not as its own
-    error. If that masking shows again, file it.
-  - Stale expectations S2 item 5 lists, with the plan's corrections: a
-    by-value mismatch keeps "rebind input type 'Float64' does not match
-    result type 'Int'", and a `ref` mismatch is judged on the litref, so
-    its expectation spells no origin id.
-  - Fixes R515 (S2 item 6: delete it and add its probe as an
-    `assets/ok` fixture).
-  - Fixes the unbound `__eq__` of `rebind[T](self[i]) == value` in
-    `Tuple.__contains__`, `pack_element_rebind.mojo`, and
-    `generic_reads_copy_nothing.mojo` (plan finding 10), which R2330 and
-    R3087 wait on.
-  - R514's bullets cite `Checker::rebound_ty` and `rebind_translated_ty`,
-    which this deletes. Reword them.
-  - Found while landing R3018 (2026-12-09).
-  - Depends on R1200, R3135.
-  - Model: Fable, Planned.
 
 - [ ] **R3137 `inline_cost` prices a spliced library `rebind` unlike the
   pin's**

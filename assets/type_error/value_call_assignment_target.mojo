@@ -1,4 +1,4 @@
-# expect: the temporary result of call 'value()'
+# expect: expression must be mutable in assignment
 # A call returning a value is no assignment target.
 def value(a: Int) -> Int:
     return a

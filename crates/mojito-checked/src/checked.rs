@@ -5408,15 +5408,14 @@ impl CheckedTables {
     }
 }
 
-/// One erased `rebind` the check judged, at its operand (or, for a rebound
-/// assignment, its statement): the operand's own type, the target, and
-/// whether the rebind is by value.
+/// One refinement rebind the check recorded at a use, upstream's
+/// `maybeEmitRefinementRebind` or `emitZeroCostConvert`: the use's own
+/// type, the type it is read at, and whether the rebind is by value.
 ///
-/// Source validation takes `dest` on faith while `operand` is symbolic, so
-/// the elaborator owes their equality per instance after substitution.
-/// `by_value` is the overload upstream selects once, on the declaration: a
-/// trivially register-passable operand is rebound by value and is not a
-/// place.
+/// The check takes `dest` on faith while `operand` is symbolic, so the
+/// elaborator owes their equality per instance after substitution.
+/// `by_value` holds for a trivially register-passable operand, which is
+/// rebound as the register it is rather than through its address.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RebindAssertion {
     pub operand: Ty,

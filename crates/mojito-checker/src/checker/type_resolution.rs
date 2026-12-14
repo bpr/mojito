@@ -4705,7 +4705,9 @@ impl Checker {
     /// The tuple storage of the literal struct of the type list `list`
     /// (`!kgen.struct<:param_list<type> L>`): a known list's
     /// elements, the spread (`*Ts`) of a pack in scope as `Self.Ts` or `Ts`,
-    /// and the spread of a list still open otherwise.
+    /// and the spread of a list still open otherwise. A list a
+    /// `kgen.rebind` retypes is its operand's types, so its tuple is the
+    /// operand's (`VariadicPack._kgen_element_types`).
     pub(super) fn param_list_tuple(&self, list: ParamExpr, site: &Expr) -> Result<Ty, TypeError> {
         use mojito_ast::ast::ParamArg;
         if let Some(elements) = self
@@ -4721,21 +4723,25 @@ impl Checker {
             )
             .into());
         }
-        let pack = list.as_decl_ref().and_then(|reference| {
-            let name = reference.name.trim_start_matches('*');
-            let at = |kind| Expr::new(kind, site.span);
-            let own = at(ExprKind::Member {
-                object: Box::new(at(ExprKind::Identifier("Self".to_string()))),
-                field: name.to_string(),
+        let pack = list
+            .rebound_list()
+            .unwrap_or(&list)
+            .as_decl_ref()
+            .and_then(|reference| {
+                let name = reference.name.trim_start_matches('*');
+                let at = |kind| Expr::new(kind, site.span);
+                let own = at(ExprKind::Member {
+                    object: Box::new(at(ExprKind::Identifier("Self".to_string()))),
+                    field: name.to_string(),
+                });
+                let bare = at(ExprKind::Identifier(name.to_string()));
+                [
+                    ParamArg::Value(at(ExprKind::Spread(Box::new(own)))),
+                    ParamArg::Value(at(ExprKind::Spread(Box::new(bare)))),
+                ]
+                .iter()
+                .find_map(|pack| self.pack_spread_argument(pack).and_then(Result::ok))
             });
-            let bare = at(ExprKind::Identifier(name.to_string()));
-            [
-                ParamArg::Value(at(ExprKind::Spread(Box::new(own)))),
-                ParamArg::Value(at(ExprKind::Spread(Box::new(bare)))),
-            ]
-            .iter()
-            .find_map(|pack| self.pack_spread_argument(pack).and_then(Result::ok))
-        });
         let element = pack.unwrap_or_else(|| {
             TyKind::Dependent(mojito_types::types::DependentType::Parameter(list)).into()
         });

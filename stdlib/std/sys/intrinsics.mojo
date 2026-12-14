@@ -22,6 +22,7 @@ from std.sys import llvm_intrinsic
 ```
 """
 
+from std.builtin.rebind import rebind
 from std.collections.string.string_span import _get_kgen_string
 from std.string import StaticString
 

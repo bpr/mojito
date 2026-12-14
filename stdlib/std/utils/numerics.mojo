@@ -17,6 +17,7 @@ from std.utils.numerics import FPUtils
 ```
 """
 
+from std.builtin.rebind import rebind
 from std.sys import llvm_intrinsic
 
 from std.builtin.dtype import _integral_type_of, _unsigned_integral_type_of

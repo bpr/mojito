@@ -1330,6 +1330,7 @@ assets/ok/read_parameter_binds_reference_result.mojo	main	exe-differential	sanit
 assets/ok/read_temporary_conditional_argument_drop.mojo	main	exe-differential	sanitized
 assets/ok/rebind_across_origin_arguments.mojo	main	exe-differential	sanitized
 assets/ok/rebind_assignment.mojo	main	exe-differential	sanitized
+assets/ok/rebind_assignment_destroys_at_target.mojo	main	exe-differential	sanitized
 assets/ok/rebind_augmented_assignment.mojo	main	exe-differential	sanitized
 assets/ok/rebind_generic_body.mojo	main	exe-differential	sanitized
 assets/ok/rebind_method_template_served.mojo	main	exe-differential	sanitized

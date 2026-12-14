@@ -898,6 +898,9 @@ impl ParamContext {
                     _ => self.constant(value.clone()),
                 });
         }
+        if let Some(rebound) = list.rebound_list() {
+            return self.list_get_as(rebound, &index, element);
+        }
         match list.kind() {
             ParamKind::ListLiteral { elements }
                 if let Some(position) = index.as_constant().and_then(fold::integer_value) =>
@@ -1105,7 +1108,7 @@ impl ParamContext {
                 ParamKind::DeclRef(_)
                 | ParamKind::ListTabulate { .. }
                 | ParamKind::ListLiteral { .. } => flat.push(list),
-                _ if rebound_list(&list).is_some() => flat.push(list),
+                _ if list.rebound_list().is_some() => flat.push(list),
                 _ => {
                     return Err(ParamError::TypeMismatch {
                         operation: "parameter list concatenation".to_string(),
@@ -1231,7 +1234,7 @@ impl ParamContext {
                 })?;
                 self.constant(CtValue::Int(length))
             }
-            _ if let Some(rebound) = rebound_list(list) => self.list_length(rebound),
+            _ if let Some(rebound) = list.rebound_list() => self.list_length(rebound),
             ParamKind::ListConcat { lists } => {
                 let lengths: Vec<ParamExpr> = lists
                     .iter()
@@ -1289,7 +1292,7 @@ impl ParamContext {
                     .map(Some)
             }
             ParamKind::ListLiteral { elements } => Ok(Some(elements.clone())),
-            _ if let Some(rebound) = rebound_list(list) => self.list_elements(rebound),
+            _ if let Some(rebound) = list.rebound_list() => self.list_elements(rebound),
             ParamKind::ListConcat { lists } => {
                 let mut elements = Vec::new();
                 for list in lists {
@@ -4517,6 +4520,21 @@ impl ParamExpr {
     pub fn is_placeholder(&self) -> bool {
         self.as_constant()
             .is_some_and(crate::types::ct_value_is_symbolic)
+    }
+
+    /// The list a `kgen.rebind` of one list of types to another retypes
+    /// (`rebind[KGENParamList[!kgen.type]](Ts.values)`): the same types,
+    /// so its length, elements, and tuple are the operand's.
+    pub fn rebound_list(&self) -> Option<&Self> {
+        match self.kind() {
+            ParamKind::Op {
+                op: ParamOp::Rebind,
+                operands,
+            } if self.meta().is_type_list() => operands.get(1).filter(|operand| {
+                operand.meta().is_type_list() || operand.meta().is_list_of(self.meta())
+            }),
+            _ => None,
+        }
     }
 
     /// The declared parameter this node references, when it is exactly one:
@@ -8024,21 +8042,6 @@ fn generator_origins(
             _ => None,
         })
         .collect()
-}
-
-/// The list a `kgen.rebind` of one list of types to another retypes
-/// (`rebind[KGENParamList[!kgen.type]](Ts.values)`): the same types, so
-/// its length and elements are the operand's.
-fn rebound_list(list: &ParamExpr) -> Option<&ParamExpr> {
-    match list.kind() {
-        ParamKind::Op {
-            op: ParamOp::Rebind,
-            operands,
-        } if list.meta().is_type_list() => operands.get(1).filter(|operand| {
-            operand.meta().is_type_list() || operand.meta().is_list_of(list.meta())
-        }),
-        _ => None,
-    }
 }
 
 fn generator_bindings(

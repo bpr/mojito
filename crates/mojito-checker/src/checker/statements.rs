@@ -1331,9 +1331,7 @@ impl Checker {
                 // consumes that result, binds an ordinary place, and accepts
                 // an owned temporary (`ref x = make_list()`) by minting it a
                 // hidden owned slot, upstream's temporary-lifetime rule.
-                let mut reference = self.materialized_reference_actual(value)?;
-                // An erased `rebind` retypes the referent the binding views.
-                reference.referent = self.rebound_referent(value, reference.referent.clone());
+                let reference = self.materialized_reference_actual(value)?;
                 let mutable = reference.mutability == mojito_types::origin::Mutability::Mutable;
                 // A reference to an ordinary projection below a named owned
                 // interior (for example `dict[key].field`) carries the full
@@ -1662,9 +1660,6 @@ impl Checker {
                 let reference = target
                     .as_ref()
                     .and_then(|_| self.lookup_ref_binding(name).cloned());
-                let (target, reference) =
-                    self.rebind_assignment_target(stmt, name, target, reference)?;
-                self.record_assignment_rebind(stmt, value);
                 let assigned = reference
                     .as_ref()
                     .map(|reference| reference.referent.clone())
@@ -1809,6 +1804,7 @@ impl Checker {
                             TypeError::ImmutableBinding(name) => {
                                 TypeError::ImmutableInPlaceDestination(name)
                             }
+                            TypeError::ImmutableExpression => TypeError::ImmutableInPlaceExpression,
                             other => other,
                         })?;
                 }
@@ -1829,6 +1825,7 @@ impl Checker {
                     TypeError::ImmutableBinding(name) => {
                         TypeError::ImmutableInPlaceDestination(name)
                     }
+                    TypeError::ImmutableExpression => TypeError::ImmutableInPlaceExpression,
                     other => other,
                 };
                 let target = if nominal_subscript {

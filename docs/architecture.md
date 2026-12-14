@@ -1657,10 +1657,15 @@ the argument typed its `VariadicPack` or its elements' tuple, and expands
 only a spread into an LLVM intrinsic call into its elements (the bundled
 `llvm_intrinsic` spreads `args.get_loaded_kgen_pack()`, which `VariadicPack`
 declares as upstream does: a `kgen.struct.load_indirect`,
-`MirInstr::LoadIndirect`, of `get_as_kgen_pack()`, the `rebind` of the
-pack's references to the `!kgen.struct` of `!kgen.pointer`s it lowers to,
-typed through the `variadic_ptr_map` and `variadic_ptrremove_map` parameter
-expressions; the elaborator discharges the `rebind` (`types_agree`) and
+`MirInstr::LoadIndirect`, of `get_as_kgen_pack()`, the spliced by-value
+`rebind` overload's `kgen.rebind` of the pack's references to the
+`!kgen.struct` of `!kgen.pointer`s it lowers to, typed through the
+`variadic_ptr_map` and `variadic_ptrremove_map` parameter expressions over
+`_kgen_element_types`, itself a `kgen.rebind` of the element list, which
+the loaded tuple sees through to the pack (`Checker::param_list_tuple`,
+`ParamExpr::rebound_list`); the elaborator discharges the `rebind`
+(`types_agree`), passing each element of the root `struct.create` as its
+`!kgen.pointer` (`retype_created_roots`), and
 expands the load into one `struct.extract`, `pointer.convert`, and
 `ref.read` per element and their `tuple.make`, and `canonicalize` folds a
 `struct.extract` of a literal struct's `struct.create` (which `lower-lit`
@@ -1766,9 +1771,10 @@ runtime local is the pin's "cannot use a dynamic value in 'comptime if'
 condition"), each arm and loop body in its own scope, no arm assumed
 selected — so a type error in an untaken arm rejects as upstream rejects
 it, a guard such as `T == Int` narrows nothing, and an unused template
-still checks. A `rebind` takes its target on faith where the operand's
-type is still symbolic, exactly as upstream does; the equality is asserted
-per instance by the elaborator below MIR. The explicit-destruction
+still checks. A `rebind` is a call of one of the library's two overloads
+(`std/builtin/rebind.mojo`), whose `DestType` the call binds whatever the
+operand's type, exactly as upstream does; the equality is asserted per
+instance by the elaborator below MIR. The explicit-destruction
 analysis runs over the whole program once (`explicit_destroy::check`): an
 arm whose condition names one of the body's
 parameters may assume nothing about the instantiation, so such arms join as
@@ -2262,16 +2268,22 @@ Generic `def` templates monomorphize in two classes sharing one worklist,
 mangling, and clone generator. A **comptime-class** template (a `comptime
 if`/`for` body, or a type pack) must specialize at every reference: resolution
 failure is an error, and the template is replaced by its clones (a dead
-template is dropped unchecked). A `rebind` keys nothing: the template
-carries it into MIR, as a value rebind (`MirInstr::Rebind`) or a place's
-`Proj::Rebind` step typed at the target (upstream's `kgen.rebind` on the
-reference its `ref` overload returns, so a later projection addresses the
-target), and the elaborator judges each one against the type it applies to
+template is dropped unchecked). A `rebind` keys nothing: it is a call of
+the library's by-value or `ref` overload, which the first
+`inline-parametric` run splices, so the template carries the overload's
+`kgen.rebind` into MIR as a value rebind (`MirInstr::Rebind`), of the value
+or of the `!lit.ref` the `ref` overload rebinds; a refinement rebind is a
+value rebind or a place's `Proj::Rebind` step typed at the target. The
+elaborator judges each one against the type it applies to
 per instance once its `comptime if`s are decided and erases it, as upstream's
 `processRebindOp` does (`native::mono`'s `discharge_rebinds`,
 `mono/rebind.rs`), failing the instance with a `MonoErrorKind::Instantiation`
 error on a mismatch. A value rebind's result is its operand's register,
-retyped at the rebind's type when the rebind is its only reader; a rebind
+retyped at the rebind's type when rebinds alone read it, all at one type
+(several where `cse` merged their operands' identical `struct.create`s);
+a retyped root a `struct.create` or `lit.ref.pack.create` defines passes
+each element reference as its `!kgen.pointer`, as `LowerLIT` lowers
+`lit.ref.pack.create` (`retype_created_roots`); a rebind
 of a `const` other instructions read too, as the folder's one constant per
 value is, becomes that constant at the rebind's type, as `kgen.rebind`
 folds over a constant attribute (R1256). A field reference at a symbolic index
@@ -3062,9 +3074,8 @@ becomes the call of the member the struct's witness table records, and one
 whose receiver became a pack element, a conditional type, or a function
 type records the bound it was selected through as its `refined_bound`, as
 upstream's call keeps naming `@Trait::method`. A dispatch call whose
-receiver still names no bound (a `rebind` of a call's reference result,
-which lowers to the operand's handle) binds nothing and is not yet checked
-(R3026, R2330). A `def(...)` bound's call the splice leaves on an inflated
+receiver still names no bound binds nothing and is not yet checked
+(R2330). A `def(...)` bound's call the splice leaves on an inflated
 nested lambda binds its callee's signature, the inflated type's
 `#__CALL__#` witness, at the receiver's application: the callee's leading
 arguments bind the binders in scope where it is declared

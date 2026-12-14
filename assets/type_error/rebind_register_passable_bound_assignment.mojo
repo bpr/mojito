@@ -1,7 +1,8 @@
-# expect: expression must be mutable in assignment ('x')
-# The `rebind` overload is selected on the declaration: a parameter bounded
-# by `TrivialRegisterPassable` is rebound by value even though the
-# `T == Int` arm only ever runs with `x` an `Int`.
+# expect: expression must be mutable in assignment
+# Ordinary overload resolution selects the `rebind` overload on the
+# declaration: a parameter bounded by `TrivialRegisterPassable` takes the
+# by-value overload even though the `T == Int` arm only ever runs with `x`
+# an `Int`.
 def put[T: TrivialRegisterPassable](mut x: T):
     comptime if T == Int:
         rebind[Int](x) = 7

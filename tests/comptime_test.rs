@@ -301,8 +301,9 @@ fn dtype_keyed_bodies_are_validated_with_the_lane_symbolic() {
 #[test]
 fn rebind_retypes_its_operand_and_checks_the_instantiation() {
     // `rebind[Dest](value)` types as `Dest` while the operand is symbolic and
-    // is an identity once instantiated; a mismatched instantiation and a
-    // transferred operand are rejected.
+    // is an identity once instantiated; a mismatched instantiation fails
+    // the instance, and a transferred operand binds the `ref` overload,
+    // whose result a `var` copies, as at the pin.
     let src = "def f[T: Copyable](x: T) -> Int:\n    comptime if T == Int:\n        return rebind[Int](x) + 1\n    return 0\n\ndef main():\n    print(f[Int](3))\n";
     assert_eq!(run(src).unwrap(), "4\n");
     let reference = "def f[T: Copyable](ref x: T) -> Int:\n    comptime if T == Int:\n        ref y = rebind[Int](x)\n        return y + 1\n    return 0\n\ndef main():\n    var v = 3\n    print(f[Int](v))\n";
@@ -319,13 +320,13 @@ fn rebind_retypes_its_operand_and_checks_the_instantiation() {
         "def main():\n    var x: Int = 3\n    var y = rebind[Float64](x)\n    print(y)\n";
     let err = run(mismatch).unwrap_err();
     assert!(
-        err.contains("rebind: the input type does not match the result type"),
+        err.contains("rebind input type 'Int' does not match result type 'Float64'"),
         "{err}"
     );
     let transfer = "struct Tracked(Movable):\n    var n: Int\n    def __init__(out self, n: Int):\n        self.n = n\n\ndef take[T: Movable](var x: T):\n    comptime if T == Tracked:\n        var t = rebind[Tracked](x^)\n        print(t.n)\n\ndef main():\n    take[Tracked](Tracked(1))\n";
     let err = run(transfer).unwrap_err();
     assert!(
-        err.contains("rebind takes its operand by reference"),
+        err.contains("cannot copy non-Copyable type 'Tracked'"),
         "{err}"
     );
 }

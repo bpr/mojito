@@ -48,6 +48,7 @@
 #   form (R1115);
 # - `__init__` keeps `@__unsafe_nested_origins_read_only` where upstream's
 #   declares `__accesses(none Self.origin)` (R2959).
+from std.builtin.rebind import rebind
 from std.builtin.constrained import _constrained_conforms_to
 from std.builtin.reversed import reversed
 from std.collections.optional import Optional

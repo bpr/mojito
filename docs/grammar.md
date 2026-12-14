@@ -190,15 +190,16 @@ that can't be stored in a binding — a closure or the non-first-class `range` �
 checker error. `x = e` **re-assigns** an already-declared variable (the value must keep
 the declared type — a checker rule, not expressible in the grammar). The parser takes any expression as the
 target, as upstream does, and the checker rejects one that is not an lvalue
-("expression must be mutable": `1 = 2`, `a + b += 1`). An lvalue is a `NAME`,
-`rebind[Dest](place)` (erased to its operand), or a **place** — a field
+("expression must be mutable": `1 = 2`, `a + b += 1`). An lvalue is a `NAME`
+or a **place** — a field
 (`p.x = e`) or index (`xs[i] = e`) chain, nested freely (`p.items[i].x = e`). The
 checker requires the place's root to be a mutable location: any variable, or
 `self` inside a `mut self` method (writing a field of a read-only `self` is an
 error). A place write mutates the root variable's binding **in place** (value
 semantics: only that binding changes). A **call** — a function or method call,
 or a place chain rooted at one — is a target only when it returns a mutable
-reference (`bump(k) = 9`, `p.x_ref() += 1`, `pick(p).y = 4`): the write goes
+reference (`bump(k) = 9`, `p.x_ref() += 1`, `pick(p).y = 4`), `rebind`'s
+`ref` overload among them (`rebind[Dest](place) = e`): the write goes
 through the returned reference. A call returning a value or an immutable
 reference is a checker error, as in Mojo.
 
