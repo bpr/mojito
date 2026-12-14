@@ -466,16 +466,6 @@ pub(super) fn loan_accesses(
                     .collect()
             }
         }
-        // A type parameter's initializer borrows its keyword sources
-        // (`copy: Self`).
-        MirInstr::ConstructTypeParam { dest, .. } => operands
-            .keyword
-            .iter()
-            .copied()
-            .flatten()
-            .cloned()
-            .map(|place| (place, LoanAccess::Read, span_for(*dest)))
-            .collect(),
         MirInstr::MovePlace { dest, place } => {
             vec![(place.clone(), LoanAccess::End, span_for(*dest))]
         }
@@ -595,7 +585,6 @@ pub(super) fn loan_accesses(
         }
         MirInstr::MethodCall {
             dest,
-            recv,
             recv_writes,
             capture_accesses,
             spread,
@@ -603,7 +592,6 @@ pub(super) fn loan_accesses(
         }
         | MirInstr::CallParam {
             dest,
-            recv,
             recv_writes,
             capture_accesses,
             spread,
@@ -625,8 +613,11 @@ pub(super) fn loan_accesses(
             // charge their capture accesses to the storage their receiver
             // names.
             let bound = mojito_mir::mir::bound_call_contract(instr, &f.reg_types);
-            let calls_closure =
-                method == "__call__" && f.reg_types.get(&recv.0).is_some_and(is_closure_storage);
+            let calls_closure = method == "__call__"
+                && instr
+                    .method_receiver()
+                    .and_then(|recv| f.reg_types.get(&recv.0))
+                    .is_some_and(is_closure_storage);
             let argument_access = |argument: usize| match bound {
                 Some(contract) => contract
                     .conventions

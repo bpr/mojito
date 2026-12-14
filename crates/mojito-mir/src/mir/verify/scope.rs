@@ -239,7 +239,6 @@ impl Family {
             (TySite::Return, _) => "return type".into(),
             (TySite::Error, _) => "error type".into(),
             (TySite::Place, _) => "place".into(),
-            (TySite::ConstructedType, _) => "constructed type".into(),
             (TySite::TupleElement, _) => "tuple element".into(),
             (TySite::SubscriptParameter, _) => "subscript parameter".into(),
             (TySite::VectorSlots, _) => "vector slots".into(),
@@ -986,7 +985,6 @@ impl TypeVisitor for ScopeCx<'_> {
     ) -> Result<(), Self::Error> {
         let role = match site {
             ParamArgSite::Call | ParamArgSite::Subscript => "parameter argument",
-            ParamArgSite::ConstructedElement => "constructed element",
         };
         if let Some(expr) = &arg.expr {
             self.expr_nodes(role, role, expr, &mut Vec::new());

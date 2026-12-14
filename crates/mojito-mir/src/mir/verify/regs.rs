@@ -18,8 +18,6 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::GlobalConstant { dest, .. }
         | MirInstr::IsRunInComptimeInterpreter { dest }
         | MirInstr::SourceLoc { dest, .. }
-        | MirInstr::ConstructTypeParam { dest, .. }
-        | MirInstr::ConstructType { dest, .. }
         | MirInstr::MaterializeLiteral { dest, .. }
         | MirInstr::ScalarCast { dest, .. }
         | MirInstr::BuiltinCast { dest, .. }
@@ -248,14 +246,18 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
             args,
             param_arg_regs,
             ..
+        } => {
+            out.push(*recv);
+            out.extend(args.iter().copied());
+            out.extend(param_arg_regs.iter().filter_map(|argument| argument.value));
         }
-        | MirInstr::CallParam {
+        MirInstr::CallParam {
             recv,
             args,
             param_arg_regs,
             ..
         } => {
-            out.push(*recv);
+            out.extend(*recv);
             out.extend(args.iter().copied());
             out.extend(param_arg_regs.iter().filter_map(|argument| argument.value));
         }
@@ -342,12 +344,6 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::VariantGet { variant, .. }
         | MirInstr::VariantTake { variant, .. }
         | MirInstr::VariantCopy { variant, .. } => out.push(*variant),
-        MirInstr::ConstructTypeParam {
-            kwargs, element, ..
-        } => {
-            out.extend(element.iter().filter_map(|argument| argument.value));
-            out.extend(kwargs.iter().map(|(_, register)| *register));
-        }
         MirInstr::If { cond, .. } => out.push(*cond),
         MirInstr::Loop { operands, .. } | MirInstr::ComptimeFor { operands, .. } => {
             out.extend(operands.iter().copied());
@@ -360,7 +356,6 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::GlobalConstant { .. }
         | MirInstr::IsRunInComptimeInterpreter { .. }
         | MirInstr::SourceLoc { .. }
-        | MirInstr::ConstructType { .. }
         | MirInstr::UseVar { .. }
         | MirInstr::KeepAlive { .. }
         | MirInstr::DeclareVar { .. }

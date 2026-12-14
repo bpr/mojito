@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.277
+# Mojito Textual MIR Format, Version 1.278
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.277 is implemented end to end for inspection and loading: canonical
+Version 1.278 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.277
+mojito-mir 1.278
 ```
 
-The writer emits 1.277. The reader accepts 1.0 through 1.277; *Schema 1.0*
+The writer emits 1.278. The reader accepts 1.0 through 1.278; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1677,6 +1677,26 @@ accessor once the argument fill has placed its operands
 `kgen.call`s of `__getitem__` and `__setitem__`, its compile-time index an
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
+
+Schema 1.278 builds a construction of a type parameter, a pack element,
+or a type a parameter expression denotes (`T()`, `Ts[i]()`, `FT()`,
+`T(copy=x)`) as upstream's sema does: the `call.param` of the
+initializer's `get_witness`, which takes no receiver, so `call.param`'s
+`recv` is now `absent | present(%rN)`. The witness's type is the
+constructed one and its destination's; its trait is the one declaring the
+initializer among the type's bounds or the traits they refine,
+`Defaultable` where only a conformance proves it, and `Copyable` for
+`T(copy=x)`, whose `__init__(out self, *, copy: Self)` is
+`"__trait_dispatch.__init__$ov$Self$kw$copy"`; its `args` are the
+initializer's, the `copy=` source alone. The instructions
+`type.construct` and `type.construct_expr` are gone: the reader reads an
+older artifact's as that `call.param`, at its destination register's
+type, naming the declaring trait among a type parameter's bounds or
+`Defaultable` (`mir::upgrade_initializer_witnesses`), and an older
+`call.param`'s bare `recv: %rN`. The elaborator and `inline-parametric`
+fold the call at a closed type into the type's own construction
+(`mir::construct_type_parameters`). The package format does not move: no
+package holds MIR (R3117).
 
 Schema 1.277 adds `call.param`, a call through a trait bound, as
 upstream's `kgen.call_param` of `#kgen.get_witness<T, @Trait, "name">`:
@@ -3551,13 +3571,12 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `IsRunInComptimeInterpreter` | `is_run_in_comptime_interpreter { dest }` (schema 1.128): a `Bool`, `True` exactly while the comptime interpreter runs the function; never folded before a backend reads it |
 | `SourceLoc` | `kgen.source_loc { dest, inline_count, location: [site {...}] }` (schema 1.183): the `(line, column, file)` `Tuple` of the call site `inline_count` frames out along the call-site chain `location`; resolved to constants by the driver after the post-elaboration pipeline |
 | `Pop` | `pop { dest, op, operands }` (schema 1.119): `op` is `div` (before schema 1.145, which writes `binary div`), `rem`, `abs`, `round`, `floor`, `ceil`, `trunc`, `fma`, `max`, or `min` (schema 1.127), taking 2, 2, 1, 1, 1, 1, 1, 3, 2, or 2 operands of the destination's SIMD type, or `ult`, `ule`, `ugt`, or `uge` (schema 1.127), comparing two `index` operands into an `i1` (a `Bool` before schema 1.133), or `string.size` or `string.address` (schema 1.135), reading one `KgenString` operand's byte length into an `index` or its bytes' address into a static `Pointer[UInt8]`, or `dtype.to_ui8` or `dtype.from_ui8` (schema 1.164), converting one `kgen_dtype` operand to its `ui8` code or one `ui8` code to its `kgen_dtype`, or `pointer_to_index` (schema 1.215), reading one `kgen_pointer` operand's address into a `!kgen.scalar<index>`, or `offset` (schema 1.251), moving one `kgen_pointer` operand by a `!kgen.scalar<index>` count of elements into a register of its type; an integer division by zero traps; schema 1.181 adds an optional `fastmath` constant, a `pop.fma`'s `fastmathFlags` |
-| `ConstructType` | `type.construct_expr` (schema 1.33: `{ dest, type }`) |
 | `ParamListAddress` | `param_list.address` (schema 1.34: `{ dest, values }`, `values` a parameter or closed-tuple constant) |
 | `StoreToMem` | `store_to_mem { dest, src }` (schema 1.56): moves `src` into compile-time memory, which is never destroyed, and sets `dest` to an immutable reference to it — upstream's `store_to_mem`. Only a lifted compile-time evaluation's body holds one |
 | `UseVar` / `DefVar` | `var.use` / `var.store` (schema 1.49: `var.store` adds `in_place`, true when the slot is the preceding non-raising call's result storage; schema 1.68: a copying or moving `var.use` carries `constructor: "<symbol>"` after its `mode` when it names the `__copyinit__` or `__moveinit__` it runs, as upstream's copy/move insertion names the constructor at each site: the template member in a parametric body, its instance in concrete MIR; the writer omits the field when the use names none, the reader takes an absent field as none, and the verifier reports a use naming an undeclared function, a borrow or forward naming any, or a copy or move naming other than the constructor its struct's member table records) |
 | `MovePlace` / `LoadPlace` | `place.move` / `place.load` |
 | `UnOp` / `BinOp` | `unary` / `binary` (schema 1.53: both add `raises: option<type>`, the error type of the operator method's call, as a call's `raises`; schema 1.91: `raises` is `option<raises { type, flag, error }>`, as a call's; schema 1.181: `binary` adds an optional `fastmath` constant, a `pop.add`/`sub`/`mul`'s `fastmathFlags`) |
-| `CallParam` | `call.param` (schema 1.277: `dest`, `callee: get_witness { type, trait: "<symbol>", requirement: "<symbol>" }`, `recv`, then a `call.method`'s `raises`, `reference_result`, `result_adapter`, `args`, `recv_writes`, `receiver_convention`, `capture_accesses`, `param_arg_regs`, `param_decls`, `instantiated_args`, `spread`, and `adapter_constructor`) |
+| `CallParam` | `call.param` (schema 1.277: `dest`, `callee: get_witness { type, trait: "<symbol>", requirement: "<symbol>" }`, `recv` (schema 1.278: `absent` for an initializer's witness, `present(%rN)` otherwise), then a `call.method`'s `raises`, `reference_result`, `result_adapter`, `args`, `recv_writes`, `receiver_convention`, `capture_accesses`, `param_arg_regs`, `param_decls`, `instantiated_args`, `spread`, and `adapter_constructor`) |
 | `Call` / `CallIndirect` / `MethodCall` | `call` / `call.indirect` / `call.method` (schema 1.196: `call` and `call.method` carry an optional `conventions` after their other fields, before `call.method`'s `refined_bound`, the effective convention each source argument is bound by; schema 1.100: `receiver_convention: option<convention>` after `recv_writes`, the callee's receiver convention: a `deinit` one consumes the storage its receiver's `ref.make` addresses, and a register-passable `var` or `deinit` one consumes `recv`; schema 1.98 spelled `deinit_receiver: bool`; schema 1.95: `spread` is the position of the collector operand the call passes, the `tuple.make` it builds or a caller's spread pack; schema 1.71: a `call.method` with a `result_adapter` carries `adapter_constructor: "<symbol>"` after its operands when the adapter's copy of the referent names the `__copyinit__` it runs, as `value.copy` does; schema 1.114: a `call.method` selected through a refined archetype bound carries `refined_bound: [<symbol>, …]` last; schema 1.91: `raises` is `absent` or `present(raises { type, flag: %rN, error: %rM })`, the error type and the instruction's error flag and error, which its error region tests and raises; schema 1.193: `error: $vM`, the error slot the instruction writes when it raises) |
 | `PointerStorageTake` / `PointerStorageDestroy` | `pointer.take` / `pointer.destroy` — a `pointer.destroy` carries `destructor: "<symbol>"` after `element` when it names the element's `__deinit__`, as `drop.var` does (schema 1.73); `lower-lit`, or the elaborator for a symbolic element, lowers both to a `ref.read` through an untracked `!lit.ref`, so concrete MIR holds none; through schema 1.254 also `UninitStorage` / `UninitStorageTake` / `UninitStorageDestroy`'s `uninit.make` / `uninit.take` / `uninit.destroy` (schema 1.73: an `uninit.destroy` carried `destructor: "<symbol>"` after `element`) |
 | `MarkInitialized` | `ownership.mark_initialized` (schema 1.28: `{ place }`, upstream's `lit.ownership.mark_initialized`; `lower-lit` erases it, so concrete MIR holds none) |

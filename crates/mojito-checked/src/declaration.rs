@@ -541,12 +541,21 @@ impl TraitDeclaration {
         .into()
     }
 
+    /// `Copyable`'s initializer requirement, `__init__(out self, *, copy:
+    /// Self)`, which `T(copy=x)` calls the witness of.
+    pub fn copy_initializer() -> &'static TraitRequirement {
+        static REQUIREMENT: LazyLock<TraitRequirement> =
+            LazyLock::new(copy_initializer_requirement);
+        &REQUIREMENT
+    }
+
     /// The declaration upstream's `std.builtin` gives the compiler-known
     /// lifecycle trait `name` (`Copyable`, `ImplicitlyCopyable`, `Movable`,
     /// `Deinitable`), which no program or package declares here: its
     /// parents (`mojito_types::conformance::compiler_trait_parents`) and
-    /// the requirement a call through a bound on it selects, `Copyable`'s
-    /// `copy(self) -> Self` with a `read` receiver.
+    /// the requirements a call through a bound on it selects, `Copyable`'s
+    /// `__init__(out self, *, copy: Self)` and `copy(self) -> Self` with a
+    /// `read` receiver.
     pub fn lifecycle(name: &str) -> Option<&'static Self> {
         static DECLARATIONS: LazyLock<Vec<TraitDeclaration>> = LazyLock::new(|| {
             ["Copyable", "ImplicitlyCopyable", "Movable", "Deinitable"]
@@ -559,30 +568,36 @@ impl TraitDeclaration {
                         .map(ToString::to_string)
                         .collect(),
                     requirements: (name == "Copyable")
-                        .then(|| TraitRequirement {
-                            name: "copy".to_string(),
-                            arity: 0,
-                            dispatch: method_symbol(
-                                TRAIT_DISPATCH,
-                                "copy",
-                                &SignatureKey::from_tys([]),
-                            ),
-                            param_names: Vec::new(),
-                            param_types: Vec::new(),
-                            defaults: Vec::new(),
-                            param_conventions: Vec::new(),
-                            variadic_index: None,
-                            required: Vec::new(),
-                            positional_only: None,
-                            keyword_only: None,
-                            variadic: None,
-                            kw_variadic: None,
-                            variadic_convention: None,
-                            receiver_convention: None,
-                            param_decls: Vec::new(),
-                            return_type: Ty::self_type(),
+                        .then(|| {
+                            [
+                                TraitDeclaration::copy_initializer().clone(),
+                                TraitRequirement {
+                                    name: "copy".to_string(),
+                                    arity: 0,
+                                    dispatch: method_symbol(
+                                        TRAIT_DISPATCH,
+                                        "copy",
+                                        &SignatureKey::from_tys([]),
+                                    ),
+                                    param_names: Vec::new(),
+                                    param_types: Vec::new(),
+                                    defaults: Vec::new(),
+                                    param_conventions: Vec::new(),
+                                    variadic_index: None,
+                                    required: Vec::new(),
+                                    positional_only: None,
+                                    keyword_only: None,
+                                    variadic: None,
+                                    kw_variadic: None,
+                                    variadic_convention: None,
+                                    receiver_convention: None,
+                                    param_decls: Vec::new(),
+                                    return_type: Ty::self_type(),
+                                },
+                            ]
                         })
                         .into_iter()
+                        .flatten()
                         .collect(),
                 })
                 .collect()
@@ -1128,6 +1143,36 @@ fn sorted_map<K: Ord + serde::Serialize, V: serde::Serialize, S: serde::Serializ
         &map.iter().collect::<std::collections::BTreeMap<_, _>>(),
         serializer,
     )
+}
+
+/// `Copyable`'s `__init__(out self, *, copy: Self)`, its dispatch symbol
+/// the one a declared requirement of that signature takes: its one
+/// keyword-only parameter `copy`, read, and its `out` receiver.
+fn copy_initializer_requirement() -> TraitRequirement {
+    TraitRequirement {
+        name: "__init__".to_string(),
+        arity: 1,
+        dispatch: method_symbol(
+            TRAIT_DISPATCH,
+            "__init__",
+            &SignatureKey::from_tys([&Ty::self_type()])
+                .with_keyword_names(vec!["copy".to_string()]),
+        ),
+        param_names: vec!["copy".to_string()],
+        param_types: vec![Ty::self_type()],
+        defaults: vec![None],
+        param_conventions: vec![None],
+        variadic_index: None,
+        required: vec![true],
+        positional_only: None,
+        keyword_only: Some(0),
+        variadic: None,
+        kw_variadic: None,
+        variadic_convention: None,
+        receiver_convention: Some(ArgConvention::Out),
+        param_decls: Vec::new(),
+        return_type: Ty::none(),
+    }
 }
 
 #[cfg(test)]

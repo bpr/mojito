@@ -449,7 +449,6 @@ pub fn replace_register_reads<S: std::hash::BuildHasher>(
 /// caller walks itself.
 pub fn instruction_param_args_mut(instruction: &mut MirInstr) -> Vec<&mut MirParamArg> {
     match instruction {
-        MirInstr::ConstructTypeParam { element, .. } => element.iter_mut().collect(),
         MirInstr::Call { param_arg_regs, .. }
         | MirInstr::CallIndirect { param_arg_regs, .. }
         | MirInstr::MethodCall { param_arg_regs, .. }
@@ -918,18 +917,7 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         | MirInstr::ComptimeIf { .. }
         | MirInstr::Loop { .. }
         | MirInstr::ComptimeFor { .. } => out.extend(region_op_regs_mut(instruction)),
-        MirInstr::ConstructTypeParam {
-            dest,
-            kwargs,
-            element,
-            ..
-        } => {
-            out.push(dest);
-            keyword_regs_mut(kwargs, &mut out);
-            param_arg_regs_mut(element.as_mut_slice(), &mut out);
-        }
         MirInstr::Const { dest, .. }
-        | MirInstr::ConstructType { dest, .. }
         | MirInstr::ParamListAddress { dest, .. }
         | MirInstr::GlobalConstant { dest, .. }
         | MirInstr::IsRunInComptimeInterpreter { dest }
@@ -986,8 +974,13 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             args,
             param_arg_regs,
             ..
+        } => {
+            out.extend([dest, recv]);
+            raise_edge_regs_mut(raises, &mut out);
+            out.extend(args.iter_mut());
+            param_arg_regs_mut(param_arg_regs, &mut out);
         }
-        | MirInstr::CallParam {
+        MirInstr::CallParam {
             dest,
             recv,
             raises,
@@ -995,7 +988,8 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             param_arg_regs,
             ..
         } => {
-            out.extend([dest, recv]);
+            out.push(dest);
+            out.extend(recv.as_mut());
             raise_edge_regs_mut(raises, &mut out);
             out.extend(args.iter_mut());
             param_arg_regs_mut(param_arg_regs, &mut out);
@@ -1507,11 +1501,6 @@ fn places_regs_mut<'a>(
     for item in places {
         place_regs_mut(item, out);
     }
-}
-
-/// A call's keyword registers.
-fn keyword_regs_mut<'a>(kwargs: &'a mut [(String, Reg)], out: &mut Vec<&'a mut Reg>) {
-    out.extend(kwargs.iter_mut().map(|(_, reg)| reg));
 }
 
 /// Whether an argument convention is a written-back reference (`mut`/`ref`).
@@ -2259,29 +2248,6 @@ pub enum MirInstr {
         dest: Reg,
         k: Const,
     },
-    /// Construct the concrete type reified for a checked type parameter,
-    /// through the bound's initializer the checker selected: `T()` passes no
-    /// argument, `T(copy=x)` the `Copyable` initializer's one.
-    ConstructTypeParam {
-        dest: Reg,
-        param: mojito_types::param_expr::ParamRef,
-        /// The selected initializer's keyword arguments, each a read the
-        /// initializer borrows.
-        kwargs: Vec<(String, Reg)>,
-        /// `Ts[i]()`: `param` is a type pack and this argument the index of
-        /// the element constructed, its `expr` the expression the
-        /// elaborator evaluates; it holds no register.
-        element: Option<MirParamArg>,
-    },
-    /// Construct the type a compile-time parameter expression denotes,
-    /// through the `Defaultable` initializer the checker proved of it: `FT()`
-    /// and `types[i]()` over `reflect[T].field_types()`. Only a template
-    /// holds one: the elaborator writes the closed type's default
-    /// construction.
-    ConstructType {
-        dest: Reg,
-        ty: Ty,
-    },
     /// The static address of a parameter list's elements, laid out once for
     /// the whole program as a constant array (upstream's `global_constant`
     /// over `#pop.variadic_to_array`): `dest` is a `Pointer[E,
@@ -2681,10 +2647,14 @@ pub enum MirInstr {
     /// by the requirement's signature. Where the witness's type value
     /// closes at a struct, the inliner or the elaborator folds the call to
     /// the `call` of the member its conformance records.
+    ///
+    /// An initializer's witness (`T()`, `T(copy=x)`) takes no receiver, as
+    /// upstream's op has no receiver slot: its `out self` is `dest`, and
+    /// [`crate::mir::construct_type_parameters`] folds it.
     CallParam {
         dest: Reg,
         callee: Box<MirWitness>,
-        recv: Reg,
+        recv: Option<Reg>,
         /// The requirement's error contract.
         raises: Option<Raises>,
         /// Like `MethodCall::reference_result`.
@@ -3390,11 +3360,10 @@ impl MirInstr {
         addresses: &'a crate::mir::OperandAddresses,
     ) -> Option<&'a MirPlace> {
         match self {
-            Self::MethodCall { recv, .. } | Self::CallParam { recv, .. }
-                if self.deinit_receiver() =>
-            {
-                addresses.made(*recv)
-            }
+            Self::MethodCall { recv, .. }
+            | Self::CallParam {
+                recv: Some(recv), ..
+            } if self.deinit_receiver() => addresses.made(*recv),
             Self::Call { func, args, .. } if addresses.deinit_receiver(&func.0) => {
                 addresses.made(*args.first()?)
             }
@@ -3411,11 +3380,10 @@ impl MirInstr {
         declarations: &crate::mir::MirDeclarations,
     ) -> Option<Reg> {
         match self {
-            Self::MethodCall { recv, .. } | Self::CallParam { recv, .. }
-                if self.deinit_receiver() =>
-            {
-                Some(*recv)
-            }
+            Self::MethodCall { recv, .. }
+            | Self::CallParam {
+                recv: Some(recv), ..
+            } if self.deinit_receiver() => Some(*recv),
             Self::Call { func, args, .. } => declarations
                 .function(&func.0)
                 .filter(|declaration| {
@@ -3444,6 +3412,16 @@ impl MirInstr {
         }
     }
 
+    /// The receiver operand of a `call.method` or a `call.param`, `None`
+    /// for an initializer's witness call and any other instruction.
+    pub const fn method_receiver(&self) -> Option<Reg> {
+        match self {
+            Self::MethodCall { recv, .. } => Some(*recv),
+            Self::CallParam { recv, .. } => *recv,
+            _ => None,
+        }
+    }
+
     /// The method a `call.method` names and the symbol it selected, or a
     /// `call.param`'s requirement name and dispatch symbol; `None` for any
     /// other instruction.
@@ -3458,8 +3436,8 @@ impl MirInstr {
     }
 
     /// Whether this instruction is call-shaped: a call, a method call, a
-    /// subscript, or a type parameter's construction, the instructions
-    /// that bind operands to a callee's parameters.
+    /// witness call, or a subscript, the instructions that bind operands to
+    /// a callee's parameters.
     pub const fn is_call_shaped(&self) -> bool {
         matches!(
             self,
@@ -3470,7 +3448,6 @@ impl MirInstr {
                 | Self::Index { .. }
                 | Self::MultiIndex { .. }
                 | Self::MultiSet { .. }
-                | Self::ConstructTypeParam { .. }
         )
     }
 
@@ -3638,8 +3615,6 @@ impl MirInstr {
             | Self::WriteRef { .. }
             | Self::PopStore { .. }
             | Self::KeepAlive { .. }
-            | Self::ConstructTypeParam { .. }
-            | Self::ConstructType { .. }
             | Self::MovePlace { .. }
             | Self::DefVar { .. }
             | Self::StoreToMem { .. }

@@ -115,6 +115,8 @@ pub struct CallIndirectAttr {
 /// `mojito.call_param<…>`: what a `kgen.call_param` keeps beyond its
 /// witness and operands.
 ///
+/// - `receiver`: whether operand 0 is the receiver; an initializer's
+///   witness (`T()`, `T(copy=x)`) takes none, its `out self` the result.
 /// - `refresult`, `result_adapter`, `recv_writes`, and
 ///   `receiver_convention`, as a [`MethodCallAttr`]'s.
 /// - `param_decls` (a `!kgen.generator` over `kgen.none`, the
@@ -122,13 +124,14 @@ pub struct CallIndirectAttr {
 ///   call's.
 #[pliron_attr(
     name = "mojito.call_param",
-    format = "`<` $refresult `, ` $result_adapter `, ` $recv_writes `, ` $receiver_convention `, ` $param_decls `, [` vec($instantiated_args, CharSpace(`,`)) `], ` $spread `, [` vec($param_args, CharSpace(`,`)) `]>`",
+    format = "`<` $receiver `, ` $refresult `, ` $result_adapter `, ` $recv_writes `, ` $receiver_convention `, ` $param_decls `, [` vec($instantiated_args, CharSpace(`,`)) `], ` $spread `, [` vec($param_args, CharSpace(`,`)) `]>`",
     verifier = "succ"
 )]
 #[derive(
     Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
 )]
 pub struct CallParamAttr {
+    pub receiver: bool,
     pub refresult: bool,
     pub result_adapter: PayloadResultAdapter,
     pub recv_writes: bool,
@@ -321,7 +324,7 @@ impl CallMethodOp {
 
 #[op_interface_impl]
 impl RaiseEdgeInterface for CallMethodOp {
-    fn leading_operands(&self) -> usize {
+    fn leading_operands(&self, _ctx: &Context) -> usize {
         1
     }
 

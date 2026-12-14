@@ -5533,45 +5533,14 @@ impl Checker {
                 // A symbolic element is the template's construction,
                 // which the elaborator resolves per instance; a closed
                 // one is an ordinary construction of its type.
-                if mojito_types::types::is_symbolic(&element)
-                    && let Some(pack) = reference.as_decl_ref()
-                {
-                    self.record_construction(
-                        span,
-                        mojito_checked::checked::CheckedConstruction::PackElement(pack.clone()),
-                    );
-                    self.record_element_index(index);
+                if mojito_types::types::is_symbolic(&element) && reference.as_decl_ref().is_some() {
+                    self.record_default_construction(span, &spelled, &element)?;
                 }
                 Ok(element)
             } else {
                 Err(self.not_default_constructible(&spelled, &element))
             }
         }))
-    }
-
-    /// Record the parameter expression a pack element construction's index
-    /// denotes on the index (`i` of `Ts[i]()`, a local `comptime` binding,
-    /// or the alias a `comptime for` over an iterator binds), the element
-    /// the elaborator selects per instance.
-    fn record_element_index(&self, index: &Expr) {
-        let Ok(value) = self.compile_dependent_ct_expr(index) else {
-            return;
-        };
-        let mut record = self.record_at(index.source_span());
-        if record.construction.is_none()
-            && record.spelled_construction.is_none()
-            && record.operation.is_none()
-            && record.implicit_operation.is_none()
-            && record.materialized_temporary.is_none()
-            && value.as_constant().is_none()
-        {
-            record.operation = Some(Box::new(
-                mojito_checked::checked::DecidedOp::ParamConstant {
-                    value,
-                    literal_target: None,
-                },
-            ));
-        }
     }
 
     /// `materialize[X]()` in the executable check: the crossing pass folds

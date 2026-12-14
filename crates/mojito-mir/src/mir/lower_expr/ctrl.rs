@@ -31,7 +31,7 @@ pub(super) fn collection_plan(node: &CheckedExpr) -> Option<CollectionPlan<'_>> 
             constructor: &collection.constructor,
             insert: &collection.insert,
         }),
-        _ => None,
+        CheckedConstruction::Initializer(_) => None,
     }
 }
 

@@ -4286,6 +4286,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The construction should bind its arguments to the bound trait's
     `__init__` requirement, and the elaborator respell it as the bound
     struct's constructor call, as `T(copy=x)` already is.
+  - MIR already carries a bound's construction as upstream does, a
+    receiverless `call.param` over the selected `__init__` witness, which
+    `mir::construct_type_parameters` folds to the struct's member (R3117).
+    What remains is the checker's resolution over the bound's `__init__`
+    requirements.
   - Found while landing `T(copy=x)` (2026-10-04).
   - Probe: `conformance/probes/type_param_trait_init_requirement.mojo`.
   - Probe: `Self(7)` in a trait's default method reaches the same rejection
@@ -12090,33 +12095,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     R135, R97, R243.
   - Model: Opus, Not Planned.
 
-- [ ] **R445 `ConstructTypeParam` is a special case of `ConstructType`**
-
-  `T()` and `Ts[i]()` are carried by `MirInstr::ConstructTypeParam` (a
-  binder, plus a pack index), while `types[i]()` is carried by
-  `MirInstr::ConstructType` over the type expression, where the pin has
-  one operation: the `Defaultable` initializer of a type-valued parameter
-  expression.
-  - Folding the nullary forms gives `T()` the operand `Ty::Param` and
-    `Ts[i]()` the dependent selection, closed by the elaborator's one
-    `ConstructType` arm (`mono::substitute::default_construct_parameters`).
-  - Nothing waits on the VM: it runs concrete MIR only, and rejects both
-    instructions as parametric when it loads a function
-    (`machine/load.rs`).
-  - Lowering sites: `expr_call.rs`, `expr_method.rs`, and
-    `type_construction.rs` in `mojito-mir`; `inline_parametric`'s
-    `constructs_binder` veto goes with the form.
-  - `T(copy=x)` keeps its own form, or becomes a selected `Copyable`
-    initializer call.
-  - Probe: `inline-parametric` keeps the `each[Int, Bool]()` call over
-    `comptime for i in range(len(Ts)): print(Ts[i]())`, and `one[String]()`
-    over `print(T())` (bounds `Defaultable & Writable & Deinitable`), since
-    the inlined construction would name the callee's binder, which the
-    caller does not declare, though substitution already closes its type.
-  - Found while landing R364 (2026-10-07).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1431 A nested `def` without a capture list stays a generator
   nested in its enclosing declaration, where the pin promotes it to a
   module-scope function**
@@ -13450,23 +13428,6 @@ follow-ups the landed producer stages filed come last.
   - Found landing R3116 (2026-12-13).
   - Depends on R3125.
   - Model: Fable, Not Planned.
-
-- [ ] **R3117 Constructing a type parameter stays a MIR instruction,
-  where upstream calls the initializer the checker selected**
-
-  MIR keeps `type.construct` and `type.construct_expr` for a construction
-  of a type parameter, or of a type a parameter expression denotes. The
-  dialect carries them as the gaps `mojito.type_construct` and
-  `mojito.type_construct_expr` (`docs/notes/hlcf-dialect.md`,
-  §Compile-time ops). Upstream calls the bound's initializer, or the
-  `Defaultable` one.
-  - Probe: 67 `type.construct` and 5 `type.construct_expr` sites in the
-    census.
-  - Lever: lower the construction to a call of the selected initializer,
-    a witness call through the bound, and delete the two gap ops.
-  - Found writing the internals book (2026-12-13).
-  - Depends on R3087 (a witness call through `kgen.call_param`).
-  - Model: Fable, Planned.
 
 - [ ] **R3118 An element of compiler-private `Pointer` storage dies
   through `pointer.destroy`, where upstream runs the library's

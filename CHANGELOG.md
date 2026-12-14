@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Constructing a type parameter (`T()`, `Ts[i]()`, a reflected `FT()`,
+  `T(copy=x)`) stayed MIR's `type.construct` or `type.construct_expr`,
+  carried in the dialect as gap ops, where upstream calls the initializer
+  the checker selected. The check now records the bound trait's
+  `__init__` requirement, and MIR emits a receiverless `call.param` over
+  its `get_witness`, as upstream's `kgen.call_param`; the elaborator and
+  `inline-parametric` fold it to the bound type's construction, so a
+  `nodebug` callee that constructs its binder now inlines (R445). MIR text
+  1.278 reads an older artifact's constructions as witness calls (R3117).
+
 - A method call through a trait bound stayed a `call.method` of its
   `__trait_dispatch.…` symbol, carried in the dialect as the gap op
   `mojito.call_method`, where upstream calls the requirement's witness.

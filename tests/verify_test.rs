@@ -2537,13 +2537,14 @@ fn verifier_rejects_a_compile_time_register_on_any_call() {
 }
 
 #[test]
-fn verifier_rejects_a_pack_element_index_register() {
-    // `Ts[k]()` names its element by the index's expression alone.
+fn verifier_rejects_an_initializer_witness_unlike_its_result() {
+    // `Ts[k]()` calls the witness of its element's initializer, which
+    // takes no receiver and builds its destination's type.
     let mut prog = lower_linked_source(include_str!(
         "../assets/ok/comptime_for_element_alias_index.mojo"
     ));
     assert_eq!(verify(&prog), Vec::<String>::new());
-    fn element(prog: &mut MirProgram) -> &mut MirParamArg {
+    fn witness(prog: &mut MirProgram) -> &mut mojito::mir::MirWitness {
         let (_, build) = prog
             .functions
             .iter_mut()
@@ -2552,22 +2553,20 @@ fn verifier_rejects_a_pack_element_index_register() {
         leaf_instructions_mut(&mut build.body)
             .into_iter()
             .find_map(|instruction| match instruction {
-                MirInstr::ConstructTypeParam {
-                    element: Some(element),
-                    ..
-                } => Some(element),
+                MirInstr::CallParam {
+                    callee, recv: None, ..
+                } => Some(&mut **callee),
                 _ => None,
             })
             .expect("the pack element construction")
     }
-    let index = element(&mut prog);
-    assert!(index.value.is_none() && index.expr.is_some());
-    index.value = Some(Reg(0));
-    expect_finding(&prog, "holds a run-time index register");
-    let index = element(&mut prog);
-    index.value = None;
-    index.expr = None;
-    expect_finding(&prog, "names no index");
+    let element = witness(&mut prog);
+    assert!(matches!(element.ty.kind(), TyKind::Dependent(_)));
+    element.ty = Ty::int();
+    expect_finding(
+        &prog,
+        "initializer witness call's type value Int is not its destination's type",
+    );
 }
 
 #[test]

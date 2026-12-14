@@ -13,8 +13,7 @@
 //! the constants' in [`constant`], the memory ops' in [`memory`], the
 //! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], the
 //! lifecycle ops' in [`lifecycle`], the storage destroy's in [`subscript`],
-//! the compile-time constructions' in [`construct`], and the atomic,
-//! external-call, and LLVM-intrinsic ops' in [`foreign`].
+//! and the atomic, external-call, and LLVM-intrinsic ops' in [`foreign`].
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -29,7 +28,6 @@ use crate::kgen::pog::{ConstraintKey, OptionalNumber, OptionalType};
 pub mod aggregate;
 pub mod call;
 pub mod constant;
-pub mod construct;
 pub mod foreign;
 pub mod lifecycle;
 pub mod memory;

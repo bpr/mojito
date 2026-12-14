@@ -441,9 +441,6 @@ pub(super) fn push_instruction_types(block: &MirBlock, out: &mut Vec<Ty>) {
 fn push_intrinsic_types(block: &MirBlock, out: &mut Vec<Ty>) {
     for instruction in &block.instrs {
         match instruction {
-            MirInstr::ConstructType { ty, .. } => {
-                out.push(ty.clone());
-            }
             MirInstr::PointerStorageTake { element, .. }
             | MirInstr::PointerStorageDestroy { element, .. } => out.push(element.clone()),
             instruction => {

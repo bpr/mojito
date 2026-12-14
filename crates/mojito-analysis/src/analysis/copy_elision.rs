@@ -9,8 +9,9 @@
 //! the construction (or after its in-place binding): that drop is the proof
 //! that `v` is dead there on every path, loans included. Read, `ref`, and
 //! `deinit` slots get no such drop, and a field source is not a whole slot,
-//! so neither is rewritten. A type parameter's `T(copy=x)` is still a
-//! `ConstructTypeParam` here and stays a copy, as at Mojo. A source that dies
+//! so neither is rewritten. A type parameter's `T(copy=x)` is still the
+//! `call.param` of `Copyable`'s initializer witness here and stays a copy,
+//! as at Mojo. A source that dies
 //! only at a region's entry keeps its copy, and no scan reaches past a
 //! region op other than `try`. A trivially copyable struct's copy
 //! ([`MirDeclarations::copy_runs_no_code`]) runs no initializer for the

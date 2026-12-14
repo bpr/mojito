@@ -451,7 +451,7 @@ fn value_constructor_literal_arguments_bind_against_the_receiver_solution() {
 /// `VariadicPack`, answers `__len__` with its closed element count.
 ///
 /// `inline-parametric` keeps the template's `__len__` call, whose receiver
-/// type names the bound pack (R445), so the concrete program the backends
+/// type names the bound pack, so the concrete program the backends
 /// receive, after the post-elaboration pipeline, holds the folded count.
 #[test]
 fn owned_pack_len_folds_to_its_element_count() {
@@ -1676,7 +1676,7 @@ fn defaultable_pack_instance_builds_its_elements() {
     assert!(
         !body
             .iter()
-            .any(|instruction| matches!(instruction, MirInstr::ConstructTypeParam { .. })),
+            .any(|instruction| matches!(instruction, MirInstr::CallParam { recv: None, .. })),
         "each element construction is written as its type's default"
     );
     assert!(
@@ -1838,7 +1838,7 @@ fn reflected_field_type_construction_closes_per_unrolled_copy() {
     assert!(
         nested_instructions(&template.body)
             .iter()
-            .any(|instruction| matches!(instruction, MirInstr::ConstructType { .. })),
+            .any(|instruction| matches!(instruction, MirInstr::CallParam { recv: None, .. })),
         "the template constructs the reflected field type"
     );
     let specialized =
@@ -1853,7 +1853,7 @@ fn reflected_field_type_construction_closes_per_unrolled_copy() {
     assert!(
         !body
             .iter()
-            .any(|instruction| matches!(instruction, MirInstr::ConstructType { .. })),
+            .any(|instruction| matches!(instruction, MirInstr::CallParam { recv: None, .. })),
         "each copy's construction is written as its field type's default"
     );
     assert!(

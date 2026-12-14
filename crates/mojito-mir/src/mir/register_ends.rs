@@ -200,21 +200,19 @@ impl<'f> RegisterEnds<'f> {
                 }
             }
             MirInstr::MethodCall {
-                recv,
                 args,
                 receiver_convention,
                 spread,
                 ..
             }
             | MirInstr::CallParam {
-                recv,
                 args,
                 receiver_convention,
                 spread,
                 ..
             } => {
                 if operands.receiver.is_none() && owned_convention(*receiver_convention) {
-                    out.push(*recv);
+                    out.extend(instruction.method_receiver());
                 }
                 if let Some(callee) =
                     Callee::of_method_call(self.declarations, instruction, &self.function.reg_types)
@@ -851,10 +849,9 @@ pub fn region_argument_regs(instruction: &MirInstr) -> Vec<Reg> {
 }
 
 /// The registers `instruction` passes as compile-time arguments: a call's
-/// or a subscript call's bracket arguments, and a constructed element.
+/// or a subscript call's bracket arguments.
 fn parameter_argument_regs(instruction: &MirInstr) -> impl Iterator<Item = u32> + '_ {
     let arguments: &[super::MirParamArg] = match instruction {
-        MirInstr::ConstructTypeParam { element, .. } => element.as_slice(),
         MirInstr::Call { param_arg_regs, .. }
         | MirInstr::CallIndirect { param_arg_regs, .. }
         | MirInstr::MethodCall { param_arg_regs, .. }

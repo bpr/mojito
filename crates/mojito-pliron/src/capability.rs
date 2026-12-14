@@ -146,16 +146,6 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "compile-time memory has no run-time form; only a lifted compile-time evaluation holds one",
     ),
     (
-        "type.construct",
-        CapabilityStatus::Unsupported,
-        "monomorphization leaves no type parameter to construct; one that survives rejects",
-    ),
-    (
-        "type.construct_expr",
-        CapabilityStatus::Unsupported,
-        "monomorphization leaves no type expression to construct; one that survives rejects",
-    ),
-    (
         "literal.materialize",
         CapabilityStatus::Partial,
         "`!kgen.simd` storage targets of any width (wrapping, VM-exact; a vector splats the converted lane); a run-time literal value converts from its i64/f64 storage; a constant exceeding that storage rejects",

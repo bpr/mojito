@@ -1460,19 +1460,45 @@ pub enum CheckedConstruction {
     /// protocol. MIR lowers it as ordinary construction plus exact method
     /// calls; it must not reconstruct a native collection from syntax.
     Collection(Box<CollectionConstruction>),
-    /// `T(…)` or `Self.T()`: construct the concrete type bound to the
-    /// checked type parameter `param`.
-    TypeParam(mojito_types::param_expr::ParamRef),
-    /// `Ts[i]()` / `Self.Ts[i]()` over a symbolic pack: construct the
-    /// element the bracket's index selects from the pack `pack` binds,
-    /// through its `Defaultable` initializer.
-    PackElement(mojito_types::param_expr::ParamRef),
-    /// `FT()` / `types[i]()` over `comptime types =
-    /// reflect[T].field_types()`: construct the type the compile-time
-    /// expression denotes, through the `Defaultable` initializer a
-    /// `conforms_to` arm proved of it. The elaborator writes the closed
-    /// type's default construction.
-    Type(Ty),
+    /// The construction of a type the check left symbolic through the
+    /// initializer it selected: `T()`, `Self.T()`, `Ts[i]()`, `FT()` over a
+    /// reflected field type, or `T(copy=x)`.
+    Initializer(Box<CheckedInitializer>),
+}
+
+/// An initializer's witness ([`CheckedConstruction::Initializer`]).
+///
+/// It names the type a construction builds, the trait declaring the
+/// initializer requirement it calls, and that requirement's dispatch
+/// symbol, as upstream's sema calls `#kgen.get_witness<T, @Trait,
+/// "__init__">`.
+///
+/// The type is a type parameter, a pack element's dependent selection
+/// (`Ts[i]`), or the type a compile-time expression denotes; the trait is
+/// the one among its bounds, or the traits they refine, declaring a
+/// nullary `__init__` for `T()`, `Defaultable` where only a conformance
+/// proves it, and `Copyable` for `T(copy=x)`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckedInitializer {
+    pub ty: Ty,
+    pub trait_name: String,
+    pub requirement: SymbolRef,
+}
+
+impl CheckedInitializer {
+    /// `T(copy=x)`'s witness at `ty`: `Copyable`'s `__init__(out self, *,
+    /// copy: Self)` ([`crate::declaration::TraitDeclaration::copy_initializer`]).
+    pub fn copy(ty: Ty) -> Self {
+        Self {
+            ty,
+            trait_name: "Copyable".to_string(),
+            requirement: SymbolRef::new(
+                crate::declaration::TraitDeclaration::copy_initializer()
+                    .dispatch
+                    .as_str(),
+            ),
+        }
+    }
 }
 
 /// A comprehension's construction ([`CheckedConstruction::Collection`]).

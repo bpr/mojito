@@ -83,11 +83,7 @@
 //! A `value.rebind` is `kgen.rebind`, and a `comptime.assert`
 //! `kgen.param_assert`, its value an `hlcf.comptime_if` condition's
 //! attribute and its message a constant typed `!kgen.string`
-//! ([`crate::kgen::comptime`]). A `type.construct` and a
-//! `type.construct_expr` are the `mojito.type_construct` and
-//! `mojito.type_construct_expr` gaps, the keyword arguments and then a
-//! pack element's register a construction's operands
-//! ([`crate::mojito::construct`]).
+//! ([`crate::kgen::comptime`]).
 //!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
@@ -145,7 +141,7 @@ use crate::kgen::func::{import_func, import_generator};
 use crate::kgen::memory::{GepIndex, StructGepOp};
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
-use crate::kgen::param::{ParamDeclAttr, PayloadBinder, import_param};
+use crate::kgen::param::{ParamDeclAttr, import_param};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{DeferredType, NoneType, PointerType};
 use crate::lit::ops::{
@@ -162,9 +158,6 @@ use crate::mojito::call::{
     OptionalConvention, PayloadResultAdapter, import_param_args, import_spread, optional_name,
 };
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
-use crate::mojito::construct::{
-    OptionalElement, TypeConstructAttr, TypeConstructExprOp, TypeConstructOp,
-};
 use crate::mojito::foreign::set_none_result;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::{PointerConvertOp, StackAllocationAttr};
@@ -802,10 +795,7 @@ fn import_instruction(
         MirInstr::PointerStorageDestroy { .. } => {
             return import_storage_destroy(ctx, body, instruction);
         }
-        MirInstr::Rebind { .. }
-        | MirInstr::ComptimeAssert { .. }
-        | MirInstr::ConstructTypeParam { .. }
-        | MirInstr::ConstructType { .. } => {
+        MirInstr::Rebind { .. } | MirInstr::ComptimeAssert { .. } => {
             return import_comptime_instruction(ctx, body, instruction);
         }
         MirInstr::MakeSimd { .. }
@@ -1131,38 +1121,6 @@ fn import_comptime_instruction(
             (
                 ParamAssertOp::new(ctx, cond, message, *spliced).get_operation(),
                 None,
-            )
-        }
-        MirInstr::ConstructTypeParam {
-            dest,
-            param,
-            kwargs,
-            element,
-        } => {
-            let ty = typed(ctx, dest)?;
-            let (elements, registers) = import_param_args(ctx, element.as_slice())?;
-            let (keywords, mut operands): (Vec<_>, Vec<_>) = kwargs.iter().cloned().unzip();
-            operands.extend(registers);
-            let operands = body.operands(&operands)?;
-            let attr = TypeConstructAttr {
-                param: PayloadBinder::from_ref(param),
-                keywords,
-                element: elements
-                    .into_iter()
-                    .next()
-                    .map_or(OptionalElement::Absent, OptionalElement::Some),
-            };
-            (
-                TypeConstructOp::new(ctx, attr, operands, ty).get_operation(),
-                Some(dest),
-            )
-        }
-        MirInstr::ConstructType { dest, ty } => {
-            let result = typed(ctx, dest)?;
-            let ty = import_type(ctx, ty)?;
-            (
-                TypeConstructExprOp::new(ctx, ty, result).get_operation(),
-                Some(dest),
             )
         }
         other => return input_err_noloc!("{}", instruction_refusal(other)),
@@ -1891,6 +1849,7 @@ fn import_call(
             };
             let (param_args, registers) = import_param_args(ctx, param_arg_regs)?;
             let gap = CallParamAttr {
+                receiver: recv.is_some(),
                 refresult: reference_result.is_some(),
                 result_adapter: PayloadResultAdapter::import(result_adapter.as_deref()),
                 recv_writes: *recv_writes,
@@ -1902,7 +1861,7 @@ fn import_call(
             };
             let (operands, types, results) = body.call_values(
                 ctx,
-                &[*recv],
+                recv.as_slice(),
                 args,
                 raises.as_ref(),
                 &registers,

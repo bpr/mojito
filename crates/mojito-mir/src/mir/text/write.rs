@@ -1011,25 +1011,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 ("location", list(location.iter().map(site_value))),
             ],
         ),
-        MirInstr::ConstructType { dest, ty } => {
-            record(tag, &[("dest", reg_value(*dest)), ("type", ty_value(ty))])
-        }
-        MirInstr::ConstructTypeParam {
-            dest,
-            param,
-            kwargs,
-            element,
-        } => record(
-            tag,
-            &[
-                ("dest", reg_value(*dest)),
-                ("owner", quote(&param.id.owner)),
-                ("slot", param.id.slot.to_string()),
-                ("param", symbol(&param.name)),
-                ("kwargs", kwargs_value(kwargs)),
-                ("element", option(element.as_ref().map(param_arg))),
-            ],
-        ),
         MirInstr::MaterializeLiteral {
             dest,
             value,
@@ -1371,7 +1352,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 vec![
                     ("dest", reg_value(*dest)),
                     ("callee", witness_value(callee)),
-                    ("recv", reg_value(*recv)),
+                    ("recv", option(recv.map(reg_value))),
                     ("raises", option(raises.as_ref().map(raises_value))),
                     (
                         "reference_result",
@@ -3548,14 +3529,6 @@ fn var_value(value: mojito_hir::hir::VarId) -> String {
 }
 fn regs(values: &[Reg]) -> String {
     list(values.iter().map(|v| reg_value(*v)))
-}
-fn kwargs_value(values: &[(String, Reg)]) -> String {
-    list(values.iter().map(|(name, value)| {
-        record(
-            "keyword",
-            &[("name", symbol(name)), ("value", reg_value(*value))],
-        )
-    }))
 }
 /// A call site of a `kgen.source_loc` chain, its file spelled as a path
 /// rather than an index of the file table, which only register locations

@@ -465,15 +465,6 @@ fn concrete_instruction(
             crate::mir::instruction_subscript_call(instruction)
                 .map_or_else(String::new, |call| format!(" of `{}`", call.target))
         )),
-        MirInstr::ConstructTypeParam { param, .. } => errors.push(format!(
-            "{head} constructs compile-time parameter `{}` in elaborated MIR",
-            param.name
-        )),
-        MirInstr::ConstructType { ty, .. } => {
-            errors.push(format!(
-                "{head} constructs the type `{ty}` in elaborated MIR"
-            ));
-        }
         MirInstr::MakeSimd { dtype, width, .. }
         | MirInstr::SimdCast { dtype, width, .. }
         | MirInstr::SimdBitcast { dtype, width, .. }
@@ -932,10 +923,10 @@ impl TypeVisitor for ConcreteCx<'_> {
         Ok(())
     }
 
-    /// Every type but a constructed one, which the op's own rule rejects,
-    /// and a SIMD instruction's slots, which theirs does.
+    /// Every type but a SIMD instruction's slots, which their op's own rule
+    /// rejects.
     fn visit_ty(&mut self, ty: &Ty, site: TySite) -> Result<(), Self::Error> {
-        if !matches!(site, TySite::ConstructedType | TySite::VectorSlots) {
+        if !matches!(site, TySite::VectorSlots) {
             require_concrete(self.head, &self.family.ty_role(site), ty, self.errors);
         }
         Ok(())
@@ -1006,10 +997,9 @@ impl TypeVisitor for ConcreteCx<'_> {
 
     /// A concrete call has no parameter list: its compile-time arguments
     /// are attributes its instantiated arguments carry, and none has a
-    /// run-time register. A constructed pack element is rejected with its
-    /// op.
-    fn visit_param_arg(&mut self, _: &MirParamArg, site: ParamArgSite) -> Result<(), Self::Error> {
-        if site != ParamArgSite::ConstructedElement && !self.slots_reported {
+    /// run-time register.
+    fn visit_param_arg(&mut self, _: &MirParamArg, _: ParamArgSite) -> Result<(), Self::Error> {
+        if !self.slots_reported {
             self.slots_reported = true;
             self.errors.push(format!(
                 "{} keeps compile-time argument slots in elaborated MIR",

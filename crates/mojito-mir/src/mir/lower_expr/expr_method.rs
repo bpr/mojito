@@ -175,13 +175,8 @@ impl<'a> Flatten<'a> {
         args: &[Node<'a>],
         kwargs: &[(&'a str, Node<'a>)],
     ) -> Option<Reg> {
-        let node = call.checked;
-        if let Some(mojito_checked::checked::CheckedConstruction::TypeParam(param)) = node
-            .op
-            .callee()
-            .and_then(|callee| callee.construction.as_deref())
-        {
-            return Some(self.type_param_construction(call, param.clone(), kwargs));
+        if let Some(constructed) = self.initializer_witness_call(call, kwargs) {
+            return Some(constructed);
         }
         if args.is_empty()
             && kwargs.is_empty()

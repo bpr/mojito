@@ -48,9 +48,7 @@
 //! atomic load or store, and a `pop.atomic_cmpxchg`'s success ordering is
 //! the atomic's `ordering`.
 //!
-//! A `kgen.rebind`'s and a construction's one result defines its
-//! register; a `mojito.type_construct`'s operands are its keyword
-//! arguments, then its pack element's register when it holds one.
+//! A `kgen.rebind`'s one result defines its register.
 
 use std::collections::HashMap;
 
@@ -121,7 +119,6 @@ use crate::location::{RegSpan, argument_spans, location_span};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
-use crate::mojito::construct::{OptionalElement, TypeConstructExprOp, TypeConstructOp};
 use crate::mojito::foreign::none_result;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
@@ -662,9 +659,10 @@ impl BodyExport<'_> {
                 };
                 let operands = self.call_operands(call.call_operands(ctx))?;
                 let (dest, raises) = self.call_results(results, operands.error_slot)?;
-                let Some(recv) = operands.leading else {
-                    return missing();
-                };
+                let recv = operands
+                    .leading
+                    .map(|recv| value_register(ctx, recv).map(Reg))
+                    .transpose()?;
                 let reference_result = if gap.refresult {
                     match self.reg_types.get(&dest.0).map(Ty::kind) {
                         Some(TyKind::Ref(reference)) => Some(Box::new(reference.clone())),
@@ -686,7 +684,7 @@ impl BodyExport<'_> {
                         trait_name: witness.trait_symbol.clone(),
                         requirement: SymbolRef::new(witness.witness_name.as_str()),
                     }),
-                    recv: Reg(value_register(ctx, recv)?),
+                    recv,
                     raises,
                     reference_result,
                     result_adapter: gap.result_adapter.export(),
@@ -1329,9 +1327,7 @@ impl BodyExport<'_> {
         let ctx = self.ctx;
         let rebind = Operation::is_op::<RebindOp>(op, ctx);
         let assert = Operation::get_op::<ParamAssertOp>(op, ctx);
-        let construct = Operation::get_op::<TypeConstructOp>(op, ctx);
-        let construct_expr = Operation::get_op::<TypeConstructExprOp>(op, ctx);
-        if !rebind && assert.is_none() && construct.is_none() && construct_expr.is_none() {
+        if !rebind && assert.is_none() {
             return Ok(None);
         }
         let shape = || {
@@ -1358,52 +1354,12 @@ impl BodyExport<'_> {
                 spliced: assert.spliced(ctx),
             }));
         }
-        let [dest] = results else {
+        let ([dest], [value]) = (results, operands.as_slice()) else {
             return shape();
         };
-        let dest = *dest;
-        if rebind {
-            let [value] = operands.as_slice() else {
-                return shape();
-            };
-            return Ok(Some(MirInstr::Rebind {
-                dest,
-                value: *value,
-            }));
-        }
-        if let Some(construct_expr) = construct_expr {
-            let Some(ty) = construct_expr.ty(ctx) else {
-                return shape();
-            };
-            return Ok(Some(MirInstr::ConstructType {
-                dest,
-                ty: export_type(ctx, self.params, ty)?,
-            }));
-        }
-        let Some(attr) = construct.and_then(|construct| construct.construct(ctx)) else {
-            return shape();
-        };
-        if operands.len() < attr.keywords.len() {
-            return shape();
-        }
-        let (kwargs, registers) = operands.split_at(attr.keywords.len());
-        let element = match &attr.element {
-            OptionalElement::Some(element) => {
-                export_param_args(ctx, self.params, std::slice::from_ref(element), registers)?.pop()
-            }
-            OptionalElement::Absent if registers.is_empty() => None,
-            OptionalElement::Absent => return shape(),
-        };
-        Ok(Some(MirInstr::ConstructTypeParam {
-            dest,
-            param: attr.param.reference()?,
-            kwargs: attr
-                .keywords
-                .iter()
-                .cloned()
-                .zip(kwargs.iter().copied())
-                .collect(),
-            element,
+        Ok(Some(MirInstr::Rebind {
+            dest: *dest,
+            value: *value,
         }))
     }
 

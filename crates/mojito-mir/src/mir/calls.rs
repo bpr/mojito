@@ -682,8 +682,6 @@ impl<'a> Flatten<'a> {
                 | MirInstr::CopyValue { dest, .. }
                 | MirInstr::MakeClosure { dest, .. }
                 | MirInstr::Const { dest, .. }
-                | MirInstr::ConstructType { dest, .. }
-                | MirInstr::ConstructTypeParam { dest, .. }
                 | MirInstr::MaterializeLiteral { dest, .. }
                 | MirInstr::MakeStruct { dest, .. }
                 | MirInstr::MakeTuple { dest, .. }

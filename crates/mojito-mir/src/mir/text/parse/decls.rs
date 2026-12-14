@@ -188,6 +188,14 @@ impl Decoder {
                 crate::mir::call_witnesses(function, &declarations);
             }
         }
+        // Schema 1.278 builds a type parameter's construction through its
+        // initializer's witness; an older `type.construct` names the type
+        // alone.
+        if self.minor < 278 {
+            for (_, function) in &mut functions {
+                crate::mir::upgrade_initializer_witnesses(function, &declarations);
+            }
+        }
         if self.diagnostics.is_empty() {
             Ok((
                 MirProgram {

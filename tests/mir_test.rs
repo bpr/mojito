@@ -6481,7 +6481,9 @@ fn type_parameter_copy_construction_passes_its_source_by_address() {
         let source = instructions
             .iter()
             .find_map(|instruction| match instruction {
-                MirInstr::ConstructTypeParam { kwargs, .. } => Some(kwargs[0].1),
+                MirInstr::CallParam {
+                    recv: None, args, ..
+                } => args.first().copied(),
                 _ => None,
             })
             .expect("copy construction");

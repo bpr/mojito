@@ -522,8 +522,6 @@ impl FnLowering<'_> {
             | MirInstr::KeepAlive { .. }
             | MirInstr::Rebind { .. }
             | MirInstr::MoveValue { .. }
-            | MirInstr::ConstructTypeParam { .. }
-            | MirInstr::ConstructType { .. }
             | MirInstr::ScalarCast { .. }
             | MirInstr::MethodCall { .. }
             | MirInstr::CallParam { .. }

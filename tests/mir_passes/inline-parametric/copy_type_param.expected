@@ -21,7 +21,7 @@
           bb0 {
             instructions: [
               pointer.convert { dest: %r0, value: %r2 },
-              type.construct { dest: %r1, owner: "dup", slot: 0, param: T, kwargs: [keyword { name: copy, value: %r0 }], element: absent }
+              call.param { dest: %r1, callee: get_witness { type: param { owner: "dup", slot: 0, name: T, bounds: [Copyable], callable_bound: absent }, trait: Copyable, requirement: "__trait_dispatch.__init__$ov$Self$kw$copy" }, recv: absent, raises: absent, reference_result: absent, result_adapter: absent, args: [%r0], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
           }

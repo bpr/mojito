@@ -1083,11 +1083,9 @@ impl MutTypeVisitor for Substitution<'_> {
         }
         match (substitute_ty(ty, self.bindings), site) {
             (Ok(closed), _) => *ty = closed,
-            // A construction left sits in a compile-time branch not yet
-            // selected, or its type stays symbolic for the verifier's
-            // concrete mode to name; a subscript parameter type naming the
-            // callee's own binder stays as the contract wrote it.
-            (Err(_), TySite::ConstructedType | TySite::SubscriptParameter) => {}
+            // A subscript parameter type naming the callee's own binder
+            // stays as the contract wrote it.
+            (Err(_), TySite::SubscriptParameter) => {}
             (Err(error), _) => return Err(error),
         }
         Ok(())
@@ -1195,61 +1193,35 @@ impl MutTypeVisitor for Substitution<'_> {
 impl mojito_mir::mir::ConstructionTypes for Bindings {
     type Error = MonoError;
 
-    fn bound(&self, param: &ParamRef) -> Option<&Ty> {
-        self.types.get(param)
-    }
-
-    fn element_index(&self, element: &MirParamArg) -> Option<usize> {
-        element
-            .expr
-            .as_ref()
-            .and_then(|expr| eval_ct(expr, self).ok())
-            .as_ref()
-            .and_then(mojito_types::param_expr::fold::integer_value)
-            .and_then(|value| value.to_i64())
-            .and_then(|value| usize::try_from(value).ok())
-    }
-
     fn close(&self, ty: &Ty) -> Result<Ty, MonoError> {
         substitute_ty(ty, self)
     }
 }
 
-/// Reject a construction of a type parameter the instance left: every
-/// construction its bindings decide was written as the bound type's own
-/// before substitution ([`default_construct_parameters`]).
+/// Reject an initializer witness call the instance left: every one its
+/// bindings close was folded into the bound type's construction before
+/// substitution ([`default_construct_parameters`]).
 fn reject_unconstructed(instruction: &MirInstr) -> Result<(), MonoError> {
-    let MirInstr::ConstructTypeParam {
-        param,
-        kwargs,
-        element,
-        ..
+    let MirInstr::CallParam {
+        callee, recv: None, ..
     } = instruction
     else {
         return Ok(());
     };
-    let construct = match (kwargs.as_slice(), element) {
-        ([], Some(_)) => format!(
-            "constructing an element of pack `{}` at an index the instance does not decide",
-            param.name
-        ),
-        ([], None) => format!(
-            "constructing type parameter `{}` without a concrete binding",
-            param.name
-        ),
-        ([(keyword, _)], _) if keyword == "copy" => format!(
-            "copying through type parameter `{}` without a concrete binding",
-            param.name
-        ),
-        _ => format!(
-            "constructing type parameter `{}` through an initializer other than `copy=`",
-            param.name
-        ),
+    let verb = if callee.requirement.as_str()
+        == mojito_mir::mir::TraitDeclaration::copy_initializer().dispatch
+    {
+        "copying through"
+    } else {
+        "constructing"
     };
     Err(MonoError {
         kind: MonoErrorKind::Unsupported,
         function: None,
-        construct,
+        construct: format!(
+            "{verb} `{}` through the `{}` initializer without a concrete binding",
+            callee.ty, callee.trait_name
+        ),
     })
 }
 

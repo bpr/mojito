@@ -57,12 +57,13 @@
 //! binds nothing: the body's origin parameters stay symbolic in the caller
 //! as in an instance. A binder's constraints, the callee's `where`
 //! clauses, and its availability bind nothing either: the checker judged
-//! them at the call, as the pin judges a clause there. A construction of a
-//! bound type binder (`T()`, `Ts[0]()`, `T(copy=x)`) is the bound type's
-//! own (`mir::construct_type_parameters`). What still keeps the call: a
-//! value only the elaborator folds (a deferred or marker value), a type
-//! that still names a bound pack after substitution, and a construction the
-//! binding leaves open (R445).
+//! them at the call, as the pin judges a clause there. An initializer
+//! witness call at a bound type binder (`T()`, `Ts[i]()`, `T(copy=x)`) is
+//! the bound type's own construction (`mir::construct_type_parameters`),
+//! and one the binding leaves open stays the witness call, as upstream's
+//! substitution leaves a `kgen.call_param` it cannot fold. What still
+//! keeps the call: a value only the elaborator folds (a deferred or marker
+//! value), and a type that still names a bound pack after substitution.
 //!
 //! After a splice, each copy, move, drop, and storage destroy the binding
 //! makes concrete names its constructor or destructor, and is lowered to
@@ -1165,9 +1166,6 @@ fn instantiated<'c>(
         },
     )
     .ok()?;
-    if constructs_binder(&function.body, &instantiation.types) {
-        return None;
-    }
     instantiation.read_binders(&mut function);
     let mut blocks = std::mem::take(&mut function.body);
     fold_witnesses(&mut blocks, &function, declarations);
@@ -1198,7 +1196,7 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
         for region in instruction_regions_mut(instruction) {
             fold_witnesses(region, function, declarations);
         }
-        if let MirInstr::MethodCall { recv, .. } | MirInstr::CallParam { recv, .. } = instruction
+        if let Some(recv) = instruction.method_receiver()
             && function
                 .reg_types
                 .get(&recv.0)
@@ -1423,9 +1421,10 @@ fn adopt_callee_binders(block: &mut MirBlock, function: &MirFunction) {
                 .reg_types
                 .get(&callee.0)
                 .filter(|ty| matches!(ty.kind(), TyKind::GenericFunc(_))),
-            MirInstr::MethodCall { recv, .. } | MirInstr::CallParam { recv, .. } => {
+            MirInstr::MethodCall { .. } | MirInstr::CallParam { .. } => {
                 mojito_mir::mir::bound_call_contract(instruction, &function.reg_types)
-                    .and_then(|_| function.reg_types.get(&recv.0))
+                    .zip(instruction.method_receiver())
+                    .and_then(|(_, recv)| function.reg_types.get(&recv.0))
                     .map(mojito_mir::mir::receiver_value_ty)
                     .and_then(mojito_types::types::callable_contract_ty)
             }
@@ -2064,31 +2063,11 @@ impl MutTypeVisitor for Instantiation<'_> {
     }
 }
 
-/// A construction of one of the callee's binders is the bound type's: the
-/// binding is already in the caller's terms, so a selected pack element
-/// closes as it is.
+/// An initializer witness call in an inlined body names the bound type
+/// already: the walk substituted the binding, in the caller's terms, so the
+/// witness's type closes as it is.
 impl ConstructionTypes for Instantiation<'_> {
     type Error = TypeConstructionError;
-
-    fn bound(&self, param: &ParamRef) -> Option<&Ty> {
-        if !self.types.contains(param) {
-            return None;
-        }
-        self.bindings
-            .types()
-            .get(&param.id)
-            .filter(|ty| !matches!(ty.kind(), TyKind::Param { .. }))
-    }
-
-    fn element_index(&self, element: &MirParamArg) -> Option<usize> {
-        element
-            .expr
-            .as_ref()?
-            .as_constant()
-            .and_then(mojito_types::param_expr::fold::integer_value)?
-            .to_i64()
-            .and_then(|value| usize::try_from(value).ok())
-    }
 
     fn close(&self, ty: &Ty) -> Result<Ty, TypeConstructionError> {
         Ok(ty.clone())
@@ -2280,17 +2259,6 @@ fn purge_closed_comptime_arm(instruction: &mut MirInstr) {
         instrs: Vec::new(),
         term: MirTerm::Unreachable,
     };
-}
-
-/// Whether `block`, regions included, still construct one of `binders`:
-/// a construction the binding left open, which the caller cannot name.
-fn constructs_binder(block: &MirBlock, binders: &[ParamRef]) -> bool {
-    block.instrs.iter().any(|instruction| {
-        matches!(instruction, MirInstr::ConstructTypeParam { param, .. } if binders.contains(param))
-            || instruction_regions(instruction)
-                .into_iter()
-                .any(|region| constructs_binder(region, binders))
-    })
 }
 
 /// The origin argument `instance` gives the origin binder whose `mut=`

@@ -143,7 +143,7 @@ pub fn witness_method_call(instruction: &MirInstr) -> Option<MirInstr> {
     let MirInstr::CallParam {
         dest,
         callee,
-        recv,
+        recv: Some(recv),
         raises,
         reference_result,
         result_adapter,
@@ -253,7 +253,7 @@ fn as_witness_call(
     *instruction = MirInstr::CallParam {
         dest,
         callee: Box::new(witness),
-        recv,
+        recv: Some(recv),
         raises,
         reference_result,
         result_adapter,

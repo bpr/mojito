@@ -509,11 +509,10 @@ fn a_program_that_rebuilds_an_array_round_trips_whole() {
 }
 
 /// A program's compile-time ops round-trip through `kgen.rebind`,
-/// `kgen.param_assert`, and the `mojito.type_construct` and
-/// `mojito.type_construct_expr` gaps: rebinds, assertions with a string,
-/// a `StaticString`, and a `String` message, and constructions of a type
-/// parameter, with a keyword, of a pack element, and of a reflected
-/// field's type.
+/// `kgen.param_assert`, and `kgen.call_param` of an initializer's
+/// witness: rebinds, assertions with a string, a `StaticString`, and a
+/// `String` message, and constructions of a type parameter, through its
+/// copy initializer, of a pack element, and of a reflected field's type.
 #[test]
 fn a_programs_comptime_ops_round_trip() {
     use mojito::dialect::inventory::registered_part;
@@ -548,14 +547,17 @@ fn a_programs_comptime_ops_round_trip() {
                             ..
                         } => Some("comptime.assert of a message parameter"),
                         MirInstr::ComptimeAssert { .. } => Some("comptime.assert"),
-                        MirInstr::ConstructTypeParam {
-                            element: Some(_), ..
-                        } => Some("type.construct of an element"),
-                        MirInstr::ConstructTypeParam { kwargs, .. } if !kwargs.is_empty() => {
-                            Some("type.construct with a keyword")
-                        }
-                        MirInstr::ConstructTypeParam { .. } => Some("type.construct"),
-                        MirInstr::ConstructType { .. } => Some("type.construct_expr"),
+                        MirInstr::CallParam {
+                            recv: None, args, ..
+                        } if !args.is_empty() => Some("call.param of the copy initializer"),
+                        MirInstr::CallParam {
+                            recv: None, callee, ..
+                        } => Some(match callee.ty.kind() {
+                            mojito::types::TyKind::Param { .. } => {
+                                "call.param of a type parameter's initializer"
+                            }
+                            _ => "call.param of a type expression's initializer",
+                        }),
                         _ => None,
                     }),
             );
@@ -570,10 +572,9 @@ fn a_programs_comptime_ops_round_trip() {
         "value.rebind",
         "comptime.assert",
         "comptime.assert of a message parameter",
-        "type.construct",
-        "type.construct with a keyword",
-        "type.construct of an element",
-        "type.construct_expr",
+        "call.param of a type parameter's initializer",
+        "call.param of the copy initializer",
+        "call.param of a type expression's initializer",
     ] {
         assert!(forms.contains(&form), "{form}: {forms:?}");
     }

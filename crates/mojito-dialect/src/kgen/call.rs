@@ -132,7 +132,7 @@ pub trait CallOpInterface {
 pub trait RaiseEdgeInterface {
     /// How many operands lead the arguments: one callee value or receiver,
     /// or none.
-    fn leading_operands(&self) -> usize;
+    fn leading_operands(&self, ctx: &Context) -> usize;
 
     /// How many compile-time registers trail the operands; `None` when the
     /// op lacks the gap attribute that says.
@@ -153,7 +153,7 @@ pub trait RaiseEdgeInterface {
         let raising = self.raises(ctx);
         let op = self.get_operation().deref(ctx);
         let operands: Vec<Value> = op.operands().collect();
-        let leading = self.leading_operands();
+        let leading = self.leading_operands(ctx);
         let trailing = self.trailing_registers(ctx)?;
         let fixed = leading + usize::from(raising) + trailing;
         if operands.len() < fixed {
@@ -250,7 +250,7 @@ impl CallOpInterface for CallOp {
 
 #[op_interface_impl]
 impl RaiseEdgeInterface for CallOp {
-    fn leading_operands(&self) -> usize {
+    fn leading_operands(&self, _ctx: &Context) -> usize {
         0
     }
 
@@ -341,7 +341,7 @@ impl CallIndirectOp {
 
 #[op_interface_impl]
 impl RaiseEdgeInterface for CallIndirectOp {
-    fn leading_operands(&self) -> usize {
+    fn leading_operands(&self, _ctx: &Context) -> usize {
         1
     }
 
@@ -462,14 +462,16 @@ impl TypedAttrInterface for GetWitnessAttr {
 
 /// `kgen.call_param`: call the requirement its `callee`, a
 /// `#kgen.get_witness`, names on the receiver, operand 0, as upstream
-/// calls through a trait bound. Its gap attribute is `mojito_call_param`
-/// ([`CallParamAttr`]).
+/// calls through a trait bound; an initializer's witness (`T()`,
+/// `T(copy=x)`) takes no receiver, its `out self` the result. Its gap
+/// attribute is `mojito_call_param` ([`CallParamAttr`]), which says
+/// whether operand 0 is the receiver.
 #[pliron_op(name = "kgen.call_param", format, interfaces = [NRegionsInterface<0>])]
 pub struct CallParamOp;
 
 impl CallParamOp {
-    /// A call of `callee` on the receiver `operands[0]` over the rest with
-    /// `results`, carrying `gap`.
+    /// A call of `callee` over `operands`, the receiver first where `gap`
+    /// says, with `results`, carrying `gap`.
     pub fn new(
         ctx: &mut Context,
         callee: GetWitnessAttr,
@@ -505,8 +507,8 @@ impl CallParamOp {
 
 #[op_interface_impl]
 impl RaiseEdgeInterface for CallParamOp {
-    fn leading_operands(&self) -> usize {
-        1
+    fn leading_operands(&self, ctx: &Context) -> usize {
+        self.gap(ctx).map_or(1, |gap| usize::from(gap.receiver))
     }
 
     fn trailing_registers(&self, ctx: &Context) -> Option<usize> {
@@ -532,15 +534,20 @@ impl Verify for CallParamOp {
                 callee.signature.disp(ctx)
             );
         }
-        if self.get_operation().deref(ctx).get_num_operands() == 0 {
-            return verify_err!(self.loc(ctx), "`kgen.call_param` takes its receiver first");
-        }
         let Some(gap) = self.gap(ctx) else {
             return verify_err!(
                 self.loc(ctx),
                 "`kgen.call_param` carries its `mojito_call_param`"
             );
         };
+        if !gap.receiver && mojito_mir::mir::requirement_method(&callee.witness_name) != "__init__"
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call_param` of `{}` takes its receiver first: only an initializer's witness takes none",
+                callee.witness_name
+            );
+        }
         verify_attribute_arguments(ctx, self, &callee.witness_name, &gap.param_args)?;
         if read::<GeneratorType>(ctx, gap.param_decls).is_none() {
             return verify_err!(
@@ -676,7 +683,7 @@ fn verify_raise_edge(ctx: &Context, op: &dyn Op) -> Result<()> {
             op.loc(ctx),
             "`{name}` has {} operands, too few for its {} leading, {trailing} compile-time register, and {} error slot operands",
             operation.deref(ctx).get_num_operands(),
-            edge.leading_operands(),
+            edge.leading_operands(ctx),
             results - values
         );
     };

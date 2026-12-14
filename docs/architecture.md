@@ -1614,9 +1614,10 @@ field read `P(n).twin().v`), and so is a loop-body `comptime` binding that
 applies a `def` to the index (`comptime w = twice(i)`), the application
 `native::mono` demands per copy. A served loop may construct a reflected
 field type (`types[i]()`, `FT()` over `comptime FT = types[i]`): the check
-records the construction of that type expression, MIR carries it as
-`MirInstr::ConstructType`, a template-only form, and the elaborator writes the closed type's default
-construction in each unrolled copy. A type pack crosses the waist the same way: every
+records the construction of that type expression as the call of its
+`__init__` through its `Defaultable` witness, MIR carries it as a
+receiverless `call.param` over that witness, and the elaborator writes the
+closed type's default construction in each unrolled copy. A type pack crosses the waist the same way: every
 pack-keyed `def` keeps its body, as upstream's does
 (`is_specializable_declaration` never names one, so no type-pack `def` is
 cloned); the checker
@@ -1705,17 +1706,24 @@ same way (below). A clone binds every pack before materialization
 and folds the same queries in the AST (`fold_pack_uses`). A pack element's
 default construction (`Ts[i]()`, `Self.Ts[i]()`) over a symbolic pack is
 `__init__` through the element's `Defaultable` witness, as `T()` is through
-the parameter's: the checker records `CheckedConstruction::PackElement` on
-the call's callee (`CheckedCallee::construction`, the initializer the call
-applies, as `T()`'s `CheckedConstruction::TypeParam` and a reflected field
-type's `CheckedConstruction::Type` are) and MIR lowers it as `ConstructTypeParam` with its `element` index (schema
-1.21), so one instruction constructs a parameter or a pack element. The
+the parameter's and a reflected field type's `FT()` through its own: the
+checker records `CheckedConstruction::Initializer` on the call's callee
+(`CheckedCallee::construction`, the initializer the call applies — a
+`CheckedInitializer` naming the constructed type, the trait whose
+`__init__` requirement the call selects, and that requirement's dispatch
+symbol, `Checker::record_default_construction`, or `Copyable`'s
+`__init__(out self, *, copy: Self)` for `T(copy=x)`,
+`CheckedInitializer::copy`) and MIR lowers every one as a receiverless
+`call.param` over `get_witness` of the type, trait, and requirement
+(`Flatten::initializer_witness_call`, schema 1.278), as upstream builds
+`kgen.call_param` over `#kgen.get_witness<T, @Trait, "__init__">` with
+the result as the initializer's `out self`. The
 elaborator's `default_construct_parameters` (`mono/substitute.rs`) wraps
 `mir::construct_type_parameters` (`mojito-mir/src/mir/type_construction.rs`),
-which writes every construction whose type the bindings decide as that
+which writes every initializer witness call whose type the bindings decide as that
 type's own — a nullary one as its default construction, at a struct (a
 `SIMD` among them) the call of the `__init__` its `Defaultable` witness table records
-(`MirDeclarations::default_initializer`), `T(copy=x)` as the value copy or
+(`MirDeclarations::witness`), `T(copy=x)` as the value copy or
 `mir::struct_copy`'s, each call passing the struct's arguments as
 `instantiated_args`, as upstream's substitution folds the witness to the
 member symbol (`inline-parametric` folds a call through a bound at a
@@ -2870,7 +2878,7 @@ bound it (`Flatten::copy_construction_keywords`), and where
 `name_constructors` folds `S(copy=x)` to a value copy
 (`struct_named_copy`), the copy reads the addressed source through a
 `ref.read` (`RegisterTable::read_through`), as `construct_type_parameters`
-does for `T(copy=x)`. A materialized conversion source is addressed in its
+does for a `T(copy=x)` witness call. A materialized conversion source is addressed in its
 slot where the converting constructor reads it by address
 (`ConversionMaterialization::by_address`). The read that lowered it
 becomes the `ref.make`, or a fresh one follows it, as mutable as a `read`
@@ -3169,7 +3177,8 @@ lifecycle trait no declaration answers is read by its upstream declaration
 (`TraitDeclaration::lifecycle`), so `x.copy()` through `Copyable`, or a
 trait refining it, binds `Copyable`'s `copy(self) -> Self` and passes a
 memory-only receiver's address. A type
-parameter's copy construction (`T(copy=x)`, `type.construct`) passes its
+parameter's copy construction (`T(copy=x)`, a receiverless `call.param`
+over `Copyable`'s `__init__` witness) passes its
 source as its copy initializer's `read copy: Self` operand, a `ref.make`
 of the source's place when `T` is memory-only, as upstream's call of the
 `Copyable` initializer takes a `!lit.ref`; the elaborator's and
@@ -4514,8 +4523,8 @@ per leaf type and both backends select by the lane shape of its value
 parameter (an erased run calls the template with the binders read off the
 value) — and a constructible type parameter (`H()`
 under a bound that is `Defaultable` or requires a nullary `__init__`, as
-`Hasher` does) is a `MirInstr::ConstructTypeParam`
-naming its binder, which `native::mono` writes as the bound type's default
+`Hasher` does) is a receiverless `call.param` over its
+binder's `__init__` witness, which `native::mono` writes as the bound type's default
 construction. A type bracket argument has no run-time form: as Mojo's call
 carries a type parameter as an attribute, it rides the call's instantiated
 arguments, and a forwarded binder (`hash[HasherType=Self.H](x)` in a body
@@ -4541,8 +4550,8 @@ before any resolution, a trait-dispatch call's included
 the instantiated arguments under the caller instance's bindings
 (`bind_instantiated_arguments`, `eval_ct`), a forwarded pack's list
 element by element (`elementwise_list`). A pack element's construction
-(`Ts[k]()`) names its index by its expression alone (`MirParamArg::expr`
-on `MirInstr::ConstructTypeParam`). A subscript's compile-time index
+(`Ts[k]()`) names its element by its witness's type alone, as
+`get_witness` names it. A subscript's compile-time index
 (`t[1]` through `__getitem_param__`) keeps a register only until the
 subscript becomes its accessor's call (`mir::call_subscript_accessors`),
 which clears it and drops the index operand: the call's instantiated
@@ -5861,8 +5870,7 @@ concrete MIR, the form the VM and the native backend run: it applies the same ru
 parametric MIR may carry (`verify/concrete.rs`) — a symbolic type in any
 signature, slot, register, place, instruction, or declaration; a compile-time
 parameter a declaration or a call contract still declares; a parameter
-constant the elaborator left unanswered (a layout query among them); a
-`ConstructTypeParam`; and a reference slot read as its handle,
+constant the elaborator left unanswered (a layout query among them); and a reference slot read as its handle,
 a whole-root `LoadPlace` of a slot typed `ref T` (`T` not itself a
 reference) whose register is a reference, or a `UseVar` copy of such a
 slot. A copy-reference result adapter survives elaboration
@@ -7973,7 +7981,7 @@ current Mojo:
   on its raise before the handler, as Mojo binds the borrowed temporary to
   the dead source's storage. A raising argument evaluated after the
   construction keeps the move, as at the pin. A type parameter's
-  `T(copy=x)` (still `ConstructTypeParam` at that point), a field source,
+  `T(copy=x)` (still a witness call at that point), a field source,
   `.copy()`, and a source that dies only on a successor edge stay copies,
   and so does every copy of a struct whose `IsTriviallyCopyable` row holds
   at its arguments (`MirDeclarations::copy_runs_no_code`) and whose
@@ -9231,8 +9239,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `remove-unused-params` reduced is spliced as the generator without its
   removed arguments (`reduced_generator`). A call stays a call when its
   callee keeps its slots, when its compile-time binding keeps it (a value
-  only the elaborator folds, a type still naming a bound pack, a
-  construction left open, R445, or a callable bound to a closure), when it
+  only the elaborator folds, a type still naming a bound pack,
+  or a callable bound to a closure), when it
   passes a reference where the callee takes the parameter by value, and
   when the callee raises a type the caller's storage does not hold. Every
   inlined register takes the call's location, which is what `nodebug`

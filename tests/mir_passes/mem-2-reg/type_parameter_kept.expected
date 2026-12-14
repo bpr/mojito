@@ -21,7 +21,7 @@
           bb0 {
             instructions: [
               pointer.convert { dest: %r0, value: %r3 },
-              call.param { dest: %r1, callee: get_witness { type: param { owner: "type_parameter_kept", slot: 0, name: T, bounds: [Copyable], callable_bound: absent }, trait: Copyable, requirement: "__trait_dispatch.copy$ov$" }, recv: %r0, raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              call.param { dest: %r1, callee: get_witness { type: param { owner: "type_parameter_kept", slot: 0, name: T, bounds: [Copyable], callable_bound: absent }, trait: Copyable, requirement: "__trait_dispatch.copy$ov$" }, recv: present(%r0), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
               value.move { dest: %r2, value: %r1 }
             ],
             terminator: return { value: present(%r2) }

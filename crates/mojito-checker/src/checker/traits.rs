@@ -3578,26 +3578,32 @@ impl Checker {
     /// declares the nullary `__init__` requirement the construction calls,
     /// as the library's `Defaultable` does.
     pub(super) fn bound_default_constructs(&self, bound: &str) -> bool {
-        let mut seen = Vec::new();
-        let mut pending = vec![bound];
-        while let Some(name) = pending.pop() {
-            if seen.contains(&name) {
-                continue;
-            }
-            seen.push(name);
-            let Some(info) = self.traits.get(name) else {
-                continue;
-            };
-            if info
-                .methods
-                .get("__init__")
-                .is_some_and(|inits| inits.iter().any(|init| init.params.is_empty()))
-            {
-                return true;
-            }
-            pending.extend(info.refines.iter().map(String::as_str));
-        }
-        false
+        self.nullary_initializer(bound).is_some()
+    }
+
+    /// The initializer witness `T()` calls on `ty` (`Ts[i]()`, `FT()`), as
+    /// upstream's sema names `#kgen.get_witness` at selection: the nullary
+    /// `__init__` the first of `ty`'s bounds or assumptions declaring one,
+    /// itself or through a trait it refines, declares; else `Defaultable`'s,
+    /// which a conformance the pin proves of `ty` supplies. `None` when
+    /// neither declares one.
+    pub(super) fn default_initializer_witness(
+        &self,
+        ty: &Ty,
+    ) -> Option<mojito_checked::checked::CheckedInitializer> {
+        let view = self.opaque_element(ty).unwrap_or_else(|| ty.clone());
+        self.refined_bound(&view)
+            .unwrap_or_default()
+            .iter()
+            .find_map(|bound| self.nullary_initializer(bound))
+            .or_else(|| self.nullary_initializer(LangItem::Defaultable.linked()))
+            .map(
+                |(trait_name, requirement)| mojito_checked::checked::CheckedInitializer {
+                    ty: ty.clone(),
+                    trait_name,
+                    requirement: SymbolRef::new(requirement),
+                },
+            )
     }
 
     /// Whether `ty` constructs with no arguments (`T()`, `Ts[i]()`, `FT()`):
@@ -3612,6 +3618,55 @@ impl Checker {
                 .iter()
                 .any(|bound| self.bound_default_constructs(bound))
         }) || self.conforms_to(&view, LangItem::Defaultable.linked())
+    }
+
+    /// Record `T()` at `span` (`Ts[i]()`, `FT()`) as the construction of
+    /// `ty`, which binds `param`, through its nullary initializer's witness
+    /// ([`Self::default_initializer_witness`]).
+    pub(super) fn record_default_construction(
+        &self,
+        span: SourceSpan,
+        param: &str,
+        ty: &Ty,
+    ) -> Result<(), TypeError> {
+        let initializer = self
+            .default_initializer_witness(ty)
+            .ok_or_else(|| self.not_default_constructible(param, ty))?;
+        self.record_construction(
+            span,
+            mojito_checked::checked::CheckedConstruction::Initializer(Box::new(initializer)),
+        );
+        Ok(())
+    }
+
+    /// The trait declaring the nullary `__init__` a `bound`-bounded type
+    /// constructs through, `bound` itself or a trait it refines, with that
+    /// requirement's dispatch symbol: upstream's witness names the trait
+    /// declaring the entry (`getParentDecl`).
+    fn nullary_initializer(&self, bound: &str) -> Option<(String, String)> {
+        let mut seen = Vec::new();
+        let mut pending = vec![bound];
+        while let Some(name) = pending.pop() {
+            if seen.contains(&name) {
+                continue;
+            }
+            seen.push(name);
+            let Some(info) = self.traits.get(name) else {
+                continue;
+            };
+            if let Some(init) = info
+                .methods
+                .get("__init__")
+                .and_then(|inits| inits.iter().find(|init| init.params.is_empty()))
+            {
+                return Some((
+                    name.to_string(),
+                    method_lowered_name(TRAIT_DISPATCH, "__init__", init, None),
+                ));
+            }
+            pending.extend(info.refines.iter().map(String::as_str));
+        }
+        None
     }
 
     /// The error for a default construction of `ty`, which binds the

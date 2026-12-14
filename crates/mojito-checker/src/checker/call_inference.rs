@@ -516,9 +516,9 @@ impl Checker {
 
     /// `T(copy=x)` on a type parameter: construction through the bound's
     /// `Copyable` initializer, `__init__(out self, *, copy: Self)`, which
-    /// borrows a value of the parameter's own type. Recorded as the
-    /// `CheckedConstruction::TypeParam` of the binder; its argument stays the
-    /// call's own.
+    /// borrows a value of the parameter's own type. Recorded as that
+    /// initializer's witness ([`mojito_checked::checked::CheckedInitializer::copy`]);
+    /// its argument stays the call's own.
     pub(super) fn infer_type_param_copy_construction(
         &self,
         span: SourceSpan,
@@ -528,7 +528,7 @@ impl Checker {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<Ty, TypeError> {
-        let TyKind::Param { binder, bounds, .. } = ty.kind() else {
+        let TyKind::Param { bounds, .. } = ty.kind() else {
             return Err(TypeError::InvariantViolation(format!(
                 "constructing '{name}' names no type parameter"
             )));
@@ -589,7 +589,9 @@ impl Checker {
         );
         self.record_construction(
             span,
-            mojito_checked::checked::CheckedConstruction::TypeParam(binder.clone()),
+            mojito_checked::checked::CheckedConstruction::Initializer(Box::new(
+                mojito_checked::checked::CheckedInitializer::copy(ty.clone()),
+            )),
         );
         Ok(ty.clone())
     }
@@ -975,10 +977,7 @@ impl Checker {
                         kwargs,
                     );
                 }
-                self.record_construction(
-                    span,
-                    mojito_checked::checked::CheckedConstruction::TypeParam(binder.clone()),
-                );
+                self.record_default_construction(span, &binder.name, ty)?;
                 return Ok(ty.clone());
             }
         }

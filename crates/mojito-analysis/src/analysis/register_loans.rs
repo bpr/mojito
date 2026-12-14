@@ -191,33 +191,34 @@ impl<'a> ArgumentPassing<'a> {
                 );
                 loaded
             }),
-            MirInstr::MethodCall {
-                recv, args, spread, ..
-            }
-            | MirInstr::CallParam {
-                recv, args, spread, ..
-            } => Callee::of_method_call(self.declarations, instruction, register_types)
-                .map_or_default(|callee| {
-                    let mut loaded = Vec::new();
-                    if operands.receiver.is_none() {
-                        callee_receiver_by_value(
+            MirInstr::MethodCall { args, spread, .. }
+            | MirInstr::CallParam { args, spread, .. } => {
+                Callee::of_method_call(self.declarations, instruction, register_types)
+                    .map_or_default(|callee| {
+                        let mut loaded = Vec::new();
+                        let recv = instruction.method_receiver();
+                        if let Some(recv) = recv
+                            && operands.receiver.is_none()
+                        {
+                            callee_receiver_by_value(
+                                self.declarations,
+                                callee,
+                                recv,
+                                register_types,
+                                &mut loaded,
+                            );
+                        }
+                        let arguments = CallArguments::new(args, operands, *spread);
+                        arguments_by_value(
                             self.declarations,
-                            callee,
-                            *recv,
-                            register_types,
+                            &arguments,
+                            &callee.contract(),
+                            usize::from(recv.is_some()),
                             &mut loaded,
                         );
-                    }
-                    let arguments = CallArguments::new(args, operands, *spread);
-                    arguments_by_value(
-                        self.declarations,
-                        &arguments,
-                        &callee.contract(),
-                        1,
-                        &mut loaded,
-                    );
-                    loaded
-                }),
+                        loaded
+                    })
+            }
             MirInstr::BinOp {
                 a,
                 b,

@@ -134,8 +134,6 @@ pub(super) fn verify_instruction(
         MirInstr::ExternalCall { .. } => verify_external_call(&cx, instruction, errors),
         MirInstr::Atomic { .. } => verify_atomic(&cx, instruction, errors),
         MirInstr::MaterializeLiteral { .. }
-        | MirInstr::ConstructTypeParam { .. }
-        | MirInstr::ConstructType { .. }
         | MirInstr::ParamListAddress { .. }
         | MirInstr::StoreToMem { .. }
         | MirInstr::CopyValue { .. }
@@ -661,35 +659,6 @@ fn verify_value_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &m
                     } else {
                         left
                     }
-                ));
-            }
-        }
-        MirInstr::ConstructTypeParam {
-            dest,
-            param,
-            kwargs,
-            element,
-        } => {
-            if let Some(element) = element {
-                verify_pack_element_construction(cx, *dest, param, kwargs, element, errors);
-                return;
-            }
-            if let Some(found) = cx.reg_ty(*dest)
-                && !matches!(found.kind(), TyKind::Param { binder, .. } if binder == param)
-                && !found.kind().is_non_simd_struct()
-            {
-                errors.push(format!(
-                    "{prefix}: type-parameter construction of '{}' has result type {found}",
-                    param.name
-                ));
-            }
-        }
-        MirInstr::ConstructType { dest, ty } => {
-            if let Some(found) = cx.reg_ty(*dest)
-                && found != ty
-            {
-                errors.push(format!(
-                    "{prefix}: construction of the type {ty} has result type {found}"
                 ));
             }
         }
@@ -2311,47 +2280,6 @@ fn same_address(found: &Ty, expected: &Ty) -> bool {
                         == mojito_types::types::erase_origins(&expected_element))
         }
         _ => false,
-    }
-}
-
-/// A pack element's construction (`Ts[k]()`): its index is its
-/// expression alone, with no run-time register, as a call's compile-time
-/// arguments are attributes; it passes no keyword and yields a pack
-/// element's dependent type.
-fn verify_pack_element_construction(
-    cx: &InstrCx<'_>,
-    dest: Reg,
-    param: &mojito_types::param_expr::ParamRef,
-    kwargs: &[(String, Reg)],
-    element: &crate::mir::MirParamArg,
-    errors: &mut Vec<String>,
-) {
-    let prefix = cx.prefix;
-    if element.expr.is_none() {
-        errors.push(format!(
-            "{prefix}: element construction of pack '{}' names no index",
-            param.name
-        ));
-    }
-    if element.value.is_some() {
-        errors.push(format!(
-            "{prefix}: element construction of pack '{}' holds a run-time index register",
-            param.name
-        ));
-    }
-    if !kwargs.is_empty() {
-        errors.push(format!(
-            "{prefix}: element construction of pack '{}' passes keyword arguments",
-            param.name
-        ));
-    }
-    if let Some(found) = cx.reg_ty(dest)
-        && !matches!(found.kind(), TyKind::Dependent(dependent) if dependent.pack_element().is_some())
-    {
-        errors.push(format!(
-            "{prefix}: element construction of pack '{}' has result type {found}",
-            param.name
-        ));
     }
 }
 

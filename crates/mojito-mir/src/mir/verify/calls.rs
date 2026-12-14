@@ -312,7 +312,7 @@ pub(super) fn verify_call_instruction(
             {
                 let operands = crate::mir::requirement_operand_parameters(requirement, args.len())
                     .map(|parameters| bound_operands(args, &parameters));
-                verify_requirement_call(cx, requirement, *recv, operands.as_deref(), errors);
+                verify_requirement_call(cx, requirement, Some(*recv), operands.as_deref(), errors);
             }
         }
         MirInstr::CallParam { .. } => verify_witness_call(cx, instruction, errors),
@@ -350,15 +350,27 @@ fn verify_witness_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Ve
         return;
     };
     verify_capture_accesses(prefix, cx.function, capture_accesses, errors);
-    if cx
-        .reg_ty(*recv)
-        .map(super::super::receiver_value_ty)
-        .is_none_or(|receiver| *receiver != callee.ty)
-    {
-        errors.push(format!(
-            "{prefix}: witness call's type value {} is not its receiver's type",
+    match recv {
+        Some(recv)
+            if cx
+                .reg_ty(*recv)
+                .map(super::super::receiver_value_ty)
+                .is_none_or(|receiver| *receiver != callee.ty) =>
+        {
+            errors.push(format!(
+                "{prefix}: witness call's type value {} is not its receiver's type",
+                callee.ty
+            ));
+        }
+        None if callee.method() != "__init__" => errors.push(format!(
+            "{prefix}: witness call of '{}' takes no receiver, which only an initializer's does",
+            callee.requirement
+        )),
+        None if cx.reg_ty(*dest) != Some(&callee.ty) => errors.push(format!(
+            "{prefix}: initializer witness call's type value {} is not its destination's type",
             callee.ty
-        ));
+        )),
+        _ => {}
     }
     if let Some(position) = spread {
         verify_pack_spread(prefix, cx.function, *position, args, None, errors);
@@ -696,12 +708,12 @@ pub(super) fn verify_by_address_operands(
 pub(super) fn verify_requirement_call(
     cx: &InstrCx<'_>,
     requirement: &crate::mir::TraitRequirement,
-    receiver: Reg,
+    receiver: Option<Reg>,
     operands: Option<&[crate::mir::BoundOperand]>,
     errors: &mut Vec<String>,
 ) {
     let dispatch = &requirement.dispatch;
-    if let Some(found) = cx.reg_ty(receiver)
+    if let Some(found) = receiver.and_then(|receiver| cx.reg_ty(receiver))
         && crate::mir::addressed_receiver(found).is_none()
         && crate::mir::requirement_by_address_receiver(requirement, found, cx.declarations)
             .is_some()

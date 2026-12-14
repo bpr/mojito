@@ -44,7 +44,7 @@ impl Checker {
                 .iter()
                 .filter(|declaration| declaration.name() == method)
                 .find_map(type_parameter)
-            && let TyKind::Param { binder, .. } = ty.kind()
+            && matches!(ty.kind(), TyKind::Param { .. })
         {
             if !(param_args.is_empty() && args.is_empty() && kwargs.is_empty()) {
                 return self
@@ -61,10 +61,7 @@ impl Checker {
             if !self.default_constructs(&ty) {
                 return Err(self.not_default_constructible(method, &ty));
             }
-            self.record_construction(
-                span.clone(),
-                mojito_checked::checked::CheckedConstruction::TypeParam(binder.clone()),
-            );
+            self.record_default_construction(span.clone(), method, &ty)?;
             return Ok(Some(ty));
         }
         // `Self.width()`: a static method of the enclosing struct, called on

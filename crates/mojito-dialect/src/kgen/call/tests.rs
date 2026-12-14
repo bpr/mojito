@@ -820,7 +820,7 @@ fn one_witness() -> MirProgram {
             trait_name: "Copyable".into(),
             requirement: SymbolRef::new("__trait_dispatch.copy$ov$"),
         }),
-        recv: Reg(0),
+        recv: Some(Reg(0)),
         raises: None,
         reference_result: None,
         result_adapter: None,
@@ -918,6 +918,16 @@ fn a_witness_call_copy_adapter_off_next_is_refused() {
         &ctx,
         module,
         "is not attached to a value-yielding __next__ call",
+    );
+}
+
+#[test]
+fn a_receiverless_witness_call_of_a_method_is_refused() {
+    let (ctx, module) = edited_witness_call(&one_witness(), |_, _, gap| gap.receiver = false);
+    invalid(
+        &ctx,
+        module,
+        "takes its receiver first: only an initializer's witness takes none",
     );
 }
 

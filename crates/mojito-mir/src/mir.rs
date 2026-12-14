@@ -157,7 +157,7 @@ use try_finally::TryParts;
 mod type_construction;
 pub use type_construction::{
     ConstructionTypes, RegisterTable, TypeConstructionError, construct_type_parameters,
-    storage_construction, struct_copy,
+    initializer_witness_call, storage_construction, struct_copy, upgrade_initializer_witnesses,
 };
 mod unused_args;
 mod write_back;
@@ -480,25 +480,6 @@ impl MirDeclarations {
         let (struct_name, arguments) = base.kind().as_non_simd_struct()?;
         self.structure(mojito_types::types::struct_template(struct_name))?
             .associated_type(arguments, name, args)
-    }
-
-    /// The initializer a default construction (`T()`) of `ty` runs.
-    ///
-    /// It is the member the struct `ty` names (an instance's template's)
-    /// records in its `Defaultable` witness table, as upstream's
-    /// substitution folds that witness; `None` for any other type, or a
-    /// struct that records none.
-    pub fn default_initializer(&self, ty: &Ty) -> Option<&str> {
-        let TyKind::Struct(name, _) = ty.kind() else {
-            return None;
-        };
-        let requirement = self
-            .trait_declaration(LangItem::Defaultable.linked())?
-            .requirements
-            .iter()
-            .find(|requirement| requirement.name == "__init__" && requirement.arity == 0)?;
-        self.structure(mojito_types::types::struct_template(name))?
-            .witness(&requirement.dispatch)
     }
 
     /// The copy initializer a copy construction (`T(copy=x)`) of `ty` runs:

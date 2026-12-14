@@ -119,7 +119,7 @@ pub fn signature_operand_parameters(
     positional: usize,
     spread: Option<usize>,
 ) -> Option<Vec<Option<usize>>> {
-    operand_parameters(&Contract::Signature(signature).shape()?, positional, spread)
+    operand_parameters(&Contract::Signature(signature).shape(), positional, spread)
 }
 
 /// One operand of a call as its callee's declaration binds it.
@@ -939,33 +939,28 @@ impl<'a> Callees<'a> {
 }
 
 /// The contract a resolved call binds its operands by: its callee's
-/// declaration, the requirement a call through a trait bound selects, the
-/// function type a call through a function value or a `def(...)` bound
-/// reads, or the copy initializer `T(copy=x)` calls.
+/// declaration, the requirement a call through a trait bound selects, or
+/// the function type a call through a function value or a `def(...)`
+/// bound reads.
 #[derive(Clone, Copy)]
 enum Contract<'a> {
     Declared(&'a MirFunctionDeclaration),
     Required(&'a TraitRequirement),
     Signature(&'a FuncTy),
-    /// `Copyable`'s `__init__(out self, *, copy: Self)`, whose one
-    /// parameter is the `read` `copy=` source.
-    Copy,
 }
 
 impl<'a> Contract<'a> {
-    /// The shape a call's operands bind by; `None` for the copy
-    /// initializer, whose one operand binds its one parameter.
-    fn shape(self) -> Option<CallShape<'a>> {
-        Some(match self {
+    /// The shape a call's operands bind by.
+    fn shape(self) -> CallShape<'a> {
+        match self {
             Self::Declared(declaration) => CallShape::declared(declaration),
-            Self::Copy => return None,
             Self::Required(requirement) => CallShape::required(requirement),
             Self::Signature(signature) => CallShape {
                 names: &signature.names,
                 required: &signature.required,
                 layout: signature.call_layout(),
             },
-        })
+        }
     }
 
     /// How the callee receives a receiver of type `ty` by address.
@@ -975,7 +970,7 @@ impl<'a> Contract<'a> {
             Self::Required(requirement) => {
                 requirement_by_address_receiver(requirement, ty, declarations)
             }
-            Self::Signature(_) | Self::Copy => None,
+            Self::Signature(_) => None,
         }
     }
 
@@ -996,7 +991,6 @@ impl<'a> Contract<'a> {
             Self::Required(requirement) => {
                 requirement_by_address_parameter(requirement, parameter, operand_ty, declarations)
             }
-            Self::Copy => by_address(None, false, operand_ty, declarations),
             Self::Signature(signature) => {
                 let (convention, reference, ty) = signature_parameter(signature, parameter)?;
                 by_address(convention, reference, ty, declarations)
@@ -1011,7 +1005,6 @@ impl<'a> Contract<'a> {
             Self::Declared(declaration) => declaration.param_conventions.as_slice(),
             Self::Required(requirement) => requirement.param_conventions.as_slice(),
             Self::Signature(signature) => signature.conventions.as_slice(),
-            Self::Copy => &[],
         };
         conventions.get(parameter).copied().flatten() == Some(ArgConvention::Var)
     }
@@ -1025,7 +1018,7 @@ impl<'a> Contract<'a> {
                 declaration.kw_variadic_convention == Some(ArgConvention::Var)
             }
             Self::Signature(signature) => signature.kw_variadic.is_some(),
-            Self::Required(_) | Self::Copy => false,
+            Self::Required(_) => false,
         }
     }
 
@@ -1034,20 +1027,18 @@ impl<'a> Contract<'a> {
         let convention = match self {
             Self::Declared(declaration) => declaration.receiver_convention,
             Self::Required(requirement) => requirement.receiver_convention,
-            Self::Signature(_) | Self::Copy => None,
+            Self::Signature(_) => None,
         };
         convention == Some(ArgConvention::Var)
     }
 
-    /// The declared type of the regular parameter `parameter`; `None` for
-    /// the copy initializer's `copy: Self`. A requirement spells it over
-    /// `Self`.
+    /// The declared type of the regular parameter `parameter`. A
+    /// requirement spells it over `Self`.
     fn parameter_ty(self, parameter: usize) -> Option<&'a Ty> {
         match self {
             Self::Declared(declaration) => declaration.param_types.get(parameter),
             Self::Required(requirement) => requirement.param_types.get(parameter),
             Self::Signature(signature) => signature.params.get(parameter),
-            Self::Copy => None,
         }
     }
 
@@ -1064,7 +1055,7 @@ impl<'a> Contract<'a> {
     ) -> Option<&'a Ty> {
         match self {
             Self::Declared(declaration) => by_value_parameter(declaration, declarations, parameter),
-            Self::Required(_) | Self::Copy => None,
+            Self::Required(_) => None,
             Self::Signature(signature) => signature_parameter(signature, parameter)
                 .filter(|(convention, reference, ty)| {
                     !reference && by_address(*convention, false, ty, declarations).is_none()
@@ -1195,7 +1186,6 @@ impl BoundCall<'_> {
             .contract
             .owned_kw_collector()
             .then(|| self.contract.shape())
-            .flatten()
             .map(|shape| shape.layout);
         self.operands
             .iter()
@@ -1263,7 +1253,7 @@ fn bound_call<'i>(
                     .or_else(|| reg_types.get(&callee.0))?,
             )?;
             let contract = Contract::Signature(signature);
-            let parameters = operand_parameters(&contract.shape()?, args.len(), None)?;
+            let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
             Some(BoundCall {
                 contract,
                 receiver: None,
@@ -1295,7 +1285,7 @@ fn bound_call<'i>(
                         )
                         .map(Contract::Required)
                 })?;
-            let parameters = operand_parameters(&contract.shape()?, args.len(), None)?;
+            let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
             // A `def(...)` bound's callee is the address lowering formed.
             let formed = matches!(contract, Contract::Signature(_));
             Some(BoundCall {
@@ -1312,25 +1302,13 @@ fn bound_call<'i>(
             ..
         } => {
             let contract = Contract::Required(callees.declarations.witness_requirement(callee)?);
-            let parameters = operand_parameters(&contract.shape()?, args.len(), None)?;
+            let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
             Some(BoundCall {
                 contract,
-                receiver: Some(*recv),
+                receiver: *recv,
                 operands: operand_list(args, &parameters),
             })
         }
-        MirInstr::ConstructTypeParam {
-            kwargs,
-            element: None,
-            ..
-        } => match kwargs.as_slice() {
-            [(keyword, source)] if keyword == "copy" => Some(BoundCall {
-                contract: Contract::Copy,
-                receiver: None,
-                operands: vec![(*source, Some(0))],
-            }),
-            _ => None,
-        },
         _ => {
             let subscript = SubscriptOperands::of(instruction)?;
             let declaration = callees.get(subscript.callee)?;
@@ -1440,13 +1418,8 @@ fn operand_registers_mut(
             (first, operands.collect())
         }
         MirInstr::CallIndirect { args, .. } => (None, args.iter_mut().collect()),
-        MirInstr::ConstructTypeParam { kwargs, .. } => (
-            None,
-            kwargs.iter_mut().map(|(_, register)| register).collect(),
-        ),
-        MirInstr::MethodCall { recv, args, .. } | MirInstr::CallParam { recv, args, .. } => {
-            (Some(recv), args.iter_mut().collect())
-        }
+        MirInstr::MethodCall { recv, args, .. } => (Some(recv), args.iter_mut().collect()),
+        MirInstr::CallParam { recv, args, .. } => (recv.as_mut(), args.iter_mut().collect()),
         MirInstr::Index {
             base,
             index,

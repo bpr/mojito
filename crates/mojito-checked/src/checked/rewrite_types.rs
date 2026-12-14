@@ -720,8 +720,7 @@ impl RewriteTypes for CheckedConstruction {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         match self {
             Self::Collection(collection) => collection.target.rewrite_types(rewrite),
-            Self::Type(target) => target.rewrite_types(rewrite),
-            Self::TypeParam(_) | Self::PackElement(_) => {}
+            Self::Initializer(initializer) => initializer.ty.rewrite_types(rewrite),
         }
     }
 }
@@ -1368,7 +1367,7 @@ impl RewriteTypes for TraitRequirement {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CheckedNodeId, ValueCategory};
+    use super::super::{CheckedInitializer, CheckedNodeId, ValueCategory};
     use super::*;
 
     /// Rewrites `Int` to `Bool`.
@@ -1425,13 +1424,21 @@ mod tests {
     #[test]
     fn rewrites_the_type_a_callee_constructs() {
         let mut callee = CheckedCallee {
-            construction: Some(Box::new(CheckedConstruction::Type(Ty::int()))),
+            construction: Some(Box::new(CheckedConstruction::Initializer(Box::new(
+                CheckedInitializer {
+                    ty: Ty::int(),
+                    trait_name: "Defaultable".to_string(),
+                    requirement: mojito_types::symbol_ref::SymbolRef::new(
+                        "__trait_dispatch.__init__$ov$",
+                    ),
+                },
+            )))),
             ..CheckedCallee::default()
         };
         callee.rewrite_types(&mut IntToBool);
         assert!(matches!(
             callee.construction.as_deref(),
-            Some(CheckedConstruction::Type(ty)) if *ty == Ty::bool()
+            Some(CheckedConstruction::Initializer(initializer)) if initializer.ty == Ty::bool()
         ));
     }
 }

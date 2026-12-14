@@ -387,7 +387,7 @@ impl Decoder {
             places.keyword = self.req(value, fields, "kwarg_places", |d, v| {
                 Some(d.places_option(v))
             })?;
-        } else if matches!(instruction, MirInstr::ConstructTypeParam { .. }) {
+        } else if matches!(instruction, MirInstr::CallParam { recv: None, .. }) {
             // A type-parameter construction older than schema 1.19 passes
             // no keyword argument and writes no keyword places.
             places.keyword = self
@@ -497,45 +497,46 @@ impl Decoder {
                 inline_count: self.req(value, fields, "inline_count", Self::constant)?,
                 location: self.req(value, fields, "location", Self::sites)?,
             }),
-            "type.construct_expr" => Some(MirInstr::ConstructType {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                ty: self.req(value, fields, "type", Self::ty)?,
-            }),
-            "type.construct" => {
+            // Schema 1.278 builds a construction through its initializer's
+            // witness (`call.param` with no receiver); an older artifact's
+            // `type.construct_expr` and `type.construct` name the type
+            // alone, and the load-time upgrade names the witness's trait
+            // (`upgrade_initializer_witnesses`).
+            "type.construct_expr" if self.minor < 278 => {
+                let dest = self.req(value, fields, "dest", Self::reg)?;
+                let ty = self.req(value, fields, "type", Self::ty)?;
+                Some(crate::mir::initializer_witness_call(
+                    dest,
+                    legacy_initializer_witness(ty, false),
+                    Vec::new(),
+                ))
+            }
+            "type.construct" if self.minor < 278 => {
+                let dest = self.req(value, fields, "dest", Self::reg)?;
                 // The writer spells the parameter with `symbol` (a bare atom
                 // for identifier-safe names), so accept both spellings here.
-                let name = self.req(value, fields, "param", Self::symbol)?;
-                let dest = self.req(value, fields, "dest", Self::reg)?;
-                let param = match self.register_binders.get(&dest.0) {
-                    Some(binder)
-                        if self.field(fields, "owner").is_err() && binder.name.as_ref() == name =>
-                    {
-                        binder.clone()
-                    }
-                    _ => mojito_types::param_expr::ParamRef {
-                        id: self.binder_id(value, fields, &name)?,
-                        name: name.into(),
-                    },
-                };
+                self.req(value, fields, "param", Self::symbol)?;
                 // Schema 1.19 records the bound initializer's keyword
                 // arguments; an older artifact constructs with none.
                 let kwargs = self
                     .field(fields, "kwargs")
                     .ok()
                     .map_or_default(|found| self.kwargs(found));
-                // Schema 1.21 records a pack element's index; an older
-                // artifact constructs a type parameter alone.
-                let element = self
-                    .field(fields, "element")
-                    .ok()
-                    .and_then(|found| self.option_value(Some(found)))
-                    .and_then(|found| self.mir_param_arg(found));
-                Some(MirInstr::ConstructTypeParam {
-                    dest,
-                    param,
-                    kwargs,
-                    element,
-                })
+                let source = match kwargs.as_slice() {
+                    [] => Vec::new(),
+                    [(keyword, source)] if keyword == "copy" => vec![*source],
+                    _ => {
+                        self.error(
+                            value.span,
+                            "`type.construct` passes an initializer keyword other than `copy`",
+                        );
+                        return None;
+                    }
+                };
+                // The destination's type is the constructed one, a pack
+                // element's selection among them, which the upgrade reads.
+                let witness = legacy_initializer_witness(Ty::error(), !source.is_empty());
+                Some(crate::mir::initializer_witness_call(dest, witness, source))
             }
             "literal.materialize" => Some(MirInstr::MaterializeLiteral {
                 dest: self.req(value, fields, "dest", Self::reg)?,
@@ -788,7 +789,13 @@ impl Decoder {
                 Some(MirInstr::CallParam {
                     dest: self.req(value, fields, "dest", Self::reg)?,
                     callee: Box::new(self.req(value, fields, "callee", Self::witness)?),
-                    recv: self.req(value, fields, "recv", Self::reg)?,
+                    // Schema 1.278 lets an initializer's witness call take
+                    // no receiver; an older call always names one.
+                    recv: if self.minor < 278 {
+                        Some(self.req(value, fields, "recv", Self::reg)?)
+                    } else {
+                        self.req(value, fields, "recv", |d, v| Some(d.option_reg(v)))?
+                    },
                     raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
                     reference_result: (self.req(value, fields, "reference_result", |d, v| {
                         Some(d.option_value(Some(v)).and_then(|v| d.ref_ty(v)))
@@ -2286,5 +2293,34 @@ fn legacy_external_call(call: MirInstr) -> MirInstr {
             }
         }
         _ => call,
+    }
+}
+
+/// The witness of a construction MIR text older than 1.278 spells as
+/// `type.construct` or `type.construct_expr`, of `ty` (the error type while
+/// the destination register's type is unread), through `Copyable`'s
+/// initializer for a `copy=` construction and the nullary `__init__`
+/// otherwise; its trait stays unnamed for
+/// [`crate::mir::upgrade_initializer_witnesses`].
+fn legacy_initializer_witness(ty: Ty, copy: bool) -> MirWitness {
+    let requirement = if copy {
+        crate::mir::TraitDeclaration::copy_initializer()
+            .dispatch
+            .clone()
+    } else {
+        mojito_symbol::symbol::method_symbol(
+            mojito_symbol::symbol::TRAIT_DISPATCH,
+            "__init__",
+            &mojito_symbol::symbol::SignatureKey::from_tys([]),
+        )
+    };
+    MirWitness {
+        ty,
+        trait_name: if copy {
+            "Copyable".to_string()
+        } else {
+            String::new()
+        },
+        requirement: SymbolRef::new(requirement),
     }
 }

@@ -181,8 +181,8 @@ pub fn callee_slots(body: &MirBlock) -> HashMap<u32, VarId> {
 /// The operands of a call-shaped instruction.
 ///
 /// The call-shaped instructions are `call`, `call.indirect`,
-/// `call.method`, `index.get`, `index.multi`, `index.multi_set`, and
-/// `type.construct_param`; any other instruction has none.
+/// `call.method`, `call.param`, `index.get`, `index.multi`, and
+/// `index.multi_set`; any other instruction has none.
 #[must_use]
 pub fn call_operands(instruction: &MirInstr) -> Vec<CallOperand> {
     let mut operands = Vec::new();
@@ -194,8 +194,12 @@ pub fn call_operands(instruction: &MirInstr) -> Vec<CallOperand> {
             operands.push(CallOperand::new(*callee, OperandSlot::Callee));
             push_positional(&mut operands, args.iter().copied());
         }
-        MirInstr::MethodCall { recv, args, .. } | MirInstr::CallParam { recv, args, .. } => {
+        MirInstr::MethodCall { recv, args, .. } => {
             operands.push(CallOperand::new(*recv, OperandSlot::Receiver));
+            push_positional(&mut operands, args.iter().copied());
+        }
+        MirInstr::CallParam { recv, args, .. } => {
+            operands.extend(recv.map(|recv| CallOperand::new(recv, OperandSlot::Receiver)));
             push_positional(&mut operands, args.iter().copied());
         }
         MirInstr::Index { base, index, .. } => {
@@ -216,9 +220,6 @@ pub fn call_operands(instruction: &MirInstr) -> Vec<CallOperand> {
             push_positional(&mut operands, args.iter().map(subscript_reg));
             operands.push(CallOperand::new(*value, OperandSlot::Value));
         }
-        MirInstr::ConstructTypeParam { kwargs, .. } => {
-            push_keywords(&mut operands, kwargs.iter().map(|(_, reg)| *reg));
-        }
         _ => {}
     }
     operands
@@ -228,13 +229,6 @@ fn push_positional(operands: &mut Vec<CallOperand>, regs: impl Iterator<Item = R
     operands.extend(
         regs.enumerate()
             .map(|(index, reg)| CallOperand::new(reg, OperandSlot::Positional(index))),
-    );
-}
-
-fn push_keywords(operands: &mut Vec<CallOperand>, regs: impl Iterator<Item = Reg>) {
-    operands.extend(
-        regs.enumerate()
-            .map(|(index, reg)| CallOperand::new(reg, OperandSlot::Keyword(index))),
     );
 }
 

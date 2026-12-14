@@ -459,12 +459,13 @@ pub(super) fn interior_reference_uses(
         // `deinit`-receiver call consuming a part of its receiver reads it,
         // as upstream's `checkConsume` checks the interior origins reachable
         // through a consumed operand.
-        MirInstr::MethodCall { dest, recv, .. } | MirInstr::CallParam { dest, recv, .. } => {
-            if let Some(place) = instr
+        MirInstr::MethodCall { dest, .. } | MirInstr::CallParam { dest, .. } => {
+            if let Some((place, recv)) = instr
                 .consumed_receiver(addresses)
                 .filter(|place| !place.is_whole_root())
+                .zip(instr.method_receiver())
             {
-                add_place(&mut uses, place, *recv);
+                add_place(&mut uses, place, recv);
             }
             add_operand_places(&mut uses, &addresses.operands(instr), *dest);
         }
@@ -499,8 +500,6 @@ pub(super) fn interior_reference_uses(
         | MirInstr::StoreToMem { .. }
         | MirInstr::IsRunInComptimeInterpreter { .. }
         | MirInstr::SourceLoc { .. }
-        | MirInstr::ConstructTypeParam { .. }
-        | MirInstr::ConstructType { .. }
         | MirInstr::MaterializeLiteral { .. }
         | MirInstr::ScalarCast { .. }
         | MirInstr::BuiltinCast { .. }

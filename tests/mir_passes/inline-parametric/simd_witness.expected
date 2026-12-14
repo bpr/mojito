@@ -21,7 +21,7 @@
           bb0 {
             instructions: [
               pointer.convert { dest: %r0, value: %r2 },
-              call.param { dest: %r1, callee: get_witness { type: param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent }, trait: Absable, requirement: "__trait_dispatch.__abs__$ov$" }, recv: %r0, raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent }
+              call.param { dest: %r1, callee: get_witness { type: param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent }, trait: Absable, requirement: "__trait_dispatch.__abs__$ov$" }, recv: present(%r0), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
           }
@@ -84,7 +84,7 @@
               pointer.convert { dest: %r0, value: %r2 },
               pointer.convert { dest: %r9, value: %r0 },
               pointer.convert { dest: %r7, value: %r9 },
-              call.param { dest: %r8, callee: get_witness { type: dependent_parameter(param_expr { op: cond, type: meta_type, operands: [param_expr { op: lt, type: meta_value(Bool), operands: [param_constant(ct_int(0)), param_decl_ref { owner: "g", slot: 0, name: n, type: meta_value(Int) }] }, param_constant(ct_type(Int)), param_constant(ct_type(Float64))] }), trait: Absable, requirement: "__trait_dispatch.__abs__$ov$" }, recv: %r7, raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              call.param { dest: %r8, callee: get_witness { type: dependent_parameter(param_expr { op: cond, type: meta_type, operands: [param_expr { op: lt, type: meta_value(Bool), operands: [param_constant(ct_int(0)), param_decl_ref { owner: "g", slot: 0, name: n, type: meta_value(Int) }] }, param_constant(ct_type(Int)), param_constant(ct_type(Float64))] }), trait: Absable, requirement: "__trait_dispatch.__abs__$ov$" }, recv: present(%r7), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
               pop.store { value: %r8, pointer: %r3 },
               pointer.convert { dest: %r4, value: %r3 },
               const { dest: %r5, value: int(0) },

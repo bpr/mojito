@@ -95,9 +95,9 @@ impl<'a> Flatten<'a> {
     }
 
     /// A call the check recorded as a construction or an intrinsic: a
-    /// scalar zero, or the construction of a type the check left symbolic,
-    /// which its callee carries (a type parameter's, a pack element's, a
-    /// reflected field type's): `None` for any other call.
+    /// scalar zero, or the construction of a type the check left symbolic
+    /// through the initializer witness its callee carries
+    /// ([`Self::initializer_witness_call`]): `None` for any other call.
     fn checked_construction(
         &mut self,
         call: Node<'a>,
@@ -107,21 +107,7 @@ impl<'a> Flatten<'a> {
         if let Some(zero) = self.default_scalar_construction(node) {
             return Some(zero);
         }
-        match node.op.callee()?.construction.as_deref()? {
-            CheckedConstruction::TypeParam(param) => {
-                Some(self.type_param_construction(call, param.clone(), kwargs))
-            }
-            CheckedConstruction::PackElement(_) => self.pack_element_construction(call),
-            CheckedConstruction::Type(ty) => {
-                let dest = self.fresh_typed(call.location(), None, ty.clone());
-                self.emit(MirInstr::ConstructType {
-                    dest,
-                    ty: ty.clone(),
-                });
-                Some(dest)
-            }
-            CheckedConstruction::Collection(_) => None,
-        }
+        self.initializer_witness_call(call, kwargs)
     }
 
     pub(super) fn invoke_expr(&mut self, call: Node<'a>) -> Reg {
@@ -133,7 +119,7 @@ impl<'a> Flatten<'a> {
         let args = args.as_slice();
         let kwargs = call.kwargs();
         let kwargs = kwargs.as_slice();
-        if let Some(dest) = self.pack_element_construction(call) {
+        if let Some(dest) = self.initializer_witness_call(call, &[]) {
             return dest;
         }
         if parameterized_method_decls(node).is_some() {
@@ -526,60 +512,35 @@ impl<'a> Flatten<'a> {
 }
 
 impl<'a> Flatten<'a> {
-    /// `T(…)` or `Self.T()`: the construction of the type the checked type
-    /// parameter `param` binds, its keywords the call's own.
-    pub(super) fn type_param_construction(
+    /// The construction the check recorded through an initializer's
+    /// witness (`T()`, `Ts[i]()`, `FT()`, `T(copy=x)`), its keywords the
+    /// call's own: the `call.param` of that witness, which takes no
+    /// receiver, its `out self` the result, as upstream's `kgen.call_param`
+    /// over `#kgen.get_witness`. `None` for any other call.
+    pub(super) fn initializer_witness_call(
         &mut self,
         call: Node<'a>,
-        param: mojito_types::param_expr::ParamRef,
         kwargs: &[(&'a str, Node<'a>)],
-    ) -> Reg {
+    ) -> Option<Reg> {
+        let CheckedConstruction::Initializer(initializer) =
+            call.checked.op.callee()?.construction.as_deref()?
+        else {
+            return None;
+        };
         self.bind_call_operands(call, 0, &[], kwargs);
         let (kwargs, _) = self
             .copy_construction_keywords(kwargs)
             .unwrap_or_else(|| self.lower_call_keywords(kwargs));
-        let dest = self.fresh(call.location(), None);
-        self.emit(MirInstr::ConstructTypeParam {
+        let dest = self.fresh_typed(call.location(), None, initializer.ty.clone());
+        self.emit(crate::mir::initializer_witness_call(
             dest,
-            param,
-            kwargs,
-            element: None,
-        });
-        dest
-    }
-
-    /// `Ts[i]()` or `Self.Ts[i]()` over a symbolic pack: the element
-    /// construction the checker recorded, its index the call's one
-    /// parameter argument.
-    fn pack_element_construction(&mut self, call: Node<'a>) -> Option<Reg> {
-        let Some(CheckedConstruction::PackElement(pack)) =
-            call.checked.op.callee()?.construction.as_deref()
-        else {
-            return None;
-        };
-        let pack = pack.clone();
-        // The elaborator selects the element by the index's expression,
-        // a literal one included; the index has no run-time form.
-        let element = Self::param_arg_regs(call)
-            .into_iter()
-            .next()
-            .map(|mut element| {
-                element.expr = match call.param_args().first().copied() {
-                    Some(CheckedParamArg::Value(index)) => self.value_binder_node(*index),
-                    Some(CheckedParamArg::Attribute {
-                        value: Some(index), ..
-                    }) => index.value_expr(),
-                    _ => None,
-                };
-                element
-            });
-        let dest = self.fresh(call.location(), None);
-        self.emit(MirInstr::ConstructTypeParam {
-            dest,
-            param: pack,
-            kwargs: Vec::new(),
-            element,
-        });
+            MirWitness {
+                ty: initializer.ty.clone(),
+                trait_name: initializer.trait_name.clone(),
+                requirement: initializer.requirement.clone(),
+            },
+            kwargs.into_iter().map(|(_, source)| source).collect(),
+        ));
         Some(dest)
     }
 }

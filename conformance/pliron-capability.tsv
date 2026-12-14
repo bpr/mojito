@@ -21,8 +21,6 @@ instruction	lifetime.keep_alive	unsupported	`lower-lit` erases every lifetime ma
 instruction	const	partial	Int/Float/Bool/Str/DType/None (a numeric literal is zero-sized) and function references as two-word callable values
 instruction	param_list.address	supported	the address of the interned constant element image (`mjconst_<n>`)
 instruction	store_to_mem	unsupported	compile-time memory has no run-time form; only a lifted compile-time evaluation holds one
-instruction	type.construct	unsupported	monomorphization leaves no type parameter to construct; one that survives rejects
-instruction	type.construct_expr	unsupported	monomorphization leaves no type expression to construct; one that survives rejects
 instruction	literal.materialize	partial	`!kgen.simd` storage targets of any width (wrapping, VM-exact; a vector splats the converted lane); a run-time literal value converts from its i64/f64 storage; a constant exceeding that storage rejects
 instruction	scalar.cast	unsupported	`lower-lit` and the elaborator write it as the `__bool__` body it stands for; one that survives rejects
 instruction	pointer.convert	supported	a `Pointer`, its `!kgen.pointer`, and a `!lit.ref` are one `ptr`; the copy is the identity

@@ -1,7 +1,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::text::write;
-use crate::mir::{ErrorSlot, MirHandler, MirResultAdapter, Raises, TryLabel};
+use crate::mir::{ErrorSlot, MirHandler, MirResultAdapter, MirWitness, Raises, TryLabel};
 use mojito_symbol::symbol::OV_SEP;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
@@ -52,6 +52,20 @@ fn constant(value: CtValue) -> ParamExpr {
     ParamContext::detached()
         .constant(value)
         .expect("a closed value is a constant")
+}
+
+/// `T()` at `ty` into `dest`: the call of a nullary initializer's witness,
+/// which carries `ty` through the text as a construction does.
+fn construct_type(dest: Reg, ty: Ty) -> MirInstr {
+    crate::mir::initializer_witness_call(
+        dest,
+        MirWitness {
+            ty,
+            trait_name: "Defaultable".to_string(),
+            requirement: SymbolRef::new("__trait_dispatch.__init__$ov$"),
+        },
+        Vec::new(),
+    )
 }
 
 fn program_with(functions: Vec<(String, MirFunction)>) -> MirProgram {
@@ -113,7 +127,6 @@ fn legacy_text(program: &MirProgram, minor: u16, places: &[String]) -> String {
         "index.get { ",
         "index.multi_set { ",
         "index.multi { ",
-        "type.construct { ",
     ];
     let mut rewritten = String::with_capacity(text.len());
     let mut rest = text.as_str();
@@ -3032,53 +3045,34 @@ fn param_expr_mir_round_trip() {
     );
 }
 
-/// Schema 1.3 carries a binder's identity on `type.construct`; an older
-/// artifact, which spells none, constructs the binder typing the destination
-/// register. Schemas 1.3 to 1.44 also spell the binder a type argument
-/// forwards, which a type argument's slot no longer holds: it reads and
-/// reprints without it.
+/// Schemas 1.3 to 1.44 spell the binder a type argument forwards, which a
+/// type argument's slot no longer holds: it reads and reprints without it.
 #[test]
-fn binder_operands_round_trip_and_read_from_older_artifacts() {
-    let binder = test_binder("H");
-    let parameter = TyKind::Param {
-        binder: binder.clone(),
-        bounds: vec!["Hasher".into()],
-        callable_bound: None,
-        trait_param: None,
-    };
-    let instrs = vec![
-        MirInstr::ConstructTypeParam {
-            dest: Reg(0),
-            param: binder.clone(),
-            kwargs: Vec::new(),
-            element: None,
-        },
-        MirInstr::Call {
-            dest: Reg(1),
-            func: FuncRef::named("hash"),
-            raises: None,
-            args: Vec::new(),
-            capture_accesses: Vec::new(),
-            param_arg_regs: vec![MirParamArg {
-                name: None,
-                value: None,
-                expr: None,
-            }],
-            receiver: None,
-            instantiated_args: Vec::new(),
-            spread: None,
-        },
-    ];
+fn binder_operands_read_from_older_artifacts() {
+    let instrs = vec![MirInstr::Call {
+        dest: Reg(0),
+        func: FuncRef::named("hash"),
+        raises: None,
+        args: Vec::new(),
+        capture_accesses: Vec::new(),
+        param_arg_regs: vec![MirParamArg {
+            name: None,
+            value: None,
+            expr: None,
+        }],
+        receiver: None,
+        instantiated_args: Vec::new(),
+        spread: None,
+    }];
     let program = program_with(vec![(
         "main".into(),
-        function_with(vec![parameter.into(), Ty::uint()], instrs),
+        function_with(vec![Ty::uint()], instrs),
     )]);
     assert_reprints(&program);
     let text = write::program(&program);
     assert!(!text.contains("binder: "));
 
-    let places = [String::new(), positional_places(&[])];
-    let forwarding = legacy_text(&program, 44, &places).replace(
+    let forwarding = legacy_text(&program, 44, &[positional_places(&[])]).replace(
         "param_arg { name: absent, value: absent,",
         "param_arg { name: absent, value: absent, \
              binder: present(binder { owner: \"$test:H\", slot: 0, name: H }),",
@@ -3086,79 +3080,25 @@ fn binder_operands_round_trip_and_read_from_older_artifacts() {
     assert!(forwarding.contains("mojito-mir 1.44") && forwarding.contains("binder: present"));
     let parsed = artifact(forwarding.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     assert_eq!(write::program(&parsed.program), text);
-
-    let older = legacy_text(&program, 2, &places).replace(
-        "type.construct { dest: %r0, owner: \"$test:H\", slot: 0, param: H,",
-        "type.construct { dest: %r0, param: H,",
-    );
-    assert!(older.contains("type.construct { dest: %r0, param: H,"));
-    let parsed = artifact(older.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-    assert!(matches!(
-        &parsed.program.functions[0].1.body.instrs[0],
-        MirInstr::ConstructTypeParam { param, .. } if param.id == binder.id
-    ));
 }
 
-/// Schema 1.21 carries the index of a pack element's construction
-/// (`Ts[i]()`); an older artifact constructs the parameter itself.
+/// Schema 1.278 builds a construction through its initializer's witness,
+/// a `call.param` with no receiver, which round-trips over a type
+/// parameter and a type expression (`types[i]()` over
+/// `reflect[T].field_types()`).
 #[test]
-fn pack_element_constructions_round_trip_and_read_from_older_artifacts() {
-    let context = ParamContext::detached();
-    let pack = test_binder("Ts");
-    let index = context.decl_ref(test_binder("i").id, "i", MetaTy::int());
-    let construct = |element: Option<MirParamArg>| {
-        program_with(vec![(
-            "main".into(),
-            function_with(
-                vec![Ty::int(), Ty::int()],
-                vec![MirInstr::ConstructTypeParam {
-                    dest: Reg(1),
-                    param: pack.clone(),
-                    kwargs: Vec::new(),
-                    element,
-                }],
-            ),
-        )])
-    };
-    let recorded = |text: &str| {
-        let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-        match &parsed.program.functions[0].1.body.instrs[0] {
-            MirInstr::ConstructTypeParam { element, .. } => element.clone(),
-            other => panic!("expected a type construction, read {other:?}"),
-        }
-    };
-    let program = construct(Some(MirParamArg {
-        name: None,
-        value: Some(Reg(0)),
-        expr: Some(index.clone()),
-    }));
-    assert_reprints(&program);
-    let read = recorded(&write::program(&program)).expect("an element");
-    assert_eq!((read.value, read.expr), (Some(Reg(0)), Some(index)));
-
-    let older = write::program(&construct(None))
-        .replacen("mojito-mir 1.22", "mojito-mir 1.20", 1)
-        .replace(", element: absent", "");
-    assert!(!older.contains("element:"));
-    assert!(recorded(&older).is_none());
-}
-
-/// Schema 1.33 carries the construction of a type a parameter expression
-/// denotes (`types[i]()` over `reflect[T].field_types()`).
-#[test]
-fn type_expression_constructions_round_trip() {
+fn initializer_witness_calls_round_trip() {
     use mojito_types::param_expr::ReflectQuery;
     let context = ParamContext::detached();
+    let parameter: Ty = TyKind::Param {
+        binder: test_binder("T"),
+        bounds: vec!["AnyType".into()],
+        callable_bound: None,
+        trait_param: None,
+    }
+    .into();
     let types = context.reflect_query(
-        &context.type_shape(
-            TyKind::Param {
-                binder: test_binder("T"),
-                bounds: vec!["AnyType".into()],
-                callable_bound: None,
-                trait_param: None,
-            }
-            .into(),
-        ),
+        &context.type_shape(parameter.clone()),
         ReflectQuery::FieldTypes,
     );
     let i = int_parameter("f", 1, "i");
@@ -3167,21 +3107,124 @@ fn type_expression_constructions_round_trip() {
     let program = program_with(vec![(
         "main".into(),
         function_with(
-            vec![ty.clone()],
-            vec![MirInstr::ConstructType {
-                dest: Reg(0),
-                ty: ty.clone(),
-            }],
+            vec![parameter.clone(), ty.clone()],
+            vec![
+                construct_type(Reg(0), parameter.clone()),
+                construct_type(Reg(1), ty.clone()),
+            ],
         ),
     )]);
     assert_reprints(&program);
     let text = write::program(&program);
-    assert!(text.contains("type.construct_expr { dest: %r0, type: "));
+    assert!(text.contains("call.param { dest: %r1, callee: get_witness { type: "));
+    assert!(text.contains("recv: absent"));
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-    assert!(matches!(
-        &parsed.program.functions[0].1.body.instrs[0],
-        MirInstr::ConstructType { dest: Reg(0), ty: read } if *read == ty
-    ));
+    assert_eq!(
+        format!("{:?}", parsed.program.functions[0].1.body.instrs),
+        format!("{:?}", program.functions[0].1.body.instrs)
+    );
+}
+
+/// MIR text older than 1.278 spells a construction `type.construct` (a
+/// type parameter's, a pack element's, a `copy=` one) or
+/// `type.construct_expr`, naming the type alone; each reads as its
+/// initializer's witness call, at its destination's type, through the
+/// trait declaring the requirement or `Defaultable`, and the current
+/// schema refuses the spelling.
+#[test]
+fn older_type_constructions_read_as_initializer_witness_calls() {
+    let parameter: Ty = TyKind::Param {
+        binder: test_binder("H"),
+        bounds: vec!["Hasher".into()],
+        callable_bound: None,
+        trait_param: None,
+    }
+    .into();
+    let program = program_with(vec![(
+        "main".into(),
+        function_with(
+            vec![parameter.clone(), Ty::int(), parameter.clone()],
+            vec![MirInstr::Const {
+                dest: Reg(1),
+                k: Const::Int(0),
+            }],
+        ),
+    )]);
+    let current = format!("mojito-mir 1.{}", crate::mir::text::VERSION_MINOR);
+    let older = |minor: u16, construct: &str| {
+        write::program(&program)
+            .replacen(&current, &format!("mojito-mir 1.{minor}"), 1)
+            .replacen("const { dest: %r1, value: int(0) }", construct, 1)
+    };
+    let read = |text: String| {
+        let instruction = artifact(text.as_bytes(), "unit.mir".to_string())
+            .expect("parse artifact")
+            .program
+            .functions[0]
+            .1
+            .body
+            .instrs[0]
+            .clone();
+        format!("{instruction:?}")
+    };
+    let defaultable = mojito_ast::lang_items::LangItem::Defaultable.linked();
+    let nullary = |dest: Reg, ty: &Ty| {
+        let instruction = crate::mir::initializer_witness_call(
+            dest,
+            MirWitness {
+                ty: ty.clone(),
+                trait_name: defaultable.to_string(),
+                requirement: SymbolRef::new("__trait_dispatch.__init__$ov$"),
+            },
+            Vec::new(),
+        );
+        format!("{instruction:?}")
+    };
+    assert_eq!(
+        read(older(2, "type.construct { dest: %r0, param: H }")),
+        nullary(Reg(0), &parameter)
+    );
+    assert_eq!(
+        read(older(
+            21,
+            "type.construct { dest: %r1, owner: \"$test:Ts\", slot: 0, param: Ts, kwargs: [], \
+             element: present(param_arg { name: absent, value: absent, expr: absent }) }"
+        )),
+        nullary(Reg(1), &Ty::int())
+    );
+    assert_eq!(
+        read(older(
+            277,
+            "type.construct { dest: %r2, owner: \"$test:H\", slot: 0, param: H, \
+             kwargs: [keyword { name: copy, value: %r0 }], element: absent }"
+        )),
+        format!(
+            "{:?}",
+            crate::mir::initializer_witness_call(
+                Reg(2),
+                MirWitness {
+                    ty: parameter.clone(),
+                    trait_name: "Copyable".to_string(),
+                    requirement: SymbolRef::new(
+                        crate::mir::TraitDeclaration::copy_initializer()
+                            .dispatch
+                            .as_str()
+                    ),
+                },
+                vec![Reg(0)],
+            )
+        )
+    );
+    assert_eq!(
+        read(older(277, "type.construct_expr { dest: %r1, type: Int }")),
+        nullary(Reg(1), &Ty::int())
+    );
+    let refused = older(277, "type.construct_expr { dest: %r1, type: Int }").replacen(
+        "mojito-mir 1.277",
+        &current,
+        1,
+    );
+    assert!(artifact(refused.as_bytes(), "unit.mir".to_string()).is_err());
 }
 
 /// Schema 1.75 spells upstream's raw parameter list type `param_list(type)`.
@@ -3190,10 +3233,7 @@ fn raw_param_list_types_round_trip() {
     let ty = Ty::new(TyKind::ParamList(Ty::int()));
     let program = program_with(vec![(
         "main".into(),
-        function_with(
-            vec![ty.clone()],
-            vec![MirInstr::ConstructType { dest: Reg(0), ty }],
-        ),
+        function_with(vec![ty.clone()], vec![construct_type(Reg(0), ty)]),
     )]);
     assert_reprints(&program);
     let text = write::program(&program);
@@ -3211,7 +3251,7 @@ fn trait_metatypes_and_values_round_trip() {
         function_with(
             vec![ty.clone(), Ty::none()],
             vec![
-                MirInstr::ConstructType { dest: Reg(0), ty },
+                construct_type(Reg(0), ty),
                 MirInstr::Const {
                     dest: Reg(1),
                     k: Const::Value(mojito_types::ct::CtValue::Trait(traits)),
@@ -3233,7 +3273,7 @@ fn struct_metatype_round_trips() {
         "main".into(),
         function_with(
             vec![ty.clone(), Ty::none()],
-            vec![MirInstr::ConstructType { dest: Reg(0), ty }],
+            vec![construct_type(Reg(0), ty)],
         ),
     )]);
     assert_reprints(&program);
@@ -3251,10 +3291,7 @@ fn kgen_type_metatype_round_trips() {
         function_with(
             vec![ty.clone(), Ty::none()],
             vec![
-                MirInstr::ConstructType {
-                    dest: Reg(0),
-                    ty: ty.clone(),
-                },
+                construct_type(Reg(0), ty.clone()),
                 MirInstr::Const {
                     dest: Reg(1),
                     k: Const::Value(mojito_types::ct::CtValue::Type(ty)),
@@ -3276,7 +3313,7 @@ fn kgen_string_metatype_round_trips() {
         function_with(
             vec![ty.clone(), Ty::none()],
             vec![
-                MirInstr::ConstructType { dest: Reg(0), ty },
+                construct_type(Reg(0), ty),
                 MirInstr::Const {
                     dest: Reg(1),
                     k: Const::Value(mojito_types::ct::CtValue::KgenString("None".into())),
@@ -3299,7 +3336,7 @@ fn kgen_deferred_attribute_round_trips() {
         function_with(
             vec![ty.clone(), Ty::none()],
             vec![
-                MirInstr::ConstructType { dest: Reg(0), ty },
+                construct_type(Reg(0), ty),
                 MirInstr::Const {
                     dest: Reg(1),
                     k: Const::Value(mojito_types::ct::CtValue::MlirAttr("#pop.fmf<fast>".into())),
@@ -3319,10 +3356,7 @@ fn lit_origin_set_round_trips() {
     let ty = Ty::new(TyKind::LitOriginSet);
     let program = program_with(vec![(
         "main".into(),
-        function_with(
-            vec![ty.clone()],
-            vec![MirInstr::ConstructType { dest: Reg(0), ty }],
-        ),
+        function_with(vec![ty.clone()], vec![construct_type(Reg(0), ty)]),
     )]);
     assert_reprints(&program);
     assert!(write::program(&program).contains("lit_origin_set"));
@@ -3338,10 +3372,7 @@ fn origin_set_argument_round_trips() {
     ));
     let program = program_with(vec![(
         "main".into(),
-        function_with(
-            vec![ty.clone()],
-            vec![MirInstr::ConstructType { dest: Reg(0), ty }],
-        ),
+        function_with(vec![ty.clone()], vec![construct_type(Reg(0), ty)]),
     )]);
     assert_reprints(&program);
     assert!(write::program(&program).contains("origin_set_arg(origin_static)"));
@@ -3360,10 +3391,7 @@ fn origin_of_binder_round_trips() {
     ));
     let program = program_with(vec![(
         "main".into(),
-        function_with(
-            vec![ty.clone()],
-            vec![MirInstr::ConstructType { dest: Reg(0), ty }],
-        ),
+        function_with(vec![ty.clone()], vec![construct_type(Reg(0), ty)]),
     )]);
     assert_reprints(&program);
     assert!(write::program(&program).contains("origin_of_param(2)"));
@@ -3382,14 +3410,8 @@ fn pop_literal_attributes_round_trip() {
         function_with(
             vec![int.clone(), float.clone(), int.clone(), float.clone()],
             vec![
-                MirInstr::ConstructType {
-                    dest: Reg(0),
-                    ty: int,
-                },
-                MirInstr::ConstructType {
-                    dest: Reg(1),
-                    ty: float,
-                },
+                construct_type(Reg(0), int),
+                construct_type(Reg(1), float),
                 MirInstr::Const {
                     dest: Reg(2),
                     k: Const::Value(mojito_types::ct::CtValue::PopIntLiteral(
@@ -3429,7 +3451,7 @@ fn kgen_target_attribute_round_trips() {
         function_with(
             vec![ty.clone(), ty.clone()],
             vec![
-                MirInstr::ConstructType { dest: Reg(0), ty },
+                construct_type(Reg(0), ty),
                 MirInstr::Const {
                     dest: Reg(1),
                     k: Const::Value(mojito_types::ct::CtValue::KgenTarget(Box::new(target))),
@@ -3491,13 +3513,7 @@ fn kgen_simd_storage_round_trips() {
     let storage = mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Int32, 4);
     let program = program_with(vec![(
         "main".into(),
-        function_with(
-            vec![storage.clone()],
-            vec![MirInstr::ConstructType {
-                dest: Reg(0),
-                ty: storage,
-            }],
-        ),
+        function_with(vec![storage.clone()], vec![construct_type(Reg(0), storage)]),
     )]);
     assert_reprints(&program);
     assert!(write::program(&program).contains("kgen_simd { dtype: int32, width: 4 }"));
@@ -3515,10 +3531,7 @@ fn kgen_address_simd_round_trips() {
         "main".into(),
         function_with(
             vec![addresses.clone()],
-            vec![MirInstr::ConstructType {
-                dest: Reg(0),
-                ty: addresses,
-            }],
+            vec![construct_type(Reg(0), addresses)],
         ),
     )]);
     assert_reprints(&program);

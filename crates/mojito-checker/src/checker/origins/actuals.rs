@@ -624,7 +624,7 @@ impl Checker {
             _ if record.param_constant().is_some() => Some(false),
             _ if let Some(construction) = record.construction.as_deref() => match construction {
                 CheckedConstruction::Collection(_) => Some(true),
-                _ => return Err(non_place_reference()),
+                CheckedConstruction::Initializer(_) => return Err(non_place_reference()),
             },
             _ if record.spelled_construction.is_some() => {
                 return Err(non_place_reference());

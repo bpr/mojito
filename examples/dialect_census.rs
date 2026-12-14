@@ -243,15 +243,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
             "lifetime.keep_alive",
         ],
     ),
-    (
-        "params",
-        &[
-            "value.rebind",
-            "type.construct",
-            "type.construct_expr",
-            "comptime.assert",
-        ],
-    ),
+    ("params", &["value.rebind", "comptime.assert"]),
     ("unsupported", &["unsupported"]),
 ];
 
@@ -2826,13 +2818,11 @@ fn count_array_facts(census: &mut Census, program: &MirProgram) {
 }
 
 /// Count the shapes of `program`'s compile-time ops: how each rebind's
-/// operand type stands to its result's, how each assertion's value and
-/// message spell, and what each type construction names, passes, and
-/// yields.
+/// operand type stands to its result's, and how each assertion's value
+/// and message spell.
 #[cfg(feature = "pliron-dialect")]
 fn count_param_facts(census: &mut Census, program: &MirProgram) {
     use mojito::mir::Const;
-    use mojito::types::{Ty, TyKind};
 
     let spelled = |k: &Const| match k {
         Const::Bool(_) => "Const::Bool",
@@ -2843,13 +2833,6 @@ fn count_param_facts(census: &mut Census, program: &MirProgram) {
     };
     for (_, function) in &program.functions {
         let ty = |reg: &Reg| function.reg_types.get(&reg.0);
-        let kind = |ty: Option<&Ty>| match ty.map(Ty::kind) {
-            None => "untyped",
-            Some(TyKind::Param { .. }) => "a type parameter",
-            Some(TyKind::Dependent(_)) => "a dependent type",
-            Some(kind) if kind.is_non_simd_struct() => "a struct",
-            Some(_) => "another type",
-        };
         for instruction in mojito::mir::nested_instructions(&function.body) {
             let fact = match instruction {
                 MirInstr::Rebind { dest, value } => {
@@ -2873,30 +2856,6 @@ fn count_param_facts(census: &mut Census, program: &MirProgram) {
                     spelled(value),
                     message.as_ref().map_or("absent", spelled),
                     if *spliced { ", spliced" } else { "" }
-                ),
-                MirInstr::ConstructTypeParam {
-                    dest,
-                    kwargs,
-                    element,
-                    ..
-                } => format!(
-                    "type.construct with {} keyword argument(s), {}, result {}",
-                    kwargs.len(),
-                    match element {
-                        None => "no element",
-                        Some(element) if element.value.is_some() => "an element register",
-                        Some(_) => "an element expression",
-                    },
-                    kind(ty(dest))
-                ),
-                MirInstr::ConstructType { dest, ty: built } => format!(
-                    "type.construct_expr of {}, result {}",
-                    kind(Some(built)),
-                    if ty(dest) == Some(built) {
-                        "at its type"
-                    } else {
-                        "at another type"
-                    }
                 ),
                 _ => continue,
             };

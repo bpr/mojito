@@ -737,9 +737,25 @@ mod tests {
                 error: None,
                 args: Vec::new(),
                 block: MirBlock {
-                    instrs: vec![MirInstr::ConstructType {
+                    instrs: vec![MirInstr::CallParam {
                         dest: Reg(0),
-                        ty: Ty::new(TyKind::Struct(SymbolRef::new("Box"), Vec::new())),
+                        callee: Box::new(crate::mir::MirWitness {
+                            ty: Ty::new(TyKind::Struct(SymbolRef::new("Box"), Vec::new())),
+                            trait_name: "Defaultable".to_string(),
+                            requirement: SymbolRef::new("__trait_dispatch.__init__$ov$"),
+                        }),
+                        recv: None,
+                        raises: None,
+                        reference_result: None,
+                        result_adapter: None,
+                        args: Vec::new(),
+                        recv_writes: false,
+                        receiver_convention: None,
+                        capture_accesses: Vec::new(),
+                        param_arg_regs: Vec::new(),
+                        param_decls: Vec::new(),
+                        instantiated_args: Vec::new(),
+                        spread: None,
                     }],
                     term: MirTerm::TryYield(Vec::new()),
                 },

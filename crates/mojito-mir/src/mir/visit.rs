@@ -39,8 +39,6 @@ pub enum TySite {
     /// materialization's target, a storage element, an exhaustion type, a
     /// binding type.
     Instruction,
-    /// The type a `ConstructType` constructs.
-    ConstructedType,
     /// A call's error type or instantiated contract.
     Contract,
     /// The spelled receiver of a static call on a generic struct.
@@ -64,8 +62,6 @@ pub enum ParamArgSite {
     Call,
     /// A subscript call's bracket argument.
     Subscript,
-    /// The index of a constructed pack element (`Ts[i]()`).
-    ConstructedElement,
 }
 
 /// Whose binders a visited declaration list declares.
@@ -441,17 +437,6 @@ macro_rules! type_visitor {
                     ..
                 } => slice_iter!($($m)? types)
                     .try_for_each(|ty| visitor.visit_ty(ty, TySite::TupleElement)),
-                I::ConstructType { ty, .. } => visitor.visit_ty(ty, TySite::ConstructedType),
-                I::ConstructTypeParam {
-                    param,
-                    element,
-                    ..
-                } => {
-                    visitor.visit_param_ref(param)?;
-                    opt_ref!($($m)? element).map_or(Ok(()), |element| {
-                        visitor.visit_param_arg(element, ParamArgSite::ConstructedElement)
-                    })
-                }
                 I::Const { k: constant, .. }
                 | I::ParamListAddress {
                     values: constant, ..

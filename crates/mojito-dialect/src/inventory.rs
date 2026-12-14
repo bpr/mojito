@@ -531,16 +531,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         entry: "R3060",
     },
     DialectOp {
-        name: "mojito.type_construct",
-        form: "`type.construct`",
-        entry: "R3060",
-    },
-    DialectOp {
-        name: "mojito.type_construct_expr",
-        form: "`type.construct_expr`",
-        entry: "R3060",
-    },
-    DialectOp {
         name: "pop.simd_splat",
         form: "`simd.make` of one element",
         entry: "R3061",
@@ -686,8 +676,6 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::ArrayReplace { .. }
         | MirInstr::Rebind { .. }
         | MirInstr::ComptimeAssert { .. }
-        | MirInstr::ConstructTypeParam { .. }
-        | MirInstr::ConstructType { .. }
         | MirInstr::MakeSimd { .. }
         | MirInstr::SimdCast { .. }
         | MirInstr::SimdBitcast { .. }

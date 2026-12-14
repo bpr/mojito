@@ -64,7 +64,6 @@ pub(super) fn instruction_uses<'a>(
         | MirInstr::CallParam { dest, .. }
         | MirInstr::Index { dest, .. }
         | MirInstr::MultiIndex { dest, .. }
-        | MirInstr::ConstructTypeParam { dest, .. }
         | MirInstr::MultiSet { value: dest, .. } => {
             let mut uses = call_operands(i)
                 .iter()

@@ -406,10 +406,7 @@ impl Checker {
                 ),
             });
         }
-        self.record_construction(
-            span,
-            mojito_checked::checked::CheckedConstruction::Type(ty.clone()),
-        );
+        self.record_default_construction(span, "__init__", &ty)?;
         Ok(ty)
     }
 
