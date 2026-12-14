@@ -371,7 +371,7 @@ Declare the pivot complete only when:
 |---|---|---|
 | Upstream API churn | repeated expensive 0.x upgrades | adapter boundary, exact pins, scheduled rehearsals; freeze or revert to option B. |
 | Maintainer concentration | prolonged inactivity or incompatible direction | fund/contribute upstream, maintain a small audited patch queue; reject a broad fork. |
-| Missing legality/type conversion | conversions become hand-audited walks | upstream before A4, used from a Pliron release, never a local patch. A legality check after conversion is under discussion upstream, as a `DialectConversion::is_legal` method (`docs/pliron-future.md`, "Pliron-side work" item 3); `unrealized_conversion_cast` is still open. |
+| Missing legality/type conversion | conversions become hand-audited walks | upstream before A4, used from a Pliron release, never a local patch. A legality check after conversion is the maintainer's `check_dialect_legality` (pliron#337, open; `docs/pliron-future.md`, "Pliron-side work" item 3); `unrealized_conversion_cast` is still open. |
 | Weak tooling | IR bugs cannot be minimized/reproduced | build printer, pipeline parser, verifier-after-pass, reducer/fuzzer before cutover. |
 | Compile-time/memory regression | Pliron object graph exceeds budgets | benchmark each stage; compact attributes/types, intern aggressively, or retain Rust MIR. |
 | Semantic drift during port | ownership/drop/try behavior differs | dual pipelines, VM differential, lifecycle traces, randomized tests; never delete old path early. |

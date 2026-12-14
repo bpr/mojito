@@ -963,9 +963,10 @@ never this one, unless the round trip cannot pass without it.
 
 Step 2's exit criterion 1 is met: every `assets/ok` fixture
 round-trips (R3111). Step 3 starts in Pliron. Its conversion legality check
-is under discussion with the maintainer, who proposed a
-`DialectConversion::is_legal` method in place of the owner's branch
-`conversion-target` (2026-12-13).
+is the maintainer's `check_dialect_legality` (pliron#337, open), a
+`DialectLegality` walk of ops, types, and attributes run after a
+conversion or as a `LegalityCheckPass`. It replaces the owner's branch
+`conversion-target`.
 
 - [ ] **R3122 The dialect verifier resolves no symbol a linked package
   defines**
