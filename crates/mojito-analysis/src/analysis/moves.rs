@@ -426,7 +426,7 @@ pub(super) fn place_uses(
         }
         // A `deinit`-receiver call consuming a part of its receiver reads
         // that part, as upstream's `checkConsume` requires it live.
-        MirInstr::MethodCall { recv, .. } => i
+        MirInstr::MethodCall { recv, .. } | MirInstr::CallParam { recv, .. } => i
             .consumed_receiver(&context.addresses)
             .filter(|place| !place.is_whole_root())
             .map(|place| (place.root, place_path(place), Touch::Read, *recv))
@@ -532,7 +532,7 @@ pub(super) fn apply_effects(state: &mut [Node], i: &MirInstr, context: &MoveCont
         MirInstr::ConsumeVar { var } => state[*var as usize].do_move(&[]),
         // A `deinit`-receiver call consumes its receiver place, as
         // upstream's call consumes its `DeinitMem` operand.
-        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
+        MirInstr::MethodCall { .. } | MirInstr::CallParam { .. } | MirInstr::Call { .. } => {
             if let Some(place) = i.consumed_receiver(&context.addresses) {
                 state[place.root as usize].do_move(&place_path(place));
             }
@@ -819,7 +819,7 @@ fn move_context(f: &MirFunction, declarations: &MirDeclarations) -> MoveContext 
                 .call_operands
                 .extend(args.iter().map(|register| register.0));
         }
-        MirInstr::MethodCall { recv, args, .. } => {
+        MirInstr::MethodCall { recv, args, .. } | MirInstr::CallParam { recv, args, .. } => {
             context
                 .call_operands
                 .extend(std::iter::once(recv).chain(args).map(|register| register.0));
@@ -979,7 +979,7 @@ fn partial_move_span(
     for_each_instr_deep(&f.body, &mut |instr| {
         let moved = match instr {
             MirInstr::MovePlace { dest, place } => Some((*dest, place)),
-            MirInstr::MethodCall { recv, .. } => instr
+            MirInstr::MethodCall { recv, .. } | MirInstr::CallParam { recv, .. } => instr
                 .consumed_receiver(addresses)
                 .map(|place| (*recv, place)),
             MirInstr::Call { args, .. } => instr

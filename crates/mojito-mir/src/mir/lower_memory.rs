@@ -1788,6 +1788,9 @@ fn clear_capture_accesses(instruction: &mut MirInstr) {
         }
         | MirInstr::MethodCall {
             capture_accesses, ..
+        }
+        | MirInstr::CallParam {
+            capture_accesses, ..
         } => capture_accesses.clear(),
         MirInstr::Index {
             call: Some(call), ..

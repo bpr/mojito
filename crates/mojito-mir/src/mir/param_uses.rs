@@ -680,13 +680,15 @@ pub const fn slot_marker(instruction: &MirInstr) -> Option<VarId> {
 /// The type of the receiver a call of a struct member runs on.
 ///
 /// That is the value a method call's receiver operand passes (the
-/// referent of a reference), a resolved operator's left operand, or a
-/// subscript's object; `None` for any other instruction.
+/// referent of a reference), a witness call's type value, a resolved
+/// operator's left operand, or a subscript's object; `None` for any other
+/// instruction.
 pub fn member_receiver_ty<'f>(
     function: &'f MirFunction,
     instruction: &'f MirInstr,
 ) -> Option<&'f Ty> {
     let register = match instruction {
+        MirInstr::CallParam { callee, .. } => return Some(&callee.ty),
         MirInstr::MethodCall { recv, .. } => recv,
         MirInstr::BinOp { a, .. } => a,
         MirInstr::Index { base, .. } => base,

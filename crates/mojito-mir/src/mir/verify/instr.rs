@@ -159,6 +159,11 @@ pub(super) fn verify_instruction(
             dest,
             result_adapter: Some(adapter),
             ..
+        }
+        | MirInstr::CallParam {
+            dest,
+            result_adapter: Some(adapter),
+            ..
         } => {
             verify_call_instruction(&cx, instruction, errors);
             verify_lifecycle_symbol(
@@ -170,7 +175,9 @@ pub(super) fn verify_instruction(
                 errors,
             );
         }
-        MirInstr::MethodCall { .. } => verify_call_instruction(&cx, instruction, errors),
+        MirInstr::MethodCall { .. } | MirInstr::CallParam { .. } => {
+            verify_call_instruction(&cx, instruction, errors);
+        }
         MirInstr::MoveValue {
             dest,
             value,

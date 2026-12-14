@@ -251,6 +251,7 @@ const fn spread_operands(instruction: &mut MirInstr) -> Option<SpreadOperands<'_
     match instruction {
         MirInstr::Call { spread, args, .. }
         | MirInstr::MethodCall { spread, args, .. }
+        | MirInstr::CallParam { spread, args, .. }
         | MirInstr::CallIndirect { spread, args, .. }
         | MirInstr::CallLlvmIntrinsic { spread, args, .. } => Some(SpreadOperands { spread, args }),
         _ => None,

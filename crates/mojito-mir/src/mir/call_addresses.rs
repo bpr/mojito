@@ -1220,7 +1220,8 @@ impl BoundCall<'_> {
 /// A method call through a trait bound (`__trait_dispatch.f$…`) binds the
 /// requirement the bound declares ([`MirDeclarations::bound_requirement`])
 /// over the receiver's type parameter, or the bound the call records it
-/// was selected through. A call through a function value binds the
+/// was selected through, and a witness call the requirement its witness
+/// names ([`MirDeclarations::witness_requirement`]). A call through a function value binds the
 /// value's function type, the contract the call instantiates when it
 /// applies compile-time arguments, and a `def(...)` bound's `__call__` the
 /// bound's ([`callable_bound_requirement`]). Neither reports its callee:
@@ -1300,6 +1301,21 @@ fn bound_call<'i>(
             Some(BoundCall {
                 contract,
                 receiver: (!formed).then_some(*recv),
+                operands: operand_list(args, &parameters),
+            })
+        }
+        MirInstr::CallParam {
+            callee,
+            recv,
+            args,
+            spread: None,
+            ..
+        } => {
+            let contract = Contract::Required(callees.declarations.witness_requirement(callee)?);
+            let parameters = operand_parameters(&contract.shape()?, args.len(), None)?;
+            Some(BoundCall {
+                contract,
+                receiver: Some(*recv),
                 operands: operand_list(args, &parameters),
             })
         }
@@ -1428,7 +1444,9 @@ fn operand_registers_mut(
             None,
             kwargs.iter_mut().map(|(_, register)| register).collect(),
         ),
-        MirInstr::MethodCall { recv, args, .. } => (Some(recv), args.iter_mut().collect()),
+        MirInstr::MethodCall { recv, args, .. } | MirInstr::CallParam { recv, args, .. } => {
+            (Some(recv), args.iter_mut().collect())
+        }
         MirInstr::Index {
             base,
             index,
@@ -2048,7 +2066,9 @@ fn retained_operands(
         let places = cursor.visit(instruction);
         let (
             Some(places),
-            MirInstr::Call { args, spread, .. } | MirInstr::MethodCall { args, spread, .. },
+            MirInstr::Call { args, spread, .. }
+            | MirInstr::MethodCall { args, spread, .. }
+            | MirInstr::CallParam { args, spread, .. },
         ) = (places, instruction)
         else {
             continue;
@@ -2073,9 +2093,9 @@ fn forward_operands(block: &mut MirBlock, forwards: &HashMap<u32, Reg>) {
     });
     for instruction in &mut block.instrs {
         let operands: Vec<&mut Reg> = match instruction {
-            MirInstr::Call { args, .. } | MirInstr::MethodCall { args, .. } => {
-                args.iter_mut().collect()
-            }
+            MirInstr::Call { args, .. }
+            | MirInstr::MethodCall { args, .. }
+            | MirInstr::CallParam { args, .. } => args.iter_mut().collect(),
             _ => Vec::new(),
         };
         for operand in operands {

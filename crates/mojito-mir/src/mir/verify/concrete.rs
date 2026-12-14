@@ -446,6 +446,15 @@ fn concrete_instruction(
                 .as_ref()
                 .map_or_else(String::new, |resolved| format!(" of `{resolved}`"))
         )),
+        // An instance's witnesses fold: upstream's elaborator makes each
+        // `kgen.call_param` of a `#kgen.get_witness` the `kgen.call` of the
+        // member the conformance records.
+        MirInstr::CallParam { callee, .. } => errors.push(format!(
+            "{head} keeps the witness call of `{}` through `{}` at `{}`, which elaboration names as the call of its member",
+            callee.method(),
+            callee.trait_name,
+            callee.ty
+        )),
         // Upstream's subscript is the `kgen.call` of its accessor, the
         // receiver its operand 0.
         MirInstr::Index { call: Some(_), .. }

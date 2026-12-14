@@ -368,6 +368,11 @@ fn in_place_initializer<'a>(
                 reference_result: None,
                 ..
             }
+            | MirInstr::CallParam {
+                raises: None,
+                reference_result: None,
+                ..
+            }
             | MirInstr::UseVar { .. }
     );
     let between_clear = block.instrs[at + 1..index].iter().all(|instr| {

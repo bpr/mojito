@@ -174,6 +174,11 @@ impl Walk<'_> {
                 dest,
                 result_adapter: Some(adapter),
                 ..
+            }
+            | MirInstr::CallParam {
+                dest,
+                result_adapter: Some(adapter),
+                ..
             } if adapter.constructor.is_some() => self.named(
                 self.function.reg_types.get(&dest.0),
                 adapter.constructor.as_deref().unwrap_or_default(),
@@ -185,6 +190,11 @@ impl Walk<'_> {
             },
             MirInstr::MakeVariant { value, .. } => self.register(*value),
             MirInstr::MethodCall {
+                dest,
+                result_adapter: Some(_),
+                ..
+            }
+            | MirInstr::CallParam {
                 dest,
                 result_adapter: Some(_),
                 ..

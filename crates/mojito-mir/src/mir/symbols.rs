@@ -261,6 +261,17 @@ pub fn replace_symbol_uses(block: &mut MirBlock, replace: &mut dyn FnMut(&mut Sy
                     .filter_map(|adapter| adapter.constructor.as_mut())
                     .for_each(&mut *replace);
             }
+            MirInstr::CallParam {
+                callee,
+                result_adapter,
+                ..
+            } => {
+                replace(&mut callee.requirement);
+                result_adapter
+                    .iter_mut()
+                    .filter_map(|adapter| adapter.constructor.as_mut())
+                    .for_each(&mut *replace);
+            }
             MirInstr::Index {
                 call: Some(call), ..
             }

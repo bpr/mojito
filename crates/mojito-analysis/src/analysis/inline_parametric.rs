@@ -845,6 +845,11 @@ fn retype_reference_results(block: &mut MirBlock, returned: &[Reg], ty: &Ty) {
                 dest,
                 reference_result: Some(result),
                 ..
+            }
+            | MirInstr::CallParam {
+                dest,
+                reference_result: Some(result),
+                ..
             } if returned.contains(dest) => **result = reference.clone(),
             _ => {}
         }
@@ -1193,7 +1198,7 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
         for region in instruction_regions_mut(instruction) {
             fold_witnesses(region, function, declarations);
         }
-        if let MirInstr::MethodCall { recv, .. } = instruction
+        if let MirInstr::MethodCall { recv, .. } | MirInstr::CallParam { recv, .. } = instruction
             && function
                 .reg_types
                 .get(&recv.0)
@@ -1227,119 +1232,133 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
         let Some(declaration) = declarations.function(&member) else {
             continue;
         };
-        match instruction {
-            // An iteration step copies its element out of a reference
-            // the member returns: one that returns the element itself
-            // needs no adapter. The destination keeps the element's
-            // value type either way.
-            MirInstr::MethodCall {
-                resolved,
-                reference_result: None,
-                result_adapter: result_adapter @ Some(_),
+        // A witness call folds as the call of its requirement: one the
+        // fold leaves naming the requirement stays the witness call.
+        let witness_call = mojito_mir::mir::witness_method_call(instruction)
+            .map(|method_call| std::mem::replace(instruction, method_call));
+        fold_witness(instruction, &member, declaration);
+        if let Some(witness_call) = witness_call
+            && matches!(instruction, MirInstr::MethodCall { resolved: Some(target), .. }
+                if mojito_symbol::symbol::is_trait_dispatch_symbol(target))
+        {
+            *instruction = witness_call;
+        }
+    }
+}
+
+/// Name `member`, declared by `declaration`, the witness of the
+/// requirement `instruction` calls through a bound, where the call's
+/// result and compile-time arguments bind it ([`fold_witnesses`]).
+fn fold_witness(instruction: &mut MirInstr, member: &str, declaration: &MirFunctionDeclaration) {
+    match instruction {
+        // An iteration step copies its element out of a reference
+        // the member returns: one that returns the element itself
+        // needs no adapter. The destination keeps the element's
+        // value type either way.
+        MirInstr::MethodCall {
+            resolved,
+            reference_result: None,
+            result_adapter: result_adapter @ Some(_),
+            receiver_convention,
+            param_decls,
+            param_arg_regs,
+            instantiated_args,
+            ..
+        } if result_adapter
+            .as_ref()
+            .is_some_and(|adapter| adapter.kind == CheckedResultAdapter::CopyIteratorReference)
+            && declaration.argument_view().len() == ParamDecl::argument_view(param_decls).len()
+            && let Some(arguments) =
+                witness_instantiation(param_decls, &declaration.param_decls, instantiated_args) =>
+        {
+            *resolved = Some(SymbolRef::new(member));
+            *instantiated_args = arguments;
+            mojito_mir::mir::witness_arguments(
+                param_decls,
+                &declaration.param_decls,
+                param_arg_regs,
+            );
+            param_decls.clone_from(&declaration.param_decls);
+            if !declaration.returns_reference {
+                *result_adapter = None;
+            }
+            if receiver_convention.is_none() {
+                *receiver_convention = declaration.receiver_convention;
+            }
+        }
+        MirInstr::MethodCall {
+            resolved,
+            reference_result,
+            result_adapter: None,
+            param_decls,
+            param_arg_regs,
+            instantiated_args,
+            ..
+        } if declaration.returns_reference == reference_result.is_some()
+            && declaration.argument_view().len() == ParamDecl::argument_view(param_decls).len()
+            && let Some(arguments) =
+                witness_instantiation(param_decls, &declaration.param_decls, instantiated_args) =>
+        {
+            *resolved = Some(SymbolRef::new(member));
+            *instantiated_args = arguments;
+            mojito_mir::mir::witness_arguments(
+                param_decls,
+                &declaration.param_decls,
+                param_arg_regs,
+            );
+            param_decls.clone_from(&declaration.param_decls);
+        }
+        // An operator through a bound is its member's call once
+        // the receiver is a struct, as a struct operator is.
+        MirInstr::BinOp {
+            op,
+            dest,
+            a,
+            b,
+            raises,
+            ..
+        } if declaration.argument_binders().next().is_none()
+            && let Some(method) = operator_method(*op) =>
+        {
+            let mut call = dunder_method_call(
+                *dest,
+                *a,
+                method,
+                Some(SymbolRef::new(member)),
+                raises.take(),
+                vec![*b],
+            );
+            if let MirInstr::MethodCall {
                 receiver_convention,
-                param_decls,
-                param_arg_regs,
-                instantiated_args,
                 ..
-            } if result_adapter.as_ref().is_some_and(|adapter| {
-                adapter.kind == CheckedResultAdapter::CopyIteratorReference
-            }) && declaration.argument_view().len()
-                == ParamDecl::argument_view(param_decls).len()
-                && let Some(arguments) = witness_instantiation(
-                    param_decls,
-                    &declaration.param_decls,
-                    instantiated_args,
-                ) =>
-            {
-                *resolved = Some(SymbolRef::new(member));
-                *instantiated_args = arguments;
-                mojito_mir::mir::witness_arguments(
-                    param_decls,
-                    &declaration.param_decls,
-                    param_arg_regs,
-                );
-                param_decls.clone_from(&declaration.param_decls);
-                if !declaration.returns_reference {
-                    *result_adapter = None;
-                }
-                if receiver_convention.is_none() {
-                    *receiver_convention = declaration.receiver_convention;
-                }
             }
-            MirInstr::MethodCall {
-                resolved,
-                reference_result,
-                result_adapter: None,
-                param_decls,
-                param_arg_regs,
-                instantiated_args,
+            | MirInstr::CallParam {
+                receiver_convention,
                 ..
-            } if declaration.returns_reference == reference_result.is_some()
+            } = &mut call
+            {
+                *receiver_convention = declaration.receiver_convention;
+            }
+            *instruction = call;
+        }
+        MirInstr::BinOp { resolved, .. } if declaration.argument_binders().next().is_none() => {
+            *resolved = Some(SymbolRef::new(member));
+        }
+        instruction => {
+            // The call's application keeps one argument per binder
+            // of the witness it now names.
+            if let Some(call) = instruction_subscript_call_mut(instruction)
                 && declaration.argument_view().len()
-                    == ParamDecl::argument_view(param_decls).len()
-                && let Some(arguments) = witness_instantiation(
-                    param_decls,
-                    &declaration.param_decls,
-                    instantiated_args,
-                ) =>
+                    == ParamDecl::argument_view(&call.param_decls).len()
+                && declaration.param_decls.len() == call.instantiated_args.len()
             {
-                *resolved = Some(SymbolRef::new(member));
-                *instantiated_args = arguments;
+                call.target = SymbolRef::new(member);
                 mojito_mir::mir::witness_arguments(
-                    param_decls,
+                    &call.param_decls,
                     &declaration.param_decls,
-                    param_arg_regs,
+                    &mut call.param_arg_regs,
                 );
-                param_decls.clone_from(&declaration.param_decls);
-            }
-            // An operator through a bound is its member's call once
-            // the receiver is a struct, as a struct operator is.
-            MirInstr::BinOp {
-                op,
-                dest,
-                a,
-                b,
-                raises,
-                ..
-            } if declaration.argument_binders().next().is_none()
-                && let Some(method) = operator_method(*op) =>
-            {
-                let mut call = dunder_method_call(
-                    *dest,
-                    *a,
-                    method,
-                    Some(SymbolRef::new(member)),
-                    raises.take(),
-                    vec![*b],
-                );
-                if let MirInstr::MethodCall {
-                    receiver_convention,
-                    ..
-                } = &mut call
-                {
-                    *receiver_convention = declaration.receiver_convention;
-                }
-                *instruction = call;
-            }
-            MirInstr::BinOp { resolved, .. } if declaration.argument_binders().next().is_none() => {
-                *resolved = Some(SymbolRef::new(member));
-            }
-            instruction => {
-                // The call's application keeps one argument per binder
-                // of the witness it now names.
-                if let Some(call) = instruction_subscript_call_mut(instruction)
-                    && declaration.argument_view().len()
-                        == ParamDecl::argument_view(&call.param_decls).len()
-                    && declaration.param_decls.len() == call.instantiated_args.len()
-                {
-                    call.target = SymbolRef::new(member);
-                    mojito_mir::mir::witness_arguments(
-                        &call.param_decls,
-                        &declaration.param_decls,
-                        &mut call.param_arg_regs,
-                    );
-                    call.param_decls.clone_from(&declaration.param_decls);
-                }
+                call.param_decls.clone_from(&declaration.param_decls);
             }
         }
     }
@@ -1404,7 +1423,7 @@ fn adopt_callee_binders(block: &mut MirBlock, function: &MirFunction) {
                 .reg_types
                 .get(&callee.0)
                 .filter(|ty| matches!(ty.kind(), TyKind::GenericFunc(_))),
-            MirInstr::MethodCall { recv, .. } => {
+            MirInstr::MethodCall { recv, .. } | MirInstr::CallParam { recv, .. } => {
                 mojito_mir::mir::bound_call_contract(instruction, &function.reg_types)
                     .and_then(|_| function.reg_types.get(&recv.0))
                     .map(mojito_mir::mir::receiver_value_ty)
@@ -1421,6 +1440,11 @@ fn adopt_callee_binders(block: &mut MirBlock, function: &MirFunction) {
             ..
         }
         | MirInstr::MethodCall {
+            param_decls,
+            param_arg_regs,
+            ..
+        }
+        | MirInstr::CallParam {
             param_decls,
             param_arg_regs,
             ..
@@ -1537,6 +1561,7 @@ fn witness_of(
             resolved: Some(target),
             ..
         } => target,
+        MirInstr::CallParam { callee, .. } => &callee.requirement,
         instruction => &instruction_subscript_call(instruction)?.target,
     };
     if !mojito_symbol::symbol::is_trait_dispatch_symbol(requirement) {

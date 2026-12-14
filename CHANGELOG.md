@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A method call through a trait bound stayed a `call.method` of its
+  `__trait_dispatch.…` symbol, carried in the dialect as the gap op
+  `mojito.call_method`, where upstream calls the requirement's witness.
+  MIR now emits it as `call.param` over a `get_witness` of the receiver's
+  type, the bound's trait, and the requirement, as upstream's
+  `kgen.call_param` over `#kgen.get_witness`; the dialect gains both, and
+  MIR text 1.277 upgrades an older artifact's dispatch calls as it loads.
+  Only a `def(...)` bound's `__call__` and a dispatch symbol no bound
+  declares stay `call.method` (R3087).
+
 - `rebind` was a checker builtin, erased to its operand before the check,
   where the pin declares two library overloads. `std/builtin/rebind.mojo`
   now declares the pin's by-value overload over `TrivialRegisterPassable`

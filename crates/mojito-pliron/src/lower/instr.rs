@@ -526,6 +526,7 @@ impl FnLowering<'_> {
             | MirInstr::ConstructType { .. }
             | MirInstr::ScalarCast { .. }
             | MirInstr::MethodCall { .. }
+            | MirInstr::CallParam { .. }
             | MirInstr::PointerStorageTake { .. }
             | MirInstr::PointerStorageDestroy { .. }
             | MirInstr::Index { .. }

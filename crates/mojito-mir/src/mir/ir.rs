@@ -452,7 +452,8 @@ pub fn instruction_param_args_mut(instruction: &mut MirInstr) -> Vec<&mut MirPar
         MirInstr::ConstructTypeParam { element, .. } => element.iter_mut().collect(),
         MirInstr::Call { param_arg_regs, .. }
         | MirInstr::CallIndirect { param_arg_regs, .. }
-        | MirInstr::MethodCall { param_arg_regs, .. } => param_arg_regs.iter_mut().collect(),
+        | MirInstr::MethodCall { param_arg_regs, .. }
+        | MirInstr::CallParam { param_arg_regs, .. } => param_arg_regs.iter_mut().collect(),
         MirInstr::Index { call, .. } | MirInstr::MultiIndex { call, .. } => call
             .iter_mut()
             .flat_map(|call| call.param_arg_regs.iter_mut())
@@ -742,6 +743,9 @@ pub fn capture_accesses(instruction: &MirInstr) -> &[MirCaptureAccess] {
         }
         | MirInstr::MethodCall {
             capture_accesses, ..
+        }
+        | MirInstr::CallParam {
+            capture_accesses, ..
         } => capture_accesses,
         MirInstr::Index {
             call: Some(call), ..
@@ -976,6 +980,14 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             param_arg_regs_mut(param_arg_regs, &mut out);
         }
         MirInstr::MethodCall {
+            dest,
+            recv,
+            raises,
+            args,
+            param_arg_regs,
+            ..
+        }
+        | MirInstr::CallParam {
             dest,
             recv,
             raises,
@@ -1422,6 +1434,9 @@ fn capture_accesses_mut(instruction: &mut MirInstr) -> &mut [MirCaptureAccess] {
             capture_accesses, ..
         }
         | MirInstr::MethodCall {
+            capture_accesses, ..
+        }
+        | MirInstr::CallParam {
             capture_accesses, ..
         } => capture_accesses,
         MirInstr::Index {
@@ -2658,6 +2673,40 @@ pub enum MirInstr {
         /// differs from what the receiver's type spells.
         refined_bound: Option<Box<MirRefinedBound>>,
     },
+    /// A call through a trait bound: the requirement its bound's
+    /// conformance answers, called on `recv`, as upstream's
+    /// `kgen.call_param` calls `#kgen.get_witness<T, @Trait, "name">`.
+    /// The callee is the witness alone ([`MirWitness`]); the operands,
+    /// conventions, and compile-time arguments are a method call's, bound
+    /// by the requirement's signature. Where the witness's type value
+    /// closes at a struct, the inliner or the elaborator folds the call to
+    /// the `call` of the member its conformance records.
+    CallParam {
+        dest: Reg,
+        callee: Box<MirWitness>,
+        recv: Reg,
+        /// The requirement's error contract.
+        raises: Option<Raises>,
+        /// Like `MethodCall::reference_result`.
+        reference_result: Option<Box<mojito_types::origin::RefTy>>,
+        /// Like `MethodCall::result_adapter`.
+        result_adapter: Option<Box<MirResultAdapter>>,
+        args: Vec<Reg>,
+        /// Like `MethodCall::recv_writes`.
+        recv_writes: bool,
+        /// Like `MethodCall::receiver_convention`.
+        receiver_convention: Option<mojito_ast::ast::ArgConvention>,
+        capture_accesses: Vec<MirCaptureAccess>,
+        /// Like `MethodCall::param_arg_regs`.
+        param_arg_regs: Vec<MirParamArg>,
+        /// The requirement's whole declared list, origin binders in place.
+        param_decls: Vec<ParamDecl>,
+        /// The requirement's own compile-time arguments the checker
+        /// solved, over the argument view of `param_decls`.
+        instantiated_args: Vec<TyArg>,
+        /// Like `MethodCall::spread`.
+        spread: Option<usize>,
+    },
     /// Move an initialized element from compiler-private `Pointer`
     /// collection storage. The source slot becomes uninitialized, so subsequent
     /// reads/takes/destroys are invalid until an explicit store initializes it.
@@ -3341,7 +3390,11 @@ impl MirInstr {
         addresses: &'a crate::mir::OperandAddresses,
     ) -> Option<&'a MirPlace> {
         match self {
-            Self::MethodCall { recv, .. } if self.deinit_receiver() => addresses.made(*recv),
+            Self::MethodCall { recv, .. } | Self::CallParam { recv, .. }
+                if self.deinit_receiver() =>
+            {
+                addresses.made(*recv)
+            }
             Self::Call { func, args, .. } if addresses.deinit_receiver(&func.0) => {
                 addresses.made(*args.first()?)
             }
@@ -3358,7 +3411,11 @@ impl MirInstr {
         declarations: &crate::mir::MirDeclarations,
     ) -> Option<Reg> {
         match self {
-            Self::MethodCall { recv, .. } if self.deinit_receiver() => Some(*recv),
+            Self::MethodCall { recv, .. } | Self::CallParam { recv, .. }
+                if self.deinit_receiver() =>
+            {
+                Some(*recv)
+            }
             Self::Call { func, args, .. } => declarations
                 .function(&func.0)
                 .filter(|declaration| {
@@ -3387,6 +3444,19 @@ impl MirInstr {
         }
     }
 
+    /// The method a `call.method` names and the symbol it selected, or a
+    /// `call.param`'s requirement name and dispatch symbol; `None` for any
+    /// other instruction.
+    pub fn method_selection(&self) -> Option<(&str, Option<&SymbolRef>)> {
+        match self {
+            Self::MethodCall {
+                method, resolved, ..
+            } => Some((method, resolved.as_ref())),
+            Self::CallParam { callee, .. } => Some((callee.method(), Some(&callee.requirement))),
+            _ => None,
+        }
+    }
+
     /// Whether this instruction is call-shaped: a call, a method call, a
     /// subscript, or a type parameter's construction, the instructions
     /// that bind operands to a callee's parameters.
@@ -3396,6 +3466,7 @@ impl MirInstr {
             Self::Call { .. }
                 | Self::CallIndirect { .. }
                 | Self::MethodCall { .. }
+                | Self::CallParam { .. }
                 | Self::Index { .. }
                 | Self::MultiIndex { .. }
                 | Self::MultiSet { .. }
@@ -3410,6 +3481,9 @@ impl MirInstr {
         matches!(
             self,
             Self::MethodCall {
+                receiver_convention: Some(mojito_ast::ast::ArgConvention::Deinit),
+                ..
+            } | Self::CallParam {
                 receiver_convention: Some(mojito_ast::ast::ArgConvention::Deinit),
                 ..
             }
@@ -3440,6 +3514,7 @@ impl MirInstr {
             Self::Call { raises, .. }
             | Self::CallIndirect { raises, .. }
             | Self::MethodCall { raises, .. }
+            | Self::CallParam { raises, .. }
             | Self::UnOp { raises, .. }
             | Self::BinOp { raises, .. } => raises.as_ref(),
             Self::Index { call, .. } | Self::MultiIndex { call, .. } => {
@@ -3456,6 +3531,7 @@ impl MirInstr {
             Self::Call { raises, .. }
             | Self::CallIndirect { raises, .. }
             | Self::MethodCall { raises, .. }
+            | Self::CallParam { raises, .. }
             | Self::UnOp { raises, .. }
             | Self::BinOp { raises, .. } => raises.as_mut(),
             Self::Index { call, .. } | Self::MultiIndex { call, .. } => {
@@ -3571,6 +3647,7 @@ impl MirInstr {
             | Self::Call { .. }
             | Self::CallIndirect { .. }
             | Self::MethodCall { .. }
+            | Self::CallParam { .. }
             | Self::PointerStorageTake { .. }
             | Self::PointerStorageDestroy { .. }
             | Self::Index { .. }
@@ -4127,6 +4204,40 @@ impl MirRefinedBound {
     pub fn boxed(traits: Vec<String>) -> Box<Self> {
         Box::new(Self { traits })
     }
+}
+
+/// The callee of a [`MirInstr::CallParam`]: upstream's
+/// `#kgen.get_witness<T, @Trait, "name">`, the entry `requirement` of the
+/// table recording `ty`'s conformance to `trait_name`.
+///
+/// `ty` is the receiver's type through any reference, a type parameter, an
+/// associated projection, or a pack element while the call is generic;
+/// `trait_name` is the trait that declares the requirement, the bound the
+/// call was selected through or a trait it refines; and `requirement` is
+/// the requirement's dispatch symbol (`__trait_dispatch.name$ov$…`), which
+/// names it among the trait's overloads as upstream's witness name does.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MirWitness {
+    pub ty: Ty,
+    pub trait_name: String,
+    pub requirement: SymbolRef,
+}
+
+impl MirWitness {
+    /// The requirement's source name ([`requirement_method`]).
+    pub fn method(&self) -> &str {
+        requirement_method(&self.requirement)
+    }
+}
+
+/// The source name of the requirement the dispatch symbol `requirement`
+/// names: its method part without the overload suffix.
+pub fn requirement_method(requirement: &str) -> &str {
+    mojito_symbol::symbol::split_method_symbol(requirement)
+        .map_or(requirement, |(_, method)| method)
+        .split(mojito_symbol::symbol::OV_SEP)
+        .next()
+        .unwrap_or_default()
 }
 
 /// The adaptation a [`MirInstr::MethodCall`] applies to its concrete result.

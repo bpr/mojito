@@ -22,11 +22,12 @@
 //! rest of the constant family the `kgen` op of its name or its `mojito`
 //! gap ([`crate::kgen::constant`], [`crate::mojito::constant`]).
 //!
-//! A call is a `kgen.call`, a `kgen.call_indirect`, or a
-//! `mojito.call_method` ([`crate::kgen::call`]), its results its raise
-//! flag, when it raises, and its value. A `kgen.call`'s callee is typed by
-//! the callee's declared signature, the program's own declaration or its
-//! package's, built once per callee.
+//! A call is a `kgen.call`, a `kgen.call_indirect`, a `kgen.call_param`,
+//! or a `mojito.call_method` ([`crate::kgen::call`]), its results its
+//! raise flag, when it raises, and its value. A `kgen.call`'s callee is
+//! typed by the callee's declared signature, the program's own
+//! declaration or its package's, and a `kgen.call_param`'s witness by its
+//! requirement's, each built once.
 //!
 //! A memory instruction is its `pop` or `kgen` op ([`crate::pop::memory`],
 //! [`crate::kgen::memory`]); a pointer conversion is `lit.ref_to_pointer`
@@ -114,7 +115,7 @@ use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::{
     Const, ErrorSlot, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction, MirInstr,
-    MirProgram, MirTerm, Raises, Reg,
+    MirProgram, MirTerm, MirWitness, Raises, Reg,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::CallableEnvironment;
@@ -134,7 +135,7 @@ use crate::inventory::instruction_refusal;
 use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
 };
-use crate::kgen::call::{CallIndirectOp, CallOp, FuncSymbolAttr};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, GetWitnessAttr};
 use crate::kgen::comptime::{ParamAssertOp, RebindOp, import_assertion};
 use crate::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, import_const, import_constant,
@@ -153,12 +154,12 @@ use crate::lit::ops::{
 };
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::import_struct;
-use crate::lit::traits::import_trait;
+use crate::lit::traits::{import_trait, requirement_declaration};
 use crate::location::{Locate, arguments_location, span_location};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
-    CallAttr, CallIndirectAttr, CallMethodOp, MethodCallAttr, OptionalBound, OptionalConvention,
-    PayloadResultAdapter, import_param_args, import_spread, optional_name,
+    CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
+    OptionalConvention, PayloadResultAdapter, import_param_args, import_spread, optional_name,
 };
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::construct::{
@@ -414,6 +415,33 @@ impl Callees<'_> {
         };
         let signature = import_declaration(ctx, declaration)?.0.func_type_generator;
         self.signatures.insert(symbol.to_string(), signature);
+        Ok(signature)
+    }
+
+    /// The `!kgen.generator` the requirement `witness` names signs, as its
+    /// trait's `lit.fn` does; a requirement no trait declares is refused
+    /// by name.
+    fn witness_signature(
+        &mut self,
+        ctx: &Context,
+        caller: &str,
+        witness: &MirWitness,
+    ) -> Result<TypeHandle> {
+        let key = format!("{}::{}", witness.trait_name, witness.requirement);
+        if let Some(signature) = self.signatures.get(&key) {
+            return Ok(*signature);
+        }
+        let Some(requirement) = self.declarations.witness_requirement(witness) else {
+            return input_err_noloc!(
+                "`{caller}` calls `{}` through `{}`, which declares no such requirement",
+                witness.requirement,
+                witness.trait_name
+            );
+        };
+        let signature = import_declaration(ctx, &requirement_declaration(requirement))?
+            .0
+            .func_type_generator;
+        self.signatures.insert(key, signature);
         Ok(signature)
     }
 }
@@ -729,7 +757,10 @@ fn import_instruction(
             }
             (op, results)
         }
-        MirInstr::Call { .. } | MirInstr::CallIndirect { .. } | MirInstr::MethodCall { .. } => {
+        MirInstr::Call { .. }
+        | MirInstr::CallIndirect { .. }
+        | MirInstr::MethodCall { .. }
+        | MirInstr::CallParam { .. } => {
             return import_call(ctx, body, instruction);
         }
         MirInstr::Const { .. }
@@ -1822,6 +1853,62 @@ fn import_call(
                 Some(*dest),
             )?;
             let op = CallIndirectOp::new(ctx, gap, operands, types).get_operation();
+            (op, results)
+        }
+        MirInstr::CallParam {
+            dest,
+            callee,
+            recv,
+            raises,
+            reference_result,
+            result_adapter,
+            args,
+            recv_writes,
+            receiver_convention,
+            capture_accesses,
+            param_arg_regs,
+            param_decls,
+            instantiated_args,
+            spread,
+        } => {
+            body.refuse_captures(capture_accesses)?;
+            if let Some(reference) = reference_result {
+                let expected = Ty::new(TyKind::Ref((**reference).clone()));
+                if body.function.reg_types.get(&dest.0) != Some(&expected) {
+                    return input_err_noloc!(
+                        "`{}`'s witness call of `{}` returns a reference other than %r{}'s type",
+                        body.name,
+                        callee.requirement,
+                        dest.0
+                    );
+                }
+            }
+            let witness = GetWitnessAttr {
+                type_value: import_type(ctx, &callee.ty)?,
+                trait_symbol: callee.trait_name.clone(),
+                witness_name: callee.requirement.to_string(),
+                signature: body.callees.witness_signature(ctx, body.name, callee)?,
+            };
+            let (param_args, registers) = import_param_args(ctx, param_arg_regs)?;
+            let gap = CallParamAttr {
+                refresult: reference_result.is_some(),
+                result_adapter: PayloadResultAdapter::import(result_adapter.as_deref()),
+                recv_writes: *recv_writes,
+                receiver_convention: OptionalConvention::import(*receiver_convention),
+                param_decls: import_generator(ctx, param_decls, NoneType::get(ctx).into())?,
+                instantiated_args: import_ty_args(ctx, instantiated_args)?,
+                spread: import_spread(*spread)?,
+                param_args,
+            };
+            let (operands, types, results) = body.call_values(
+                ctx,
+                &[*recv],
+                args,
+                raises.as_ref(),
+                &registers,
+                Some(*dest),
+            )?;
+            let op = CallParamOp::new(ctx, witness, gap, operands, types).get_operation();
             (op, results)
         }
         MirInstr::MethodCall {

@@ -2,15 +2,17 @@
 //! and `mojito.call_method`, the method call upstream has no op for.
 //!
 //! [`CallAttr`] rides on a `kgen.call`, [`CallIndirectAttr`] on a
-//! `kgen.call_indirect`, and [`MethodCallAttr`] on a `mojito.call_method`
-//! ([`crate::kgen::call`] lays out their operands). Each holds the call's
-//! compile-time arguments as [`PayloadParamArg`]s, none holding a run-time
-//! register.
+//! `kgen.call_indirect`, [`CallParamAttr`] on a `kgen.call_param`, and
+//! [`MethodCallAttr`] on a `mojito.call_method` ([`crate::kgen::call`]
+//! lays out their operands). Each holds the call's compile-time arguments
+//! as [`PayloadParamArg`]s, none holding a run-time register.
 //!
 //! Upstream calls a declared method by its symbol (`kgen.call`, the
 //! receiver first) and a requirement through a trait bound with
-//! `kgen.call_param` over `#kgen.get_witness`; MIR keeps both as
-//! `call.method`, so the dialect does too.
+//! `kgen.call_param` over `#kgen.get_witness`, as MIR's `call` and
+//! `call.param` do. What MIR keeps as `call.method` (a `def(...)` bound's
+//! `__call__`, and a call of a dispatch symbol no bound declares) the
+//! dialect carries as `mojito.call_method`.
 
 use pliron::builtin::op_interfaces::NRegionsInterface;
 use pliron::common_traits::Verify;
@@ -49,6 +51,11 @@ pliron::dict_key!(
     /// The key of a `kgen.call_indirect`'s [`CallIndirectAttr`].
     ATTR_KEY_MOJITO_CALL_INDIRECT,
     "mojito_call_indirect"
+);
+pliron::dict_key!(
+    /// The key of a `kgen.call_param`'s [`CallParamAttr`].
+    ATTR_KEY_MOJITO_CALL_PARAM,
+    "mojito_call_param"
 );
 pliron::dict_key!(
     /// The key of a `mojito.call_method`'s [`MethodCallAttr`].
@@ -101,6 +108,33 @@ pub struct CallIndirectAttr {
     pub param_decls: TypeHandle,
     pub instantiated_args: Vec<PayloadTyArg>,
     pub instantiated_contract: OptionalType,
+    pub spread: OptionalNumber,
+    pub param_args: Vec<PayloadParamArg>,
+}
+
+/// `mojito.call_param<…>`: what a `kgen.call_param` keeps beyond its
+/// witness and operands.
+///
+/// - `refresult`, `result_adapter`, `recv_writes`, and
+///   `receiver_convention`, as a [`MethodCallAttr`]'s.
+/// - `param_decls` (a `!kgen.generator` over `kgen.none`, the
+///   requirement's), `instantiated_args`, `spread`, and `param_args`, as a
+///   call's.
+#[pliron_attr(
+    name = "mojito.call_param",
+    format = "`<` $refresult `, ` $result_adapter `, ` $recv_writes `, ` $receiver_convention `, ` $param_decls `, [` vec($instantiated_args, CharSpace(`,`)) `], ` $spread `, [` vec($param_args, CharSpace(`,`)) `]>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct CallParamAttr {
+    pub refresult: bool,
+    pub result_adapter: PayloadResultAdapter,
+    pub recv_writes: bool,
+    pub receiver_convention: OptionalConvention,
+    pub param_decls: TypeHandle,
+    pub instantiated_args: Vec<PayloadTyArg>,
     pub spread: OptionalNumber,
     pub param_args: Vec<PayloadParamArg>,
 }

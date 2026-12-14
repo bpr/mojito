@@ -194,7 +194,7 @@ pub fn call_operands(instruction: &MirInstr) -> Vec<CallOperand> {
             operands.push(CallOperand::new(*callee, OperandSlot::Callee));
             push_positional(&mut operands, args.iter().copied());
         }
-        MirInstr::MethodCall { recv, args, .. } => {
+        MirInstr::MethodCall { recv, args, .. } | MirInstr::CallParam { recv, args, .. } => {
             operands.push(CallOperand::new(*recv, OperandSlot::Receiver));
             push_positional(&mut operands, args.iter().copied());
         }

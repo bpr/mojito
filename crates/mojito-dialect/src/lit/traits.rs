@@ -360,7 +360,7 @@ pub fn export_trait(
 /// The function declaration whose signature stands for `requirement`: a
 /// method, its dispatch symbol its name, with none of the facts a
 /// requirement does not keep.
-fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclaration {
+pub(crate) fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclaration {
     let mut declaration = FunctionDeclaration {
         lowered_name: requirement.dispatch.clone(),
         param_names: requirement.param_names.clone(),

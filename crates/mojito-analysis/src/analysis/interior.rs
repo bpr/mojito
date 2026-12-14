@@ -127,7 +127,7 @@ pub(super) fn transfer_interior_instruction(
         MirInstr::DropVar { var, .. } | MirInstr::ConsumeVar { var } => {
             remove_active_interior_reference(state, *var);
         }
-        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
+        MirInstr::MethodCall { .. } | MirInstr::CallParam { .. } | MirInstr::Call { .. } => {
             if let Some(var) = instr.consumed_receiver_slot(addresses) {
                 remove_active_interior_reference(state, var);
             }
@@ -459,7 +459,7 @@ pub(super) fn interior_reference_uses(
         // `deinit`-receiver call consuming a part of its receiver reads it,
         // as upstream's `checkConsume` checks the interior origins reachable
         // through a consumed operand.
-        MirInstr::MethodCall { dest, recv, .. } => {
+        MirInstr::MethodCall { dest, recv, .. } | MirInstr::CallParam { dest, recv, .. } => {
             if let Some(place) = instr
                 .consumed_receiver(addresses)
                 .filter(|place| !place.is_whole_root())

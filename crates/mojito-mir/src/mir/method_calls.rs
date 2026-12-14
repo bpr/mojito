@@ -19,24 +19,90 @@
 //! holds. A result adapter, which copies the element out of the reference a
 //! `__next__` returns, is that reference's read and copy after the call.
 //!
-//! A call through a trait bound, of a dispatch symbol no generator
-//! defines, a `def(...)` bound's `__call__`, and an unresolved call stay
-//! `call.method`s.
+//! A call through a trait bound becomes the `call.param` of its witness
+//! ([`MirInstr::CallParam`]), as upstream's is a `kgen.call_param` of
+//! `#kgen.get_witness`: the requirement the trait it was selected through
+//! declares, looked up in the receiver type's conformance. A call of a
+//! dispatch symbol no bound declares, a `def(...)` bound's `__call__`, and
+//! an unresolved call stay `call.method`s.
 
 use crate::mir::{
-    FuncRef, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, instruction_regions_mut,
-    passes_receiver,
+    FuncRef, MirBlock, MirDeclarations, MirFunction, MirInstr, MirWitness, Reg,
+    instruction_regions_mut, passes_receiver, receiver_value_ty,
 };
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
 
-/// Rewrite every `call.method` of `function`, regions included, that
-/// resolves to a declared method taking its receiver into the `call` of
-/// that method, its receiver operand 0.
+/// Name every resolved `call.method` of `function` as a direct call.
+///
+/// One resolving to a declared method taking its receiver, regions
+/// included, becomes the `call` of that method, its receiver operand 0,
+/// and one through a trait bound the `call.param` of its witness
+/// ([`call_witnesses`]).
 pub fn call_resolved_methods(function: &mut MirFunction, declarations: &MirDeclarations) {
     let mut body = std::mem::take(&mut function.body);
     rewrite_block(&mut body, function, declarations);
     function.body = body;
+}
+
+/// Make every call through a trait bound the `call.param` of its witness.
+///
+/// Each `call.method` of `function`, regions included, that calls a
+/// requirement through a bound becomes one, as upstream's call through a
+/// bound is `kgen.call_param` over `#kgen.get_witness`.
+pub fn call_witnesses(function: &mut MirFunction, declarations: &MirDeclarations) {
+    fn rewrite(block: &mut MirBlock, function: &MirFunction, declarations: &MirDeclarations) {
+        for instruction in &mut block.instrs {
+            for region in instruction_regions_mut(instruction) {
+                rewrite(region, function, declarations);
+            }
+            as_witness_call(function, instruction, declarations);
+        }
+    }
+    let mut body = std::mem::take(&mut function.body);
+    rewrite(&mut body, function, declarations);
+    function.body = body;
+}
+
+/// The witness a `call.method` through a trait bound calls.
+///
+/// It names the receiver's type through any reference, the trait
+/// declaring the requirement its dispatch symbol names among the bound it
+/// was selected through (`refined_bound`) or the receiver type
+/// parameter's own bounds, and that symbol. `None` for any other instruction, a `def(...)` bound's
+/// `__call__` among them.
+#[must_use]
+pub fn method_call_witness(
+    function: &MirFunction,
+    instruction: &MirInstr,
+    declarations: &MirDeclarations,
+) -> Option<MirWitness> {
+    let MirInstr::MethodCall {
+        recv,
+        resolved: Some(dispatch),
+        refined_bound,
+        ..
+    } = instruction
+    else {
+        return None;
+    };
+    if !mojito_symbol::symbol::is_trait_dispatch_symbol(dispatch)
+        || crate::mir::bound_call_contract(instruction, &function.reg_types).is_some()
+    {
+        return None;
+    }
+    let ty = receiver_value_ty(function.reg_types.get(&recv.0)?);
+    let bounds = match (refined_bound.as_deref(), ty.kind()) {
+        (Some(bound), _) => bound.traits.as_slice(),
+        (None, TyKind::Param { bounds, .. }) => bounds.as_slice(),
+        _ => return None,
+    };
+    let (trait_name, _) = declarations.declaring_trait(bounds, dispatch)?;
+    Some(MirWitness {
+        ty: ty.clone(),
+        trait_name,
+        requirement: dispatch.clone(),
+    })
 }
 
 /// The method a `call.method` names that [`call_resolved_methods`] calls
@@ -65,6 +131,70 @@ pub fn directly_called_method<'d>(
         .filter(|declaration| passes_receiver(declaration))
 }
 
+/// The `call.method` a `call.param` is while its witness folds.
+///
+/// It is the call of the requirement's dispatch symbol, selected through
+/// the witness's trait (`refined_bound`). A pass folding a witness to its
+/// member names the member as the call's `resolved` and makes it the
+/// member's `call` ([`call_resolved_methods`]); `None` for any other
+/// instruction.
+#[must_use]
+pub fn witness_method_call(instruction: &MirInstr) -> Option<MirInstr> {
+    let MirInstr::CallParam {
+        dest,
+        callee,
+        recv,
+        raises,
+        reference_result,
+        result_adapter,
+        args,
+        recv_writes,
+        receiver_convention,
+        capture_accesses,
+        param_arg_regs,
+        param_decls,
+        instantiated_args,
+        spread,
+    } = instruction
+    else {
+        return None;
+    };
+    Some(MirInstr::MethodCall {
+        dest: *dest,
+        recv: *recv,
+        method: callee.method().to_string(),
+        resolved: Some(callee.requirement.clone()),
+        raises: raises.clone(),
+        reference_result: reference_result.clone(),
+        result_adapter: result_adapter.clone(),
+        args: args.clone(),
+        recv_writes: *recv_writes,
+        receiver_convention: *receiver_convention,
+        capture_accesses: capture_accesses.clone(),
+        param_arg_regs: param_arg_regs.clone(),
+        param_decls: param_decls.clone(),
+        instantiated_args: instantiated_args.clone(),
+        spread: *spread,
+        refined_bound: Some(crate::mir::MirRefinedBound::boxed(vec![
+            callee.trait_name.clone(),
+        ])),
+    })
+}
+
+/// Rewrite every `call.param` of `block`, regions included, into the
+/// `call.method` of its requirement ([`witness_method_call`]), for a pass
+/// that folds each witness at an instance its receiver's type names.
+pub fn witness_calls_as_method_calls(block: &mut MirBlock) {
+    for instruction in &mut block.instrs {
+        for region in instruction_regions_mut(instruction) {
+            witness_calls_as_method_calls(region);
+        }
+        if let Some(method_call) = witness_method_call(instruction) {
+            *instruction = method_call;
+        }
+    }
+}
+
 /// Rewrite the method calls of `block` and its regions. A call's postlude
 /// follows it, or, when it raises, the error region that follows it and
 /// decides whether its result is defined.
@@ -77,6 +207,7 @@ fn rewrite_block(block: &mut MirBlock, function: &mut MirFunction, declarations:
         }
         let postlude = directly_called_method(function, &instruction, declarations)
             .map_or_default(|declaration| as_call(function, &mut instruction, declaration));
+        as_witness_call(function, &mut instruction, declarations);
         let raises = instruction.raise_edge().is_some();
         instrs.push(instruction);
         instrs.append(&mut deferred);
@@ -88,6 +219,53 @@ fn rewrite_block(block: &mut MirBlock, function: &mut MirFunction, declarations:
     }
     instrs.append(&mut deferred);
     block.instrs = instrs;
+}
+
+/// Rewrite `instruction`, a `call.method` through a trait bound, into the
+/// `call.param` of its witness ([`method_call_witness`]).
+fn as_witness_call(
+    function: &MirFunction,
+    instruction: &mut MirInstr,
+    declarations: &MirDeclarations,
+) {
+    let Some(witness) = method_call_witness(function, instruction, declarations) else {
+        return;
+    };
+    let MirInstr::MethodCall {
+        dest,
+        recv,
+        raises,
+        reference_result,
+        result_adapter,
+        args,
+        recv_writes,
+        receiver_convention,
+        capture_accesses,
+        param_arg_regs,
+        param_decls,
+        instantiated_args,
+        spread,
+        ..
+    } = std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
+    else {
+        return;
+    };
+    *instruction = MirInstr::CallParam {
+        dest,
+        callee: Box::new(witness),
+        recv,
+        raises,
+        reference_result,
+        result_adapter,
+        args,
+        recv_writes,
+        receiver_convention,
+        capture_accesses,
+        param_arg_regs,
+        param_decls,
+        instantiated_args,
+        spread,
+    };
 }
 
 /// Rewrite `instruction`, a resolved `call.method`, into the `call` of its

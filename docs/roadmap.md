@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3140**.
+Next free ID: **R3142**.
 
 ## Ordered Work
 
@@ -13078,27 +13078,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on R3084.
   - Model: Opus, Not Planned.
 
-- [ ] **R3087 A method call through a trait bound stays a `call.method` of a
-  dispatch symbol, where upstream calls a witness**
-
-  Upstream's call through a bound is `kgen.call_param` over
-  `#kgen.get_witness` of the bound's conformance. MIR calls a
-  `__trait_dispatch.…` symbol with `call.method`, which the dialect
-  carries as `mojito.call_method`.
-  - Probe: 23,628 `call.method`s in 1,460 fixtures resolve to a
-    trait-dispatch symbol (`dialect_census --calls`).
-  - Probe: 9 resolved `binary`s in 5 fixtures, such as
-    `reflected_comparisons.mojo`, resolve to a
-    `__trait_dispatch.__lt__…` or `__gt__…` symbol no generator defines,
-    so the dialect carries them as the `mojito.operator_call` gap, not a
-    `kgen.call` (R3056).
-  - Lever: once every dispatch call binds its requirement, emit the
-    witness lookup and a parameter call, and give the dialect
-    `kgen.call_param` and `#kgen.get_witness`.
-  - Found while landing R3052 (2026-12-11).
-  - Depends on R3129, R3136, R3086.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3088 An indirect call binds a generic callable's parameters
   itself, where upstream binds them first**
 
@@ -13112,6 +13091,47 @@ follow-ups the landed producer stages filed come last.
   - Lever: split the binding into its own instruction, then narrow
     `CallIndirectOp`'s callee to `!kgen.func`.
   - Found while landing R3052 (2026-12-11).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3140 An operator resolved through a trait bound stays a
+  `binary`, where upstream calls the requirement's witness**
+
+  A comparison or arithmetic operator whose operand is bound by a trait
+  stays a `binary` naming a `__trait_dispatch.…` symbol as its
+  `resolved`, which the dialect carries as the `mojito.operator_call`
+  gap. Upstream emits the operator as the method call it names
+  (`emitBinOpCall`), so a bound operand's operator is a `kgen.call_param`
+  over the requirement's `#kgen.get_witness`, as a method call through a
+  bound now is (`call.param`).
+  - Probe: `above_chain` in `assets/ok/reflected_comparisons.mojo`
+    keeps `binary { op: gt, …, resolved:
+    present("__trait_dispatch.__gt__$ov$Int") }` in `mojito emit-mir`.
+  - Lever: lower a `binary` resolving to a requirement its operand's
+    bound declares as the `call.param` of its witness, the reflected
+    operand order kept (`mir::method_call_witness`), then delete
+    `mojito.operator_call`.
+  - Found while landing R3087 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3141 A call through a `def(...)` bound stays a `call.method` of
+  `__call__`, where upstream calls its `#__CALL__#` witness**
+
+  A call of a value bound by a callable trait (`def(...)` bound) keeps
+  `call.method` of `__trait_dispatch.__call__$ov$`, which the dialect
+  carries as `mojito.call_method`. Upstream calls the bound's
+  `#__CALL__#` witness through `kgen.call_param`, as it calls any
+  requirement through a bound.
+  - Probe: `assets/ok/generic_struct_initializer_callable_bound.mojo`
+    keeps 6 `call.method`s of `__trait_dispatch.__call__$ov$` in
+    `mojito emit-mir`, beside 20 `call.param`s.
+  - Lever: give a `MirWitness` the callable bound's contract as its
+    requirement (`mir::bound_call_contract`), emit the bound call as
+    `call.param`, and bind it in `verify_bound_call` and
+    `inline_parametric::fold_witnesses` from that form; then
+    `mojito.call_method` holds only unresolved calls.
+  - Found while landing R3087 (2026-12-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

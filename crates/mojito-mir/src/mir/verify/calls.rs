@@ -315,6 +315,7 @@ pub(super) fn verify_call_instruction(
                 verify_requirement_call(cx, requirement, *recv, operands.as_deref(), errors);
             }
         }
+        MirInstr::CallParam { .. } => verify_witness_call(cx, instruction, errors),
         // A spread names the collector of the method the checker selected;
         // a dispatch-resolved call has none to check it against.
         MirInstr::MethodCall {
@@ -326,6 +327,75 @@ pub(super) fn verify_call_instruction(
         )),
         MirInstr::CallIndirect { .. } => verify_indirect_call(cx, instruction, errors),
         _ => {}
+    }
+}
+
+/// A witness call binds the requirement its witness names, on a receiver
+/// of the witness's type value, as upstream's `kgen.call_param` binds the
+/// `#kgen.get_witness`'s signature.
+fn verify_witness_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
+    let prefix = cx.prefix;
+    let MirInstr::CallParam {
+        dest,
+        callee,
+        recv,
+        reference_result,
+        result_adapter,
+        args,
+        capture_accesses,
+        spread,
+        ..
+    } = instruction
+    else {
+        return;
+    };
+    verify_capture_accesses(prefix, cx.function, capture_accesses, errors);
+    if cx
+        .reg_ty(*recv)
+        .map(super::super::receiver_value_ty)
+        .is_none_or(|receiver| *receiver != callee.ty)
+    {
+        errors.push(format!(
+            "{prefix}: witness call's type value {} is not its receiver's type",
+            callee.ty
+        ));
+    }
+    if let Some(position) = spread {
+        verify_pack_spread(prefix, cx.function, *position, args, None, errors);
+    }
+    if let Some(reference) = reference_result {
+        let expected = Ty::new(TyKind::Ref((**reference).clone()));
+        if cx.function.reg_types.get(&dest.0) != Some(&expected) {
+            errors.push(format!(
+                "{prefix}: witness-call reference ABI {expected} does not match its destination type"
+            ));
+        }
+    }
+    let abstract_value_next = callee.method() == "__next__" && reference_result.is_none();
+    match result_adapter.as_deref().map(|adapter| adapter.kind) {
+        Some(mojito_checked::checked::CheckedResultAdapter::CopyIteratorReference)
+            if !abstract_value_next =>
+        {
+            errors.push(format!(
+                "{prefix}: copy-reference result adapter is not attached to a value-yielding __next__ call"
+            ));
+        }
+        None if abstract_value_next => errors.push(format!(
+            "{prefix}: abstract value-returning __next__ call lacks its copy-reference adapter"
+        )),
+        _ => {}
+    }
+    match cx.declarations.witness_requirement(callee) {
+        None => errors.push(format!(
+            "{prefix}: witness call names no requirement '{}' of trait '{}'",
+            callee.requirement, callee.trait_name
+        )),
+        Some(requirement) if spread.is_none() => {
+            let operands = crate::mir::requirement_operand_parameters(requirement, args.len())
+                .map(|parameters| bound_operands(args, &parameters));
+            verify_requirement_call(cx, requirement, *recv, operands.as_deref(), errors);
+        }
+        Some(_) => {}
     }
 }
 
@@ -1657,6 +1727,7 @@ fn verify_in_place_binding(
             MirInstr::Call { .. }
                 | MirInstr::CallIndirect { .. }
                 | MirInstr::MethodCall { .. }
+                | MirInstr::CallParam { .. }
                 | MirInstr::UnOp { .. }
                 | MirInstr::BinOp { .. }
         ) && {
@@ -1786,7 +1857,8 @@ fn placeholder_kind(argument: &TyArg) -> Option<&'static str> {
 fn verify_compile_time_arguments(prefix: &str, instruction: &MirInstr, errors: &mut Vec<String>) {
     let (MirInstr::Call { param_arg_regs, .. }
     | MirInstr::CallIndirect { param_arg_regs, .. }
-    | MirInstr::MethodCall { param_arg_regs, .. }) = instruction
+    | MirInstr::MethodCall { param_arg_regs, .. }
+    | MirInstr::CallParam { param_arg_regs, .. }) = instruction
     else {
         return;
     };

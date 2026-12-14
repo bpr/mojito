@@ -202,6 +202,11 @@ fn lower_blocks(
                 args,
                 spread: Some(position),
                 ..
+            }
+            | MirInstr::CallParam {
+                args,
+                spread: Some(position),
+                ..
             } => args.get(*position).map(|register| register.0),
             _ => None,
         })

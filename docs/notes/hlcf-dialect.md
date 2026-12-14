@@ -121,7 +121,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Trait declarations | R3078 (landed 2026-12-11) | `lit.trait_decl` and its bodiless `lit.fn` requirements (§Trait declarations). |
 | Region ops | R3049 (landed 2026-12-11) | `hlcf.if`, `hlcf.loop`, `hlcf.match`, `hlcf.comptime_if`, `hlcf.comptime_for`, `lit.try`, and their terminators, with upstream's control-flow interfaces and verifier (§Region ops). |
 | Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
-| Calls | R3052 (landed 2026-12-11) | `kgen.call`, `kgen.call_indirect`, and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
+| Calls | R3052 (landed 2026-12-11), R3087 (landed 2026-12-14) | `kgen.call`, `kgen.call_indirect`, `kgen.call_param` over a `#kgen.get_witness`, and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
 | Constants | R3053 (landed 2026-12-11) | `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`, and the `mojito.store_to_mem` and `mojito.literal_materialize` gaps, with `#interp.uninitmem` and the constant-form gap (§Constants). |
 | Memory | R3054 (landed 2026-12-11) | `pop.stack_allocation`, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` gap, each declaring its core row's effects (§Memory). |
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
@@ -460,10 +460,13 @@ generators hold more (§Module and functions):
   no default body, so its `lit.fn` signs no `throws` and has no
   `defaultedTraitFn` (R3083), and no static flag, so every requirement
   takes a receiver (static requirements are rejected, R942).
-- **Calls** (§Calls). `mojito.call_method`, a call through a trait
-  bound by its dispatch symbol, where upstream calls a witness through
-  `kgen.call_param` (R3087); a call of a declared method is already
-  `kgen.call` of its symbol; `mojito.call`'s receiver type and
+- **Calls** (§Calls). `mojito.call_method`, left only for a
+  `def(...)` bound's `__call__`, which upstream calls through the
+  `#__CALL__#` witness (R3141), and for a dispatch symbol no bound declares; a
+  call through a trait bound is `kgen.call_param` of its witness, and a
+  call of a declared method `kgen.call` of its symbol; `kgen.call_param`
+  keeps the receiver's write and convention and the requirement's
+  `__next__` adapter in `mojito_call_param`; `mojito.call`'s receiver type and
   spread position; an `out` argument returned as the call's value, where upstream
   passes its `byref_result` address (R3084); a `kgen.call` callee typed
   by its declaration rather than its instantiation (R3085);
@@ -503,7 +506,7 @@ generators hold more (§Module and functions):
 - **Scalars** (§Scalars). `mojito.not`, a built-in negation of a `Bool`,
   where upstream calls `Bool.__invert__` (R3097); `mojito.operator_call`,
   an operator resolved to a trait-dispatch symbol, where upstream calls a
-  witness (R3087); `pop.cmp` over and into the `Bool` struct (R3079);
+  witness (R3140); `pop.cmp` over and into the `Bool` struct (R3079);
   `pop.string_address` yielding a `Pointer` of `UInt8` (R3095); and
   `mojito_fastmath_form`, a `fastmathFlags`' MIR constant form (R3093).
 - **Lifecycle** (§Lifecycle). `mojito.value_copy`,
@@ -568,7 +571,7 @@ allocation, a struct, and a `pop` op. The entries are filed in this order.
 | `field.get` | aggregates | gap `mojito.field_get` (R3055): read by field name, where upstream extracts by index | 138540 | 2082 |
 | `pop` | scalar | one `pop` op per `PopOp` (R3056); an unsigned compare is `index.cmp` | 60719 | 2082 |
 | `call` | calls | `kgen.call` (R3052) | 44878 | 2082 |
-| `call.method` | calls | `mojito.call_method` (R3052); gap: upstream calls a bound's witness (R3087), and a call of a declared method is now `call` | 59965 | 1822 |
+| `call.method` | calls | `mojito.call_method` (R3052); a call through a trait bound is now `call.param` (`kgen.call_param`, R3087), and a call of a declared method `call` | 59965 | 1822 |
 | `pop.load` | memory | `pop.load` (R3054) | 63184 | 1790 |
 | `kgen.struct.gep` | memory | `kgen.struct.gep` (R3054) | 59774 | 1765 |
 | `binary` | scalar | one `pop` op per operator, or `index` op over `index` (R3056); gap `mojito.operator_call` for a resolved one | 75380 | 1721 |
@@ -1279,10 +1282,11 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
 |---|---|---|---|
 | `kgen.call` | `KGEN_CallOp` | `call` | `callee`, a `#kgen.func_symbol<sym, [args] : !kgen.generator<…>>` typed by the callee's declared generator; `mojito_call` |
 | `kgen.call_indirect` | `KGEN_CallIndirectOp` | `call.indirect` | `mojito_call_indirect` |
-| `mojito.call_method` | none: upstream calls a bound's witness through `kgen.call_param` (R3087) | `call.method` | `mojito_method_call` |
+| `kgen.call_param` | `KGEN_CallParamOp` | `call.param` | `callee`, a `#kgen.get_witness<type, trait, "requirement"> : !kgen.generator<…>` typed by the requirement's generator; `mojito_call_param` |
+| `mojito.call_method` | none: upstream calls a `def(...)` bound's `#__CALL__#` witness through `kgen.call_param` (R3141) | `call.method` | `mojito_method_call` |
 
 - **Operands**, in order: the callee value of `kgen.call_indirect` or
-  the receiver of `mojito.call_method`; the arguments; the error slot's
+  the receiver of `kgen.call_param` and `mojito.call_method`; the arguments; the error slot's
   address when the call raises, where upstream passes the callee's
   `__error__`. A call's compile-time arguments are attributes alone, as
   `kgen.call`'s are: each call op refuses a `param_args` entry that holds
@@ -1301,11 +1305,15 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
   arguments. `mojito.method_call` holds the method, the resolved symbol,
   `refresult`, the result adapter, the receiver writes and convention,
   the parameter declarations, the instantiated arguments, the spread,
-  the refined bound, and the parameter arguments.
+  the refined bound, and the parameter arguments. `mojito.call_param`
+  holds `refresult`, the result adapter, the receiver writes and
+  convention, the parameter declarations, the instantiated arguments,
+  the spread, and the parameter arguments; its witness names the method.
 - **Import refuses** a call that reads a captured owner (`closure.make`
   lowers those first), a raise edge whose slot is a variable
   (`lower-memory`'s input) or not a pointer to its error type, a callee
-  no declaration declares, and a method call whose reference result is
+  no declaration declares, a witness of a requirement its trait does
+  not declare, and a method or witness call whose reference result is
   not its destination's type.
 
 Each op's verifier is upstream's where upstream has one, with MIR's
@@ -1328,6 +1336,9 @@ requires its gap attribute. Each rule has a malformed-op test in
 | M1 | `mojito.call_method` | a `refresult` call returns a `!lit.ref` of its destination |
 | M2 | `mojito.call_method` | a copy-reference adapter sits only on a value-yielding `__next__` |
 | M3 | `mojito.call_method` | an unresolved call spreads no argument |
+| P1 | `kgen.call_param` | the callee is a `#kgen.get_witness` typed by a `!kgen.generator` over a `!kgen.func` |
+| P2 | `kgen.call_param` | a `refresult` call returns a `!lit.ref` of its destination |
+| P3 | `kgen.call_param` | a copy-reference adapter sits only on a value-yielding `__next__` |
 | S1 | each | the spread position is an argument the call passes |
 
 `mir::verify` keeps what MIR's types decide: operand binding against the
@@ -1697,7 +1708,7 @@ are identifiers.
 | `index.add`, `index.sub`, `index.mul`, `index.divs`, `index.and`, `index.shrs` | MLIR's `index` ops | `binary` over `index` | — |
 | `index.cmp` | `index::CmpOp` | `binary` compares over `index`; `pop ult`, `ule`, `ugt`, `uge` | `pred`, an `#index.cmp_predicate` |
 | `mojito.not` | none: upstream calls `Bool.__invert__`, a `pop.simd.xor` with `true` | `unary not` | — |
-| `mojito.operator_call` | none: upstream calls the operator's witness | a resolved `binary` | `mojito_operator_call`: the operator, the resolved symbol, and the refined bound |
+| `mojito.operator_call` | none: upstream calls the operator's witness (R3140) | a resolved `binary` | `mojito_operator_call`: the operator, the resolved symbol, and the refined bound |
 
 - **Effects.** Every op is `Pure` or `NoMemoryEffect` upstream:
   `ScalarEffects` gives a division or remainder `MAY_TRAP` and the rest
@@ -1850,7 +1861,7 @@ subscript so once the argument fill has placed its operands
 instantiated argument alone, and `mir::verify` rejects a subscript that
 names an accessor, so no body holds one and the import refuses one as a
 form `elaborated_mir` never holds. A subscript through a trait bound is
-the `call.method` of its dispatch symbol, R3087's gap. A collection's
+the `kgen.call_param` of its requirement's witness. A collection's
 element dies in `destroy_pointee`, a library body, where MIR keeps a
 storage destroy naming the element's `__deinit__`, the one gap left
 (R3118).

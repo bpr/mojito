@@ -61,6 +61,7 @@ pub(super) fn instruction_uses<'a>(
         MirInstr::Call { dest, .. }
         | MirInstr::CallIndirect { dest, .. }
         | MirInstr::MethodCall { dest, .. }
+        | MirInstr::CallParam { dest, .. }
         | MirInstr::Index { dest, .. }
         | MirInstr::MultiIndex { dest, .. }
         | MirInstr::ConstructTypeParam { dest, .. }
@@ -136,7 +137,7 @@ pub(super) fn vars_moved(i: &MirInstr, addresses: &OperandAddresses) -> Vec<VarI
         // upstream's call consumes its `DeinitMem` operand; splicing an
         // ordinary drop as well would run the destructor the named
         // destructor replaced.
-        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
+        MirInstr::MethodCall { .. } | MirInstr::CallParam { .. } | MirInstr::Call { .. } => {
             i.consumed_receiver_slot(addresses).into_iter().collect()
         }
         // A whole slot marked destroyed has handed its value on through a

@@ -4,7 +4,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::{
-    ErrorSlot, LoopLabel, MirCase, MirElif, MirHandler, MirRefinedBound, MirResultAdapter, TryLabel,
+    ErrorSlot, LoopLabel, MirCase, MirElif, MirHandler, MirRefinedBound, MirResultAdapter,
+    MirWitness, TryLabel,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::types::{ScalarKind, TyKind};
@@ -779,6 +780,52 @@ impl Decoder {
                     refined_bound: self.refined_bound(fields).map(MirRefinedBound::boxed),
                 })
             }
+            // Schema 1.277 calls a requirement through a trait bound by
+            // its witness.
+            "call.param" => {
+                self.reject_argument_conventions(fields);
+                self.reject_call_keywords(fields);
+                Some(MirInstr::CallParam {
+                    dest: self.req(value, fields, "dest", Self::reg)?,
+                    callee: Box::new(self.req(value, fields, "callee", Self::witness)?),
+                    recv: self.req(value, fields, "recv", Self::reg)?,
+                    raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
+                    reference_result: (self.req(value, fields, "reference_result", |d, v| {
+                        Some(d.option_value(Some(v)).and_then(|v| d.ref_ty(v)))
+                    })?)
+                    .map(Box::new),
+                    result_adapter: self
+                        .req(value, fields, "result_adapter", |d, v| {
+                            Some(d.option_value(Some(v)).and_then(|v| d.result_adapter(v)))
+                        })?
+                        .map(|kind| {
+                            Box::new(MirResultAdapter {
+                                kind,
+                                constructor: self.lifecycle_symbol(fields, "adapter_constructor"),
+                            })
+                        }),
+                    args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
+                    recv_writes: self.req(value, fields, "recv_writes", Self::boolean)?,
+                    receiver_convention: self.req(
+                        value,
+                        fields,
+                        "receiver_convention",
+                        |d, v| Some(d.option_value(Some(v)).and_then(|v| d.convention(v))),
+                    )?,
+                    capture_accesses: self.req(value, fields, "capture_accesses", |d, v| {
+                        Some(d.mir_capture_accesses(v))
+                    })?,
+                    param_arg_regs: self.req(value, fields, "param_arg_regs", |d, v| {
+                        Some(d.mir_param_args(v))
+                    })?,
+                    param_decls: self
+                        .req(value, fields, "param_decls", |d, v| Some(d.param_decls(v)))?,
+                    instantiated_args: self.req(value, fields, "instantiated_args", |d, v| {
+                        Some(d.ty_args(v))
+                    })?,
+                    spread: self.req(value, fields, "spread", |d, v| Some(d.option_uint(v)))?,
+                })
+            }
             "pointer.take" | "pointer.destroy" => {
                 let dest = self.req(value, fields, "dest", Self::reg)?;
                 let pointer = self.req(value, fields, "pointer", Self::reg)?;
@@ -1372,6 +1419,20 @@ impl Decoder {
 
     /// The lifecycle member a drop (`destructor`, schema 1.67) or a copy or
     /// move (`constructor`, schema 1.68) names, absent when it names none.
+    /// A `call.param`'s callee, `get_witness { type, trait, requirement }`.
+    pub(super) fn witness(&mut self, value: &Value) -> Option<MirWitness> {
+        let fields = self.record(value, "get_witness").ok()?;
+        let ty = self.req(value, fields, "type", Self::ty);
+        let trait_name = self.req(value, fields, "trait", Self::symbol);
+        let requirement = self.req(value, fields, "requirement", Self::symbol);
+        self.unknown(fields, &["type", "trait", "requirement"]);
+        Some(MirWitness {
+            ty: ty?,
+            trait_name: trait_name?,
+            requirement: SymbolRef::new(requirement?),
+        })
+    }
+
     /// The `refined_bound` a call records (schema 1.114), absent when it
     /// records none.
     pub(super) fn refined_bound(&mut self, fields: &[Field]) -> Option<Vec<String>> {

@@ -1,13 +1,16 @@
-//! Upstream KGEN's call ops (`KGENOps.td`): `kgen.call`, a call of a
-//! function symbol, and `kgen.call_indirect`, a call of a callable value,
-//! with the typed callee a `kgen.call` names ([`FuncSymbolAttr`]).
+//! Upstream KGEN's call ops (`KGENOps.td`) and their typed callees.
+//!
+//! `kgen.call` calls a function symbol ([`FuncSymbolAttr`]),
+//! `kgen.call_indirect` a callable value, and `kgen.call_param`, a call
+//! through a trait bound, the witness its callee names
+//! ([`GetWitnessAttr`]).
 //!
 //! A call's results are its raise flag, when it raises, and then its
 //! value, as upstream's throwing call returns its "did throw" flag first
 //! (`emitCallControlFlow`). Its operands are, in order:
 //!
 //! - the callee value of a `kgen.call_indirect`, or the receiver of a
-//!   `mojito.call_method` ([`crate::mojito::call`]);
+//!   `kgen.call_param` or a `mojito.call_method` ([`crate::mojito::call`]);
 //! - the arguments;
 //! - the error slot's address when it raises, where upstream passes the
 //!   callee's `__error__`.
@@ -49,10 +52,11 @@ use super::types::{FuncType, GeneratorType, PointerType};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
 use crate::lit::origin::OriginPayload;
+use crate::lit::types::RefType;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{
-    ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_INDIRECT, CallAttr, CallIndirectAttr,
-    PayloadParamArg, spread_position,
+    ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_INDIRECT, ATTR_KEY_MOJITO_CALL_PARAM, CallAttr,
+    CallIndirectAttr, CallParamAttr, PayloadParamArg, PayloadResultAdapter, spread_position,
 };
 use crate::mojito::lifecycle::pointer_destroy_member;
 use crate::types::{PayloadTyArg, read};
@@ -422,6 +426,145 @@ impl Verify for CallIndirectOp {
                     "nongeneric `kgen.call_indirect` carries compile-time parameter metadata"
                 );
             }
+        }
+        verify_spread(self, ctx, spread_position(&gap.spread))
+    }
+}
+
+/// `#kgen.get_witness<type, trait, "name"> : signature`: upstream's
+/// `GetWitnessAttr`, the entry `name` of the table recording `type`'s
+/// conformance to `trait`, typed by the requirement's `!kgen.generator`.
+///
+/// The trait and the entry are MIR's strings (the note's §Gaps, "Symbol
+/// names"): the entry is the requirement's dispatch symbol, which names
+/// it among the trait's overloads as upstream's witness name does.
+#[pliron_attr(
+    name = "kgen.get_witness",
+    format = "`<` $type_value `, ` $trait_symbol `, ` $witness_name ` : ` $signature `>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct GetWitnessAttr {
+    pub type_value: TypeHandle,
+    pub trait_symbol: String,
+    pub witness_name: String,
+    pub signature: TypeHandle,
+}
+
+#[attr_interface_impl]
+impl TypedAttrInterface for GetWitnessAttr {
+    fn get_type(&self, _ctx: &Context) -> TypeHandle {
+        self.signature
+    }
+}
+
+/// `kgen.call_param`: call the requirement its `callee`, a
+/// `#kgen.get_witness`, names on the receiver, operand 0, as upstream
+/// calls through a trait bound. Its gap attribute is `mojito_call_param`
+/// ([`CallParamAttr`]).
+#[pliron_op(name = "kgen.call_param", format, interfaces = [NRegionsInterface<0>])]
+pub struct CallParamOp;
+
+impl CallParamOp {
+    /// A call of `callee` on the receiver `operands[0]` over the rest with
+    /// `results`, carrying `gap`.
+    pub fn new(
+        ctx: &mut Context,
+        callee: GetWitnessAttr,
+        gap: CallParamAttr,
+        operands: Vec<Value>,
+        results: Vec<TypeHandle>,
+    ) -> Self {
+        let op: Self = new_op(ctx, results, operands, 0);
+        let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
+        attributes.set(ATTR_KEY_CALLEE.clone(), callee);
+        attributes.set(ATTR_KEY_MOJITO_CALL_PARAM.clone(), gap);
+        op
+    }
+
+    /// The witness the call calls.
+    pub fn callee(&self, ctx: &Context) -> Option<GetWitnessAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<GetWitnessAttr>(&ATTR_KEY_CALLEE)
+            .cloned()
+    }
+
+    /// What the call keeps beyond upstream's slots.
+    pub fn gap(&self, ctx: &Context) -> Option<CallParamAttr> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<CallParamAttr>(&ATTR_KEY_MOJITO_CALL_PARAM)
+            .cloned()
+    }
+}
+
+#[op_interface_impl]
+impl RaiseEdgeInterface for CallParamOp {
+    fn leading_operands(&self) -> usize {
+        1
+    }
+
+    fn trailing_registers(&self, ctx: &Context) -> Option<usize> {
+        self.gap(ctx).map(|gap| registers_held(&gap.param_args))
+    }
+}
+
+impl Verify for CallParamOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let Some(callee) = self.callee(ctx) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call_param` requires a `kgen.get_witness` callee"
+            );
+        };
+        if read::<GeneratorType>(ctx, callee.signature)
+            .is_none_or(|generator| read::<FuncType>(ctx, generator.body).is_none())
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call_param`'s witness `{}` is typed by a `!kgen.generator` over a `!kgen.func`, not {}",
+                callee.witness_name,
+                callee.signature.disp(ctx)
+            );
+        }
+        if self.get_operation().deref(ctx).get_num_operands() == 0 {
+            return verify_err!(self.loc(ctx), "`kgen.call_param` takes its receiver first");
+        }
+        let Some(gap) = self.gap(ctx) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call_param` carries its `mojito_call_param`"
+            );
+        };
+        verify_attribute_arguments(ctx, self, &callee.witness_name, &gap.param_args)?;
+        if read::<GeneratorType>(ctx, gap.param_decls).is_none() {
+            return verify_err!(
+                self.loc(ctx),
+                "`kgen.call_param`'s `param_decls` is a `!kgen.generator`"
+            );
+        }
+        let value = self.value_result(ctx).map(|value| value.get_type(ctx));
+        if gap.refresult && value.is_none_or(|ty| read::<RefType>(ctx, ty).is_none()) {
+            return verify_err!(
+                self.loc(ctx),
+                "witness-call reference ABI does not match its destination type: a `refresult` call returns a `!lit.ref`"
+            );
+        }
+        let next = mojito_mir::mir::requirement_method(&callee.witness_name) == "__next__";
+        if matches!(
+            gap.result_adapter,
+            PayloadResultAdapter::CopyIteratorReference(_)
+        ) && (!next || gap.refresult)
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "copy-reference result adapter is not attached to a value-yielding __next__ call"
+            );
         }
         verify_spread(self, ctx, spread_position(&gap.spread))
     }

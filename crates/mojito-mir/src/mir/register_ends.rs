@@ -15,8 +15,8 @@
 
 use super::{
     AddressedOperands, Const, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration,
-    MirInstr, MirPlace, MirSubscriptArg, MirSubscriptCall, MirTerm, OperandAddresses, Reg,
-    TraitRequirement, instruction_regions, receiver_value_ty,
+    MirInstr, MirPlace, MirSubscriptArg, MirSubscriptCall, MirTerm, MirWitness, OperandAddresses,
+    Reg, TraitRequirement, instruction_regions, receiver_value_ty,
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
@@ -201,27 +201,24 @@ impl<'f> RegisterEnds<'f> {
             }
             MirInstr::MethodCall {
                 recv,
-                resolved,
                 args,
                 receiver_convention,
                 spread,
-                refined_bound,
+                ..
+            }
+            | MirInstr::CallParam {
+                recv,
+                args,
+                receiver_convention,
+                spread,
                 ..
             } => {
-                let recv_place = operands.receiver;
-                if recv_place.is_none() && owned_convention(*receiver_convention) {
+                if operands.receiver.is_none() && owned_convention(*receiver_convention) {
                     out.push(*recv);
                 }
-                if let Some(callee) = resolved.as_deref().and_then(|name| {
-                    Callee::resolve(
-                        self.declarations,
-                        name,
-                        receiver_ty(*recv, &self.function.reg_types),
-                        refined_bound
-                            .as_deref()
-                            .map(|bound| bound.traits.as_slice()),
-                    )
-                }) {
+                if let Some(callee) =
+                    Callee::of_method_call(self.declarations, instruction, &self.function.reg_types)
+                {
                     CallArguments::new(args, operands, *spread).consumed(
                         &callee.contract(),
                         collectors,
@@ -433,6 +430,39 @@ impl<'a> Callee<'a> {
                     .map(Self::Required)
             })
             .or_else(|| super::callable_bound_requirement(receiver?, target).map(Self::Contract))
+    }
+
+    /// The requirement a `call.param` of `witness` binds.
+    pub fn witness(declarations: &'a MirDeclarations, witness: &MirWitness) -> Option<Self> {
+        declarations
+            .witness_requirement(witness)
+            .map(Self::Required)
+    }
+
+    /// The callee a `call.method` ([`Self::resolve`]) or a `call.param`
+    /// ([`Self::witness`]) binds; `None` for any other instruction.
+    pub fn of_method_call<S: BuildHasher>(
+        declarations: &'a MirDeclarations,
+        instruction: &MirInstr,
+        register_types: &'a HashMap<u32, Ty, S>,
+    ) -> Option<Self> {
+        match instruction {
+            MirInstr::MethodCall {
+                recv,
+                resolved: Some(name),
+                refined_bound,
+                ..
+            } => Self::resolve(
+                declarations,
+                name,
+                receiver_ty(*recv, register_types),
+                refined_bound
+                    .as_deref()
+                    .map(|bound| bound.traits.as_slice()),
+            ),
+            MirInstr::CallParam { callee, .. } => Self::witness(declarations, callee),
+            _ => None,
+        }
     }
 
     /// The parameters the call binds its arguments to.
@@ -738,6 +768,11 @@ pub fn owned_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
             dest,
             reference_result,
             ..
+        }
+        | MirInstr::CallParam {
+            dest,
+            reference_result,
+            ..
         } if reference_result.is_none() => out.push(*dest),
         MirInstr::UseVar {
             dest,
@@ -822,7 +857,8 @@ fn parameter_argument_regs(instruction: &MirInstr) -> impl Iterator<Item = u32> 
         MirInstr::ConstructTypeParam { element, .. } => element.as_slice(),
         MirInstr::Call { param_arg_regs, .. }
         | MirInstr::CallIndirect { param_arg_regs, .. }
-        | MirInstr::MethodCall { param_arg_regs, .. } => param_arg_regs,
+        | MirInstr::MethodCall { param_arg_regs, .. }
+        | MirInstr::CallParam { param_arg_regs, .. } => param_arg_regs,
         MirInstr::Index {
             call: Some(call), ..
         }

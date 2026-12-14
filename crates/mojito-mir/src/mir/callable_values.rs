@@ -220,6 +220,9 @@ fn rebound_variables(function: &MirFunction) -> HashSet<u32> {
             }
             | MirInstr::MethodCall {
                 capture_accesses, ..
+            }
+            | MirInstr::CallParam {
+                capture_accesses, ..
             } => {
                 rebound.extend(
                     call_operands(instruction)

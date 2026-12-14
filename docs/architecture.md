@@ -4331,13 +4331,21 @@ declared method taking its receiver as the `call` of that method's symbol
 rewrite; `mir::directly_called_method` answers which do), reading the
 receiver's facts from the declaration and the receiver operand's
 mutability, a reference result's copy adapter becoming a read and copy
-after the call's error region. Only a call through a trait bound (its
-`__trait_dispatch.*` symbol), a `def(...)` bound's `__call__`, and an
-unresolved call stay `call.method`; the elaborator rewrites every one it
-resolves into the `call` of the method's instance, drop lowering writes
+after the call's error region. The same rewrite makes a call through a
+trait bound (its `__trait_dispatch.*` symbol) whose bound declares the
+requirement the `call.param` of its witness (`MirInstr::CallParam`,
+`mir::method_call_witness`): the requirement the bound's trait declares,
+named over the receiver's value type, as upstream's `kgen.call_param`
+over `#kgen.get_witness<T, @Trait, "name">`. Only a `def(...)` bound's
+`__call__`, a dispatch symbol no bound declares, and an unresolved call
+stay `call.method`. The elaborator reads a witness call back in the
+method-call form as it substitutes an instance
+(`mir::witness_calls_as_method_calls`), and `inline-parametric` folds one
+the same way, restoring the witness call when the fold leaves it; it
+rewrites every call it resolves into the `call` of the method's instance, drop lowering writes
 each destructor call as a receiver `call`, and `canonicalize`
 devirtualizes a closure's method call into one. Concrete
-verification rejects a `call.method`. Every reader that binds a `call`'s
+verification rejects a `call.method` and a `call.param`. Every reader that binds a `call`'s
 operands to a declaration asks `passes_receiver`: the verifier, the
 by-address operand contract (`call_addresses.rs`), `RemoveUnusedParams`'
 and `dead-argument-elimination`'s operand removal

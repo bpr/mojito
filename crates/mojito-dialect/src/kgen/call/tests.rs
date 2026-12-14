@@ -18,7 +18,7 @@ use mojito_checked::checked::CheckedResultAdapter;
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCaptureAccess, MirFunction, MirInstr, MirParamArg, MirProgram,
-    MirRefinedBound, MirResultAdapter, MirTerm, Raises, Reg,
+    MirRefinedBound, MirResultAdapter, MirTerm, MirWitness, Raises, Reg,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{CallableEnvironment, CaptureAccess, Mutability, Origin, RefTy};
@@ -29,8 +29,8 @@ use mojito_types::types::{
 };
 
 use super::{
-    ATTR_KEY_CALLEE, CallIndirectOp, CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface,
-    verify_symbol_uses,
+    ATTR_KEY_CALLEE, CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr,
+    GetWitnessAttr, RaiseEdgeInterface, verify_symbol_uses,
 };
 use crate::import::import_program;
 use crate::kgen::ops::ExternGeneratorOp;
@@ -38,8 +38,9 @@ use crate::kgen::pog::OptionalNumber;
 use crate::lit::origin::OriginPayload;
 use crate::mojito::OptionalName;
 use crate::mojito::call::{
-    ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_METHOD_CALL, CallAttr, CallMethodOp, MethodCallAttr,
-    OptionalParam, PayloadParamArg, PayloadResultAdapter,
+    ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_PARAM, ATTR_KEY_MOJITO_METHOD_CALL, CallAttr,
+    CallMethodOp, CallParamAttr, MethodCallAttr, OptionalParam, PayloadParamArg,
+    PayloadResultAdapter,
 };
 use crate::round_trip::{RoundTripError, round_trip};
 use crate::types::{PayloadOriginKind, PayloadTyArg, import_type};
@@ -808,6 +809,133 @@ fn an_unresolved_spread_is_refused() {
         gap.spread = OptionalNumber::Some(0);
     });
     invalid(&ctx, module, "unresolved method call spreads argument 0");
+}
+
+/// `f(x)` copying `x` through the witness of its `Copyable` conformance.
+fn one_witness() -> MirProgram {
+    let call = MirInstr::CallParam {
+        dest: Reg(1),
+        callee: Box::new(MirWitness {
+            ty: Ty::int(),
+            trait_name: "Copyable".into(),
+            requirement: SymbolRef::new("__trait_dispatch.copy$ov$"),
+        }),
+        recv: Reg(0),
+        raises: None,
+        reference_result: None,
+        result_adapter: None,
+        args: Vec::new(),
+        recv_writes: false,
+        receiver_convention: None,
+        capture_accesses: Vec::new(),
+        param_arg_regs: Vec::new(),
+        param_decls: Vec::new(),
+        instantiated_args: Vec::new(),
+        spread: None,
+    };
+    methods(vec![call], &[(1, Ty::int())])
+}
+
+/// The first `kgen.call_param` of `program` imported, edited.
+fn edited_witness_call(
+    program: &MirProgram,
+    edit: impl FnOnce(&Context, Ptr<Operation>, &mut CallParamAttr),
+) -> (Context, ModuleOp) {
+    let (ctx, module) = module(program);
+    let op = first::<CallParamOp>(&ctx, module.get_operation()).unwrap();
+    let call = Operation::get_op::<CallParamOp>(op, &ctx).unwrap();
+    let mut gap = call.gap(&ctx).unwrap();
+    edit(&ctx, op, &mut gap);
+    op.deref_mut(&ctx)
+        .attributes
+        .set(ATTR_KEY_MOJITO_CALL_PARAM.clone(), gap);
+    (ctx, module)
+}
+
+#[test]
+fn a_witness_call_round_trips() {
+    assert!(crosses(&one_witness()) > 0);
+}
+
+#[test]
+fn a_witness_call_of_a_function_symbol_is_refused() {
+    let (ctx, module) = edited_witness_call(&one_witness(), |ctx, op, _| {
+        let witness = op
+            .deref(ctx)
+            .attributes
+            .get::<GetWitnessAttr>(&ATTR_KEY_CALLEE)
+            .cloned()
+            .unwrap();
+        op.deref_mut(ctx).attributes.set(
+            ATTR_KEY_CALLEE.clone(),
+            FuncSymbolAttr {
+                symbol: witness.witness_name,
+                arguments: Vec::new(),
+                signature: witness.signature,
+            },
+        );
+    });
+    invalid(&ctx, module, "requires a `kgen.get_witness` callee");
+}
+
+#[test]
+fn a_witness_typed_by_no_generator_is_refused() {
+    let (ctx, module) = edited_witness_call(&one_witness(), |ctx, op, _| {
+        let mut witness = op
+            .deref(ctx)
+            .attributes
+            .get::<GetWitnessAttr>(&ATTR_KEY_CALLEE)
+            .cloned()
+            .unwrap();
+        witness.signature = witness.type_value;
+        op.deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_CALLEE.clone(), witness);
+    });
+    invalid(
+        &ctx,
+        module,
+        "is typed by a `!kgen.generator` over a `!kgen.func`",
+    );
+}
+
+#[test]
+fn a_witness_call_reference_result_of_a_value_type_is_refused() {
+    let (ctx, module) = edited_witness_call(&one_witness(), |_, _, gap| gap.refresult = true);
+    invalid(
+        &ctx,
+        module,
+        "witness-call reference ABI does not match its destination type",
+    );
+}
+
+#[test]
+fn a_witness_call_copy_adapter_off_next_is_refused() {
+    let (ctx, module) = edited_witness_call(&one_witness(), |_, _, gap| {
+        gap.result_adapter = PayloadResultAdapter::CopyIteratorReference(OptionalName::Absent);
+    });
+    invalid(
+        &ctx,
+        module,
+        "is not attached to a value-yielding __next__ call",
+    );
+}
+
+#[test]
+fn a_witness_call_spread_past_the_arguments_is_refused() {
+    let (ctx, module) = edited_witness_call(&one_witness(), |_, _, gap| {
+        gap.spread = OptionalNumber::Some(2);
+    });
+    invalid(&ctx, module, "spreads argument 2 but passes 0 arguments");
+}
+
+#[test]
+fn a_witness_of_no_requirement_is_refused() {
+    let mut program = one_witness();
+    if let MirInstr::CallParam { callee, .. } = &mut program.functions[0].1.body.instrs[0] {
+        callee.requirement = SymbolRef::new("__trait_dispatch.clone$ov$");
+    }
+    refused(&program, "which declares no such requirement");
 }
 
 #[test]

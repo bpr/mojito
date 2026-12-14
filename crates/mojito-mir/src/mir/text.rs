@@ -171,7 +171,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 276;
+pub const VERSION_MINOR: u16 = 277;
 
 /// Every mnemonic [`instruction_mnemonic`] returns, in `MirInstr` order.
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[
@@ -210,6 +210,7 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "call",
     "call.indirect",
     "call.method",
+    "call.param",
     "pointer.take",
     "pointer.destroy",
     "field.get",
@@ -386,6 +387,7 @@ pub const fn instruction_mnemonic(instruction: &MirInstr) -> &'static str {
         MirInstr::Call { .. } => "call",
         MirInstr::CallIndirect { .. } => "call.indirect",
         MirInstr::MethodCall { .. } => "call.method",
+        MirInstr::CallParam { .. } => "call.param",
         MirInstr::PointerStorageTake { .. } => "pointer.take",
         MirInstr::PointerStorageDestroy { .. } => "pointer.destroy",
         MirInstr::GetField { .. } => "field.get",

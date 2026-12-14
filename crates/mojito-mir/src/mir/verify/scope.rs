@@ -212,7 +212,7 @@ impl Family {
         match instruction {
             MirInstr::Call { .. } => Self::Call,
             MirInstr::CallIndirect { .. } => Self::Indirect,
-            MirInstr::MethodCall { .. } => Self::Method,
+            MirInstr::MethodCall { .. } | MirInstr::CallParam { .. } => Self::Method,
             MirInstr::Index { .. } | MirInstr::MultiIndex { .. } | MirInstr::MultiSet { .. } => {
                 Self::Subscript
             }
@@ -243,6 +243,7 @@ impl Family {
             (TySite::TupleElement, _) => "tuple element".into(),
             (TySite::SubscriptParameter, _) => "subscript parameter".into(),
             (TySite::VectorSlots, _) => "vector slots".into(),
+            (TySite::Witness, _) => "witness type".into(),
             (TySite::Contract, Self::Indirect) => "callable contract".into(),
             (TySite::Contract, Self::Method) => "error contract".into(),
             (TySite::Contract | TySite::Result, Self::Subscript) => "subscript contract".into(),
@@ -894,6 +895,7 @@ impl TypeVisitor for ScopeCx<'_> {
         self.family = Family::of(instruction);
         self.callee = match instruction {
             MirInstr::MethodCall { resolved, .. } => resolved.clone(),
+            MirInstr::CallParam { callee, .. } => Some(callee.requirement.clone()),
             MirInstr::Index {
                 call: Some(call), ..
             }

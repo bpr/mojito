@@ -45,6 +45,8 @@ pub enum TySite {
     Contract,
     /// The spelled receiver of a static call on a generic struct.
     Receiver,
+    /// The type value a `call.param`'s witness is looked up in.
+    Witness,
     /// An element type of a tuple construction.
     TupleElement,
     /// A call's result type or a reference result's referent.
@@ -353,6 +355,28 @@ macro_rules! type_visitor {
                     $helpers::visit_ty_args(visitor, instantiated_args)?;
                     $helpers::visit_param_args(visitor, param_arg_regs, ParamArgSite::Call)?;
                     visitor.visit_param_decls(param_decls, ParamDeclSite::CallableContract)
+                }
+                I::CallParam {
+                    callee,
+                    raises,
+                    reference_result,
+                    param_arg_regs,
+                    param_decls,
+                    instantiated_args,
+                    ..
+                } => {
+                    visitor.visit_ty(&$($m)? callee.ty, TySite::Witness)?;
+                    $helpers::visit_opt_ty(
+                        visitor,
+                        opt_ref!($($m)? raises).map(|raises| &$($m)? raises.ty),
+                        TySite::Contract,
+                    )?;
+                    if let Some(reference) = opt_deref!($($m)? reference_result) {
+                        $helpers::visit_reference(visitor, reference)?;
+                    }
+                    $helpers::visit_ty_args(visitor, instantiated_args)?;
+                    $helpers::visit_param_args(visitor, param_arg_regs, ParamArgSite::Call)?;
+                    visitor.visit_param_decls(param_decls, ParamDeclSite::MethodContract)
                 }
                 I::MethodCall {
                     raises,

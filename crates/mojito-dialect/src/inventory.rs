@@ -181,6 +181,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         entry: "R3052",
     },
     DialectOp {
+        name: "kgen.call_param",
+        form: "`call.param`",
+        entry: "R3087",
+    },
+    DialectOp {
         name: "mojito.call_method",
         form: "`call.method`",
         entry: "R3052",
@@ -647,6 +652,7 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::Call { .. }
         | MirInstr::CallIndirect { .. }
         | MirInstr::MethodCall { .. }
+        | MirInstr::CallParam { .. }
         | MirInstr::Const { .. }
         | MirInstr::MaterializeLiteral { .. }
         | MirInstr::SourceLoc { .. }

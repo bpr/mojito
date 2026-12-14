@@ -76,7 +76,7 @@ use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirProgram, MirTerm, Raises, Reg, SpanTable,
+    MirInstr, MirProgram, MirTerm, MirWitness, Raises, Reg, SpanTable,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::{ParamContext, ParamId};
@@ -96,7 +96,7 @@ use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
 };
 use crate::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, CallOperands, RaiseEdgeInterface,
+    CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, RaiseEdgeInterface,
 };
 use crate::kgen::comptime::{ParamAssertOp, RebindOp};
 use crate::kgen::constant::{
@@ -653,6 +653,49 @@ impl BodyExport<'_> {
                     param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
                     param_decls: self.param_decls(gap.param_decls)?,
                     instantiated_contract: self.optional_type(&gap.instantiated_contract)?,
+                    instantiated_args: export_ty_args(ctx, params, &gap.instantiated_args)?,
+                    spread: spread_position(&gap.spread),
+                }
+            } else if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
+                let (Some(witness), Some(gap)) = (call.callee(ctx), call.gap(ctx)) else {
+                    return missing();
+                };
+                let operands = self.call_operands(call.call_operands(ctx))?;
+                let (dest, raises) = self.call_results(results, operands.error_slot)?;
+                let Some(recv) = operands.leading else {
+                    return missing();
+                };
+                let reference_result = if gap.refresult {
+                    match self.reg_types.get(&dest.0).map(Ty::kind) {
+                        Some(TyKind::Ref(reference)) => Some(Box::new(reference.clone())),
+                        _ => {
+                            return input_err_noloc!(
+                                "`{}`'s `refresult` witness call of `{}` returns a reference",
+                                self.name,
+                                witness.witness_name
+                            );
+                        }
+                    }
+                } else {
+                    None
+                };
+                MirInstr::CallParam {
+                    dest,
+                    callee: Box::new(MirWitness {
+                        ty: export_type(ctx, params, witness.type_value)?,
+                        trait_name: witness.trait_symbol.clone(),
+                        requirement: SymbolRef::new(witness.witness_name.as_str()),
+                    }),
+                    recv: Reg(value_register(ctx, recv)?),
+                    raises,
+                    reference_result,
+                    result_adapter: gap.result_adapter.export(),
+                    args: self.registers(operands.arguments.into_iter())?,
+                    recv_writes: gap.recv_writes,
+                    receiver_convention: gap.receiver_convention.export()?,
+                    capture_accesses: Vec::new(),
+                    param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
+                    param_decls: self.param_decls(gap.param_decls)?,
                     instantiated_args: export_ty_args(ctx, params, &gap.instantiated_args)?,
                     spread: spread_position(&gap.spread),
                 }

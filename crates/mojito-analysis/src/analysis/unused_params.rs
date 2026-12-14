@@ -566,6 +566,9 @@ fn call_targets<'a>(block: &'a MirBlock, targets: &mut BTreeSet<&'a str>) {
             } => {
                 targets.insert(target);
             }
+            MirInstr::CallParam { callee, .. } => {
+                targets.insert(&callee.requirement);
+            }
             _ => {
                 if let Some(call) = instruction_subscript_call(instruction) {
                     targets.insert(&call.target);
@@ -906,6 +909,9 @@ impl SelfCall {
                     spread: Some(_),
                     ..
                 } | MirInstr::MethodCall {
+                    spread: Some(_),
+                    ..
+                } | MirInstr::CallParam {
                     spread: Some(_),
                     ..
                 }

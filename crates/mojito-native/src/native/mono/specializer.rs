@@ -1401,6 +1401,11 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<MirFunction, MonoError> {
         let mut function = template.clone();
+        // The instance folds each witness call as the call of its
+        // requirement, which `rewrite_blocks` resolves to the member the
+        // receiver's conformance records, as upstream's elaborator folds a
+        // `kgen.call_param` of `#kgen.get_witness` into a `kgen.call`.
+        mojito_mir::mir::witness_calls_as_method_calls(&mut function.body);
         default_construct_parameters(
             &mut function.body,
             bindings,
@@ -5294,6 +5299,7 @@ fn drop_parameter_slots(instruction: &mut MirInstr) {
     let slots = match instruction {
         MirInstr::Call { param_arg_regs, .. }
         | MirInstr::MethodCall { param_arg_regs, .. }
+        | MirInstr::CallParam { param_arg_regs, .. }
         | MirInstr::CallIndirect { param_arg_regs, .. } => param_arg_regs,
         MirInstr::Index {
             call: Some(call), ..

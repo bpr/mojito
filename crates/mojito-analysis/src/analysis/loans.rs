@@ -97,7 +97,7 @@ pub(super) fn transfer_loan_generation(
         | MirInstr::ConsumeVar { var } => {
             state.active.remove(var);
         }
-        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
+        MirInstr::MethodCall { .. } | MirInstr::CallParam { .. } | MirInstr::Call { .. } => {
             if let Some(var) = instruction.consumed_receiver_slot(addresses) {
                 state.active.remove(&var);
             }
@@ -596,13 +596,20 @@ pub(super) fn loan_accesses(
         MirInstr::MethodCall {
             dest,
             recv,
-            method,
-            resolved,
+            recv_writes,
+            capture_accesses,
+            spread,
+            ..
+        }
+        | MirInstr::CallParam {
+            dest,
+            recv,
             recv_writes,
             capture_accesses,
             spread,
             ..
         } => {
+            let (method, resolved) = instr.method_selection().unwrap_or_default();
             // A borrowed `self` receiver reads its retained place; only a
             // `mut`/mutable-`ref`/consuming receiver writes through it.
             // Retained argument places are classified by the resolved
@@ -626,11 +633,9 @@ pub(super) fn loan_accesses(
                     .get(argument)
                     .copied()
                     .map_or(LoanAccess::Unclassified, access_for_convention),
-                None => resolved
-                    .as_deref()
-                    .map_or(LoanAccess::Unclassified, |callee| {
-                        callees.positional_access(callee, argument, true, *spread)
-                    }),
+                None => resolved.map_or(LoanAccess::Unclassified, |callee| {
+                    callees.positional_access(callee, argument, true, *spread)
+                }),
             };
             let mut accesses =
                 operands

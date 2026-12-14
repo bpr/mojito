@@ -37,6 +37,7 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::Call { dest, .. }
         | MirInstr::CallIndirect { dest, .. }
         | MirInstr::MethodCall { dest, .. }
+        | MirInstr::CallParam { dest, .. }
         | MirInstr::PointerStorageTake { dest, .. }
         | MirInstr::PointerStorageDestroy { dest, .. }
         | MirInstr::GetField { dest, .. }
@@ -243,6 +244,12 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
             out.extend(param_arg_regs.iter().filter_map(|argument| argument.value));
         }
         MirInstr::MethodCall {
+            recv,
+            args,
+            param_arg_regs,
+            ..
+        }
+        | MirInstr::CallParam {
             recv,
             args,
             param_arg_regs,

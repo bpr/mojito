@@ -122,6 +122,7 @@ fn a_programs_calls_round_trip() {
                     MirInstr::Call { .. }
                         | MirInstr::CallIndirect { .. }
                         | MirInstr::MethodCall { .. }
+                        | MirInstr::CallParam { .. }
                 )
             })
             .count();
@@ -132,6 +133,29 @@ fn a_programs_calls_round_trip() {
         })
         .unwrap_or_else(|error| panic!("{path}: {error}"));
     }
+}
+
+/// A call through a trait bound crosses as upstream's `kgen.call_param`
+/// of a `#kgen.get_witness`, the witness naming the receiver's type, the
+/// trait declaring the requirement, and the requirement, and the program
+/// round-trips whole.
+#[test]
+fn a_programs_witness_calls_round_trip() {
+    use mojito::mir::MirInstr;
+
+    let path = "assets/ok/bound_operator_requirement_call.mojo";
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+    let program = compiled.elaborated_mir();
+    let witnesses = program
+        .functions
+        .iter()
+        .flat_map(|(_, function)| mojito::mir::nested_instructions(&function.body))
+        .filter(|instruction| matches!(instruction, MirInstr::CallParam { .. }))
+        .count();
+    assert!(witnesses > 0, "{path} calls through a bound");
+    round_trip_path(path).unwrap_or_else(|error| panic!("{path}: {error}"));
 }
 
 /// A program's constants cross whole: each body cut to its registered

@@ -192,24 +192,11 @@ impl<'a> ArgumentPassing<'a> {
                 loaded
             }),
             MirInstr::MethodCall {
-                recv,
-                resolved,
-                args,
-                spread,
-                refined_bound,
-                ..
-            } => resolved
-                .as_deref()
-                .and_then(|name| {
-                    Callee::resolve(
-                        self.declarations,
-                        name,
-                        receiver_ty(*recv, register_types),
-                        refined_bound
-                            .as_deref()
-                            .map(|bound| bound.traits.as_slice()),
-                    )
-                })
+                recv, args, spread, ..
+            }
+            | MirInstr::CallParam {
+                recv, args, spread, ..
+            } => Callee::of_method_call(self.declarations, instruction, register_types)
                 .map_or_default(|callee| {
                     let mut loaded = Vec::new();
                     if operands.receiver.is_none() {
@@ -779,13 +766,20 @@ impl RegisterLoanStep {
                 reference_result: Some(_),
                 result_adapter: None,
                 ..
+            }
+            | MirInstr::CallParam {
+                reference_result: Some(_),
+                result_adapter: None,
+                ..
             } => receiver(),
             // A method call returning a tracked pointer (`xs.unsafe_ptr()`, an
             // `origin_of(self)` or place `origin` argument) hands out a handle into
             // the receiver's storage the same way: the receiver must outlive
             // every consumer of the pointer register — a callee reading the
             // pointee included. Untracked and unsafe-any results carry no loan.
-            MirInstr::MethodCall { dest, .. } if tracked_pointer_result(register_types, dest) => {
+            MirInstr::MethodCall { dest, .. } | MirInstr::CallParam { dest, .. }
+                if tracked_pointer_result(register_types, dest) =>
+            {
                 receiver()
             }
             // A call of a method passes its receiver as operand 0.
@@ -817,6 +811,7 @@ impl RegisterLoanStep {
         let origin_operands = match instruction {
             MirInstr::Call { dest, .. }
             | MirInstr::MethodCall { dest, .. }
+            | MirInstr::CallParam { dest, .. }
             | MirInstr::Index { dest, .. }
             | MirInstr::MultiIndex { dest, .. }
                 if tracked_pointer_result(register_types, dest)
@@ -890,6 +885,7 @@ impl RegisterLoanStep {
             MirInstr::Call { .. }
                 | MirInstr::CallIndirect { .. }
                 | MirInstr::MethodCall { .. }
+                | MirInstr::CallParam { .. }
                 | MirInstr::Index { .. }
                 | MirInstr::MultiIndex { .. }
                 | MirInstr::BinOp {

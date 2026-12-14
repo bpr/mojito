@@ -510,8 +510,12 @@ fn the_attribute_is_typed_by_its_canonical_meta_type() {
     assert_eq!(typed(MetaTy::type_list()), type_list);
     assert_eq!(typed(MetaTy::value(TyKind::TypeType.into())), types);
     let trait_list = TyKind::ParamList(TyKind::Trait(vec!["AnyType".to_string()]).into());
-    assert_eq!(typed(MetaTy::value(trait_list.into())), type_list);
     let any_type = vec!["AnyType".to_string()];
+    let trait_types: TypeHandle = crate::lit::types::TraitType::get(&ctx, any_type.clone()).into();
+    assert_eq!(
+        typed(MetaTy::value(trait_list.into())),
+        ParamListType::get(&ctx, trait_types).into()
+    );
     let trait_meta = MetaTy::Trait(TyKind::Trait(any_type.clone()).into());
     let trait_typed = params.decode(trait_meta.clone(), ParamKind::Unsolved);
     assert_eq!(

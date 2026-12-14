@@ -121,7 +121,10 @@ pub use lower_memory::{
 };
 mod lower_stmt;
 mod method_calls;
-pub use method_calls::{call_resolved_methods, directly_called_method};
+pub use method_calls::{
+    call_resolved_methods, call_witnesses, directly_called_method, method_call_witness,
+    witness_calls_as_method_calls, witness_method_call,
+};
 mod subscript_calls;
 pub use subscript_calls::call_subscript_accessors;
 mod node;
@@ -1070,6 +1073,27 @@ impl MirDeclarations {
         bounds: &[String],
         dispatch: &str,
     ) -> Option<&TraitRequirement> {
+        self.declaring_trait(bounds, dispatch)
+            .map(|(_, requirement)| requirement)
+    }
+
+    /// The requirement `witness` names: its dispatch symbol among the
+    /// requirements of its trait, as upstream's `#kgen.get_witness` names
+    /// an entry of the conformance's table.
+    pub fn witness_requirement(&self, witness: &MirWitness) -> Option<&TraitRequirement> {
+        self.bound_requirement(
+            std::slice::from_ref(&witness.trait_name),
+            &witness.requirement,
+        )
+    }
+
+    /// [`Self::bound_requirement`], with the name of the trait declaring
+    /// it: the trait a witness of the requirement is looked up in.
+    pub fn declaring_trait(
+        &self,
+        bounds: &[String],
+        dispatch: &str,
+    ) -> Option<(String, &TraitRequirement)> {
         let mut visited = BTreeSet::new();
         let mut pending: VecDeque<&str> = bounds.iter().map(String::as_str).collect();
         while let Some(name) = pending.pop_front() {
@@ -1087,7 +1111,7 @@ impl MirDeclarations {
                 .iter()
                 .find(|requirement| requirement.dispatch == dispatch)
             {
-                return Some(requirement);
+                return Some((name.to_string(), requirement));
             }
             pending.extend(declaration.refines.iter().map(String::as_str));
         }

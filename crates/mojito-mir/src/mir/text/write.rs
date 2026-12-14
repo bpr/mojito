@@ -1350,6 +1350,68 @@ fn instruction_value(instruction: &MirInstr) -> String {
                     .map(|bound| bound.traits.as_slice()),
             ),
         ),
+        MirInstr::CallParam {
+            dest,
+            callee,
+            recv,
+            raises,
+            reference_result,
+            result_adapter,
+            args,
+            recv_writes,
+            receiver_convention,
+            capture_accesses,
+            param_arg_regs,
+            param_decls,
+            instantiated_args,
+            spread,
+        } => record(
+            tag,
+            &with_symbol(
+                vec![
+                    ("dest", reg_value(*dest)),
+                    ("callee", witness_value(callee)),
+                    ("recv", reg_value(*recv)),
+                    ("raises", option(raises.as_ref().map(raises_value))),
+                    (
+                        "reference_result",
+                        option(reference_result.as_deref().map(ref_ty)),
+                    ),
+                    (
+                        "result_adapter",
+                        option(
+                            result_adapter
+                                .as_deref()
+                                .map(|adapter| result_adapter_value(adapter.kind)),
+                        ),
+                    ),
+                    ("args", regs(args)),
+                    ("recv_writes", recv_writes.to_string()),
+                    (
+                        "receiver_convention",
+                        option(receiver_convention.map(convention)),
+                    ),
+                    (
+                        "capture_accesses",
+                        list(capture_accesses.iter().map(capture_access)),
+                    ),
+                    ("param_arg_regs", list(param_arg_regs.iter().map(param_arg))),
+                    ("param_decls", list(param_decls.iter().map(param_decl))),
+                    (
+                        "instantiated_args",
+                        list(instantiated_args.iter().map(ty_arg)),
+                    ),
+                    (
+                        "spread",
+                        option(spread.map(|position| position.to_string())),
+                    ),
+                ],
+                "adapter_constructor",
+                result_adapter
+                    .as_deref()
+                    .and_then(|adapter| adapter.constructor.as_deref()),
+            ),
+        ),
         MirInstr::PointerStorageTake {
             dest,
             pointer,
@@ -2238,6 +2300,18 @@ fn call_argument_source(source: CheckedCallArgumentSource) -> String {
         CheckedCallArgumentSource::Keyword(v) => positional("keyword", &v.to_string()),
         CheckedCallArgumentSource::Default => "default".into(),
     }
+}
+/// A `call.param`'s callee, upstream's `#kgen.get_witness<T, @Trait,
+/// "name">`.
+fn witness_value(value: &MirWitness) -> String {
+    record(
+        "get_witness",
+        &[
+            ("type", ty_value(&value.ty)),
+            ("trait", symbol(&value.trait_name)),
+            ("requirement", symbol(&value.requirement)),
+        ],
+    )
 }
 fn raises_value(value: &Raises) -> String {
     record(

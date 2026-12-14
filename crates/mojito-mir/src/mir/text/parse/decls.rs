@@ -180,6 +180,14 @@ impl Decoder {
         if self.minor < 213 {
             crate::mir::nested::upgrade_bare_owner_spellings(&mut functions, &mut declarations);
         }
+        // Schema 1.277 calls a requirement through a trait bound by its
+        // witness (`call.param`); an older call names the requirement's
+        // dispatch symbol as a `call.method`.
+        if self.minor < 277 {
+            for (_, function) in &mut functions {
+                crate::mir::call_witnesses(function, &declarations);
+            }
+        }
         if self.diagnostics.is_empty() {
             Ok((
                 MirProgram {
