@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3146**.
+Next free ID: **R3150**.
 
 ## Ordered Work
 
@@ -12416,6 +12416,9 @@ follow-ups the landed producer stages filed come last.
   - The lever is now the clone `remove-unused-params` makes without the
     removed arguments (`f$REMOVED$ARG`): upstream's clone drops the unused
     parameters too, and its callers' `instantiated_args` with them.
+  - With it go `MirFunction::removed_params` and
+    `callee_removed_params`, their text fields (a MIR schema bump), and
+    their `mojito.body` fields.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -13518,25 +13521,82 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3121 A MIR body keeps facts upstream's generator does not:
-  a register count, its own signature, an error register, undefined
-  registers, and removed parameters**
+- [ ] **R3146 A generator's `mojito.body` keeps its own copy of its
+  signature**
 
-  The dialect carries them in `mojito.body` (`docs/notes/hlcf-dialect.md`,
-  §Module and functions), each a gap with no upstream slot.
-  - Its register count: upstream's values are unnumbered.
-  - Its own copy of its signature, which upstream reads from the
-    generator's.
-  - Its error slot's register, where upstream passes `byref_error`.
-  - The registers no value defines, with their types and spans. A fence's
-    and a `void` call's `NoneType` register no longer counts: since R3120
-    MIR's op that yields nothing has no destination.
-  - The parameters `remove-unused-params` removed, which upstream applies
-    rather than keeps.
-  - The plan splits these into one entry per fact.
-  - Found writing the internals book (2026-12-13).
+  `BodyAttr`'s `param_types`, `owned_params`, `deinit_params`,
+  `ref_params`, `returns_reference`, `raises`, and `error_type` repeat what
+  the generator's `funcTypeGenerator` and `functionType` hold, where
+  upstream's body reads its signature from the generator.
+  - Probe: over every 8th `assets/ok` fixture and the bundled package, the
+    copy equals the declaration everywhere except the receiver and the
+    collectors, which it types as the entry register (or that register's
+    `!kgen.pointer` pointee).
+  - Probe: the 11 refined `out self` receivers of
+    `SIMD.__init__$ov$T$Intable` type the body's slot by the generic self
+    type, where the entry register and upstream name the declared one
+    (`self_receiver_ty` in `crates/mojito-mir/src/mir.rs`).
+  - Lever: type that receiver by its declared type, add a verifier rule
+    that a declared body's copy is its declaration's, and let export
+    derive the copy while import refuses one that disagrees.
+  - Found landing R3121 (2026-12-14).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Plan: `R3121-a-mir-body-keeps-facts-upstream-plan.md` §F1.
+  - Model: Opus, Planned.
+
+- [ ] **R3147 `MirFunction` keeps its own copy of its signature, which
+  upstream's body reads from its generator**
+
+  Every pass, the VM, and Pliron read `MirFunction::param_types`,
+  `owned_params`, `deinit_params`, `ref_params`, `returns_reference`,
+  `raises`, and `error_ty`, which repeat the function's declaration.
+  - Upstream's `kgen.generator` holds the signature once, and its region
+    holds none.
+  - Lever: read each fact from `MirDeclarations::function`, an undeclared
+    `__toplevel__` having no parameters, and delete the fields with their
+    text fields (a MIR schema bump).
+  - This needs its own plan, which splits it into one entry per reader
+    family (passes, VM, Pliron, text).
+  - Found landing R3121 (2026-12-14).
+  - Depends on R3146.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3148 A raising MIR body allocates its own error slot, where
+  upstream's callee writes the caller's `byref_error` argument**
+
+  `lower_memory::lower_function` allocates a raising body's error slot,
+  and the VM copies the error out at `error.return`
+  (`crates/mojito-vm/src/vm/machine/load.rs`, `machine/mod.rs`), where
+  upstream synthesizes a trailing `ByRefError` argument
+  (`Signatures.cpp:2717`) that the callee writes into.
+  - What it changes: an entry register for the slot, every raising
+    call's operands, the VM call frame, Pliron's call lowering,
+    `docs/native-abi.md`, and `inline_parametric/splice.rs`, which already
+    maps the callee's slot to the caller's edge slot.
+  - Probe: `recover` in `assets/ok/mut_parameter_transfer_refilled.mojo`
+    names error slot %r16, which nothing defines once its allocation is
+    erased, as do `expanduser`, `_split_extension`, and `Path.devnull` in
+    `std`; an argument cannot dangle.
+  - This needs its own plan, which splits it into sessions.
+  - Found landing R3121 (2026-12-14).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3149 A generator keeps the arguments its `_REMOVED_ARG` clone
+  dropped**
+
+  `MirFunction::removed_args`, and `mojito.body`'s field for it, record on
+  the full generator the arguments `remove-unused-params` dropped from its
+  clone, where upstream's clone simply has fewer arguments and nothing is
+  recorded on the original (`RemoveUnusedParams.cpp`, `replaceCall`).
+  - Readers once R3103 and R3105 land: `analysis/unused_params.rs`,
+    `mir/unused_args.rs`, `verify/scope.rs`, `native/mono/infer.rs`,
+    `unroll.rs`, and `text/package.rs`; each is to be shown not to need
+    the field.
+  - Lever: delete `MirFunction::removed_args` and `BodyAttr::removed_args`.
+  - Found landing R3121 (2026-12-14).
+  - Depends on R3103, R3105.
+  - Model: Opus, Not Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*
 

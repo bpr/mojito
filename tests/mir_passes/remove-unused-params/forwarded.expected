@@ -43,8 +43,8 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 83, end: 84, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 78, end: 87, origin: absent }) }],
+        register_types: [reg_type { reg: %r1, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 78, end: 87, origin: absent }) }],
         removed_params: [param_id { owner: "mid", slot: 0 }],
         callee_removed_params: [callee_params { callee: "leaf", params: [param_id { owner: "leaf", slot: 0 }] }],
         blocks: [
@@ -194,8 +194,8 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 348, end: 349, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 343, end: 352, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 355, end: 356, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 343, end: 356, origin: absent }) }],
+        register_types: [reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 343, end: 352, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 355, end: 356, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 343, end: 356, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
@@ -249,8 +249,8 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 456, end: 457, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 450, end: 463, origin: absent }) }],
+        register_types: [reg_type { reg: %r1, type: Int }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 450, end: 463, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
@@ -276,8 +276,8 @@
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(0))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Bool }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r6, type: Int }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r9, type: Int }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: Int }, reg_type { reg: %r12, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r13, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r14, type: Int }, reg_type { reg: %r15, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 504, end: 505, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 509, end: 510, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 509, end: 510, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 504, end: 510, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 532, end: 533, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 527, end: 536, origin: absent }) }, reg_loc { reg: %r6, location: present(loc { file: file0, start: 552, end: 553, origin: absent }) }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 555, end: 556, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 559, end: 560, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 559, end: 560, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 555, end: 560, origin: absent }) }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 548, end: 561, origin: absent }) }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 509, end: 510, origin: absent }) }, reg_loc { reg: %r13, location: present(loc { file: file0, start: 559, end: 560, origin: absent }) }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(0))] } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: Bool }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r9, type: Int }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: Int }, reg_type { reg: %r12, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r13, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r14, type: Int }, reg_type { reg: %r15, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 504, end: 505, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 509, end: 510, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 509, end: 510, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 504, end: 510, origin: absent }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 527, end: 536, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: present(loc { file: file0, start: 555, end: 556, origin: absent }) }, reg_loc { reg: %r8, location: present(loc { file: file0, start: 559, end: 560, origin: absent }) }, reg_loc { reg: %r9, location: present(loc { file: file0, start: 559, end: 560, origin: absent }) }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 555, end: 560, origin: absent }) }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 548, end: 561, origin: absent }) }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 509, end: 510, origin: absent }) }, reg_loc { reg: %r13, location: present(loc { file: file0, start: 559, end: 560, origin: absent }) }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }],
         removed_params: [param_id { owner: "rec", slot: 0 }],
         callee_removed_params: [callee_params { callee: "leaf", params: [param_id { owner: "leaf", slot: 0 }] }, callee_params { callee: "rec", params: [param_id { owner: "rec", slot: 0 }] }],
         blocks: [

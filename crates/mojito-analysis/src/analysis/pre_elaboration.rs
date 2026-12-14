@@ -31,7 +31,7 @@ use mojito_hir::hir::VarId;
 use mojito_mir::mir::text::package::{FinishedPipeline, PackageBodies, Removals};
 use mojito_mir::mir::{
     Const, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirProgram,
-    instruction_regions,
+    instruction_regions, retire_unnamed_registers, trim_registers,
 };
 use mojito_types::param_expr::ParamId;
 use std::collections::{HashMap, HashSet};
@@ -45,6 +45,25 @@ pub struct BodyPass {
     /// `markAllAnalysesPreserved`, so a caller need not verify the body
     /// again.
     pub run: fn(&str, &mut MirFunction, &MirDeclarations) -> bool,
+}
+
+impl BodyPass {
+    /// Run the pass over the body `name`, and say whether it changed. A
+    /// changed body loses the types and spans of the registers the pass
+    /// erased ([`retire_unnamed_registers`]), as MLIR erases them with
+    /// the op.
+    pub fn apply(
+        &self,
+        name: &str,
+        function: &mut MirFunction,
+        declarations: &MirDeclarations,
+    ) -> bool {
+        let changed = (self.run)(name, function, declarations);
+        if changed {
+            retire_unnamed_registers(function);
+        }
+        changed
+    }
 }
 
 /// One pre-elaboration pass over a whole program, which may remove its
@@ -68,6 +87,23 @@ pub struct BodiesPass {
     /// Rewrite the bodies, and return the index of each body changed,
     /// ascending.
     pub run: BodiesRewrite,
+}
+
+impl BodiesPass {
+    /// Run the pass over `functions`, and return the index of each body
+    /// changed, ascending, each having lost the types and spans of the
+    /// registers the pass erased, as [`BodyPass::apply`] retires them.
+    pub fn apply(
+        &self,
+        functions: &mut [(String, MirFunction)],
+        declarations: &MirDeclarations,
+    ) -> Vec<usize> {
+        let changed = (self.run)(functions, declarations);
+        for &row in &changed {
+            retire_unnamed_registers(&mut functions[row].1);
+        }
+        changed
+    }
 }
 
 /// A [`BodiesPass`]'s rewrite of a program's named bodies, given its
@@ -108,6 +144,25 @@ pub struct CallGraphPass {
     pub clones: bool,
     /// Rewrite the body, and say whether it changed, as [`BodyPass::run`].
     pub run: fn(&str, &mut MirFunction, &MirDeclarations, &Callees<'_>) -> bool,
+}
+
+impl CallGraphPass {
+    /// Run the pass over the body `name`, reading `callees`, and say
+    /// whether it changed, retiring what it erased as [`BodyPass::apply`]
+    /// does, so a caller's run reads a clean callee.
+    pub fn apply(
+        &self,
+        name: &str,
+        function: &mut MirFunction,
+        declarations: &MirDeclarations,
+        callees: &Callees<'_>,
+    ) -> bool {
+        let changed = (self.run)(name, function, declarations, callees);
+        if changed {
+            retire_unnamed_registers(function);
+        }
+        changed
+    }
 }
 
 /// Which program callees on a cycle of followed calls a [`CallGraphPass`]
@@ -457,7 +512,7 @@ pub fn run_pipeline(
                     changed = true;
                     verify_after(pass.name, name, &function, declarations, findings);
                 }
-                if (pass.run)(name, &mut function, declarations, &callees) {
+                if pass.apply(name, &mut function, declarations, &callees) {
                     changed = true;
                     verify_after(pass.name, name, &function, declarations, findings);
                 }
@@ -494,6 +549,7 @@ pub fn run_pipeline(
     if !changed && let Some((_, last)) = stages.last_mut() {
         *last = None;
     }
+    trim_registers(&mut function);
     FinishedPipeline {
         function,
         bodies: stages,
@@ -509,7 +565,9 @@ pub fn run_pipeline(
 /// compilation exports beside its entry roots; each body pass over every
 /// function but `__toplevel__`; and each call-graph pass over the same
 /// functions callees first, reading callees the program does not define
-/// from `package`.
+/// from `package`. Each finished body, `__toplevel__`'s included, then
+/// counts the registers it names and no more ([`trim_registers`]), as
+/// [`run_pipeline`]'s does.
 pub fn pre_elaborate_program(
     program: &mut MirProgram,
     package: Option<&PackageBodies>,
@@ -528,7 +586,7 @@ pub fn pre_elaborate_program(
                     declarations,
                     invariant_errors,
                 } = &mut *program;
-                for row in (pass.run)(functions, declarations) {
+                for row in pass.apply(functions, declarations) {
                     let (name, function) = &functions[row];
                     verify_after(pass.name, name, function, declarations, invariant_errors);
                 }
@@ -568,6 +626,9 @@ pub fn pre_elaborate_program(
                 }
             }
         }
+    }
+    for (_, function) in &mut program.functions {
+        trim_registers(function);
     }
 }
 
@@ -785,7 +846,7 @@ impl CallGraphWalk {
         }
         let mut function = std::mem::take(&mut functions[row].1);
         let callees = self.callees(pass, row, functions, declarations, package);
-        let changed = (pass.run)(&functions[row].0, &mut function, declarations, &callees);
+        let changed = pass.apply(&functions[row].0, &mut function, declarations, &callees);
         functions[row].1 = function;
         changed
     }
@@ -890,7 +951,7 @@ fn run_body_pass(
     declarations: &MirDeclarations,
     findings: &mut Vec<String>,
 ) -> bool {
-    let changed = (pass.run)(name, function, declarations);
+    let changed = pass.apply(name, function, declarations);
     if changed {
         verify_after(pass.name, name, function, declarations, findings);
     }

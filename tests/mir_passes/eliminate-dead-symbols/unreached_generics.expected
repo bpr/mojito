@@ -103,7 +103,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Held, arguments: [value_arg(ct_expr(param_decl_ref { owner: "Held", slot: 0, name: n, type: meta_value(Int) }))] } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 398, end: 404, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 398, end: 404, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 398, end: 404, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }],
         blocks: [
           bb0 {
             instructions: [

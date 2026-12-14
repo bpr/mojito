@@ -96,6 +96,7 @@ pub(super) fn artifact(
         Ok((program, source_map)) => Ok(ParsedArtifact {
             program,
             source_map,
+            minor: parser.minor,
         }),
         Err(diagnostics) => Err(report(source_name, diagnostics)),
     }

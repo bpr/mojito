@@ -88,7 +88,7 @@
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
 //! holds yet, and import refuses every shape export would not give back.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
@@ -150,7 +150,7 @@ use crate::lit::ops::{
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::import_struct;
 use crate::lit::traits::{import_trait, requirement_declaration};
-use crate::location::{Locate, arguments_location, span_location};
+use crate::location::{Locate, arguments_location};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
@@ -161,7 +161,7 @@ use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::{
-    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams,
     PayloadParamId, TryErrorSlotsAttr,
 };
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
@@ -323,9 +323,8 @@ fn import_function(
     let location = body.location(ctx, &function.entry_regs);
     block.deref_mut(ctx).set_loc(location);
     import_block(ctx, &mut body, &function.body, block)?;
-    let values = body.values;
+    refuse_unnamed_registers(name, function, &body.values)?;
     let body = BodyAttr {
-        registers: function.n_regs,
         param_types: function
             .param_types
             .iter()
@@ -338,7 +337,6 @@ fn import_function(
         raises: function.raises,
         error_type: optional_type(ctx, function.error_ty.as_ref())?,
         error_slot,
-        orphans: orphans(ctx, locate, function, &values)?,
         removed_params: function.removed_params.iter().map(param_id).collect(),
         callee_removed_params: function
             .callee_removed_params
@@ -385,6 +383,13 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
     if !function.lowered_calls.is_empty() || !function.fresh_splices.is_empty() {
         return input_err_noloc!(
             "`{name}` keeps unbound calls or uncleaned splices, which a finished body has not"
+        );
+    }
+    let bound = mojito_mir::mir::register_bound(function);
+    if function.n_regs != bound {
+        return input_err_noloc!(
+            "`{name}` counts {} registers where it names {bound}",
+            function.n_regs
         );
     }
     Ok(())
@@ -1956,35 +1961,25 @@ fn is_pass_through(block: &MirBlock, args: &[Reg]) -> bool {
     block.instrs.is_empty() && matches!(&block.term, MirTerm::TryYield(values) if values == args)
 }
 
-/// The registers of `function` no value defines that hold a type or a
-/// span, ascending.
-fn orphans(
-    ctx: &Context,
-    locate: Locate<'_>,
+/// Refuse a type or a span `function` keeps for a register no imported
+/// value defines, as an MLIR value alone carries its type and location.
+fn refuse_unnamed_registers(
+    name: &str,
     function: &MirFunction,
     values: &HashMap<u32, Value>,
-) -> Result<Vec<Orphan>> {
-    let registers: BTreeSet<u32> = function
+) -> Result<()> {
+    match function
         .reg_types
         .keys()
         .chain(function.spans.0.keys())
-        .copied()
         .filter(|reg| !values.contains_key(reg))
-        .collect();
-    registers
-        .into_iter()
-        .map(|reg| {
-            Ok(Orphan {
-                reg,
-                ty: optional_type(ctx, function.reg_types.get(&reg))?,
-                loc: function
-                    .spans
-                    .0
-                    .get(&reg)
-                    .map_or(Location::Unknown, |span| span_location(ctx, locate, span)),
-            })
-        })
-        .collect()
+        .min()
+    {
+        Some(reg) => {
+            input_err_noloc!("`{name}` keeps the type or span of %r{reg}, which no value defines")
+        }
+        None => Ok(()),
+    }
 }
 
 /// The type register `reg` of `function` holds, which an entry register

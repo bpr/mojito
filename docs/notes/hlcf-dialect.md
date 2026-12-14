@@ -257,10 +257,14 @@ ten pairs and 1.098 (0.959 to 1.237) over thirty. Its shadow adds about
   them, 26.3 MB of the module's 70.4 MB (461 of 1,236 bytes per op). An
   erasure now retires a register's span with its definition, as MLIR
   erases an op's location with the op, and the module is 44.1 MB, 774
-  bytes per op. The 288 orphans left then were `pop.fence`'s
+  bytes per op. The 288 orphans left on ×16 then were `pop.fence`'s
   `NoneType` registers, which MIR no longer defines since R3120; the
   compile's own live heap falls by 13 MB, the span entries MIR no
-  longer keeps.
+  longer keeps. Inputs holding struct copies kept more: `lower-lit`'s
+  erased `MakeRef`s and forwarded copies, about 4% of the corpus's
+  bodies. Since R3121 every pipeline seam retires a register's type and
+  span with its definition, the verifier refuses one that outlives it,
+  and `mojito.body` carries no orphans.
 - **What the 774 bytes are.** Op structure (Pliron's arena
   `Operation`, its operand, result, and region vectors, blocks, and
   regions) about 496 per op; attribute maps that spill to a boxed map
@@ -403,14 +407,16 @@ generators hold more (§Module and functions):
   `sym_name` is a legalised identifier and the MIR symbol the
   `mojito_symbol` string beside it. A Pliron-side item
   ([`pliron-future.md`](../pliron-future.md), "Pliron-side work").
-- **`mojito.body`.** The register count (upstream's values are
-  unnumbered); the body's own copy of its signature (`param_types`, the
-  `owned`/`deinit`/`ref` flags, `returns_reference`, `raises`, the error
-  type), which upstream reads from the generator's; the error slot's
-  register, which upstream passes as the `byref_error` argument; the
-  registers no value defines, with their types and spans; and the removed
-  parameters and arguments, upstream's `RemoveUnusedParams` result, which
-  upstream applies rather than keeps.
+- **`mojito.body`.** The body's own copy of its signature
+  (`param_types`, the `owned`/`deinit`/`ref` flags, `returns_reference`,
+  `raises`, the error type), which upstream reads from the generator's;
+  the error slot's register, which upstream passes as the `byref_error`
+  argument; and the removed parameters and arguments, upstream's
+  `RemoveUnusedParams` result, which upstream applies rather than keeps.
+  It carries no register count and no register no value defines (R3121):
+  export counts one past the highest register the body names
+  (`mir::register_bound`), and import refuses a body whose count is
+  looser or that keeps a type or span no value carries.
 - **`mojito.fn_decl`.** Whether the first input is a method's receiver,
   whether the compiler synthesized the function (upstream's `lit.fn` has
   `synthetic`; `kgen.generator` has none), the keyword collector's index,
@@ -1099,8 +1105,10 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   `builtin.cast`, `pointer.bitcast`, and `select`, which it now lists.
 - **Refusals before text.** Import refuses an invariant error, a
   slot-form body (`lower-memory`'s
-  input), unbound calls or uncleaned splices, and an operand no
-  instruction defines (R3106).
+  input), unbound calls or uncleaned splices, an operand no
+  instruction defines (R3106), a register count other than one past the
+  highest register the body names, and a type or span of a register no
+  value defines (R3121).
 
 On 2026-12-11, `dialect_census --decls --round-trip` over the 2085 counted
 fixtures round-tripped all 16,101 own function declarations exactly (by

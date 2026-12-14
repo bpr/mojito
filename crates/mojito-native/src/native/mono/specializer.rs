@@ -1396,6 +1396,9 @@ impl<'a> Specializer<'a> {
                 ),
             ));
         }
+        // The ops the instance folded or erased take their registers'
+        // types and spans with them, as MLIR's do.
+        mojito_mir::mir::retire_unnamed_registers(&mut function);
         ensure_concrete_function(&key.template, &name, &function)?;
         self.output_positions
             .insert(name.clone(), self.output_functions.len());

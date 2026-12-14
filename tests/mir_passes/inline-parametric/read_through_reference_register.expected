@@ -16,7 +16,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Res, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 211, end: 217, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 211, end: 217, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 211, end: 217, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [

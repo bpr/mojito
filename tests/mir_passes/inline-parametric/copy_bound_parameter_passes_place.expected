@@ -48,7 +48,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: P, arguments: [value_arg(ct_expr(param_decl_ref { owner: "P", slot: 0, name: k, type: meta_value(Int) }))] } } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: P, arguments: [value_arg(ct_expr(param_decl_ref { owner: "P", slot: 0, name: k, type: meta_value(Int) }))] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 170, end: 176, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 170, end: 176, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 170, end: 176, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
         blocks: [
           bb0 {
             instructions: [

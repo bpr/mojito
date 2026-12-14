@@ -1136,6 +1136,7 @@ pub(super) fn verify_function(
     declarations: &MirDeclarations,
     errors: &mut Vec<String>,
 ) {
+    verify_register_tables(name, function, errors);
     if function.var_names.len() != function.n_vars {
         errors.push(format!(
             "MIR function '{name}' has {} variable names for {} slots",

@@ -76,9 +76,8 @@ use mojito_mir::mir::{
     ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, forward_trivial_lifecycles,
     instruction_regions, instruction_regions_mut, lower_copies_and_moves, lower_drops,
     lower_functions_memory, lower_parametric_function_memory, lower_parametric_functions_memory,
-    lower_pointer_consumes, lower_scalar_truth,
+    lower_pointer_consumes, lower_scalar_truth, retire_unnamed_registers,
 };
-use std::collections::HashSet;
 
 /// The pass, under upstream's name: [`lower_lit`] over a program's bodies.
 pub const LOWER_LIT: BodiesPass = BodiesPass {
@@ -126,6 +125,9 @@ pub fn lower_lit(
     );
     changed.sort_unstable();
     changed.dedup();
+    for &at in &changed {
+        retire_unnamed_registers(&mut functions[at].1);
+    }
     changed
 }
 
@@ -137,6 +139,7 @@ pub fn lower_lit_function(name: &str, function: &mut MirFunction, declarations: 
         lower_memory_destroys(function, declarations);
     }
     _ = forward_trivial_copies_and_moves(function, declarations);
+    retire_unnamed_registers(function);
 }
 
 /// Upstream's `lowerLITOps` over `function`: erase its lifetime-only
@@ -148,20 +151,11 @@ pub fn lower_lit_function(name: &str, function: &mut MirFunction, declarations: 
 /// becomes the load upstream's `LowerLIT` leaves
 /// ([`lower_pointer_consumes`]), and each scalar's truth test the
 /// `__bool__` body it stands for ([`lower_scalar_truth`]), and each
-/// `lit.ref.pack.create` a `struct.create` ([`lower_ref_packs`]). The
-/// erased loan and interior markers' registers lose their types and spans,
-/// and registers are not renumbered. Returns whether any instruction was
-/// erased or lowered.
+/// `lit.ref.pack.create` a `struct.create` ([`lower_ref_packs`]).
+/// Registers are not renumbered; [`lower_lit`] retires the erased ones'
+/// types and spans. Returns whether any instruction was erased or lowered.
 fn lower_lit_ops(function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
-    let mut erased_markers = HashSet::new();
-    let erased = erase_markers(&mut function.body, &mut erased_markers);
-    function
-        .reg_types
-        .retain(|reg, _| !erased_markers.contains(reg));
-    function
-        .spans
-        .0
-        .retain(|reg, _| !erased_markers.contains(reg));
+    let erased = erase_markers(&mut function.body);
     timing::count("erased_lifetime_markers", erased as u64);
     // Drop elaboration called each drop naming its destructor; one a
     // body read from text still names is called here, so the memory
@@ -271,27 +265,26 @@ fn named_lifecycle_sites(block: &MirBlock) -> usize {
         .sum()
 }
 
-/// Erase the lifetime-only markers of `block` and its regions, adding
-/// each erased marker register to `erased_markers`, and return how many
-/// instructions went.
-fn erase_markers(block: &mut MirBlock, erased_markers: &mut HashSet<u32>) -> usize {
+/// Erase the lifetime-only markers of `block` and its regions, and return
+/// how many instructions went.
+fn erase_markers(block: &mut MirBlock) -> usize {
     let before = block.instrs.len();
-    block.instrs.retain(|instruction| match instruction {
-        MirInstr::KeepAlive { .. }
-        | MirInstr::MarkInitialized { .. }
-        | MirInstr::MarkDestroyed { .. }
-        | MirInstr::ConsumeVar { .. } => false,
-        MirInstr::EstablishLoans { marker, .. } | MirInstr::InvalidateInteriors { marker, .. } => {
-            erased_markers.insert(marker.0);
-            false
-        }
-        _ => true,
+    block.instrs.retain(|instruction| {
+        !matches!(
+            instruction,
+            MirInstr::KeepAlive { .. }
+                | MirInstr::MarkInitialized { .. }
+                | MirInstr::MarkDestroyed { .. }
+                | MirInstr::ConsumeVar { .. }
+                | MirInstr::EstablishLoans { .. }
+                | MirInstr::InvalidateInteriors { .. }
+        )
     });
     let nested: usize = block
         .instrs
         .iter_mut()
         .flat_map(instruction_regions_mut)
-        .map(|region| erase_markers(region, erased_markers))
+        .map(erase_markers)
         .sum();
     before - block.instrs.len() + nested
 }

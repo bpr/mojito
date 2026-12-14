@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.280
+# Mojito Textual MIR Format, Version 1.281
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.280 is implemented end to end for inspection and loading: canonical
+Version 1.281 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.280
+mojito-mir 1.281
 ```
 
-The writer emits 1.280. The reader accepts 1.0 through 1.280; *Schema 1.0*
+The writer emits 1.281. The reader accepts 1.0 through 1.281; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1677,6 +1677,18 @@ accessor once the argument fill has placed its operands
 `kgen.call`s of `__getitem__` and `__setitem__`, its compile-time index an
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
+
+Schema 1.281 keeps a register's location and type only while its value
+exists, as MLIR erases a value's location and type with the op defining
+it: a function's `locations` name only registers an entry or an
+instruction defines, and its `register_types` only registers something
+defines or reads. The verifier rejects a stray entry
+(`mir::verify`'s register-table rule), and every pipeline seam retires
+them (`mir::retire_unnamed_registers`). A finished body's `registers`
+count is one past the highest register it names
+(`mir::trim_registers`). The syntax is unchanged; `load_artifact`
+retires an older artifact's stray entries before it verifies, and the
+reader alone keeps them (R3121).
 
 Schema 1.280 gives an op that yields nothing no destination, as
 upstream's op has no result: an `atomic` store or fence, an

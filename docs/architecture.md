@@ -6977,6 +6977,20 @@ pub struct SpanTable(pub HashMap<u32, (SourceSpan, Option<VarId>)>);
 This is what lets ownership diagnostics point back to the original source even
 though expressions have been flattened into temporaries.
 
+A register's span and type go with its value at every stage, as MLIR
+erases a value's location and type with the op defining it: a body keeps
+a span only for a register an entry or an instruction defines, and a
+type only for one something defines or reads. `mir::verify` refuses a
+stray entry (`verify/registers.rs`), and the seams every rewrite passes
+through retire one (`mir::retire_unnamed_registers`): the end of MIR
+lowering, `lower-lit`, each pass's application (`BodyPass::apply`,
+`BodiesPass::apply`, `CallGraphPass::apply`), a `_REMOVED_ARG` clone and
+its rewritten callers, and the elaborator's finished instance. A
+finished body's `n_regs` is one past the highest register it names
+(`mir::trim_registers`, run after `lower-lit` and at the end of the
+pre-elaboration pipeline on the program's and a package body's seam), so
+the count is derivable, as upstream's values are unnumbered.
+
 ## Stage 6: Ownership Analysis
 
 Module:

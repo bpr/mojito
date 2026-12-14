@@ -114,7 +114,7 @@ use crate::lit::ops::{
 use crate::lit::pointer::RefToPointerOp;
 use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::lit::traits::{TraitDeclOp, export_trait};
-use crate::location::{RegSpan, argument_spans, location_span};
+use crate::location::{RegSpan, argument_spans};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
@@ -320,23 +320,12 @@ fn export_function(
         spans: SpanTable::default(),
     };
     let entry_regs = export.block_arguments(block)?;
-    for orphan in &body.orphans {
-        if let OptionalType::Some(ty) = orphan.ty {
-            export
-                .reg_types
-                .insert(orphan.reg, export_type(ctx, params, ty)?);
-        }
-        if let Some(span) = location_span(ctx, &orphan.loc)? {
-            export.spans.0.insert(orphan.reg, span);
-        }
-    }
     let function_body = export.block(block)?;
     let BodyExport {
         reg_types, spans, ..
     } = export;
-    let function = MirFunction {
+    let mut function = MirFunction {
         body: function_body,
-        n_regs: body.registers,
         n_params: entry_regs.len(),
         entry_regs,
         param_types: export_types(ctx, params, &body.param_types)?,
@@ -375,6 +364,7 @@ fn export_function(
             .collect(),
         ..MirFunction::default()
     };
+    function.n_regs = mojito_mir::mir::register_bound(&function);
     Ok((name, function, declaration))
 }
 

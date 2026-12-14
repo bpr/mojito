@@ -56,7 +56,8 @@ use crate::mir::{
     ErrorSlot, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
     MirParamArg, MirPlace, MirSubscriptArg, MirTerm, Reg, TyArg, UseMode, destroyed_structs,
     function_register_reads, instruction_regions, instruction_regions_mut, instruction_slots,
-    instruction_subscript_call, loop_breaks_mut, receiver_value_ty, supplied_parameter_arguments,
+    instruction_subscript_call, loop_breaks_mut, receiver_value_ty, retire_unnamed_registers,
+    supplied_parameter_arguments,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
@@ -480,19 +481,13 @@ pub fn erase_forward_chains(
 }
 
 /// Retire the storage no instruction of `function` names any more, which an
-/// erasure left behind: a register's type is dropped (an entry register's
-/// never, as the entry defines it), the span of a register no instruction
-/// defines goes, as MLIR erases an op's location with the op, and a local
-/// slot takes the `Int` placeholder erased callable storage takes and binds
-/// no reference. None then names a parameter an instance removed.
+/// erasure left behind: its registers' spans and types go as
+/// [`retire_unnamed_registers`] drops them (an entry register's never, as
+/// the entry defines it), and a local slot takes the `Int` placeholder
+/// erased callable storage takes and binds no reference. None then names a
+/// parameter an instance removed.
 pub fn retire_unnamed_storage(function: &mut MirFunction) {
-    let reads = function_register_reads(function);
-    let mut defined: HashSet<u32> = function.entry_regs.iter().map(|reg| reg.0).collect();
-    defined_registers(&function.body, &mut defined);
-    function.reg_types.retain(|reg, _| {
-        defined.contains(reg) || reads.get(*reg as usize).is_some_and(|count| *count > 0)
-    });
-    function.spans.0.retain(|reg, _| defined.contains(reg));
+    retire_unnamed_registers(function);
     let mut named = HashSet::new();
     named_slots(&function.body, &mut named);
     let n_params = function.n_params;
@@ -503,20 +498,6 @@ pub fn retire_unnamed_storage(function: &mut MirFunction) {
         }
     }
     function.ref_bindings.retain(|slot| !unnamed(slot));
-}
-
-/// Add every register an instruction of `block` or of their regions
-/// defines, a region's arguments included, to `defined`.
-fn defined_registers(block: &MirBlock, defined: &mut HashSet<u32>) {
-    let mut results = Vec::new();
-    for instruction in &block.instrs {
-        results.clear();
-        instruction_result_regs(instruction, &mut results);
-        defined.extend(results.iter().map(|reg| reg.0));
-        for region in instruction_regions(instruction) {
-            defined_registers(region, defined);
-        }
-    }
 }
 
 /// Erase the mentions of each typed local slot of `function` nothing reads:

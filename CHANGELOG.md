@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A MIR body kept the type and span of registers whose definitions a
+  pass had erased, and a register count past its highest register, both
+  of which the dialect carried in `mojito.body`, where upstream's values
+  are unnumbered and an erased op takes its result's type and location
+  with it. Every seam a rewrite passes through (MIR lowering,
+  `lower-lit`, each pass's application, a `_REMOVED_ARG` clone, and the
+  elaborator's instance) now retires them, the verifier refuses one that
+  survives, and a finished body's count is one past its highest
+  register. `mojito.body` loses its `registers` and orphan fields; MIR
+  text 1.281 loads an older artifact's stray entries retired (R3121).
+
 - An atomic store, a fence, an `external_call` of a `void` callee, and an
   LLVM intrinsic call with `_type=None` defined a `NoneType` register in
   MIR, which the dialect carried as the gap attribute

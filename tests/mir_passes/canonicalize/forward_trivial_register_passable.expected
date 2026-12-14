@@ -16,7 +16,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r0, type: simd { dtype: int32, width: 4 } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Holder, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: simd { dtype: int32, width: 4 } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 242, end: 248, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 242, end: 248, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 242, end: 248, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [
@@ -44,7 +44,7 @@
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r0, type: struct_type { name: Point, arguments: [] } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Holder, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Point, arguments: [] } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 294, end: 301, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 294, end: 301, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 294, end: 301, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
         blocks: [
           bb0 {
             instructions: [

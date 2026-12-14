@@ -18,7 +18,6 @@ use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
     pliron_attr, pliron_type,
 };
-use pliron::location::Location;
 use pliron::r#type::TypeHandle;
 
 use crate::kgen::param::{ParamKey, PayloadBinder};
@@ -218,25 +217,26 @@ pub struct TryErrorSlotsAttr(pub Vec<OptionalNumber>);
 /// `mojito.body`: what a MIR body keeps beyond its `kgen.generator`'s
 /// region and `functionType`.
 ///
-/// - `registers`: the register count, as upstream's values are unnumbered.
 /// - `param_types`, `owned_params`, `deinit_params`, `ref_params`,
 ///   `returns_reference`, `raises`, `error_type`: the body's own copy of
 ///   its signature, which upstream reads from the generator's.
 /// - `error_slot`: the register holding the error slot's address, which
 ///   upstream passes as the `byref_error` argument.
-/// - `orphans`: registers no value defines, with their types and spans.
 /// - the removed parameters and arguments: upstream's
 ///   `RemoveUnusedParams` result, which upstream applies rather than keeps.
+///
+/// The register count is not kept: a body counts one past the highest
+/// register it names (`mir::register_bound`), and only a value carries a
+/// register's type and span, as in MLIR.
 #[pliron_attr(
     name = "mojito.body",
-    format = "`<` $registers `, [` vec($param_types, CharSpace(`,`)) `], [` vec($owned_params, CharSpace(`,`)) `], [` vec($deinit_params, CharSpace(`,`)) `], [` vec($ref_params, CharSpace(`,`)) `], ` $returns_reference `, ` $raises `, ` $error_type `, ` $error_slot `, [` vec($orphans, CharSpace(`,`)) `], [` vec($removed_params, CharSpace(`,`)) `], [` vec($callee_removed_params, CharSpace(`,`)) `], [` vec($removed_args, CharSpace(`,`)) `], [` vec($callee_removed_args, CharSpace(`,`)) `]>`",
+    format = "`<[` vec($param_types, CharSpace(`,`)) `], [` vec($owned_params, CharSpace(`,`)) `], [` vec($deinit_params, CharSpace(`,`)) `], [` vec($ref_params, CharSpace(`,`)) `], ` $returns_reference `, ` $raises `, ` $error_type `, ` $error_slot `, [` vec($removed_params, CharSpace(`,`)) `], [` vec($callee_removed_params, CharSpace(`,`)) `], [` vec($removed_args, CharSpace(`,`)) `], [` vec($callee_removed_args, CharSpace(`,`)) `]>`",
     verifier = "succ"
 )]
 #[derive(
     Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
 )]
 pub struct BodyAttr {
-    pub registers: u32,
     pub param_types: Vec<TypeHandle>,
     pub owned_params: Vec<bool>,
     pub deinit_params: Vec<bool>,
@@ -245,20 +245,10 @@ pub struct BodyAttr {
     pub raises: bool,
     pub error_type: OptionalType,
     pub error_slot: OptionalNumber,
-    pub orphans: Vec<Orphan>,
     pub removed_params: Vec<PayloadParamId>,
     pub callee_removed_params: Vec<CalleeParams>,
     pub removed_args: Vec<u32>,
     pub callee_removed_args: Vec<CalleeArgs>,
-}
-
-/// A register no value defines, kept for its type and span.
-#[format("`<` $reg `, ` $ty `, ` $loc `>`")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct Orphan {
-    pub reg: u32,
-    pub ty: OptionalType,
-    pub loc: Location,
 }
 
 /// A compile-time parameter's identity: its owner and slot.

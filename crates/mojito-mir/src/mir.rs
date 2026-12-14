@@ -1679,6 +1679,7 @@ pub fn lower_package_unit(
         name_teardown_destructors(function, declarations);
         call_subscript_accessors(name, function, declarations, &mut invariant_errors);
         call_resolved_methods(function, declarations);
+        retire_unnamed_registers(function);
         let registers = function.n_regs;
         function.spans.0.retain(|reg, _| *reg < registers);
         for (span, _) in function.spans.0.values_mut() {
@@ -1945,6 +1946,7 @@ fn lower_program(
             name_teardown_destructors(function, &declarations);
             call_subscript_accessors(name, function, &declarations, &mut invariant_errors);
             call_resolved_methods(function, &declarations);
+            retire_unnamed_registers(function);
         }
     }
     let mut result = MirProgram {

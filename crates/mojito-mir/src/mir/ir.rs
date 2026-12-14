@@ -787,16 +787,7 @@ pub fn count_register_reads(block: &mut MirBlock, reads: &mut [u32]) {
 /// when nothing stores into it, as upstream's error slot is an argument of
 /// the function.
 pub fn function_register_reads(function: &mut MirFunction) -> Vec<u32> {
-    let mut reads = vec![0_u32; function.n_regs as usize];
-    count_register_reads(&mut function.body, &mut reads);
-    if let Some(count) = function
-        .error_slot
-        .and_then(ErrorSlot::address)
-        .and_then(|slot| reads.get_mut(slot.0 as usize))
-    {
-        *count += error_return_count(&function.body);
-    }
-    reads
+    register_reads(&mut function.body, function.error_slot, function.n_regs)
 }
 
 /// Whether a `pointer.convert` from `value` to `dest` keeps its operand's
@@ -1292,6 +1283,99 @@ pub fn retire_slots(function: &mut MirFunction, retired: &BTreeSet<VarId>) {
         "a parameter slot is never retired"
     );
     retire(function, retired);
+}
+
+/// The registers whose span or type `function` keeps though no value of
+/// MLIR's would carry it, each list ascending: see [`stray_registers`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StrayRegisters {
+    /// The registers with a span that no entry or instruction defines.
+    pub spans: Vec<u32>,
+    /// The registers with a type that nothing defines or reads.
+    pub types: Vec<u32>,
+}
+
+/// The registers `function` keeps a span or a type for that its body no
+/// longer names.
+///
+/// MLIR erases a value's type and location with the op defining it: a
+/// span goes with its register's definition, and a type with its last
+/// definition or read. A type on a register an instruction reads but
+/// nothing defines is the verifier's undefined-read finding, not a stray
+/// one.
+pub fn stray_registers(function: &MirFunction) -> StrayRegisters {
+    let defined = defined_register_set(function);
+    let mut spans: Vec<u32> = function
+        .spans
+        .0
+        .keys()
+        .copied()
+        .filter(|reg| !defined.contains(reg))
+        .collect();
+    spans.sort_unstable();
+    let mut types: Vec<u32> = function
+        .reg_types
+        .keys()
+        .copied()
+        .filter(|reg| !defined.contains(reg))
+        .collect();
+    if !types.is_empty() {
+        let mut body = function.body.clone();
+        let reads = register_reads(&mut body, function.error_slot, function.n_regs);
+        types.retain(|reg| !is_read(&reads, *reg));
+        types.sort_unstable();
+    }
+    StrayRegisters { spans, types }
+}
+
+/// Drop every span and type of `function` that [`stray_registers`] finds,
+/// as MLIR erases a value's location and type with the op defining it.
+pub fn retire_unnamed_registers(function: &mut MirFunction) {
+    let defined = defined_register_set(function);
+    function.spans.0.retain(|reg, _| defined.contains(reg));
+    if function.reg_types.keys().any(|reg| !defined.contains(reg)) {
+        let reads = function_register_reads(function);
+        function
+            .reg_types
+            .retain(|reg, _| defined.contains(reg) || is_read(&reads, *reg));
+    }
+}
+
+/// One past the highest register `function` names, or zero when it names
+/// none.
+///
+/// It names an entry register, its error slot's address, any register an
+/// instruction or terminator names at any depth, a fresh splice's
+/// register, and a key of its type or span table.
+pub fn register_bound(function: &MirFunction) -> u32 {
+    let mut body = function.body.clone();
+    let mut highest: Option<u32> = None;
+    let mut note = |reg: u32| highest = Some(highest.map_or(reg, |high| high.max(reg)));
+    for_each_register(&mut body, &mut |reg| note(reg.0));
+    function
+        .entry_regs
+        .iter()
+        .chain(function.error_slot.and_then(ErrorSlot::address).as_ref())
+        .chain(function.fresh_splices.iter().flat_map(|splice| {
+            splice
+                .register_results
+                .iter()
+                .chain(&splice.touched)
+                .chain(&splice.dropped)
+        }))
+        .for_each(|reg| note(reg.0));
+    function
+        .reg_types
+        .keys()
+        .chain(function.spans.0.keys())
+        .for_each(|reg| note(*reg));
+    highest.map_or(0, |high| high + 1)
+}
+
+/// Set `function`'s register count to [`register_bound`], so a finished
+/// body counts the registers it names and no more.
+pub fn trim_registers(function: &mut MirFunction) {
+    function.n_regs = register_bound(function);
 }
 
 /// Remove the parameter slots `retired`, none still addressed, from
@@ -5217,6 +5301,33 @@ pub fn holds_allocation(block: &MirBlock) -> bool {
                 .into_iter()
                 .any(holds_allocation)
     })
+}
+
+/// How many times a body reads each of its `n_regs` registers, as
+/// [`function_register_reads`] counts them.
+fn register_reads(body: &mut MirBlock, error_slot: Option<ErrorSlot>, n_regs: u32) -> Vec<u32> {
+    let mut reads = vec![0_u32; n_regs as usize];
+    count_register_reads(body, &mut reads);
+    if let Some(count) = error_slot
+        .and_then(ErrorSlot::address)
+        .and_then(|slot| reads.get_mut(slot.0 as usize))
+    {
+        *count += error_return_count(body);
+    }
+    reads
+}
+
+/// Every register `function`'s entry or an instruction of its body
+/// defines, at any depth.
+fn defined_register_set(function: &MirFunction) -> HashSet<u32> {
+    let mut defined = function.entry_regs.clone();
+    defined_registers(&function.body, &mut defined);
+    defined.into_iter().map(|reg| reg.0).collect()
+}
+
+/// Whether `reads` counts a read of `reg`.
+fn is_read(reads: &[u32], reg: u32) -> bool {
+    reads.get(reg as usize).is_some_and(|count| *count > 0)
 }
 
 /// How many `lit.error_return`s end `block` and its regions.

@@ -404,6 +404,7 @@ pub fn rewrite_removed_argument_calls<'a>(
         Some(view) => {
             *function = view.function;
             crate::mir::call_resolved_methods(function, declarations);
+            crate::mir::retire_unnamed_registers(function);
             view.discounted
         }
         None => Vec::new(),
@@ -424,6 +425,7 @@ pub fn removed_argument_clone(
 ) -> (MirFunction, MirFunctionDeclaration) {
     let (mut body, mut declaration) = without_removed_arguments(function, declaration, removed);
     body.callee_removed_args.clear();
+    crate::mir::retire_unnamed_registers(&mut body);
     declaration.lowered_name = clone.to_string();
     (body, declaration)
 }

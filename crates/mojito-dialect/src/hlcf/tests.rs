@@ -161,7 +161,6 @@ fn raising(mut function: MirFunction) -> MirFunction {
     function.raises = true;
     function.error_ty = Some(Ty::int());
     function.error_slot = Some(ErrorSlot::Address(Reg(9)));
-    function.reg_types.insert(9, Ty::int());
     function.n_regs = function.n_regs.max(10);
     function
 }
@@ -407,10 +406,20 @@ fn trys_with_and_without_an_else_and_an_outer_raise_round_trip() {
         (3, Ty::int()),
         (4, Ty::int()),
         (5, Ty::int()),
+        (
+            9,
+            Ty::kgen_pointer(Ty::int(), mojito_types::types::AddressSpaceSlot::Known(0)),
+        ),
     ];
-    let body = block(vec![plain, outer], ret(Some(3)));
+    // The handlers' raises fill the function's error slot, which its
+    // allocation defines.
+    let slot = MirInstr::StackAllocation {
+        dest: Reg(9),
+        name: None,
+    };
+    let body = block(vec![slot, plain, outer], ret(Some(3)));
     let ops = crosses(raising(function(&[(0, Ty::int())], &defined, body)));
-    assert_eq!(ops, 19);
+    assert_eq!(ops, 20);
 }
 
 #[test]

@@ -249,7 +249,7 @@ mod tests {
                 instrs: Vec::new(),
                 term: MirTerm::Return(Some(Reg(0))),
             },
-            n_regs: 2,
+            n_regs: 1,
             n_params: 1,
             entry_regs: vec![Reg(0)],
             param_types: vec![Ty::int()],
@@ -260,15 +260,10 @@ mod tests {
             ..MirFunction::default()
         };
         function.reg_types.insert(0, Ty::int());
-        function.reg_types.insert(1, Ty::bool());
         function.spans.0.insert(
             0,
             (SourceSpan::new(Some("probe.mojo".into()), (4, 5)), Some(0)),
         );
-        function
-            .spans
-            .0
-            .insert(1, (SourceSpan::new(None, (0, 3)), None));
         let mut g = declaration(
             "S.g",
             &[
@@ -337,6 +332,37 @@ mod tests {
         assert_eq!(
             trip.ops, 5,
             "the module, three generators, and an unreachable"
+        );
+    }
+
+    #[test]
+    fn a_span_of_a_register_no_value_defines_is_refused() {
+        let mut program = program();
+        program.functions[0]
+            .1
+            .spans
+            .0
+            .insert(1, (SourceSpan::new(None, (0, 3)), None));
+        program.functions[0].1.n_regs = 2;
+        let error = round_trip(&program, &unplaced, &|_| None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("keeps the type or span of %r1, which no value defines"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_register_count_past_the_registers_named_is_refused() {
+        let mut program = program();
+        program.functions[0].1.n_regs = 3;
+        let error = round_trip(&program, &unplaced, &|_| None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("`f` counts 3 registers where it names 1"),
+            "{error}"
         );
     }
 

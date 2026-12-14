@@ -60,7 +60,7 @@ pub fn opt(
         match pass {
             Pass::Program(pass) => (pass.run)(&mut program, &[]),
             Pass::Bodies(pass) => {
-                (pass.run)(&mut program.functions, &program.declarations);
+                pass.apply(&mut program.functions, &program.declarations);
             }
             Pass::CallGraph(pass) => {
                 run_program_call_graph_pass(
@@ -78,7 +78,7 @@ pub fn opt(
                 } = &mut program;
                 for (name, function) in functions.iter_mut() {
                     if name != "__toplevel__" {
-                        (pass.run)(name, function, declarations);
+                        pass.apply(name, function, declarations);
                     }
                 }
             }

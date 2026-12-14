@@ -261,7 +261,8 @@ pub fn elaborate_drops_program(prog: MirProgram) -> MirProgram {
 /// bodies: the lifetime-only markers erased and memory lowered, so the pre-elaboration
 /// pipeline, the elaborator, and the backends read stack allocations,
 /// GEPs, loads, and stores. An imported package's bodies are lowered as
-/// each is finished ([`finish_package_drops`]).
+/// each is finished ([`finish_package_drops`]). Each body then counts the
+/// registers it names and no more ([`mojito_mir::mir::trim_registers`]).
 pub fn lower_lit_program(program: &mut MirProgram) {
     let MirProgram {
         functions,
@@ -269,6 +270,9 @@ pub fn lower_lit_program(program: &mut MirProgram) {
         ..
     } = program;
     lower_lit(functions, declarations);
+    for (_, function) in functions.iter_mut() {
+        mojito_mir::mir::trim_registers(function);
+    }
 }
 
 /// [`elaborate_drops_program`] for the one function `name` of a program

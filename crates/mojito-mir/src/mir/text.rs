@@ -17,6 +17,8 @@ use std::fmt;
 pub struct ParsedArtifact {
     pub program: MirProgram,
     pub source_map: ArtifactSourceMap,
+    /// The schema minor version the artifact was written at.
+    pub minor: u16,
 }
 
 /// Byte spans in the assembly source, keyed by stable artifact paths.
@@ -76,12 +78,21 @@ pub fn parse_artifact(
 
 /// Parse and semantically verify a Mojito MIR artifact — the loading gate
 /// artifact execution sits behind.
+///
+/// An artifact older than MIR 1.281 may keep the type or span of a
+/// register its body no longer names, which the verifier now refuses; it
+/// loses them first ([`crate::mir::retire_unnamed_registers`]).
 pub fn load_artifact(
     input: &[u8],
     source_name: impl Into<String>,
 ) -> Result<ParsedArtifact, ArtifactReport> {
     let source_name = source_name.into();
-    let parsed = parse_artifact(input, source_name.clone())?;
+    let mut parsed = parse_artifact(input, source_name.clone())?;
+    if parsed.minor < 281 {
+        for (_, function) in &mut parsed.program.functions {
+            crate::mir::retire_unnamed_registers(function);
+        }
+    }
     verify_artifact(&parsed, source_name)?;
     Ok(parsed)
 }
@@ -171,7 +182,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 280;
+pub const VERSION_MINOR: u16 = 281;
 
 /// Every mnemonic [`instruction_mnemonic`] returns, in `MirInstr` order.
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[

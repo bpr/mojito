@@ -2596,7 +2596,6 @@ fn verifier_substitutes_retained_dependent_callable_arguments() {
         4,
         &[
             (0, dependent_generic_callable("index")),
-            (1, Ty::int()),
             (2, Ty::int()),
             (3, Ty::none()),
         ],

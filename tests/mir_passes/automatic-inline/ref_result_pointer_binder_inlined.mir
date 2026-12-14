@@ -1,4 +1,4 @@
-mojito-mir 1.234
+mojito-mir 1.281
 artifact {
   features: [],
   files: [
@@ -6,7 +6,7 @@ artifact {
   ],
   traits: [],
   structs: [
-    struct { name: Box, fields: [field { name: n, type: Int }], fieldwise_init: false, param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [], associated_types: [], parameterized_associated_types: [], associated_values: [], module: "ptr" }
+    struct { name: Box, fields: [field { name: n, type: Int }], param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [] }, conformance { trait: ImplicitlyCopyable, conditions: [] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [], associated_types: [], parameterized_associated_types: [], associated_values: [], transparent_wrapper: true, module: "ptr" }
   ],
   decls: [
     decl { lowered_name: "Box.get", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [value_param { owner: "Box.get", slot: 0, name: "$self_is_mut", type: Bool, default: absent, callable_default: absent, infer_only: true, variadic: false, constraints: [] }, origin_binder { owner: "Box.get", slot: 1, name: "$self_is_origin", origin: 1, mutability: mut_binder(binder { owner: "Box.get", slot: 0, name: "$self_is_mut" }), infer_only: true }], has_receiver: true, receiver_convention: present(ref), param_conventions: [], return_type: Int, returns_reference: true, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [], reference_binders: [present(origin_param(1))] },
@@ -64,8 +64,8 @@ artifact {
         return_type: present(Int),
         raises: false,
         error_type: absent,
-        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutability_param(binder { owner: "total", slot: 1, name: "$b_is_mut" }) } }, reg_type { reg: %r1, type: ref { referent: Int, origin: origin_place { root: $v320, path: [] }, mutability: mutability_param(binder { owner: "total", slot: 1, name: "$b_is_mut" }) } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 286, end: 287, origin: present($v1) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 286, end: 293, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 286, end: 293, origin: present($v2) }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 296, end: 297, origin: present($v0) }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 286, end: 297, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Box, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutability_param(binder { owner: "total", slot: 1, name: "$b_is_mut" }) } }, reg_type { reg: %r1, type: ref { referent: Int, origin: origin_place { root: $v320, path: [] }, mutability: mutability_param(binder { owner: "total", slot: 1, name: "$b_is_mut" }) } }, reg_type { reg: %r3, type: Int }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 286, end: 287, origin: present($v1) }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 286, end: 293, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 286, end: 293, origin: present($v2) }) }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],
         blocks: [
           bb0 {
             instructions: [

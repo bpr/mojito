@@ -289,8 +289,8 @@ fn slot_ty() -> Ty {
 }
 
 /// `f(x, slot) raises = h(x)`, raising into `slot` with flag `%r3`, then
-/// `after` and the error region on `%r3`, with `h(x: Int) raises -> Int`
-/// declared.
+/// `after`, a call defining `%r4` if any, and the error region on `%r3`,
+/// with `h(x: Int) raises -> Int` declared.
 fn raising(after: Vec<MirInstr>, slot: ErrorSlot) -> MirProgram {
     let mut instruction = call(1, "h", &[0]);
     if let MirInstr::Call { raises, .. } = &mut instruction {
@@ -314,12 +314,17 @@ fn raising(after: Vec<MirInstr>, slot: ErrorSlot) -> MirProgram {
             term: MirTerm::Yield(Vec::new()),
         }),
     };
+    // `after` defines `%r4` when it holds a call.
+    let mut defined = vec![(1, Ty::int()), (3, Ty::bool())];
+    if !after.is_empty() {
+        defined.push((4, Ty::int()));
+    }
     let mut instrs = vec![instruction];
     instrs.extend(after);
     instrs.push(region);
     let mut function = body(
         &[(0, Ty::int()), (2, slot_ty())],
-        &[(1, Ty::int()), (3, Ty::bool()), (4, Ty::int())],
+        &defined,
         instrs,
         MirTerm::Return(Some(Reg(1))),
     );
@@ -622,7 +627,6 @@ fn a_call_with_two_results_and_no_slot_is_refused() {
     let mut program = plain();
     let function = &mut program.functions[0].1;
     function.body.instrs = vec![call(1, "k", &[])];
-    function.reg_types.insert(3, Ty::bool());
     program
         .declarations
         .functions

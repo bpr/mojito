@@ -172,7 +172,7 @@ fn run_concrete_pipeline(
         match pass {
             Pass::Program(_) => {}
             Pass::Bodies(pass) => {
-                for row in (pass.run)(functions, declarations) {
+                for row in pass.apply(functions, declarations) {
                     changed[row] = true;
                 }
             }
@@ -182,7 +182,7 @@ fn run_concrete_pipeline(
                     // final values for the CLI/`bindings()` global dump, so
                     // no pass rewrites them.
                     if name != "__toplevel__" {
-                        *changed |= (pass.run)(name, function, declarations);
+                        *changed |= pass.apply(name, function, declarations);
                     }
                 }
             }
