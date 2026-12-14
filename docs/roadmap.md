@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3130**.
+Next free ID: **R3134**.
 
 ## Ordered Work
 
@@ -990,6 +990,32 @@ is under discussion with the maintainer, who proposed a
 Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3132 A run-time call argument that reads a value parameter typed
+  by a `TrivialRegisterPassable` binder is destroyed before the call**
+
+  `var k = h(v)` in `def g[T: TrivialRegisterPassable, v: T]()`, over
+  `def h[S: TrivialRegisterPassable](x: S) -> S`, fails the verifier with
+  "call reads owned register %r0, which some path reaching it has ended"
+  after `mem-2-reg`. The pin prints the result.
+  - Drop elaboration materializes `v` into a temporary, loads it for the
+    argument, then loads it again for a `drop.reg` placed before the
+    call. `mem-2-reg` forwards both loads to one register.
+  - Cause: `register_loans::aliases_owned_storage` treats the binder's
+    type as `copy_is_identity`, so the owner dies at call setup, but
+    `scan::field_needs_drop` (`may_alias_owned_storage`) still drops any
+    `TyKind::Param`, whatever its bound. Upstream's
+    `TrivialRegisterPassable` is trivially destructible, so no destroy
+    exists to place.
+  - Probe: `target/probes/R3025/gt9.mojo` (the pin prints `2`).
+  - Probe: `target/probes/R3025/gt4.mojo`, the same over a user
+    by-value `rebind` (`kgen.rebind[_type=D](x)`) called as `h[Int](v)`.
+  - Probe: `target/probes/R3025/gsym_var.mojo`, `var K = myrb[Int](v)`
+    over the same builtin. With the checker `rebind` the call is erased,
+    so `rebind[Int](v)` runs today.
+  - Found while landing R3025 (2026-12-13).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2940 A temporary a `ref` keeps alive is destroyed out of the
   pin's order beside a local that dies at the same point**
@@ -4689,6 +4715,54 @@ Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
+- [ ] **R3130 A function-local `comptime` bound to a builtin call over a
+  parameter list runs the call at run time**
+
+  `comptime L = myrb[_MLIR.KGENParamListType[__mlir_type.`!kgen.type`]](Ts.values)`
+  in `def f[*Ts: AnyType]()`, over a user `@always_inline("builtin")`
+  by-value `myrb` (`kgen.rebind[_type=DestType](src)`), fails `f`'s
+  instance with "rebind input type 'KGENParamList[AnyType]' does not
+  match result type 'KGENParamList[__TypeOfAllTypes]'". The pin prints
+  `f`. A struct member over the same call runs (R3025).
+  - Cause: the local binding's statement still lowers the call as a
+    run-time call, whose value rebind `discharge_rebinds` judges
+    nominally. Upstream's local alias is the folded parameter value, and
+    no run-time call exists.
+  - The struct-member typing rule of R3025 (a binding over a call takes
+    the call's result type) has two local sites that land with this:
+    `member_value_type`'s identifier arm and `compile_time_value_type`.
+  - Probe: `target/probes/R3025/v3.mojo` (pin `f`).
+  - Probe: `target/probes/R3025/v6a.mojo`, the same rebound to
+    `KGENParamList[AnyType]` then `TypeList[Trait=AnyType, L].length`
+    (pin `3`), fails with "register r0 holds the compile-time-only raw
+    parameter list type `KGENParamList[AnyType]`".
+  - Probe: `target/probes/R3025/v6ar.mojo`, the same over the checker
+    `rebind`, prints `3` today and regresses once R3026 makes `rebind`
+    the library builtin.
+  - Found while landing R3025 (2026-12-13).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3131 A closed pack's `values` is no member**
+
+  `comptime L = Q[Int, String, Bool].Ts.values` then
+  `TypeList[Trait=AnyType, L].length` fails with "type 'TypeList' has no
+  field 'values'". The pin prints `3`.
+  - A pack read through `Self` or a binder (`Self.Ts.values`,
+    `Ts.values`) is its `TypeList`'s member, and runs.
+  - Lever: the member read of a closed application's pack
+    (`Checker::infer_member`, `checker/indexing.rs`), which reaches
+    `TypeList` as a struct instead of the pack's `type_list_member`
+    (`checker/constraints.rs`).
+  - It also blocks the module-constant site of R3025's rule that a
+    binding over a call takes the call's result type.
+  - Probe: `target/probes/R3025/v9b.mojo` (pin `3`).
+  - Probe: `target/probes/R3025/v9.mojo`, a module constant over the
+    same list.
+  - Found while planning R3025 (2026-12-13).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2961 An out-of-range `Tuple` index types as an unresolved
   `Ts[i]` rather than failing `__getitem_param__`'s constraint**
 
@@ -7391,6 +7465,26 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3133 `conforms_to` over a raw `KGENParamList` answers `True`
+  where the pin answers `False`**
+
+  `conforms_to(_MLIR.KGENParamListType[Int], Copyable)` and the same for
+  `AnyType`, `Writable`, and `TrivialRegisterPassable` print `True`. The
+  pin prints `False` for each, as it does for any MLIR type
+  (`__mlir_type.index`), though a `TrivialRegisterPassable` binder takes
+  the list (R3025).
+  - Lever: the compile-time `conforms_to` query's answer for a
+    non-struct type, which for a raw list follows
+    `conformance::modelled_conformance`, the rule of what a bound
+    accepts. Upstream's `#kgen.type_conforms_to_trait` answers `False`
+    for a type that is not a struct.
+  - Probe: `target/probes/R3025/conf6.mojo` (pin `False False False`,
+    Mojito `True True False`).
+  - Probe: `target/probes/R3025/conf5.mojo`.
+  - Found while landing R3025 (2026-12-13).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2977 Appending to a `List` inside a `for` over it is rejected,
   where the pin runs it**
@@ -12745,33 +12839,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3025 A compile-time call of a `builtin` function cannot take a
-  parameter list's `values`**
-
-  The bundled `VariadicPack._kgen_element_types` is a compile-time
-  `rebind[_MLIR.KGENParamListType[...]](Self.Ts.values)`. Once `rebind`
-  is upstream's `@always_inline("builtin")` library function (R3026), that
-  is a compile-time call of a `builtin` body over a parameter list, which
-  Mojito cannot evaluate.
-  - Probe: `target/probes/R3021b/c_fold_k.mojo`, a user `myrb` spelling
-    upstream's by-value `rebind` body (`kgen.rebind[_type=DestType](src)`)
-    and a struct `P[*Ts: AnyType]` whose `comptime` member applies it to
-    `Self.Ts.values`. The pin prints `3` and `ok`.
-  - First failure: "type 'KGENParamList[__TypeOfAllTypes]' for parameter
-    'DestType' does not conform to trait 'TrivialRegisterPassable'". The
-    pin's parameter list is register-passable
-    (`mojito-types/conformance.rs::modelled_trivial_register_passable`
-    lacks `TyKind::ParamList`).
-  - With that conformance added, the call fails with "compiler invariant
-    violated: member 'values' is not a value": the compile-time call path
-    does not bind a parameter-list binder's `values` as an argument, as
-    upstream's `foldInlineBuiltinFunction` substitutes it.
-  - Lever: `checker/comptime_validation.rs` and `checker/builtin_fold.rs`;
-    trace from "is not a value".
-  - Found while landing part of R3021 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3026 `rebind` is the checker builtin, where the pin's is two
   library overloads its first run splices**
 
@@ -12815,7 +12882,9 @@ follow-ups the landed producer stages filed come last.
     `W(rebind[Float64](a)).v` 7 and 4, and `sinkf(gwv(x))` over a generic
     `gwv(a)` returning `W(rebind[Float64](a)).v` 11 and 10.
   - Found while landing R3018 (2026-12-09).
-  - Depends on R3025.
+  - Depends on R3025, R3130 (a local `comptime L = rebind[…](Ts.values)`
+    stays a run-time call that fails its instance), R3132 (`var k =
+    rebind[Int](v)` over `v: T` would fail the verifier).
   - Model: Fable, Planned.
 
 - [ ] **R3023 `Bool == Bool` is a primitive compare, where the pin

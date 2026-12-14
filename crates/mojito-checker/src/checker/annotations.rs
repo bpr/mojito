@@ -91,15 +91,14 @@ impl Checker {
                     return Ok(SimdDtype::Known(dtype));
                 }
                 Ok(expr)
-                    if expr.as_constant().is_none()
-                        && expr.meta().as_value() == Some(&Ty::dtype()) =>
+                    if expr.as_constant().is_none() && expr.meta().is_value_of(&Ty::dtype()) =>
                 {
                     return Ok(SimdDtype::Expr(expr));
                 }
                 _ => {
                     if let Some(application) = self
                         .lifted_application(expr)
-                        .filter(|application| application.meta().as_value() == Some(&Ty::dtype()))
+                        .filter(|application| application.meta().is_value_of(&Ty::dtype()))
                     {
                         return Ok(SimdDtype::Expr(application));
                     }
@@ -149,7 +148,7 @@ impl Checker {
             return Some(SimdDtype::Known(dtype));
         }
         self.value_parameter_in_scope(name)
-            .filter(|expr| expr.meta().as_value() == Some(&Ty::dtype()))
+            .filter(|expr| expr.meta().is_value_of(&Ty::dtype()))
             .map(SimdDtype::Expr)
     }
 

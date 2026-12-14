@@ -3268,19 +3268,25 @@ impl Checker {
         typed.err()
     }
 
-    /// The struct `expr`'s run-time construction builds, as its run-time
-    /// typing infers it (`Box[Int]` for `Box(5)`). `None` while that typing
-    /// is under way, which asks for no application of `expr` itself.
-    fn run_time_type(&self, expr: &Expr) -> Option<Ty> {
+    /// The type `expr` has as a run-time expression, which a compile-time
+    /// binding of a call takes from the call's result, as upstream types
+    /// `comptime L = f(x)` by `f`'s result type whatever `f(x)` folds to.
+    /// `None` when that typing fails, or while it is under way.
+    pub(super) fn run_time_result_type(&self, expr: &Expr) -> Option<Ty> {
         let span = expr.source_span();
         if !self.instance_inferences.borrow_mut().insert(span.clone()) {
             return None;
         }
         let typed = self.run_time_typing(expr);
         self.instance_inferences.borrow_mut().remove(&span);
-        typed
-            .ok()
-            .map(|typed| typed.ty)
+        typed.ok().map(|typed| typed.ty)
+    }
+
+    /// The struct `expr`'s run-time construction builds, as its run-time
+    /// typing infers it (`Box[Int]` for `Box(5)`). `None` while that typing
+    /// is under way, which asks for no application of `expr` itself.
+    fn run_time_type(&self, expr: &Expr) -> Option<Ty> {
+        self.run_time_result_type(expr)
             .filter(|ty| ty.kind().is_non_pointer_struct() || ty.kind().is_numeric_literal())
     }
 
@@ -3583,6 +3589,7 @@ impl Checker {
                             | TyKind::KgenTarget
                             | TyKind::KgenString
                             | TyKind::KgenSimd { .. }
+                            | TyKind::ParamList(_)
                     )
         })?;
         if raises {
@@ -3947,7 +3954,7 @@ impl Checker {
                 .materialize_as(ty)
                 .and_then(|closed| self.param_context.constant(closed).ok()),
         };
-        if let Some(argument) = argument.filter(|argument| argument.meta().as_value() == Some(ty)) {
+        if let Some(argument) = argument.filter(|argument| argument.meta().is_value_of(ty)) {
             return Some(argument);
         }
         let source = self.ct_value_ty(&value, ty).filter(|source| source != ty)?;
@@ -3971,7 +3978,7 @@ impl Checker {
         let argument = self
             .string_parameter_application(&value, ty)
             .unwrap_or(value);
-        if argument.meta().as_value() == Some(ty) {
+        if argument.meta().is_value_of(ty) {
             return Some(argument);
         }
         let source = argument
@@ -4051,7 +4058,7 @@ impl Checker {
                     && known.expression == *expr
                     && known.binders == binders
                     && known.bindings == bindings
-                    && known.application.meta().as_value() == Some(&ty)
+                    && known.application.meta().is_value_of(&ty)
             })
             .map(|known| known.application.clone());
         known.or_else(|| {

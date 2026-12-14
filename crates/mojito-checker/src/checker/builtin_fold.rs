@@ -1299,7 +1299,7 @@ impl Checker {
                 self.infer_initializer_list(value, construction.clone(), result, true)
                     .ok()?;
                 self.applied_call(&construction)
-                    .filter(|value| value.meta().as_value() == Some(result))
+                    .filter(|value| value.meta().is_value_of(result))
             }
             _ => self.builtin_value(value, result),
         }
@@ -1656,33 +1656,22 @@ pub(super) fn mask_op(expr: &Expr) -> Option<(MlirOp, &[Expr])> {
 /// `SIMD` initializer folds over, as `ParamOp::SimdSplat` and
 /// `ParamOp::Cast`. `None` for any other expression.
 pub(super) fn typed_lane_op(expr: &Expr) -> Option<(ParamOp, &mojito_ast::ast::ParamArg, &Expr)> {
-    let ExprKind::Invoke {
-        callee,
-        param_args,
-        args,
-        kwargs,
-    } = &expr.kind
-    else {
-        return None;
-    };
-    let ExprKind::Member { object, field } = &callee.kind else {
-        return None;
-    };
-    let op = match field.as_str() {
+    let (name, ty, operand) = typed_mlir_op(expr)?;
+    let op = match name {
         "pop.simd.splat" => ParamOp::SimdSplat,
         "pop.cast" => ParamOp::Cast,
         _ => return None,
     };
-    match (&object.kind, param_args.as_slice(), args.as_slice()) {
-        (
-            ExprKind::Identifier(base),
-            [mojito_ast::ast::ParamArg::Named { name, value }],
-            [operand],
-        ) if base == "__mlir_op" && name == "_type" && kwargs.is_empty() => {
-            Some((op, value.as_ref(), operand))
-        }
-        _ => None,
-    }
+    Some((op, ty, operand))
+}
+
+/// The `_type=` attribute and operand of ``__mlir_op.`kgen.rebind`[_type=T](x)``,
+/// the body of upstream's by-value `rebind`, as `ParamOp::Rebind`. `None`
+/// for any other expression.
+pub(super) fn kgen_rebind_op(expr: &Expr) -> Option<(&mojito_ast::ast::ParamArg, &Expr)> {
+    typed_mlir_op(expr)
+        .filter(|(name, ..)| *name == "kgen.rebind")
+        .map(|(_, ty, operand)| (ty, operand))
 }
 
 /// The op and operand of ``__mlir_op.`pop.dtype.to_ui8`(d)``,
@@ -1878,4 +1867,31 @@ fn applies_any(body: &FoldedBody, symbols: &HashSet<String>) -> bool {
         FoldedBody::Fields(fields) => fields.iter().for_each(|(_, value)| visit(value)),
     }
     applies
+}
+
+/// The op name, `_type=` attribute, and operand of a typed one-operand
+/// ``__mlir_op.`name`[_type=T](x)``. `None` for any other expression.
+fn typed_mlir_op(expr: &Expr) -> Option<(&str, &mojito_ast::ast::ParamArg, &Expr)> {
+    let ExprKind::Invoke {
+        callee,
+        param_args,
+        args,
+        kwargs,
+    } = &expr.kind
+    else {
+        return None;
+    };
+    let ExprKind::Member { object, field } = &callee.kind else {
+        return None;
+    };
+    match (&object.kind, param_args.as_slice(), args.as_slice()) {
+        (
+            ExprKind::Identifier(base),
+            [mojito_ast::ast::ParamArg::Named { name, value }],
+            [operand],
+        ) if base == "__mlir_op" && name == "_type" && kwargs.is_empty() => {
+            Some((field.as_str(), value.as_ref(), operand))
+        }
+        _ => None,
+    }
 }

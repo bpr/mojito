@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.275
+# Mojito Textual MIR Format, Version 1.276
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.275 is implemented end to end for inspection and loading: canonical
+Version 1.276 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.275
+mojito-mir 1.276
 ```
 
-The writer emits 1.275. The reader accepts 1.0 through 1.275; *Schema 1.0*
+The writer emits 1.276. The reader accepts 1.0 through 1.276; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1678,6 +1678,13 @@ accessor once the argument fill has placed its operands
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
 
+Schema 1.276 adds the parameter-expression operator `rebind`, upstream's
+`#kgen.param.expr<rebind, x> : T`, over the result type and `x`: the
+``__mlir_op.`kgen.rebind` `` an `@always_inline("builtin")` body folds to.
+It is `x` once `x` is a value at `T`, so a node is one the instance closes,
+which the elaborator judges as it judges a value rebind. The package
+format moves to `mojito-package 352` (R3025).
+
 Schema 1.273 gives `pop.stack_allocation` the optional `ends` field
 (`MirInstr::StackAllocation::ends`), written only when it differs from
 `lifetimes`: how many `lit.var.lifetime.end`s `CheckLifetimes` places
@@ -3156,7 +3163,8 @@ running its `spelling`, so concrete MIR holds none.
 `shl`, `shr`, `and`, `or`, `xor`, `eq`, `lt`, `le`, `bool_and`, `bool_or`,
 `bool_xor`, `cond`, `dtype_to_ui8` (schema 1.146), `store_to_mem`
 (schema 1.147), `load_from_mem` (schema 1.182), or `simd_cmp_eq`, `simd_cmp_ne`, `simd_cmp_lt`,
-`simd_cmp_le`, `simd_reduce_and`, `simd_reduce_or` (schema 1.176). `meta` is `meta_value(type)`, `meta_type`,
+`simd_cmp_le`, `simd_reduce_and`, `simd_reduce_or` (schema 1.176), or `rebind`
+(schema 1.276). `meta` is `meta_value(type)`, `meta_type`,
 `meta_tuple([meta...])`, `meta_list([meta...])`,
 `meta_set([meta...])`, `meta_dict([meta_entry { key, value }...])`, or
 `meta_param_list(meta)`. A pack query's `pack` (schema 1.166) is the

@@ -874,7 +874,7 @@ impl Checker {
         let Some(body) = value
             .body
             .as_constant()
-            .filter(|_| value.body.meta().as_value() != Some(&expected.result))
+            .filter(|_| !value.body.meta().is_value_of(&expected.result))
         else {
             return Ok(generator);
         };

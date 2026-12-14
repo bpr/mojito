@@ -3728,7 +3728,18 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `ParamOp::Cast` at the storage their `_type=` names
   (`Checker::lane_op_storage`), which `param_expr::fold::fold_lane_op`
   folds over `ct::CtLane::{of_scalar, cast}` at the vector the storage
-  holds. ``__mlir_op.`pop.cmp` `` and `pop.simd.reduce_and`/`reduce_or`
+  holds. ``__mlir_op.`kgen.rebind` `` (`builtin_fold::kgen_rebind_op`, read
+  by `scalar_storage_expression`'s first arm) builds `ParamOp::Rebind` at
+  the type its `_type=` names, upstream's `#kgen.param.expr<rebind, x>`:
+  `ParamContext::op`'s `build_rebind` returns `x` once
+  `MetaTy::is_value_of` the result type, and otherwise keeps the node,
+  which `native::mono`'s `judge_param_rebinds` judges per instance beside
+  `discharge_rebinds`. A local `comptime` binding of such a node is an
+  attribute its reads materialize (`local_comptime_application`), and a
+  struct `comptime` member bound to a call is typed by the call's result
+  (`Checker::call_result_type` over `run_time_result_type`), a read of a
+  parameter-list member by its declaration
+  (`Checker::declared_member_value_ty`). ``__mlir_op.`pop.cmp` `` and `pop.simd.reduce_and`/`reduce_or`
   (`builtin_fold::mask_op`, read by `scalar_storage_expression`'s first
   arm) build `ParamContext::simd_cmp` and `simd_reduce`, the
   `ParamOp::{SimdCmpEq, SimdCmpNe, SimdCmpLt, SimdCmpLe, SimdReduceAnd,

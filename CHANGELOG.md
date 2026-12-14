@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time call of an `@always_inline("builtin")` function could not
+  take a pack's `values` (`rb[_MLIR.KGENParamListType[…]](Self.Ts.values)`,
+  the bundled `VariadicPack._kgen_element_types` shape): a raw parameter
+  list was not `TrivialRegisterPassable`, a read of its `values` had no
+  type, and the call path applied no list. It now takes and returns one,
+  and the body's ``__mlir_op.`kgen.rebind` `` folds as upstream's
+  `#kgen.param.expr<rebind, x>`: to `x` where its types agree, otherwise to
+  a node each instance judges, failing it with "rebind input type 'Bool'
+  does not match result type 'Int'". A struct `comptime` member bound to
+  such a call has the call's result type, and a local `comptime` binding
+  of an unfolded rebind is read as that attribute. MIR text 1.276 adds the
+  operator, and the package format moves to 352 (R3025).
+
 - A call through a `def(...)` bound that `inline-parametric` spliced at
   an inflated nested lambda (`Tuple()`'s and `Optional`'s `init_with`,
   `Array()`'s fill, a lambda passed from a generic initializer) kept its

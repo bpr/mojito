@@ -366,9 +366,10 @@ pub fn thin_callable(ty: &Ty) -> bool {
 /// Whether the compiler-modelled `ty` stands in for an upstream struct
 /// declaring `TrivialRegisterPassable`, or is a type upstream gives that
 /// conformance: a `SIMD` value, `Bool`, a numeric literal, a `Pointer`, a
-/// thin function, or an MLIR register type (`None`, `!kgen.string`, and
-/// `!kgen.deferred` among them, which the pin counts so as a pack's
-/// elements: `Tuple[__mlir_type.`!kgen.string`]` is `RegisterPassable`).
+/// thin function, or an MLIR register type (`None`, `!kgen.string`,
+/// `!kgen.deferred`, and a raw `KGENParamList` among them, which the pin
+/// counts so as a pack's elements: `Tuple[__mlir_type.`!kgen.string`]` is
+/// `RegisterPassable`, and `rebind` takes a pack's `values`).
 fn modelled_trivial_register_passable(ty: &Ty) -> bool {
     is_numeric_like(ty)
         || simd_valued_ty(ty)
@@ -390,6 +391,7 @@ fn modelled_trivial_register_passable(ty: &Ty) -> bool {
                 | TyKind::KgenPointer { .. }
                 | TyKind::Ref { .. }
                 | TyKind::LitRefPack { .. }
+                | TyKind::ParamList(_)
         )
 }
 
@@ -409,4 +411,23 @@ fn every(
             }
         })
         .unwrap_or(Conformance::Refuted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A raw `KGENParamList` is a register type the pin passes to a
+    /// `TrivialRegisterPassable` binder (`rebind[…](Ts.values)`), and so
+    /// a `RegisterPassable` one, whatever its elements.
+    #[test]
+    fn a_raw_parameter_list_is_trivially_register_passable() {
+        let list: Ty = TyKind::ParamList(TyKind::KgenString.into()).into();
+        for item in [
+            LangItem::TrivialRegisterPassable,
+            LangItem::RegisterPassable,
+        ] {
+            assert!(modelled_declares(&list, item.linked(), &mut |_, _| false));
+        }
+    }
 }

@@ -1596,9 +1596,13 @@ impl Checker {
             // emits it before the member's `kgen.param.constant`.
             if let Some(value) = self.struct_value_member(info, targs, field) {
                 let value = value?;
-                let ty = value.meta().as_value().cloned().ok_or_else(|| {
-                    TypeError::InvariantViolation(format!("member '{field}' is not a value"))
-                })?;
+                let ty = value
+                    .meta()
+                    .value_ty()
+                    .or_else(|| self.declared_member_value_ty(info, targs, field))
+                    .ok_or_else(|| {
+                        TypeError::InvariantViolation(format!("member '{field}' is not a value"))
+                    })?;
                 if names_place(object) {
                     self.record_member_value(span, value);
                 } else {

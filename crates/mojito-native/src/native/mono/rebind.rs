@@ -22,6 +22,7 @@ use mojito_mir::mir::verify::{instruction_places_mut, place_base_ty, rebound_typ
 use mojito_mir::mir::{
     count_register_reads, instruction_regions_mut, instruction_regs_mut, terminator_regs_mut,
 };
+use mojito_types::param_expr::ParamOp;
 
 impl Specializer<'_> {
     /// Judge every rebind of the instance `function` of
@@ -104,6 +105,60 @@ impl Specializer<'_> {
             rename_blocks(&mut function.body, &aliases);
         }
         Ok(())
+    }
+
+    /// Judge every `kgen.rebind` attribute ([`ParamOp::Rebind`]) the
+    /// instance closes in the parameter constant `value` of `template`, as
+    /// [`Self::discharge_rebinds`] judges a value rebind: a rebind whose
+    /// types the instance closes apart fails the instance, as upstream's
+    /// `#kgen.param.expr<rebind, x>` does where its types disagree. One whose
+    /// types agree folds to its operand once they are equal, which
+    /// [`ParamContext::replace`] already did.
+    pub(super) fn judge_param_rebinds(
+        &self,
+        template: &str,
+        value: &ParamExpr,
+        bindings: &Bindings,
+    ) -> Result<(), MonoError> {
+        let mut rebinds = false;
+        value.visit(&mut |node| {
+            rebinds |= matches!(
+                node.kind(),
+                ParamKind::Op {
+                    op: ParamOp::Rebind,
+                    ..
+                }
+            );
+        });
+        if !rebinds {
+            return Ok(());
+        }
+        let closed = ParamContext::detached()
+            .replace(value, &symbolic::ct_bindings(bindings))
+            .unwrap_or_else(|_| value.clone());
+        let mut mismatch = None;
+        closed.visit(&mut |node| {
+            if mismatch.is_none()
+                && let ParamKind::Op {
+                    op: ParamOp::Rebind,
+                    operands,
+                } = node.kind()
+                && let [_, operand] = operands.as_slice()
+                && node.free_parameters().is_empty()
+                && let (Some(input), Some(result)) =
+                    (operand.meta().value_ty(), node.meta().value_ty())
+                && !(types_agree(&input, &result)
+                    || types_agree(
+                        &self.translated_type(&input),
+                        &self.translated_type(&result),
+                    ))
+            {
+                mismatch = Some((input, result));
+            }
+        });
+        mismatch.map_or(Ok(()), |(input, result)| {
+            Err(self.rebind_mismatch(template, &input, &result))
+        })
     }
 
     fn rebind_mismatch(&self, template: &str, input: &Ty, result: &Ty) -> MonoError {

@@ -572,6 +572,7 @@ impl ParamContext {
             ParamOp::SimdReduceAnd | ParamOp::SimdReduceOr => {
                 self.build_simd_reduce(op, &operands[0])
             }
+            ParamOp::Rebind => self.build_rebind(operands),
             ParamOp::Sub => self.build_difference(operands),
             ParamOp::Neg
             | ParamOp::Div
@@ -3087,6 +3088,34 @@ impl ParamContext {
         Ok(self.make(MetaTy::value(ty), ParamKind::Op { op, operands }))
     }
 
+    /// `kgen.rebind` of `x` to the type `T` ([`ParamOp::Rebind`]): `x`
+    /// once its meta-type is the value at `T`, as upstream folds a rebind
+    /// whose types agree, and otherwise the node at `T`. A closed mismatch
+    /// is no error here: it stays a node for the instance closing it to
+    /// judge, as the pin reports it there.
+    fn build_rebind(&self, operands: Vec<ParamExpr>) -> Result<ParamExpr, ParamError> {
+        let ty = match operands[0].kind() {
+            ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => ty.clone(),
+            _ => {
+                return Err(ParamError::TypeMismatch {
+                    operation: ParamOp::Rebind.name().to_string(),
+                    expected: "a type".to_string(),
+                    found: operands[0].meta().to_string(),
+                });
+            }
+        };
+        if operands[1].meta().is_value_of(&ty) {
+            return Ok(operands[1].clone());
+        }
+        Ok(self.make(
+            MetaTy::value(ty),
+            ParamKind::Op {
+                op: ParamOp::Rebind,
+                operands,
+            },
+        ))
+    }
+
     /// A `#pop<int_literal_bin>`, `#pop<float_literal_bin>`, or `…_cmp`
     /// attribute: an arithmetic operator or a comparison over two
     /// `!pop.int_literal` or two `!pop.float_literal` operands, folded
@@ -5078,6 +5107,11 @@ pub enum ParamOp {
     /// `pop.simd.reduce_or` over a `bool` mask: whether some lane is set.
     /// Over one lane it is [`Self::SimdReduceAnd`], its canonical spelling.
     SimdReduceOr,
+    /// `kgen.rebind` of a parameter value, upstream's
+    /// `#kgen.param.expr<rebind, x> : T`, over the result type `T` and `x`:
+    /// `x` itself once it is a value at `T`, and otherwise a node at `T`,
+    /// which the instance that closes it judges as a `rebind` it inlines.
+    Rebind,
 }
 
 impl ParamOp {
@@ -5132,6 +5166,7 @@ impl ParamOp {
             Self::SimdCmpLe => "simd_cmp_le",
             Self::SimdReduceAnd => "simd_reduce_and",
             Self::SimdReduceOr => "simd_reduce_or",
+            Self::Rebind => "rebind",
         }
     }
 
@@ -5199,7 +5234,7 @@ impl ParamOp {
         )
     }
 
-    const ALL: [Self; 48] = [
+    const ALL: [Self; 49] = [
         Self::Add,
         Self::Mul,
         Self::Neg,
@@ -5248,6 +5283,7 @@ impl ParamOp {
         Self::SimdCmpLe,
         Self::SimdReduceAnd,
         Self::SimdReduceOr,
+        Self::Rebind,
     ];
 
     const fn accepts_arity(self, arity: usize) -> bool {
@@ -5328,7 +5364,8 @@ impl ParamOp {
             | Self::SimdCmpLt
             | Self::SimdCmpLe
             | Self::SimdReduceAnd
-            | Self::SimdReduceOr => return None,
+            | Self::SimdReduceOr
+            | Self::Rebind => return None,
         })
     }
 
@@ -5551,6 +5588,14 @@ impl MetaTy {
                 .iter()
                 .all(|(key, value)| key.is_canonical() && value.is_canonical()),
         }
+    }
+
+    /// Whether this meta-type is the one a parameter value at `ty` has, as
+    /// [`Self::value`] spells it: a raw parameter list's values are
+    /// [`Self::ParamList`] and a type's are [`Self::Type`], never a
+    /// [`Self::Value`].
+    pub fn is_value_of(&self, ty: &Ty) -> bool {
+        *self == Self::value(ty.clone())
     }
 
     /// The type a meta-type's values have, when it names one: a runtime
@@ -7019,7 +7064,8 @@ const fn precedence(op: ParamOp) -> u8 {
         | ParamOp::SimdCmpLt
         | ParamOp::SimdCmpLe
         | ParamOp::SimdReduceAnd
-        | ParamOp::SimdReduceOr => 14,
+        | ParamOp::SimdReduceOr
+        | ParamOp::Rebind => 14,
     }
 }
 
@@ -7072,6 +7118,7 @@ const fn source_operator(op: ParamOp) -> &'static str {
         ParamOp::SimdCmpLe => "le",
         ParamOp::SimdReduceAnd => "reduce_and",
         ParamOp::SimdReduceOr => "reduce_or",
+        ParamOp::Rebind => "rebind",
     }
 }
 
@@ -7295,11 +7342,8 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                     write_expr(f, storage_owner_shown(right), 0)?;
                     write!(f, ")")?;
                 }
-                (ParamOp::SimdReduceAnd | ParamOp::SimdReduceOr, [mask]) => {
-                    write!(f, "{}(", source_operator(*op))?;
-                    write_expr(f, storage_owner_shown(mask), 0)?;
-                    write!(f, ")")?;
-                }
+                (ParamOp::SimdReduceAnd | ParamOp::SimdReduceOr, [_])
+                | (ParamOp::Rebind, [_, _]) => write_call_shaped(f, *op, operands)?,
                 (ParamOp::Cond, [condition, then_value, else_value]) => {
                     write_expr(f, then_value, level + 1)?;
                     write!(f, " if ")?;
@@ -7612,6 +7656,29 @@ fn is_false_mask(expr: &ParamExpr) -> bool {
             ),
         _ => false,
     }
+}
+
+/// Write an operator the pin shows as a call: a mask reduction over its
+/// mask (`reduce_and(v.eq(w))`), and a rebind as the library call spelling
+/// it (`rebind[Int](v)`).
+fn write_call_shaped(
+    f: &mut fmt::Formatter<'_>,
+    op: ParamOp,
+    operands: &[ParamExpr],
+) -> fmt::Result {
+    write!(f, "{}", source_operator(op))?;
+    if let [result, value] = operands {
+        write!(f, "[")?;
+        write_expr(f, result, 0)?;
+        write!(f, "](")?;
+        write_expr(f, value, 0)?;
+    } else {
+        write!(f, "(")?;
+        for operand in operands {
+            write_expr(f, storage_owner_shown(operand), 0)?;
+        }
+    }
+    write!(f, ")")
 }
 
 /// The value a lane compare's operand shows as: the `SIMD` whose

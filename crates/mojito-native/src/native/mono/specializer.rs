@@ -2686,6 +2686,7 @@ impl<'a> Specializer<'a> {
             let ty = frame.reg_types.get(&dest.0).cloned();
             let constant = match self
                 .answer_conformance_subjects(template, value, bindings)
+                .and_then(|()| self.judge_param_rebinds(template, value, bindings))
                 .and_then(|()| self.applied(template, value, bindings))
                 .and_then(|value| self.param_constant(&value, bindings, ty.as_ref()))
             {

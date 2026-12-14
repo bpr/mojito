@@ -2319,3 +2319,65 @@ fn decode_rebuilds_the_interned_node() {
         assert_eq!(decoded.to_string(), expr.to_string());
     }
 }
+
+/// `kgen.rebind` of a value already at its result type is the value, as
+/// upstream folds it; any other stays a node at the result type, which a
+/// replacement collapses once the binder it names closes to that type, and
+/// a closed mismatch stays a node for the instance to judge.
+#[test]
+fn rebind_folds_to_its_operand_once_the_types_agree() {
+    let context = ParamContext::new();
+    let int = context.type_shape(Ty::int());
+    let n = int_param(&context, "f", 0, "n");
+    assert_eq!(
+        context
+            .op(ParamOp::Rebind, &[int.clone(), n.clone()])
+            .expect("a rebind builds"),
+        n
+    );
+
+    let id = ParamId::new("g", 0);
+    let binder: Ty = TyKind::Param {
+        binder: ParamRef {
+            id: id.clone(),
+            name: "T".into(),
+        },
+        bounds: Vec::new(),
+        callable_bound: None,
+        trait_param: None,
+    }
+    .into();
+    let v = context.decl_ref(ParamId::new("g", 1), "v", MetaTy::value(binder));
+    let rebound = context
+        .op(ParamOp::Rebind, &[int.clone(), v.clone()])
+        .expect("a rebind builds");
+    assert!(matches!(
+        rebound.kind(),
+        ParamKind::Op {
+            op: ParamOp::Rebind,
+            ..
+        }
+    ));
+    assert_eq!(rebound.meta(), &MetaTy::int());
+    assert_eq!(rebound.to_string(), "rebind[Int](v)");
+    let mut bindings = ParamBindings::new();
+    bindings.bind_type(id, Ty::int());
+    let replaced = context.replace(&rebound, &bindings).expect("replaces");
+    assert!(replaced.as_decl_ref().is_some());
+    assert_eq!(replaced.meta(), &MetaTy::int());
+
+    let flag = context
+        .constant(CtValue::Bool(true))
+        .expect("a closed value is a constant");
+    let mismatch = context
+        .op(ParamOp::Rebind, &[int, flag])
+        .expect("a closed mismatch builds");
+    assert!(matches!(
+        mismatch.kind(),
+        ParamKind::Op {
+            op: ParamOp::Rebind,
+            ..
+        }
+    ));
+    assert_eq!(mismatch.meta(), &MetaTy::int());
+}

@@ -111,6 +111,7 @@ assets/ok/bracket_function_application.mojo	main	exe-differential	sanitized
 assets/ok/bracket_self_operands_are_expressions.mojo	main	exe-differential	sanitized
 assets/ok/bracketed_call_defaulted_struct_binder.mojo	main	exe-differential	sanitized
 assets/ok/builtin_init_auto_parameterized_argument.mojo	main	exe-differential	sanitized
+assets/ok/builtin_rebind_param_list.mojo	main	exe-differential	sanitized
 assets/ok/builtins_numeric.mojo	main	exe-differential	sanitized
 assets/ok/bundled_def_loan_carrying_argument.mojo	main	exe-differential	sanitized
 assets/ok/bundled_instance_loan_carrying_argument.mojo	main	exe-differential	sanitized

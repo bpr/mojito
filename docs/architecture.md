@@ -3782,6 +3782,13 @@ It is responsible for:
   body over the callee's registered signature (`registered_slots`), which
   each demands (`Demand::Methods`, `Demand::Function`), as upstream's
   `foldInlineBuiltinFunction` reads the resolved callee's own signature.
+  A compile-time call applies and returns a raw parameter list as any
+  value, and a body's ``__mlir_op.`kgen.rebind` `` folds to
+  `ParamOp::Rebind`, upstream's `#kgen.param.expr<rebind, x>`: `x` where
+  its types agree, else a node the elaborator judges per instance as it
+  judges a value rebind. A struct `comptime` member bound to a call takes
+  the call's result type, not the folded value's, as upstream types an
+  alias by its initializer.
   Each fold attempt is typed inside a
   probe (`Checker::probe_mut`), so the builtin's own body check reads no
   fact the fold typed, as upstream's fold clones the callee's emitted body

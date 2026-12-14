@@ -7671,7 +7671,7 @@ fn default_argument(
         // struct's own generic body), which each instance closes. The
         // earlier parameters it reads are their arguments (`w[dtype]()` at
         // `dtype = DType.float32`).
-        Err(_) if value.meta().as_value() == Some(ty) => {
+        Err(_) if value.meta().is_value_of(ty) => {
             let bindings = environment_bindings(params, decls, environment);
             return Ok(TyArg::expr(
                 params

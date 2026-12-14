@@ -439,11 +439,18 @@ impl Checker {
             match resolved? {
                 (Some(value), _) => {
                     // A closed raw list is a plain tuple, so an unannotated
-                    // one keeps the list type its body had.
+                    // one keeps the list type its body had: a call's result
+                    // type, whatever the call folds to, else the folded
+                    // list's.
                     let value_type = match &requirement {
                         Some(CtMemberReq::Value(declared)) => Some(declared.clone()),
                         _ => self
                             .member_value_type(&member.value)
+                            .or_else(|| {
+                                matches!(value.meta(), MetaTy::ParamList(_))
+                                    .then(|| self.call_result_type(&member.value))
+                                    .flatten()
+                            })
                             .or_else(|| self.param_expr_ty(&value, &Ty::infer()))
                             .filter(|ty| matches!(ty.kind(), TyKind::ParamList(_))),
                     };
@@ -2478,12 +2485,10 @@ impl Checker {
                 };
                 let arm = |value: ParamExpr| -> Result<ParamExpr, TypeError> {
                     match (value.as_constant(), common.as_ref()) {
-                        (Some(constant), Some(ty)) if value.meta().as_value() != Some(ty) => {
-                            constant
-                                .clone()
-                                .materialize_as(ty)
-                                .map_or(Ok(value), |converted| self.ct_param(converted))
-                        }
+                        (Some(constant), Some(ty)) if !value.meta().is_value_of(ty) => constant
+                            .clone()
+                            .materialize_as(ty)
+                            .map_or(Ok(value), |converted| self.ct_param(converted)),
                         _ => Ok(value),
                     }
                 };
@@ -2749,7 +2754,7 @@ impl Checker {
         };
         let convert = |value: &ParamExpr, ty: &Ty| -> Result<ParamExpr, TypeError> {
             match value.as_constant() {
-                Some(constant) if value.meta().as_value() != Some(ty) => constant
+                Some(constant) if !value.meta().is_value_of(ty) => constant
                     .clone()
                     .materialize_as(ty)
                     .ok_or_else(|| TypeError::TypeMismatch {
@@ -2758,13 +2763,11 @@ impl Checker {
                         context: format!("compile-time operand of '{}'", op.symbol()),
                     })
                     .and_then(|value| self.ct_param(value)),
-                None if value.meta().as_value() != Some(ty) => {
-                    Err(TypeError::NotComptime(format!(
-                        "compile-time operand of '{}' converting a symbolic '{}' value to '{ty}'",
-                        op.symbol(),
-                        value.meta()
-                    )))
-                }
+                None if !value.meta().is_value_of(ty) => Err(TypeError::NotComptime(format!(
+                    "compile-time operand of '{}' converting a symbolic '{}' value to '{ty}'",
+                    op.symbol(),
+                    value.meta()
+                ))),
                 _ => Ok(value.clone()),
             }
         };
@@ -2928,7 +2931,9 @@ impl Checker {
     /// ([`super::builtin_fold::mask_op`]), and the typed
     /// ``__mlir_op.`pop.simd.splat` `` and ``__mlir_op.`pop.cast` `` are
     /// `ParamOp::SimdSplat` and `ParamOp::Cast` at the storage their
-    /// `_type=` names. Between an `Int` and the MLIR builtin `index`,
+    /// `_type=` names, and ``__mlir_op.`kgen.rebind` `` is `ParamOp::Rebind`
+    /// at the type its `_type=` names
+    /// ([`super::builtin_fold::kgen_rebind_op`]). Between an `Int` and the MLIR builtin `index`,
     /// `x.__mlir_index__()` (`pop.cast_to_builtin`, of an `Int`'s storage,
     /// the `Int`, or an `IntLiteral`) and `Int(mlir_value=i)` over an
     /// `index` (the `Int` created from `pop.cast_from_builtin`'s storage)
@@ -2942,6 +2947,18 @@ impl Checker {
         recording: Recording,
     ) -> Option<Result<ParamExpr, TypeError>> {
         match &expr.kind {
+            _ if let Some((ty, operand)) = super::builtin_fold::kgen_rebind_op(expr) => {
+                let ty = self.mlir_result_type(ty).ok()?;
+                let operand = self.build_ct(operand, recording).ok()?;
+                Some(
+                    self.param_context
+                        .op(
+                            ParamOp::Rebind,
+                            &[self.param_context.type_shape(ty), operand],
+                        )
+                        .map_err(param_error),
+                )
+            }
             _ if let Some((op, ty, operand)) = super::builtin_fold::typed_lane_op(expr) => {
                 let ty = self.lane_op_storage(ty)?;
                 let operand = self.build_ct(operand, recording).ok()?;
@@ -3076,7 +3093,7 @@ impl Checker {
                     .filter(|value| {
                         !target.kind().is_bool()
                             && is_scalar_value(value)
-                            && value.meta().as_value() == Some(&target)
+                            && value.meta().is_value_of(&target)
                     })
                     .map(Ok)
             }
@@ -4877,17 +4894,42 @@ impl Checker {
             TyKind::SelfType => self.trait_self_value_ty(field),
             _ if !subject.is_simd() => {
                 let (name, arguments) = mojito_types::types::nominal_parts(&subject)?;
-                let info = self.structs.get(name)?;
-                let declared = info.associated_value_types.get(field).or_else(|| {
-                    info.params.iter().find_map(|decl| match decl {
-                        ParamDecl::Value { name, ty, .. } if name == field => Some(ty),
-                        _ => None,
-                    })
-                })?;
-                Some(self.substitute_at(declared, info, &arguments))
+                self.declared_member_value_ty(self.structs.get(name)?, &arguments, field)
             }
             _ => None,
         }
+    }
+
+    /// The result type of the call `expr` spells (`f(x)`, `f[T](x)`,
+    /// `o.m(x)`), typed as a run-time expression. `None` for any other
+    /// expression.
+    pub(super) fn call_result_type(&self, expr: &Expr) -> Option<Ty> {
+        matches!(
+            expr.kind,
+            ExprKind::Call { .. } | ExprKind::Invoke { .. } | ExprKind::MethodCall { .. }
+        )
+        .then(|| self.run_time_result_type(expr))
+        .flatten()
+    }
+
+    /// The declared type of the compile-time value member or value
+    /// parameter `field` of `info`, at the instance `arguments` name — what
+    /// a read of it is typed by when its value spells no type of its own
+    /// (a parameter list's `values` is a `KGENParamList[T]`, never a
+    /// [`MetaTy::Value`](mojito_types::param_expr::MetaTy)).
+    pub(super) fn declared_member_value_ty(
+        &self,
+        info: &StructInfo,
+        arguments: &[TyArg],
+        field: &str,
+    ) -> Option<Ty> {
+        let declared = info.associated_value_types.get(field).or_else(|| {
+            info.params.iter().find_map(|decl| match decl {
+                ParamDecl::Value { name, ty, .. } if name == field => Some(ty),
+                _ => None,
+            })
+        })?;
+        Some(self.substitute_at(declared, info, arguments))
     }
 
     /// The value member or value parameter `field` of the `ParameterList` a
@@ -8306,11 +8348,16 @@ fn target_field_read(shape: &str) -> Option<&str> {
     (ty == expected && mojito_types::ct::KgenTarget::reads_field(field)).then_some(field)
 }
 
-/// Whether `expression` is an application (`f(1)`) or a field chain of one
-/// (`H(mk(3)).c.n`).
+/// Whether `expression` is an application (`f(1)`), a field chain of one
+/// (`H(mk(3)).c.n`), or the `kgen.rebind` a builtin body folds to that its
+/// instance judges (`rebind[Int](v)` over `v: T`).
 fn applies_through_fields(expression: &ParamExpr) -> bool {
     match expression.kind() {
-        mojito_types::param_expr::ParamKind::Apply { .. } => true,
+        mojito_types::param_expr::ParamKind::Apply { .. }
+        | mojito_types::param_expr::ParamKind::Op {
+            op: ParamOp::Rebind,
+            ..
+        } => true,
         mojito_types::param_expr::ParamKind::Field { base, .. } => applies_through_fields(base),
         _ => false,
     }
