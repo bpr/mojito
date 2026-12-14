@@ -49,14 +49,17 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r5, name: a },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r4, pointer: %r5 },
               pop.load { dest: %r0, pointer: %r5 },
               pop.load { dest: %r1, pointer: %r6 },
               tuple.make { dest: %r3, elems: [%r0, %r1], element_types: present([Int, Bool]) },
               pop.stack_allocation { dest: %r9 },
+              pop.stack_alloc.lifetime.start { values: [%r9] },
               pop.store { value: %r3, pointer: %r9 },
               pop.load { dest: %r7, pointer: %r9 },
-              call { dest: %r8, func: len, raises: absent, args: [%r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r8, func: len, raises: absent, args: [%r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r9] }
             ],
             terminator: return { value: present(%r8) }
           }

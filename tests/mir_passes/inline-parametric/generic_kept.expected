@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r4, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               const { dest: %r0, value: param(param_decl_ref { owner: "apply", slot: 0, name: f, type: meta_value(func { environment: thin, param_decls: [], params: [Int], names: [arg0], return_type: Int, required: [true], variadic: absent, kw_variadic: absent, positional_only: absent, keyword_only: absent, raises: false, error_type: absent, conventions: [absent], ref_params: [absent], ref_return: absent, transfers: [] }) }) },
               pop.load { dest: %r1, pointer: %r4 },
@@ -52,6 +53,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r6, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               const { dest: %r1, value: int_literal(2) },
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
@@ -85,9 +87,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r4, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               pop.load { dest: %r1, pointer: %r4 },
               pop.stack_allocation { dest: %r9, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r9] },
               pop.store { value: %r1, pointer: %r9 },
               const { dest: %r5, value: function(double) },
               pop.load { dest: %r6, pointer: %r9 },

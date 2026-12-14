@@ -997,24 +997,27 @@ impl Decoder {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 value: self.req(value, fields, "value", Self::constant)?,
             }),
-            "pop.stack_allocation" => {
-                let lifetimes = match self.field(fields, "lifetimes") {
-                    Ok(lifetimes) => self.uint32(lifetimes)?,
-                    Err(()) => 1,
-                };
-                Some(MirInstr::StackAllocation {
-                    dest: self.req(value, fields, "dest", Self::reg)?,
-                    name: self
-                        .field(fields, "name")
-                        .ok()
-                        .and_then(|name| self.symbol(name)),
-                    lifetimes,
-                    ends: match self.field(fields, "ends") {
-                        Ok(ends) => self.uint32(ends)?,
-                        Err(()) => lifetimes,
-                    },
-                })
+            // An artifact before 1.279 counts the allocation's lifetimes in
+            // `lifetimes` and `ends`, which mark nothing and are read past.
+            "pop.stack_allocation" => Some(MirInstr::StackAllocation {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                name: self
+                    .field(fields, "name")
+                    .ok()
+                    .and_then(|name| self.symbol(name)),
+            }),
+            "pop.stack_alloc.lifetime.start" | "pop.stack_alloc.lifetime.end"
+                if self.minor < 279 =>
+            {
+                self.error(value.span, "a lifetime marker is MIR only since 1.279");
+                None
             }
+            "pop.stack_alloc.lifetime.start" => Some(MirInstr::StackAllocLifetimeStart {
+                values: self.req(value, fields, "values", |d, v| Some(d.regs(v)))?,
+            }),
+            "pop.stack_alloc.lifetime.end" => Some(MirInstr::StackAllocLifetimeEnd {
+                values: self.req(value, fields, "values", |d, v| Some(d.regs(v)))?,
+            }),
             "kgen.struct.gep" => Some(MirInstr::StructGep {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 container: self.req(value, fields, "container", Self::reg)?,

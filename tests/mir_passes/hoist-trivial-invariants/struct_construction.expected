@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r10, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r10] },
               pop.store { value: %r9, pointer: %r10 },
               pop.load { dest: %r0, pointer: %r10 },
               field.get { dest: %r4, base: %r0, field: _mlir_value },

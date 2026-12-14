@@ -579,8 +579,8 @@ fn erase_store_only_slots(function: &mut MirFunction, declarations: &MirDeclarat
 }
 
 /// Erase from the lowered body `function` each allocation that only
-/// `pop.store`s write through, with those stores, as `mem-2-reg` erases an
-/// allocation only stored to, adding its register to `erased`. A destroy
+/// `pop.store`s write through, with those stores and its lifetime markers,
+/// as `mem-2-reg` erases an allocation only stored to, adding its register to `erased`. A destroy
 /// of its value reads its address, so only one whose value nothing
 /// destroys goes; the function's error allocation stays, which its
 /// `error_return` exits read. Returns whether any went.
@@ -598,6 +598,8 @@ fn erase_store_only_allocations(function: &mut MirFunction, erased: &mut HashSet
                     allocations.insert(dest.0);
                 }
                 MirInstr::PopStore { value, .. } => operands.push(*value),
+                MirInstr::StackAllocLifetimeStart { .. }
+                | MirInstr::StackAllocLifetimeEnd { .. } => {}
                 _ => instruction_operand_regs(instruction, operands),
             }
             read.extend(operands.iter().map(|reg| reg.0));
@@ -612,6 +614,7 @@ fn erase_store_only_allocations(function: &mut MirFunction, erased: &mut HashSet
         );
     }
     fn erase(block: &mut MirBlock, dead: &BTreeSet<u32>) {
+        crate::mir::erase_lifetime_markers(block, &|value| dead.contains(&value.0));
         block.instrs.retain(|instruction| match instruction {
             MirInstr::StackAllocation { dest, .. } => !dead.contains(&dest.0),
             MirInstr::PopStore { pointer, .. } => !dead.contains(&pointer.0),
@@ -1332,7 +1335,10 @@ fn allocation_reads(
             allocations.insert(dest.0, name.clone());
         }
         operands.clear();
-        instruction_operand_regs(instruction, &mut operands);
+        // A lifetime marker reads nothing of its allocation.
+        if crate::mir::lifetime_marker_values(instruction).is_none() {
+            instruction_operand_regs(instruction, &mut operands);
+        }
         reads.extend(
             operands
                 .iter()
@@ -1820,6 +1826,8 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
             | MirInstr::PointerStorageDestroy { .. }
             | MirInstr::ConsumeVar { .. }
             | MirInstr::StackAllocation { .. }
+            | MirInstr::StackAllocLifetimeStart { .. }
+            | MirInstr::StackAllocLifetimeEnd { .. }
             | MirInstr::StructGep { .. }
             | MirInstr::PointerConvert { .. }
             | MirInstr::VariantBitcast { .. }
@@ -2685,8 +2693,6 @@ mod tests {
             MirInstr::StackAllocation {
                 dest: Reg(1),
                 name: None,
-                lifetimes: 1,
-                ends: 1,
             },
             MirInstr::PopStore {
                 value: Reg(0),

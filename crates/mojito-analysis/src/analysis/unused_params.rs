@@ -980,7 +980,10 @@ fn parameter_spills(function: &MirFunction, entries: &HashMap<u32, VarId>) -> Ha
                 }
                 _ => {}
             }
-            mojito_mir::mir::verify::instruction_operand_regs(instruction, &mut operands);
+            // A lifetime marker reads nothing of its allocation.
+            if mojito_mir::mir::lifetime_marker_values(instruction).is_none() {
+                mojito_mir::mir::verify::instruction_operand_regs(instruction, &mut operands);
+            }
             for region in instruction_regions(instruction) {
                 walk(region, uses);
             }

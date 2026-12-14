@@ -53,6 +53,10 @@ pub(super) enum PointerUse {
     /// `struct.extract` or `pop.array.get` of its element `index`, when
     /// that is a closed index, into `dest`.
     Element { dest: Reg, index: Option<i64> },
+    /// A `pop.stack_alloc.lifetime.start` or `.end` naming it, which
+    /// upstream's passes admit beside an allocation's loads and stores and
+    /// erase with it: no escape.
+    Lifetime,
     /// Any other read: a call's operand, a stored value, a terminator's,
     /// an error slot's address.
     Other,
@@ -122,6 +126,13 @@ impl Census {
                     ),
             } => {
                 self.constants.insert(dest.0, *value);
+                return;
+            }
+            MirInstr::StackAllocLifetimeStart { values }
+            | MirInstr::StackAllocLifetimeEnd { values } => {
+                for value in values {
+                    self.add(*value, region, PointerUse::Lifetime);
+                }
                 return;
             }
             MirInstr::PopLoad { dest, pointer } => (*pointer, PointerUse::Load { dest: *dest }),

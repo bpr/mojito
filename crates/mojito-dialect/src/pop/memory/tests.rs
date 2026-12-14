@@ -18,13 +18,13 @@ use mojito_types::types::{
 
 use super::{
     ATTR_KEY_COUNT, ATTR_KEY_MARKED_LIFETIMES, ArrayGepOp, LoadOp, PointerBitcastOp,
-    StackAllocationOp, StoreOp, index_attr,
+    StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp, index_attr,
 };
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{body, crosses, first, invalid, module, program};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::lit::pointer::RefToPointerOp;
-use crate::mojito::memory::{ATTR_KEY_MOJITO_STACK_ALLOCATION, PointerConvertOp};
+use crate::mojito::memory::PointerConvertOp;
 
 fn space() -> AddressSpaceSlot {
     AddressSpaceSlot::Known(0)
@@ -69,12 +69,22 @@ fn index() -> Ty {
     storage_ty(&Ty::int())
 }
 
-fn allocation(dest: u32, lifetimes: u32) -> MirInstr {
+fn allocation(dest: u32, named: bool) -> MirInstr {
     MirInstr::StackAllocation {
         dest: Reg(dest),
-        name: (lifetimes != 0).then(|| "x".to_string()),
-        lifetimes,
-        ends: lifetimes,
+        name: named.then(|| "x".to_string()),
+    }
+}
+
+fn start(values: &[u32]) -> MirInstr {
+    MirInstr::StackAllocLifetimeStart {
+        values: values.iter().copied().map(Reg).collect(),
+    }
+}
+
+fn end(values: &[u32]) -> MirInstr {
+    MirInstr::StackAllocLifetimeEnd {
+        values: values.iter().copied().map(Reg).collect(),
     }
 }
 
@@ -121,9 +131,10 @@ fn memory(defined: &[(u32, Ty)], instrs: Vec<MirInstr>) -> MirProgram {
     )
 }
 
-/// Every memory form: an allocation stored and loaded, a field and an
-/// element addressed, a bitcast of each kind, a conversion of each kind,
-/// and loads through a reference and a `Pointer`.
+/// Every memory form: a named allocation whose value's lifetime starts,
+/// is stored and loaded, and ends with another's, a field and an element
+/// addressed, a bitcast of each kind, a conversion of each kind, and
+/// loads through a reference and a `Pointer`.
 fn every_form() -> MirProgram {
     let immutable = Mutability::Immutable;
     memory(
@@ -144,15 +155,17 @@ fn every_form() -> MirProgram {
             (16, address(Ty::int())),
         ],
         vec![
-            allocation(3, 1),
+            allocation(3, true),
+            start(&[3]),
             MirInstr::PopStore {
                 value: Reg(0),
                 pointer: Reg(3),
             },
             load(4, 3),
-            allocation(5, 0),
+            allocation(5, false),
             gep(6, 5, 0),
-            allocation(7, 0),
+            allocation(7, false),
+            end(&[3, 5]),
             MirInstr::ArrayGep {
                 dest: Reg(8),
                 array: Reg(7),
@@ -236,6 +249,16 @@ fn each_op_declares_its_core_rows_effects() {
             Effects::ALLOCATES,
             false,
         ),
+        (
+            first::<StackAllocLifetimeStartOp>(&ctx, root),
+            Effects::ALLOCATES,
+            true,
+        ),
+        (
+            first::<StackAllocLifetimeEndOp>(&ctx, root),
+            Effects::FREES,
+            true,
+        ),
         (first::<StoreOp>(&ctx, root), Effects::WRITES, true),
         (first::<LoadOp>(&ctx, root), Effects::READS, false),
         (first::<StructGepOp>(&ctx, root), Effects::PURE, false),
@@ -264,7 +287,7 @@ fn an_allocation_of_two_values_is_refused() {
 /// A2.
 #[test]
 fn an_allocation_yielding_no_pointer_is_refused() {
-    let program = memory(&[(3, Ty::int())], vec![allocation(3, 0)]);
+    let program = memory(&[(3, Ty::int())], vec![allocation(3, false)]);
     let (ctx, module) = module(&program);
     invalid(
         &ctx,
@@ -273,32 +296,53 @@ fn an_allocation_yielding_no_pointer_is_refused() {
     );
 }
 
-/// A3.
+/// A named variable's allocation is located at a `NameLoc` of its name,
+/// and an unnamed one is not.
 #[test]
-fn an_allocation_without_its_gap_is_refused() {
-    let (ctx, module) = edited::<StackAllocationOp>(&every_form(), |ctx, op| {
-        op.deref_mut(ctx)
-            .attributes
-            .0
-            .remove(&ATTR_KEY_MOJITO_STACK_ALLOCATION);
-    });
-    invalid(&ctx, module, "carries its `mojito_stack_allocation`");
+fn a_named_allocation_is_located_at_its_name() {
+    let (ctx, module) = module(&every_form());
+    let named = |op: Ptr<Operation>| match op.deref(&ctx).loc() {
+        pliron::location::Location::Named { name, .. } => Some(name.clone()),
+        _ => None,
+    };
+    let root = module.get_operation();
+    let allocation = first::<StackAllocationOp>(&ctx, root).expect("an allocation");
+    assert_eq!(named(allocation), Some("x".to_string()));
+    let unnamed = first::<StructGepOp>(&ctx, root)
+        .and_then(|gep| gep.deref(&ctx).get_operand(0).defining_op())
+        .expect("the unnamed allocation");
+    assert_eq!(named(unnamed), None);
 }
 
-/// A4: upstream's lifetime markers name only a marked allocation.
+/// M1: upstream's `verifyLifetimeMarker`.
 #[test]
-fn an_unmarked_allocation_with_lifetimes_is_refused() {
+fn a_marker_of_no_allocation_is_refused() {
+    let program = memory(&[(3, address(Ty::int()))], vec![convert(3, 2), start(&[3])]);
+    let (ctx, module) = module(&program);
+    invalid(&ctx, module, "operand 0 is no `pop.stack_allocation`");
+}
+
+/// M2: upstream's lifetime markers name only a marked allocation.
+#[test]
+fn a_marker_of_an_unmarked_allocation_is_refused() {
     let (ctx, module) = edited::<StackAllocationOp>(&every_form(), |ctx, op| {
         op.deref_mut(ctx)
             .attributes
             .0
             .remove(&ATTR_KEY_MARKED_LIFETIMES);
     });
-    invalid(
-        &ctx,
-        module,
-        "whose values begin or end has `markedLifetimes`",
+    invalid(&ctx, module, "an allocation without `markedLifetimes`");
+}
+
+/// M3.
+#[test]
+fn a_marker_naming_an_allocation_twice_is_refused() {
+    let program = memory(
+        &[(3, address(Ty::int()))],
+        vec![allocation(3, false), end(&[3, 3])],
     );
+    let (ctx, module) = module(&program);
+    invalid(&ctx, module, "names operand 1 twice");
 }
 
 /// L1.
@@ -327,7 +371,7 @@ fn a_store_of_another_type_is_refused() {
     let program = memory(
         &[(3, address(Ty::bool()))],
         vec![
-            allocation(3, 0),
+            allocation(3, false),
             MirInstr::PopStore {
                 value: Reg(0),
                 pointer: Reg(3),
@@ -344,7 +388,7 @@ fn an_element_address_into_no_array_is_refused() {
     let program = memory(
         &[(3, address(Ty::int())), (4, address(Ty::int()))],
         vec![
-            allocation(3, 0),
+            allocation(3, false),
             MirInstr::ArrayGep {
                 dest: Reg(4),
                 array: Reg(3),
@@ -362,7 +406,7 @@ fn an_element_address_at_an_int_is_refused() {
     let program = memory(
         &[(3, address(array())), (4, address(Ty::int()))],
         vec![
-            allocation(3, 0),
+            allocation(3, false),
             MirInstr::ArrayGep {
                 dest: Reg(4),
                 array: Reg(3),
@@ -380,7 +424,7 @@ fn an_element_address_of_another_type_is_refused() {
     let program = memory(
         &[(3, address(array())), (4, address(Ty::bool()))],
         vec![
-            allocation(3, 0),
+            allocation(3, false),
             MirInstr::ArrayGep {
                 dest: Reg(4),
                 array: Reg(3),
@@ -400,7 +444,7 @@ fn a_bitcast_between_kinds_is_refused() {
             (3, address(Ty::int())),
             (4, pointer(Ty::int(), &Mutability::Immutable)),
         ],
-        vec![allocation(3, 0), bitcast(4, 3)],
+        vec![allocation(3, false), bitcast(4, 3)],
     );
     let (ctx, module) = module(&program);
     invalid(
@@ -419,7 +463,7 @@ fn a_bitcast_changing_mutability_is_refused() {
             (4, pointer(Ty::int(), &Mutability::Immutable)),
             (5, pointer(Ty::bool(), &Mutability::Mutable)),
         ],
-        vec![allocation(3, 0), convert(4, 3), bitcast(5, 4)],
+        vec![allocation(3, false), convert(4, 3), bitcast(5, 4)],
     );
     let (ctx, module) = module(&program);
     invalid(&ctx, module, "changes the origin's mutability");
@@ -438,7 +482,7 @@ fn a_field_address_through_no_pointer_is_refused() {
 fn a_field_address_yielding_no_pointer_is_refused() {
     let program = memory(
         &[(3, address(pair())), (4, Ty::int())],
-        vec![allocation(3, 0), gep(4, 3, 0)],
+        vec![allocation(3, false), gep(4, 3, 0)],
     );
     let (ctx, module) = module(&program);
     invalid(&ctx, module, "`kgen.struct_gep` yields a `!kgen.pointer`");
@@ -458,7 +502,7 @@ fn a_field_address_without_its_index_is_refused() {
 fn a_field_address_into_no_struct_is_refused() {
     let program = memory(
         &[(3, address(Ty::index())), (4, address(Ty::int()))],
-        vec![allocation(3, 0), gep(4, 3, 0)],
+        vec![allocation(3, false), gep(4, 3, 0)],
     );
     let (ctx, module) = module(&program);
     invalid(
@@ -473,7 +517,7 @@ fn a_field_address_into_no_struct_is_refused() {
 fn a_field_address_out_of_bounds_is_refused() {
     let program = memory(
         &[(3, address(pair())), (4, address(Ty::int()))],
-        vec![allocation(3, 0), gep(4, 3, 2)],
+        vec![allocation(3, false), gep(4, 3, 2)],
     );
     let (ctx, module) = module(&program);
     invalid(
@@ -488,7 +532,7 @@ fn a_field_address_out_of_bounds_is_refused() {
 fn a_field_address_of_another_type_is_refused() {
     let program = memory(
         &[(3, address(pair())), (4, address(Ty::int()))],
-        vec![allocation(3, 0), gep(4, 3, 1)],
+        vec![allocation(3, false), gep(4, 3, 1)],
     );
     let (ctx, module) = module(&program);
     invalid(&ctx, module, "does not match struct element type");
@@ -553,7 +597,7 @@ fn a_field_address_into_a_scalar_round_trips() {
     let scalar = kgen_simd_ty(Dtype::Int, 1);
     let program = memory(
         &[(3, address(Ty::int())), (4, address(scalar))],
-        vec![allocation(3, 0), gep(4, 3, 0)],
+        vec![allocation(3, false), gep(4, 3, 0)],
     );
     crosses(&program);
 }

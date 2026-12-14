@@ -22,6 +22,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r3, name: v },
+              pop.stack_alloc.lifetime.start { values: [%r3] },
               pop.store { value: %r2, pointer: %r3 },
               pop.load { dest: %r0, pointer: %r3 },
               kgen.struct.gep { dest: %r4, container: %r1, index: 0 },
@@ -333,6 +334,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r3, name: v },
+              pop.stack_alloc.lifetime.start { values: [%r3] },
               pop.store { value: %r2, pointer: %r3 },
               pop.load { dest: %r0, pointer: %r3 },
               kgen.struct.gep { dest: %r4, container: %r1, index: 0 },

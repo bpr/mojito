@@ -1568,14 +1568,16 @@ fn instruction_families_reprint_byte_identically() {
         MirInstr::StackAllocation {
             dest: Reg(3),
             name: Some("x".into()),
-            lifetimes: 1,
-            ends: 1,
         },
         MirInstr::StackAllocation {
             dest: Reg(3),
             name: None,
-            lifetimes: 2,
-            ends: 3,
+        },
+        MirInstr::StackAllocLifetimeStart {
+            values: vec![Reg(3)],
+        },
+        MirInstr::StackAllocLifetimeEnd {
+            values: vec![Reg(3), Reg(4)],
         },
         MirInstr::StructGep {
             dest: Reg(4),

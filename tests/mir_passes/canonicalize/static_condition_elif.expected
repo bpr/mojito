@@ -25,6 +25,7 @@
               const { dest: %r5, value: int(3) },
               const { dest: %r6, value: int(4) },
               pop.stack_allocation { dest: %r9, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r9] },
               pop.store { value: %r8, pointer: %r9 },
               const { dest: %r0, value: bool(false) },
               if { results: [%r7], condition: %r0, then: [bb0 { instructions: [], terminator: yield { values: [%r2] } }], elifs: [elif { condition_arguments: [], condition: [bb0 { instructions: [const { dest: %r1, value: bool(false) }], terminator: if.elifcond.yield { condition: %r1, values: [] } }], then_arguments: [], then: [bb0 { instructions: [], terminator: yield { values: [%r4] } }] }, elif { condition_arguments: [], condition: [bb0 { instructions: [const { dest: %r3, value: bool(true) }], terminator: if.elifcond.yield { condition: %r3, values: [] } }], then_arguments: [], then: [bb0 { instructions: [], terminator: yield { values: [%r5] } }] }], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [%r6] } }] }

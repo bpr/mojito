@@ -57,6 +57,7 @@
               pop.stack_allocation { dest: %r13, name: z },
               pointer.convert { dest: %r1, value: %r12 },
               pop.load { dest: %r0, pointer: %r1 },
+              pop.stack_alloc.lifetime.start { values: [%r13] },
               pop.store { value: %r0, pointer: %r13 },
               pointer.convert { dest: %r11, value: %r13 },
               pointer.convert { dest: %r22, value: %r11 },
@@ -78,7 +79,8 @@
               binary { op: add, dest: %r27, a: %r23, b: %r26, resolved: absent, raises: absent },
               pointer.convert { dest: %r29, value: %r31 },
               pop.store { value: %r27, pointer: %r29 },
-              pop.load { dest: %r10, pointer: %r13 }
+              pop.load { dest: %r10, pointer: %r13 },
+              pop.stack_alloc.lifetime.end { values: [%r13] }
             ],
             terminator: return { value: present(%r10) }
           }

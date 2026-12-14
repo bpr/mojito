@@ -55,6 +55,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r21, name: "a._mlir_value" },
+              pop.stack_alloc.lifetime.start { values: [%r21] },
               field.get { dest: %r25, base: %r14, field: _mlir_value },
               pop.store { value: %r25, pointer: %r21 },
               pop.stack_allocation { dest: %r16, name: p },
@@ -66,10 +67,12 @@
               pop.load { dest: %r22, pointer: %r21 },
               struct.create { dest: %r0, fields: [%r22] },
               call { dest: %r3, func: "Pt.__init__", raises: absent, args: [%r0, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r16] },
               pop.store { value: %r3, pointer: %r16 },
               pointer.convert { dest: %r4, value: %r16 },
               call.method { dest: %r8, recv: %r4, method: bump, resolved: present("Pt.bump"), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(mut), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
               pop.load { dest: %r5, pointer: %r16 },
+              pop.stack_alloc.lifetime.start { values: [%r28, %r24] },
               field.get { dest: %r26, base: %r5, field: x },
               field.get { dest: %r30, base: %r26, field: _mlir_value },
               pop.store { value: %r30, pointer: %r28 },
@@ -84,6 +87,8 @@
               pop.load { dest: %r9, pointer: %r19 },
               pop.load { dest: %r29, pointer: %r28 },
               struct.create { dest: %r10, fields: [%r29] },
+              pop.stack_alloc.lifetime.end { values: [%r16] },
+              pop.stack_alloc.lifetime.end { values: [%r28, %r24] },
               binary { op: add, dest: %r11, a: %r9, b: %r10, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r11) }

@@ -22,6 +22,7 @@
             instructions: [
               pop.stack_allocation { dest: %r15, name: "p.x._mlir_value" },
               pop.stack_allocation { dest: %r17, name: "p.y._mlir_value" },
+              pop.stack_alloc.lifetime.start { values: [%r15, %r17] },
               field.get { dest: %r13, base: %r7, field: x },
               field.get { dest: %r19, base: %r13, field: _mlir_value },
               pop.store { value: %r19, pointer: %r15 },
@@ -64,6 +65,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r15, name: "a._mlir_value" },
+              pop.stack_alloc.lifetime.start { values: [%r15] },
               field.get { dest: %r21, base: %r11, field: _mlir_value },
               pop.store { value: %r21, pointer: %r15 },
               pop.stack_allocation { dest: %r24, name: "p.x._mlir_value" },
@@ -74,6 +76,7 @@
               pop.load { dest: %r16, pointer: %r15 },
               struct.create { dest: %r0, fields: [%r16] },
               call { dest: %r3, func: "Pt.__init__", raises: absent, args: [%r0, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r24, %r26] },
               field.get { dest: %r22, base: %r3, field: x },
               field.get { dest: %r28, base: %r22, field: _mlir_value },
               pop.store { value: %r28, pointer: %r24 },
@@ -90,7 +93,8 @@
               pop.load { dest: %r27, pointer: %r26 },
               struct.create { dest: %r20, fields: [%r27] },
               struct.create { dest: %r7, fields: [%r19, %r20] },
-              call { dest: %r8, func: take, raises: absent, args: [%r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r8, func: take, raises: absent, args: [%r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r24, %r26] }
             ],
             terminator: return { value: present(%r8) }
           }

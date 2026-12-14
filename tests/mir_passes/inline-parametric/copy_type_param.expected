@@ -142,11 +142,13 @@
             instructions: [
               pop.stack_allocation { dest: %r9, name: c },
               call { dest: %r3, func: "Counter.__init__", raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r9] },
               pop.store { value: %r3, pointer: %r9 },
               pointer.convert { dest: %r4, value: %r9 },
               pointer.convert { dest: %r18, value: %r4 },
               pointer.convert { dest: %r16, value: %r18 },
-              call { dest: %r17, func: "Counter.__copyinit__", raises: absent, args: [%r16], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r17, func: "Counter.__copyinit__", raises: absent, args: [%r16], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r9] }
             ],
             terminator: return { value: absent }
           }

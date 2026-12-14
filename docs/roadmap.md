@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3143**.
+Next free ID: **R3145**.
 
 ## Ordered Work
 
@@ -797,6 +797,26 @@ change that needs a new `MJRT_ABI_VERSION`.
     `i64 (i64)`.
   - Found while landing R1984 (2026-11-08).
   - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3143 Natively, a stack allocation's lifetime markers lower to
+  nothing, where the pin emits LLVM's lifetime intrinsics**
+
+  MIR's `pop.stack_alloc.lifetime.start` and `.end` (R3119) reach the
+  native backend, which drops them (`lower/instr.rs`), so every alloca
+  lives its whole frame. The pin's `pop` lowering emits
+  `llvm.lifetime.start` and `llvm.lifetime.end` for them, which lets
+  LLVM's stack coloring overlap allocations whose lifetimes do not.
+  - Probe: `mojito compile --backend pliron --emit ll` over a body with
+    two variables whose lifetimes do not overlap has no
+    `llvm.lifetime` call.
+  - Lever: lower each marker to the intrinsic over each operand's
+    alloca, with the alloca's size, and gate the parity sweep at
+    `--native-opt release`, where stack coloring runs.
+  - Precondition: every allocation that holds a value has a start
+    before it, or no marker at all (R3144).
+  - Found landing R3119 (2026-12-14).
+  - Depends on R3144.
   - Model: Opus, Not Planned.
 
 - [ ] **R18 Native runtime ABI bump: land every change that needs a new
@@ -13457,21 +13477,29 @@ follow-ups the landed producer stages filed come last.
   - Depends on R3123.
   - Model: Fable, Not Planned.
 
-- [ ] **R3119 A stack allocation counts its lifetimes, where upstream
-  marks each one with an op**
+- [ ] **R3144 A stack allocation made after `lower-lit` marks no
+  lifetime**
 
-  MIR's `pop.stack_allocation` records how many lifetimes begin and end
-  in its storage (`lifetimes`, `ends`), and the dialect carries the counts
-  and the variable's name in `mojito.stack_allocation`
-  (`docs/notes/hlcf-dialect.md`, §Memory). Upstream marks each lifetime
-  with a `pop.stack_alloc.lifetime.start` or `.end` op and keeps the name
-  in its debug location.
-  - Every corpus allocation counts lifetimes.
-  - Lever: emit the lifetime ops where MIR counts them, give the native
-    backend the same markers, and delete `mojito.stack_allocation`.
-  - Found writing the internals book (2026-12-13).
+  `lower-lit` brackets each value a variable's allocation holds with
+  `pop.stack_alloc.lifetime.start` and `.end` (R3119), but the
+  allocations other code makes after it carry no markers, or a start
+  alone, where upstream's `CheckLifetimes` ends each temporary it
+  declares.
+  - Probe: `rg -n "spill_to_allocation" crates/mojito-mir/src/mir/variadics.rs`
+    finds `bind_value`, whose spill of a `VariadicList` element starts
+    a lifetime and never ends it.
+  - Probe: `rg -n "spill_to_allocation" crates/mojito-native/src/native/mono/specializer.rs`
+    finds `spill_operand`, the elaborator's spill of a `deinit` receiver,
+    which starts a lifetime and never ends it.
+  - Probe: `rebind_entry_registers` in `crates/mojito-mir/src/mir/lower_memory.rs`
+    stores an entry register whose type lowers to its pointer's element
+    into an allocation with no marker.
+  - Lever: end each spill after the call that consumes it, as
+    `call_addresses::store_in_blocks` ends an owned operand's temporary,
+    and start the entry rebind's.
+  - Found landing R3119 (2026-12-14).
   - Depends on nothing.
-  - Model: Fable, Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3120 An op that yields nothing upstream defines a `NoneType`
   register in MIR**

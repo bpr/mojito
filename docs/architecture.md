@@ -8748,7 +8748,14 @@ Its type phase (`lowerLITTypes`) then lowers memory
 (`mir::lower_parametric_functions_memory`): each slot becomes a
 `pop.stack_allocation`, `var.declare` (`lit.var.decl`) placing it, each
 place a GEP chain, each access a `pop.load` or `pop.store`, and each
-parameter an entry register. So every pass after `lower-lit`, the
+parameter an entry register. Each value a slot holds begins at a
+`pop.stack_alloc.lifetime.start` before the store defining it and dies
+at a `pop.stack_alloc.lifetime.end` where drop elaboration ends the
+slot, as `LowerLIT` lowers `CheckLifetimes`' `lit.var.lifetime.*`; the
+markers read and write nothing, but carry the `ALLOCATES` and `FREES`
+effects so no pass drops one, and each pass that erases, splits, or
+reuses an allocation (`mem-2-reg`, `sroa`, `stack-reuse`) erases, splits,
+or reads its markers with it. So every pass after `lower-lit`, the
 elaborator, and both backends read lowered memory. The corpus spells no
 body the lowering cannot lower whole; one would keep its slots, which the
 passes after it leave alone and the concrete pipelines lower per
@@ -9088,24 +9095,23 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   raising body with no such raise two (R2996: `if x < 0: raise mk()` over
   a `@no_inline` `mk() -> Error` inlines up to m = 24, as at the pin;
   a `while` loop with a `break` or a `continue` in an `if` up to 19 and
-  17); an allocation whose address escapes the body costs a
-  `lit.var.lifetime.start` beside it for each value it holds
-  (`LIFETIME_START_COST`), which `lower-memory` counts as the
-  definitions (`var.store`) of the slot it lowers and carries as the
-  allocation's `lifetimes`, so a reassignment costs one and an update
-  in place through an inlined `mut self` method none (R2998: `var y =
-  x`, `s += h(y)`, `y = s`, `s += h(y)` over a `@no_inline` `h(ref x:
-  Int)` prices 11, as at the pin, and `y += 1` in place of `y = s` adds
-  only its operations), and a `lit.var.lifetime.end` for each point its
-  value dies (`LIFETIME_END_COST`), which `lower-memory` counts as the
-  slot's whole destructions and moves out of it, as drop elaboration
-  places them, and carries as the allocation's `ends`: one death ends
-  whatever value reaches it, as `CheckLifetimes` ends the variable, so
-  overwriting `y` in both arms of an `if` ends the old value once before
-  the `if`, and reading it in one arm only ends it in each (R3006: `var
-  y = x`, `s += h(y)`, `if x > 0: y = s` `else: y = x`, `s += h(y)`
-  prices 18, and `if x > 0: s += h(y)` after `var y = x` 12, as at the
-  pin), each operand a call passes to a `var` parameter or receiver
+  17); an allocation whose address escapes the body costs each
+  `pop.stack_alloc.lifetime.start` over it one (`LIFETIME_START_COST`),
+  which `lower-memory` places before each definition (`var.store`) of
+  the slot it lowers, so a reassignment costs one and an update in place
+  through an inlined `mut self` method none (R2998: `var y = x`, `s +=
+  h(y)`, `y = s`, `s += h(y)` over a `@no_inline` `h(ref x: Int)` prices
+  11, as at the pin, and `y += 1` in place of `y = s` adds only its
+  operations), and each `pop.stack_alloc.lifetime.end` over it one
+  (`LIFETIME_END_COST`), which `lower-memory` places after each whole
+  destruction of the slot and each move out of it, as drop elaboration
+  places them: one death ends whatever value reaches it, as
+  `CheckLifetimes` ends the variable, so overwriting `y` in both arms of
+  an `if` ends the old value once before the `if`, and reading it in one
+  arm only ends it in each (R3006: `var y = x`, `s += h(y)`, `if x > 0: y
+  = s` `else: y = x`, `s += h(y)` prices 18, and `if x > 0: s += h(y)`
+  after `var y = x` 12, as at the pin); a marker op costs one however
+  many allocations it names, each operand a call passes to a `var` parameter or receiver
   (`mir::owned_operands`, by the callee's contract as
   `call_addresses::bound_call` binds it) four beyond its value
   (`OWNED_TEMPORARY_COST`), the temporary upstream's caller passes it in

@@ -21,13 +21,16 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r8, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r7, pointer: %r8 },
-              pop.stack_allocation { dest: %r9, name: a, lifetimes: 2, ends: 1 },
+              pop.stack_allocation { dest: %r9, name: a },
               pop.load { dest: %r0, pointer: %r8 },
+              pop.stack_alloc.lifetime.start { values: [%r9] },
               pop.store { value: %r0, pointer: %r9 },
               pop.load { dest: %r1, pointer: %r9 },
               pop.load { dest: %r5, pointer: %r8 },
               binary { op: add, dest: %r6, a: %r5, b: %r0, resolved: absent, raises: absent },
+              pop.stack_alloc.lifetime.start { values: [%r9] },
               pop.store { value: %r6, pointer: %r9 },
               pop.load { dest: %r2, pointer: %r8 },
               pop.load { dest: %r3, pointer: %r9 },

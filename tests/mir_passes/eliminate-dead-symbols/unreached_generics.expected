@@ -24,6 +24,7 @@
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r4] },
               pop.load { dest: %r0, pointer: %r5 },
+              pop.stack_alloc.lifetime.end { values: [%r5] },
               binary { op: add, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r3) }
@@ -52,6 +53,7 @@
             instructions: [
               pop.stack_allocation { dest: %r2, name: n },
               pop.load { dest: %r0, pointer: %r2 },
+              pop.stack_alloc.lifetime.end { values: [%r2] },
               call { dest: %r1, func: callee, raises: absent, args: [], capture_accesses: [], param_arg_regs: [param_arg { name: present(n), value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "used", slot: 0, name: n, type: meta_value(Int) }))], spread: absent }
             ],
             terminator: return { value: present(%r1) }
@@ -133,10 +135,12 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r4, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               pop.stack_allocation { dest: %r5, name: n },
               pop.load { dest: %r0, pointer: %r4 },
               pop.load { dest: %r1, pointer: %r5 },
+              pop.stack_alloc.lifetime.end { values: [%r5] },
               binary { op: add, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r2) }
@@ -165,7 +169,8 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r2, name: n },
-              pop.load { dest: %r0, pointer: %r2 }
+              pop.load { dest: %r0, pointer: %r2 },
+              pop.stack_alloc.lifetime.end { values: [%r2] }
             ],
             terminator: return { value: present(%r0) }
           }
@@ -194,14 +199,18 @@
               pop.stack_allocation { dest: %r7, name: h },
               pop.stack_allocation { dest: %r8 },
               call { dest: %r0, func: "Held.__init__", raises: absent, args: [], capture_accesses: [], param_arg_regs: [param_arg { name: absent, value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_int(2))], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r0, pointer: %r7 },
+              pop.stack_alloc.lifetime.end { values: [%r7] },
               call { dest: %r1, func: used, raises: absent, args: [], capture_accesses: [], param_arg_regs: [param_arg { name: absent, value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_int(1))], spread: absent },
               const { dest: %r2, value: int_literal(4) },
               literal.materialize { dest: %r6, value: %r2, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r3, fields: [%r6] },
               call { dest: %r4, func: "pick$ov$Int", raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [param_arg { name: absent, value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_int(3))], spread: absent },
               binary { op: add, dest: %r5, a: %r1, b: %r4, resolved: absent, raises: absent },
-              pop.store { value: %r5, pointer: %r8 }
+              pop.stack_alloc.lifetime.start { values: [%r8] },
+              pop.store { value: %r5, pointer: %r8 },
+              pop.stack_alloc.lifetime.end { values: [%r8] }
             ],
             terminator: return { value: absent }
           }

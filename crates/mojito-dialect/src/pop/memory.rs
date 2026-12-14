@@ -1,8 +1,11 @@
 //! Upstream POP's memory ops (`POPOps.td`).
 //!
-//! They are `pop.stack_allocation`, `pop.load`, `pop.store`,
-//! `pop.array.gep`, and `pop.pointer.bitcast`, spelled `pop.array_gep` and
-//! `pop.pointer_bitcast` as Pliron's op names are identifiers.
+//! They are `pop.stack_allocation`, its lifetime markers
+//! `pop.stack_alloc.lifetime.start` and `.end`, `pop.load`, `pop.store`,
+//! `pop.array.gep`, and `pop.pointer.bitcast`, spelled
+//! `pop.stack_alloc_lifetime_start`, `pop.stack_alloc_lifetime_end`,
+//! `pop.array_gep`, and `pop.pointer_bitcast` as Pliron's op names are
+//! identifiers.
 //!
 //! Each declares its effects from its MIR core row
 //! ([`MemoryEffectsInterface`]). A `pop.load` or `pop.store` carrying an
@@ -43,7 +46,6 @@ use crate::effects::{MemoryEffectsInterface, core_effects, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefType, StructType};
-use crate::mojito::memory::{ATTR_KEY_MOJITO_STACK_ALLOCATION, StackAllocationAttr};
 use crate::types::{PayloadTyArg, export_type, import_type, read};
 
 pliron::dict_key!(
@@ -59,8 +61,9 @@ pliron::dict_key!(
 
 /// `pop.stack_allocation`: fresh stack storage for `count` values of its
 /// result's element type, as `LowerLIT` makes of a `lit.var.decl`: one
-/// value, its lifetimes marked. Its gap attribute is
-/// `mojito_stack_allocation` ([`StackAllocationAttr`]).
+/// value, its lifetimes marked. A named variable's allocation is located
+/// at a `NameLoc` of its name around its span's location, where upstream
+/// names the variable in a debug-info declaration.
 #[pliron_op(
     name = "pop.stack_allocation",
     format,
@@ -74,14 +77,14 @@ pliron::dict_key!(
 pub struct StackAllocationOp;
 
 impl StackAllocationOp {
-    /// One value's storage, addressed by a `result`, carrying `gap`.
-    pub fn new(ctx: &mut Context, result: TypeHandle, gap: StackAllocationAttr) -> Self {
+    /// One value's storage, addressed by a `result`, its lifetimes
+    /// marked.
+    pub fn new(ctx: &mut Context, result: TypeHandle) -> Self {
         let op: Self = new_op(ctx, vec![result], Vec::new(), 0);
         let count = index_attr(ctx, 1);
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
         attributes.set(ATTR_KEY_COUNT.clone(), count);
         attributes.set(ATTR_KEY_MARKED_LIFETIMES.clone(), UnitAttr::new());
-        attributes.set(ATTR_KEY_MOJITO_STACK_ALLOCATION.clone(), gap);
         op
     }
 
@@ -101,15 +104,6 @@ impl StackAllocationOp {
             .attributes
             .get::<UnitAttr>(&ATTR_KEY_MARKED_LIFETIMES)
             .is_some()
-    }
-
-    /// What the allocation keeps beyond upstream's slots.
-    pub fn gap(&self, ctx: &Context) -> Option<StackAllocationAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<StackAllocationAttr>(&ATTR_KEY_MOJITO_STACK_ALLOCATION)
-            .cloned()
     }
 }
 
@@ -149,19 +143,86 @@ impl Verify for StackAllocationOp {
                 result.disp(ctx)
             );
         }
-        let Some(gap) = self.gap(ctx) else {
-            return verify_err!(
-                self.loc(ctx),
-                "`pop.stack_allocation` carries its `mojito_stack_allocation`"
-            );
-        };
-        if (gap.lifetimes != 0 || gap.ends != 0) && !self.marked(ctx) {
-            return verify_err!(
-                self.loc(ctx),
-                "a `pop.stack_allocation` whose values begin or end has `markedLifetimes`"
-            );
-        }
         Ok(())
+    }
+}
+
+/// `pop.stack_alloc.lifetime.start`: the start of a value's lifetime in
+/// each allocation its operands address, as `LowerLIT` makes of a
+/// `lit.var.lifetime.start`.
+#[pliron_op(
+    name = "pop.stack_alloc_lifetime_start",
+    format,
+    interfaces = [NRegionsInterface<0>, NResultsInterface<0>]
+)]
+pub struct StackAllocLifetimeStartOp;
+
+impl StackAllocLifetimeStartOp {
+    /// The start of a lifetime in each of `values`.
+    pub fn new(ctx: &mut Context, values: Vec<Value>) -> Self {
+        new_op(ctx, Vec::new(), values, 0)
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for StackAllocLifetimeStartOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "pop.stack_alloc.lifetime.start"
+    }
+}
+
+/// Its effect is on its operands, which MLIR's `wouldOpBeTriviallyDead`
+/// never discounts: the marker stays.
+#[op_interface_impl]
+impl SideEffects for StackAllocLifetimeStartOp {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
+        true
+    }
+}
+
+/// M1–M3 ([`verify_lifetime_marker`]).
+impl Verify for StackAllocLifetimeStartOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        verify_lifetime_marker(self, ctx, "pop.stack_alloc.lifetime.start")
+    }
+}
+
+/// `pop.stack_alloc.lifetime.end`: the end of the value's lifetime in
+/// each allocation its operands address, as `LowerLIT` makes of a
+/// `lit.var.lifetime.end`.
+#[pliron_op(
+    name = "pop.stack_alloc_lifetime_end",
+    format,
+    interfaces = [NRegionsInterface<0>, NResultsInterface<0>]
+)]
+pub struct StackAllocLifetimeEndOp;
+
+impl StackAllocLifetimeEndOp {
+    /// The end of the lifetime in each of `values`.
+    pub fn new(ctx: &mut Context, values: Vec<Value>) -> Self {
+        new_op(ctx, Vec::new(), values, 0)
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for StackAllocLifetimeEndOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "pop.stack_alloc.lifetime.end"
+    }
+}
+
+/// As [`StackAllocLifetimeStartOp`]'s.
+#[op_interface_impl]
+impl SideEffects for StackAllocLifetimeEndOp {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
+        true
+    }
+}
+
+/// M1–M3 ([`verify_lifetime_marker`]).
+impl Verify for StackAllocLifetimeEndOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        verify_lifetime_marker(self, ctx, "pop.stack_alloc.lifetime.end")
     }
 }
 
@@ -508,6 +569,35 @@ fn verify_accessed(
             accessed.disp(ctx),
             element.disp(ctx)
         );
+    }
+    Ok(())
+}
+
+/// A lifetime marker `op`, spelled `name` upstream, as upstream's
+/// `verifyLifetimeMarker` checks it: each operand is the result of a
+/// `pop.stack_allocation` (M1) that has `markedLifetimes` (M2), and no
+/// operand repeats (M3).
+fn verify_lifetime_marker(op: &dyn Op, ctx: &Context, name: &str) -> Result<()> {
+    let operands: Vec<Value> = op.get_operation().deref(ctx).operands().collect();
+    for (at, value) in operands.iter().enumerate() {
+        let Some(allocation) = value
+            .defining_op()
+            .and_then(|defining| Operation::get_op::<StackAllocationOp>(defining, ctx))
+        else {
+            return verify_err!(
+                op.loc(ctx),
+                "`{name}` operand {at} is no `pop.stack_allocation`"
+            );
+        };
+        if !allocation.marked(ctx) {
+            return verify_err!(
+                op.loc(ctx),
+                "`{name}` operand {at} is an allocation without `markedLifetimes`"
+            );
+        }
+        if operands[..at].contains(value) {
+            return verify_err!(op.loc(ctx), "`{name}` names operand {at} twice");
+        }
     }
     Ok(())
 }

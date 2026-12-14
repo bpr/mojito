@@ -59,6 +59,8 @@ instruction	array.get	partial	a closed constant index (the elaborator closes a p
 instruction	array.replace	partial	a closed constant index, a fresh copy of the storage with the element stored at its stride; an unclosed index rejects
 instruction	array.gep	supported	the element's address at its stride from the array's `ptr`; no load, no bound check
 instruction	pop.stack_allocation	supported	entry storage for one value of the pointee, hoisted to the function's entry
+instruction	pop.stack_alloc.lifetime.start	partial	nothing: the alloca lives its whole frame, where upstream emits `llvm.lifetime.start` (R3143)
+instruction	pop.stack_alloc.lifetime.end	partial	nothing: the alloca lives its whole frame, where upstream emits `llvm.lifetime.end` (R3143)
 instruction	kgen.struct.gep	supported	the field's address at its offset in the struct's normative layout; no load
 instruction	pop.load	partial	typed result registers; a by-address read of an aggregate copies its bytes
 instruction	pop.store	partial	typed value registers; a store through an error allocation's address stages the raise as an `MjError`

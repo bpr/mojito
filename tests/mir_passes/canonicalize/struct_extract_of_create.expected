@@ -23,6 +23,7 @@
               const { dest: %r11, value: int(100) },
               const { dest: %r7, value: int(4) },
               pop.stack_allocation { dest: %r28, name: a },
+              pop.stack_alloc.lifetime.start { values: [%r28] },
               pop.store { value: %r27, pointer: %r28 },
               binary { op: mul, dest: %r12, a: %r27, b: %r11, resolved: absent, raises: absent },
               binary { op: add, dest: %r14, a: %r12, b: %r7, resolved: absent, raises: absent }

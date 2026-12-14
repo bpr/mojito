@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r33, name: "a._mlir_value" },
+              pop.stack_alloc.lifetime.start { values: [%r33] },
               field.get { dest: %r45, base: %r21, field: _mlir_value },
               pop.store { value: %r45, pointer: %r33 },
               pop.stack_allocation { dest: %r50, name: "q.a._mlir_value" },
@@ -34,8 +35,10 @@
               struct.create { dest: %r0, fields: [%r34] },
               pop.stack_allocation { dest: %r55, name: "self$inline2.a._mlir_value" },
               pop.stack_allocation { dest: %r57, name: "self$inline2.b._mlir_value" },
+              pop.stack_alloc.lifetime.start { values: [%r37] },
               field.get { dest: %r46, base: %r0, field: _mlir_value },
               pop.store { value: %r46, pointer: %r37 },
+              pop.stack_alloc.lifetime.start { values: [%r39] },
               field.get { dest: %r47, base: %r2, field: _mlir_value },
               pop.store { value: %r47, pointer: %r39 },
               loop { results: [], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.load { dest: %r38, pointer: %r37 }, struct.create { dest: %r15, fields: [%r38] }, field.get { dest: %r59, base: %r15, field: _mlir_value }, pop.store { value: %r59, pointer: %r55 }, pop.load { dest: %r40, pointer: %r39 }, struct.create { dest: %r16, fields: [%r40] }, field.get { dest: %r60, base: %r16, field: _mlir_value }, pop.store { value: %r60, pointer: %r57 }], terminator: break { label: present(loop4294967295), values: [] } }] },
@@ -44,6 +47,8 @@
               pop.load { dest: %r58, pointer: %r57 },
               struct.create { dest: %r44, fields: [%r58] },
               struct.create { dest: %r3, fields: [%r43, %r44] },
+              pop.stack_alloc.lifetime.end { values: [%r55, %r57] },
+              pop.stack_alloc.lifetime.start { values: [%r50, %r52] },
               field.get { dest: %r48, base: %r3, field: a },
               field.get { dest: %r61, base: %r48, field: _mlir_value },
               pop.store { value: %r61, pointer: %r50 },
@@ -66,6 +71,7 @@
               binary { op: mul, dest: %r12, a: %r9, b: %r11, resolved: absent, raises: absent },
               pop.load { dest: %r54, pointer: %r52 },
               struct.create { dest: %r13, fields: [%r54] },
+              pop.stack_alloc.lifetime.end { values: [%r50, %r52] },
               binary { op: add, dest: %r14, a: %r12, b: %r13, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r14) }

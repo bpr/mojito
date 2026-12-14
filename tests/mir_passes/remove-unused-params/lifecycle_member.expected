@@ -26,9 +26,11 @@
               pointer.convert { dest: %r5, value: %r3 },
               pop.load { dest: %r6, pointer: %r5 },
               call { dest: %r0, func: "IBox.__copyinit__", raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "fi", slot: 0, name: n, type: meta_value(Int) }))], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r0, pointer: %r4 },
               kgen.struct.gep { dest: %r7, container: %r4, index: 0 },
-              pop.load { dest: %r1, pointer: %r7 }
+              pop.load { dest: %r1, pointer: %r7 },
+              pop.stack_alloc.lifetime.end { values: [%r4] }
             ],
             terminator: return { value: present(%r1) }
           }
@@ -60,9 +62,11 @@
               pop.stack_allocation { dest: %r4, name: c },
               pop.load { dest: %r5, pointer: %r3 },
               call { dest: %r0, func: "MBox.__moveinit__", raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "fm", slot: 0, name: n, type: meta_value(Int) }))], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r0, pointer: %r4 },
               kgen.struct.gep { dest: %r6, container: %r4, index: 0 },
-              pop.load { dest: %r1, pointer: %r6 }
+              pop.load { dest: %r1, pointer: %r6 },
+              pop.stack_alloc.lifetime.end { values: [%r4] }
             ],
             terminator: return { value: present(%r1) }
           }

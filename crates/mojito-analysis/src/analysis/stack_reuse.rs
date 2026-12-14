@@ -9,7 +9,7 @@
 //! `kgen.struct.gep`, `pop.array.gep`, `pop.offset`, or
 //! `pop.pointer.bitcast`, each an alias of the allocation). Every user must
 //! be a `pop.load` through it, a `pop.store` through it of a value other
-//! than the address, or another view. Any other user is an escape, an error
+//! than the address, a lifetime marker, or another view. Any other user is an escape, an error
 //! slot's address and a call's operand included. An allocation stored
 //! through inside a region op, outside its own region, is variant across
 //! each op between.
@@ -23,19 +23,21 @@
 //! region of a region op, every allocation variant across the op takes a
 //! fresh opaque value. At each load through an allocation or a view of it,
 //! the allocation holding the same value that most dominates it could
-//! serve the load instead. An allocation each of whose loads could be
+//! serve the load instead, but for one whose
+//! `pop.stack_alloc.lifetime.end` dominates the load. An allocation each of whose loads could be
 //! served so is elided, unless another elided allocation reads it.
 //!
 //! `processRegion` and the erasure follow. Each load of an elided
 //! allocation reads the allocation it reuses through a copy of its view
 //! chain, cloned just before the load. Then the elided allocation, its
-//! views, and the stores through them go.
+//! views, the stores through them, and its lifetime markers go.
 //!
 //! `optimizeReadOnlyMemory` ends the pass. A `#pop.array` constant of at
 //! least [`PROMOTE_TO_GLOBAL_THRESHOLD`] bytes, whose elements are
 //! scalars or structs of them, stored through the own address of a
 //! tracked allocation that nothing else stores through, makes that
-//! allocation a `pop.global_constant` of the constant, and the store goes.
+//! allocation a `pop.global_constant` of the constant, and the store and
+//! the allocation's lifetime markers go.
 //! Upstream builds the global after the constant and points the
 //! allocation's users at it; MIR keeps the allocation's register, defined
 //! by the global in the allocation's place, as the constant is closed.
@@ -55,8 +57,8 @@ use crate::analysis::canonicalize::definition_counts;
 use crate::analysis::pointer_uses::{Census, PointerUse};
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, instruction_regions,
-    instruction_regions_mut,
+    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, erase_lifetime_markers,
+    instruction_regions, instruction_regions_mut,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::PopOp;
@@ -121,6 +123,7 @@ fn elide_reused(function: &mut MirFunction) -> bool {
     };
     let mut body = std::mem::take(&mut function.body);
     rewrite.block(&mut body);
+    erase_lifetime_markers(&mut body, &|value| dead.contains(&value.0));
     let Rewrite {
         n_regs,
         fresh,
@@ -260,12 +263,14 @@ impl Analysis {
     /// allocation `b`: `a`'s region holds `b`'s and `a` comes first.
     fn dominates(&self, a: u32, b: u32) -> bool {
         let (first, second) = (self.allocations[&a], self.allocations[&b]);
-        if first.id >= second.id {
-            return false;
-        }
-        let mut region = Some(second.region);
+        first.id < second.id && self.encloses(first.region, second.region)
+    }
+
+    /// Whether the region `outer` is `inner` or holds it at any depth.
+    fn encloses(&self, outer: usize, inner: usize) -> bool {
+        let mut region = Some(inner);
         while let Some(at) = region {
-            if at == first.region {
+            if at == outer {
                 return true;
             }
             region = self.regions[at].map(|(holder, _)| holder);
@@ -293,7 +298,7 @@ fn projection(
         pointers.push(pointer.0);
         for (region, used) in census.uses_of(pointer) {
             match used {
-                PointerUse::Load { .. } => {}
+                PointerUse::Load { .. } | PointerUse::Lifetime => {}
                 PointerUse::Store { .. } => stores.push(*region),
                 PointerUse::StructGep { dest, .. } | PointerUse::Bitcast { dest }
                     if once(*dest) =>
@@ -436,6 +441,12 @@ enum Potential {
 struct Scan<'a> {
     analysis: &'a Analysis,
     next: usize,
+    /// The number the next region the scan enters takes, in preorder as
+    /// [`Layout`] numbers them.
+    next_region: usize,
+    /// The regions holding each `pop.stack_alloc.lifetime.end` of a
+    /// tracked allocation the scan has passed, by the allocation.
+    ended: HashMap<u32, Vec<usize>>,
     values: HashMap<u32, Potential>,
     holders: HashMap<Potential, BTreeSet<u32>>,
     /// The value each load through an allocation's own address read, by
@@ -456,6 +467,8 @@ impl Scan<'_> {
         let mut scan = Scan {
             analysis,
             next: 0,
+            next_region: 0,
+            ended: HashMap::new(),
             values: allocations
                 .clone()
                 .map(|alloc| (alloc, Potential::Uninitialized))
@@ -487,12 +500,21 @@ impl Scan<'_> {
     }
 
     fn region(&mut self, block: &MirBlock) {
+        let region = self.next_region;
+        self.next_region += 1;
         for instruction in &block.instrs {
             let id = self.next;
             self.next += 1;
             match instruction {
-                MirInstr::PopLoad { dest, pointer } => self.load(id, *dest, *pointer),
+                MirInstr::PopLoad { dest, pointer } => self.load((id, region), *dest, *pointer),
                 MirInstr::PopStore { value, pointer } => self.store(*value, *pointer),
+                MirInstr::StackAllocLifetimeEnd { values } => {
+                    for value in values {
+                        if self.analysis.allocations.contains_key(&value.0) {
+                            self.ended.entry(value.0).or_default().push(region);
+                        }
+                    }
+                }
                 _ => {}
             }
             let held = instruction_regions(instruction);
@@ -508,12 +530,13 @@ impl Scan<'_> {
         }
     }
 
-    fn load(&mut self, id: usize, dest: Reg, pointer: Reg) {
+    /// A load, the `id`th op, in `region`, into `dest` through `pointer`.
+    fn load(&mut self, (id, region): (usize, usize), dest: Reg, pointer: Reg) {
         let Some(&alloc) = self.analysis.aliases.get(&pointer.0) else {
             return;
         };
         let value = self.values[&alloc];
-        let reuse = self.most_dominating(alloc, value);
+        let reuse = self.most_dominating(alloc, value, region);
         match self.elidable.get_mut(&alloc) {
             Some(read) if reuse != alloc => {
                 read.insert(reuse);
@@ -544,16 +567,26 @@ impl Scan<'_> {
     }
 
     /// The allocation holding `value` that most dominates `alloc`, which
-    /// holds it, at `alloc`'s type: `alloc` itself when none does.
-    fn most_dominating(&self, alloc: u32, value: Potential) -> u32 {
+    /// holds it, at `alloc`'s type, for a load in `region`: `alloc` itself
+    /// when none does. A holder whose lifetime ends at an op dominating
+    /// the load is none (`mostDominatingAlloc`): the scan has passed the
+    /// end, and its region holds the load's.
+    fn most_dominating(&self, alloc: u32, value: Potential, region: usize) -> u32 {
         let ty = self.analysis.pointer_types.get(&alloc);
+        let ended = |other: &u32| {
+            self.ended.get(other).is_some_and(|regions| {
+                regions
+                    .iter()
+                    .any(|&end| self.analysis.encloses(end, region))
+            })
+        };
         let mut holders: Vec<u32> = self
             .holders
             .get(&value)
             .into_iter()
             .flatten()
             .copied()
-            .filter(|other| self.analysis.pointer_types.get(other) == ty)
+            .filter(|other| self.analysis.pointer_types.get(other) == ty && !ended(other))
             .collect();
         holders.sort_by_key(|other| self.analysis.allocations[other].id);
         holders.into_iter().fold(alloc, |best, other| {
@@ -740,8 +773,10 @@ fn supported_layout(ty: &Ty, declarations: &MirDeclarations) -> Option<(u64, u64
 }
 
 /// Make each allocation of `block` that `promoted` names the global
-/// constant it holds, and erase the stores through them.
+/// constant it holds, and erase the stores through them and their
+/// lifetime markers.
 fn promote(block: &mut MirBlock, promoted: &HashMap<u32, Const>) {
+    erase_lifetime_markers(block, &|value| promoted.contains_key(&value.0));
     block.instrs.retain_mut(|instruction| {
         match instruction {
             MirInstr::StackAllocation { dest, .. } => {

@@ -45,8 +45,11 @@ impl Effects {
     /// Allocates fresh storage, so two such ops are never one: MLIR's
     /// `MemAlloc`. An unused allocation is still dead.
     pub const ALLOCATES: Self = Self(16);
+    /// Ends the lifetime of the value its storage holds, so no read
+    /// before it holds after it: MLIR's `MemFree`.
+    pub const FREES: Self = Self(32);
     /// Whatever an op may do: an op with no row, or one holding regions.
-    pub const ANY: Self = Self(31);
+    pub const ANY: Self = Self(63);
 
     /// Both sets of effects.
     #[must_use]
@@ -60,11 +63,13 @@ impl Effects {
     }
 
     /// Whether the op reads nothing but its operands, writes nothing,
-    /// calls nothing, and allocates nothing, so a dominating identical op
-    /// computes its value. It may still trap: the dominating one traps
-    /// first.
+    /// calls nothing, allocates nothing, and frees nothing, so a
+    /// dominating identical op computes its value. It may still trap: the
+    /// dominating one traps first.
     pub const fn free_of_effects(self) -> bool {
-        self.0 & (Self::READS.0 | Self::WRITES.0 | Self::CALLS.0 | Self::ALLOCATES.0) == 0
+        self.0
+            & (Self::READS.0 | Self::WRITES.0 | Self::CALLS.0 | Self::ALLOCATES.0 | Self::FREES.0)
+            == 0
     }
 
     /// Whether the op is free of effects and cannot trap, so it may run
@@ -75,7 +80,7 @@ impl Effects {
 
     /// Whether a value read before the op still holds after it.
     pub const fn writes_nothing(self) -> bool {
-        self.0 & (Self::WRITES.0 | Self::CALLS.0) == 0
+        self.0 & (Self::WRITES.0 | Self::CALLS.0 | Self::FREES.0) == 0
     }
 }
 
@@ -323,6 +328,18 @@ pub static CORE_OPS: &[CoreOp] = &[
         "pop.load",
         "pop.load",
         fixed(Effects::READS),
+        Typing::Structural,
+    ),
+    core(
+        "pop.stack_alloc.lifetime.end",
+        "pop.stack_alloc.lifetime.end",
+        fixed(Effects::FREES),
+        Typing::Structural,
+    ),
+    core(
+        "pop.stack_alloc.lifetime.start",
+        "pop.stack_alloc.lifetime.start",
+        fixed(Effects::ALLOCATES),
         Typing::Structural,
     ),
     core(
@@ -861,8 +878,6 @@ mod tests {
             &MirInstr::StackAllocation {
                 dest: crate::mir::Reg(0),
                 name: None,
-                lifetimes: 1,
-                ends: 1,
             },
             &types,
         );
@@ -879,6 +894,20 @@ mod tests {
             pointer: crate::mir::Reg(0),
         };
         assert!(!effects(&store, &types).writes_nothing());
+        let start = effects(
+            &MirInstr::StackAllocLifetimeStart {
+                values: vec![crate::mir::Reg(0)],
+            },
+            &types,
+        );
+        assert!(!start.free_of_effects() && start.writes_nothing());
+        let end = effects(
+            &MirInstr::StackAllocLifetimeEnd {
+                values: vec![crate::mir::Reg(0)],
+            },
+            &types,
+        );
+        assert!(!end.free_of_effects() && !end.writes_nothing());
         let geps = [
             MirInstr::StructGep {
                 dest: crate::mir::Reg(1),

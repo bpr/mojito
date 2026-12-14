@@ -22,6 +22,7 @@
             instructions: [
               const { dest: %r2, value: int(2) },
               pop.stack_allocation { dest: %r6, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               binary { op: mul, dest: %r3, a: %r5, b: %r2, resolved: absent, raises: absent }
             ],
@@ -51,9 +52,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r7, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r6, pointer: %r7 },
               pop.stack_allocation { dest: %r8, name: "x$inline1" },
               pop.load { dest: %r1, pointer: %r7 },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r1, pointer: %r8 },
               loop { results: [%r2], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.load { dest: %r4, pointer: %r8 }, call { dest: %r5, func: double, raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }], terminator: break { label: present(loop4294967295), values: [%r5] } }] }
             ],
@@ -84,6 +87,7 @@
             instructions: [
               const { dest: %r2, value: int(2) },
               pop.stack_allocation { dest: %r6, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               binary { op: mul, dest: %r3, a: %r5, b: %r2, resolved: absent, raises: absent }
             ],
@@ -114,6 +118,7 @@
             instructions: [
               const { dest: %r2, value: int(3) },
               pop.stack_allocation { dest: %r10, name: k },
+              pop.stack_alloc.lifetime.start { values: [%r10] },
               pop.store { value: %r9, pointer: %r10 },
               closure.make { dest: %r0, function: "outer$plus", captures: [], captured: [%r10], arguments: [] },
               call.indirect { dest: %r3, callee: %r0, resolved: present("__trait_dispatch.__call__$ov$Int"), raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_contract: absent, instantiated_args: [], spread: absent },
@@ -146,6 +151,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r6, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               pointer.convert { dest: %r2, value: %r4 },
               pop.load { dest: %r1, pointer: %r2 },

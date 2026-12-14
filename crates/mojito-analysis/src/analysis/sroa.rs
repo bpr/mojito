@@ -213,7 +213,7 @@ fn splittable(
     let uses = census.uses_of(allocation);
     !uses
         .iter()
-        .all(|(_, used)| matches!(used, PointerUse::Store { .. }))
+        .all(|(_, used)| matches!(used, PointerUse::Store { .. } | PointerUse::Lifetime))
         && uses.iter().all(|(_, used)| match used {
             PointerUse::StructGep { index, .. } => !array && *index < parts.len(),
             PointerUse::ArrayGep { dest, index } => {
@@ -225,6 +225,7 @@ fn splittable(
             }
             PointerUse::Load { dest } => typed(function, *dest, element),
             PointerUse::Store { value } => typed(function, *value, element),
+            PointerUse::Lifetime => true,
             _ => false,
         })
 }
@@ -514,23 +515,40 @@ impl Rewrite {
         let mut out = Vec::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
             match &instruction {
-                MirInstr::StackAllocation {
-                    dest,
-                    name,
-                    lifetimes,
-                    ends,
-                } => {
+                MirInstr::StackAllocation { dest, name } => {
                     if let Some(split) = self.splits.get(&dest.0) {
                         out.extend(split.parts.iter().zip(&split.allocations).map(
                             |(part, allocation)| MirInstr::StackAllocation {
                                 dest: *allocation,
                                 name: name.as_ref().map(|name| format!("{name}.{}", part.label)),
-                                lifetimes: *lifetimes,
-                                ends: *ends,
                             },
                         ));
                         continue;
                     }
+                }
+                // A marker of a split allocation names each of its parts,
+                // in order, as upstream's `SROA` replaces the operand.
+                MirInstr::StackAllocLifetimeStart { values }
+                | MirInstr::StackAllocLifetimeEnd { values }
+                    if values
+                        .iter()
+                        .any(|value| self.splits.contains_key(&value.0)) =>
+                {
+                    let parts = values
+                        .iter()
+                        .flat_map(|value| {
+                            self.splits
+                                .get(&value.0)
+                                .map_or_else(|| vec![*value], |split| split.allocations.clone())
+                        })
+                        .collect();
+                    out.push(match instruction {
+                        MirInstr::StackAllocLifetimeStart { .. } => {
+                            MirInstr::StackAllocLifetimeStart { values: parts }
+                        }
+                        _ => MirInstr::StackAllocLifetimeEnd { values: parts },
+                    });
+                    continue;
                 }
                 MirInstr::StructGep { dest, .. }
                 | MirInstr::ArrayGep { dest, .. }

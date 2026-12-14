@@ -2198,6 +2198,7 @@ fn store_in_blocks(
                 )
             });
         let mut stores = Vec::new();
+        let mut temporaries = Vec::new();
         if let Some((receiver, receiver_operand, operands)) = owned {
             let (receiver_register, registers) =
                 operand_registers_mut(&mut block.instrs[index], receiver_operand);
@@ -2208,31 +2209,45 @@ fn store_in_blocks(
                     .filter_map(|(register, owned)| owned.then_some(register)),
             );
             for register in owned_registers {
-                store_owned_operand(register, reg_types, context, &mut stores);
+                temporaries.extend(store_owned_operand(
+                    register,
+                    reg_types,
+                    context,
+                    &mut stores,
+                ));
             }
         }
         let inserted = stores.len();
         changed |= inserted > 0;
         block.instrs.splice(index..index, stores);
         index += inserted + 1;
+        // The call consumes each temporary, whose value dies there.
+        if !temporaries.is_empty() {
+            block.instrs.insert(
+                index,
+                MirInstr::StackAllocLifetimeEnd {
+                    values: temporaries,
+                },
+            );
+            index += 1;
+        }
     }
     changed
 }
 
 /// Store the owned operand `register` into a temporary of its own when
 /// [`owned_in_memory`] keeps its type in memory, the spill going to
-/// `stores` and the operand becoming a mutable reference to it.
+/// `stores` and the operand becoming a mutable reference to it. Returns
+/// the temporary's allocation, whose lifetime the call ends.
 fn store_owned_operand(
     register: &mut Reg,
     reg_types: &HashMap<u32, Ty>,
     context: &mut StoreContext<'_, '_>,
     stores: &mut Vec<MirInstr>,
-) {
-    let Some(ty) = reg_types.get(&register.0) else {
-        return;
-    };
+) -> Option<Reg> {
+    let ty = reg_types.get(&register.0)?;
     if ty.kind().address_parts().is_some() || !owned_in_memory(ty, context.declarations) {
-        return;
+        return None;
     }
     let from = register.0;
     let mut fresh = |ty: Ty| {
@@ -2250,10 +2265,10 @@ fn store_owned_operand(
         })
         .into(),
     );
-    stores.extend(crate::mir::spill_to_allocation(
-        *register, ty, reference, &mut fresh,
-    ));
+    let (allocation, spill) = crate::mir::spill_to_allocation(*register, ty, reference, &mut fresh);
+    stores.extend(spill);
     *register = reference;
+    Some(allocation)
 }
 
 /// Take a `deinit` receiver an instance makes register-passable out of

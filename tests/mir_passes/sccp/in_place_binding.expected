@@ -25,8 +25,10 @@
               pop.stack_allocation { dest: %r6, name: x },
               const { dest: %r0, value: int(2) },
               const { dest: %r1, value: int_literal(3) },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r3, pointer: %r6 },
-              pop.load { dest: %r4, pointer: %r6 }
+              pop.load { dest: %r4, pointer: %r6 },
+              pop.stack_alloc.lifetime.end { values: [%r6] }
             ],
             terminator: return { value: present(%r4) }
           }

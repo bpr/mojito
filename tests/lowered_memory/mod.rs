@@ -1,7 +1,8 @@
 //! A program whose `main` routes its call's arguments through upstream's
 //! lowered memory ops (`pop.stack_allocation`, `kgen.struct.gep`,
-//! `pop.store`, `pop.load`, `pop.variant.discr_gep`, and
-//! `pop.variant.bitcast`), which no lowering emits yet: each backend runs
+//! `pop.store`, `pop.load`, `pop.variant.discr_gep`,
+//! `pop.variant.bitcast`, and the allocations' lifetime markers), which no
+//! lowering emits yet: each backend runs
 //! it and prints what the source prints.
 
 use mojito::ct::{CtLane, CtValue};
@@ -66,12 +67,15 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
     let payload = fresh(main, boolean);
     let whole = fresh(main, tuple);
     let last = fresh(main, int);
-    let mut lowered = vec![MirInstr::StackAllocation {
-        dest: slots,
-        name: Some("x".into()),
-        lifetimes: 1,
-        ends: 1,
-    }];
+    let mut lowered = vec![
+        MirInstr::StackAllocation {
+            dest: slots,
+            name: Some("x".into()),
+        },
+        MirInstr::StackAllocLifetimeStart {
+            values: vec![slots],
+        },
+    ];
     lowered.extend(
         fields
             .iter()
@@ -100,8 +104,9 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
         MirInstr::StackAllocation {
             dest: storage,
             name: None,
-            lifetimes: 1,
-            ends: 1,
+        },
+        MirInstr::StackAllocLifetimeStart {
+            values: vec![storage],
         },
         MirInstr::VariantDiscrGep {
             dest: tag_address,
@@ -144,6 +149,9 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
             dest: last,
             base: whole,
             index: Const::Int(2),
+        },
+        MirInstr::StackAllocLifetimeEnd {
+            values: vec![slots, storage],
         },
     ]);
     if let MirInstr::Call { args, .. } = &mut main.body.instrs[at] {

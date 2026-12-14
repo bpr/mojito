@@ -876,6 +876,8 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         }
         MirInstr::WriteRef { reference, value } => out.extend([reference, value]),
         MirInstr::StackAllocation { dest, .. } => out.push(dest),
+        MirInstr::StackAllocLifetimeStart { values }
+        | MirInstr::StackAllocLifetimeEnd { values } => out.extend(values),
         MirInstr::StructGep {
             dest,
             container: pointer,
@@ -2887,23 +2889,33 @@ pub enum MirInstr {
     /// it, and it lives until its frame returns. `name` is the source name
     /// of the variable it holds, if any.
     ///
-    /// `lifetimes` is how many values `CheckLifetimes` begins in the
-    /// storage, each by a `lit.var.lifetime.start` at its definition, and
-    /// `ends` how many `lit.var.lifetime.end`s it places, which `LowerLIT`
-    /// makes the allocation's `pop.stack_alloc.lifetime.*` ops. A value
-    /// begins at each definition of the variable it holds (`var.store`),
-    /// its first and each reassignment, but not at an update in place
-    /// through a reference. An end sits at each point where the
-    /// variable's value dies, its destruction or a move out of it, once
-    /// for all the values that reach that point: one before an `if` each
-    /// of whose arms overwrites it, and one in each arm it dies in while
-    /// another arm still reads it. A parameter's storage and
-    /// a temporary's take one of each.
+    /// Every allocation has upstream's `markedLifetimes`: the values it
+    /// holds begin and end at [`Self::StackAllocLifetimeStart`] and
+    /// [`Self::StackAllocLifetimeEnd`] ops naming it.
     StackAllocation {
         dest: Reg,
         name: Option<String>,
-        lifetimes: u32,
-        ends: u32,
+    },
+    /// The start of a value's lifetime in each of the allocations
+    /// `values`: upstream's `pop.stack_alloc.lifetime.start`, which
+    /// `LowerLIT` makes of the `lit.var.lifetime.start` `CheckLifetimes`
+    /// places before the op defining a variable's value, its first
+    /// definition and each reassignment, but not an update in place
+    /// through a reference. Each operand is a distinct
+    /// [`Self::StackAllocation`]'s address. It allocates (MLIR's
+    /// `Allocate`), and running it does nothing.
+    StackAllocLifetimeStart {
+        values: Vec<Reg>,
+    },
+    /// The end of the value's lifetime in each of the allocations
+    /// `values`: upstream's `pop.stack_alloc.lifetime.end`, which
+    /// `LowerLIT` makes of the `lit.var.lifetime.end` `CheckLifetimes`
+    /// places after the op where a variable's value dies, its destruction
+    /// or a move out of it, once for every value reaching that point.
+    /// Each operand is a distinct [`Self::StackAllocation`]'s address. It
+    /// frees (MLIR's `Free`), and running it does nothing.
+    StackAllocLifetimeEnd {
+        values: Vec<Reg>,
     },
     /// The `!kgen.pointer` to a read-only copy of `value`, laid out once for
     /// the whole program at the element type of `dest`'s pointer:
@@ -3620,6 +3632,8 @@ impl MirInstr {
             | Self::MoveValue { .. }
             | Self::WriteRef { .. }
             | Self::PopStore { .. }
+            | Self::StackAllocLifetimeStart { .. }
+            | Self::StackAllocLifetimeEnd { .. }
             | Self::KeepAlive { .. }
             | Self::MovePlace { .. }
             | Self::DefVar { .. }
@@ -5161,6 +5175,35 @@ fn comptime_exits_in(
         MirTerm::ComptimeContinue(values) if resume => visit(values, site),
         MirTerm::ComptimeBreak(values) if !resume => visit(values, site),
         _ => {}
+    }
+}
+
+/// Remove each operand `erased` holds of from the lifetime markers of
+/// `block` and its regions, and each marker left naming none, as
+/// upstream's passes erase the markers of an allocation they erase.
+pub fn erase_lifetime_markers(block: &mut MirBlock, erased: &dyn Fn(Reg) -> bool) {
+    block.instrs.retain_mut(|instruction| {
+        for region in instruction_regions_mut(instruction) {
+            erase_lifetime_markers(region, erased);
+        }
+        match instruction {
+            MirInstr::StackAllocLifetimeStart { values }
+            | MirInstr::StackAllocLifetimeEnd { values } => {
+                values.retain(|value| !erased(*value));
+                !values.is_empty()
+            }
+            _ => true,
+        }
+    });
+}
+
+/// The allocations a lifetime marker names, upstream's
+/// `pop.stack_alloc.lifetime.start` or `.end`; `None` for any other op.
+pub fn lifetime_marker_values(instruction: &MirInstr) -> Option<&[Reg]> {
+    match instruction {
+        MirInstr::StackAllocLifetimeStart { values }
+        | MirInstr::StackAllocLifetimeEnd { values } => Some(values),
+        _ => None,
     }
 }
 

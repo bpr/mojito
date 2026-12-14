@@ -22,6 +22,7 @@
             instructions: [
               const { dest: %r0, value: int(1) },
               pop.stack_allocation { dest: %r6, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               call { dest: %r1, func: print, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               comptime.if { results: [], values: [bool(true)], arms: [[bb0 { instructions: [comptime.for { results: [], binder: binder { owner: "$comptime_for@cases.mojo:1..2", slot: 0, name: "$iter" }, initial: param_constant(ct_int(0)), has_next: param_constant(ct_bool(false)), next_iter: param_constant(ct_int(0)), next_value: param_constant(ct_int(0)), operands: [], arguments: [], body: [bb0 { instructions: [comptime.if { results: [], values: [param(param_constant(ct_bool(false)))], arms: [[bb0 { instructions: [], terminator: comptime.for.continue { values: [] } }]], else: [bb0 { instructions: [], terminator: comptime.for.break { values: [] } }] }], terminator: unreachable {} }], else: [bb0 { instructions: [], terminator: unreachable {} }] }, pop.load { dest: %r4, pointer: %r6 }], terminator: return { value: present(%r4) } }]], else: [bb0 { instructions: [], terminator: unreachable {} }] }

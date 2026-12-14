@@ -1569,17 +1569,12 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 ("index", reg_value(*index)),
             ],
         ),
-        MirInstr::StackAllocation {
-            dest,
-            name,
-            lifetimes,
-            ends,
-        } => {
-            let mut fields = with_symbol(vec![("dest", reg_value(*dest))], "name", name.as_deref());
-            fields.extend((*lifetimes != 1).then(|| ("lifetimes", lifetimes.to_string())));
-            fields.extend((ends != lifetimes).then(|| ("ends", ends.to_string())));
-            record(tag, &fields)
-        }
+        MirInstr::StackAllocation { dest, name } => record(
+            tag,
+            &with_symbol(vec![("dest", reg_value(*dest))], "name", name.as_deref()),
+        ),
+        MirInstr::StackAllocLifetimeStart { values }
+        | MirInstr::StackAllocLifetimeEnd { values } => record(tag, &[("values", regs(values))]),
         MirInstr::StructGep {
             dest,
             container,

@@ -123,7 +123,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
 | Calls | R3052 (landed 2026-12-11), R3087 (landed 2026-12-14), R3117 (landed 2026-12-14) | `kgen.call`, `kgen.call_indirect`, `kgen.call_param` over a `#kgen.get_witness` (an initializer's with no receiver), and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
 | Constants | R3053 (landed 2026-12-11) | `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`, and the `mojito.store_to_mem` and `mojito.literal_materialize` gaps, with `#interp.uninitmem` and the constant-form gap (§Constants). |
-| Memory | R3054 (landed 2026-12-11) | `pop.stack_allocation`, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` gap, each declaring its core row's effects (§Memory). |
+| Memory | R3054 (landed 2026-12-11), R3119 (landed 2026-12-14) | `pop.stack_allocation`, its `pop.stack_alloc.lifetime.start` and `.end` markers, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` gap, each declaring its core row's effects (§Memory). |
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
 | Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
 | Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none (§Lifecycle). |
@@ -488,9 +488,8 @@ generators hold more (§Module and functions):
   a `!lit.ref` or a `Pointer` (R3095, R3096); `pop.pointer_bitcast` of
   two `Pointer`s (R3095); element types compared as `LowerLIT` lowers
   them, where an inlined callee's origin parameter survives in a slot's
-  type (R3094); `kgen.struct_gep` into a nominal `!lit.struct` (R3096);
-  and `mojito.stack_allocation`, an allocation's variable name and
-  lifetime counts, where upstream marks each lifetime with an op.
+  type (R3094); and `kgen.struct_gep` into a nominal `!lit.struct`
+  (R3096).
 - **Aggregates** (§Aggregates). `mojito.field_get`, a field read by
   name, where upstream's `kgen.struct.extract` reads the lowered
   `!kgen.struct` at the field's index (R3096); `kgen.struct_create` of a
@@ -1498,7 +1497,9 @@ identifier, so an upstream mnemonic's inner `.` is `_`.
 
 | Op | Upstream | MIR | Attributes |
 |---|---|---|---|
-| `pop.stack_allocation` | `POP_StackAllocationOp` | `pop.stack_allocation` | `count` (always 1), `markedLifetimes` (always set, as `LowerLIT` sets it), `mojito_stack_allocation` |
+| `pop.stack_allocation` | `POP_StackAllocationOp` | `pop.stack_allocation` | `count` (always 1), `markedLifetimes` (always set, as `LowerLIT` sets it) |
+| `pop.stack_alloc_lifetime_start` | `POP_StackAllocLifetimeStartOp` | `pop.stack_alloc.lifetime.start` | — |
+| `pop.stack_alloc_lifetime_end` | `POP_StackAllocLifetimeEndOp` | `pop.stack_alloc.lifetime.end` | — |
 | `pop.load` | `POP_LoadOp` | `pop.load` | — |
 | `pop.store` | `POP_StoreOp` | `pop.store` | — |
 | `kgen.struct_gep` | `KGEN_StructGEPOp` | `kgen.struct.gep` | `index`: an integer, or a `kgen.param_expr` a template's instance closes |
@@ -1509,16 +1510,21 @@ identifier, so an upstream mnemonic's inner `.` is `_`.
 
 - **Effects.** Each op names the MIR core row it stands for
   (`effects::MemoryEffectsInterface`, `crates/mojito-mir/src/mir/core.rs`)
-  and declares that row's fixed effects: the allocation `ALLOCATES`, the
+  and declares that row's fixed effects: the allocation and the lifetime
+  start `ALLOCATES`, the lifetime end `FREES` (upstream's `MemFree`), the
   load `READS`, the store `WRITES`, `pop.array_gep` `MAY_TRAP` (the core
   row's, where upstream's op is `Pure` and yields poison out of bounds),
   and the rest none. Pliron's dead-code answer (`SideEffects`) follows:
-  only the store is kept when nothing reads it, as MLIR keeps an op that
-  writes.
-- **`mojito.stack_allocation`** holds the variable's source name and how
-  many lifetimes begin and end in the storage, where upstream marks each
-  with a `pop.stack_alloc.lifetime.start` or `.end` op and keeps the name
-  in its debug location. Every corpus allocation counts lifetimes.
+  the store and the two lifetime markers are kept when nothing reads
+  them, as MLIR keeps an op with an effect on an operand.
+- **Lifetime markers.** Each value a variable's allocation holds begins
+  at a `pop.stack_alloc_lifetime_start` and dies at a
+  `pop.stack_alloc_lifetime_end`, as `LowerLIT` lowers `CheckLifetimes`'
+  `lit.var.lifetime.start` and `.end`, so every allocation carries
+  `markedLifetimes`.
+- **Variable names.** An allocation's source name rides its location, a
+  Pliron `Location::Named` (MLIR's `NameLoc`) around the op's own, where
+  upstream keeps it in the debug location's variable.
 - **Element types.** Upstream's `PointerElementType` and its GEP
   verifiers compare the lowered types by identity. MIR's types keep their
   origins and stay nominal (R3094, R3096), so the dialect compares them
@@ -1537,8 +1543,9 @@ has a malformed-op test in `pop/memory/tests.rs`:
 |---|---|---|
 | A1 | `pop.stack_allocation` | the `count` is 1 |
 | A2 | `pop.stack_allocation` | the result is a `!kgen.pointer` |
-| A3 | `pop.stack_allocation` | the op carries its `mojito_stack_allocation` |
-| A4 | `pop.stack_allocation` | an allocation whose values begin or end has `markedLifetimes` (upstream's `verifyLifetimeMarker`) |
+| M1 | `pop.stack_alloc_lifetime_start`, `_end` | each operand is a `pop.stack_allocation` (upstream's `verifyLifetimeMarker`) |
+| M2 | `pop.stack_alloc_lifetime_start`, `_end` | each operand's allocation has `markedLifetimes` |
+| M3 | `pop.stack_alloc_lifetime_start`, `_end` | no operand repeats |
 | L1 | `pop.load`, `pop.store` | the address is a `!kgen.pointer`, a `!lit.ref`, or a `Pointer` |
 | L2 | `pop.load` | the result is the address's element |
 | S1 | `pop.store` | the value is the address's element |

@@ -670,8 +670,6 @@ roadmap's Entry Style requires.
 
 - **The ownership analyses.** They run before `lower-lit` and stay on
   slots, as upstream's CheckLifetimes stays on LIT.
-- **Lifetime ops.** `pop.stack_alloc.lifetime.*` is added only if a slice
-  needs it, for stack reuse or for a loop's re-declaration.
 - **`pop.memcpy`.** It is added only if the lowering of `value.copy` needs
   it.
 - **`optimizeReadOnlyMemory`.** That was R2073, landed after M4's port.

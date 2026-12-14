@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r38, name: n },
+              pop.stack_alloc.lifetime.start { values: [%r38] },
               pop.store { value: %r37, pointer: %r38 },
               const { dest: %r1, value: int(7) },
               const { dest: %r3, value: int(0) },

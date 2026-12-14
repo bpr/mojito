@@ -23,6 +23,7 @@
               const { dest: %r2, value: value(ct_uint(5)) },
               const { dest: %r1, value: value(ct_uint(5)) },
               pop.stack_allocation { dest: %r4, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               const { dest: %r0, value: int_literal(5) }
             ],

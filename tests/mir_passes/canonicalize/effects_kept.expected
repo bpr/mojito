@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r12, name: n },
+              pop.stack_alloc.lifetime.start { values: [%r12] },
               pop.store { value: %r11, pointer: %r12 },
               pop.stack_allocation { dest: %r13, name: y },
               pop.stack_allocation { dest: %r14, name: items },
@@ -29,13 +30,16 @@
               pointer.convert { dest: %r15, value: %r10 },
               pop.load { dest: %r16, pointer: %r15 },
               value.copy { dest: %r2, value: %r16 },
+              pop.stack_alloc.lifetime.start { values: [%r13] },
               pop.store { value: %r2, pointer: %r13 },
               call { dest: %r3, func: "List.__init__$ov$", raises: absent, args: [], capture_accesses: [], param_arg_regs: [param_arg { name: absent, value: absent, expr: absent }], receiver: absent, instantiated_args: [type_arg(Int)], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r14] },
               pop.store { value: %r3, pointer: %r14 },
               pop.load { dest: %r5, pointer: %r12 },
               call.method { dest: %r6, recv: %r3, method: append, resolved: present("List.append"), raises: absent, reference_result: absent, result_adapter: absent, args: [%r5], recv_writes: true, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
               pointer.convert { dest: %r17, value: %r14 },
               call.param { dest: %r19, callee: get_witness { type: struct_type { name: List, arguments: [type_arg(Int)] }, trait: Deinitable, requirement: "__trait_dispatch.__deinit__$ov$" }, recv: present(%r17), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r14] },
               pointer.convert { dest: %r20, value: %r10 },
               pop.load { dest: %r21, pointer: %r20 },
               value.copy { dest: %r9, value: %r21 },
@@ -43,7 +47,8 @@
               pop.load { dest: %r23, pointer: %r22 },
               value.copy { dest: %r8, value: %r23 },
               pointer.convert { dest: %r24, value: %r13 },
-              call.param { dest: %r26, callee: get_witness { type: param { owner: "effects", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }, trait: Deinitable, requirement: "__trait_dispatch.__deinit__$ov$" }, recv: present(%r24), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent }
+              call.param { dest: %r26, callee: get_witness { type: param { owner: "effects", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }, trait: Deinitable, requirement: "__trait_dispatch.__deinit__$ov$" }, recv: present(%r24), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r13] }
             ],
             terminator: return { value: present(%r8) }
           }

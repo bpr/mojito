@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r5, name: value },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r4, pointer: %r5 },
               pop.load { dest: %r0, pointer: %r5 },
               const { dest: %r1, value: param(param_decl_ref { owner: "Box", slot: 0, name: k, type: meta_value(Int) }) },
@@ -54,11 +55,14 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r5, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r4, pointer: %r5 },
               pop.stack_allocation { dest: %r6, name: b },
               pop.load { dest: %r0, pointer: %r5 },
               pop.stack_allocation { dest: %r11 },
+              pop.stack_alloc.lifetime.start { values: [%r11] },
               pop.stack_allocation { dest: %r13, name: value },
+              pop.stack_alloc.lifetime.start { values: [%r13] },
               pop.store { value: %r0, pointer: %r13 },
               pop.load { dest: %r8, pointer: %r13 },
               const { dest: %r9, value: int(4) },
@@ -66,9 +70,12 @@
               kgen.struct.gep { dest: %r14, container: %r11, index: 0 },
               pop.store { value: %r10, pointer: %r14 },
               pop.load { dest: %r1, pointer: %r11 },
+              pop.stack_alloc.lifetime.end { values: [%r11] },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r1, pointer: %r6 },
               kgen.struct.gep { dest: %r7, container: %r6, index: 0 },
-              pop.load { dest: %r2, pointer: %r7 }
+              pop.load { dest: %r2, pointer: %r7 },
+              pop.stack_alloc.lifetime.end { values: [%r6] }
             ],
             terminator: return { value: present(%r2) }
           }

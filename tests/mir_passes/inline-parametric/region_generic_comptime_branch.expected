@@ -20,7 +20,8 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r1, name: flag },
-              pop.load { dest: %r0, pointer: %r1 }
+              pop.load { dest: %r0, pointer: %r1 },
+              pop.stack_alloc.lifetime.end { values: [%r1] }
             ],
             terminator: return { value: present(%r0) }
           }
@@ -48,6 +49,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r11, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r11] },
               pop.store { value: %r10, pointer: %r11 },
               comptime.if { results: [], values: [param(param_apply { function: "$comptime$pick$0", type: meta_value(Bool), args: [param_decl_ref { owner: "pick", slot: 0, name: flag, type: meta_value(Bool) }] })], arms: [[bb0 { instructions: [const { dest: %r1, value: int_literal(1) }, literal.materialize { dest: %r8, value: %r1, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r2, fields: [%r8] }, pop.load { dest: %r0, pointer: %r11 }, binary { op: add, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent }], terminator: return { value: present(%r3) } }]], else: [bb0 { instructions: [], terminator: comptime.yield { values: [] } }] },
               const { dest: %r5, value: int_literal(1) },
@@ -82,9 +84,10 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r3, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r3] },
               pop.store { value: %r2, pointer: %r3 },
               pop.load { dest: %r0, pointer: %r3 },
-              loop { results: [%r1], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r15, name: x }, pop.store { value: %r0, pointer: %r15 }, comptime.if { results: [], values: [param(param_apply { function: "$comptime$pick$0", type: meta_value(Bool), args: [param_constant(ct_bool(true))] })], arms: [[bb0 { instructions: [const { dest: %r5, value: int_literal(1) }, literal.materialize { dest: %r12, value: %r5, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r6, fields: [%r12] }, pop.load { dest: %r4, pointer: %r15 }, binary { op: add, dest: %r7, a: %r4, b: %r6, resolved: absent, raises: absent }], terminator: break { label: present(loop4294967295), values: [%r7] } }]], else: [bb0 { instructions: [], terminator: comptime.yield { values: [] } }] }, const { dest: %r9, value: int_literal(1) }, literal.materialize { dest: %r13, value: %r9, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r10, fields: [%r13] }, pop.load { dest: %r8, pointer: %r15 }, binary { op: sub, dest: %r11, a: %r8, b: %r10, resolved: absent, raises: absent }], terminator: break { label: present(loop4294967295), values: [%r11] } }] }
+              loop { results: [%r1], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r15, name: x }, pop.stack_alloc.lifetime.start { values: [%r15] }, pop.store { value: %r0, pointer: %r15 }, comptime.if { results: [], values: [param(param_apply { function: "$comptime$pick$0", type: meta_value(Bool), args: [param_constant(ct_bool(true))] })], arms: [[bb0 { instructions: [const { dest: %r5, value: int_literal(1) }, literal.materialize { dest: %r12, value: %r5, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r6, fields: [%r12] }, pop.load { dest: %r4, pointer: %r15 }, binary { op: add, dest: %r7, a: %r4, b: %r6, resolved: absent, raises: absent }], terminator: break { label: present(loop4294967295), values: [%r7] } }]], else: [bb0 { instructions: [], terminator: comptime.yield { values: [] } }] }, const { dest: %r9, value: int_literal(1) }, literal.materialize { dest: %r13, value: %r9, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r10, fields: [%r13] }, pop.load { dest: %r8, pointer: %r15 }, binary { op: sub, dest: %r11, a: %r8, b: %r10, resolved: absent, raises: absent }], terminator: break { label: present(loop4294967295), values: [%r11] } }] }
             ],
             terminator: return { value: present(%r1) }
           }

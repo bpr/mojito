@@ -284,6 +284,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r15, name: k },
+              pop.stack_alloc.lifetime.start { values: [%r15] },
               pop.store { value: %r14, pointer: %r15 },
               const { dest: %r1, value: int_literal(0) },
               literal.materialize { dest: %r12, value: %r1, target: kgen_simd { dtype: int, width: 1 } },

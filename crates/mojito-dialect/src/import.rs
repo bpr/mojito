@@ -160,7 +160,7 @@ use crate::mojito::call::{
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::foreign::set_none_result;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
-use crate::mojito::memory::{PointerConvertOp, StackAllocationAttr};
+use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, Orphan,
@@ -172,7 +172,10 @@ use crate::pop::atomic::{
     set_syncscope,
 };
 use crate::pop::call::{CallLlvmIntrinsicOp, ExternalCallOp};
-use crate::pop::memory::{ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocationOp, StoreOp};
+use crate::pop::memory::{
+    ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
+    StackAllocationOp, StoreOp,
+};
 use crate::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
     DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PayloadCmpPred,
@@ -743,6 +746,8 @@ fn import_instruction(
         | MirInstr::IsRunInComptimeInterpreter { .. }
         | MirInstr::SourceLoc { .. } => return import_constant_instruction(ctx, body, instruction),
         MirInstr::StackAllocation { .. }
+        | MirInstr::StackAllocLifetimeStart { .. }
+        | MirInstr::StackAllocLifetimeEnd { .. }
         | MirInstr::PopLoad { .. }
         | MirInstr::PopStore { .. }
         | MirInstr::StructGep { .. }
@@ -1552,19 +1557,34 @@ fn import_memory_instruction(
 ) -> Result<Ptr<Operation>> {
     let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
     let (op, dest) = match instruction {
-        MirInstr::StackAllocation {
-            dest,
-            name,
-            lifetimes,
-            ends,
-        } => {
+        // A named variable's allocation is located at a `NameLoc` of its
+        // name around its span's location.
+        MirInstr::StackAllocation { dest, name } => {
             let ty = typed(ctx, dest)?;
-            let gap = StackAllocationAttr {
-                name: optional_name(name.as_deref()),
-                lifetimes: *lifetimes,
-                ends: *ends,
+            let op = StackAllocationOp::new(ctx, ty).get_operation();
+            let op = define_results(ctx, body, op, std::slice::from_ref(dest))?;
+            if let Some(name) = name {
+                let child_loc = Box::new(op.deref(ctx).loc().clone());
+                op.deref_mut(ctx).set_loc(Location::Named {
+                    name: name.clone(),
+                    child_loc,
+                });
+            }
+            return Ok(op);
+        }
+        MirInstr::StackAllocLifetimeStart { values }
+        | MirInstr::StackAllocLifetimeEnd { values } => {
+            let values = values
+                .iter()
+                .map(|value| body.operand(*value))
+                .collect::<Result<Vec<_>>>()?;
+            let op = match instruction {
+                MirInstr::StackAllocLifetimeStart { .. } => {
+                    StackAllocLifetimeStartOp::new(ctx, values).get_operation()
+                }
+                _ => StackAllocLifetimeEndOp::new(ctx, values).get_operation(),
             };
-            (StackAllocationOp::new(ctx, ty, gap).get_operation(), dest)
+            return define_results(ctx, body, op, &[]);
         }
         MirInstr::PopLoad { dest, pointer } => {
             let ty = typed(ctx, dest)?;

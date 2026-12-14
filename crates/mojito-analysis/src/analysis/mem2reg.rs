@@ -5,9 +5,9 @@
 //! `pop.stack_allocation`s.
 //!
 //!
-//! An allocation is promoted when every user is a `pop.load` through it or
-//! a `pop.store` through it of a value other than its address
-//! (`canPromote`), each of the allocation's type, origins aside, and each
+//! An allocation is promoted when every user is a `pop.load` through it,
+//! a `pop.store` through it of a value other than its address, or a
+//! lifetime marker, which the promotion erases (`canPromote`), each of the allocation's type, origins aside, and each
 //! stored value defined once, an entry register included, as a lowered
 //! body's registers are. Upstream asks nothing of the type, and neither does
 //! this pass, as a load never runs a copy constructor.
@@ -28,9 +28,9 @@ use super::pre_elaboration::BodyPass;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirInstr, MirTerm, Reg,
-    RegionFrame, instruction_regions, instruction_regions_mut, load_register_passable_operands,
-    loop_continues_mut, match_nexts_mut, region_exit, replace_register_reads, resolve_replacements,
-    store_owned_in_memory_operands, try_raises_mut,
+    RegionFrame, erase_lifetime_markers, instruction_regions, instruction_regions_mut,
+    load_register_passable_operands, loop_continues_mut, match_nexts_mut, region_exit,
+    replace_register_reads, resolve_replacements, store_owned_in_memory_operands, try_raises_mut,
 };
 use mojito_types::types::{Ty, ref_pack_pointers};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -78,6 +78,7 @@ pub fn mem_2_reg(_name: &str, function: &mut MirFunction, _declarations: &MirDec
             PointerUse::Store { value } => {
                 typed(function, *value, &element) && definitions.get(value.0 as usize) == Some(&1)
             }
+            PointerUse::Lifetime => true,
             _ => false,
         });
         if !promotable {
@@ -138,6 +139,7 @@ pub fn mem_2_reg(_name: &str, function: &mut MirFunction, _declarations: &MirDec
         ..
     } = promoter;
     replace_register_reads(&mut blocks, &resolve_replacements(&replaced));
+    erase_lifetime_markers(&mut blocks, &|value| promoted.contains(&value.0));
     function.body = blocks;
     function.n_regs = n_regs;
     function.reg_types.extend(fresh);

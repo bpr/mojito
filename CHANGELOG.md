@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A stack allocation counted the lifetimes that begin and end in it, and
+  the dialect carried the counts and the variable's name in the gap
+  attribute `mojito.stack_allocation`, where upstream's `LowerLIT` marks
+  each lifetime with an op. `lower-lit` now emits
+  `pop.stack_alloc.lifetime.start` before each store defining a variable
+  and `pop.stack_alloc.lifetime.end` where its value dies (a temporary an
+  owned operand passes in included), the dialect has both ops with
+  upstream's lifetime-marker verifier, the variable's name rides a
+  `NameLoc`, and the inliner prices the marker ops themselves. MIR text
+  1.279 drops the counts, and the gap attribute is deleted (R3119).
+
 - An element's death at an address whose destructor only an instance
   decides (the library's `unsafe_deinit_pointee` at a type parameter, an
   assignment through a handle, a parametric slot's drop) stayed MIR's

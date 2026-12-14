@@ -1150,6 +1150,11 @@ impl Loader<'_> {
                 value: moved(slot(*value)?, self.reg_type(*value)),
                 trace: loaded.traces.get(&pointer.0).copied(),
             },
+            // A lifetime marker does nothing at run time, as upstream's
+            // interpreter folds it away.
+            MirInstr::StackAllocLifetimeStart { .. } | MirInstr::StackAllocLifetimeEnd { .. } => {
+                Op::Nothing
+            }
             MirInstr::StackAllocation { dest, .. } => {
                 let (site, size) = loaded
                     .allocations

@@ -91,7 +91,8 @@ pub fn used_parameters(function: &MirFunction, declarations: &MirDeclarations) -
 /// instruction or terminator reads, in its regions too.
 ///
 /// Upstream's `DeadArgumentElimination` and `RemoveUnusedParams` keep an
-/// argument with a use. A store of the entry register into an allocation nothing else names
+/// argument with a use. A store of the entry register into an allocation nothing but
+/// its lifetime markers names
 /// ([`dead_parameter_spills`]) is no use: `lower-memory` spills each
 /// by-value parameter so, and the spill of one the body never reads is
 /// dead, as `mem-2-reg` erases an allocation only stored to.
@@ -115,7 +116,7 @@ pub fn read_entry_registers(function: &MirFunction) -> BTreeSet<VarId> {
 /// Erase from the lowered body `function` the spill of each entry
 /// register among `retired`, of a parameter it no longer takes.
 ///
-/// A spill is the entry's store into an allocation nothing else names
+/// A spill is the entry's store into an allocation nothing but its markers names
 /// ([`dead_parameter_spills`]): the store, the allocation, and its type go.
 pub fn erase_retired_spills(function: &mut MirFunction, retired: &[Reg]) {
     let mut reads = HashMap::new();
@@ -1378,17 +1379,29 @@ fn erase_results(block: &mut MirBlock, erased: &HashSet<u32>) {
 /// lowered body `function` into an allocation that store alone names, by
 /// the read counts `reads`: the spill of a parameter nothing reads.
 fn dead_parameter_spills(function: &MirFunction, reads: &HashMap<u32, u32>) -> Vec<(Reg, Reg)> {
-    fn walk(block: &MirBlock, allocations: &mut HashSet<u32>, stores: &mut Vec<(Reg, Reg)>) {
+    /// The allocations, the stores, and how many lifetime markers name
+    /// each allocation, which reads nothing of it.
+    #[derive(Default)]
+    struct Spills {
+        allocations: HashSet<u32>,
+        stores: Vec<(Reg, Reg)>,
+        marked: HashMap<u32, u32>,
+    }
+    fn walk(block: &MirBlock, spills: &mut Spills) {
         for instruction in &block.instrs {
             match instruction {
                 MirInstr::StackAllocation { dest, .. } => {
-                    allocations.insert(dest.0);
+                    spills.allocations.insert(dest.0);
                 }
-                MirInstr::PopStore { value, pointer } => stores.push((*value, *pointer)),
-                _ => {}
+                MirInstr::PopStore { value, pointer } => spills.stores.push((*value, *pointer)),
+                _ => {
+                    for value in crate::mir::lifetime_marker_values(instruction).unwrap_or(&[]) {
+                        *spills.marked.entry(value.0).or_default() += 1;
+                    }
+                }
             }
             for region in instruction_regions(instruction) {
-                walk(region, allocations, stores);
+                walk(region, spills);
             }
         }
     }
@@ -1396,20 +1409,27 @@ fn dead_parameter_spills(function: &MirFunction, reads: &HashMap<u32, u32>) -> V
         return Vec::new();
     }
     let entries: HashSet<u32> = function.entry_regs.iter().map(|reg| reg.0).collect();
-    let mut allocations = HashSet::new();
-    let mut stores = Vec::new();
-    walk(&function.body, &mut allocations, &mut stores);
+    let mut spills = Spills::default();
+    walk(&function.body, &mut spills);
+    let Spills {
+        allocations,
+        mut stores,
+        marked,
+    } = spills;
     stores.retain(|(value, pointer)| {
         entries.contains(&value.0)
             && allocations.contains(&pointer.0)
-            && reads.get(&pointer.0) == Some(&1)
+            && reads.get(&pointer.0).copied()
+                == Some(1 + marked.get(&pointer.0).copied().unwrap_or(0))
     });
     stores
 }
 
-/// Remove from `block` and its regions each allocation `spills` names and
-/// the store into it of the entry register it maps to.
+/// Remove from `block` and its regions each allocation `spills` names,
+/// its lifetime markers, and the store into it of the entry register it
+/// maps to.
 fn erase_spills(block: &mut MirBlock, spills: &HashMap<u32, u32>) {
+    crate::mir::erase_lifetime_markers(block, &|value| spills.contains_key(&value.0));
     block.instrs.retain(|instruction| match instruction {
         MirInstr::StackAllocation { dest, .. } => !spills.contains_key(&dest.0),
         MirInstr::PopStore { value, pointer } => spills.get(&pointer.0) != Some(&value.0),
@@ -1455,8 +1475,6 @@ mod tests {
                     MirInstr::StackAllocation {
                         dest: Reg(1),
                         name: Some("a".to_string()),
-                        lifetimes: 1,
-                        ends: 1,
                     },
                     MirInstr::PopStore {
                         value: Reg(0),
@@ -1465,8 +1483,6 @@ mod tests {
                     MirInstr::StackAllocation {
                         dest: Reg(3),
                         name: Some("b".to_string()),
-                        lifetimes: 1,
-                        ends: 1,
                     },
                     MirInstr::PopStore {
                         value: Reg(2),

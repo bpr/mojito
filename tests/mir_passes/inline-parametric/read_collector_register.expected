@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r3, name: xs },
+              pop.stack_alloc.lifetime.start { values: [%r3] },
               pop.store { value: %r2, pointer: %r3 },
               pointer.convert { dest: %r0, value: %r3 },
               call { dest: %r1, func: "len$ov$T$Sized", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(struct_type { name: VariadicList, arguments: [type_arg(Int), value_arg(ct_bool(false))] })], spread: absent }
@@ -62,13 +63,17 @@
               const { dest: %r4, value: int_literal(3) },
               literal.materialize { dest: %r19, value: %r4, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r5, fields: [%r19] },
+              pop.stack_alloc.lifetime.start { values: [%r20] },
               pop.store { value: %r1, pointer: %r20 },
               pointer.convert { dest: %r8, value: %r20 },
+              pop.stack_alloc.lifetime.start { values: [%r21] },
               pop.store { value: %r3, pointer: %r21 },
               pointer.convert { dest: %r9, value: %r21 },
+              pop.stack_alloc.lifetime.start { values: [%r22] },
               pop.store { value: %r5, pointer: %r22 },
               pointer.convert { dest: %r10, value: %r22 },
               array.create { dest: %r11, elems: [%r8, %r9, %r10] },
+              pop.stack_alloc.lifetime.start { values: [%r23] },
               pop.store { value: %r11, pointer: %r23 },
               const { dest: %r24, value: int(0) },
               array.gep { dest: %r25, array: %r23, index: %r24 },
@@ -77,10 +82,12 @@
               struct.create { dest: %r14, fields: [%r12, %r13] },
               struct.create { dest: %r15, fields: [%r14] },
               pop.stack_allocation { dest: %r29, name: xs },
+              pop.stack_alloc.lifetime.start { values: [%r29] },
               pop.store { value: %r15, pointer: %r29 },
               pointer.convert { dest: %r26, value: %r29 },
               call { dest: %r27, func: "len$ov$T$Sized", raises: absent, args: [%r26], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(struct_type { name: VariadicList, arguments: [type_arg(Int), value_arg(ct_bool(false))] })], spread: absent },
               call { dest: %r16, func: "VariadicList.__deinit__", raises: absent, args: [%r15], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r23] },
               call { dest: %r7, func: print, raises: absent, args: [%r27], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }

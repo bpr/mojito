@@ -50,9 +50,11 @@
             instructions: [
               pop.load { dest: %r0, pointer: %r2 },
               pop.stack_allocation { dest: %r5 },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r0, pointer: %r5 },
               pop.load { dest: %r3, pointer: %r5 },
-              call { dest: %r4, func: len, raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r4, func: len, raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r5] }
             ],
             terminator: return { value: present(%r4) }
           }

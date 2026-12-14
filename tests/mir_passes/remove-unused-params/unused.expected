@@ -51,6 +51,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r4, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               pop.load { dest: %r0, pointer: %r4 },
               const { dest: %r1, value: param(param_decl_ref { owner: "g", slot: 1, name: k, type: meta_value(Int) }) },

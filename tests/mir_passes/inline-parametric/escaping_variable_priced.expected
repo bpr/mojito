@@ -49,9 +49,11 @@
             instructions: [
               const { dest: %r30, value: int(1000) },
               pop.stack_allocation { dest: %r1, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r1] },
               pop.store { value: %r0, pointer: %r1 },
               pointer.convert { dest: %r29, value: %r1 },
               call { dest: %r2, func: h, raises: absent, args: [%r29], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r1] },
               binary { op: add, dest: %r3, a: %r2, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r4, a: %r3, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r5, a: %r4, b: %r0, resolved: absent, raises: absent },
@@ -106,9 +108,11 @@
             instructions: [
               const { dest: %r31, value: int(1000) },
               pop.stack_allocation { dest: %r1, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r1] },
               pop.store { value: %r0, pointer: %r1 },
               pointer.convert { dest: %r30, value: %r1 },
               call { dest: %r2, func: h, raises: absent, args: [%r30], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r1] },
               binary { op: add, dest: %r3, a: %r2, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r4, a: %r3, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r5, a: %r4, b: %r0, resolved: absent, raises: absent },
@@ -164,9 +168,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r5, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r0, pointer: %r5 },
               pointer.convert { dest: %r33, value: %r5 },
               call { dest: %r6, func: h, raises: absent, args: [%r33], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r5] },
               binary { op: add, dest: %r7, a: %r6, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r8, a: %r7, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r9, a: %r8, b: %r0, resolved: absent, raises: absent },

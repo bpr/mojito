@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r5, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r4, pointer: %r5 },
               const { dest: %r1, value: param(param_pack_query { pack: param_decl_ref { owner: "arity", slot: 0, name: Ts, type: meta_param_list(meta_trait(trait_type([Copyable]))) }, query: pack_length }) },
               pop.load { dest: %r0, pointer: %r5 },
@@ -52,9 +53,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r6, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               pop.load { dest: %r1, pointer: %r6 },
               pop.stack_allocation { dest: %r12, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r12] },
               pop.store { value: %r1, pointer: %r12 },
               const { dest: %r8, value: int(2) },
               pop.load { dest: %r7, pointer: %r12 },
@@ -89,6 +92,7 @@
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r4] },
               pop.stack_allocation { dest: %r11, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r11] },
               pop.store { value: %r2, pointer: %r11 },
               const { dest: %r7, value: param(param_pack_query { pack: param_decl_ref { owner: "generic_pack_forwarded", slot: 0, name: Us, type: meta_param_list(meta_trait(trait_type([Copyable]))) }, query: pack_length }) },
               pop.load { dest: %r6, pointer: %r11 },

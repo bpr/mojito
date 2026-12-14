@@ -55,11 +55,13 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r8, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r6, pointer: %r8 },
               pop.load { dest: %r1, pointer: %r8 },
               pointer.convert { dest: %r5, value: %r8 },
               call { dest: %r2, func: bump, raises: absent, args: [%r5], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              pop.load { dest: %r4, pointer: %r8 }
+              pop.load { dest: %r4, pointer: %r8 },
+              pop.stack_alloc.lifetime.end { values: [%r8] }
             ],
             terminator: return { value: present(%r4) }
           }

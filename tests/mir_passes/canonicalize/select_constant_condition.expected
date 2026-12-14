@@ -21,8 +21,10 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r5, name: a },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r4, pointer: %r5 },
               pop.stack_allocation { dest: %r7, name: b },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r6, pointer: %r7 },
               pop.load { dest: %r0, pointer: %r5 }
             ],

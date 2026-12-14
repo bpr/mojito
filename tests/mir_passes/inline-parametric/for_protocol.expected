@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r7, name: n },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r6, pointer: %r7 },
               const { dest: %r0, value: int_literal(0) },
               literal.materialize { dest: %r4, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
@@ -150,6 +151,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r7, name: n },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r6, pointer: %r7 },
               const { dest: %r0, value: int_literal(0) },
               literal.materialize { dest: %r4, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
@@ -285,24 +287,30 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r16, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r16] },
               pop.store { value: %r15, pointer: %r16 },
-              pop.stack_allocation { dest: %r17, name: s, lifetimes: 2 },
+              pop.stack_allocation { dest: %r17, name: s },
               pop.stack_allocation { dest: %r18 },
               pop.stack_allocation { dest: %r19 },
               pop.stack_allocation { dest: %r20, name: i },
               pop.stack_allocation { dest: %r21 },
               pop.load { dest: %r0, pointer: %r16 },
+              pop.stack_alloc.lifetime.start { values: [%r17] },
               pop.store { value: %r0, pointer: %r17 },
               pop.load { dest: %r1, pointer: %r16 },
               call { dest: %r2, func: "It.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r18] },
               pop.store { value: %r2, pointer: %r18 },
               pointer.convert { dest: %r3, value: %r18 },
               pointer.convert { dest: %r27, value: %r3 },
               pointer.convert { dest: %r25, value: %r27 },
               pop.load { dest: %r24, pointer: %r25 },
+              pop.stack_alloc.lifetime.end { values: [%r18] },
+              pop.stack_alloc.lifetime.start { values: [%r19] },
               pop.store { value: %r24, pointer: %r19 },
-              loop { results: [], label: present(loop0), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r22 }, try { label: try0, error: present(%r22), results: [], body: [bb0 { instructions: [pointer.convert { dest: %r5, value: %r19 }, pointer.convert { dest: %r36, value: %r5 }, kgen.struct.gep { dest: %r38, container: %r36, index: 0 }, pop.load { dest: %r28, pointer: %r38 }, const { dest: %r29, value: int_literal(1) }, literal.materialize { dest: %r35, value: %r29, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r30, fields: [%r35] }, binary { op: add, dest: %r31, a: %r28, b: %r30, resolved: absent, raises: absent }, kgen.struct.gep { dest: %r39, container: %r36, index: 0 }, pop.store { value: %r31, pointer: %r39 }, kgen.struct.gep { dest: %r40, container: %r36, index: 0 }, pop.load { dest: %r33, pointer: %r40 }, pop.store { value: %r33, pointer: %r21 }], terminator: try.yield { values: [] } }], handler_arguments: [], handler: present([bb0 { instructions: [], terminator: break { label: present(loop0), values: [] } }]), else_arguments: [], orelse: absent }, pop.load { dest: %r9, pointer: %r21 }, pop.store { value: %r9, pointer: %r20 }, pop.load { dest: %r10, pointer: %r17 }, pop.load { dest: %r11, pointer: %r20 }, binary { op: add, dest: %r12, a: %r10, b: %r11, resolved: absent, raises: absent }, pop.store { value: %r12, pointer: %r17 }], terminator: break { label: present(loop0), values: [] } }] },
-              pop.load { dest: %r14, pointer: %r17 }
+              loop { results: [], label: present(loop0), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r22 }, try { label: try0, error: present(%r22), results: [], body: [bb0 { instructions: [pointer.convert { dest: %r5, value: %r19 }, pointer.convert { dest: %r36, value: %r5 }, kgen.struct.gep { dest: %r38, container: %r36, index: 0 }, pop.load { dest: %r28, pointer: %r38 }, const { dest: %r29, value: int_literal(1) }, literal.materialize { dest: %r35, value: %r29, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r30, fields: [%r35] }, binary { op: add, dest: %r31, a: %r28, b: %r30, resolved: absent, raises: absent }, kgen.struct.gep { dest: %r39, container: %r36, index: 0 }, pop.store { value: %r31, pointer: %r39 }, kgen.struct.gep { dest: %r40, container: %r36, index: 0 }, pop.load { dest: %r33, pointer: %r40 }, pop.stack_alloc.lifetime.end { values: [%r19] }, pop.stack_alloc.lifetime.start { values: [%r21] }, pop.store { value: %r33, pointer: %r21 }], terminator: try.yield { values: [] } }], handler_arguments: [], handler: present([bb0 { instructions: [], terminator: break { label: present(loop0), values: [] } }]), else_arguments: [], orelse: absent }, pop.load { dest: %r9, pointer: %r21 }, pop.stack_alloc.lifetime.end { values: [%r21] }, pop.stack_alloc.lifetime.start { values: [%r20] }, pop.store { value: %r9, pointer: %r20 }, pop.load { dest: %r10, pointer: %r17 }, pop.stack_alloc.lifetime.end { values: [%r17] }, pop.load { dest: %r11, pointer: %r20 }, pop.stack_alloc.lifetime.end { values: [%r20] }, binary { op: add, dest: %r12, a: %r10, b: %r11, resolved: absent, raises: absent }, pop.stack_alloc.lifetime.start { values: [%r17] }, pop.store { value: %r12, pointer: %r17 }], terminator: break { label: present(loop0), values: [] } }] },
+              pop.load { dest: %r14, pointer: %r17 },
+              pop.stack_alloc.lifetime.end { values: [%r17] }
             ],
             terminator: return { value: present(%r14) }
           }
@@ -330,8 +338,9 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r18, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r18] },
               pop.store { value: %r17, pointer: %r18 },
-              pop.stack_allocation { dest: %r19, name: s, lifetimes: 2 },
+              pop.stack_allocation { dest: %r19, name: s },
               pop.stack_allocation { dest: %r20, name: it },
               pop.stack_allocation { dest: %r21 },
               pop.stack_allocation { dest: %r22 },
@@ -339,11 +348,14 @@
               pop.stack_allocation { dest: %r24 },
               pop.stack_allocation { dest: %r26 },
               pop.load { dest: %r0, pointer: %r18 },
+              pop.stack_alloc.lifetime.start { values: [%r19] },
               pop.store { value: %r0, pointer: %r19 },
               pop.load { dest: %r1, pointer: %r18 },
               call { dest: %r2, func: "Bounded.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r20] },
               pop.store { value: %r2, pointer: %r20 },
               pointer.convert { dest: %r3, value: %r20 },
+              pop.stack_alloc.lifetime.start { values: [%r21] },
               pop.store { value: %r3, pointer: %r21 },
               pop.load { dest: %r27, pointer: %r21 },
               pointer.convert { dest: %r28, value: %r27 },
@@ -351,9 +363,13 @@
               pointer.convert { dest: %r32, value: %r5 },
               pointer.convert { dest: %r30, value: %r32 },
               pop.load { dest: %r29, pointer: %r30 },
+              pop.stack_alloc.lifetime.end { values: [%r21] },
+              pop.stack_alloc.lifetime.end { values: [%r20] },
+              pop.stack_alloc.lifetime.start { values: [%r22] },
               pop.store { value: %r29, pointer: %r22 },
-              loop { results: [], label: present(loop0), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r25 }, try { label: try0, error: present(%r25), results: [], body: [bb0 { instructions: [pointer.convert { dest: %r7, value: %r22 }, pointer.convert { dest: %r45, value: %r7 }, kgen.struct.gep { dest: %r47, container: %r45, index: 0 }, pop.load { dest: %r33, pointer: %r47 }, kgen.struct.gep { dest: %r48, container: %r45, index: 1 }, pop.load { dest: %r34, pointer: %r48 }, binary { op: eq, dest: %r35, a: %r33, b: %r34, resolved: absent, raises: absent }, if { results: [], condition: %r35, then: [bb0 { instructions: [call { dest: %r36, func: "__module$std$iter$StopIteration.__init__", raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }, pop.store { value: %r36, pointer: %r26 }, pop.load { dest: %r10, pointer: %r26 }, pop.store { value: %r10, pointer: %r25 }], terminator: try.raise { label: try0, values: [] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }, kgen.struct.gep { dest: %r49, container: %r45, index: 0 }, pop.load { dest: %r37, pointer: %r49 }, const { dest: %r38, value: int_literal(1) }, literal.materialize { dest: %r44, value: %r38, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r39, fields: [%r44] }, binary { op: add, dest: %r40, a: %r37, b: %r39, resolved: absent, raises: absent }, kgen.struct.gep { dest: %r50, container: %r45, index: 0 }, pop.store { value: %r40, pointer: %r50 }, kgen.struct.gep { dest: %r51, container: %r45, index: 0 }, pop.load { dest: %r42, pointer: %r51 }, pop.store { value: %r42, pointer: %r24 }], terminator: try.yield { values: [] } }], handler_arguments: [], handler: present([bb0 { instructions: [], terminator: break { label: present(loop0), values: [] } }]), else_arguments: [], orelse: absent }, pop.load { dest: %r11, pointer: %r24 }, pop.store { value: %r11, pointer: %r23 }, pop.load { dest: %r12, pointer: %r19 }, pop.load { dest: %r13, pointer: %r23 }, binary { op: add, dest: %r14, a: %r12, b: %r13, resolved: absent, raises: absent }, pop.store { value: %r14, pointer: %r19 }], terminator: continue { label: present(loop0), values: [] } }] },
-              pop.load { dest: %r16, pointer: %r19 }
+              loop { results: [], label: present(loop0), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r25 }, try { label: try0, error: present(%r25), results: [], body: [bb0 { instructions: [pointer.convert { dest: %r7, value: %r22 }, pop.stack_alloc.lifetime.start { values: [%r26] }, pointer.convert { dest: %r45, value: %r7 }, kgen.struct.gep { dest: %r47, container: %r45, index: 0 }, pop.load { dest: %r33, pointer: %r47 }, kgen.struct.gep { dest: %r48, container: %r45, index: 1 }, pop.load { dest: %r34, pointer: %r48 }, binary { op: eq, dest: %r35, a: %r33, b: %r34, resolved: absent, raises: absent }, if { results: [], condition: %r35, then: [bb0 { instructions: [call { dest: %r36, func: "__module$std$iter$StopIteration.__init__", raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }, pop.store { value: %r36, pointer: %r26 }, pop.load { dest: %r10, pointer: %r26 }, pop.stack_alloc.lifetime.end { values: [%r26] }, pop.stack_alloc.lifetime.end { values: [%r22] }, pop.stack_alloc.lifetime.start { values: [%r25] }, pop.store { value: %r10, pointer: %r25 }, pop.stack_alloc.lifetime.end { values: [%r25] }], terminator: try.raise { label: try0, values: [] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }, kgen.struct.gep { dest: %r49, container: %r45, index: 0 }, pop.load { dest: %r37, pointer: %r49 }, const { dest: %r38, value: int_literal(1) }, literal.materialize { dest: %r44, value: %r38, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r39, fields: [%r44] }, binary { op: add, dest: %r40, a: %r37, b: %r39, resolved: absent, raises: absent }, kgen.struct.gep { dest: %r50, container: %r45, index: 0 }, pop.store { value: %r40, pointer: %r50 }, kgen.struct.gep { dest: %r51, container: %r45, index: 0 }, pop.load { dest: %r42, pointer: %r51 }, pop.stack_alloc.lifetime.start { values: [%r24] }, pop.store { value: %r42, pointer: %r24 }], terminator: try.yield { values: [] } }], handler_arguments: [], handler: present([bb0 { instructions: [], terminator: break { label: present(loop0), values: [] } }]), else_arguments: [], orelse: absent }, pop.load { dest: %r11, pointer: %r24 }, pop.stack_alloc.lifetime.end { values: [%r24] }, pop.stack_alloc.lifetime.start { values: [%r23] }, pop.store { value: %r11, pointer: %r23 }, pop.load { dest: %r12, pointer: %r19 }, pop.stack_alloc.lifetime.end { values: [%r19] }, pop.load { dest: %r13, pointer: %r23 }, pop.stack_alloc.lifetime.end { values: [%r23] }, binary { op: add, dest: %r14, a: %r12, b: %r13, resolved: absent, raises: absent }, pop.stack_alloc.lifetime.start { values: [%r19] }, pop.store { value: %r14, pointer: %r19 }], terminator: continue { label: present(loop0), values: [] } }] },
+              pop.load { dest: %r16, pointer: %r19 },
+              pop.stack_alloc.lifetime.end { values: [%r19] }
             ],
             terminator: return { value: present(%r16) }
           }

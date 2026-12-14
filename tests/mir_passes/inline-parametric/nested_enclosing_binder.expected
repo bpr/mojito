@@ -21,9 +21,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r3, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r3] },
               pop.store { value: %r2, pointer: %r3 },
               pop.load { dest: %r0, pointer: %r3 },
               pop.stack_allocation { dest: %r8, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r0, pointer: %r8 },
               pop.load { dest: %r4, pointer: %r8 },
               const { dest: %r5, value: param(param_decl_ref { owner: "scaled_by", slot: 0, name: k, type: meta_value(Int) }) },
@@ -55,6 +57,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r4, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               pop.load { dest: %r0, pointer: %r4 },
               const { dest: %r1, value: param(param_decl_ref { owner: "scaled_by", slot: 0, name: k, type: meta_value(Int) }) },

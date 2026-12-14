@@ -221,6 +221,16 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         entry: "R3054",
     },
     DialectOp {
+        name: "pop.stack_alloc_lifetime_start",
+        form: "`pop.stack_alloc.lifetime.start`",
+        entry: "R3119",
+    },
+    DialectOp {
+        name: "pop.stack_alloc_lifetime_end",
+        form: "`pop.stack_alloc.lifetime.end`",
+        entry: "R3119",
+    },
+    DialectOp {
         name: "pop.load",
         form: "`pop.load`",
         entry: "R3054",
@@ -644,6 +654,8 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::IsRunInComptimeInterpreter { .. }
         | MirInstr::StoreToMem { .. }
         | MirInstr::StackAllocation { .. }
+        | MirInstr::StackAllocLifetimeStart { .. }
+        | MirInstr::StackAllocLifetimeEnd { .. }
         | MirInstr::PopLoad { .. }
         | MirInstr::PopStore { .. }
         | MirInstr::StructGep { .. }

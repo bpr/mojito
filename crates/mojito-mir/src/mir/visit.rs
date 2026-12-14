@@ -508,6 +508,8 @@ macro_rules! type_visitor {
                 | I::PointerBitcast { .. }
                 | I::ArrayGep { .. }
                 | I::StackAllocation { .. }
+                | I::StackAllocLifetimeStart { .. }
+                | I::StackAllocLifetimeEnd { .. }
                 | I::PopLoad { .. }
                 | I::PopStore { .. }
                 | I::VariantDiscrGep { .. }

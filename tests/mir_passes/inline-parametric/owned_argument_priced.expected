@@ -50,6 +50,7 @@
               field.get { dest: %r113, base: %r87, field: _mlir_value },
               pop.stack_allocation { dest: %r89, name: s },
               struct.create { dest: %r0, fields: [%r113] },
+              pop.stack_alloc.lifetime.start { values: [%r89] },
               pop.store { value: %r0, pointer: %r89 },
               pointer.convert { dest: %r1, value: %r89 },
               struct.create { dest: %r2, fields: [%r113] },
@@ -115,7 +116,8 @@
               pointer.convert { dest: %r82, value: %r89 },
               struct.create { dest: %r83, fields: [%r113] },
               call.method { dest: %r85, recv: %r82, method: __iadd__, resolved: present("SIMD.__iadd__"), raises: absent, reference_result: absent, result_adapter: absent, args: [%r83], recv_writes: true, receiver_convention: present(mut), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
-              pop.load { dest: %r86, pointer: %r89 }
+              pop.load { dest: %r86, pointer: %r89 },
+              pop.stack_alloc.lifetime.end { values: [%r89] }
             ],
             terminator: return { value: present(%r86) }
           }
@@ -146,6 +148,7 @@
               field.get { dest: %r118, base: %r91, field: _mlir_value },
               pop.stack_allocation { dest: %r93, name: s },
               struct.create { dest: %r0, fields: [%r118] },
+              pop.stack_alloc.lifetime.start { values: [%r93] },
               pop.store { value: %r0, pointer: %r93 },
               pointer.convert { dest: %r1, value: %r93 },
               struct.create { dest: %r2, fields: [%r118] },
@@ -214,7 +217,8 @@
               pointer.convert { dest: %r86, value: %r93 },
               struct.create { dest: %r87, fields: [%r118] },
               call.method { dest: %r89, recv: %r86, method: __iadd__, resolved: present("SIMD.__iadd__"), raises: absent, reference_result: absent, result_adapter: absent, args: [%r87], recv_writes: true, receiver_convention: present(mut), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
-              pop.load { dest: %r90, pointer: %r93 }
+              pop.load { dest: %r90, pointer: %r93 },
+              pop.stack_alloc.lifetime.end { values: [%r93] }
             ],
             terminator: return { value: present(%r90) }
           }
@@ -247,6 +251,7 @@
               field.get { dest: %r124, base: %r0, field: _mlir_value },
               pop.stack_allocation { dest: %r100, name: s },
               struct.create { dest: %r11, fields: [%r124] },
+              pop.stack_alloc.lifetime.start { values: [%r100] },
               pop.store { value: %r11, pointer: %r100 },
               pointer.convert { dest: %r12, value: %r100 },
               struct.create { dest: %r13, fields: [%r124] },
@@ -313,6 +318,7 @@
               struct.create { dest: %r94, fields: [%r124] },
               call.method { dest: %r96, recv: %r93, method: __iadd__, resolved: present("SIMD.__iadd__"), raises: absent, reference_result: absent, result_adapter: absent, args: [%r94], recv_writes: true, receiver_convention: present(mut), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
               pop.load { dest: %r97, pointer: %r100 },
+              pop.stack_alloc.lifetime.end { values: [%r100] },
               struct.create { dest: %r2, fields: [%r10] },
               call { dest: %r3, func: owned_32, raises: absent, args: [%r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               call.method { dest: %r4, recv: %r97, method: __add__, resolved: present("SIMD.__add__"), raises: absent, reference_result: absent, result_adapter: absent, args: [%r3], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent }

@@ -2345,11 +2345,52 @@ mod tests {
         let allocation = || MirInstr::StackAllocation {
             dest: Reg(0),
             name: Some("x".into()),
-            lifetimes: 1,
-            ends: 1,
         };
         assert!(findings(allocation(), vec![pointer(Ty::int())]).is_empty());
         assert_eq!(findings(allocation(), vec![Ty::int()]).len(), 1);
+    }
+
+    #[test]
+    fn a_lifetime_marker_names_each_allocation_once() {
+        let marked = |values: Vec<u32>| {
+            let function = MirFunction {
+                body: MirBlock {
+                    instrs: vec![
+                        MirInstr::StackAllocation {
+                            dest: Reg(0),
+                            name: Some("x".into()),
+                        },
+                        MirInstr::StackAllocLifetimeStart {
+                            values: values.iter().copied().map(Reg).collect(),
+                        },
+                        MirInstr::StackAllocLifetimeEnd {
+                            values: values.into_iter().map(Reg).collect(),
+                        },
+                    ],
+                    term: MirTerm::Return(None),
+                },
+                n_regs: 2,
+                ret_ty: Some(Ty::none()),
+                reg_types: HashMap::from([(0, pointer(Ty::int())), (1, pointer(Ty::int()))]),
+                ..MirFunction::default()
+            };
+            let program = MirProgram {
+                functions: vec![("f".into(), function)],
+                declarations: MirDeclarations::default(),
+                invariant_errors: Vec::new(),
+            };
+            super::super::verify(&program)
+                .into_iter()
+                .filter(|finding| finding.contains("pop.stack_alloc.lifetime"))
+                .collect::<Vec<_>>()
+        };
+        assert!(marked(vec![0]).is_empty());
+        let unallocated = marked(vec![1]);
+        assert_eq!(unallocated.len(), 2, "{unallocated:?}");
+        assert!(unallocated[0].contains("%r1 is no pop.stack_allocation"));
+        let repeated = marked(vec![0, 0]);
+        assert_eq!(repeated.len(), 2, "{repeated:?}");
+        assert!(repeated[0].contains("names %r0 twice"));
     }
 
     #[test]

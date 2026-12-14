@@ -139,35 +139,41 @@ pub fn lower_parametric_function_memory(
 }
 
 /// The lowered ops that spill `value`, of type `ty`, to fresh storage of
-/// a lowered body, addressed as `reference`, a `!lit.ref` to `ty`.
+/// a lowered body, addressed as `reference`, a `!lit.ref` to `ty`, beside
+/// that storage's address.
 ///
-/// They are the storage's `pop.stack_allocation`, the `pop.store` of
-/// `value`, and the `pointer.convert` of its address, as `lower-memory`
-/// lowers a temporary slot's `var.store` and `ref.make`. `fresh` mints a
-/// register of a type.
+/// They are the storage's `pop.stack_allocation`, the start of the
+/// value's lifetime there, the `pop.store` of `value`, and the
+/// `pointer.convert` of its address, as `lower-memory` lowers a temporary
+/// slot's `var.store` and `ref.make`. The caller ends the lifetime where
+/// the value dies. `fresh` mints a register of a type.
 pub fn spill_to_allocation(
     value: Reg,
     ty: &Ty,
     reference: Reg,
     fresh: &mut impl FnMut(Ty) -> Reg,
-) -> [MirInstr; 3] {
+) -> (Reg, [MirInstr; 4]) {
     let allocation = fresh(kgen_pointer(ty.clone()));
-    [
-        MirInstr::StackAllocation {
-            dest: allocation,
-            name: None,
-            lifetimes: 1,
-            ends: 1,
-        },
-        MirInstr::PopStore {
-            value,
-            pointer: allocation,
-        },
-        MirInstr::PointerConvert {
-            dest: reference,
-            value: allocation,
-        },
-    ]
+    (
+        allocation,
+        [
+            MirInstr::StackAllocation {
+                dest: allocation,
+                name: None,
+            },
+            MirInstr::StackAllocLifetimeStart {
+                values: vec![allocation],
+            },
+            MirInstr::PopStore {
+                value,
+                pointer: allocation,
+            },
+            MirInstr::PointerConvert {
+                dest: reference,
+                value: allocation,
+            },
+        ],
+    )
 }
 
 /// Rebind each entry register of `function`, a body lowered before the
@@ -205,8 +211,6 @@ fn rebind_entry_registers(function: &mut MirFunction, bindings: &[ParameterBindi
                 prologue.push(MirInstr::StackAllocation {
                     dest: entry,
                     name: None,
-                    lifetimes: 1,
-                    ends: 1,
                 });
                 prologue.push(MirInstr::PopStore {
                     value: fresh,
@@ -245,18 +249,12 @@ fn lower_function(
     bindings: &HashMap<String, Vec<ParameterBinding>>,
     parametric: bool,
 ) {
+    let addresses = operand_addresses(function, declarations);
     let Placement {
         declared,
         named,
         looped,
-        definitions,
-        ends,
-    } = declared_here(
-        &function.body,
-        function.n_params,
-        function.error_slot,
-        &operand_addresses(function, declarations),
-    );
+    } = declared_here(&function.body, function.n_params, function.error_slot);
     let in_loop = looped.values().flatten().copied().collect();
     let index_consts = index_constants(&function.body);
     let mut body = std::mem::take(&mut function.body);
@@ -272,8 +270,8 @@ fn lower_function(
             named,
             looped,
             in_loop,
-            definitions,
-            ends,
+            operand_addresses: &addresses,
+            marked: HashSet::new(),
             entered: 0,
             addresses: Vec::new(),
             made: HashMap::new(),
@@ -327,10 +325,14 @@ struct Lowering<'a> {
     looped: HashMap<Scope, Vec<VarId>>,
     /// Every slot of `looped`.
     in_loop: HashSet<VarId>,
-    /// How many times the body defines each slot ([`Placement::definitions`]).
-    definitions: HashMap<VarId, u32>,
-    /// How many points each slot's value dies at ([`Placement::ends`]).
-    ends: HashMap<VarId, u32>,
+    /// Which slots of the body a call consumes through its address, read
+    /// for where a slot's value dies ([`slot_ended`]).
+    operand_addresses: &'a OperandAddresses,
+    /// The slots whose storage is an allocation of the body, which marks
+    /// the lifetimes of the values it holds: every slot but a by-address
+    /// parameter and the function's own error slot, which is upstream's
+    /// `ByRefError` argument.
+    marked: HashSet<VarId>,
     /// How many `comptime for` and `comptime if` ops the lowering has
     /// entered.
     entered: usize,
@@ -398,9 +400,11 @@ impl Lowering<'_> {
                         prologue.push(MirInstr::StackAllocation {
                             dest: allocation,
                             name: self.source_name(slot),
-                            lifetimes: 1,
-                            ends: 1,
                         });
+                        prologue.push(MirInstr::StackAllocLifetimeStart {
+                            values: vec![allocation],
+                        });
+                        self.marked.insert(slot);
                         prologue.push(MirInstr::PopStore {
                             value: entry,
                             pointer: allocation,
@@ -412,6 +416,9 @@ impl Lowering<'_> {
             }
             let allocation = self.fresh(pointer);
             self.addresses.push(Some(allocation));
+            if function.error_slot.and_then(ErrorSlot::var) != Some(slot) {
+                self.marked.insert(slot);
+            }
             if !self.declared.get(var).copied().unwrap_or(false) && !self.in_loop.contains(&slot) {
                 prologue.push(self.allocation(slot, allocation));
             }
@@ -425,18 +432,55 @@ impl Lowering<'_> {
         let mut out = Vec::with_capacity(instructions.len());
         for instruction in instructions {
             let mnemonic = crate::mir::text::instruction_mnemonic(&instruction);
-            let mut lowered = Vec::new();
+            let (starts, ends) = self.lifetime_markers(&instruction);
+            let mut lowered = starts;
             match self
                 .lower_instruction(instruction, &mut lowered)
                 .and_then(|()| self.typed_accesses(lowered))
             {
-                Ok(mut lowered) => out.append(&mut lowered),
+                Ok(mut lowered) => {
+                    out.append(&mut lowered);
+                    out.extend(ends);
+                }
                 Err(what) => out.push(MirInstr::Unsupported(format!(
                     "lower-memory: {mnemonic}{what}"
                 ))),
             }
         }
         block.instrs = out;
+    }
+
+    /// The lifetime markers `instruction` takes, as `CheckLifetimes`
+    /// places them on the slots it lowers to allocations: a start before
+    /// it of each value it defines, its slot's `var.store` or a raise
+    /// edge's write of the error a handler binds, and an end after it of
+    /// the value it ends whole ([`slot_ended`]).
+    fn lifetime_markers(&self, instruction: &MirInstr) -> (Vec<MirInstr>, Option<MirInstr>) {
+        let marker = |var: VarId| {
+            self.marked
+                .contains(&var)
+                .then(|| self.address_of(var))
+                .flatten()
+        };
+        let defined = match instruction {
+            MirInstr::DefVar { var, .. } => Some(*var),
+            _ => instruction
+                .raise_edge()
+                .and_then(|raises| raises.error.var()),
+        };
+        let starts = defined
+            .and_then(marker)
+            .map(|value| MirInstr::StackAllocLifetimeStart {
+                values: vec![value],
+            })
+            .into_iter()
+            .collect();
+        let end = slot_ended(instruction, self.operand_addresses)
+            .and_then(marker)
+            .map(|value| MirInstr::StackAllocLifetimeEnd {
+                values: vec![value],
+            });
+        (starts, end)
     }
 
     /// Append the lowering of `instruction` to `out`, or say why there is
@@ -1439,18 +1483,11 @@ impl Lowering<'_> {
     }
 
     /// The allocation of `var`, a slot other than a parameter, whose
-    /// address `dest` holds: its source name, a value's lifetime start per
-    /// definition of the slot and an end per point its value dies, as
-    /// `CheckLifetimes` marks the values stored in a `lit.var.decl` (one
-    /// of each for a slot the body never defines, which a call initializes
-    /// through its address, or never ends, whose value a pointer hands on).
+    /// address `dest` holds, named by its source name.
     fn allocation(&self, var: VarId, dest: Reg) -> MirInstr {
-        let count = |counts: &HashMap<VarId, u32>| counts.get(&var).copied().unwrap_or(0).max(1);
         MirInstr::StackAllocation {
             dest,
             name: self.source_name(var),
-            lifetimes: count(&self.definitions),
-            ends: count(&self.ends),
         }
     }
 
@@ -1537,16 +1574,10 @@ fn kgen_pointer(element: Ty) -> Ty {
 /// declared once, and every other use of it
 /// follows that declaration in its block, in that block's later ops or
 /// their regions; beside the slots the body names and those a `comptime
-/// for` body allocates. A `deinit` receiver's call ends the slot
-/// `addresses` says it consumes.
-fn declared_here(
-    body: &MirBlock,
-    n_params: usize,
-    error_slot: Option<ErrorSlot>,
-    addresses: &OperandAddresses,
-) -> Placement {
+/// for` body allocates.
+fn declared_here(body: &MirBlock, n_params: usize, error_slot: Option<ErrorSlot>) -> Placement {
     let mut census = Census::default();
-    census.block(body, addresses);
+    census.block(body);
     // The function names its error slot, which it allocates at entry.
     if let Some(var) = error_slot.and_then(ErrorSlot::var) {
         *census.total.entry(var).or_default() += 1;
@@ -1588,8 +1619,6 @@ fn declared_here(
         declared: here,
         named: census.total.into_keys().collect(),
         looped,
-        definitions: census.definitions,
-        ends: census.ends,
     }
 }
 
@@ -1605,16 +1634,6 @@ struct Placement {
     /// unrolls allocates its own, of the type the iteration gives it, and
     /// an arm the instance never takes allocates nothing.
     looped: HashMap<Scope, Vec<VarId>>,
-    /// How many `var.store`s define each slot, a reassignment included,
-    /// an update in place through a reference not.
-    definitions: HashMap<VarId, u32>,
-    /// How many points each slot's value dies at, as drop elaboration
-    /// places its deaths: each destruction of the whole slot and each move
-    /// out of it ([`slot_ended`]). One death ends whatever value reaches
-    /// it, so a slot each arm of an `if` overwrites dies once before the
-    /// `if`, and one an arm overwrites while the other reads it dies in
-    /// that arm too.
-    ends: HashMap<VarId, u32>,
 }
 
 /// A region a slot may be allocated at the start of: a `comptime for`
@@ -1629,10 +1648,6 @@ struct Census {
     total: HashMap<VarId, usize>,
     /// Each slot's declarations.
     declares: HashMap<VarId, usize>,
-    /// Each slot's definitions ([`Placement::definitions`]).
-    definitions: HashMap<VarId, u32>,
-    /// Each slot's deaths ([`Placement::ends`]).
-    ends: HashMap<VarId, u32>,
     /// Each declaration, with the slot's uses after it in its block.
     declarations: Vec<(VarId, usize)>,
     /// The scopes enclosing the op being counted, outermost first.
@@ -1663,7 +1678,7 @@ impl Census {
     }
 
     /// Count `block`'s slot uses, its regions' included, returning them.
-    fn block(&mut self, block: &MirBlock, addresses: &OperandAddresses) -> HashMap<VarId, usize> {
+    fn block(&mut self, block: &MirBlock) -> HashMap<VarId, usize> {
         let mut per_instruction = Vec::with_capacity(block.instrs.len());
         for instruction in &block.instrs {
             let mut counts: HashMap<VarId, usize> = HashMap::new();
@@ -1683,13 +1698,8 @@ impl Census {
                 *self.total.entry(var).or_default() += 1;
                 self.enclose(var);
             }
-            match instruction {
-                MirInstr::DeclareVar { var } => *self.declares.entry(*var).or_default() += 1,
-                MirInstr::DefVar { var, .. } => *self.definitions.entry(*var).or_default() += 1,
-                _ => {}
-            }
-            if let Some(var) = slot_ended(instruction, addresses) {
-                *self.ends.entry(var).or_default() += 1;
+            if let MirInstr::DeclareVar { var } = instruction {
+                *self.declares.entry(*var).or_default() += 1;
             }
             let looping = matches!(instruction, MirInstr::ComptimeFor { .. });
             let entered =
@@ -1702,7 +1712,7 @@ impl Census {
                 // stop arm; a `comptime if` what each arm holds.
                 let scope = entered.filter(|_| !looping || at == 0).map(|op| (op, at));
                 self.loops.extend(scope);
-                for (var, count) in self.block(region, addresses) {
+                for (var, count) in self.block(region) {
                     *counts.entry(var).or_default() += count;
                 }
                 if scope.is_some() {

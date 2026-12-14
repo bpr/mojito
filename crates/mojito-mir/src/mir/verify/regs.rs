@@ -301,6 +301,8 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::CallLlvmIntrinsic { args: elems, .. }
         | MirInstr::ExternalCall { args: elems, .. }
         | MirInstr::MakeArray { elems, .. }
+        | MirInstr::StackAllocLifetimeStart { values: elems }
+        | MirInstr::StackAllocLifetimeEnd { values: elems }
         | MirInstr::MakeRefPack { elems, .. }
         | MirInstr::ConcatRefPack { packs: elems, .. }
         | MirInstr::StructConcat { structs: elems, .. }

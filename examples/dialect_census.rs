@@ -2433,15 +2433,16 @@ fn count_memory_facts(census: &mut Census, program: &MirProgram) {
                     };
                     format!("kgen.struct.gep into a {kind}")
                 }
-                MirInstr::StackAllocation {
-                    lifetimes, ends, ..
-                } => format!(
-                    "pop.stack_allocation {} lifetimes",
-                    if *lifetimes == 0 && *ends == 0 {
-                        "without"
-                    } else {
-                        "with"
-                    }
+                MirInstr::StackAllocation { name, .. } => format!(
+                    "pop.stack_allocation {} a name",
+                    if name.is_some() { "with" } else { "without" }
+                ),
+                MirInstr::StackAllocLifetimeStart { values }
+                | MirInstr::StackAllocLifetimeEnd { values } => format!(
+                    "{} of {} allocation{}",
+                    mojito::mir::text::instruction_mnemonic(instruction),
+                    values.len(),
+                    if values.len() == 1 { "" } else { "s" }
                 ),
                 _ => continue,
             };

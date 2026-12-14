@@ -55,6 +55,7 @@
             instructions: [
               const { dest: %r2, value: int(2) },
               pop.stack_allocation { dest: %r15, name: a },
+              pop.stack_alloc.lifetime.start { values: [%r15] },
               pop.store { value: %r14, pointer: %r15 },
               pop.stack_allocation { dest: %r16 },
               pop.load { dest: %r0, pointer: %r15 },
@@ -62,6 +63,7 @@
               field.get { dest: %r8, base: %r3, field: x },
               field.get { dest: %r9, base: %r3, field: y },
               struct.create { dest: %r4, fields: [%r8, %r9] },
+              pop.stack_alloc.lifetime.start { values: [%r16] },
               pop.store { value: %r4, pointer: %r16 },
               pointer.convert { dest: %r13, value: %r16 },
               call { dest: %r5, func: take, raises: absent, args: [%r13], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },

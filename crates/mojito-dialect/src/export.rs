@@ -19,8 +19,8 @@
 //! method call's reference result its value result's `!lit.ref`.
 //!
 //! A memory op's one result, when it has one, defines its register; a
-//! stack allocation's variable name and lifetimes are its
-//! `mojito.stack_allocation`.
+//! stack allocation's variable name is the `NameLoc` around its location,
+//! and a lifetime marker's operands are the allocations it names.
 //!
 //! An aggregate op's one result defines its register; a
 //! `mojito.closure_make`'s operands are its captured addresses.
@@ -59,6 +59,7 @@ use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
 use pliron::linked_list::ContainsLinkedList;
+use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
@@ -130,7 +131,10 @@ use crate::pop::atomic::{
     syncscope,
 };
 use crate::pop::call::{CallLlvmIntrinsicOp, ExternalCallOp};
-use crate::pop::memory::{ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocationOp, StoreOp};
+use crate::pop::memory::{
+    ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
+    StackAllocationOp, StoreOp,
+};
 use crate::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
     DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PointerToIndexOp,
@@ -473,7 +477,11 @@ impl BodyExport<'_> {
     fn instruction(&mut self, op: Ptr<Operation>) -> Result<MirInstr> {
         let ctx = self.ctx;
         let results: Vec<Value> = op.deref(ctx).results().collect();
-        let location = op.deref(ctx).loc().clone();
+        // A named allocation's `NameLoc` wraps its results' location.
+        let location = match op.deref(ctx).loc().clone() {
+            Location::Named { child_loc, .. } => *child_loc,
+            location => location,
+        };
         let results = self.define(&results, &location)?;
         if Operation::is_op::<IfOp>(op, ctx) {
             let [cond] = self.operands(op)?[..] else {
@@ -826,6 +834,17 @@ impl BodyExport<'_> {
                 pointer: *pointer,
             }));
         }
+        let start = Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx);
+        if start || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx) {
+            if !results.is_empty() {
+                return Err(shape());
+            }
+            return Ok(Some(if start {
+                MirInstr::StackAllocLifetimeStart { values: operands }
+            } else {
+                MirInstr::StackAllocLifetimeEnd { values: operands }
+            }));
+        }
         let memory = Operation::is_op::<StackAllocationOp>(op, ctx)
             || Operation::is_op::<LoadOp>(op, ctx)
             || Operation::is_op::<StructGepOp>(op, ctx)
@@ -844,57 +863,51 @@ impl BodyExport<'_> {
             [operand] => Ok(*operand),
             _ => Err(shape()),
         };
-        Ok(Some(
-            if let Some(allocation) = Operation::get_op::<StackAllocationOp>(op, ctx) {
-                let Some(gap) = allocation.gap(ctx) else {
-                    return input_err_noloc!(
-                        "a `pop.stack_allocation` carries its `mojito_stack_allocation`"
-                    );
-                };
-                if !operands.is_empty() {
-                    return Err(shape());
-                }
-                MirInstr::StackAllocation {
-                    dest,
-                    name: name_of(&gap.name),
-                    lifetimes: gap.lifetimes,
-                    ends: gap.ends,
-                }
-            } else if Operation::is_op::<LoadOp>(op, ctx) {
-                MirInstr::PopLoad {
-                    dest,
-                    pointer: one()?,
-                }
-            } else if let Some(gep) = Operation::get_op::<StructGepOp>(op, ctx) {
-                let Some(index) = gep.index(ctx) else {
-                    return input_err_noloc!("a `kgen.struct_gep` carries its `index`");
-                };
-                MirInstr::StructGep {
-                    dest,
-                    container: one()?,
-                    index: index.export(ctx, self.params)?,
-                }
-            } else if Operation::is_op::<ArrayGepOp>(op, ctx) {
-                let [array, index] = operands.as_slice() else {
-                    return Err(shape());
-                };
-                MirInstr::ArrayGep {
-                    dest,
-                    array: *array,
-                    index: *index,
-                }
-            } else if Operation::is_op::<PointerBitcastOp>(op, ctx) {
-                MirInstr::PointerBitcast {
-                    dest,
-                    value: one()?,
-                }
-            } else {
-                MirInstr::PointerConvert {
-                    dest,
-                    value: one()?,
-                }
-            },
-        ))
+        Ok(Some(if Operation::is_op::<StackAllocationOp>(op, ctx) {
+            if !operands.is_empty() {
+                return Err(shape());
+            }
+            MirInstr::StackAllocation {
+                dest,
+                name: match op.deref(ctx).loc() {
+                    Location::Named { name, .. } => Some(name.clone()),
+                    _ => None,
+                },
+            }
+        } else if Operation::is_op::<LoadOp>(op, ctx) {
+            MirInstr::PopLoad {
+                dest,
+                pointer: one()?,
+            }
+        } else if let Some(gep) = Operation::get_op::<StructGepOp>(op, ctx) {
+            let Some(index) = gep.index(ctx) else {
+                return input_err_noloc!("a `kgen.struct_gep` carries its `index`");
+            };
+            MirInstr::StructGep {
+                dest,
+                container: one()?,
+                index: index.export(ctx, self.params)?,
+            }
+        } else if Operation::is_op::<ArrayGepOp>(op, ctx) {
+            let [array, index] = operands.as_slice() else {
+                return Err(shape());
+            };
+            MirInstr::ArrayGep {
+                dest,
+                array: *array,
+                index: *index,
+            }
+        } else if Operation::is_op::<PointerBitcastOp>(op, ctx) {
+            MirInstr::PointerBitcast {
+                dest,
+                value: one()?,
+            }
+        } else {
+            MirInstr::PointerConvert {
+                dest,
+                value: one()?,
+            }
+        }))
     }
 
     /// The aggregate-family instruction `op` stands for, with `results`;

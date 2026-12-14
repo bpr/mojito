@@ -21,10 +21,12 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r3, name: r },
+              pop.stack_alloc.lifetime.start { values: [%r3] },
               pop.store { value: %r2, pointer: %r3 },
               pointer.convert { dest: %r0, value: %r3 },
               pop.load { dest: %r4, pointer: %r0 },
-              call { dest: %r1, func: "R.consume", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r1, func: "R.consume", raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r3] }
             ],
             terminator: return { value: present(%r1) }
           }

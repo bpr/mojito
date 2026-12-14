@@ -21,9 +21,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r7, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r6, pointer: %r7 },
               pop.stack_allocation { dest: %r8, name: base },
               pop.load { dest: %r0, pointer: %r7 },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r0, pointer: %r8 },
               const { dest: %r1, value: int_literal(3) },
               literal.materialize { dest: %r5, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
@@ -31,11 +33,13 @@
               pointer.convert { dest: %r3, value: %r8 },
               pointer.convert { dest: %r13, value: %r3 },
               pop.stack_allocation { dest: %r15, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r15] },
               pop.store { value: %r2, pointer: %r15 },
               pointer.convert { dest: %r10, value: %r13 },
               pop.load { dest: %r9, pointer: %r10 },
               pop.load { dest: %r11, pointer: %r15 },
-              binary { op: add, dest: %r12, a: %r9, b: %r11, resolved: absent, raises: absent }
+              binary { op: add, dest: %r12, a: %r9, b: %r11, resolved: absent, raises: absent },
+              pop.stack_alloc.lifetime.end { values: [%r8] }
             ],
             terminator: return { value: present(%r12) }
           }
@@ -63,6 +67,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r6, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               pointer.convert { dest: %r1, value: %r4 },
               pop.load { dest: %r0, pointer: %r1 },
@@ -97,6 +102,7 @@
               const { dest: %r0, value: int_literal(0) },
               literal.materialize { dest: %r5, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r5] },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r1, pointer: %r6 },
               pointer.convert { dest: %r2, value: %r6 },
               pointer.convert { dest: %r15, value: %r2 },
@@ -108,7 +114,8 @@
               binary { op: add, dest: %r11, a: %r7, b: %r10, resolved: absent, raises: absent },
               pointer.convert { dest: %r13, value: %r15 },
               pop.store { value: %r11, pointer: %r13 },
-              pop.load { dest: %r4, pointer: %r6 }
+              pop.load { dest: %r4, pointer: %r6 },
+              pop.stack_alloc.lifetime.end { values: [%r6] }
             ],
             terminator: return { value: present(%r4) }
           }

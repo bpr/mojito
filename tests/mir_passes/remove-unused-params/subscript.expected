@@ -55,6 +55,7 @@
               literal.materialize { dest: %r5, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r5] },
               call { dest: %r2, func: "Grid.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r2, pointer: %r7 },
               pointer.convert { dest: %r6, value: %r7 },
               call { dest: %r4, func: "Grid.__getitem_param__", raises: absent, args: [%r6], capture_accesses: [], param_arg_regs: [param_arg { name: present(i), value: absent, expr: present(param_decl_ref { owner: "get_fwd", slot: 0, name: n, type: meta_value(Int) }) }], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "get_fwd", slot: 0, name: n, type: meta_value(Int) }))], spread: absent }

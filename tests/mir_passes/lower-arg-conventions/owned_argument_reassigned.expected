@@ -21,14 +21,18 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r8, name: n },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r7, pointer: %r8 },
               pop.load { dest: %r0, pointer: %r8 },
+              pop.stack_alloc.lifetime.end { values: [%r8] },
               const { dest: %r1, value: int_literal(1) },
               literal.materialize { dest: %r6, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r6] },
               binary { op: add, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r3, pointer: %r8 },
-              pop.load { dest: %r5, pointer: %r8 }
+              pop.load { dest: %r5, pointer: %r8 },
+              pop.stack_alloc.lifetime.end { values: [%r8] }
             ],
             terminator: return { value: present(%r5) }
           }

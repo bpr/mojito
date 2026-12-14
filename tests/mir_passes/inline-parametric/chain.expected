@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r6, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               const { dest: %r1, value: int_literal(1) },
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
@@ -54,9 +55,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r4, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               pop.load { dest: %r0, pointer: %r4 },
               pop.stack_allocation { dest: %r11, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r11] },
               pop.store { value: %r0, pointer: %r11 },
               const { dest: %r6, value: int_literal(1) },
               literal.materialize { dest: %r9, value: %r6, target: kgen_simd { dtype: int, width: 1 } },
@@ -64,6 +67,7 @@
               pop.load { dest: %r5, pointer: %r11 },
               binary { op: add, dest: %r8, a: %r5, b: %r7, resolved: absent, raises: absent },
               pop.stack_allocation { dest: %r18, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r18] },
               pop.store { value: %r8, pointer: %r18 },
               const { dest: %r13, value: int_literal(1) },
               literal.materialize { dest: %r16, value: %r13, target: kgen_simd { dtype: int, width: 1 } },
@@ -97,12 +101,15 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r3, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r3] },
               pop.store { value: %r2, pointer: %r3 },
               pop.load { dest: %r0, pointer: %r3 },
               pop.stack_allocation { dest: %r8, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r0, pointer: %r8 },
               pop.load { dest: %r4, pointer: %r8 },
               pop.stack_allocation { dest: %r15, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r15] },
               pop.store { value: %r4, pointer: %r15 },
               const { dest: %r10, value: int_literal(1) },
               literal.materialize { dest: %r13, value: %r10, target: kgen_simd { dtype: int, width: 1 } },
@@ -110,6 +117,7 @@
               pop.load { dest: %r9, pointer: %r15 },
               binary { op: add, dest: %r12, a: %r9, b: %r11, resolved: absent, raises: absent },
               pop.stack_allocation { dest: %r22, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r22] },
               pop.store { value: %r12, pointer: %r22 },
               const { dest: %r17, value: int_literal(1) },
               literal.materialize { dest: %r20, value: %r17, target: kgen_simd { dtype: int, width: 1 } },

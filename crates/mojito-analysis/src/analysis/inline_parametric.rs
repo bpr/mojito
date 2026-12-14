@@ -336,18 +336,18 @@ const RAISES_COST: usize = 2;
 /// them that `if` and its two terminators.
 const RAISING_CALL_COST: usize = 4;
 
-/// What each value an escaping variable holds costs at the pin beyond its
-/// allocation: the `lit.var.lifetime.start` `CheckLifetimes` puts at its
-/// definition, so a reassignment `y = s` costs three with its store and
+/// What a `pop.stack_alloc.lifetime.start` of an escaping variable costs
+/// at the pin, the marker `CheckLifetimes` puts at each definition of the
+/// variable's value, so a reassignment `y = s` costs three with its store and
 /// the end of the value it replaces, and `y += 1` through an inlined
 /// `__iadd__` only its store. `var y = x` passed to a `@no_inline` `h(ref
 /// x: Int)` that reads it holds four operations there beside the call,
 /// and so does `x` itself, which the call materializes in a temporary.
 const LIFETIME_START_COST: usize = 1;
 
-/// What each point an escaping variable's value dies at costs at the pin:
-/// the `lit.var.lifetime.end` `CheckLifetimes` puts there, one for every
-/// value that reaches it, so overwriting `y` in both arms of an `if`
+/// What a `pop.stack_alloc.lifetime.end` of an escaping variable costs at
+/// the pin, the marker `CheckLifetimes` puts where its value dies, one for
+/// every value that reaches that point, so overwriting `y` in both arms of an `if`
 /// ends its old value once, before the `if`, and reading it in one arm
 /// only ends it in each.
 const LIFETIME_END_COST: usize = 1;

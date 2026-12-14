@@ -336,6 +336,16 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "entry storage for one value of the pointee, hoisted to the function's entry",
     ),
     (
+        "pop.stack_alloc.lifetime.start",
+        CapabilityStatus::Partial,
+        "nothing: the alloca lives its whole frame, where upstream emits `llvm.lifetime.start` (R3143)",
+    ),
+    (
+        "pop.stack_alloc.lifetime.end",
+        CapabilityStatus::Partial,
+        "nothing: the alloca lives its whole frame, where upstream emits `llvm.lifetime.end` (R3143)",
+    ),
+    (
         "kgen.struct.gep",
         CapabilityStatus::Supported,
         "the field's address at its offset in the struct's normative layout; no load",

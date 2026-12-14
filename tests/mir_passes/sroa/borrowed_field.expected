@@ -54,6 +54,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r27, name: "a._mlir_value" },
+              pop.stack_alloc.lifetime.start { values: [%r27] },
               field.get { dest: %r32, base: %r19, field: _mlir_value },
               pop.store { value: %r32, pointer: %r27 },
               pop.stack_allocation { dest: %r30, name: "s.start" },
@@ -73,6 +74,7 @@
               struct.create { dest: %r7, fields: [%r18] },
               call { dest: %r8, func: "Pt.__init__", raises: absent, args: [%r5, %r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               call { dest: %r9, func: "Seg.__init__", raises: absent, args: [%r3, %r8], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r30, %r39, %r36] },
               field.get { dest: %r33, base: %r9, field: start },
               pop.store { value: %r33, pointer: %r30 },
               field.get { dest: %r34, base: %r9, field: end },
@@ -89,6 +91,7 @@
               call.method { dest: %r13, recv: %r12, method: bump, resolved: present("Pt.bump"), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(mut), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
               pop.load { dest: %r40, pointer: %r39 },
               struct.create { dest: %r14, fields: [%r40] },
+              pop.stack_alloc.lifetime.end { values: [%r30, %r39, %r36] },
               binary { op: add, dest: %r15, a: %r13, b: %r14, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r15) }

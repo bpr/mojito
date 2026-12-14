@@ -1219,6 +1219,7 @@ pub(super) fn verify_function(
     verify_scope(name, function, declarations, errors);
     verify_slot_ends(name, function, declarations, errors);
     verify_register_destroys(name, function, declarations, errors);
+    super::lowered::verify_lifetime_markers(name, function, errors);
     let context = RegionContext {
         regions: vec![RegionKind::Function],
         protected: false,

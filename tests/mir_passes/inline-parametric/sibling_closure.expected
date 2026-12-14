@@ -21,9 +21,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r4, name: k },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               pop.stack_allocation { dest: %r5, name: get },
               closure.make { dest: %r0, function: "outer$get", captures: [], captured: [%r4], arguments: [] },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r0, pointer: %r5 },
               pointer.convert { dest: %r1, value: %r5 },
               pointer.convert { dest: %r14, value: %r1 },
@@ -35,7 +37,8 @@
               call.indirect { dest: %r12, callee: %r10, resolved: absent, raises: absent, args: [], capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_contract: absent, instantiated_args: [], spread: absent },
               binary { op: add, dest: %r13, a: %r9, b: %r12, resolved: absent, raises: absent },
               pop.load { dest: %r6, pointer: %r5 },
-              drop.reg { reg: %r6 }
+              drop.reg { reg: %r6 },
+              pop.stack_alloc.lifetime.end { values: [%r5] }
             ],
             terminator: return { value: present(%r13) }
           }

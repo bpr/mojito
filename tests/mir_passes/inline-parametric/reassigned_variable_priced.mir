@@ -1,11 +1,11 @@
-mojito-mir 1.272
+mojito-mir 1.279
 artifact {
   features: [],
   files: [
   ],
   traits: [],
   structs: [
-    struct { name: SIMD, fields: [field { name: _mlir_value, type: kgen_simd { dtype: ct_expr(param_decl_ref { owner: "SIMD", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: ct_expr(param_decl_ref { owner: "SIMD", slot: 1, name: length, type: meta_value(struct_type { name: SIMDLength, arguments: [] }) }) } }], fieldwise_init: false, param_decls: [value_param { owner: "SIMD", slot: 0, name: dtype, type: struct_type { name: DType, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }, value_param { owner: "SIMD", slot: 1, name: length, type: struct_type { name: SIMDLength, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [], associated_types: [], parameterized_associated_types: [], associated_values: [], transparent_wrapper: true, module: "std.simd" }
+    struct { name: SIMD, fields: [field { name: _mlir_value, type: kgen_simd { dtype: ct_expr(param_decl_ref { owner: "SIMD", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: ct_expr(param_decl_ref { owner: "SIMD", slot: 1, name: length, type: meta_value(struct_type { name: SIMDLength, arguments: [] }) }) } }], param_decls: [value_param { owner: "SIMD", slot: 0, name: dtype, type: struct_type { name: DType, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }, value_param { owner: "SIMD", slot: 1, name: length, type: struct_type { name: SIMDLength, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [], associated_types: [], parameterized_associated_types: [], associated_values: [], transparent_wrapper: true, module: "std.simd" }
   ],
   decls: [
     decl { lowered_name: caller, param_names: [x], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [] },
@@ -63,11 +63,14 @@ artifact {
           bb0 {
             instructions: [
               const { dest: %r27, value: int(1000) },
-              pop.stack_allocation { dest: %r1, name: y, lifetimes: 2 },
+              pop.stack_allocation { dest: %r1, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r1] },
               pop.store { value: %r0, pointer: %r1 },
               pointer.convert { dest: %r26, value: %r1 },
               call { dest: %r2, func: h, raises: absent, args: [%r26], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               binary { op: add, dest: %r3, a: %r2, b: %r0, resolved: absent, raises: absent },
+              pop.stack_alloc.lifetime.end { values: [%r1] },
+              pop.stack_alloc.lifetime.start { values: [%r1] },
               pop.store { value: %r3, pointer: %r1 },
               binary { op: add, dest: %r4, a: %r3, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r5, a: %r4, b: %r0, resolved: absent, raises: absent },
@@ -90,7 +93,8 @@ artifact {
               binary { op: add, dest: %r22, a: %r21, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r23, a: %r22, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r24, a: %r23, b: %r0, resolved: absent, raises: absent },
-              binary { op: add, dest: %r25, a: %r24, b: %r0, resolved: absent, raises: absent }
+              binary { op: add, dest: %r25, a: %r24, b: %r0, resolved: absent, raises: absent },
+              pop.stack_alloc.lifetime.end { values: [%r1] }
             ],
             terminator: return { value: present(%r25) }
           }
@@ -118,11 +122,14 @@ artifact {
           bb0 {
             instructions: [
               const { dest: %r28, value: int(1000) },
-              pop.stack_allocation { dest: %r1, name: y, lifetimes: 2 },
+              pop.stack_allocation { dest: %r1, name: y },
+              pop.stack_alloc.lifetime.start { values: [%r1] },
               pop.store { value: %r0, pointer: %r1 },
               pointer.convert { dest: %r27, value: %r1 },
               call { dest: %r2, func: h, raises: absent, args: [%r27], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               binary { op: add, dest: %r3, a: %r2, b: %r0, resolved: absent, raises: absent },
+              pop.stack_alloc.lifetime.end { values: [%r1] },
+              pop.stack_alloc.lifetime.start { values: [%r1] },
               pop.store { value: %r3, pointer: %r1 },
               binary { op: add, dest: %r4, a: %r3, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r5, a: %r4, b: %r0, resolved: absent, raises: absent },
@@ -146,7 +153,8 @@ artifact {
               binary { op: add, dest: %r23, a: %r22, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r24, a: %r23, b: %r0, resolved: absent, raises: absent },
               binary { op: add, dest: %r25, a: %r24, b: %r0, resolved: absent, raises: absent },
-              binary { op: add, dest: %r26, a: %r25, b: %r0, resolved: absent, raises: absent }
+              binary { op: add, dest: %r26, a: %r25, b: %r0, resolved: absent, raises: absent },
+              pop.stack_alloc.lifetime.end { values: [%r1] }
             ],
             terminator: return { value: present(%r26) }
           }

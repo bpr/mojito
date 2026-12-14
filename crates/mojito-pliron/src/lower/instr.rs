@@ -290,6 +290,11 @@ impl FnLowering<'_> {
                 self.lower_array_gep(ctx, *dest, *array, *index)
             }
             MirInstr::StackAllocation { dest, .. } => self.lower_stack_allocation(ctx, *dest),
+            // The alloca lives its whole frame; LLVM's lifetime markers
+            // are R3143.
+            MirInstr::StackAllocLifetimeStart { .. } | MirInstr::StackAllocLifetimeEnd { .. } => {
+                Ok(())
+            }
             MirInstr::StructGep { .. }
             | MirInstr::VariantBitcast { .. }
             | MirInstr::VariantDiscrGep { .. } => self.lower_gep(ctx, instr),

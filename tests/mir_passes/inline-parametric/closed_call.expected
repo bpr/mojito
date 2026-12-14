@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r6, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               const { dest: %r1, value: int_literal(1) },
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
@@ -54,9 +55,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r7, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r6, pointer: %r7 },
               pop.load { dest: %r0, pointer: %r7 },
               pop.stack_allocation { dest: %r14, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r14] },
               pop.store { value: %r0, pointer: %r14 },
               const { dest: %r9, value: int_literal(1) },
               literal.materialize { dest: %r12, value: %r9, target: kgen_simd { dtype: int, width: 1 } },

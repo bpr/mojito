@@ -49,6 +49,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r13, name: k },
+              pop.stack_alloc.lifetime.start { values: [%r13] },
               pop.store { value: %r12, pointer: %r13 },
               closure.make { dest: %r0, function: "outer$plus", captures: [], captured: [%r13], arguments: [] },
               const { dest: %r1, value: int_literal(3) },

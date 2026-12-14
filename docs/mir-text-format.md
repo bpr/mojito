@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.278
+# Mojito Textual MIR Format, Version 1.279
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.278 is implemented end to end for inspection and loading: canonical
+Version 1.279 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.278
+mojito-mir 1.279
 ```
 
-The writer emits 1.278. The reader accepts 1.0 through 1.278; *Schema 1.0*
+The writer emits 1.279. The reader accepts 1.0 through 1.279; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1677,6 +1677,19 @@ accessor once the argument fill has placed its operands
 `kgen.call`s of `__getitem__` and `__setitem__`, its compile-time index an
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
+
+Schema 1.279 marks each value's lifetime in a stack allocation with an
+op, as upstream's `LowerLIT` does: `pop.stack_alloc.lifetime.start {
+values: [%rA, …] }` before a store defines the variable the allocations
+hold, and `pop.stack_alloc.lifetime.end { values: [%rA, …] }` after the
+point its value dies, each operand a `pop.stack_allocation` named once.
+`pop.stack_allocation` loses its `lifetimes` and `ends` counts, which the
+reader reads past in an older artifact, whose allocations then carry no
+markers: `inline_cost` prices each marker op over a priced allocation,
+one op whatever its operand count. The markers have the `ALLOCATES` and
+the new `FREES` effects, so no pass drops one as dead, and every pass
+that erases or splits an allocation erases or splits its markers. The
+package format moves to `mojito-package 353` (R3119).
 
 Schema 1.278 builds a construction of a type parameter, a pack element,
 or a type a parameter expression denotes (`T()`, `Ts[i]()`, `FT()`,
@@ -3595,7 +3608,8 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `ArrayRepeat` / `ArrayGet` / `ArrayReplace` | `array.repeat { dest, value }` / `array.get { dest, array, index }` / `array.replace { dest, array, value, index }` (schema 1.137): upstream's `pop.array.repeat`, the `!pop.array` of `dest`'s register type holding `value` in every element, `pop.array.get`, element `index` of `array`, and `pop.array.replace`, `array` with element `index` replaced by `value`; `index` is a closed `index` constant, or a template's `param(...)` constant elaboration closes and checks against the array's size; the element is trivially register-passable, and the verifier checks the value against it and a closed index against a known size |
 | `ArrayGep` | `array.gep { dest, array, index }` (schema 1.141): upstream's `pop.array.gep`, the `kgen_pointer` to element `index` (a `kgen_simd { dtype: int, width: 1 }` register, upstream's `!kgen.scalar<index>`) of the `pop_array` the `kgen_pointer` `array` addresses; it reads nothing and checks no bound, and the verifier checks the operand, index, and result types |
 | `GlobalConstant` | `pop.global_constant { dest, value }` (schema 1.269): upstream's `pop.global_constant`, the `kgen_pointer` to a read-only, program-wide copy of the closed constant `value` at the element type of `dest`'s pointer, which `stack-reuse` makes of an allocation that only ever holds a large array constant. The verifier checks that `dest` is a `kgen_pointer` |
-| `StackAllocation` | `pop.stack_allocation { dest, name: "<symbol>"?, lifetimes: N?, ends: N? }` (schema 1.262; `lifetimes` 1.272; `ends` 1.273): upstream's `pop.stack_allocation` of count 1, fresh storage for one value of the element type of `dest`'s `kgen_pointer`, holding no value until a store writes it and living until its frame returns; `name` is the source name of the variable it holds, `lifetimes` (1 when absent) how many values `CheckLifetimes` begins in it with a `lit.var.lifetime.start`, one per definition of the variable, and `ends` (`lifetimes` when absent) how many `lit.var.lifetime.end`s it places, one per point the variable's value dies. The verifier checks that `dest` is a `kgen_pointer` |
+| `StackAllocation` | `pop.stack_allocation { dest, name: "<symbol>"? }` (schema 1.262; `lifetimes` 1.272 and `ends` 1.273 through 1.278): upstream's `pop.stack_allocation` of count 1 with `markedLifetimes`, fresh storage for one value of the element type of `dest`'s `kgen_pointer`, holding no value until a store writes it and living until its frame returns; `name` is the source name of the variable it holds. The verifier checks that `dest` is a `kgen_pointer` |
+| `StackAllocLifetimeStart` / `StackAllocLifetimeEnd` | `pop.stack_alloc.lifetime.start { values: [%rA, …] }` / `pop.stack_alloc.lifetime.end { values: [%rA, …] }` (schema 1.279): upstream's lifetime markers over stack allocations, the point a value of the variable each allocation holds begins (before the store that defines it) and the point it dies; the verifier checks that each operand is a `pop.stack_allocation` and none repeats. They run nothing on the VM, and the native backend lowers them to nothing yet (R3143) |
 | `StructGep` | `kgen.struct.gep { dest, container, index: N }` (schema 1.262): upstream's `kgen.struct.gep`, the `kgen_pointer` to field `N` of the declared struct, `tuple`, or `SIMD` (its one `kgen_simd` field) the `kgen_pointer` `container` addresses, where a template's `N` may be a `ct_expr(...)` (schema 1.264) that elaboration closes to a decimal; it reads nothing, and the verifier checks the index and the result's element type |
 | `PopLoad` / `PopStore` | `pop.load { dest, pointer }` / `pop.store { value, pointer }` (schema 1.262): upstream's `pop.load` and `pop.store` through a `kgen_pointer`, the result or stored value typed as its element |
 | `VariantBitcast` / `VariantDiscrGep` | `pop.variant.bitcast { dest, variant, index }` / `pop.variant.discr_gep { dest, variant }` (schema 1.262): upstream's ops over a `kgen_pointer` to a `variant`, the `kgen_pointer` to alternative `index`'s payload (no tag check) or to the tag, a one-lane `ui32` `kgen_simd` at the variant layout's tag width; neither reads memory |

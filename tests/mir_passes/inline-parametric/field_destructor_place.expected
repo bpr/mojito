@@ -21,14 +21,18 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r4, name: k },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               pop.stack_allocation { dest: %r6, name: v },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               pop.stack_allocation { dest: %r7 },
               pop.load { dest: %r0, pointer: %r4 },
               pop.load { dest: %r1, pointer: %r6 },
               binary { op: add, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent },
-              pop.store { value: %r2, pointer: %r7 }
+              pop.stack_alloc.lifetime.start { values: [%r7] },
+              pop.store { value: %r2, pointer: %r7 },
+              pop.stack_alloc.lifetime.end { values: [%r7] }
             ],
             terminator: return { value: absent }
           }
@@ -56,6 +60,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r3, name: v },
+              pop.stack_alloc.lifetime.start { values: [%r3] },
               pop.store { value: %r2, pointer: %r3 },
               pop.load { dest: %r0, pointer: %r3 },
               kgen.struct.gep { dest: %r4, container: %r1, index: 0 },
@@ -117,6 +122,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r7, name: v },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r6, pointer: %r7 },
               pop.load { dest: %r1, pointer: %r7 },
               call { dest: %r2, func: "D.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [param_arg { name: present(k), value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_expr(param_decl_ref { owner: "S", slot: 0, name: k, type: meta_value(Int) }))], spread: absent },
@@ -185,10 +191,12 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r7, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r7] },
               pop.store { value: %r6, pointer: %r7 },
               pop.stack_allocation { dest: %r8, name: s },
               pop.load { dest: %r0, pointer: %r7 },
               call { dest: %r1, func: "S.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [param_arg { name: absent, value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_int(3))], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r1, pointer: %r8 },
               kgen.struct.gep { dest: %r9, container: %r8, index: 1 },
               pop.load { dest: %r2, pointer: %r9 },
@@ -200,7 +208,8 @@
               const { dest: %r14, value: int(3) },
               kgen.struct.gep { dest: %r18, container: %r17, index: 0 },
               pop.load { dest: %r15, pointer: %r18 },
-              call { dest: %r16, func: note, raises: absent, args: [%r14, %r15], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r16, func: note, raises: absent, args: [%r14, %r15], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r8] }
             ],
             terminator: return { value: present(%r2) }
           }
@@ -228,10 +237,12 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r16, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r16] },
               pop.store { value: %r15, pointer: %r16 },
               pop.stack_allocation { dest: %r17, name: s },
               pop.load { dest: %r0, pointer: %r16 },
               call { dest: %r1, func: "S.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [param_arg { name: absent, value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_int(2))], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r17] },
               pop.store { value: %r1, pointer: %r17 },
               const { dest: %r3, value: int_literal(1) },
               literal.materialize { dest: %r14, value: %r3, target: kgen_simd { dtype: int, width: 1 } },
@@ -258,7 +269,8 @@
               const { dest: %r30, value: int(2) },
               kgen.struct.gep { dest: %r34, container: %r33, index: 0 },
               pop.load { dest: %r31, pointer: %r34 },
-              call { dest: %r32, func: note, raises: absent, args: [%r30, %r31], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r32, func: note, raises: absent, args: [%r30, %r31], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r17] }
             ],
             terminator: return { value: present(%r8) }
           }

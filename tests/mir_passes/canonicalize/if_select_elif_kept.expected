@@ -22,8 +22,10 @@
             instructions: [
               const { dest: %r5, value: int(9) },
               pop.stack_allocation { dest: %r9, name: a },
+              pop.stack_alloc.lifetime.start { values: [%r9] },
               pop.store { value: %r8, pointer: %r9 },
               pop.stack_allocation { dest: %r11, name: b },
+              pop.stack_alloc.lifetime.start { values: [%r11] },
               pop.store { value: %r10, pointer: %r11 },
               pop.load { dest: %r0, pointer: %r6 },
               pop.load { dest: %r1, pointer: %r7 },

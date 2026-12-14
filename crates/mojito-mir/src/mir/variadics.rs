@@ -354,12 +354,10 @@ fn bind_value(
 ) -> (Reg, Option<VarId>) {
     let pointer = tables.fresh_register(reference);
     if tables.lowered() {
-        before.extend(crate::mir::spill_to_allocation(
-            value,
-            ty,
-            pointer,
-            &mut |ty| tables.fresh_register(ty),
-        ));
+        let (_, spill) = crate::mir::spill_to_allocation(value, ty, pointer, &mut |ty| {
+            tables.fresh_register(ty)
+        });
+        before.extend(spill);
         return (pointer, None);
     }
     let slot = tables.fresh_slot(name, ty.clone());

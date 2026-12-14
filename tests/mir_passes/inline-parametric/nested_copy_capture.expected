@@ -21,9 +21,11 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r4, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
               pop.store { value: %r3, pointer: %r4 },
               pop.stack_allocation { dest: %r5, name: "inc$x" },
               pop.load { dest: %r0, pointer: %r4 },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r0, pointer: %r5 },
               pointer.convert { dest: %r1, value: %r5 },
               pointer.convert { dest: %r12, value: %r1 },
@@ -32,7 +34,8 @@
               const { dest: %r8, value: int_literal(1) },
               literal.materialize { dest: %r11, value: %r8, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r9, fields: [%r11] },
-              binary { op: add, dest: %r10, a: %r6, b: %r9, resolved: absent, raises: absent }
+              binary { op: add, dest: %r10, a: %r6, b: %r9, resolved: absent, raises: absent },
+              pop.stack_alloc.lifetime.end { values: [%r5] }
             ],
             terminator: return { value: present(%r10) }
           }

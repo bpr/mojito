@@ -21,10 +21,13 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r6, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               pop.stack_allocation { dest: %r8, name: factor },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r7, pointer: %r8 },
               pop.stack_allocation { dest: %r10, name: offset },
+              pop.stack_alloc.lifetime.start { values: [%r10] },
               pop.store { value: %r9, pointer: %r10 },
               pop.load { dest: %r0, pointer: %r6 },
               pop.load { dest: %r1, pointer: %r8 },
@@ -58,15 +61,19 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r5, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r5] },
               pop.store { value: %r4, pointer: %r5 },
               pop.load { dest: %r0, pointer: %r5 },
               const { dest: %r2, value: int(2) },
               const { dest: %r3, value: int(0) },
               pop.stack_allocation { dest: %r12, name: x },
+              pop.stack_alloc.lifetime.start { values: [%r12] },
               pop.store { value: %r0, pointer: %r12 },
               pop.stack_allocation { dest: %r14, name: factor },
+              pop.stack_alloc.lifetime.start { values: [%r14] },
               pop.store { value: %r2, pointer: %r14 },
               pop.stack_allocation { dest: %r16, name: offset },
+              pop.stack_alloc.lifetime.start { values: [%r16] },
               pop.store { value: %r3, pointer: %r16 },
               pop.load { dest: %r6, pointer: %r12 },
               pop.load { dest: %r7, pointer: %r14 },
@@ -100,8 +107,10 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r6, name: a },
+              pop.stack_alloc.lifetime.start { values: [%r6] },
               pop.store { value: %r5, pointer: %r6 },
               pop.stack_allocation { dest: %r8, name: b },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
               pop.store { value: %r7, pointer: %r8 },
               pop.load { dest: %r0, pointer: %r8 },
               if { results: [], condition: %r0, then: [bb0 { instructions: [pop.load { dest: %r1, pointer: %r6 }], terminator: return { value: present(%r1) } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },
@@ -135,7 +144,7 @@
             instructions: [
               const { dest: %r1, value: float(3ff8000000000000) },
               const { dest: %r2, value: bool(true) },
-              loop { results: [%r0], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r9, name: a }, pop.store { value: %r1, pointer: %r9 }, pop.stack_allocation { dest: %r11, name: b }, pop.store { value: %r2, pointer: %r11 }, pop.load { dest: %r3, pointer: %r11 }, if { results: [], condition: %r3, then: [bb0 { instructions: [pop.load { dest: %r4, pointer: %r9 }], terminator: break { label: present(loop4294967295), values: [%r4] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }, const { dest: %r5, value: float_literal(0.0) }, literal.materialize { dest: %r7, value: %r5, target: kgen_simd { dtype: float64, width: 1 } }, struct.create { dest: %r6, fields: [%r7] }], terminator: break { label: present(loop4294967295), values: [%r6] } }] }
+              loop { results: [%r0], label: present(loop4294967295), operands: [], arguments: [], body: [bb0 { instructions: [pop.stack_allocation { dest: %r9, name: a }, pop.stack_alloc.lifetime.start { values: [%r9] }, pop.store { value: %r1, pointer: %r9 }, pop.stack_allocation { dest: %r11, name: b }, pop.stack_alloc.lifetime.start { values: [%r11] }, pop.store { value: %r2, pointer: %r11 }, pop.load { dest: %r3, pointer: %r11 }, if { results: [], condition: %r3, then: [bb0 { instructions: [pop.load { dest: %r4, pointer: %r9 }], terminator: break { label: present(loop4294967295), values: [%r4] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] }, const { dest: %r5, value: float_literal(0.0) }, literal.materialize { dest: %r7, value: %r5, target: kgen_simd { dtype: float64, width: 1 } }, struct.create { dest: %r6, fields: [%r7] }], terminator: break { label: present(loop4294967295), values: [%r6] } }] }
             ],
             terminator: return { value: present(%r0) }
           }

@@ -276,7 +276,10 @@ fn generic_allocations(function: &MirFunction) -> HashSet<u32> {
             MirInstr::PopStore { value, .. } => {
                 held.remove(&value.0);
             }
-            MirInstr::PopLoad { .. } | MirInstr::StackAllocation { .. } => {}
+            MirInstr::PopLoad { .. }
+            | MirInstr::StackAllocation { .. }
+            | MirInstr::StackAllocLifetimeStart { .. }
+            | MirInstr::StackAllocLifetimeEnd { .. } => {}
             _ => {
                 for read in crate::mir::instruction_read_regs_mut(&mut instruction.clone()) {
                     held.remove(&read.0);

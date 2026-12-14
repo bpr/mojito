@@ -331,6 +331,7 @@ fn inline_direct_call(
     let mut map: Vec<Reg> = (0..callee.n_regs).map(|reg| Reg(reg + base)).collect();
     let mut prologue = Vec::new();
     let mut out = None;
+    let mut stored = Vec::new();
     let mut addresses = Vec::new();
     for (bound, &entry) in bound.into_iter().zip(&callee.entry_regs) {
         let inlined = map[entry.0 as usize];
@@ -354,8 +355,9 @@ fn inline_direct_call(
                 prologue.push(MirInstr::StackAllocation {
                     dest: inlined,
                     name: None,
-                    lifetimes: 1,
-                    ends: 1,
+                });
+                prologue.push(MirInstr::StackAllocLifetimeStart {
+                    values: vec![inlined],
                 });
                 out = Some((inlined, entry_ty));
             }
@@ -373,9 +375,11 @@ fn inline_direct_call(
                 prologue.push(MirInstr::StackAllocation {
                     dest: inlined,
                     name: None,
-                    lifetimes: 1,
-                    ends: 1,
                 });
+                prologue.push(MirInstr::StackAllocLifetimeStart {
+                    values: vec![inlined],
+                });
+                stored.push(inlined);
                 let pointer = viewed_as(function, inlined, &entry_ty, &operand_ty, &mut prologue);
                 prologue.push(MirInstr::PopStore {
                     value: operand,
@@ -440,7 +444,12 @@ fn inline_direct_call(
         error_region,
     };
     block.instrs.append(&mut prologue);
-    let mut resumed = Vec::new();
+    // The value stored for a parameter the callee reads by address dies
+    // where the body resumes the caller.
+    let mut resumed: Vec<MirInstr> = (!stored.is_empty())
+        .then_some(MirInstr::StackAllocLifetimeEnd { values: stored })
+        .into_iter()
+        .collect();
     match (result, out) {
         (Returned::None, _) => resumed.push(MirInstr::Const {
             dest,
@@ -453,6 +462,9 @@ fn inline_direct_call(
             let result_ty = result_ty.unwrap_or_else(Ty::none);
             let pointer = viewed_as(function, allocation, &allocation_ty, &result_ty, &mut load);
             load.push(MirInstr::PopLoad { dest, pointer });
+            load.push(MirInstr::StackAllocLifetimeEnd {
+                values: vec![allocation],
+            });
             let edge = raises.as_ref().and_then(|raises| {
                 after.iter().position(
                     |instruction| matches!(instruction, MirInstr::If { cond, .. } if *cond == raises.flag),
@@ -505,14 +517,11 @@ fn inline_direct_call(
 /// `hlcf.continue`, weighed as the body it ends.
 ///
 /// An allocation left in the cleaned body is a variable whose address
-/// escapes, upstream's `lit.var.decl`, which costs beyond itself
-/// [`LIFETIME_START_COST`] for each lifetime start `CheckLifetimes` puts
-/// at a definition of the variable (`MirInstr::StackAllocation::lifetimes`),
-/// a reassignment included, but not an update in place through an
-/// inlined `mut self` method, and [`LIFETIME_END_COST`] for each end it
-/// puts where the variable's value dies (`ends`), once for every value
-/// reaching that point; a `try`'s and the function's error slot
-/// cost nothing ([`allocation_addresses`]). A call's
+/// escapes, upstream's `lit.var.decl`, and each of its lifetime markers
+/// costs [`LIFETIME_START_COST`] or [`LIFETIME_END_COST`], one op however
+/// many allocations it names; a `try`'s and the function's error slot
+/// and their markers cost nothing ([`allocation_addresses`],
+/// [`BodyFacts::priced`]). A call's
 /// `VariadicPack` costs [`VARIADIC_PACK_COST`], and
 /// [`PACK_ELEMENTS_COST`] more when it holds an element, beside its
 /// elements' references. Its `VariadicList` costs [`VARIADIC_LIST_COST`]
@@ -1274,16 +1283,20 @@ fn is_address(ty: &Ty) -> bool {
 /// of `after`, the instructions past the call, when each raise of `body`,
 /// the body inlined at the call, can take it in place, as upstream's
 /// inlined raise leaves its scope for the handler the call's error edge
-/// names: the `if` on the flag opens `after`, nothing else there or in
-/// `term`, the block's terminator, reads the flag, and the region leaves
-/// by its own raise alone, naming no `try` of `body`, whose tries would
-/// take it.
+/// names: the `if` on the flag opens `after`, past the lifetime markers
+/// that end or start allocations on both of the call's paths, which the
+/// region then opens with as well; nothing else there or in `term`, the
+/// block's terminator, reads the flag; and the region leaves by its own
+/// raise alone, naming no `try` of `body`, whose tries would take it.
 fn raised_in_place(
     after: &mut Vec<MirInstr>,
     term: &MirTerm,
     flag: Reg,
     body: &MirBlock,
 ) -> Option<MirBlock> {
+    let edge = after
+        .iter()
+        .position(|instruction| mojito_mir::mir::lifetime_marker_values(instruction).is_none())?;
     let Some(MirInstr::If {
         results,
         cond,
@@ -1291,7 +1304,7 @@ fn raised_in_place(
         elifs,
         orelse,
         ..
-    }) = after.first()
+    }) = after.get(edge)
     else {
         return None;
     };
@@ -1304,20 +1317,26 @@ fn raised_in_place(
         && matches!(&orelse.term, MirTerm::Yield(values) if values.is_empty())
         && matches!(then.term, MirTerm::TryRaise { .. } | MirTerm::ErrorReturn)
         && leaves_by_raise(then, &body_tries)
-        && !after[1..]
+        && !after[edge + 1..]
             .iter()
             .any(|instruction| instruction_reads(instruction, flag))
         && !terminator_regs(term).contains(&flag);
     if !placeable {
         return None;
     }
-    match after.remove(0) {
-        MirInstr::If { then, .. } => Some(*then),
+    let mut markers = after[..edge].to_vec();
+    match after.remove(edge) {
+        MirInstr::If { mut then, .. } => {
+            markers.append(&mut then.instrs);
+            then.instrs = markers;
+            Some(*then)
+        }
         _ => None,
     }
 }
 
-/// Remove the allocation defining `slot` from `block` and its regions.
+/// Remove the allocation defining `slot` from `block` and its regions,
+/// and every lifetime marker's mention of it.
 fn remove_allocation(block: &mut MirBlock, slot: Reg) {
     block.instrs.retain(
         |instruction| !matches!(instruction, MirInstr::StackAllocation { dest, .. } if *dest == slot),
@@ -1327,6 +1346,7 @@ fn remove_allocation(block: &mut MirBlock, slot: Reg) {
             remove_allocation(region, slot);
         }
     }
+    mojito_mir::mir::erase_lifetime_markers(block, &|value| value == slot);
 }
 
 /// Renumber every register of `block` and its regions by `map`, indexed by
@@ -1384,14 +1404,13 @@ fn block_cost(
                     0
                 }
                 MirInstr::StackAllocation { dest, .. } if facts.untouched.contains(&dest.0) => 0,
-                MirInstr::StackAllocation {
-                    dest,
-                    lifetimes,
-                    ends,
-                    ..
-                } if facts.allocations.contains(&dest.0) => {
-                    1 + LIFETIME_START_COST * *lifetimes as usize
-                        + LIFETIME_END_COST * *ends as usize
+                MirInstr::StackAllocation { dest, .. } if facts.allocations.contains(&dest.0) => 1,
+                MirInstr::StackAllocLifetimeStart { values } => {
+                    LIFETIME_START_COST
+                        * usize::from(values.iter().any(|value| facts.priced(*value)))
+                }
+                MirInstr::StackAllocLifetimeEnd { values } => {
+                    LIFETIME_END_COST * usize::from(values.iter().any(|value| facts.priced(*value)))
                 }
                 MirInstr::StackAllocation { dest, .. } if Some(*dest) == error_slot => 0,
                 MirInstr::PopLoad { pointer, .. } | MirInstr::PopStore { pointer, .. }
@@ -1709,6 +1728,18 @@ struct BodyFacts {
     /// splice built, and the addresses into each, which upstream's splice
     /// does not hold ([`register_results`]).
     register_results: BTreeSet<u32>,
+}
+
+impl BodyFacts {
+    /// Whether the allocation `value` is priced with its lifetime
+    /// markers: a variable whose address escapes, which upstream declares
+    /// by `lit.var.decl`, but no error slot, empty list, untouched slot,
+    /// or register-passable initializer result.
+    fn priced(&self, value: Reg) -> bool {
+        self.allocations.contains(&value.0)
+            && !self.untouched.contains(&value.0)
+            && !self.register_results.contains(&value.0)
+    }
 }
 
 /// What [`inline_cost`] reads of `callee`'s body, `elaborated` or not and
@@ -2046,7 +2077,9 @@ fn untouched_slots(callee: &MirFunction, facts: &mut BodyFacts) {
         .collect();
     pointer_traffic(&callee.body, &mut aliases, &mut |instruction, reg, root| {
         let whole = match instruction {
-            MirInstr::PopLoad { .. } => true,
+            MirInstr::PopLoad { .. }
+            | MirInstr::StackAllocLifetimeStart { .. }
+            | MirInstr::StackAllocLifetimeEnd { .. } => true,
             MirInstr::PopStore { pointer, .. } => *pointer == reg,
             _ => false,
         };
@@ -2260,6 +2293,8 @@ fn result_uses(block: &MirBlock, roots: &mut HashMap<u32, u32>, escaped: &mut BT
                     MirInstr::PopLoad { pointer, .. } | MirInstr::PopStore { pointer, .. } => {
                         *pointer == reg
                     }
+                    MirInstr::StackAllocLifetimeStart { .. }
+                    | MirInstr::StackAllocLifetimeEnd { .. } => true,
                     _ => false,
                 };
                 if !through {

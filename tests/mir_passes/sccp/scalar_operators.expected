@@ -177,7 +177,9 @@
               const { dest: %r4, value: value(ct_uint(0)) },
               pop.stack_allocation { dest: %r10, name: a },
               const { dest: %r0, value: int_literal(7) },
+              pop.stack_alloc.lifetime.start { values: [%r10] },
               pop.store { value: %r1, pointer: %r10 },
+              pop.stack_alloc.lifetime.end { values: [%r10] },
               const { dest: %r3, value: int_literal(0) },
               const { dest: %r2, value: int_literal(7) },
               binary { op: floor_div, dest: %r5, a: %r1, b: %r4, resolved: absent, raises: absent }
@@ -213,7 +215,9 @@
               const { dest: %r5, value: value(ct_uint(18446744073709551615)) },
               pop.stack_allocation { dest: %r10, name: a },
               const { dest: %r0, value: int_literal(7) },
+              pop.stack_alloc.lifetime.start { values: [%r10] },
               pop.store { value: %r1, pointer: %r10 },
+              pop.stack_alloc.lifetime.end { values: [%r10] },
               const { dest: %r3, value: int_literal(8) },
               const { dest: %r2, value: int_literal(7) }
             ],

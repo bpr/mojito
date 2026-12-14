@@ -531,6 +531,8 @@ pub(super) fn interior_reference_uses(
         | MirInstr::ArrayReplace { .. }
         | MirInstr::ArrayGep { .. }
         | MirInstr::StackAllocation { .. }
+        | MirInstr::StackAllocLifetimeStart { .. }
+        | MirInstr::StackAllocLifetimeEnd { .. }
         | MirInstr::StructGep { .. }
         | MirInstr::PopLoad { .. }
         | MirInstr::PopStore { .. }

@@ -425,10 +425,22 @@ impl<'a> Specializer<'a> {
                 })
                 .into();
                 let name = format!("$copied_r{}", operand.0);
-                out.extend(
-                    self.spill_operand(function, operand, (ty, handle), name)
-                        .unwrap_or_default(),
-                );
+                let spill = self
+                    .spill_operand(function, operand, (ty, handle), name)
+                    .unwrap_or_default();
+                // The copy reads the spilled value last.
+                let end = spill.iter().find_map(|spilled| match spilled {
+                    MirInstr::StackAllocation { dest, .. } => {
+                        Some(MirInstr::StackAllocLifetimeEnd {
+                            values: vec![*dest],
+                        })
+                    }
+                    _ => None,
+                });
+                out.extend(spill);
+                out.push(instruction);
+                out.extend(end);
+                continue;
             }
             out.push(instruction);
         }
@@ -456,12 +468,11 @@ impl<'a> Specializer<'a> {
         let reference = mojito_mir::mir::fresh_register(function, handle, span.as_ref());
         if self.lowered_body {
             let value = std::mem::replace(operand, reference);
-            return Some(
+            let (_, spill) =
                 mojito_mir::mir::spill_to_allocation(value, &ty, reference, &mut |ty| {
                     mojito_mir::mir::fresh_register(function, ty, span.as_ref())
-                })
-                .into(),
-            );
+                });
+            return Some(spill.into());
         }
         let slot = VarId::try_from(function.n_vars).ok()?;
         let value = std::mem::replace(operand, reference);
@@ -5442,10 +5453,16 @@ fn erase_unread_generic_allocations(function: &mut MirFunction) -> bool {
     }
     let mut reads = vec![0; function.n_regs as usize];
     mojito_mir::mir::count_register_reads(&mut function.body, &mut reads);
+    // A store into one or a lifetime marker of it reads nothing of it.
     let mut stores = HashMap::new();
     for instruction in mojito_mir::mir::nested_instructions(&function.body) {
-        if let MirInstr::PopStore { pointer, .. } = instruction
-            && generic.contains(&pointer.0)
+        let written = match instruction {
+            MirInstr::PopStore { pointer, .. } => std::slice::from_ref(pointer),
+            _ => mojito_mir::mir::lifetime_marker_values(instruction).unwrap_or(&[]),
+        };
+        for pointer in written
+            .iter()
+            .filter(|pointer| generic.contains(&pointer.0))
         {
             *stores.entry(pointer.0).or_insert(0) += 1;
         }
@@ -5465,9 +5482,11 @@ fn erase_unread_generic_allocations(function: &mut MirFunction) -> bool {
     true
 }
 
-/// Remove each definition of one of `allocations` in `block`, and each
-/// store into one, its regions included.
+/// Remove each definition of one of `allocations` in `block`, each store
+/// into one, and each lifetime marker's mention of one, its regions
+/// included.
 fn erase_allocation_mentions(block: &mut MirBlock, allocations: &HashSet<u32>) {
+    mojito_mir::mir::erase_lifetime_markers(block, &|value| allocations.contains(&value.0));
     block.instrs.retain(|instruction| match instruction {
         MirInstr::StackAllocation { dest, .. }
         | MirInstr::Const {

@@ -21,6 +21,7 @@
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r31, name: "a._mlir_value" },
+              pop.stack_alloc.lifetime.start { values: [%r31] },
               field.get { dest: %r36, base: %r20, field: _mlir_value },
               pop.store { value: %r36, pointer: %r31 },
               pop.stack_allocation { dest: %r47, name: "s.start.x._mlir_value" },
@@ -41,6 +42,7 @@
               struct.create { dest: %r7, fields: [%r19] },
               call { dest: %r8, func: "Pt.__init__", raises: absent, args: [%r5, %r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               call { dest: %r9, func: "Seg.__init__", raises: absent, args: [%r3, %r8], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.start { values: [%r47, %r40, %r41, %r49] },
               field.get { dest: %r37, base: %r9, field: start },
               field.get { dest: %r43, base: %r37, field: x },
               field.get { dest: %r52, base: %r43, field: _mlir_value },
@@ -64,6 +66,7 @@
               struct.create { dest: %r14, fields: [%r48] },
               pop.load { dest: %r51, pointer: %r49 },
               struct.create { dest: %r15, fields: [%r51] },
+              pop.stack_alloc.lifetime.end { values: [%r47, %r40, %r41, %r49] },
               binary { op: add, dest: %r16, a: %r14, b: %r15, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r16) }
