@@ -448,7 +448,9 @@ pub(super) fn instantiate_checked_type(
                     context
                         .replace(index, &bindings)
                         .and_then(|index| context.fold(&index))
-                        .and_then(|index| context.select(elements, &index))
+                        .and_then(|index| {
+                            context.select_as(elements, &index, dependent.expr().meta())
+                        })
                 }
                 None => context.replace(dependent.expr(), &bindings),
             }

@@ -63,7 +63,7 @@ impl Decoder {
                     {
                         return Some(TyKind::Dependent(DependentType::Parameter(expr)).into());
                     }
-                    if *expr.meta() != MetaTy::Type {
+                    if !expr.meta().is_type() {
                         self.error(
                             value.span,
                             format!(
@@ -1143,6 +1143,12 @@ impl Decoder {
                 }
             },
             ValueKind::Record(tag, fields) => match tag.as_str() {
+                "param_type_shape" => {
+                    let shape = self.req(value, fields, "shape", Self::ty)?;
+                    let meta = self.req(value, fields, "type", Self::meta_ty)?;
+                    self.unknown(fields, &["shape", "type"]);
+                    Some(self.context.type_shape_as(shape, &meta))
+                }
                 "param_constant" => {
                     let constant = self.req(value, fields, "value", Self::ct_value)?;
                     let meta = self.req(value, fields, "type", Self::meta_ty)?;
@@ -1228,8 +1234,9 @@ impl Decoder {
                 "param_select" => {
                     let elements = self.req(value, fields, "elements", |d, v| Some(d.types(v)))?;
                     let index = self.req(value, fields, "index", Self::param_expr)?;
-                    self.unknown(fields, &["elements", "index"]);
-                    let built = self.context.select(elements, &index);
+                    let meta = self.optional_meta(fields).ok()?.unwrap_or(MetaTy::Type);
+                    self.unknown(fields, &["elements", "index", "type"]);
+                    let built = self.context.select_as(elements, &index, &meta);
                     self.built(value, built)
                 }
                 "param_pack_query" => {
@@ -1241,8 +1248,9 @@ impl Decoder {
                 "param_list_get" => {
                     let list = self.req(value, fields, "list", Self::param_expr)?;
                     let index = self.req(value, fields, "index", Self::param_expr)?;
-                    self.unknown(fields, &["list", "index"]);
-                    let built = self.context.list_get(&list, &index);
+                    let meta = self.optional_meta(fields).ok()?;
+                    self.unknown(fields, &["list", "index", "type"]);
+                    let built = self.context.list_get_as(&list, &index, meta.as_ref());
                     self.built(value, built)
                 }
                 "param_list_tabulate" => {
@@ -1452,11 +1460,21 @@ impl Decoder {
         }
     }
 
+    /// A record's optional `type` field: `Ok(None)` when it is absent, and
+    /// an error (already reported) when it is present and does not decode.
+    fn optional_meta(&mut self, fields: &[Field]) -> Result<Option<MetaTy>, ()> {
+        match self.field(fields, "type") {
+            Ok(found) => self.meta_ty(found).map(Some).ok_or(()),
+            Err(()) => Ok(None),
+        }
+    }
+
     fn meta_ty(&mut self, value: &Value) -> Option<MetaTy> {
         match &value.kind {
             ValueKind::Atom(atom) if atom == "meta_type" => Some(MetaTy::Type),
             ValueKind::Positional(tag, inner) => match tag.as_str() {
                 "meta_value" => self.ty(inner).map(MetaTy::value),
+                "meta_trait" => self.ty(inner).map(MetaTy::Trait),
                 "meta_tuple" => self.meta_tys(inner).map(MetaTy::Tuple),
                 "meta_list" => self.meta_tys(inner).map(MetaTy::List),
                 "meta_set" => self.meta_tys(inner).map(MetaTy::Set),

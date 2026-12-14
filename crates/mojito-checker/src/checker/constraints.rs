@@ -1343,10 +1343,10 @@ impl Checker {
     /// builder: `None` when it builds to a value. A type records what it
     /// denotes at its span (a type operand's fact, its bracket attributes).
     pub(super) fn type_operand_expression(&self, expr: &Expr) -> Result<Option<Ty>, TypeError> {
-        if *self
+        if !self
             .evaluating(|| self.build_ct(expr, Recording::Silent))?
             .meta()
-            != MetaTy::Type
+            .is_type()
         {
             return Ok(None);
         }
@@ -1361,6 +1361,19 @@ impl Checker {
     /// records once the type is accepted.
     pub(super) fn denoted_type(&self, expr: &Expr, context: &str) -> Result<Ty, TypeError> {
         self.denotation(expr)?.ok_or_else(|| not_a_type(context))
+    }
+
+    /// [`Self::denoted_type`] with the type's own type as built: a type
+    /// selected from a list typed `KGENParamList[Trait]` is a value of that
+    /// trait ([`MetaTy::Trait`]), which [`DependentType::resolve`] forgets
+    /// once the selection folds; any other type is a plain [`MetaTy::Type`].
+    pub(super) fn denoted_typed_type(
+        &self,
+        expr: &Expr,
+        context: &str,
+    ) -> Result<(Ty, MetaTy), TypeError> {
+        self.typed_denotation(expr)?
+            .ok_or_else(|| not_a_type(context))
     }
 
     /// The type an annotation expression `expr` denotes
@@ -1408,7 +1421,7 @@ impl Checker {
         self.may_denote_type(expr)
             && self.evaluating(|| {
                 self.build_ct(expr, Recording::Silent)
-                    .is_ok_and(|built| *built.meta() == MetaTy::Type)
+                    .is_ok_and(|built| built.meta().is_type())
             })
     }
 
@@ -3762,14 +3775,28 @@ impl Checker {
     /// member the type lacks, or an alias left holed, answers as
     /// [`Self::denoted_type`] reports it.
     fn denotation(&self, expr: &Expr) -> Result<Option<Ty>, TypeError> {
+        Ok(self.typed_denotation(expr)?.map(|(ty, _)| ty))
+    }
+
+    /// [`Self::denotation`] with the built type's meta-type.
+    fn typed_denotation(&self, expr: &Expr) -> Result<Option<(Ty, MetaTy)>, TypeError> {
         let built = self
             .evaluating(|| self.build_ct(expr, Recording::Silent))
             .map_err(|error| self.missing_type_member(expr).unwrap_or(error))?;
-        if *built.meta() == MetaTy::Type {
-            return Ok(Some(mojito_types::types::DependentType::resolve(built)));
+        if built.meta().is_type() {
+            let ty = mojito_types::types::DependentType::resolve(built.clone());
+            // A shape over a residual selection (a local alias of one) is
+            // typed as the selection is.
+            let meta = match ty.kind() {
+                TyKind::Dependent(dependent) if dependent.expr().meta().is_type() => {
+                    dependent.expr().meta().clone()
+                }
+                _ => built.meta().clone(),
+            };
+            return Ok(Some((ty, meta)));
         }
         if let Some(ty) = self.holed_alias_type(expr)? {
-            return Ok(Some(ty));
+            return Ok(Some((ty, MetaTy::Type)));
         }
         self.missing_type_member(expr).map_or(Ok(None), Err)
     }
@@ -3944,11 +3971,11 @@ impl Checker {
         let receiver = |object: &Expr| self.typelist_receiver(object).transpose();
         match &expr.kind {
             ExprKind::Index { object, index } => {
-                let receiver = match receiver(object)? {
-                    Ok(TypeListReceiver::Pack(_)) => return None,
+                let receiver = match self.typed_typelist_receiver(object).transpose()? {
+                    Ok((TypeListReceiver::Pack(_), _)) => return None,
                     receiver => receiver,
                 };
-                Some(receiver.and_then(|receiver| {
+                Some(receiver.and_then(|(receiver, element)| {
                     let list = self.receiver_list(receiver)?;
                     let _lifting = self.lifting_position();
                     let index =
@@ -3968,7 +3995,7 @@ impl Checker {
                         _ => index,
                     };
                     self.param_context
-                        .list_get(&list, &index)
+                        .list_get_as(&list, &index, Some(&element))
                         .map_err(param_error)
                 }))
             }
@@ -4178,8 +4205,18 @@ impl Checker {
                         context: "the index of '#kgen.param_list.get'".to_string(),
                     });
                 }
-                let element = self.bracket_operand(element, recording)?;
-                let element = MetaTy::value(mojito_types::types::DependentType::resolve(element));
+                let element = mojito_types::types::DependentType::resolve(
+                    self.bracket_operand(element, recording)?,
+                );
+                // The result is typed by a closed `: +Trait` operand, so a
+                // selected type meets that trait and nothing beyond it. A
+                // trait still a binder (`+Self.Trait` inside `TypeList`,
+                // which every pack element applies) types the element by its
+                // pack's declaration instead, read by `opaque_element`.
+                let selected = matches!(element.kind(), TyKind::Trait(_))
+                    .then(|| MetaTy::trait_typed(element.clone()))
+                    .flatten();
+                let element = MetaTy::value(element);
                 if list.meta() != &MetaTy::ParamList(Box::new(element.clone())) {
                     return Err(TypeError::TypeMismatch {
                         expected: format!("an element of {}", list.meta()),
@@ -4189,7 +4226,7 @@ impl Checker {
                 }
                 context
                     .int_of_index(&index)
-                    .and_then(|index| context.list_get(&list, &index))
+                    .and_then(|index| context.list_get_as(&list, &index, selected.as_ref()))
                     .map_err(param_error)
             }
             ("#kgen.param.expr<data_to_str,{},{}>:!kgen.string", [string, rest]) => {
@@ -4315,7 +4352,7 @@ impl Checker {
             ("#kgen.param.identical<{},{}>:!kgen.scalar<bool>", [left, right]) => {
                 let left = self.bracket_operand(left, recording)?;
                 let right = self.bracket_operand(right, recording)?;
-                if left.meta() != right.meta() {
+                if left.meta().erased() != right.meta().erased() {
                     return Err(TypeError::TypeMismatch {
                         expected: left.meta().to_string(),
                         found: right.meta().to_string(),
@@ -4524,7 +4561,7 @@ impl Checker {
         recording: Recording,
     ) -> Result<ParamExpr, TypeError> {
         let ty = self.bracket_operand(ty, recording)?;
-        if *ty.meta() != MetaTy::Type {
+        if !ty.meta().is_type() {
             return Err(TypeError::TypeMismatch {
                 expected: "a type".to_string(),
                 found: ty.meta().to_string(),
@@ -4544,8 +4581,7 @@ impl Checker {
         recording: Recording,
     ) -> Result<ParamExpr, TypeError> {
         let list = self.bracket_operand(list, recording)?;
-        let types =
-            |meta: &MetaTy| matches!(meta, MetaTy::ParamList(element) if **element == MetaTy::Type);
+        let types = |meta: &MetaTy| matches!(meta, MetaTy::ParamList(element) if element.is_type());
         if !types(list.meta()) {
             return Err(TypeError::TypeMismatch {
                 expected: "a parameter list of types".to_string(),
@@ -5656,19 +5692,29 @@ impl Checker {
     /// The list a spread's operand denotes (`Ts.reverse()` in
     /// `Tuple[*Ts.reverse()]`), or `None` when it is no type list.
     pub(super) fn type_list_operand(&self, operand: &Expr) -> Result<Option<ParamExpr>, TypeError> {
-        self.typelist_receiver(operand)?
-            .map(|receiver| self.receiver_list(receiver))
+        Ok(self.typed_type_list_operand(operand)?.map(|(list, _)| list))
+    }
+
+    /// [`Self::type_list_operand`] with the meta-type of its elements
+    /// ([`Self::typed_typelist_receiver`]).
+    fn typed_type_list_operand(
+        &self,
+        operand: &Expr,
+    ) -> Result<Option<(ParamExpr, MetaTy)>, TypeError> {
+        self.typed_typelist_receiver(operand)?
+            .map(|(receiver, element)| Ok((self.receiver_list(receiver)?, element)))
             .transpose()
     }
 
-    /// The list a `_concat` operand denotes: the `.values` of a type list,
-    /// or the element types a specialization wrote in a bound pack's place.
-    fn type_list_values(&self, values: &Expr) -> Result<ParamExpr, TypeError> {
+    /// The list a `_concat` operand denotes, with its elements' meta-type:
+    /// the `.values` of a type list, or the element types a specialization
+    /// wrote in a bound pack's place.
+    fn type_list_values(&self, values: &Expr) -> Result<(ParamExpr, MetaTy), TypeError> {
         let operand = match &values.kind {
             ExprKind::Member { object, field } if field == "values" => object,
             _ => values,
         };
-        self.type_list_operand(operand)?.ok_or_else(|| {
+        self.typed_type_list_operand(operand)?.ok_or_else(|| {
             TypeError::Unsupported("TypeList._concat takes the '.values' of type lists".to_string())
         })
     }
@@ -5684,25 +5730,49 @@ impl Checker {
         &self,
         expr: &Expr,
     ) -> Result<Option<TypeListReceiver>, TypeError> {
+        Ok(self
+            .typed_typelist_receiver(expr)?
+            .map(|(receiver, _)| receiver))
+    }
+
+    /// [`Self::typelist_receiver`] with the meta-type of the elements the
+    /// receiver reads: its `TypeList` type's `Trait` argument
+    /// ([`MetaTy::Trait`]), a pack's declared trait, a reversal's operand's,
+    /// and a concatenation's when its parts share one, as upstream infers
+    /// one `Trait` for `_concat`; otherwise a plain type.
+    pub(super) fn typed_typelist_receiver(
+        &self,
+        expr: &Expr,
+    ) -> Result<Option<(TypeListReceiver, MetaTy)>, TypeError> {
         let is_enclosing_pack = |name: &str| {
             self.enclosing_type_params
                 .iter()
                 .any(|parameter| parameter.name.strip_prefix('*') == Some(name))
         };
-        let derived = |list: Result<ParamExpr, mojito_types::param_expr::ParamError>| {
-            list.map(|list| Some(type_list_receiver(list)))
+        let derived = |list: Result<ParamExpr, mojito_types::param_expr::ParamError>,
+                       element: MetaTy| {
+            list.map(|list| Some((type_list_receiver(list), element)))
                 .map_err(param_error)
+        };
+        let pack = |reference: ParamRef| {
+            let element = self
+                .pack_reference(&reference.name)
+                .and_then(|pack| self.type_pack_trait(&pack))
+                .map_or(MetaTy::Type, |trait_value| {
+                    self.trait_argument_meta(&trait_value)
+                });
+            (TypeListReceiver::Pack(reference), element)
         };
         match &expr.kind {
             ExprKind::Identifier(name) if !is_enclosing_pack(name) => {
                 match self.local_comptime_value(name) {
-                    Some(bound) => self.typelist_receiver(bound),
+                    Some(bound) => self.typed_typelist_receiver(bound),
                     None => Ok(None),
                 }
             }
             // A value pack's list is a `ParameterList`, never a `TypeList`.
             ExprKind::Identifier(name) if self.value_pack_in_scope(name).is_some() => Ok(None),
-            ExprKind::Identifier(name) => Ok(Some(TypeListReceiver::Pack(ParamRef {
+            ExprKind::Identifier(name) => Ok(Some(pack(ParamRef {
                 id: self
                     .binder_in_scope(name)
                     .ok_or_else(|| self.unresolved_head(name))?,
@@ -5714,15 +5784,17 @@ impl Checker {
                 .iter()
                 .map(|element| self.comptime_type_operand(element).ok().flatten())
                 .collect::<Option<Vec<_>>>()
-                .map(TypeListReceiver::Concrete)),
+                .map(|types| (TypeListReceiver::Concrete(types), MetaTy::Type))),
             ExprKind::MethodCall {
                 object,
                 method,
                 args,
                 kwargs,
             } if method == "reverse" && args.is_empty() && kwargs.is_empty() => {
-                match self.type_list_operand(object)? {
-                    Some(list) => derived(self.param_context.list_reverse(&list)),
+                match self.typed_type_list_operand(object)? {
+                    Some((list, element)) => {
+                        derived(self.param_context.list_reverse(&list), element)
+                    }
                     None => Ok(None),
                 }
             }
@@ -5737,7 +5809,7 @@ impl Checker {
                     if field == "_concat"
                         && matches!(&object.kind, ExprKind::Identifier(name) if name == LangItem::TypeList.linked())) =>
             {
-                let lists = param_args
+                let (lists, elements): (Vec<_>, Vec<_>) = param_args
                     .iter()
                     .map(|argument| match argument {
                         mojito_ast::ast::ParamArg::Value(values) => self.type_list_values(values),
@@ -5745,12 +5817,19 @@ impl Checker {
                             "TypeList._concat takes the '.values' of type lists".to_string(),
                         )),
                     })
-                    .collect::<Result<Vec<_>, _>>()?;
-                derived(self.param_context.list_concat(&lists))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .unzip();
+                let element = match elements.split_first() {
+                    Some((first, rest)) if rest.iter().all(|element| element == first) => {
+                        first.clone()
+                    }
+                    _ => MetaTy::Type,
+                };
+                derived(self.param_context.list_concat(&lists), element)
             }
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {
-                Ok(is_enclosing_pack(field)
-                    .then(|| TypeListReceiver::Pack(self.self_binder(field))))
+                Ok(is_enclosing_pack(field).then(|| pack(self.self_binder(field))))
             }
             ExprKind::Call {
                 name,
@@ -5760,7 +5839,10 @@ impl Checker {
             } if name == LangItem::TypeList.linked() && args.is_empty() && kwargs.is_empty() => {
                 let (ty, _) = self.applied_type(name, param_args)?;
                 self.type_list_construction(&ty).map_or(Ok(None), |values| {
-                    derived(argument_binding(&self.param_context, &values))
+                    derived(
+                        argument_binding(&self.param_context, &values),
+                        self.type_list_trait(&ty),
+                    )
                 })
             }
             // A construction through a member alias (`TypeList.of[Trait=
@@ -5790,7 +5872,10 @@ impl Checker {
                 }
                 let ty = self.member_type(object, member, param_args)?;
                 self.type_list_construction(&ty).map_or(Ok(None), |values| {
-                    derived(argument_binding(&self.param_context, &values))
+                    derived(
+                        argument_binding(&self.param_context, &values),
+                        self.type_list_trait(&ty),
+                    )
                 })
             }
             _ => Ok(None),
@@ -7486,6 +7571,37 @@ impl Checker {
         Ok(())
     }
 
+    /// The meta-type of the elements a `TypeList` application `ty` reads:
+    /// a type of its closed `Trait` argument ([`MetaTy::Trait`]), as
+    /// upstream types `__getitem_param__` `+Self.Trait`, and a plain type
+    /// while that argument is open.
+    fn type_list_trait(&self, ty: &Ty) -> MetaTy {
+        ty.kind()
+            .as_non_pointer_struct()
+            .filter(|(name, _)| *name == LangItem::TypeList.linked())
+            .and_then(|(name, arguments)| {
+                let slot = self
+                    .structs
+                    .get(name)?
+                    .decls()
+                    .iter()
+                    .position(|decl| decl.name() == "Trait")?;
+                arguments.get(slot)
+            })
+            .map_or(MetaTy::Type, |argument| self.trait_argument_meta(argument))
+    }
+
+    /// The meta-type of a type of the trait `argument` binds: the
+    /// composition a closed trait value holds, and a plain type otherwise.
+    fn trait_argument_meta(&self, argument: &TyArg) -> MetaTy {
+        match argument.as_value() {
+            Some(CtValue::Trait(set)) => {
+                MetaTy::Trait(TyKind::Trait(self.canonical_trait_set(set)).into())
+            }
+            _ => MetaTy::Type,
+        }
+    }
+
     /// The raw list a construction of `ty` binds when `ty` is a
     /// `TypeList` application: the argument at its `values` parameter.
     fn type_list_construction(&self, ty: &Ty) -> Option<TyArg> {
@@ -7527,7 +7643,7 @@ impl Checker {
         };
         let builds_value = |operand: &Expr| {
             self.build_ct(operand, Recording::Silent)
-                .is_ok_and(|built| *built.meta() != MetaTy::Type)
+                .is_ok_and(|built| !built.meta().is_type())
         };
         let left_value = builds_value(left);
         let (left, right) = (

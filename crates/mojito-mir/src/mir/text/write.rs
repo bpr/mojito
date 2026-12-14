@@ -2952,19 +2952,25 @@ fn param_expr(value: &ParamExpr) -> String {
                 ("subject", param_expr(subject)),
             ],
         ),
+        // A selected type keeps the trait that types it.
+        ParamKind::TypeShape(ty) if value.meta().type_traits().is_some() => {
+            record("param_type_shape", &[("shape", ty_value(ty)), meta])
+        }
         ParamKind::TypeShape(ty) => positional("param_type_shape", &ty_value(ty)),
         ParamKind::Origin(value) => record("param_origin", &[("origin", origin(value)), meta]),
-        ParamKind::Select { elements, index } => record(
-            "param_select",
-            &[
+        ParamKind::Select { elements, index } => {
+            let mut fields = vec![
                 ("elements", list(elements.iter().map(ty_value))),
                 ("index", param_expr(index)),
-            ],
-        ),
-        ParamKind::ListGet { list, index } => record(
-            "param_list_get",
-            &[("list", param_expr(list)), ("index", param_expr(index))],
-        ),
+            ];
+            fields.extend(value.meta().type_traits().map(|_| meta.clone()));
+            record("param_select", &fields)
+        }
+        ParamKind::ListGet { list, index } => {
+            let mut fields = vec![("list", param_expr(list)), ("index", param_expr(index))];
+            fields.extend(value.meta().type_traits().map(|_| meta.clone()));
+            record("param_list_get", &fields)
+        }
         ParamKind::Field { base, name } => record(
             "param_field",
             &[("base", param_expr(base)), ("name", symbol(name)), meta],
@@ -3079,6 +3085,7 @@ fn meta_ty(meta: &MetaTy) -> String {
     match meta {
         MetaTy::Value(ty) => positional("meta_value", &ty_value(ty)),
         MetaTy::Type => "meta_type".into(),
+        MetaTy::Trait(ty) => positional("meta_trait", &ty_value(ty)),
         MetaTy::Tuple(elements) => positional("meta_tuple", &metas(elements)),
         MetaTy::List(elements) => positional("meta_list", &metas(elements)),
         MetaTy::Set(elements) => positional("meta_set", &metas(elements)),

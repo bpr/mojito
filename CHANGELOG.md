@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A type selected from a type list whose `Trait` is closed
+  (`TypeList[Trait=AnyType, L]()[i]`, an `enum` payload projection) forgot
+  the trait: a `rebind`-shaped overload pair found no match or picked the
+  by-value candidate, an `AnyType` binder rejected the selection, and a
+  `TrivialRegisterPassable` binder accepted a homogeneous or constant-index
+  selection the pin rejects. The selection is now typed by the list's
+  trait through every fold, as upstream types `__getitem_param__`
+  `+Self.Trait`, and an explicit argument is judged by that trait (R3134).
+
 - A rebind of one reference to another whose referents differ only in a
   `mut=` argument, which the body of upstream's `ref` overload of `rebind`
   spells, failed the instance ("rebind input type 'ref[…] V$mono$Vtrue'

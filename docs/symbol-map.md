@@ -1512,8 +1512,20 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `.__getitem_param__[i]` spelling's own path; as a member body it
   reaches that arm through the type attempt every parameterized body takes
   (`constraints.rs:lower_parameterized_member`, `body_type`), and as a
-  bracket argument the builder reads it (`denoted_type`). `opaque_element` is the element's
-  bounded `TyKind::Param` view and `restore_pack_elements` the way back,
+  bracket argument the builder reads it (`denoted_type`). A selection from
+  a list whose `Trait` is closed is typed `MetaTy::Trait` (`mojito-types`
+  `param_expr.rs`: `MetaTy::Trait`, `MetaTy::trait_typed`, `is_type`,
+  `erased`, `type_traits`; built by `ParamContext::select_as`,
+  `list_get_as`, `type_shape_as`): the `#kgen.param_list.get` arm of
+  `mlir_bracket_attribute`, `type_list_read` over
+  `Checker::typed_typelist_receiver` (its `Trait` argument,
+  `type_list_trait`), and `infer_enum_payload_projection` produce it, MIR
+  text spells it `meta_trait`, and the dialect imports it as `lit.trait`.
+  `denoted_typed_type` / `typed_denotation` keep it for
+  `resolve_param_arg`, which judges such an argument by
+  `check_trait_typed_argument` (`type_resolution.rs`). `opaque_element` is the element's
+  bounded `TyKind::Param` view (a `MetaTy::Trait` selection's bounds are
+  its trait) and `restore_pack_elements` the way back,
   `infer_pack_element_construction` types an element's `Ts[i]()` and, over
   a symbolic pack, records `CheckedConstruction::PackElement` on the call's
   callee (`Checker::record_construction`), which

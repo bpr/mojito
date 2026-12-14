@@ -740,6 +740,7 @@ fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<TypeHandle> {
         }
         MetaTy::Value(ty) => import_type(ctx, ty)?,
         MetaTy::Type => TypeType::get(ctx).into(),
+        MetaTy::Trait(ty) => import_type(ctx, ty)?,
         MetaTy::ParamList(element) => ParamListType::get(ctx, import_meta(ctx, element)?).into(),
         MetaTy::Tuple(elements) => MetaTupleType::get(ctx, list(elements)?).into(),
         MetaTy::List(elements) => MetaListType::get(ctx, list(elements)?).into(),
@@ -770,6 +771,8 @@ fn export_meta(ctx: &Context, params: &ParamContext, ty: TypeHandle) -> Result<M
     };
     let meta = if read::<TypeType>(ctx, ty).is_some() {
         MetaTy::Type
+    } else if read::<crate::lit::types::TraitType>(ctx, ty).is_some() {
+        MetaTy::Trait(export_type(ctx, params, ty)?)
     } else if let Some(ParamListType(element)) = read(ctx, ty) {
         MetaTy::ParamList(Box::new(export_meta(ctx, params, element)?))
     } else if let Some(MetaTupleType(elements)) = read(ctx, ty) {
@@ -791,7 +794,10 @@ fn export_meta(ctx: &Context, params: &ParamContext, ty: TypeHandle) -> Result<M
                 .collect::<Result<_>>()?,
         )
     } else {
-        MetaTy::Value(export_type(ctx, params, ty)?)
+        // A trait-valued binder's type (`+Self.Trait`) types a selected
+        // type, which no canonical `Value` holds.
+        let exported = export_type(ctx, params, ty)?;
+        MetaTy::trait_typed(exported.clone()).unwrap_or(MetaTy::Value(exported))
     };
     Ok(meta)
 }

@@ -492,8 +492,8 @@ fn export_refuses_a_non_canonical_operator() {
 }
 
 /// The attribute is typed by its node's meta-type, one type per meta-type:
-/// a type's is `kgen.type`, a pack's `kgen.param_list`, and a `Value`
-/// spelling of either is refused by name.
+/// a type's is `kgen.type`, a trait-typed type's `lit.trait`, a pack's
+/// `kgen.param_list`, and a `Value` spelling of either is refused by name.
 #[test]
 fn the_attribute_is_typed_by_its_canonical_meta_type() {
     let ctx = context();
@@ -511,6 +511,14 @@ fn the_attribute_is_typed_by_its_canonical_meta_type() {
     assert_eq!(typed(MetaTy::value(TyKind::TypeType.into())), types);
     let trait_list = TyKind::ParamList(TyKind::Trait(vec!["AnyType".to_string()]).into());
     assert_eq!(typed(MetaTy::value(trait_list.into())), type_list);
+    let any_type = vec!["AnyType".to_string()];
+    let trait_meta = MetaTy::Trait(TyKind::Trait(any_type.clone()).into());
+    let trait_typed = params.decode(trait_meta.clone(), ParamKind::Unsolved);
+    assert_eq!(
+        typed(trait_meta),
+        crate::lit::types::TraitType::get(&ctx, any_type).into()
+    );
+    assert_same(&round_trip(&ctx, &trait_typed), &trait_typed);
     for spelled in [TyKind::TypeType, TyKind::ParamList(Ty::int())] {
         let expr = params.decode(MetaTy::Value(spelled.into()), ParamKind::Unsolved);
         let error = import_param(&ctx, &expr).expect_err("refused");

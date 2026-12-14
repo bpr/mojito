@@ -4334,7 +4334,7 @@ impl Checker {
             && (self.closed_module_attribute(value).is_some()
                 || self
                     .compile_dependent_ct_expr(value)
-                    .is_ok_and(|built| *built.meta() == mojito_types::param_expr::MetaTy::Type))
+                    .is_ok_and(|built| built.meta().is_type()))
         {
             return Ok(None);
         }
@@ -6585,11 +6585,13 @@ impl Checker {
 
     /// The bounded type parameter an element of an unbound variadic pack, of
     /// a bound's raw-list member (`TypeList[Trait=AnyType, T._types]()[0]`),
-    /// a reflected field type of a symbolic subject, or a type generator's
-    /// application that is still a parameter (`G[Int]`) behaves as: the
-    /// pack's declared bounds, the trait the member's declared list holds,
-    /// or the traits the generator type's result names (a field type has
-    /// none), plus every trait a `where` clause guarantees
+    /// a reflected field type of a symbolic subject, a type generator's
+    /// application that is still a parameter (`G[Int]`), or any selection
+    /// typed by a trait ([`MetaTy::Trait`], a `param_list.get` over a list
+    /// typed `KGENParamList[Trait]`) behaves as: the pack's declared bounds,
+    /// the trait the member's declared list holds, the traits the generator
+    /// type's result names (a field type has none), or the selection's
+    /// trait, plus every trait a `where` clause guarantees
     /// of the pack's elements or a `comptime if conforms_to` arm proves of
     /// this element. The dependent type stays the element's identity; this
     /// is what its capabilities are read from.
@@ -6607,7 +6609,14 @@ impl Checker {
         let pack = list.and_then(ParamExpr::as_decl_ref);
         let member_traits = list
             .and_then(|list| self.member_list_traits(list))
-            .or_else(|| generator_result_traits(dependent.expr()));
+            .or_else(|| generator_result_traits(dependent.expr()))
+            .or_else(|| {
+                dependent
+                    .expr()
+                    .meta()
+                    .type_traits()
+                    .map(<[String]>::to_vec)
+            });
         if pack.is_none()
             && member_traits.is_none()
             && !reflected(dependent.expr())
@@ -7393,7 +7402,7 @@ fn meta_names_binder(
     use mojito_types::param_expr::MetaTy;
     match meta {
         MetaTy::Value(ty) => mojito_types::types::names_binder(ty, binder),
-        MetaTy::Type => false,
+        MetaTy::Type | MetaTy::Trait(_) => false,
         MetaTy::ParamList(element) => meta_names_binder(element, binder),
         MetaTy::Tuple(elements) | MetaTy::List(elements) | MetaTy::Set(elements) => elements
             .iter()

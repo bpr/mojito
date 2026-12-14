@@ -652,6 +652,65 @@ fn finite_selection_folds_to_its_type() {
     );
 }
 
+/// A selection typed by a trait (`#kgen.param_list.get<…> : +AnyType`)
+/// keeps that type through the constant-index fold, the homogeneous fold,
+/// the residual node, and the replacement of a residual read whose list
+/// binds to a constant; `DependentType::resolve` still gives the folded
+/// type itself.
+#[test]
+fn a_trait_typed_selection_keeps_its_trait_through_every_fold() {
+    let context = ParamContext::new();
+    let any_type = MetaTy::Trait(TyKind::Trait(vec!["AnyType".to_string()]).into());
+    assert!(any_type.is_type() && any_type.is_canonical());
+    assert!(!MetaTy::int().is_type());
+    assert_eq!(any_type.erased(), MetaTy::Type);
+    assert_eq!(any_type.to_string(), "AnyType");
+    assert_eq!(any_type.type_traits(), Some(&["AnyType".to_string()][..]));
+    let index = int_param(&context, "f", 0, "i");
+    let one = context.constant(CtValue::Int(1)).expect("constant");
+
+    let constant = context
+        .select_as(vec![Ty::bool(), Ty::int()], &one, &any_type)
+        .expect("selection builds");
+    assert_eq!(constant.meta(), &any_type);
+    assert!(DependentType::resolve(constant).is_int());
+
+    let homogeneous = context
+        .select_as(vec![Ty::int(), Ty::int()], &index, &any_type)
+        .expect("selection builds");
+    assert_eq!(homogeneous.meta(), &any_type);
+    assert!(DependentType::resolve(homogeneous).is_int());
+
+    let residual = context
+        .select_as(vec![Ty::bool(), Ty::int()], &index, &any_type)
+        .expect("selection builds");
+    assert_eq!(residual.meta(), &any_type);
+    assert_ne!(
+        residual,
+        context
+            .select(vec![Ty::bool(), Ty::int()], &index)
+            .expect("selection builds"),
+        "the trait is part of the selection's type"
+    );
+
+    let list = context.decl_ref(ParamId::new("f", 1), "L", MetaTy::type_list());
+    let read = context
+        .list_get_as(&list, &index, Some(&any_type))
+        .expect("read builds");
+    assert_eq!(read.meta(), &any_type);
+    let mut bindings = ParamBindings::new();
+    bindings.bind(
+        ParamId::new("f", 1),
+        context.type_list(vec![Ty::bool(), Ty::int()]),
+    );
+    let replaced = context.replace(&read, &bindings).expect("replacement");
+    assert!(
+        matches!(replaced.kind(), ParamKind::Select { .. }),
+        "{replaced}"
+    );
+    assert_eq!(replaced.meta(), &any_type);
+}
+
 /// Type identity replaces; a required value evaluates. The pinned Mojo keeps
 /// `n // 2` at `n = 8` unfolded (`Buf[8 // 2]` is not `Buf[4]`), while a
 /// default over the same expression has the value `4`.

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3138**.
+Next free ID: **R3139**.
 
 ## Ordered Work
 
@@ -5686,9 +5686,34 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     meta-type is `MetaTy::type_list()`, which keeps no trait, so
     `Checker::open_type_list_satisfies` (`checker/traits.rs`) accepts only
     an element every type conforms to (`AnyType`).
+  - The same gap leaves a pack element untyped by its pack's trait.
+    `TypeList.__getitem_param__` types an element `+Self.Trait`, a
+    binder, so a pack element keeps `MetaTy::Type`. Its trait is read
+    only from the pack's declaration (`Checker::opaque_element`), which
+    substitution loses. A selection over a closed `Trait` is already
+    typed `MetaTy::Trait` (R3134). The fix: `MetaTy::value` keeps a
+    trait element (`ParamList(Trait(t))`), and a `ListGet` derives its
+    trait from its list, so every route to `Ts[i]` builds one type.
+  - Typing the element from the arm instead gives one element two types:
+    `PackTuple.__getitem__`'s `Self.Ts[index]` (`+Copyable & Movable &
+    Deinitable`) against the substituted `Tuple` element (`+Movable`),
+    "type mismatch for return: expected Ts[index], found Ts[index]".
+    Typing a read over a member list does the same once substitution
+    makes the list a pack: `typelist_over_earlier_member.mojo`'s witness
+    for `first` stops matching its requirement. So today a read over a
+    declared pack stays `MetaTy::Type` (`ParamContext::list_get_as`).
+  - Probe: `target/probes/R3134/j1.mojo`, `t[i]` over a `Tuple[Int,
+    Bool]` at an open index into `def a2[S: AnyType](ref x: S)`. The pin
+    prints `a2`, and Mojito reports "does not conform to trait
+    'AnyType'". `j2.mojo` (a `comptime for`) and `j3.mojo` fail the same
+    way. Once fixed, `j3`'s `Movable` binder is accepted, which is
+    R1121's divergence.
+  - Probe: `Tuple.concat`'s `rebind[Self.Ts[i]](result[i])` under R3136's
+    `ref` overload: `result[i]` reads `param_list.concat(Ts, OtherTs)`,
+    which no pack declaration answers.
   - Found while landing R1185 (2026-10-20).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
+  - Model: Fable, Not Planned.
 
 - [ ] **R1490 A pack named in a parameter's type through its `.values`
   is neither inferred nor substituted**
@@ -12785,49 +12810,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3134 A type selected from a type list by a parameter forgets the
-  list's element trait, so a bound on the selected type is misjudged**
-
-  Upstream types `TypeList.__getitem_param__` as `#kgen.param_list.get<…>
-  : +Self.Trait`, and the bundled `stdlib/std/builtin/variadics.mojo`
-  spells the same. A selected type's own type is the list's `Trait`: it
-  meets that trait and what it implies, and a bound beyond it is not met.
-  - Mojito folds a constant list indexed by a parameter to
-    `ParamKind::Select { elements, index }` (`param_expr.rs`, `list_get`),
-    whose meta-type `MetaTy::Type` carries no trait.
-  - `Checker::conformance` (`checker/traits.rs`) answers any
-    `TyKind::Dependent` with `Conformance::Unknown`, even for `AnyType`.
-  - A homogeneous list folds further, to its element
-    (`ParamContext::open_select`). The fold must stay: turning it off
-    breaks eight `assets/` fixtures that pass at the pin, such as
-    `tuple_elements_passed_mut.mojo` and `pointer_address_builtins.mojo`.
-    So the trait must travel beside the folded type, and a bound on an
-    explicit parameter argument is judged by the argument's own type, the
-    list's `Trait`.
-  - A list derived from others, like `param_list.concat(Ts, OtherTs)[i]`
-    in `Tuple.concat`, needs the same answer, for `AnyType` at least.
-  - Lever: `opaque_element` and `member_list_traits`
-    (`checker/comptime_validation.rs`) already answer a pack's declared
-    list by its traits. Give a `param_list.get` over a constant or derived
-    list the same answer.
-  - Probe: `target/probes/R3026/p/d.mojo` (user overloads `f` shaped like
-    `rebind`). The pin prints `ref` for `TypeList[Trait=AnyType, Bool,
-    Int]()[id]` and `trp` for `Trait=TrivialRegisterPassable`. Mojito
-    reports "no overload matches the supplied arguments".
-  - Probe: `p/d8.mojo`, over `Int, Int`. The pin prints `ref` and `5`.
-    Mojito selects the by-value overload and fails with "reference binding
-    to a non-place expression".
-  - Probe: `p/b_refonly.mojo`. A lone `def f[S: AnyType, //, D: AnyType]`
-    over such a `D` is "does not conform to trait 'AnyType'" in Mojito.
-  - Sites R3136 reaches: `Optional._unsafe_get_union_payload`, the
-    parser-generated union accessor (`crates/mojito-parser/src/enums.rs`,
-    every `union`), `Tuple.concat`, and the extension fixtures that spell
-    the accessor by hand (`enum_like_callable_binder_cases.mojo` is the
-    homogeneous one).
-  - Found while planning R3026 (2026-12-13).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R3135 The tuple storage of a tabulated pointer list is not
   `TrivialRegisterPassable`, where the pin's `!kgen.struct` of pointers
   is**
@@ -12917,7 +12899,7 @@ follow-ups the landed producer stages filed come last.
   - R514's bullets cite `Checker::rebound_ty` and `rebind_translated_ty`,
     which this deletes. Reword them.
   - Found while landing R3018 (2026-12-09).
-  - Depends on R3134, R3135.
+  - Depends on R1200, R3135.
   - Model: Fable, Planned.
 
 - [ ] **R3137 `inline_cost` prices a spliced library `rebind` unlike the

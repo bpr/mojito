@@ -6924,3 +6924,26 @@ fn value_argument_declared_types_round_trip() {
     };
     assert_eq!(meta, Some(declared));
 }
+
+/// A selection typed by its list's trait (`MetaTy::Trait`) writes its
+/// `meta_trait` type beside the elements and index, and reads back as the
+/// same selection; a plain selection writes none.
+#[test]
+fn trait_typed_selection_round_trips() {
+    let context = ParamContext::detached();
+    let any_type = MetaTy::Trait(TyKind::Trait(vec!["AnyType".into()]).into());
+    let i = int_parameter("f", 1, "i");
+    let selected = context
+        .select_as(vec![Ty::bool(), Ty::int()], &i, &any_type)
+        .expect("selection builds");
+    let ty = Ty::new(TyKind::Dependent(DependentType::Parameter(selected)));
+    let program = program_with(vec![(
+        "main".into(),
+        function_with(vec![ty.clone()], Vec::new()),
+    )]);
+    assert_reprints(&program);
+    let text = write::program(&program);
+    assert!(text.contains("meta_trait(trait_type([AnyType]))"), "{text}");
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    assert_eq!(parsed.program.functions[0].1.reg_types[&0], ty);
+}

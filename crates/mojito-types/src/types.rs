@@ -158,7 +158,7 @@ impl DependentType {
     pub fn map_types(&self, f: impl FnMut(&Ty) -> Ty) -> Ty {
         match self.selection() {
             Some((elements, index)) => ParamContext::detached()
-                .select(elements.iter().map(f).collect(), index)
+                .select_as(elements.iter().map(f).collect(), index, self.expr().meta())
                 .map_or_else(|_| TyKind::Dependent(self.clone()).into(), Self::resolve),
             None => TyKind::Dependent(self.clone()).into(),
         }
@@ -9612,7 +9612,12 @@ pub(crate) fn residual_type_list(expr: &ParamExpr) -> Option<Vec<Ty>> {
         .ok()
         .flatten()?
         .into_iter()
-        .map(|element| (*element.meta() == MetaTy::Type).then(|| DependentType::resolve(element)))
+        .map(|element| {
+            element
+                .meta()
+                .is_type()
+                .then(|| DependentType::resolve(element))
+        })
         .collect()
 }
 

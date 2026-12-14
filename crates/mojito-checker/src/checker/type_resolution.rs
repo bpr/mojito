@@ -1362,7 +1362,7 @@ impl Checker {
         }
         let elements = self.dependent_type_sequence(base)?;
         let index = self.compile_dependent_ct_expr(index)?;
-        self.resolve_dependent_index(elements, &index, &DependentValues::default())
+        self.resolve_dependent_index(elements, &index, &MetaTy::Type, &DependentValues::default())
     }
 
     /// Resolve a parameterized associated-type application `base.name[args]`.
@@ -2781,11 +2781,12 @@ impl Checker {
 
     /// Collapse an indexed dependent type when its compile-time environment is
     /// concrete; otherwise retain the structural expression in generic
-    /// metadata for later specialization.
+    /// metadata for later specialization. The selection is typed `meta`.
     pub(super) fn resolve_dependent_index(
         &self,
         elements: Vec<Ty>,
         index: &ParamExpr,
+        meta: &MetaTy,
         values: &DependentValues,
     ) -> Result<Ty, TypeError> {
         let context = &self.param_context;
@@ -2794,7 +2795,7 @@ impl Checker {
         context
             .replace(index, bindings)
             .and_then(|index| context.fold(&index))
-            .and_then(|index| context.select(elements, &index))
+            .and_then(|index| context.select_as(elements, &index, meta))
             .map(DependentType::resolve)
             .map_err(param_error)
     }
@@ -2814,7 +2815,7 @@ impl Checker {
                         .iter()
                         .map(|element| self.resolve_dependent_ty(element, values))
                         .collect::<Result<Vec<_>, _>>()?;
-                    self.resolve_dependent_index(elements, index, values)?
+                    self.resolve_dependent_index(elements, index, dependent.expr().meta(), values)?
                 }
                 // Any other type-valued expression closes as the use binds
                 // its parameters: an element of a pack that is still a
@@ -3729,16 +3730,7 @@ impl Checker {
                         if let Some(reflected) =
                             self.reflected_type_operand(expression).transpose() =>
                     {
-                        if let Some(bound) = bounds.iter().find(|bound| *bound != "AnyType") {
-                            let owner = decl.binder().id.owner;
-                            return Err(TypeError::BadCall {
-                                func: owner.to_string(),
-                                reason: format!(
-                                    "'{owner}' parameter '{name}' has '{bound}' type, but value \
-                                     has type 'AnyType'"
-                                ),
-                            });
-                        }
+                        self.check_trait_typed_argument(decl, bounds, &["AnyType".to_string()])?;
                         reflected?
                     }
                     // Any other expression is the type it denotes, built by
@@ -3767,8 +3759,18 @@ impl Checker {
                             found,
                         });
                     }
+                    // A type typed by a trait (a selection from a
+                    // `KGENParamList[Trait]`, folded or not) is judged by
+                    // that trait alone, as upstream judges the attribute's
+                    // type against the binder's.
                     ParamArg::Value(expression) => {
-                        self.denoted_type(expression, &format!("type parameter '{name}'"))?
+                        let (ty, meta) = self
+                            .denoted_typed_type(expression, &format!("type parameter '{name}'"))?;
+                        if let Some(traits) = meta.type_traits() {
+                            self.check_trait_typed_argument(decl, bounds, traits)?;
+                            return Ok(TyArg::Ty(ty).into());
+                        }
+                        ty
                     }
                     ParamArg::Named { value, .. } => {
                         return self.resolve_param_arg(decl, value);
@@ -4296,6 +4298,35 @@ impl Checker {
             }
             _ => None,
         }
+    }
+
+    /// Check a type argument whose own type is the trait composition
+    /// `traits` (a selection from a `KGENParamList[Trait]`, a reflected field
+    /// type's `AnyType`) against the type binder `decl`'s `bounds`: each
+    /// bound must follow from `traits`, whatever type the argument folds to,
+    /// as upstream compares the attribute's type with the binder's.
+    fn check_trait_typed_argument(
+        &self,
+        decl: &ParamDecl,
+        bounds: &[String],
+        traits: &[String],
+    ) -> Result<(), TypeError> {
+        let Some(bound) = bounds.iter().find(|bound| {
+            !traits
+                .iter()
+                .any(|available| self.trait_implies(available, bound))
+        }) else {
+            return Ok(());
+        };
+        let owner = decl.binder().id.owner;
+        Err(TypeError::BadCall {
+            func: owner.to_string(),
+            reason: format!(
+                "'{owner}' parameter '{}' has '{bound}' type, but value has type '{}'",
+                decl.name(),
+                traits.join(" & ")
+            ),
+        })
     }
 
     /// Check `ty`, bound to the type parameter `param`, against each of the

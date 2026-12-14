@@ -786,7 +786,7 @@ impl Checker {
                 || !matches!(self.partially_bound_generator(type_params, value), Ok(None));
             if !hoists {
                 match self.evaluating(|| self.compile_dependent_ct_expr(value)) {
-                    Ok(built) if *built.meta() == MetaTy::Type => {}
+                    Ok(built) if built.meta().is_type() => {}
                     Ok(_) => return Ok(()),
                     Err(built) => {
                         return self

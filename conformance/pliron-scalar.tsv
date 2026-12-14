@@ -1969,6 +1969,7 @@ assets/ok/typelist_of_alias.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/typelist_over_earlier_member.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/typelist_over_member_raw_list.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/typelist_reverse_concat.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/typelist_selection_meets_list_trait.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/typelist_self_pack_member_clause.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/typelist_simd_length_index.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/typelist_value_subscript_type.mojo	-	ineligible	no-scalar-entry-shape

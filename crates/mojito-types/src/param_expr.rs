@@ -665,10 +665,16 @@ impl ParamContext {
     /// A type-valued expression over an existing [`Ty`]. A closed type folds
     /// to a Type constant; a type with free parameters is a shape.
     pub fn type_shape(&self, ty: Ty) -> ParamExpr {
+        self.type_shape_as(ty, &MetaTy::Type)
+    }
+
+    /// [`Self::type_shape`] typed by `meta`, a type meta-type: a type a
+    /// trait-typed selection folds to keeps the trait as its type.
+    pub fn type_shape_as(&self, ty: Ty, meta: &MetaTy) -> ParamExpr {
         if crate::types::has_free_parameters(&ty) {
-            self.make(MetaTy::Type, ParamKind::TypeShape(ty))
+            self.make(meta.clone(), ParamKind::TypeShape(ty))
         } else {
-            self.make(MetaTy::Type, ParamKind::Constant(CtValue::Type(ty)))
+            self.make(meta.clone(), ParamKind::Constant(CtValue::Type(ty)))
         }
     }
 
@@ -774,6 +780,19 @@ impl ParamContext {
     /// expression. A constant in-range index folds to the selected type, and
     /// any index over a sequence of one repeated type to that type.
     pub fn select(&self, elements: Vec<Ty>, index: &ParamExpr) -> Result<ParamExpr, ParamError> {
+        self.select_as(elements, index, &MetaTy::Type)
+    }
+
+    /// [`Self::select`] typed by `element`, the meta-type of the list's
+    /// elements: a selection from a list typed `KGENParamList[Trait]` is a
+    /// type of the trait ([`MetaTy::Trait`]), folded or not, as upstream
+    /// types `#kgen.param_list.get<…> : +Trait`.
+    pub fn select_as(
+        &self,
+        elements: Vec<Ty>,
+        index: &ParamExpr,
+        element: &MetaTy,
+    ) -> Result<ParamExpr, ParamError> {
         let index = self.intern(index);
         if !index.meta().is_integer() {
             return Err(ParamError::TypeMismatch {
@@ -793,14 +812,14 @@ impl ParamContext {
                 .to_i64()
                 .and_then(|position| usize::try_from(position).ok())
                 .and_then(|position| elements.into_iter().nth(position))
-                .map(|ty| self.type_shape(ty))
+                .map(|ty| self.type_shape_as(ty, element))
                 .ok_or_else(|| {
                     ParamError::Arithmetic(format!(
                         "dependent type index {position} is out of range for {count} element(s)"
                     ))
                 });
         }
-        Ok(self.open_select(elements, index))
+        Ok(self.open_select(elements, index, element))
     }
 
     /// `param_list.get`: element `index` of a parameter list. A constant list
@@ -810,12 +829,30 @@ impl ParamContext {
     /// count ([`crate::types::simd_length_image`]), as upstream's
     /// `__getitem_param__[idx: SIMDLength]` reads `idx._mlir_value`.
     pub fn list_get(&self, list: &ParamExpr, index: &ParamExpr) -> Result<ParamExpr, ParamError> {
+        self.list_get_as(list, index, None)
+    }
+
+    /// [`Self::list_get`] typed by `element`, the declared meta-type of the
+    /// list's elements when the read names one: a list of types read as
+    /// `#kgen.param_list.get<…> : +Trait` gives a type of the trait
+    /// ([`MetaTy::Trait`]), folded or not. `None` takes the list's own
+    /// element meta-type.
+    pub fn list_get_as(
+        &self,
+        list: &ParamExpr,
+        index: &ParamExpr,
+        element: Option<&MetaTy>,
+    ) -> Result<ParamExpr, ParamError> {
         if index
             .meta()
             .as_value()
             .is_some_and(crate::types::is_simd_length)
         {
-            return self.list_get(list, &crate::types::simd_length_image(self, index)?);
+            return self.list_get_as(
+                list,
+                &crate::types::simd_length_image(self, index)?,
+                element,
+            );
         }
         let list = self.intern(list);
         if let Some(CtValue::Tuple(values)) = list.as_constant()
@@ -827,7 +864,7 @@ impl ParamContext {
                 })
                 .collect::<Option<Vec<Ty>>>()
         {
-            return self.select(elements, index);
+            return self.select_as(elements, index, element.unwrap_or(&MetaTy::Type));
         }
         let index = self.intern(index);
         if let Some(values) = list
@@ -863,14 +900,17 @@ impl ParamContext {
                     .to_i64()
                     .and_then(|position| usize::try_from(position).ok())
                     .and_then(|position| elements.get(position))
-                    .cloned()
+                    .map(|selected| self.typed_element(selected, element))
                     .ok_or_else(|| {
                         ParamError::Arithmetic(format!(
                             "parameter list index {position} is out of range for {count} element(s)"
                         ))
                     });
             }
-            ParamKind::ListTabulate { count, element } => {
+            ParamKind::ListTabulate {
+                count,
+                element: tabulated,
+            } => {
                 if let (Some(position), Some(count)) = (
                     index.as_constant().and_then(fold::integer_value),
                     count.as_constant().and_then(fold::integer_value),
@@ -880,7 +920,8 @@ impl ParamContext {
                         "parameter list index {position} is out of range for {count} element(s)"
                     )));
                 }
-                return self.tabulate_element(element, &index);
+                let selected = self.tabulate_element(tabulated, &index)?;
+                return Ok(self.typed_element(&selected, element));
             }
             // A constant index is an element of the list it falls in, while
             // every list before it has a known length.
@@ -895,7 +936,11 @@ impl ParamContext {
                         break;
                     };
                     if position < length {
-                        return self.list_get(part, &self.constant(CtValue::Int(position))?);
+                        return self.list_get_as(
+                            part,
+                            &self.constant(CtValue::Int(position))?,
+                            element,
+                        );
                     }
                     offset = Some(position - length);
                 }
@@ -907,6 +952,7 @@ impl ParamContext {
         // once the index is bound. Differently valued literals of one family
         // merge at its default type, as upstream's `coerceTypesToEachOther`
         // does.
+        let declared = element;
         let element = match list.meta() {
             MetaTy::ParamList(element) => Some(element.clone()),
             MetaTy::Tuple(members) | MetaTy::List(members) => {
@@ -948,7 +994,18 @@ impl ParamContext {
                 "parameter list index {position} is negative"
             )));
         }
-        Ok(self.make(*element, ParamKind::ListGet { list, index }))
+        // An element of a declared pack takes its trait from the pack's
+        // declaration alone, whose binder's meta-type keeps none, so every
+        // route to `Ts[i]` builds the one type.
+        let element = match declared {
+            Some(declared)
+                if declared.is_type() && element.is_type() && list.as_decl_ref().is_none() =>
+            {
+                declared.clone()
+            }
+            _ => *element,
+        };
+        Ok(self.make(element, ParamKind::ListGet { list, index }))
     }
 
     /// The bound index of a [`ParamKind::ListTabulate`] element.
@@ -981,8 +1038,10 @@ impl ParamContext {
         {
             return Ok(list.clone());
         }
+        // A list of types holds `!kgen.type`s whatever trait types the
+        // element it tabulates.
         let list = self.make(
-            MetaTy::ParamList(Box::new(element.meta().clone())),
+            MetaTy::ParamList(Box::new(element.meta().erased())),
             ParamKind::ListTabulate { count, element },
         );
         let constants = self.list_elements(&list)?.and_then(|elements| {
@@ -1236,7 +1295,7 @@ impl ParamContext {
         let count = self.make(MetaTy::of_value(&count), ParamKind::Constant(count));
         // An element is open, so the tabulation never folds to a constant,
         // and a selection is never `tabulate(length(L), L[i])`.
-        let element = self.open_select(elements, self.tabulate_index());
+        let element = self.open_select(elements, self.tabulate_index(), &MetaTy::Type);
         self.make(
             MetaTy::ParamList(Box::new(element.meta().clone())),
             ParamKind::ListTabulate { count, element },
@@ -1264,10 +1323,7 @@ impl ParamContext {
             let tuple = CtValue::Tuple(values);
             return self.make(MetaTy::of_value(&tuple), ParamKind::Constant(tuple));
         }
-        if elements
-            .iter()
-            .all(|element| *element.meta() == MetaTy::Type)
-        {
+        if elements.iter().all(|element| element.meta().is_type()) {
             return self.type_list(
                 elements
                     .into_iter()
@@ -1524,7 +1580,7 @@ impl ParamContext {
                         (ParamKind::Origin(origin), _) => {
                             crate::types::TyArg::origin(origin.clone())
                         }
-                        (_, MetaTy::Type) => crate::types::TyArg::Ty(
+                        (_, meta) if meta.is_type() => crate::types::TyArg::Ty(
                             crate::types::DependentType::resolve(arg.clone()),
                         ),
                         _ => crate::types::TyArg::expr(arg.clone()),
@@ -1868,10 +1924,10 @@ impl ParamContext {
                 self.identical(&self.fold(left)?, &self.fold(right)?)
             }
             ParamKind::Select { elements, index } => {
-                self.select(elements.clone(), &self.fold(index)?)?
+                self.select_as(elements.clone(), &self.fold(index)?, expr.meta())?
             }
             ParamKind::ListGet { list, index } => {
-                self.list_get(&self.fold(list)?, &self.fold(index)?)?
+                self.list_get_as(&self.fold(list)?, &self.fold(index)?, Some(expr.meta()))?
             }
             ParamKind::Field { base, name } => {
                 self.field(&self.fold(base)?, name, expr.meta().clone())?
@@ -2199,12 +2255,17 @@ impl ParamContext {
             }
             ParamKind::PackQuery { .. } => expr.clone(),
             ParamKind::Select { elements, index } => {
-                return self.select(elements.clone(), &self.answer_queries(index, answer)?);
+                return self.select_as(
+                    elements.clone(),
+                    &self.answer_queries(index, answer)?,
+                    expr.meta(),
+                );
             }
             ParamKind::ListGet { list, index } => {
-                return self.list_get(
+                return self.list_get_as(
                     &self.answer_queries(list, answer)?,
                     &self.answer_queries(index, answer)?,
+                    Some(expr.meta()),
                 );
             }
             ParamKind::Field { base, name } => {
@@ -2307,14 +2368,37 @@ impl ParamContext {
 
     /// The selection among `elements` by an index that is not a constant:
     /// their one type when every element is it, as upstream folds a
-    /// selection over a homogeneous list, and otherwise the `Select` node.
-    fn open_select(&self, elements: Vec<Ty>, index: ParamExpr) -> ParamExpr {
+    /// selection over a homogeneous list, and otherwise the `Select` node,
+    /// each typed `meta`.
+    fn open_select(&self, elements: Vec<Ty>, index: ParamExpr, meta: &MetaTy) -> ParamExpr {
         if let Some((first, rest)) = elements.split_first()
             && rest.iter().all(|element| element == first)
         {
-            return self.type_shape(first.clone());
+            return self.type_shape_as(first.clone(), meta);
         }
-        self.make(MetaTy::Type, ParamKind::Select { elements, index })
+        self.make(meta.clone(), ParamKind::Select { elements, index })
+    }
+
+    /// `selected`, a list's element, typed by the read's declared element
+    /// meta-type `declared` when that is a trait and the element a type: a
+    /// type, a shape, or a finite selection read through a trait-typed
+    /// `param_list.get` is a type of that trait. Any other element keeps
+    /// its own.
+    fn typed_element(&self, selected: &ParamExpr, declared: Option<&MetaTy>) -> ParamExpr {
+        match (declared, selected.kind()) {
+            (
+                Some(declared),
+                ParamKind::Constant(CtValue::Type(_))
+                | ParamKind::TypeShape(_)
+                | ParamKind::Select { .. },
+            ) if matches!(declared, MetaTy::Trait(_))
+                && selected.meta().is_type()
+                && declared != selected.meta() =>
+            {
+                self.make(declared.clone(), selected.kind().clone())
+            }
+            _ => selected.clone(),
+        }
     }
 
     fn integer(&self, domain: IntDomain, value: i64) -> ParamExpr {
@@ -2331,7 +2415,7 @@ impl ParamContext {
     }
 
     fn require_type_subject(operation: &str, subject: &ParamExpr) -> Result<(), ParamError> {
-        if matches!(subject.meta(), MetaTy::Type) {
+        if subject.meta().is_type() {
             Ok(())
         } else {
             Err(ParamError::TypeMismatch {
@@ -3452,7 +3536,7 @@ impl ParamContext {
         operands: &[ParamExpr],
     ) -> Result<ParamExpr, ParamError> {
         let (left, right) = (operands[0].clone(), operands[1].clone());
-        if op != ParamOp::Eq && [&left, &right].iter().any(|o| *o.meta() == MetaTy::Type) {
+        if op != ParamOp::Eq && [&left, &right].iter().any(|o| o.meta().is_type()) {
             return Err(ParamError::Unsupported(
                 "only == and != are defined for compile-time types".to_string(),
             ));
@@ -3470,7 +3554,7 @@ impl ParamContext {
         );
         let operands = &[left.clone(), right.clone()];
         let domain = Self::arithmetic_domain(op, operands)?;
-        if domain.is_none() && left.meta() != right.meta() {
+        if domain.is_none() && left.meta().erased() != right.meta().erased() {
             return Err(ParamError::TypeMismatch {
                 operation: op.name().to_string(),
                 expected: left.meta().to_string(),
@@ -3714,7 +3798,7 @@ impl ParamContext {
     /// Conditional selection stays lazy: only a constant condition selects.
     fn build_cond(&self, operands: Vec<ParamExpr>) -> Result<ParamExpr, ParamError> {
         require_bool(ParamOp::Cond, &operands[0])?;
-        if operands[1].meta() != operands[2].meta() {
+        if operands[1].meta().erased() != operands[2].meta().erased() {
             return Err(ParamError::TypeMismatch {
                 operation: ParamOp::Cond.name().to_string(),
                 expected: operands[1].meta().to_string(),
@@ -3725,7 +3809,11 @@ impl ParamContext {
             Some(true) => operands[1].clone(),
             Some(false) => operands[2].clone(),
             None => self.make(
-                operands[1].meta().clone(),
+                if operands[1].meta() == operands[2].meta() {
+                    operands[1].meta().clone()
+                } else {
+                    operands[1].meta().erased()
+                },
                 ParamKind::Op {
                     op: ParamOp::Cond,
                     operands,
@@ -3815,11 +3903,16 @@ impl ParamContext {
                     .iter()
                     .map(|ty| crate::types::replace_parameters(self, ty, bindings, depth))
                     .collect::<Result<_, _>>()?;
-                self.select(elements, &index)?
+                self.select_as(
+                    elements,
+                    &index,
+                    &self.replace_meta(expr.meta(), bindings, depth)?,
+                )?
             }
-            ParamKind::ListGet { list, index } => self.list_get(
+            ParamKind::ListGet { list, index } => self.list_get_as(
                 &self.replace_at(list, bindings, depth, memo)?,
                 &self.replace_at(index, bindings, depth, memo)?,
+                Some(&self.replace_meta(expr.meta(), bindings, depth)?),
             )?,
             // The field's type names the binders its base's does
             // (`v._mlir_value`'s `!kgen.simd<length, dtype>` at `v: Int32`
@@ -3928,6 +4021,10 @@ impl ParamContext {
                 MetaTy::value(crate::types::replace_parameters(self, ty, bindings, depth)?)
             }
             MetaTy::Type => MetaTy::Type,
+            MetaTy::Trait(ty) => {
+                let replaced = crate::types::replace_parameters(self, ty, bindings, depth)?;
+                MetaTy::trait_typed(replaced).unwrap_or(MetaTy::Type)
+            }
             MetaTy::Tuple(elements) => MetaTy::Tuple(each(elements)?),
             MetaTy::List(elements) => MetaTy::List(each(elements)?),
             MetaTy::Set(elements) => MetaTy::Set(each(elements)?),
@@ -4046,7 +4143,7 @@ impl ParamContext {
             }
             _ => value.clone(),
         };
-        if *value.meta() != declared
+        if value.meta().erased() != declared.erased()
             && !value.meta().is_generator_of(&declared)
             && !value.meta().is_trait_metatype_of(&declared)
             && !value.meta().is_unresolved_struct(&declared)
@@ -4082,9 +4179,10 @@ impl ParamContext {
                 &self.shift(left, cutoff, by)?,
                 &self.shift(right, cutoff, by)?,
             ),
-            ParamKind::ListGet { list, index } => self.list_get(
+            ParamKind::ListGet { list, index } => self.list_get_as(
                 &self.shift(list, cutoff, by)?,
                 &self.shift(index, cutoff, by)?,
+                Some(expr.meta()),
             )?,
             ParamKind::Field { base, name } => {
                 self.field(&self.shift(base, cutoff, by)?, name, expr.meta().clone())?
@@ -4308,7 +4406,7 @@ impl ParamExpr {
                     elements
                         .into_iter()
                         .map(|element| {
-                            if *element.meta() == MetaTy::Type {
+                            if element.meta().is_type() {
                                 context.value_argument(CtValue::Type(
                                     crate::types::DependentType::resolve(element),
                                 ))
@@ -5540,7 +5638,14 @@ impl Hash for ParamRef {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MetaTy {
     Value(Ty),
+    /// A type value of `!kgen.type`, which implies no trait.
     Type,
+    /// A type value whose type is a trait, upstream's `+Trait` attribute
+    /// type: an element `#kgen.param_list.get` selects from a list typed
+    /// `KGENParamList[Trait]` meets that trait and what it implies, and
+    /// nothing beyond it. The trait is a [`TyKind::Trait`] composition, or a
+    /// trait-valued binder (`+Self.Trait`) that substitution closes.
+    Trait(Ty),
     Tuple(Vec<Self>),
     List(Vec<Self>),
     Dict(Vec<(Self, Self)>),
@@ -5580,6 +5685,7 @@ impl MetaTy {
         match self {
             Self::Value(ty) => *self == Self::value(ty.clone()),
             Self::Type => true,
+            Self::Trait(ty) => Self::trait_typed(ty.clone()).as_ref() == Some(self),
             Self::ParamList(element) => element.is_canonical(),
             Self::Tuple(elements) | Self::List(elements) | Self::Set(elements) => {
                 elements.iter().all(Self::is_canonical)
@@ -5596,6 +5702,67 @@ impl MetaTy {
     /// [`Self::Value`].
     pub fn is_value_of(&self, ty: &Ty) -> bool {
         *self == Self::value(ty.clone())
+    }
+
+    /// Whether a value of this meta-type is a type: of `!kgen.type`, or of
+    /// a trait ([`Self::Trait`]).
+    pub const fn is_type(&self) -> bool {
+        matches!(self, Self::Type | Self::Trait(_))
+    }
+
+    /// The meta-type of a type value whose type is the trait `ty`
+    /// ([`Self::Trait`]): a trait composition, each trait once, or a
+    /// trait-valued binder. `None` for any other type.
+    pub fn trait_typed(ty: Ty) -> Option<Self> {
+        match ty.kind() {
+            TyKind::Trait(traits) => Some(Self::Trait(
+                TyKind::Trait(crate::types::trait_set(traits.iter().cloned())).into(),
+            )),
+            TyKind::Dependent(dependent)
+                if dependent
+                    .expr()
+                    .meta()
+                    .as_value()
+                    .is_some_and(|meta| matches!(meta.kind(), TyKind::AnyTrait(_))) =>
+            {
+                Some(Self::Trait(ty))
+            }
+            _ => None,
+        }
+    }
+
+    /// The traits a type value of this meta-type meets by its type alone,
+    /// when it is typed by a trait composition ([`Self::Trait`]).
+    pub fn type_traits(&self) -> Option<&[String]> {
+        match self {
+            Self::Trait(ty) => match ty.kind() {
+                TyKind::Trait(traits) => Some(traits),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// This meta-type with every trait-typed type value ([`Self::Trait`])
+    /// at `!kgen.type`, the kind of value a list or binder of types holds
+    /// whatever trait types it.
+    #[must_use]
+    pub fn erased(&self) -> Self {
+        let each = |metas: &[Self]| metas.iter().map(Self::erased).collect();
+        match self {
+            Self::Trait(_) => Self::Type,
+            Self::Value(_) | Self::Type => self.clone(),
+            Self::Tuple(metas) => Self::Tuple(each(metas)),
+            Self::List(metas) => Self::List(each(metas)),
+            Self::Set(metas) => Self::Set(each(metas)),
+            Self::Dict(entries) => Self::Dict(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.erased(), value.erased()))
+                    .collect(),
+            ),
+            Self::ParamList(element) => Self::ParamList(Box::new(element.erased())),
+        }
     }
 
     /// The type a meta-type's values have, when it names one: a runtime
@@ -5755,6 +5922,9 @@ impl MetaTy {
                     .collect(),
             ),
             Self::Type => self.clone(),
+            Self::Trait(ty) => {
+                Self::trait_typed(crate::types::substitute(ty, subst)).unwrap_or(Self::Type)
+            }
         }
     }
 
@@ -5788,6 +5958,7 @@ impl MetaTy {
                     .collect::<Result<_, E>>()?,
             ),
             Self::Type => Self::Type,
+            Self::Trait(ty) => Self::trait_typed(map(ty)?).unwrap_or(Self::Type),
         })
     }
 
@@ -5803,6 +5974,7 @@ impl MetaTy {
             Self::Dict(entries) => entries
                 .iter()
                 .any(|(key, value)| key.is_symbolic() || value.is_symbolic()),
+            Self::Trait(ty) => crate::types::is_symbolic(ty),
             Self::Type => false,
         }
     }
@@ -5822,7 +5994,7 @@ impl MetaTy {
             Self::Dict(entries) => entries
                 .iter()
                 .any(|(key, value)| key.has_free_parameters() || value.has_free_parameters()),
-            Self::Type => false,
+            Self::Type | Self::Trait(_) => false,
         }
     }
 
@@ -5855,6 +6027,7 @@ impl fmt::Display for MetaTy {
         match self {
             Self::Value(ty) => write!(f, "{ty}"),
             Self::Type => write!(f, "Type"),
+            Self::Trait(ty) => write!(f, "{ty}"),
             Self::Tuple(metas) => list(f, "ComptimeTuple", metas),
             Self::List(metas) => list(f, "ComptimeList", metas),
             Self::Set(metas) => list(f, "ComptimeSet", metas),
@@ -7464,7 +7637,7 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                     !arg.as_constant()
                         .is_some_and(crate::types::ParamDecl::is_pack_value)
                 })
-                .partition(|arg| matches!(arg.meta(), MetaTy::Type));
+                .partition(|arg| arg.meta().is_type());
             if write_operator_application(f, function, &values)? {
                 return Ok(());
             }
@@ -7775,7 +7948,7 @@ fn generator_bindings(
         let Some(arg) = arg else {
             continue;
         };
-        if matches!(decl, crate::types::ParamDecl::Type { .. }) && *arg.meta() == MetaTy::Type {
+        if matches!(decl, crate::types::ParamDecl::Type { .. }) && arg.meta().is_type() {
             bindings.bind_type(
                 decl.id().clone(),
                 crate::types::DependentType::resolve(arg.clone()),

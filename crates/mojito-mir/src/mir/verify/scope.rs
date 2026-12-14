@@ -731,7 +731,7 @@ impl ScopeCx<'_> {
         expected: &MetaTy,
         nested: &mut Vec<(ParamId, MetaTy)>,
     ) {
-        if expr.meta() != expected
+        if expr.meta().erased() != expected.erased()
             && !expr.meta().is_trait_metatype_of(expected)
             && !expr.meta().is_list_of(expected)
         {
@@ -873,7 +873,7 @@ impl ScopeCx<'_> {
                 if let Some(meta) = meta
                     && meta != declared
                     && !meta.is_unresolved_struct(declared)
-                    && !(*meta == MetaTy::Type && *declared == MetaTy::type_list())
+                    && !(meta.is_type() && *declared == MetaTy::type_list())
                 {
                     self.errors.push(format!(
                         "{} {role} names parameter `{name}` as `{meta}`, declared `{declared}`",

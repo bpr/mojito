@@ -1806,7 +1806,18 @@ concrete conformer (`Checker::answer_concrete_members`), so the element
 closes. A call selected through the view records the view's bounds as its
 `refined_bound` (`Checker::recorded_refined_bound`), as upstream's call on
 `Ts[i]` names the element trait's `@Trait::method`: later phases see the
-dependent element, which spells no bound. Storage over an unbound
+dependent element, which spells no bound. A type selected from a list whose
+`Trait` is closed (`TypeList[Trait=AnyType, L]()[i]`, `TypeList.of[...]`,
+`#kgen.param_list.get<…> : +AnyType`, an `enum` payload projection) is a
+value of that trait, as upstream types the attribute `+Self.Trait`: its node's
+meta-type is `MetaTy::Trait` (`ParamContext::select_as` / `list_get_as`), kept
+through the constant-index and homogeneous folds and through substitution.
+The view reads that trait as its bounds, and an explicit type argument so
+typed is judged by the trait alone (`Checker::check_trait_typed_argument`),
+whatever type it folds to; a value's type is the folded type itself. A pack
+element still takes its trait from the pack's declaration, since
+`TypeList.__getitem_param__` types it by a binder (`+Self.Trait`), and a
+binder's meta-type carries no trait. Storage over an unbound
 pack is a list that spreads it (`TyKind::Tuple`, `TyKind::Variant`, or a `Tuple[...]`
 application whose one argument is the starred `TyKind::Param`,
 `types::pack_spread`); a spread beside other arguments is rejected. A

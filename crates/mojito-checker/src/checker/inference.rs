@@ -2272,7 +2272,8 @@ impl Checker {
     /// compile-time `Int` (the generated `_unsafe_get_union_payload[id]`'s
     /// own parameter), as upstream's `payload_ptr[id]()` addresses it. Over
     /// a symbolic `id` the payload's type is the selection of `id` among the
-    /// case types, which each instance closes.
+    /// case types, which each instance closes, a type of `AnyType` as the
+    /// storage's `!kgen.variant` holds its payloads.
     fn infer_enum_payload_projection(
         &self,
         expr: &Expr,
@@ -2294,7 +2295,11 @@ impl Checker {
             } else {
                 let selected = self
                     .param_context
-                    .select(alternatives.to_vec(), &case)
+                    .select_as(
+                        alternatives.to_vec(),
+                        &case,
+                        &MetaTy::Trait(TyKind::Trait(vec!["AnyType".to_string()]).into()),
+                    )
                     .map_err(param_error)?;
                 (
                     VariantIndex::Expr(case),
