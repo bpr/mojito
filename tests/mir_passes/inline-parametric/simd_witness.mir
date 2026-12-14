@@ -1,4 +1,4 @@
-mojito-mir 1.275
+mojito-mir 1.278
 artifact {
   features: [],
   files: [
@@ -37,7 +37,7 @@ artifact {
           bb0 {
             instructions: [
               pointer.convert { dest: %r0, value: %r2 },
-              call.param { dest: %r1, callee: get_witness { type: param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent }, trait: Absable, requirement: "__trait_dispatch.__abs__$ov$" }, recv: %r0, raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent }
+              call.param { dest: %r1, callee: get_witness { type: param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent }, trait: Absable, requirement: "__trait_dispatch.__abs__$ov$" }, recv: present(%r0), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
           }
