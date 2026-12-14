@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A run-time value of a `T: TrivialRegisterPassable` binder was destroyed
+  as if its type might own storage, so a value parameter passed by value
+  (`var k = h(v)` in `def g[T: TrivialRegisterPassable, v: T]()`) was
+  destroyed before the call read it and failed the MIR verifier. Such a
+  binder's destroy now runs no code, as the trait's synthesized
+  `__deinit__` makes every type it binds trivially deinitable, so none is
+  placed (R3132).
+
 - A function-local `comptime` bound to a compile-time call over a pack's
   `values` (`comptime L = rb[_MLIR.KGENParamListType[AnyType]](Ts.values)`)
   ran the call at run time and failed its instance with a rebind mismatch,

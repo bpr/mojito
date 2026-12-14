@@ -945,7 +945,11 @@ impl MirDeclarations {
     /// struct whose `IsTriviallyDeinitable` row holds no condition, which no
     /// instance satisfies, answers no, whether or not its member table
     /// still lists the destructor an instance inlined everywhere. A type
-    /// parameter, an associated type, and anything unknown answer no.
+    /// parameter answers yes where a bound is or refines
+    /// `TrivialRegisterPassable`, whose conformer has the synthesized
+    /// trivial `__deinit__` and no custom one, so every type it binds
+    /// answers yes. Any other type parameter, an associated type, and
+    /// anything unknown answer no.
     pub fn drop_runs_no_code(&self, ty: &Ty) -> bool {
         self.drop_runs_no_code_within(ty, &mut Vec::new())
     }
@@ -1010,6 +1014,9 @@ impl MirDeclarations {
                 .iter()
                 .all(|item| self.drop_runs_no_code_within(item, visiting)),
             TyKind::PopArray { .. } => true,
+            TyKind::Param { bounds, .. } => bounds
+                .iter()
+                .any(|bound| self.is_or_refines(bound, LangItem::TrivialRegisterPassable)),
             struct_ty
                 if let Some((name, arguments)) = struct_ty.as_non_simd_struct()
                     && !visiting.contains(name) =>

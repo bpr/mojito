@@ -6534,4 +6534,23 @@ mod tests {
         assert!(declarations.drop_runs_no_code(&TyKind::Tuple(vec![noisy.clone()]).into()));
         assert!(!declarations.drop_runs_no_code(&TyKind::RuntimePack(vec![noisy]).into()));
     }
+
+    #[test]
+    fn a_binder_drop_runs_no_code_only_under_a_trivial_register_passable_bound() {
+        let declarations = MirDeclarations::default();
+        let binder = |bound: &str| -> Ty {
+            TyKind::Param {
+                binder: mojito_types::param_expr::ParamRef::unbound("T"),
+                bounds: vec![bound.to_string()],
+                callable_bound: None,
+                trait_param: None,
+            }
+            .into()
+        };
+        assert!(
+            declarations.drop_runs_no_code(&binder(LangItem::TrivialRegisterPassable.linked()))
+        );
+        assert!(!declarations.drop_runs_no_code(&binder(LangItem::RegisterPassable.linked())));
+        assert!(!declarations.drop_runs_no_code(&binder("Movable")));
+    }
 }

@@ -991,32 +991,6 @@ Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R3132 A run-time call argument that reads a value parameter typed
-  by a `TrivialRegisterPassable` binder is destroyed before the call**
-
-  `var k = h(v)` in `def g[T: TrivialRegisterPassable, v: T]()`, over
-  `def h[S: TrivialRegisterPassable](x: S) -> S`, fails the verifier with
-  "call reads owned register %r0, which some path reaching it has ended"
-  after `mem-2-reg`. The pin prints the result.
-  - Drop elaboration materializes `v` into a temporary, loads it for the
-    argument, then loads it again for a `drop.reg` placed before the
-    call. `mem-2-reg` forwards both loads to one register.
-  - Cause: `register_loans::aliases_owned_storage` treats the binder's
-    type as `copy_is_identity`, so the owner dies at call setup, but
-    `scan::field_needs_drop` (`may_alias_owned_storage`) still drops any
-    `TyKind::Param`, whatever its bound. Upstream's
-    `TrivialRegisterPassable` is trivially destructible, so no destroy
-    exists to place.
-  - Probe: `target/probes/R3025/gt9.mojo` (the pin prints `2`).
-  - Probe: `target/probes/R3025/gt4.mojo`, the same over a user
-    by-value `rebind` (`kgen.rebind[_type=D](x)`) called as `h[Int](v)`.
-  - Probe: `target/probes/R3025/gsym_var.mojo`, `var K = myrb[Int](v)`
-    over the same builtin. With the checker `rebind` the call is erased,
-    so `rebind[Int](v)` runs today.
-  - Found while landing R3025 (2026-12-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2940 A temporary a `ref` keeps alive is destroyed out of the
   pin's order beside a local that dies at the same point**
 
