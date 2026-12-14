@@ -684,7 +684,6 @@ fn programs_that_shuffle_and_select_round_trip_whole() {
 #[test]
 fn a_programs_foreign_ops_round_trip() {
     use mojito::mir::{Const, MirInstr};
-    use mojito::types::TyKind;
 
     let mut forms = std::collections::BTreeSet::new();
     for path in [
@@ -699,18 +698,12 @@ fn a_programs_foreign_ops_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let program = compiled.elaborated_mir();
         for function in program.functions.iter().map(|(_, function)| function) {
-            let none = |dest: &mojito::mir::Reg| {
-                function
-                    .reg_types
-                    .get(&dest.0)
-                    .is_some_and(|ty| matches!(ty.kind(), TyKind::None) || ty.kind().is_none_type())
-            };
             forms.extend(
                 mojito::mir::nested_instructions(&function.body)
                     .into_iter()
                     .filter_map(|instruction| match instruction {
                         MirInstr::Atomic { op, .. } => Some(format!("atomic {}", op.name())),
-                        MirInstr::ExternalCall { dest, .. } if none(dest) => {
+                        MirInstr::ExternalCall { dest: None, .. } => {
                             Some("void external_call".to_string())
                         }
                         MirInstr::ExternalCall { .. } => Some("external_call".to_string()),
@@ -727,7 +720,7 @@ fn a_programs_foreign_ops_round_trip() {
                                 "a string"
                             },
                             if spread.is_some() { ", spread" } else { "" },
-                            if none(dest) { ", no result" } else { "" }
+                            if dest.is_none() { ", no result" } else { "" }
                         )),
                         _ => None,
                     }),

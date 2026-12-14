@@ -186,6 +186,9 @@ impl Decoder {
         if self.minor < 194 {
             upgrade_load_indirect_operands(&mut function);
         }
+        if self.minor < 280 {
+            upgrade_none_results(&mut function);
+        }
         for register in upgrade_bare_literals(&mut function, &bare_literals) {
             self.error(
                 value.span,
@@ -567,7 +570,7 @@ impl Decoder {
                 fastmath: self.fastmath(fields),
             }),
             "llvm.intrinsic" => Some(MirInstr::CallLlvmIntrinsic {
-                dest: self.req(value, fields, "dest", Self::reg)?,
+                dest: self.optional_dest(value, fields),
                 intrinsic: self.req(value, fields, "intrinsic", Self::constant)?,
                 has_side_effect: self.req(value, fields, "has_side_effect", Self::constant)?,
                 args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
@@ -577,12 +580,12 @@ impl Decoder {
                     .and_then(|found| self.option_uint(found)),
             }),
             "external_call" => Some(MirInstr::ExternalCall {
-                dest: self.req(value, fields, "dest", Self::reg)?,
+                dest: self.optional_dest(value, fields),
                 symbol: self.req(value, fields, "symbol", Self::symbol)?,
                 args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
             }),
             "atomic" => Some(MirInstr::Atomic {
-                dest: self.req(value, fields, "dest", Self::reg)?,
+                dest: self.optional_dest(value, fields),
                 op: self.req(value, fields, "op", Self::atomic_op)?,
                 reference: self.req(value, fields, "reference", |d, v| Some(d.option_reg(v)))?,
                 operands: self.req(value, fields, "operands", |d, v| Some(d.regs(v)))?,
@@ -1842,6 +1845,17 @@ pub(super) fn upgrade_load_indirect_operands(function: &mut MirFunction) {
     function.body = blocks;
 }
 
+/// Give each op of `function` that yields nothing, read from text older
+/// than MIR 1.280, no destination, as upstream's op has no result: an
+/// atomic store or fence, an `external_call` of a `void` callee, and an
+/// `llvm.intrinsic` with `_type=None`. Its old `NoneType` register, typed
+/// and located as before, is defined by a `const none` right after it.
+pub(super) fn upgrade_none_results(function: &mut MirFunction) {
+    let mut blocks = std::mem::take(&mut function.body);
+    none_results(&mut blocks, &function.reg_types);
+    function.body = blocks;
+}
+
 /// Give each register of `registers`, typed by a bare literal atom older
 /// than MIR 1.172 (1.174 for `StringLiteral`), the literal type carrying the value of the `const`
 /// defining it; the registers no literal `const` defines.
@@ -1856,6 +1870,43 @@ pub(super) fn upgrade_bare_literals(function: &mut MirFunction, registers: &[u32
         }
     }
     undefined
+}
+
+fn none_results(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) {
+    use mojito_types::mlir::AtomicOp;
+    let mut instrs = Vec::with_capacity(block.instrs.len());
+    for mut instruction in std::mem::take(&mut block.instrs) {
+        for region in crate::mir::instruction_regions_mut(&mut instruction) {
+            none_results(region, reg_types);
+        }
+        let yields_nothing = match &instruction {
+            MirInstr::Atomic { op, .. } => matches!(op, AtomicOp::Store | AtomicOp::Fence),
+            MirInstr::ExternalCall { symbol, .. } => mojito_types::ffi::callee(symbol)
+                .is_some_and(|row| row.ret == mojito_types::ffi::CType::Void),
+            MirInstr::CallLlvmIntrinsic { dest, .. } => dest
+                .and_then(|dest| reg_types.get(&dest.0))
+                .is_some_and(|ty| ty.kind().is_none_or_none_type()),
+            _ => false,
+        };
+        let taken = match &mut instruction {
+            MirInstr::Atomic { dest, .. }
+            | MirInstr::ExternalCall { dest, .. }
+            | MirInstr::CallLlvmIntrinsic { dest, .. }
+                if yields_nothing =>
+            {
+                dest.take()
+            }
+            _ => None,
+        };
+        instrs.push(instruction);
+        if let Some(dest) = taken {
+            instrs.push(MirInstr::Const {
+                dest,
+                k: Const::None,
+            });
+        }
+    }
+    block.instrs = instrs;
 }
 
 fn literal_definition(block: &MirBlock, register: u32) -> Option<Ty> {
@@ -2290,7 +2341,7 @@ fn legacy_external_call(call: MirInstr) -> MirInstr {
     {
         Some(mojito_types::ct::CtValue::Str(symbol)) if func.0 == "external_call" => {
             MirInstr::ExternalCall {
-                dest: *dest,
+                dest: Some(*dest),
                 symbol: symbol.clone(),
                 args: args.clone(),
             }

@@ -77,9 +77,8 @@
 //! store the `pop.load` or `pop.store` carrying its ordering, a closed
 //! ordering upstream's `#pop.atomic_ordering` and a template's its
 //! expression. An `external_call` is `pop.external_call` and an
-//! `llvm.intrinsic` `pop.call_llvm_intrinsic` ([`crate::pop::call`]). The
-//! `NoneType` destination of one whose op yields nothing is the
-//! `mojito_none_result` gap.
+//! `llvm.intrinsic` `pop.call_llvm_intrinsic` ([`crate::pop::call`]). One
+//! whose op yields nothing has no destination, and its op no result.
 //!
 //! A `value.rebind` is `kgen.rebind`, and a `comptime.assert`
 //! `kgen.param_assert`, its value an `hlcf.comptime_if` condition's
@@ -158,7 +157,6 @@ use crate::mojito::call::{
     OptionalConvention, PayloadResultAdapter, import_param_args, import_spread, optional_name,
 };
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
-use crate::mojito::foreign::set_none_result;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
@@ -801,9 +799,9 @@ fn import_instruction(
 /// The op standing for the `atomic` `instruction`
 /// ([`crate::pop::atomic`]): a `pop.load` or `pop.store` carrying its
 /// ordering, a `pop.atomic_rmw`, a `pop.atomic_cmpxchg`, or a
-/// `pop.fence`. A store's and a fence's `NoneType` destination is the
-/// `mojito_none_result` gap. A failure ordering on any op but a cmpxchg,
-/// and a cmpxchg without one, which no lowering spells, are refused.
+/// `pop.fence`, a store and a fence yielding nothing. A destination the
+/// op does not yield, a missing one it does, a failure ordering on any op
+/// but a cmpxchg, and a cmpxchg without one are refused.
 fn import_atomic(
     ctx: &mut Context,
     body: &mut BodyImport<'_, '_>,
@@ -841,48 +839,50 @@ fn import_atomic(
         .as_ref()
         .map(|scope| import_syncscope(ctx, scope))
         .transpose()?;
-    let typed = |ctx: &Context| register_type(ctx, name, body.function, *dest);
-    let (operation, yields) = match (op, address, values.as_slice(), failure) {
+    let yields = !matches!(op, AtomicOp::Store | AtomicOp::Fence);
+    let dest = match (yields, dest) {
+        (true, Some(dest)) => Some(*dest),
+        (false, None) => None,
+        (true, None) => return refuse("yields no value its op defines"),
+        (false, Some(_)) => return refuse("defines a value its op does not yield"),
+    };
+    let typed = |ctx: &Context| match dest {
+        Some(dest) => register_type(ctx, name, body.function, dest),
+        None => input_err_noloc!("`{name}`'s `atomic {mnemonic}` yields no value its op defines"),
+    };
+    let operation = match (op, address, values.as_slice(), failure) {
         (AtomicOp::Load, Some(address), [], None) => {
             let operation = LoadOp::new(ctx, address, typed(ctx)?).get_operation();
             set_access_ordering(ctx, operation, ordering);
-            (operation, true)
+            operation
         }
         (AtomicOp::Store, Some(address), [value], None) => {
             let operation = StoreOp::new(ctx, *value, address).get_operation();
             set_access_ordering(ctx, operation, ordering);
-            (operation, false)
+            operation
         }
         (AtomicOp::Rmw(bin_op), Some(address), [value], None) => {
             let ty = typed(ctx)?;
-            let rmw = AtomicRmwOp::new(ctx, *bin_op, address, *value, ty, ordering);
-            (rmw.get_operation(), true)
+            AtomicRmwOp::new(ctx, *bin_op, address, *value, ty, ordering).get_operation()
         }
         (AtomicOp::Cmpxchg { weak }, Some(address), [expected, desired], Some(failure)) => {
             let ty = typed(ctx)?;
             let orderings = (ordering, failure);
-            let cmpxchg =
-                AtomicCmpxchgOp::new(ctx, address, *expected, *desired, ty, orderings, *weak);
-            (cmpxchg.get_operation(), true)
+            AtomicCmpxchgOp::new(ctx, address, *expected, *desired, ty, orderings, *weak)
+                .get_operation()
         }
-        (AtomicOp::Fence, None, [], None) => (FenceOp::new(ctx, ordering).get_operation(), false),
+        (AtomicOp::Fence, None, [], None) => FenceOp::new(ctx, ordering).get_operation(),
         _ => return refuse("does not hold the address and values its op names"),
     };
     if let Some(scope) = scope {
         set_syncscope(ctx, operation, scope);
     }
-    if yields {
-        return define_results(ctx, body, operation, std::slice::from_ref(dest));
-    }
-    if !is_none_register(body.function, *dest) {
-        return refuse("defines a value its op does not yield");
-    }
-    define_none_result(ctx, body, operation, *dest)
+    define_results(ctx, body, operation, dest.as_slice())
 }
 
 /// The op standing for the `external_call` or `llvm.intrinsic`
-/// `instruction` ([`crate::pop::call`]), yielding its destination unless
-/// it is `NoneType`, which is the `mojito_none_result` gap.
+/// `instruction` ([`crate::pop::call`]), yielding its destination, and
+/// nothing when it has none.
 fn import_foreign_call(
     ctx: &mut Context,
     body: &mut BodyImport<'_, '_>,
@@ -893,12 +893,10 @@ fn import_foreign_call(
         | MirInstr::CallLlvmIntrinsic { dest, args, .. } => (*dest, body.operands(args)?),
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
-    let none = is_none_register(body.function, dest);
-    let results = if none {
-        Vec::new()
-    } else {
-        vec![register_type(ctx, body.name, body.function, dest)?]
-    };
+    let results = dest
+        .map(|dest| register_type(ctx, body.name, body.function, dest))
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
     let operation = match instruction {
         MirInstr::ExternalCall { symbol, .. } => {
             ExternalCallOp::new(ctx, symbol, args, results)?.get_operation()
@@ -912,32 +910,7 @@ fn import_foreign_call(
             .get_operation(),
         other => return input_err_noloc!("{}", instruction_refusal(other)),
     };
-    if none {
-        define_none_result(ctx, body, operation, dest)
-    } else {
-        define_results(ctx, body, operation, std::slice::from_ref(&dest))
-    }
-}
-
-/// Whether `function` types `reg` `NoneType`.
-fn is_none_register(function: &MirFunction, reg: Reg) -> bool {
-    function
-        .reg_types
-        .get(&reg.0)
-        .is_some_and(|ty| matches!(ty.kind(), TyKind::None) || ty.kind().is_none_type())
-}
-
-/// Record `dest`, the `NoneType` register `op` defines in MIR though it
-/// yields nothing, as its `mojito_none_result`. The body's gap keeps the
-/// register's type and span, as no value defines it.
-fn define_none_result(
-    ctx: &Context,
-    body: &mut BodyImport<'_, '_>,
-    op: Ptr<Operation>,
-    dest: Reg,
-) -> Result<Ptr<Operation>> {
-    set_none_result(ctx, op, dest);
-    define_results(ctx, body, op, &[])
+    define_results(ctx, body, operation, dest.as_slice())
 }
 
 /// The op standing for the SIMD-family `instruction`, its `pop` vector op

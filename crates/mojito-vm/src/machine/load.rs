@@ -1052,15 +1052,19 @@ impl Loader<'_> {
             } => self.decode_call(&func.0, args, *dest, raises.as_ref(), loaded)?,
             MirInstr::ExternalCall { dest, symbol, args } => {
                 match (symbol.as_str(), args.as_slice()) {
-                    ("mjrt_alloc", [size, align]) => Op::Alloc {
-                        size: lanes(*size)?,
-                        align: lanes(*align)?,
-                        dest: slot(*dest)?,
-                        element: self
-                            .reg_type(*dest)
-                            .and_then(|ty| ty.kind().address_parts())
-                            .map(|(element, _)| element.clone()),
-                    },
+                    ("mjrt_alloc", [size, align]) => {
+                        let dest =
+                            dest.ok_or_else(|| " of `mjrt_alloc` that yields nothing".to_string())?;
+                        Op::Alloc {
+                            size: lanes(*size)?,
+                            align: lanes(*align)?,
+                            dest: slot(dest)?,
+                            element: self
+                                .reg_type(dest)
+                                .and_then(|ty| ty.kind().address_parts())
+                                .map(|(element, _)| element.clone()),
+                        }
+                    }
                     ("mjrt_free", [pointer]) => Op::Free {
                         pointer: slot(*pointer)?,
                     },
@@ -1812,11 +1816,11 @@ impl Loader<'_> {
     }
 
     /// An atomic access: its address register, its operands, and its
-    /// result, laid out as the value it accesses.
+    /// result, if it yields one, laid out as the value it accesses.
     fn decode_atomic(
         &self,
         op: AtomicOp,
-        dest: Reg,
+        dest: Option<Reg>,
         reference: Option<Reg>,
         operands: &[Reg],
         loaded: &LoadedFunction,
@@ -1829,8 +1833,14 @@ impl Loader<'_> {
                 .flatten()
                 .ok_or_else(|| format!(" of {}", self.described(reg)))
         };
+        let described = |reg: Option<Reg>| {
+            reg.map_or_else(
+                || " into nothing".to_string(),
+                |reg| format!(" of {}", self.described(reg)),
+            )
+        };
         let value_reg = match op {
-            AtomicOp::Load => Some(dest),
+            AtomicOp::Load => dest,
             AtomicOp::Fence => None,
             _ => operands.first().copied(),
         };
@@ -1846,7 +1856,7 @@ impl Loader<'_> {
             {
                 Some(LaneSlot {
                     slot,
-                    shape: shape.ok_or_else(|| format!(" of {}", self.described(dest)))?,
+                    shape: shape.ok_or_else(|| described(dest))?,
                 })
             }
             (_, Some((slot, _))) => Some(LaneSlot {
@@ -1858,7 +1868,7 @@ impl Loader<'_> {
             }),
             (_, None) => None,
         };
-        let flag_offset = match (op, self.reg_type(dest).map(Ty::kind)) {
+        let flag_offset = match (op, dest.and_then(|dest| self.reg_type(dest)).map(Ty::kind)) {
             (AtomicOp::Cmpxchg { .. }, Some(TyKind::Tuple(elements))) => {
                 let layout = self
                     .layout
@@ -1866,15 +1876,10 @@ impl Loader<'_> {
                     .map_err(|error| format!(" into a `cmpxchg` result ({error:?})"))?;
                 usize::try_from(layout.offsets.get(1).copied().unwrap_or(0)).unwrap_or(0)
             }
-            (AtomicOp::Cmpxchg { .. }, _) => {
-                return Err(format!(" into {}", self.described(dest)));
-            }
+            (AtomicOp::Cmpxchg { .. }, _) => return Err(described(dest)),
             _ => 0,
         };
-        let dest = match op {
-            AtomicOp::Load | AtomicOp::Rmw(_) | AtomicOp::Cmpxchg { .. } => Some(slot(dest)?),
-            AtomicOp::Store | AtomicOp::Fence => None,
-        };
+        let dest = dest.map(slot).transpose()?;
         Ok(Op::Atomic {
             op,
             reference: reference.map(slot).transpose()?,

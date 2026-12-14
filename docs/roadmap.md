@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3145**.
+Next free ID: **R3146**.
 
 ## Ordered Work
 
@@ -11023,6 +11023,23 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3145 A MIR instruction's location is its result register's
+  span, so an instruction without a result has none**
+
+  `MirFunction::spans` (`crates/mojito-mir/src/mir/ir.rs`) keys each
+  source span by register, while MLIR attaches a location to every op.
+  - Probe: an `external_call` of `mjrt_free` or `mjrt_abort`, and an
+    `llvm.assume`, `llvm.donothing`, or `llvm.trap` call, yield nothing
+    since R3120. Natively the call gets the line-0 location
+    `crates/mojito-pliron/src/debug.rs` gives an unlocated call.
+  - Probe: a `ref.write`, a `pop.store`, an atomic store, a fence, and
+    the lifetime markers have no location in MIR or in the dialect.
+  - Lever: give each instruction its own location, written in MIR text
+    and the package, and read a register's span from its defining op.
+  - Found landing R3120 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R589 A method's reference contracts are held as checker `RefSig`s
   beside MIR's coarser masks**
 
@@ -13501,19 +13518,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3120 An op that yields nothing upstream defines a `NoneType`
-  register in MIR**
-
-  An atomic store, a fence, or a foreign call that yields nothing defines a
-  `NoneType` register in MIR, which the dialect carries as the gap
-  attribute `mojito_none_result` (`docs/notes/hlcf-dialect.md`,
-  §Foreign). Upstream's op has no result.
-  - Lever: give those MIR instructions an optional destination, drop the
-    register where nothing reads it, and delete the gap attribute.
-  - Found writing the internals book (2026-12-13).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3121 A MIR body keeps facts upstream's generator does not:
   a register count, its own signature, an error register, undefined
   registers, and removed parameters**
@@ -13524,7 +13528,9 @@ follow-ups the landed producer stages filed come last.
   - Its own copy of its signature, which upstream reads from the
     generator's.
   - Its error slot's register, where upstream passes `byref_error`.
-  - The registers no value defines, with their types and spans.
+  - The registers no value defines, with their types and spans. A fence's
+    and a `void` call's `NoneType` register no longer counts: since R3120
+    MIR's op that yields nothing has no destination.
   - The parameters `remove-unused-params` removed, which upstream applies
     rather than keeps.
   - The plan splits these into one entry per fact.

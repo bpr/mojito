@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.279
+# Mojito Textual MIR Format, Version 1.280
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.279 is implemented end to end for inspection and loading: canonical
+Version 1.280 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.279
+mojito-mir 1.280
 ```
 
-The writer emits 1.279. The reader accepts 1.0 through 1.279; *Schema 1.0*
+The writer emits 1.280. The reader accepts 1.0 through 1.280; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1677,6 +1677,21 @@ accessor once the argument fill has placed its operands
 `kgen.call`s of `__getitem__` and `__setitem__`, its compile-time index an
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
+
+Schema 1.280 gives an op that yields nothing no destination, as
+upstream's op has no result: an `atomic` store or fence, an
+`external_call` of a `void` callee (`mjrt_free`, `mjrt_abort`), and an
+`llvm.intrinsic` with `_type=None` (`llvm.assume`, `llvm.donothing`,
+`llvm.trap`). The three instructions write `dest` as `absent |
+present(%rN)`, and the verifier requires it absent exactly for those
+forms. Where the expression's `None` value is read, lowering writes a
+`const none` after the op, as upstream installs the `None` parameter
+value, and canonicalization erases it where nothing reads it, as it now
+erases a side-effect-free op with no results. The reader reads an older
+artifact's bare `dest: %rN` as present and moves the register of an op
+that yields nothing into a `const none` right after it
+(`upgrade_none_results`). The package format moves to `mojito-package
+354` (R3120).
 
 Schema 1.279 marks each value's lifetime in a stack allocation with an
 op, as upstream's `LowerLIT` does: `pop.stack_alloc.lifetime.start {
@@ -3620,9 +3635,9 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `MakeSimd` / `SimdCast` / `SimdBitcast` / `SimdShuffle` | `simd.make` / `simd.cast` / `simd.bitcast` / `simd.shuffle` — `dtype` is a dtype name or `ct_expr(...)`, `width` a lane count or `ct_expr(...)` (schema 1.18); a shuffle's `mask` is a list of lane indices, or a template's `pop.simd.shuffle` `lane_attribute { value: <param_expr> }` (schema 1.142), which elaboration closes (schema 1.26; schema 1.149 removes `lane_shuffle` and `lane_join`, schema 1.150 `lane_slice`); schema 1.181: `simd.cast` adds an optional `fastmath` constant, a `pop.cast`'s `fastmathFlags`, which LLVM lowering drops |
 | `Select` | `select { dest, condition, on_true, on_false }` (schema 1.125): upstream's `pop.select`, `on_true` where the one-lane `bool` `condition` is set, else `on_false`; both cases are of `dest`'s trivially register-passable type |
 | `SimdSelect` / `SimdExtract` / `SimdInsert` / `SimdReduce` | `simd.select { dest, mask, on_true, on_false }` / `simd.extract { dest, value, index }` / `simd.insert { dest, value, element, index }` / `simd.reduce { dest, value, op }` (schema 1.120): upstream's `pop.simd.select`, `extractelement`, `insertelement`, and `reduce_and`/`reduce_or` (`op` is `and` or `or`); a lane is a width-one vector of the vector's dtype, an index is a `kgen_simd { dtype: int, width: 1 }` register (upstream's `!kgen.scalar<index>`), and an index outside the lanes traps |
-| `Atomic` | `atomic { dest, op: load\|store\|rmw.<op>\|cmpxchg\|cmpxchg.weak\|fence, reference: option<%rR>, operands: [%rA, …], ordering: <const>, failure_ordering: option<const>, syncscope: option<const> }` (schema 1.236): `std.atomic`'s atomic `pop` ops through an untracked `ref` to the element; the orderings are `#pop.atomic_ordering<…>` constants and the scope a `!kgen.string`, each a `param(...)` in a template |
-| `ExternalCall` | `external_call { dest, symbol, args: [%rA, …] }` (schema 1.252): upstream's `pop.external_call`; `symbol` names a callee of the closed libc table, and `args` are its loaded operand values, within the callee's arity; concrete verification checks each operand's type against the callee's C parameter and `dest`'s against its C result; the op may read and write any memory its pointer operands reach |
-| `CallLlvmIntrinsic` | `llvm.intrinsic { dest, intrinsic, has_side_effect, args: [%rA, …], spread: option<N> }` (schema 1.121): upstream's `pop.call_llvm_intrinsic`; `intrinsic` is a `!kgen.string` constant and `has_side_effect` a `Bool` constant, each a `value(...)` or, in a template, a `param(...)`; `spread` names a heterogeneous collector operand the elaborator replaces by its elements; the call is pure when `has_side_effect` is `false` |
+| `Atomic` | `atomic { dest: option<%rD>, op: load\|store\|rmw.<op>\|cmpxchg\|cmpxchg.weak\|fence, reference: option<%rR>, operands: [%rA, …], ordering: <const>, failure_ordering: option<const>, syncscope: option<const> }` (schema 1.236): `std.atomic`'s atomic `pop` ops through an untracked `ref` to the element; the orderings are `#pop.atomic_ordering<…>` constants and the scope a `!kgen.string`, each a `param(...)` in a template; `dest` is absent exactly for a store and a fence (schema 1.280) |
+| `ExternalCall` | `external_call { dest: option<%rD>, symbol, args: [%rA, …] }` (schema 1.252): upstream's `pop.external_call`; `symbol` names a callee of the closed libc table, and `args` are its loaded operand values, within the callee's arity; `dest` is absent exactly for a `void` callee (schema 1.280); concrete verification checks each operand's type against the callee's C parameter and `dest`'s against its C result; the op may read and write any memory its pointer operands reach |
+| `CallLlvmIntrinsic` | `llvm.intrinsic { dest: option<%rD>, intrinsic, has_side_effect, args: [%rA, …], spread: option<N> }` (schema 1.121): upstream's `pop.call_llvm_intrinsic`; `intrinsic` is a `!kgen.string` constant and `has_side_effect` a `Bool` constant, each a `value(...)` or, in a template, a `param(...)`; `spread` names a heterogeneous collector operand the elaborator replaces by its elements; the call is pure when `has_side_effect` is `false`; `dest` is absent for a call with `_type=None` and is never typed `None` (schema 1.280) |
 | `Try` | `try { label: tryN, error: option<$vN>, results: [%rN...], body, handler_arguments: [%rN...], handler, extra_handlers?: [handler { error, arguments, region }...], else_arguments: [%rN...], orelse }` — `lit.try` after `lowerTryFinally`: `label` names it for the raises in its body (schema 1.92; before, a `try` named nothing and held `finalbody` and `cleanup`, see *Compatibility*); `error`, `handler_arguments`, and `handler` are handler 0's, and each `extra_handlers` record one more handler's, `lit.try`'s `exceptRegions` (schema 1.267; before, one optional handler); a handler's `error` is its error slot, the `__try_error__` declaration, which each raise entering it stores into and it reads (schema 1.107; before, the handler record's `error_var` bound the error); `results` are the op's, a handler's arguments are defined by every raise entering it, and `else_arguments` are the `else`'s, which the body's `try.yield` defines (schema 1.93) |
 | `DeclareVar` | `var.declare` (schema 1.50: a `var x: T` slot's declaration point; no def, no use, a no-op on both backends, counted as a def site by region locality; unlike the lifetime markers it survives `lower-lit`, as upstream lowers `lit.var.decl` to an allocation) |
 | `Drop` / `DropVar` / `DropPlace` | `drop.reg { reg }` / `drop.var { var }` / `drop.place { place }` — each carries `destructor: "<symbol>"` after its operand when it names the `__deinit__` it runs on the whole value, as upstream's destructor insertion names the `__del__` at each death: the template member in a parametric body, its instance in concrete MIR; the writer omits the field when the drop names none, the reader takes an absent field as none, and the verifier reports a drop naming an undeclared function or other than the destructor its struct's member table records (schema 1.67) |

@@ -2909,7 +2909,7 @@ impl<'a> Specializer<'a> {
             });
         };
         let ty = |reg: &Reg| reg_types.get(&reg.0).cloned();
-        if let Some(result) = ty(dest)
+        if let Some(result) = dest.as_ref().map_or_else(|| Some(Ty::none()), ty)
             && let Some(operands) = args.iter().map(ty).collect::<Option<Vec<_>>>()
             && let Some(reason) = called.signature_error(&self.translated_type(&result), &operands)
         {

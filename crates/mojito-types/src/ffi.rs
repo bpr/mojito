@@ -392,7 +392,7 @@ pub fn accepts_ret(kind: CType, ty: &Ty) -> bool {
         }),
         CType::ConstCharPtr | CType::CharPtr | CType::VoidPtr => ty.is_pointer(),
         CType::Double => ty.is_float64() || matches!(scalar_simd_dtype(ty), Some(Dtype::Float64)),
-        CType::Void => matches!(ty.kind(), TyKind::None) || ty.kind().is_none_type(),
+        CType::Void => ty.kind().is_none_or_none_type(),
     }
 }
 

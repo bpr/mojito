@@ -39,7 +39,7 @@
               pop.store { value: %r20, pointer: %r16 },
               pop.load { dest: %r4, pointer: %r15 },
               pop.load { dest: %r5, pointer: %r16 },
-              llvm.intrinsic { dest: %r6, intrinsic: value(ct_kgen_string("llvm.vector.extract")), has_side_effect: value(ct_bool(false)), args: [%r4, %r5], spread: absent }
+              llvm.intrinsic { dest: present(%r6), intrinsic: value(ct_kgen_string("llvm.vector.extract")), has_side_effect: value(ct_bool(false)), args: [%r4, %r5], spread: absent }
             ],
             terminator: return { value: present(%r6) }
           }

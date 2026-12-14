@@ -190,13 +190,16 @@ impl Loader<'_> {
     }
 
     /// The vectors an intrinsic's result `dest` holds, as LLVM translation
-    /// types it: none for `NoneType`, each element of a literal struct at
-    /// its offset, or the one vector.
+    /// types it: none when the call yields nothing or its result is empty,
+    /// each element of a literal struct at its offset, or the one vector.
     fn intrinsic_results(
         &self,
-        dest: Reg,
+        dest: Option<Reg>,
         loaded: &LoadedFunction,
     ) -> Result<Vec<LaneSlot>, String> {
+        let Some(dest) = dest else {
+            return Ok(Vec::new());
+        };
         let ty = self
             .reg_type(dest)
             .map(|ty| self.mir.declarations.translated_intrinsic_type(ty))

@@ -1066,7 +1066,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
         } => record(
             tag,
             &[
-                ("dest", reg_value(*dest)),
+                ("dest", option(dest.map(reg_value))),
                 ("intrinsic", const_value(intrinsic)),
                 ("has_side_effect", const_value(has_side_effect)),
                 ("args", regs(args)),
@@ -1083,7 +1083,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
         } => record(
             tag,
             &[
-                ("dest", reg_value(*dest)),
+                ("dest", option(dest.map(reg_value))),
                 ("symbol", symbol(name)),
                 ("args", regs(args)),
             ],
@@ -1099,7 +1099,7 @@ fn instruction_value(instruction: &MirInstr) -> String {
         } => record(
             tag,
             &[
-                ("dest", reg_value(*dest)),
+                ("dest", option(dest.map(reg_value))),
                 ("op", op.mnemonic()),
                 ("reference", option(reference.map(reg_value))),
                 ("operands", regs(operands)),

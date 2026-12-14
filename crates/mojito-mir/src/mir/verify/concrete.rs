@@ -647,8 +647,8 @@ fn concrete_atomic(head: &str, instruction: &MirInstr, errors: &mut Vec<String>)
 }
 
 /// An external call as elaborated MIR carries it: each operand's type one
-/// its C parameter takes and the destination's one its C result returns
-/// (`NoneType` for a `void` callee), as the check typed the call.
+/// its C parameter takes and the destination's, when it has one, one its
+/// C result returns, as the check typed the call.
 fn concrete_external_call(
     head: &str,
     function: &MirFunction,
@@ -674,7 +674,7 @@ fn concrete_external_call(
             ));
         }
     }
-    if let Some(ty) = function.reg_types.get(&dest.0)
+    if let Some(ty) = dest.and_then(|dest| function.reg_types.get(&dest.0))
         && !ffi::accepts_ret(row.ret, ty)
     {
         errors.push(format!(
@@ -687,7 +687,8 @@ fn concrete_external_call(
 /// An LLVM intrinsic call as elaborated MIR carries it: its name and
 /// side-effect flag closed, the name in the table, no pack spread, and,
 /// given the program's `declarations`, its register types a signature the
-/// intrinsic takes, as LLVM translation checks a reached call.
+/// intrinsic takes (a void one when it yields nothing), as LLVM
+/// translation checks a reached call.
 fn concrete_llvm_intrinsic(
     head: &str,
     function: &MirFunction,
@@ -727,7 +728,7 @@ fn concrete_llvm_intrinsic(
     };
     let ty = |reg: &Reg| function.reg_types.get(&reg.0).cloned();
     if let Some(declarations) = declarations
-        && let Some(result) = ty(dest)
+        && let Some(result) = dest.as_ref().map_or_else(|| Some(Ty::none()), ty)
         && let Some(operands) = args.iter().map(ty).collect::<Option<Vec<_>>>()
         && let Some(reason) =
             called.signature_error(&declarations.translated_intrinsic_type(&result), &operands)
@@ -845,7 +846,7 @@ fn translation_blocks(
             .filter(|(operand, _)| *operand != position)
             .map(|(_, reg)| width(reg))
             .collect::<Option<Vec<_>>>();
-        if let (Some(result), Some(widths)) = (width(dest), widths)
+        if let (Some(result), Some(widths)) = (dest.as_ref().and_then(width), widths)
             && let Some(reason) = called.index_error(result, &widths, index)
         {
             errors.push(format!("{head}: {reason}"));
@@ -1331,7 +1332,7 @@ mod tests {
     fn concrete_atomic_orderings_are_closed_and_taken() {
         use mojito_types::ct::CtValue;
         let load = |ordering: &str| MirInstr::Atomic {
-            dest: Reg(0),
+            dest: Some(Reg(0)),
             op: mojito_types::mlir::AtomicOp::Load,
             reference: Some(Reg(1)),
             operands: Vec::new(),

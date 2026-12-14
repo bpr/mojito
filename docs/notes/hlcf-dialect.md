@@ -131,7 +131,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Arrays | R3059 (landed 2026-12-12) | `pop.array.create`, `pop.array.repeat`, `pop.array.get`, and `pop.array.replace`, each declaring its core row's effects (§Arrays). |
 | Compile-time ops | R3060 (landed 2026-12-12), R3117 (landed 2026-12-14) | `kgen.rebind` and `kgen.param.assert`; a construction of a type parameter or type expression is the receiverless `kgen.call_param` of its initializer's witness since R3117 (§Compile-time ops). |
 | SIMD | R3061 (landed 2026-12-12) | `pop.simd.splat`, `pop.cast`, `pop.bitcast`, `pop.simd.shuffle`, `pop.simd.select`, `pop.simd.extractelement`, `pop.simd.insertelement`, `pop.simd.reduce_and`, and `pop.simd.reduce_or`, each declaring its core row's effects (§SIMD). |
-| Foreign ops | R3062 (landed 2026-12-12) | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load` or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic`, each declaring its core row's effects, and the `mojito_none_result` gap (§Foreign). |
+| Foreign ops | R3062 (landed 2026-12-12), R3120 (landed 2026-12-14) | `pop.atomic.rmw`, `pop.atomic.cmpxchg`, `pop.fence`, an atomic `pop.load` or `pop.store`, `pop.external_call`, and `pop.call_llvm_intrinsic`, each declaring its core row's effects; one that yields nothing has no result, as MIR's instruction has no destination since R3120 (§Foreign). |
 | Corpus sweep | R3050 (landed 2026-12-12) | `the_corpus_round_trips_through_the_dialects` in `tests/heavy/round_trip.rs`: every `assets/ok` fixture round-trips but the ones `NOT_ROUND_TRIPPED` names with their owning entries, under the ratchet `round_trips == 2077`; `scripts/check-parity-manifest` checks the ratchet and the list sum to the folder. The list is empty since R3111, so exit criterion 1 is met. |
 | Measurement | R3051 (landed 2026-12-12) | A1's harness ported as `mojito_dialect::measure`, `examples/pliron_dialect.rs`, and `scripts/bench-pliron-dialect`; time and memory pass on both lanes since R3107 retired the spans of erased registers (§Measurement). Pliron's in-block ordering is fixed on master by `OpOrderAnalysis` (pliron#333), not yet released. |
 
@@ -257,9 +257,10 @@ ten pairs and 1.098 (0.959 to 1.237) over thirty. Its shadow adds about
   them, 26.3 MB of the module's 70.4 MB (461 of 1,236 bytes per op). An
   erasure now retires a register's span with its definition, as MLIR
   erases an op's location with the op, and the module is 44.1 MB, 774
-  bytes per op. The 288 orphans left are `pop.fence`'s
-  `mojito_none_result` registers; the compile's own live heap falls by
-  13 MB, the span entries MIR no longer keeps.
+  bytes per op. The 288 orphans left then were `pop.fence`'s
+  `NoneType` registers, which MIR no longer defines since R3120; the
+  compile's own live heap falls by 13 MB, the span entries MIR no
+  longer keeps.
 - **What the 774 bytes are.** Op structure (Pliron's arena
   `Operation`, its operand, result, and region vectors, blocks, and
   regions) about 496 per op; attribute maps that spill to a boxed map
@@ -520,9 +521,7 @@ generators hold more (§Module and functions):
   `Const::Str`, a `StaticString` or `String` parameter, or absent, where
   upstream's is a `!kgen.string` (R3098); and `mojito_spliced`, whether a
   call graph pass spliced the assertion in with its callee's body.
-- **Foreign ops** (§Foreign). `mojito_none_result`, the `NoneType`
-  register an atomic store, a fence, or a call that yields nothing
-  defines in MIR, where upstream's op yields none; an atomic access's,
+- **Foreign ops** (§Foreign). An atomic access's,
   rmw's, or cmpxchg's address a `!lit.ref` (R3095, R3096); the form gaps
   of an ordering, a `syncscope`, an `intrin`, and a `hasSideEffects`
   (R3093); `#pop.bin_op` holding MIR's five combinations of upstream's
@@ -2150,10 +2149,11 @@ the registry refuses only the forms it never holds.
   elaborator closes per instance. Every corpus atomic in
   `elaborated_mir` spells its ordering and scope as an expression.
 - **Results.** A store, a fence, and a `void` external call or
-  result-less intrinsic call yield nothing upstream; MIR's `NoneType`
-  destination is the `mojito_none_result` gap, the register the body's
-  gap keeps with its type and span as one no value defines. The census
-  found none of them read.
+  result-less intrinsic call yield nothing upstream, and since R3120
+  MIR's instruction has no destination either, so the op has no result
+  and no gap. Where the expression's `None` value is read, MIR holds a
+  `const none` after the op, as upstream installs the `None` parameter
+  value; the census found none of them read.
 - **Flags.** A closed `hasSideEffects` is upstream's `i1`; another
   constant is a constant typed `i1` with its form gap.
 - **Elements.** An atomic's value, result, or compared value is held at

@@ -1,4 +1,4 @@
-mojito-mir 1.202
+mojito-mir 1.280
 artifact {
   features: [],
   files: [
@@ -37,7 +37,7 @@ artifact {
               var.store { var: $v1, src: %r3, binding_type: present(tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }])), in_place: false },
               place.move { dest: %r4, place: place { root: $v1, root_type: present(tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }])), projections: [projection { op: const_index(0), type: simd { dtype: int32, width: 8 } }], type: present(simd { dtype: int32, width: 8 }), through: absent } },
               place.move { dest: %r5, place: place { root: $v1, root_type: present(tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }])), projections: [projection { op: const_index(1), type: simd { dtype: int64, width: 1 } }], type: present(simd { dtype: int64, width: 1 }), through: absent } },
-              llvm.intrinsic { dest: %r6, intrinsic: value(ct_kgen_string("llvm.vector.extract")), has_side_effect: value(ct_bool(false)), args: [%r4, %r5], spread: absent }
+              llvm.intrinsic { dest: present(%r6), intrinsic: value(ct_kgen_string("llvm.vector.extract")), has_side_effect: value(ct_bool(false)), args: [%r4, %r5], spread: absent }
             ],
             terminator: return { value: present(%r6) }
           }

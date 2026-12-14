@@ -2027,7 +2027,7 @@ fn llvm_intrinsic_spread_passes_the_moved_pack_elements() {
                     constructor: None,
                 },
                 MirInstr::CallLlvmIntrinsic {
-                    dest: Reg(1),
+                    dest: Some(Reg(1)),
                     intrinsic: Const::Value(CtValue::KgenString("llvm.ctlz".into())),
                     has_side_effect: Const::Value(CtValue::Bool(false)),
                     args: vec![Reg(0)],

@@ -11,9 +11,8 @@
 //!   its `hasSideEffects` flag, a closed one upstream's `i1` and a
 //!   template's a constant, its `expandPackOperandIdx` MIR's `spread`.
 //!
-//! Each yields at most one result, upstream's `Optional<AnyType>`; MIR's
-//! `NoneType` destination of a call that yields nothing is the
-//! `mojito_none_result` gap ([`crate::mojito::foreign`]).
+//! Each yields at most one result, upstream's `Optional<AnyType>`, and
+//! none when MIR's call has no destination.
 
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::NRegionsInterface;

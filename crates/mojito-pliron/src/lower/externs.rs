@@ -12,35 +12,40 @@ use mojito_types::ffi::{self, CType, FfiCallee};
 impl FnLowering<'_> {
     /// Lower the `external_call` op of the C function `symbol` over `args`
     /// (upstream's `pop.external_call`): the result type is the
-    /// destination register's checked type.
+    /// destination register's checked type, and a `void` callee has no
+    /// destination. An argument's conversion to its C kind is located at
+    /// the destination, or at the argument where the call yields nothing.
     pub(super) fn lower_external_call(
         &mut self,
         ctx: &mut Context,
-        dest: Reg,
+        dest: Option<Reg>,
         symbol: &str,
         args: &[Reg],
     ) -> Result<(), PlironError> {
+        let location = dest.and_then(|dest| self.reg_span(dest));
         let Some(row) = ffi::callee(symbol) else {
-            return Err(
-                self.unsupported_reg("external_call without an allowlisted callee".into(), dest)
-            );
+            return Err(self.unsupported(
+                "external_call without an allowlisted callee".into(),
+                location,
+            ));
         };
         let (min, max) = row.arity();
         if args.len() < min || args.len() > max {
-            return Err(self.unsupported_reg(
+            return Err(self.unsupported(
                 format!("external_call[\"{}\"] argument count", row.name),
-                dest,
+                location,
             ));
         }
         let mut operands = Vec::with_capacity(args.len());
         for (index, reg) in args.iter().enumerate() {
             let kind = row.param(index).expect("arity checked above");
+            let anchor = dest.unwrap_or(*reg);
             let operand = if kind.is_integer() {
-                self.c_integer_operand(ctx, *reg, kind, dest)?
+                self.c_integer_operand(ctx, *reg, kind, anchor)?
             } else if kind == CType::Double {
                 self.reg_value(ctx, *reg, ScalarTy::Float64)?
             } else {
-                self.c_pointer_operand(ctx, *reg, dest)?
+                self.c_pointer_operand(ctx, *reg, anchor)?
             };
             operands.push(operand);
         }
@@ -50,12 +55,10 @@ impl FnLowering<'_> {
             .try_into()
             .expect("libc callee names are identifier-safe");
         let call = CallOp::new(ctx, CallOpCallable::Direct(identifier), func_ty, operands);
-        if row.ret == CType::Void {
-            self.append(ctx, call.get_operation(), Some(dest));
-            self.erased.insert(dest.0);
+        self.append(ctx, call.get_operation(), dest);
+        let Some(dest) = dest else {
             return Ok(());
-        }
-        self.append(ctx, call.get_operation(), Some(dest));
+        };
         let result = call.get_result(ctx);
         let value = if row.ret.is_integer() {
             self.c_integer_result(ctx, result, row.ret, dest)?
@@ -66,7 +69,8 @@ impl FnLowering<'_> {
         Ok(())
     }
 
-    /// A checked integer scalar (or literal) resized to the C kind's width.
+    /// A checked integer scalar (or literal) resized to the C kind's width,
+    /// located at `dest`.
     fn c_integer_operand(
         &mut self,
         ctx: &mut Context,
@@ -98,7 +102,7 @@ impl FnLowering<'_> {
     }
 
     /// A checked `Pointer` value, or the pointer field of a one-pointer view
-    /// struct (`CStringSpan`) loaded from its storage.
+    /// struct (`CStringSpan`) loaded from its storage, located at `dest`.
     fn c_pointer_operand(
         &mut self,
         ctx: &mut Context,

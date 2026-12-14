@@ -984,39 +984,42 @@ fn erase_dead_until_none(
             }),
             _ => instruction.would_be_trivially_dead(reg_types),
         };
-        let before = erased.len();
-        erase_dead(&mut function.body, &reads, &dead, erased);
-        if erased.len() == before {
+        if erase_dead(&mut function.body, &reads, &dead, erased) == 0 {
             break;
         }
     }
 }
 
 /// Remove each instruction of `block` and its regions that `dead` judges
-/// free of effects and that defines only unread results, adding them to
-/// `erased`.
+/// free of effects and whose results are all unread, adding the results to
+/// `erased`, and return how many instructions were removed. An instruction
+/// with no results counts as unread, as MLIR's `isOpTriviallyDead` counts
+/// it use-empty: of those, `dead` judges only an LLVM intrinsic call that
+/// yields nothing and is declared free of side effects.
 fn erase_dead(
     block: &mut MirBlock,
     reads: &[u32],
     dead: &dyn Fn(&MirInstr) -> bool,
     erased: &mut HashSet<u32>,
-) {
+) -> usize {
+    let mut removed = 0;
     block.instrs.retain_mut(|instruction| {
         for region in instruction_regions_mut(instruction) {
-            erase_dead(region, reads, dead, erased);
+            removed += erase_dead(region, reads, dead, erased);
         }
         let mut results = Vec::new();
         instruction_result_regs(instruction, &mut results);
         let dead = dead(instruction)
-            && !results.is_empty()
             && results
                 .iter()
                 .all(|reg| reads.get(reg.0 as usize) == Some(&0));
         if dead {
             erased.extend(results.iter().map(|reg| reg.0));
+            removed += 1;
         }
         !dead
     });
+    removed
 }
 
 /// Rewrite each `call.indirect` of `function` whose callee register is

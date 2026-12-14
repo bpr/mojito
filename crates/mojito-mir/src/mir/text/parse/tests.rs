@@ -1654,7 +1654,7 @@ fn instruction_families_reprint_byte_identically() {
             ))),
         },
         MirInstr::Atomic {
-            dest: Reg(35),
+            dest: Some(Reg(35)),
             op: mojito_types::mlir::AtomicOp::Rmw(mojito_types::mlir::AtomicBinOp::Add),
             reference: Some(Reg(1)),
             operands: vec![Reg(2)],
@@ -1667,7 +1667,7 @@ fn instruction_families_reprint_byte_identically() {
             ))),
         },
         MirInstr::Atomic {
-            dest: Reg(35),
+            dest: Some(Reg(35)),
             op: mojito_types::mlir::AtomicOp::Cmpxchg { weak: true },
             reference: Some(Reg(1)),
             operands: vec![Reg(2), Reg(3)],
@@ -1680,7 +1680,7 @@ fn instruction_families_reprint_byte_identically() {
             syncscope: None,
         },
         MirInstr::Atomic {
-            dest: Reg(35),
+            dest: None,
             op: mojito_types::mlir::AtomicOp::Fence,
             reference: None,
             operands: Vec::new(),
@@ -3227,6 +3227,58 @@ fn older_type_constructions_read_as_initializer_witness_calls() {
         1,
     );
     assert!(artifact(refused.as_bytes(), "unit.mir".to_string()).is_err());
+}
+
+/// Schema 1.280 gives an op that yields nothing no destination, written
+/// `dest: absent`; in older text it names a `NoneType` register, which
+/// reads as a `const none` right after the op.
+#[test]
+fn ops_yielding_nothing_round_trip_and_older_none_registers_read_as_constants() {
+    let fence = |dest: Option<Reg>| MirInstr::Atomic {
+        dest,
+        op: mojito_types::mlir::AtomicOp::Fence,
+        reference: None,
+        operands: Vec::new(),
+        ordering: Const::Value(mojito_types::ct::CtValue::MlirAttr(
+            "#pop.atomic_ordering<seq_cst>".into(),
+        )),
+        failure_ordering: None,
+        syncscope: None,
+    };
+    let free = |dest: Option<Reg>| MirInstr::ExternalCall {
+        dest,
+        symbol: "mjrt_free".into(),
+        args: vec![Reg(2)],
+    };
+    let program = program_with(vec![(
+        "main".into(),
+        function_with(
+            vec![Ty::none_type(), Ty::none_type(), Ty::int()],
+            vec![fence(None), free(None)],
+        ),
+    )]);
+    assert_reprints(&program);
+    let text = write::program(&program);
+    assert!(text.contains("atomic { dest: absent"));
+    assert!(text.contains("external_call { dest: absent"));
+    let current = format!("mojito-mir 1.{}", crate::mir::text::VERSION_MINOR);
+    let older = text
+        .replacen(&current, "mojito-mir 1.279", 1)
+        .replacen("atomic { dest: absent", "atomic { dest: %r0", 1)
+        .replacen(
+            "external_call { dest: absent",
+            "external_call { dest: %r1",
+            1,
+        );
+    let parsed = artifact(older.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    let none = |dest: u32| MirInstr::Const {
+        dest: Reg(dest),
+        k: Const::None,
+    };
+    assert_eq!(
+        format!("{:?}", parsed.program.functions[0].1.body.instrs),
+        format!("{:?}", [fence(None), none(0), free(None), none(1)])
+    );
 }
 
 /// Schema 1.75 spells upstream's raw parameter list type `param_list(type)`.

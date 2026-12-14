@@ -116,15 +116,15 @@ impl Host {
 }
 
 impl Loader<'_> {
-    /// `external_call` of `symbol` over `args` into `dest`, with its
-    /// signature checked: a runtime entry point's operand and result sizes
-    /// against its `rt_abi::RT_SYMBOLS` row, a libc callee's arity against
-    /// its allowlist row.
+    /// `external_call` of `symbol` over `args` into `dest`, if it yields a
+    /// value, with its signature checked: a runtime entry point's operand
+    /// and result sizes against its `rt_abi::RT_SYMBOLS` row, a libc
+    /// callee's arity against its allowlist row.
     pub(super) fn decode_external(
         &self,
         symbol: &str,
         args: &[Reg],
-        dest: Reg,
+        dest: Option<Reg>,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let callee = Callee::of(symbol).ok_or_else(|| format!(" of `{symbol}`"))?;
@@ -135,10 +135,10 @@ impl Loader<'_> {
                     .ok_or_else(|| format!(" of `{symbol}`, passing {}", self.described(*arg)))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let dest = match self.reg_type(dest) {
+        let dest = dest.and_then(|dest| match self.reg_type(dest) {
             Some(ty) if !matches!(ty.kind(), TyKind::Never) => register(dest, loaded),
             _ => None,
-        };
+        });
         if let Some(row) = rt_abi::find_symbol(symbol) {
             let target = self.layout.target;
             let sizes_match = row.params.len() == args.len()

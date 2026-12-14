@@ -15,12 +15,13 @@ use pliron_llvm::ops::{
 };
 
 impl FnLowering<'_> {
-    /// Lower the concrete atomic op `op` at `dest` through `reference`
-    /// over `operands`, at its closed orderings and scope.
+    /// Lower the concrete atomic op `op` at `dest` (none for a store or a
+    /// fence, which yield nothing) through `reference` over `operands`, at
+    /// its closed orderings and scope.
     pub(super) fn lower_atomic(
         &mut self,
         ctx: &mut Context,
-        dest: Reg,
+        dest: Option<Reg>,
         op: AtomicOp,
         reference: Option<Reg>,
         operands: &[Reg],
@@ -30,8 +31,9 @@ impl FnLowering<'_> {
             MirConst::Value(CtValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
             _ => None,
         };
+        let location = dest.and_then(|dest| self.reg_span(dest));
         let Some(success) = closed(ordering) else {
-            return Err(self.unsupported_reg(format!("the ordering `{ordering:?}`"), dest));
+            return Err(self.unsupported(format!("the ordering `{ordering:?}`"), location));
         };
         let failure = failure_ordering.map(closed);
         let scope = match syncscope {
@@ -42,26 +44,36 @@ impl FnLowering<'_> {
                 named => SyncScopeAttr::NamedScope(StringAttr::new(named.to_string())),
             },
             Some(other) => {
-                return Err(self.unsupported_reg(format!("the scope `{other:?}`"), dest));
+                return Err(self.unsupported(format!("the scope `{other:?}`"), location));
             }
         };
         if op == AtomicOp::Fence {
             let fence = FenceOp::new(ctx, llvm_ordering(success), scope);
-            self.append(ctx, fence.get_operation(), Some(dest));
-            self.erased.insert(dest.0);
+            self.append(ctx, fence.get_operation(), dest);
             return Ok(());
         }
         let Some(reference) = reference else {
-            return Err(self.unsupported_reg(format!("'{}' with no address", op.name()), dest));
+            return Err(self.unsupported(format!("'{}' with no address", op.name()), location));
+        };
+        if op == AtomicOp::Store {
+            let value = operands[0];
+            if success == AtomicOrdering::NotAtomic {
+                return self.lower_pop_store(ctx, reference, value);
+            }
+            let pointer = self.reg_value(ctx, reference, ScalarTy::PTR)?;
+            let scalar = self.atomic_scalar(value)?;
+            let value = self.reg_value(ctx, value, scalar)?;
+            let store = AtomicStoreOp::new(ctx, value, pointer, llvm_ordering(success), scope);
+            store.set_alignment(ctx, scalar_bytes(scalar));
+            self.append(ctx, store.get_operation(), dest);
+            return Ok(());
+        }
+        let Some(dest) = dest else {
+            return Err(self.unsupported(format!("'{}' with no result", op.name()), location));
         };
         if success == AtomicOrdering::NotAtomic {
             return match op {
                 AtomicOp::Load => self.lower_pop_load(ctx, dest, reference),
-                AtomicOp::Store => {
-                    self.lower_pop_store(ctx, reference, operands[0])?;
-                    self.erased.insert(dest.0);
-                    Ok(())
-                }
                 _ => Err(self.unsupported_reg(format!("a non-atomic '{}'", op.name()), dest)),
             };
         }
@@ -77,14 +89,6 @@ impl FnLowering<'_> {
                 let load = AtomicLoadOp::new(ctx, pointer, scalar.handle(ctx), ordering, scope);
                 load.set_alignment(ctx, scalar_bytes(scalar));
                 self.define(ctx, dest, load.get_operation(), load.get_result(ctx))
-            }
-            AtomicOp::Store => {
-                let value = self.reg_value(ctx, operands[0], scalar)?;
-                let store = AtomicStoreOp::new(ctx, value, pointer, ordering, scope);
-                store.set_alignment(ctx, scalar_bytes(scalar));
-                self.append(ctx, store.get_operation(), Some(dest));
-                self.erased.insert(dest.0);
-                Ok(())
             }
             AtomicOp::Rmw(bin_op) => {
                 let value = self.reg_value(ctx, operands[0], scalar)?;
@@ -110,7 +114,7 @@ impl FnLowering<'_> {
                 let pair = cmpxchg.get_result(ctx);
                 self.store_cmpxchg_pair(ctx, dest, pair)
             }
-            AtomicOp::Fence => unreachable!("a fence returned above"),
+            AtomicOp::Store | AtomicOp::Fence => unreachable!("a store or fence returned above"),
         }
     }
 

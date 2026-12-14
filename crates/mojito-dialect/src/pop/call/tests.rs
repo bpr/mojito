@@ -21,7 +21,6 @@ use super::{
 };
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{body, crosses, first, invalid, module, program};
-use crate::mojito::foreign::none_result;
 use crate::pop::memory::index_attr;
 
 fn pair() -> Ty {
@@ -29,14 +28,14 @@ fn pair() -> Ty {
 }
 
 fn intrinsic(
-    dest: u32,
+    dest: Option<u32>,
     name: Const,
     has_side_effect: Const,
     args: &[u32],
     spread: Option<usize>,
 ) -> MirInstr {
     MirInstr::CallLlvmIntrinsic {
-        dest: Reg(dest),
+        dest: dest.map(Reg),
         intrinsic: name,
         has_side_effect,
         args: args.iter().map(|reg| Reg(*reg)).collect(),
@@ -57,39 +56,33 @@ fn every_form() -> MirProgram {
     program(
         body(
             &[(0, Ty::int()), (1, pair())],
-            &[
-                (2, Ty::int()),
-                (3, Ty::none_type()),
-                (4, Ty::int()),
-                (5, Ty::int()),
-                (6, Ty::new(TyKind::None)),
-            ],
+            &[(2, Ty::int()), (4, Ty::int()), (5, Ty::int())],
             vec![
                 MirInstr::ExternalCall {
-                    dest: Reg(2),
+                    dest: Some(Reg(2)),
                     symbol: "close".into(),
                     args: vec![Reg(0)],
                 },
                 MirInstr::ExternalCall {
-                    dest: Reg(3),
+                    dest: None,
                     symbol: "mjrt_free".into(),
                     args: vec![Reg(0)],
                 },
                 intrinsic(
-                    4,
+                    Some(4),
                     named("llvm.ctpop"),
                     Const::Value(CtValue::Bool(false)),
                     &[0],
                     None,
                 ),
                 intrinsic(
-                    5,
+                    Some(5),
                     named("llvm.umax"),
                     Const::Value(CtValue::Bool(false)),
                     &[1],
                     Some(0),
                 ),
-                intrinsic(6, named("llvm.donothing"), Const::Bool(true), &[], None),
+                intrinsic(None, named("llvm.donothing"), Const::Bool(true), &[], None),
             ],
             MirTerm::Return(Some(Reg(0))),
         ),
@@ -113,31 +106,22 @@ fn every_foreign_call_form_round_trips() {
     crosses(&every_form());
 }
 
-/// A call whose destination is `NoneType` yields nothing and keeps its
-/// register as its `mojito_none_result`.
+/// A call that yields nothing has no destination in MIR and no result
+/// in the dialect, as upstream's op with `_type=None` has none.
 #[test]
-fn a_call_yielding_nothing_keeps_its_none_register() {
+fn a_call_yielding_nothing_has_no_result() {
     let (ctx, module) = module(&every_form());
     let mut ops = Vec::new();
     collect(&ctx, module.get_operation(), &mut ops);
-    let kept: Vec<_> = ops
+    let results: Vec<_> = ops
         .iter()
         .filter(|op| {
             Operation::is_op::<ExternalCallOp>(**op, &ctx)
                 || Operation::is_op::<CallLlvmIntrinsicOp>(**op, &ctx)
         })
-        .map(|op| (op.deref(&ctx).get_num_results(), none_result(&ctx, *op)))
+        .map(|op| op.deref(&ctx).get_num_results())
         .collect();
-    assert_eq!(
-        kept,
-        [
-            (1, None),
-            (0, Some(Reg(3))),
-            (1, None),
-            (1, None),
-            (0, Some(Reg(6)))
-        ]
-    );
+    assert_eq!(results, [1, 0, 1, 1, 0]);
 }
 
 /// An external call declares MIR's `external_call` row's effects; an

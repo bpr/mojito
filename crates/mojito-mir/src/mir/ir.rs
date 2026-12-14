@@ -1066,12 +1066,6 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             operands: elems,
             ..
         }
-        | MirInstr::CallLlvmIntrinsic {
-            dest, args: elems, ..
-        }
-        | MirInstr::ExternalCall {
-            dest, args: elems, ..
-        }
         | MirInstr::MakeArray { dest, elems }
         | MirInstr::MakeRefPack { dest, elems }
         | MirInstr::ConcatRefPack { dest, packs: elems }
@@ -1086,13 +1080,18 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             out.push(dest);
             out.extend(elems.iter_mut());
         }
+        MirInstr::CallLlvmIntrinsic { dest, args, .. }
+        | MirInstr::ExternalCall { dest, args, .. } => {
+            out.extend(dest.iter_mut());
+            out.extend(args.iter_mut());
+        }
         MirInstr::Atomic {
             dest,
             reference,
             operands,
             ..
         } => {
-            out.push(dest);
+            out.extend(dest.iter_mut());
             out.extend(reference.iter_mut());
             out.extend(operands.iter_mut());
         }
@@ -2341,13 +2340,14 @@ pub enum MirInstr {
     /// `pop.call_llvm_intrinsic`: a call of the LLVM intrinsic `intrinsic`
     /// names (a `!kgen.string`) over `args`, with the `Bool` side-effect
     /// flag `has_side_effect`; the destination is typed by the call's
-    /// `_type` (`NoneType` for no result). In a template either constant
+    /// `_type`, and there is none when `_type=None` (upstream's op has no
+    /// result then). In a template either constant
     /// may be a parameter, and `spread` the position of a heterogeneous
     /// collector the call passes as its elements. In concrete MIR both are
     /// closed, the name is one `llvm_intrinsic::LlvmIntrinsic` parses,
     /// nothing spreads, and the register types are a signature it takes.
     CallLlvmIntrinsic {
-        dest: Reg,
+        dest: Option<Reg>,
         intrinsic: Const,
         has_side_effect: Const,
         args: Vec<Reg>,
@@ -2356,12 +2356,13 @@ pub enum MirInstr {
     /// `pop.external_call`: a call of the C function `symbol` (its `func`
     /// attribute) over the loaded values `args`, as upstream's
     /// `external_call` body emits it. The destination is typed by the
-    /// declared return type (`NoneType` for a `void` callee). `symbol`
+    /// declared return type; a `void` callee has none, as upstream's op
+    /// with `_type=None` has no result. `symbol`
     /// names a row of the closed libc table (`mojito_types::ffi`), which
     /// gives the C prototype each backend calls it by. The call may read
     /// and write any memory its pointer operands reach.
     ExternalCall {
-        dest: Reg,
+        dest: Option<Reg>,
         symbol: String,
         args: Vec<Reg>,
     },
@@ -2371,14 +2372,15 @@ pub enum MirInstr {
     /// `reference` is the address as an untracked `!lit.ref` to the
     /// element, absent for a fence; `operands` are a store's value, an
     /// rmw's operand, or a cmpxchg's expected and desired values. `dest` is
-    /// a load's value, an rmw's replaced value, a cmpxchg's
-    /// `(value, !kgen.scalar<bool>)` literal struct, or `NoneType`.
+    /// a load's value, an rmw's replaced value, or a cmpxchg's
+    /// `(value, !kgen.scalar<bool>)` literal struct; a store and a fence
+    /// have none, as upstream's ops have no result.
     /// `ordering` (a cmpxchg's success ordering) and `failure_ordering`
     /// are `#pop.atomic_ordering<…>` attributes and `syncscope` a
     /// `!kgen.string`: parameter constants in a template, closed ones the
     /// op takes (`AtomicOp::ordering_error`) in concrete MIR.
     Atomic {
-        dest: Reg,
+        dest: Option<Reg>,
         op: mojito_types::mlir::AtomicOp,
         reference: Option<Reg>,
         operands: Vec<Reg>,

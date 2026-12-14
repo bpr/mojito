@@ -26,7 +26,6 @@ use super::{
 };
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{body, crosses, first, invalid, module, program, refused};
-use crate::mojito::foreign::none_result;
 use crate::pop::memory::{LoadOp, StoreOp};
 use crate::types::import_type;
 
@@ -62,6 +61,8 @@ fn scope() -> Const {
     Const::Value(CtValue::KgenString("singlethread".into()))
 }
 
+/// The atomic `op` into `dest`, which a store and a fence, yielding
+/// nothing, do not define.
 fn atomic(
     dest: u32,
     op: AtomicOp,
@@ -70,7 +71,7 @@ fn atomic(
     ordering: AtomicOrdering,
 ) -> MirInstr {
     MirInstr::Atomic {
-        dest: Reg(dest),
+        dest: (!matches!(op, AtomicOp::Store | AtomicOp::Fence)).then_some(Reg(dest)),
         op,
         reference: reference.map(Reg),
         operands: operands.iter().map(|reg| Reg(*reg)).collect(),
@@ -146,13 +147,7 @@ fn every_form() -> MirProgram {
         atomic(3, AtomicOp::Load, Some(1), &[], AtomicOrdering::Acquire),
         atomic(4, AtomicOp::Store, Some(1), &[2], AtomicOrdering::Release),
     ];
-    let mut defined = vec![
-        (3, element()),
-        (4, Ty::none_type()),
-        (10, exchanged()),
-        (11, exchanged()),
-        (12, Ty::new(TyKind::None)),
-    ];
+    let mut defined = vec![(3, element()), (10, exchanged()), (11, exchanged())];
     for (index, bin_op) in AtomicBinOp::ALL.into_iter().enumerate() {
         let dest = 5 + u32::try_from(index).unwrap();
         instrs.push(atomic(
@@ -214,18 +209,39 @@ fn every_atomic_form_round_trips() {
     crosses(&every_form());
 }
 
-/// A store and a fence yield nothing; each keeps its `NoneType`
-/// register as its `mojito_none_result`.
+/// A store and a fence yield nothing, as upstream's ops have no result.
 #[test]
-fn a_store_and_a_fence_keep_their_none_register() {
+fn a_store_and_a_fence_have_no_result() {
     let (ctx, module) = module(&every_form());
     let root = module.get_operation();
     let store = first::<StoreOp>(&ctx, root).unwrap();
     let fence = first::<FenceOp>(&ctx, root).unwrap();
-    for (op, reg) in [(store, 4), (fence, 12)] {
+    for op in [store, fence] {
         assert_eq!(op.deref(&ctx).get_num_results(), 0);
-        assert_eq!(none_result(&ctx, op), Some(Reg(reg)));
     }
+}
+
+/// A store MIR spells with a destination, which its op does not yield.
+#[test]
+fn a_store_defining_a_value_is_refused() {
+    let mut store = atomic(4, AtomicOp::Store, Some(1), &[2], AtomicOrdering::Release);
+    if let MirInstr::Atomic { dest, .. } = &mut store {
+        *dest = Some(Reg(4));
+    }
+    refused(
+        &accesses(&[(4, Ty::none_type())], vec![store]),
+        "defines a value its op does not yield",
+    );
+}
+
+/// A load MIR spells without a destination.
+#[test]
+fn a_load_yielding_nothing_is_refused() {
+    let mut load = atomic(3, AtomicOp::Load, Some(1), &[], AtomicOrdering::Acquire);
+    if let MirInstr::Atomic { dest, .. } = &mut load {
+        *dest = None;
+    }
+    refused(&accesses(&[], vec![load]), "yields no value its op defines");
 }
 
 /// Each atomic op declares MIR's `atomic` row's effects, which an atomic
@@ -405,14 +421,10 @@ fn an_rmw_of_another_element_is_refused() {
 /// `f` storing `%r2`, a `Scalar`'s storage, through `%r1`, a reference to
 /// the `Scalar`, by `store`.
 fn store_of_storage(store: MirInstr) -> MirProgram {
-    let defined: &[(u32, Ty)] = match store {
-        MirInstr::Atomic { .. } => &[(3, Ty::none_type())],
-        _ => &[],
-    };
     program(
         body(
             &[(0, Ty::int()), (1, reference(Ty::int())), (2, element())],
-            defined,
+            &[],
             vec![store],
             MirTerm::Return(Some(Reg(0))),
         ),

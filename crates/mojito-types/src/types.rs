@@ -1733,6 +1733,12 @@ impl TyKind {
         matches!(self, Self::Struct(name, args) if name == LangItem::NoneType.linked() && args.is_empty())
     }
 
+    /// Whether this is `None` (`!kgen.none`) or `NoneType`, the types an
+    /// op's `_type=None` result is spelled by: such an op yields nothing.
+    pub fn is_none_or_none_type(&self) -> bool {
+        matches!(self, Self::None) || self.is_none_type()
+    }
+
     /// Whether this is `Int`.
     pub fn is_int(&self) -> bool {
         self.known_simd() == Some((Dtype::Int, 1))

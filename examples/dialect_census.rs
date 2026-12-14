@@ -3026,15 +3026,12 @@ fn count_foreign_facts(census: &mut Census, program: &MirProgram) {
         let ty = |reg: &Reg| function.reg_types.get(&reg.0);
         let mut read = HashSet::new();
         read_registers(&function.body, &mut read);
-        let none = |dest: &Reg| {
-            ty(dest).is_some_and(|ty| matches!(ty.kind(), TyKind::None) || ty.kind().is_none_type())
-        };
-        let result = |dest: &Reg| -> String {
-            let shape = if none(dest) {
-                "none".to_string()
-            } else {
-                ty(dest).map_or_else(|| "untyped".to_string(), |ty| variant_name(ty.kind()))
+        let result = |dest: &Option<Reg>| -> String {
+            let Some(dest) = dest else {
+                return "none".to_string();
             };
+            let shape =
+                ty(dest).map_or_else(|| "untyped".to_string(), |ty| variant_name(ty.kind()));
             let used = if read.contains(&dest.0) {
                 "read"
             } else {
@@ -3072,7 +3069,7 @@ fn count_foreign_facts(census: &mut Census, program: &MirProgram) {
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let held = match (ty(dest), &element) {
+                    let held = match (dest.as_ref().and_then(ty), &element) {
                         (Some(found), Some(element)) if found == element => "the element",
                         (Some(found), Some(element)) => match found.kind() {
                             TyKind::Tuple(elements)

@@ -549,6 +549,19 @@ impl Decoder {
             .map_or_default(|values| values.iter().filter_map(|v| self.reg(v)).collect())
     }
 
+    /// The destination of an op that may yield nothing: schema 1.280
+    /// writes it as an option, absent when the op has no result, and an
+    /// older schema always names one. A missing or malformed one is
+    /// reported, which fails the artifact, and reads as absent.
+    pub(super) fn optional_dest(&mut self, value: &Value, fields: &[Field]) -> Option<Reg> {
+        if self.minor < 280 {
+            self.req(value, fields, "dest", Self::reg)
+        } else {
+            self.req(value, fields, "dest", |d, v| Some(d.option_reg(v)))
+                .flatten()
+        }
+    }
+
     pub(super) fn option_reg(&mut self, value: &Value) -> Option<Reg> {
         self.option_value(Some(value)).and_then(|v| self.reg(v))
     }

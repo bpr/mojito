@@ -133,7 +133,14 @@ impl<'a> Flatten<'a> {
         } else {
             MirInstr::MarkDestroyed { place }
         });
-        let dest = self.fresh_typed(node.location(), None, Ty::none());
+        self.none_value(node.location(), Ty::none())
+    }
+
+    /// The `None` value of an op that yields nothing, typed `ty`: a
+    /// `const none`, as upstream installs the `None` parameter value as
+    /// the expression's result where the op has none.
+    fn none_value(&mut self, location: SourceSpan, ty: Ty) -> Reg {
+        let dest = self.fresh_typed(location, None, ty);
         self.emit(MirInstr::Const {
             dest,
             k: Const::None,
@@ -324,12 +331,7 @@ impl<'a> Flatten<'a> {
                     reference: handle,
                     value: bits,
                 });
-                let dest = self.fresh_typed(location.clone(), None, Ty::none());
-                self.emit(MirInstr::Const {
-                    dest,
-                    k: Const::None,
-                });
-                dest
+                self.none_value(location.clone(), Ty::none())
             }
             _ => unreachable!("a checked `{}` takes {} operand(s)", op.name(), op.arity()),
         }
@@ -338,7 +340,9 @@ impl<'a> Flatten<'a> {
     /// Lower the checked atomic op `atomic` over `args` to `atomic`: its
     /// `!kgen.pointer` operand (a store's second, every other op's first)
     /// retyped to an untracked `!lit.ref` to the element, as `pop.load`'s
-    /// `ref.read` reads it, beside the op's value operands. A closed
+    /// `ref.read` reads it, beside the op's value operands. A store and a
+    /// fence yield nothing, and their expression's value is a
+    /// [`Self::none_value`] after the op. A closed
     /// attribute is a value constant; a template's stays a parameter
     /// constant the elaborator closes.
     fn lower_atomic_op(
@@ -388,7 +392,8 @@ impl<'a> Flatten<'a> {
             Some(closed) => Const::Value(closed.clone()),
             None => Const::Param(value.clone()),
         };
-        let dest = self.fresh_typed(location, None, ty);
+        let yields_nothing = matches!(atomic.op, AtomicOp::Store | AtomicOp::Fence);
+        let dest = (!yields_nothing).then(|| self.fresh_typed(location.clone(), None, ty.clone()));
         self.emit(MirInstr::Atomic {
             dest,
             op: atomic.op,
@@ -398,7 +403,7 @@ impl<'a> Flatten<'a> {
             failure_ordering: atomic.failure_ordering.map(constant),
             syncscope: atomic.syncscope.map(constant),
         });
-        dest
+        dest.unwrap_or_else(|| self.none_value(location, ty))
     }
 
     /// Lower the checked `kgen.source_loc` `call` to `kgen.source_loc`,
@@ -609,8 +614,10 @@ impl<'a> Flatten<'a> {
 
     /// Lower the checked LLVM intrinsic call `call` over `args` to
     /// `llvm.intrinsic`, its destination typed by the call's `_type`. A
-    /// closed name or flag is a value constant; a template's stays a
-    /// parameter constant the elaborator closes.
+    /// call with `_type=None` yields nothing, and its expression's value
+    /// is a [`Self::none_value`] after the op. A closed name or flag is a
+    /// value constant; a template's stays a parameter constant the
+    /// elaborator closes.
     fn lower_llvm_intrinsic(
         &mut self,
         call: Node<'a>,
@@ -619,7 +626,8 @@ impl<'a> Flatten<'a> {
     ) -> Reg {
         let operands: Vec<Reg> = args.iter().map(|argument| self.expr(*argument)).collect();
         let ty = call.ty().expect("a checked `__mlir_op` has a type");
-        let dest = self.fresh_typed(call.location(), None, ty);
+        let dest = (!ty.kind().is_none_or_none_type())
+            .then(|| self.fresh_typed(call.location(), None, ty.clone()));
         let constant = |value: &ParamExpr| match value.as_constant() {
             Some(closed) => Const::Value(closed.clone()),
             None => Const::Param(value.clone()),
@@ -631,12 +639,15 @@ impl<'a> Flatten<'a> {
             args: operands,
             spread,
         });
-        dest
+        dest.unwrap_or_else(|| self.none_value(call.location(), ty))
     }
 
     /// Lower the checked `external_call` `call` of the C function `symbol`
     /// over `args` to `external_call`, its destination typed by the
-    /// declared return type. The operands are the arguments of upstream's
+    /// declared return type. A `NoneType` return yields nothing, as the
+    /// library's `external_call` emits the op with `_type=None`, and the
+    /// expression's value is a [`Self::none_value`] after the op. The
+    /// operands are the arguments of upstream's
     /// call of the library `external_call` whose body is the op, so they
     /// lower as a call's: a temporary view argument anchors its loans, and
     /// its source outlives the op.
@@ -649,7 +660,8 @@ impl<'a> Flatten<'a> {
         self.allow_argument_anchors = saved_anchor_permission;
         self.close_call_setup(Some(call));
         let ty = call.ty().expect("a checked `external_call` has a type");
-        let dest = self.fresh_typed(call.location(), None, ty);
+        let dest = (!ty.kind().is_none_or_none_type())
+            .then(|| self.fresh_typed(call.location(), None, ty.clone()));
         self.emit_call_invalidations(call, args, &[]);
         self.emit(MirInstr::ExternalCall {
             dest,
@@ -657,7 +669,7 @@ impl<'a> Flatten<'a> {
             args: operands,
         });
         self.install_call_transfers(call, None, &places);
-        dest
+        dest.unwrap_or_else(|| self.none_value(call.location(), ty))
     }
 
     /// Lower the checked `op` over `args`: a built-in operator whose lanes

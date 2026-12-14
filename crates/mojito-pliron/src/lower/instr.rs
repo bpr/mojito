@@ -226,9 +226,9 @@ impl FnLowering<'_> {
                 ..
             } => match intrinsic.llvm_intrinsic() {
                 Some(called) => self.lower_llvm_intrinsic(ctx, *dest, called, args),
-                None => Err(self.unsupported_reg(
+                None => Err(self.unsupported(
                     format!("the LLVM intrinsic `{intrinsic:?}` outside the subset"),
-                    *dest,
+                    dest.and_then(|dest| self.reg_span(dest)),
                 )),
             },
             MirInstr::ExternalCall { dest, symbol, args } => {

@@ -8954,6 +8954,42 @@ fn spread_pack_and_external_call_operands_are_values() {
     assert!(external.iter().all(Option::is_none), "{external:?}");
 }
 
+/// An op that yields nothing has no destination, as upstream's op has no
+/// result: a fence and a `void` external call, while a value-returning
+/// external call keeps its own.
+#[test]
+fn an_op_yielding_nothing_lowers_with_no_destination() {
+    let src = "from std.atomic import fence\nfrom std.ffi import c_size_t, external_call\n\ndef main():\n    fence()\n    var text = String(\"hello\")\n    print(external_call[\"strlen\", c_size_t](text.as_c_string_span()))\n";
+    let compiled = Compiler::default()
+        .compile_source(src, Path::new("mir_test.mojo"))
+        .expect("compile");
+    let mut fences = Vec::new();
+    let mut calls = Vec::new();
+    for (_, function) in &compiled.elaborated_mir().functions {
+        for instruction in nested_instructions(&function.body) {
+            match instruction {
+                MirInstr::Atomic { op, dest, .. } if op.name() == "pop.fence" => fences.push(*dest),
+                MirInstr::ExternalCall { symbol, dest, .. } => {
+                    calls.push((symbol.clone(), dest.is_some()));
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        !fences.is_empty() && fences.iter().all(Option::is_none),
+        "{fences:?}"
+    );
+    assert!(calls.contains(&("strlen".to_string(), true)), "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .all(|(symbol, defined)| *defined
+                != matches!(symbol.as_str(), "mjrt_free" | "mjrt_abort")),
+        "{calls:?}"
+    );
+}
+
 #[test]
 fn read_builtin_operand_is_its_storage_reference_or_a_value() {
     // Upstream's `input(prompt: String)` takes its memory-only `read` as a

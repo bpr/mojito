@@ -1378,16 +1378,26 @@ fn verify_pop(
     }
 }
 
-/// An LLVM intrinsic call's spread names one of its operands, and that
-/// operand is a heterogeneous collector (a tuple once the pack is bound).
+/// An LLVM intrinsic call's destination is never typed `None`: a call
+/// with `_type=None` yields nothing, as upstream's op has no result then.
+/// Its spread names one of its operands, and that operand is a
+/// heterogeneous collector (a tuple once the pack is bound).
 fn verify_llvm_intrinsic(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
     let prefix = cx.prefix;
     let MirInstr::CallLlvmIntrinsic {
-        args,
-        spread: Some(position),
-        ..
+        dest, args, spread, ..
     } = instruction
     else {
+        return;
+    };
+    if let Some(found) = dest.and_then(|dest| cx.reg_ty(dest))
+        && found.kind().is_none_or_none_type()
+    {
+        errors.push(format!(
+            "{prefix}: llvm.intrinsic defines a {found} value; a call with `_type=None` yields nothing"
+        ));
+    }
+    let Some(position) = spread else {
         return;
     };
     let position = *position;
@@ -1408,11 +1418,13 @@ fn verify_llvm_intrinsic(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut 
     }
 }
 
-/// An external call names a callee of the closed libc table and passes
-/// it an argument count its C prototype takes.
+/// An external call names a callee of the closed libc table, passes it
+/// an argument count its C prototype takes, and defines a value exactly
+/// when the prototype returns one: a `void` callee yields nothing, as
+/// upstream's op with `_type=None` has no result.
 fn verify_external_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
     let prefix = cx.prefix;
-    let MirInstr::ExternalCall { symbol, args, .. } = instruction else {
+    let MirInstr::ExternalCall { dest, symbol, args } = instruction else {
         return;
     };
     let count = args.len();
@@ -1428,13 +1440,23 @@ fn verify_external_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut V
             "{prefix}: external_call of '{symbol}' passes {count} argument(s)"
         ));
     }
+    match (row.ret, dest) {
+        (mojito_types::ffi::CType::Void, Some(_)) => errors.push(format!(
+            "{prefix}: external_call of the void '{symbol}' defines a value its op does not yield"
+        )),
+        (mojito_types::ffi::CType::Void, None) | (_, Some(_)) => {}
+        (_, None) => errors.push(format!(
+            "{prefix}: external_call of '{symbol}' yields no value its op defines"
+        )),
+    }
 }
 
 /// An atomic op addresses its element through a reference capability (a
 /// writable one but for a load), and its value operands and result are
 /// that element, a vector's storage counting as the vector: a cmpxchg's
-/// result is the element beside the stored flag, and a store's and a
-/// fence's is `NoneType`. A fence addresses nothing.
+/// result is the element beside the stored flag. A store and a fence
+/// yield nothing, as upstream's ops have no result, and a fence
+/// addresses nothing.
 fn verify_atomic(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
     use mojito_types::mlir::AtomicOp;
     let MirInstr::Atomic {
@@ -1499,13 +1521,27 @@ fn verify_atomic(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<Stri
             ));
         }
     }
+    let dest = match (op, dest) {
+        (AtomicOp::Store | AtomicOp::Fence, None) => return,
+        (AtomicOp::Store | AtomicOp::Fence, Some(_)) => {
+            errors.push(format!(
+                "{prefix}: atomic '{name}' defines a value its op does not yield"
+            ));
+            return;
+        }
+        (_, None) => {
+            errors.push(format!(
+                "{prefix}: atomic '{name}' yields no value its op defines"
+            ));
+            return;
+        }
+        (_, Some(dest)) => dest,
+    };
     let Some(result) = cx.reg_ty(dest) else {
         return;
     };
     let fits = match (op, result.kind()) {
-        (AtomicOp::Store | AtomicOp::Fence, kind) => {
-            kind.is_none_type() || matches!(kind, mojito_types::types::TyKind::None)
-        }
+        (AtomicOp::Store | AtomicOp::Fence, _) => false,
         (AtomicOp::Cmpxchg { .. }, mojito_types::types::TyKind::Tuple(elements)) => {
             matches!(elements.as_slice(), [value, _] if held(value))
         }
@@ -2338,6 +2374,112 @@ mod tests {
 
     fn variant() -> Ty {
         TyKind::Variant(vec![Ty::int(), Ty::bool()]).into()
+    }
+
+    /// The atomic `op` through `%r0`, a mutable reference to an `Int`,
+    /// over `operands`, into `dest`.
+    fn atomic(op: mojito_types::mlir::AtomicOp, operands: Vec<Reg>, dest: Option<Reg>) -> MirInstr {
+        use mojito_types::ct::CtValue;
+        MirInstr::Atomic {
+            dest,
+            op,
+            reference: (op != mojito_types::mlir::AtomicOp::Fence).then_some(Reg(0)),
+            operands,
+            ordering: crate::mir::Const::Value(CtValue::MlirAttr(
+                "#pop.atomic_ordering<seq_cst>".into(),
+            )),
+            failure_ordering: None,
+            syncscope: None,
+        }
+    }
+
+    fn int_reference() -> Ty {
+        use mojito_types::origin::{Mutability, Origin, RefTy};
+        Ty::lit_ref(RefTy {
+            referent: Ty::int(),
+            origin: Origin::Untracked { mutable: true },
+            mutability: Mutability::Mutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+    }
+
+    /// An atomic store and a fence yield nothing, as upstream's ops have
+    /// no result, and a load yields its value.
+    #[test]
+    fn only_an_atomic_that_yields_a_value_defines_one() {
+        use mojito_types::mlir::AtomicOp;
+        let types = || vec![int_reference(), Ty::int(), Ty::none_type()];
+        let store = |dest| atomic(AtomicOp::Store, vec![Reg(1)], dest);
+        assert!(findings(store(None), types()).is_empty());
+        let found = findings(store(Some(Reg(2))), types());
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("defines a value its op does not yield")),
+            "{found:?}"
+        );
+        let found = findings(atomic(AtomicOp::Fence, Vec::new(), Some(Reg(2))), types());
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("defines a value its op does not yield")),
+            "{found:?}"
+        );
+        assert!(findings(atomic(AtomicOp::Load, Vec::new(), Some(Reg(1))), types()).is_empty());
+        let found = findings(atomic(AtomicOp::Load, Vec::new(), None), types());
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("yields no value its op defines")),
+            "{found:?}"
+        );
+    }
+
+    /// An external call defines a value exactly when its C callee returns
+    /// one: a `void` callee yields nothing.
+    #[test]
+    fn only_an_external_call_of_a_value_returning_callee_defines_one() {
+        let call = |symbol: &str, dest| MirInstr::ExternalCall {
+            dest,
+            symbol: symbol.into(),
+            args: vec![Reg(0)],
+        };
+        let types = || vec![pointer(Ty::int()), Ty::none_type(), Ty::int()];
+        assert!(findings(call("mjrt_free", None), types()).is_empty());
+        let found = findings(call("mjrt_free", Some(Reg(1))), types());
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("defines a value its op does not yield")),
+            "{found:?}"
+        );
+        let found = findings(call("strlen", None), types());
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("yields no value its op defines")),
+            "{found:?}"
+        );
+    }
+
+    /// An LLVM intrinsic call with `_type=None` has no destination, so
+    /// none is typed `None`.
+    #[test]
+    fn an_llvm_intrinsic_call_defines_no_none_value() {
+        use mojito_types::ct::CtValue;
+        let call = |dest| MirInstr::CallLlvmIntrinsic {
+            dest,
+            intrinsic: crate::mir::Const::Value(CtValue::KgenString("llvm.donothing".into())),
+            has_side_effect: crate::mir::Const::Value(CtValue::Bool(true)),
+            args: Vec::new(),
+            spread: None,
+        };
+        assert!(findings(call(None), vec![Ty::none()]).is_empty());
+        let found = findings(call(Some(Reg(0))), vec![Ty::none()]);
+        assert!(
+            found.iter().any(|f| f.contains("yields nothing")),
+            "{found:?}"
+        );
     }
 
     #[test]

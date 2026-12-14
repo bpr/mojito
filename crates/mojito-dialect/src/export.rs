@@ -41,8 +41,8 @@
 //! second operand is the shuffle's `other`.
 //!
 //! An atomic op's, an external call's, or an LLVM intrinsic call's one
-//! result defines its register, or its `mojito_none_result` when it
-//! yields nothing; a `pop.load` or `pop.store` carrying an ordering is an
+//! result defines its register, and one that yields nothing has no
+//! destination; a `pop.load` or `pop.store` carrying an ordering is an
 //! atomic load or store, and a `pop.atomic_cmpxchg`'s success ordering is
 //! the atomic's `ordering`.
 //!
@@ -118,7 +118,6 @@ use crate::location::{RegSpan, argument_spans, location_span};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
-use crate::mojito::foreign::none_result;
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
@@ -1048,8 +1047,7 @@ impl BodyExport<'_> {
     /// The atomic, external-call, or LLVM-intrinsic instruction `op` stands
     /// for, with `results`; `None` when `op` is none of the family's. An
     /// atomic load or store is a `pop.load` or `pop.store` carrying an
-    /// ordering, and an op that yields nothing defines its
-    /// `mojito_none_result`.
+    /// ordering, and an op that yields nothing has no destination.
     fn foreign_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
         let ctx = self.ctx;
         let access = (Operation::is_op::<LoadOp>(op, ctx) || Operation::is_op::<StoreOp>(op, ctx))
@@ -1070,9 +1068,9 @@ impl BodyExport<'_> {
                 self.name
             )
         };
-        let dest = match (results, none_result(ctx, op)) {
-            ([dest], None) => *dest,
-            ([], Some(dest)) => dest,
+        let dest = match results {
+            [dest] => Some(*dest),
+            [] => None,
             _ => return Err(shape()),
         };
         let operands = self.operands(op)?;

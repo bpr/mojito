@@ -24,9 +24,6 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::PointerConvert { dest, .. }
         | MirInstr::PointerBitcast { dest, .. }
         | MirInstr::Pop { dest, .. }
-        | MirInstr::CallLlvmIntrinsic { dest, .. }
-        | MirInstr::ExternalCall { dest, .. }
-        | MirInstr::Atomic { dest, .. }
         | MirInstr::StoreToMem { dest, .. }
         | MirInstr::UseVar { dest, .. }
         | MirInstr::MovePlace { dest, .. }
@@ -75,6 +72,9 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::VariantGet { dest, .. }
         | MirInstr::VariantTake { dest, .. }
         | MirInstr::VariantCopy { dest, .. } => out.push(*dest),
+        MirInstr::CallLlvmIntrinsic { dest, .. }
+        | MirInstr::ExternalCall { dest, .. }
+        | MirInstr::Atomic { dest, .. } => out.extend(*dest),
         MirInstr::EstablishLoans { marker, .. } | MirInstr::InvalidateInteriors { marker, .. } => {
             out.push(*marker);
         }

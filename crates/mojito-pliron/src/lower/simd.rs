@@ -756,7 +756,7 @@ impl FnLowering<'_> {
     /// ([`LlvmIntrinsic::index_operand`]) is its register's value, which
     /// LLVM's verifier rejects as an `immarg` unless it is a constant.
     /// `llvm.donothing` and `llvm.trap` return nothing, and `llvm.assume` nothing from its
-    /// `i1`. A result LLVM translation sees as a
+    /// `i1`: their call has no destination. A result LLVM translation sees as a
     /// literal struct (`MirDeclarations::translated_intrinsic_type`, a
     /// `_RegisterPackType`'s) is LLVM's literal struct of its elements'
     /// vectors, each extracted into the destination's storage at its
@@ -764,7 +764,7 @@ impl FnLowering<'_> {
     pub(super) fn lower_llvm_intrinsic(
         &mut self,
         ctx: &mut Context,
-        dest: Reg,
+        dest: Option<Reg>,
         intrinsic: LlvmIntrinsic,
         args: &[Reg],
     ) -> Result<(), PlironError> {
@@ -777,7 +777,7 @@ impl FnLowering<'_> {
                 fn_ty,
                 Vec::new(),
             );
-            self.append(ctx, call.get_operation(), Some(dest));
+            self.append(ctx, call.get_operation(), dest);
             return Ok(());
         }
         if let (LlvmIntrinsic::Assume, [condition]) = (intrinsic, args) {
@@ -791,9 +791,12 @@ impl FnLowering<'_> {
                 fn_ty,
                 vec![condition],
             );
-            self.append(ctx, call.get_operation(), Some(dest));
+            self.append(ctx, call.get_operation(), dest);
             return Ok(());
         }
+        let Some(dest) = dest else {
+            return Err(self.unsupported(format!("`{}` with no result", intrinsic.name()), None));
+        };
         let shaped = |(dtype, width): (Dtype, i64)| {
             (
                 dtype,

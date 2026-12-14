@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An atomic store, a fence, an `external_call` of a `void` callee, and an
+  LLVM intrinsic call with `_type=None` defined a `NoneType` register in
+  MIR, which the dialect carried as the gap attribute
+  `mojito_none_result`, where upstream's op has no result. The three
+  instructions now have an optional destination, absent for those forms
+  and required by the verifier; where the expression's `None` value is
+  read, lowering writes a `const none` after the op, as upstream installs
+  the `None` parameter value, and canonicalization erases an unread one,
+  as it now erases a side-effect-free op with no results. MIR text 1.280
+  writes the destination as an option and upgrades an older artifact's,
+  and the gap attribute is deleted (R3120). Such a call has no source
+  location now, which R3145 files.
+
 - A stack allocation counted the lifetimes that begin and end in it, and
   the dialect carried the counts and the variable's name in the gap
   attribute `mojito.stack_allocation`, where upstream's `LowerLIT` marks
