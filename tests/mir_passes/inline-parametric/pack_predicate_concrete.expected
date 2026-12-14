@@ -19,7 +19,7 @@
         blocks: [
           bb0 {
             instructions: [
-              comptime.if { results: [%r6], values: [param(param_pack_query { pack: param_decl_ref { owner: "all_trivial", slot: 0, name: Ts, type: meta_param_list(meta_type) }, query: pack_predicate { predicate: predicate_trivial(copyable), all: true } })], arms: [[bb0 { instructions: [const { dest: %r0, value: int_literal(1) }, literal.materialize { dest: %r1, value: %r0, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r2, fields: [%r1] }], terminator: comptime.yield { values: [%r2] } }]], else: [bb0 { instructions: [const { dest: %r3, value: int_literal(2) }, literal.materialize { dest: %r4, value: %r3, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r5, fields: [%r4] }], terminator: comptime.yield { values: [%r5] } }] }
+              comptime.if { results: [%r6], values: [param(param_pack_query { pack: param_decl_ref { owner: "all_trivial", slot: 0, name: Ts, type: meta_param_list(meta_trait(trait_type([AnyType]))) }, query: pack_predicate { predicate: predicate_trivial(copyable), all: true } })], arms: [[bb0 { instructions: [const { dest: %r0, value: int_literal(1) }, literal.materialize { dest: %r1, value: %r0, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r2, fields: [%r1] }], terminator: comptime.yield { values: [%r2] } }]], else: [bb0 { instructions: [const { dest: %r3, value: int_literal(2) }, literal.materialize { dest: %r4, value: %r3, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r5, fields: [%r4] }], terminator: comptime.yield { values: [%r5] } }] }
             ],
             terminator: return { value: present(%r6) }
           }

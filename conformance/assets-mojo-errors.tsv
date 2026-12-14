@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1527
+# swept-count	1529
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -1190,6 +1190,7 @@ assets/type_error/predicate_alias_in_type_position.mojo	compile-reject	agree	err
 assets/type_error/print_unknown_keyword.mojo	compile-reject	agree	error: invalid call to 'print': unexpected keyword argument 'foo'
 assets/type_error/raising_constructor_unhandled.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
 assets/type_error/raising_prefix_operator_unhandled.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
+assets/type_error/raw_list_binder_trait_mismatch.mojo	compile-reject	agree	error: invalid call to 'h': 'h' parameter 'raw' has 'KGENParamList[Copyable]' type, but value has type 'KGENParamList[AnyType]'
 assets/type_error/raw_list_member_bad_annotation.mojo	compile-reject	agree	error: can not convert 'KGENParamList[AnyType]' to 'KGENParamList[Copyable]'
 assets/type_error/raw_list_of_values_for_types.mojo	compile-reject	agree	error: value passed to 'values' cannot be converted from 'KGENParamList[Int]' to 'KGENParamList[$0]'
 assets/type_error/raw_list_trait_unrefined.mojo	compile-reject	agree	error: value passed to 'values' cannot be converted from 'KGENParamList[AnyType]' to 'KGENParamList[$0]'
@@ -1483,6 +1484,7 @@ assets/type_error/typelist_element_through_bound_not_writable.mojo	compile-rejec
 assets/type_error/typelist_index_out_of_range.mojo	runs	subset	the pin runs it;Mojito rejects: out of range
 assets/type_error/typelist_selection_bound_beyond_trait.mojo	compile-reject	agree	error: invalid call to 'g': 'g' parameter 'D' has 'TrivialRegisterPassable' type, but value has type 'AnyType'
 assets/type_error/typelist_size_removed_alias.mojo	compile-reject	agree	error: 'TypeList[Int, Bool]' value has no attribute 'size'
+assets/type_error/typelist_trait_beyond_pack.mojo	compile-reject	agree	error: 'TypeList' parameter 'values' has 'KGENParamList[Copyable]' type, but value has type 'KGENParamList[AnyType]'
 assets/type_error/typelist_value_subscript_symbolic_init.mojo	compile-reject	agree	error: cannot implicitly convert 'IntLiteral[3]' value to 'Ts.values[1]' in 'var' initializer
 assets/type_error/type_receiver_instance_mismatch.mojo	compile-reject	agree	error: invalid call to '__len__': value passed to 'self' cannot be converted from 'List[Int]' to 'List[String]'
 assets/type_error/unary_plus_without_pos.mojo	compile-reject	agree	error: 'M' does not implement the '__pos__' method

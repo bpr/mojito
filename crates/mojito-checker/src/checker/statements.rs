@@ -3506,8 +3506,10 @@ impl Checker {
         self.push_assumptions(known);
         // A parameter typed by a dependent pack projection (`values.Ts[index]`
         // in a `Tuple.consume_elements` handler) is opaque inside the user's
-        // handler body, as upstream: the pack's `Movable` bound is all the
-        // body may use of it. Generated (`$`) clones bind the concrete
+        // handler body, as upstream: the trait its list types it by (the
+        // pack's `Movable` bound, `Copyable` for a read through
+        // `TypeList[Trait=Copyable, raw].__getitem_param__[i]`), else
+        // `Movable`, is all the body may use of it. Generated (`$`) clones bind the concrete
         // element instead. An element of a pack in scope (`x: Ts[0]`), or of
         // a type's raw-list member (`x: TypeList[Trait=AnyType,
         // T._types]()[0]`), keeps its dependent type, whose capabilities are
@@ -3537,9 +3539,14 @@ impl Checker {
                             }
                     )))
                 .then(|| {
+                    let bounds = match ty.kind() {
+                        TyKind::Dependent(dependent) => dependent.expr().meta().type_traits(),
+                        _ => None,
+                    }
+                    .map_or_else(|| vec!["Movable".to_string()], <[String]>::to_vec);
                     TyKind::Param {
                         binder: synthetic_binder(&dependent_projection_spelling(&param.ty)),
-                        bounds: vec!["Movable".to_string()],
+                        bounds,
                         callable_bound: None,
                         trait_param: None,
                     }

@@ -859,15 +859,19 @@ fn forwarded_pack_lists(
     let mut bindings = mojito_types::param_expr::ParamBindings::new();
     for (decl, argument) in ParamDecl::aligned_pairs(decls, targs) {
         if let (ParamDecl::Type { variadic: true, .. }, TyArg::Ty(spread)) = (decl, argument)
-            && let Some(TyKind::Param { binder, .. }) =
-                mojito_types::types::pack_spread(std::slice::from_ref(spread)).map(Ty::kind)
+            && let Some(TyKind::Param {
+                binder,
+                bounds,
+                trait_param,
+                ..
+            }) = mojito_types::types::pack_spread(std::slice::from_ref(spread)).map(Ty::kind)
         {
             bindings.bind(
                 decl.id().clone(),
                 context.decl_ref(
                     binder.id.clone(),
                     &binder.name,
-                    mojito_types::param_expr::MetaTy::type_list(),
+                    mojito_types::param_expr::MetaTy::type_pack_of(bounds, trait_param.as_deref()),
                 ),
             );
         }

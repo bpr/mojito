@@ -22,7 +22,7 @@
             instructions: [
               pop.stack_allocation { dest: %r5, name: x },
               pop.store { value: %r4, pointer: %r5 },
-              const { dest: %r1, value: param(param_pack_query { pack: param_decl_ref { owner: "arity", slot: 0, name: Ts, type: meta_param_list(meta_type) }, query: pack_length }) },
+              const { dest: %r1, value: param(param_pack_query { pack: param_decl_ref { owner: "arity", slot: 0, name: Ts, type: meta_param_list(meta_trait(trait_type([Copyable]))) }, query: pack_length }) },
               pop.load { dest: %r0, pointer: %r5 },
               binary { op: add, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent }
             ],
@@ -90,7 +90,7 @@
               struct.create { dest: %r2, fields: [%r4] },
               pop.stack_allocation { dest: %r11, name: x },
               pop.store { value: %r2, pointer: %r11 },
-              const { dest: %r7, value: param(param_pack_query { pack: param_decl_ref { owner: "generic_pack_forwarded", slot: 0, name: Us, type: meta_param_list(meta_type) }, query: pack_length }) },
+              const { dest: %r7, value: param(param_pack_query { pack: param_decl_ref { owner: "generic_pack_forwarded", slot: 0, name: Us, type: meta_param_list(meta_trait(trait_type([Copyable]))) }, query: pack_length }) },
               pop.load { dest: %r6, pointer: %r11 },
               binary { op: add, dest: %r8, a: %r6, b: %r7, resolved: absent, raises: absent }
             ],

@@ -873,7 +873,7 @@ impl ScopeCx<'_> {
                 if let Some(meta) = meta
                     && meta != declared
                     && !meta.is_unresolved_struct(declared)
-                    && !(meta.is_type() && *declared == MetaTy::type_list())
+                    && !(meta.is_type() && declared.is_type_list())
                 {
                     self.errors.push(format!(
                         "{} {role} names parameter `{name}` as `{meta}`, declared `{declared}`",
@@ -1699,7 +1699,11 @@ pub(super) mod tests {
     #[test]
     fn scope_accepts_pack_elements_and_contract_binders() {
         let context = ParamContext::detached();
-        let pack = context.decl_ref(ParamId::new("Bag", 0), "Ts", MetaTy::type_list());
+        let pack = context.decl_ref(
+            ParamId::new("Bag", 0),
+            "Ts",
+            MetaTy::type_pack_of(&[], None),
+        );
         let index = context.decl_ref(ParamId::new("Bag.first", 0), "i", MetaTy::int());
         let element = context.list_get(&pack, &index).expect("element builds");
         let callable = context.decl_ref(ParamId::new("$callable", 0), "index", MetaTy::int());

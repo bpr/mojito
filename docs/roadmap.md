@@ -5665,56 +5665,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1200 A raw-list value parameter does not bind as a `TypeList`'s
-  `values`**
-
-  Problem: `def h[raw: _MLIR.KGENParamListType[AnyType]]() -> Int: return
-  TypeList[Trait=AnyType, raw].length`, called as `h[Ts.values]()`, fails
-  with "a parameterized type is not a value", where the pin prints `2`.
-  - Probe: a signature over the binder, `ref x: TypeList[Trait=AnyType,
-    raw].__getitem_param__[id]`, fails with "expected KGENParamList[AnyType],
-    found a non-materializable compile-time value", where the pin compiles
-    it.
-  - R1184 found that `MetaTy::value` erases a raw list's trait element,
-    which is the likely cause: the binder's list and the `values` slot's
-    `KGENParamList[Trait]` do not meet.
-  - Probe: a struct member's list of types over its own parameter,
-    `comptime _cases = TypeList.of[Trait=Copyable, Int, Self.T].values`,
-    fails conformance to `comptime _cases:
-    _MLIR.KGENParamListType[Copyable]` ("does not match the requirement"),
-    where the pin prints `2` for `TypeList[O[Int]._cases].length`. Its
-    meta-type is `MetaTy::type_list()`, which keeps no trait, so
-    `Checker::open_type_list_satisfies` (`checker/traits.rs`) accepts only
-    an element every type conforms to (`AnyType`).
-  - The same gap leaves a pack element untyped by its pack's trait.
-    `TypeList.__getitem_param__` types an element `+Self.Trait`, a
-    binder, so a pack element keeps `MetaTy::Type`. Its trait is read
-    only from the pack's declaration (`Checker::opaque_element`), which
-    substitution loses. A selection over a closed `Trait` is already
-    typed `MetaTy::Trait` (R3134). The fix: `MetaTy::value` keeps a
-    trait element (`ParamList(Trait(t))`), and a `ListGet` derives its
-    trait from its list, so every route to `Ts[i]` builds one type.
-  - Typing the element from the arm instead gives one element two types:
-    `PackTuple.__getitem__`'s `Self.Ts[index]` (`+Copyable & Movable &
-    Deinitable`) against the substituted `Tuple` element (`+Movable`),
-    "type mismatch for return: expected Ts[index], found Ts[index]".
-    Typing a read over a member list does the same once substitution
-    makes the list a pack: `typelist_over_earlier_member.mojo`'s witness
-    for `first` stops matching its requirement. So today a read over a
-    declared pack stays `MetaTy::Type` (`ParamContext::list_get_as`).
-  - Probe: `target/probes/R3134/j1.mojo`, `t[i]` over a `Tuple[Int,
-    Bool]` at an open index into `def a2[S: AnyType](ref x: S)`. The pin
-    prints `a2`, and Mojito reports "does not conform to trait
-    'AnyType'". `j2.mojo` (a `comptime for`) and `j3.mojo` fail the same
-    way. Once fixed, `j3`'s `Movable` binder is accepted, which is
-    R1121's divergence.
-  - Probe: `Tuple.concat`'s `rebind[Self.Ts[i]](result[i])` under R3136's
-    `ref` overload: `result[i]` reads `param_list.concat(Ts, OtherTs)`,
-    which no pack declaration answers.
-  - Found while landing R1185 (2026-10-20).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R1490 A pack named in a parameter's type through its `.values`
   is neither inferred nor substituted**
 
@@ -13826,6 +13776,10 @@ residue found inside a task moves to the task that owns its fix.
     the fixtures were respelled to `Tuple(*args^)`, and Mojito keeps
     accepting both.
   - Found at the 2026-10-17 re-pin (Mojo 1.2.0.dev2026101705).
+  - Probe: `target/probes/R3134/j3.mojo`, `m2(t[i])` with `m2[S:
+    Movable]` over a `Tuple[Int, Bool]` element at an open index, prints
+    `m2`, where the pin rejects it: since R1200 an element is typed by its
+    list, and the bundled list is `Movable`.
   - Depends on R2024.
   - Model: Fable, Not Planned.
 

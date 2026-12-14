@@ -1814,10 +1814,22 @@ meta-type is `MetaTy::Trait` (`ParamContext::select_as` / `list_get_as`), kept
 through the constant-index and homogeneous folds and through substitution.
 The view reads that trait as its bounds, and an explicit type argument so
 typed is judged by the trait alone (`Checker::check_trait_typed_argument`),
-whatever type it folds to; a value's type is the folded type itself. A pack
-element still takes its trait from the pack's declaration, since
-`TypeList.__getitem_param__` types it by a binder (`+Self.Trait`), and a
-binder's meta-type carries no trait. Storage over an unbound
+whatever type it folds to; a value's type is the folded type itself. Every
+list of types is typed as upstream types it, `KGENParamList[Trait]`: a type
+pack's list binder (`Ts.values`) has meta-type `ParamList(Trait(bound))`,
+or of its trait-valued binder for `*Ts: Tr` (`MetaTy::type_pack_of`, which
+`ParamDecl::binder_meta` and every use's `TyKind::Param`, carrying its
+`trait_param`, build alike), and a raw-list binder keeps its element trait
+(`MetaTy::value`). A `param_list.get` takes its trait from its list, which
+beats the read's declared `Trait` (`TypeList[Trait=AnyType, Ts.values]()[i]`
+over `*Ts: Copyable` binds a `Copyable` binder at the pin), so after
+substitution an element takes the substituted list's trait: a pack forwarded
+to `Tuple[*Self.Ts]` keeps the forwarding pack's. An open list of plain types
+bound where a trait's list is declared is typed by that slot
+(`ParamContext::list_at`), at substitution (`bound_value`), at a checked
+argument, and where a type argument's list is rebuilt
+(`TyArg::type_list_as`); a raw-list argument whose closed slot trait it does
+not meet is upstream's "parameter 'p' has 'KGENParamList[A]' type". Storage over an unbound
 pack is a list that spreads it (`TyKind::Tuple`, `TyKind::Variant`, or a `Tuple[...]`
 application whose one argument is the starred `TyKind::Param`,
 `types::pack_spread`); a spread beside other arguments is rejected. A

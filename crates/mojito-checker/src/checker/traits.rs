@@ -300,9 +300,10 @@ impl Checker {
             return false;
         };
         from == to
-            || matches!(to.kind(), TyKind::Trait(required)
-                if mojito_types::types::trait_type_bound(from)
-                    .is_some_and(|available| self.traits_satisfy(available, required)))
+            || mojito_types::types::trait_type_bound(to).is_some_and(|required| {
+                mojito_types::types::trait_type_bound(from)
+                    .is_some_and(|available| self.traits_satisfy(available, required))
+            })
     }
 
     /// Upstream names a trait's members only through a conforming type or a
@@ -2686,7 +2687,6 @@ impl Checker {
                     .cloned()
                     .and_then(|constant| constant.materialize_as(expected))
                     .is_some()
-                    || self.open_type_list_satisfies(value, expected)
             }
             CtMemberReq::Type { bounds, .. } => {
                 let Some(ty) = value.as_type() else {
@@ -2697,21 +2697,6 @@ impl Checker {
                 })
             }
         }
-    }
-
-    /// Whether `value`, a raw list of types over open parameters
-    /// (`TypeList.of[Trait=AnyType, NoneType, Self.T].values`), witnesses
-    /// the raw list `expected`: its element meta-type keeps no trait, so it
-    /// does when every type conforms to the element's
-    /// (`KGENParamList[AnyType]`).
-    fn open_type_list_satisfies(&self, list: &ParamExpr, expected: &Ty) -> bool {
-        let TyKind::ParamList(element) = expected.kind() else {
-            return false;
-        };
-        list.as_constant().is_none()
-            && list.meta() == &mojito_types::param_expr::MetaTy::type_list()
-            && mojito_types::types::trait_type_bound(element)
-                .is_some_and(|required| self.traits_satisfy(&["AnyType".to_string()], required))
     }
 
     pub(super) fn conforms_to_under_assumption(

@@ -1977,19 +1977,43 @@ impl Checker {
     /// The list a type pack still a parameter (`*Ts`) binds, the reference
     /// to its list binder (`Ts.values`). `None` for any other type.
     pub(super) fn pack_list_reference(&self, pack: &Ty) -> Option<ParamExpr> {
-        let TyKind::Param { binder, .. } =
-            mojito_types::types::pack_spread(std::slice::from_ref(pack))?.kind()
+        let TyKind::Param {
+            binder,
+            bounds,
+            trait_param,
+            ..
+        } = mojito_types::types::pack_spread(std::slice::from_ref(pack))?.kind()
         else {
             return None;
         };
-        Some(
-            self.param_context
-                .intern(&ParamContext::detached().decl_ref(
-                    binder.id.clone(),
-                    binder.name.trim_start_matches('*'),
-                    mojito_types::param_expr::MetaTy::type_list(),
-                )),
-        )
+        Some(self.type_pack_reference(binder, bounds, trait_param.as_deref()))
+    }
+
+    /// The list reference of the type pack binder `binder`, bounded by
+    /// `bounds` or by the trait-valued binder `trait_param`: its
+    /// declaration's in scope ([`Self::pack_reference`]), whose meta-type
+    /// names the trait binder a use's `TyKind::Param` may not carry, else
+    /// one built from the bound ([`MetaTy::type_pack_of`]).
+    pub(super) fn type_pack_reference(
+        &self,
+        binder: &ParamRef,
+        bounds: &[String],
+        trait_param: Option<&ParamRef>,
+    ) -> ParamExpr {
+        self.pack_reference(&binder.name)
+            .filter(|found| {
+                found
+                    .as_decl_ref()
+                    .is_some_and(|found| found.id == binder.id)
+            })
+            .unwrap_or_else(|| {
+                self.param_context
+                    .intern(&ParamContext::detached().decl_ref(
+                        binder.id.clone(),
+                        binder.name.trim_start_matches('*'),
+                        mojito_types::param_expr::MetaTy::type_pack_of(bounds, trait_param),
+                    ))
+            })
     }
 
     /// The parameter-list reference a bare name denotes when it is a
@@ -3917,7 +3941,7 @@ impl Checker {
         let unsupported =
             || TypeError::Unsupported("a pack proposition over no pack parameter".to_string());
         let pack = |operand: &ConstraintOperand| match operand {
-            ConstraintOperand::Param(pack) => Ok(context.type_pack(pack)),
+            ConstraintOperand::Param(pack) => Ok(self.type_pack_reference(pack, &[], None)),
             _ => Err(unsupported()),
         };
         Ok(match proposition {
@@ -4217,7 +4241,7 @@ impl Checker {
                     .then(|| MetaTy::trait_typed(element.clone()))
                     .flatten();
                 let element = MetaTy::value(element);
-                if list.meta() != &MetaTy::ParamList(Box::new(element.clone())) {
+                if list.meta().erased() != MetaTy::ParamList(Box::new(element.erased())) {
                     return Err(TypeError::TypeMismatch {
                         expected: format!("an element of {}", list.meta()),
                         found: element.to_string(),
@@ -6402,7 +6426,7 @@ impl Checker {
             } if let Some(param) = operand.binder() => {
                 facts.extend(if param.name.starts_with('*') {
                     Some(context.pack_query(
-                        &context.type_pack(param),
+                        &self.type_pack_reference(param, &[], None),
                         mojito_types::param_expr::PackQuery::Conforms(trait_name.clone()),
                     ))
                 } else {

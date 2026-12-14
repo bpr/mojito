@@ -824,6 +824,7 @@ assets/ok/maybe_uninit_zeroed.mojo	main	exe-differential	sanitized
 assets/ok/member_alias_application.mojo	main	exe-differential	sanitized
 assets/ok/member_call_unread_struct_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/member_read_through_construction.mojo	main	exe-differential	sanitized
+assets/ok/member_type_list_meets_requirement.mojo	main	exe-differential	sanitized
 assets/ok/memory_bitcast.mojo	main	exe-differential	sanitized
 assets/ok/memory_only_read_temporary_address.mojo	main	exe-differential	sanitized
 assets/ok/memory_uninit_n_ops.mojo	main	exe-differential	sanitized
@@ -1055,6 +1056,7 @@ assets/ok/pack_element_binding_served.mojo	main	exe-differential	sanitized
 assets/ok/pack_element_copy_served.mojo	main	exe-differential	sanitized
 assets/ok/pack_element_default_construction.mojo	main	exe-differential	sanitized
 assets/ok/pack_element_list_display.mojo	main	exe-differential	sanitized
+assets/ok/pack_element_meets_open_index_binder.mojo	main	exe-differential	sanitized
 assets/ok/pack_element_read_borrowed.mojo	main	exe-differential	sanitized
 assets/ok/pack_element_rebind.mojo	main	exe-differential	sanitized
 assets/ok/pack_element_temporaries.mojo	main	exe-differential	sanitized
@@ -1321,6 +1323,7 @@ assets/ok/raise_exit_destroys_live_values.mojo	main	exe-differential	sanitized
 assets/ok/raising_call_edge_destroys_held_values.mojo	main	exe-differential	sanitized
 assets/ok/raising_iter_call_edge.mojo	main	exe-differential	sanitized
 assets/ok/range_zero_step_empty.mojo	main	exe-differential	sanitized
+assets/ok/raw_list_binder_typelist.mojo	main	exe-differential	sanitized
 assets/ok/read_argument_convention_at_compile_time.mojo	main	exe-differential	sanitized
 assets/ok/read_beside_live_ref_binding.mojo	main	exe-differential	sanitized
 assets/ok/read_parameter_binds_reference_result.mojo	main	exe-differential	sanitized

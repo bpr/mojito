@@ -1360,9 +1360,9 @@ impl Checker {
         if let Some(applied) = application {
             return Ok(applied);
         }
-        let elements = self.dependent_type_sequence(base)?;
+        let (elements, element) = self.dependent_type_sequence(base)?;
         let index = self.compile_dependent_ct_expr(index)?;
-        self.resolve_dependent_index(elements, &index, &MetaTy::Type, &DependentValues::default())
+        self.resolve_dependent_index(elements, &index, &element, &DependentValues::default())
     }
 
     /// Resolve a parameterized associated-type application `base.name[args]`.
@@ -2718,9 +2718,13 @@ impl Checker {
     }
 
     /// Resolve the type-valued sequence at the base of an indexed type
-    /// projection. A source value may expose such a sequence through an
-    /// associated compile-time member; its runtime value is never inspected.
-    pub(super) fn dependent_type_sequence(&self, projection: &Expr) -> Result<Vec<Ty>, TypeError> {
+    /// projection, with the meta-type its elements have. A source value may
+    /// expose such a sequence through an associated compile-time member; its
+    /// runtime value is never inspected.
+    pub(super) fn dependent_type_sequence(
+        &self,
+        projection: &Expr,
+    ) -> Result<(Vec<Ty>, MetaTy), TypeError> {
         let ExprKind::Member {
             object,
             field: name,
@@ -2738,18 +2742,30 @@ impl Checker {
 
         // Public Tuple exposes its concrete element pack as `Ts`. Use the
         // checked nominal arguments, never its generated symbol text.
-        if name == "Ts"
-            && let Some(elements) = tuple_elements(&base_ty)
-        {
-            return Ok(elements.into_iter().cloned().collect());
-        }
-
         let Some((struct_name, arguments)) = base_ty.kind().as_non_pointer_struct() else {
             return Err(TypeError::NoSuchAssociatedType {
                 object_type: base_ty.to_string(),
                 member: name.clone(),
             });
         };
+        // An element is a value of the trait the struct's pack declares, as
+        // upstream types its `param_list.get` by the pack's list.
+        let element = self
+            .structs
+            .get(struct_name)
+            .and_then(
+                |info| match ParamDecl::type_pack_list(&info.params, name)?.binder_meta() {
+                    MetaTy::ParamList(element) if element.type_traits().is_some() => Some(*element),
+                    _ => None,
+                },
+            )
+            .unwrap_or(MetaTy::Type);
+        if name == "Ts"
+            && let Some(elements) = tuple_elements(&base_ty)
+        {
+            return Ok((elements.into_iter().cloned().collect(), element));
+        }
+
         let info = self
             .structs
             .get(struct_name)
@@ -2768,7 +2784,7 @@ impl Checker {
             });
         };
         let substitution = struct_subst(&info.params, arguments);
-        values
+        let elements = values
             .iter()
             .map(|value| match value {
                 CtValue::Type(ty) => Ok(self.resolve_assoc_ty(&substitute(ty, &substitution))),
@@ -2776,7 +2792,8 @@ impl Checker {
                     "{base_ty}.{name} contains a non-type value"
                 ))),
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        Ok((elements, element))
     }
 
     /// Collapse an indexed dependent type when its compile-time environment is
@@ -3944,11 +3961,19 @@ impl Checker {
                             if mojito_types::types::trait_type_bound(element).is_some())
                     {
                         if !self.param_list_converts(&actual, ty) {
-                            return Err(TypeError::ParamListConversion {
-                                param: name.trim_start_matches('*').to_string(),
-                                from: actual.to_string(),
-                                to: ty.to_string(),
-                            });
+                            return Err(self.param_list_argument_error(decl, name, &actual, ty));
+                        }
+                        // The list binds as its slot's type, so an open list
+                        // of plain types is a list of the slot's trait.
+                        if let Some(list) = value.as_residual() {
+                            let typed =
+                                self.param_context.list_at(list, &MetaTy::value(ty.clone()));
+                            if typed != *list {
+                                return Ok(BoundArgument {
+                                    value: TyArg::expr(typed),
+                                    attribute: true,
+                                });
+                            }
                         }
                     } else if let Some(lanes) = self.simd_length_lanes(
                         &actual,
@@ -4305,6 +4330,51 @@ impl Checker {
     /// type's `AnyType`) against the type binder `decl`'s `bounds`: each
     /// bound must follow from `traits`, whatever type the argument folds to,
     /// as upstream compares the attribute's type with the binder's.
+    /// The rejection of the raw list `actual` bound to the raw-list slot
+    /// `ty` of `decl`, spelled `name`. A slot whose trait is closed
+    /// (`KGENParamList[Copyable]`) mismatches its value's type in upstream's
+    /// words, a call's or a type application's; one over a trait binder still
+    /// being inferred (`KGENParamList[Tr]`) failed that inference, which
+    /// upstream reports as the conversion.
+    fn param_list_argument_error(
+        &self,
+        decl: &ParamDecl,
+        name: &str,
+        actual: &Ty,
+        ty: &Ty,
+    ) -> TypeError {
+        let param = name.trim_start_matches('*').to_string();
+        let closed = matches!(ty.kind(), TyKind::ParamList(element)
+            if matches!(element.kind(), TyKind::Trait(_)));
+        if !closed {
+            return TypeError::ParamListConversion {
+                param,
+                from: actual.to_string(),
+                to: ty.to_string(),
+            };
+        }
+        let owner = &decl.binder().id.owner;
+        let spelled = mojito_symbol::symbol::declaration_owner_name(owner)
+            .unwrap_or(owner)
+            .to_string();
+        let (expected, found) = (ty.to_string(), actual.to_string());
+        if self.structs.contains_key(owner.as_ref()) {
+            TypeError::TypeParamValueType {
+                owner: spelled,
+                param,
+                expected,
+                found,
+            }
+        } else {
+            TypeError::ParamValueType {
+                callee: spelled,
+                param,
+                expected,
+                found,
+            }
+        }
+    }
+
     fn check_trait_typed_argument(
         &self,
         decl: &ParamDecl,

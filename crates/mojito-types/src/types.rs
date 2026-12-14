@@ -4773,7 +4773,12 @@ impl ParamDecl {
                 lit,
                 ..
             } => MetaTy::value(origin_binder_ty(*origin, mutability, *lit)),
-            Self::Type { variadic: true, .. } => MetaTy::type_list(),
+            Self::Type {
+                variadic: true,
+                bounds,
+                trait_param,
+                ..
+            } => MetaTy::type_pack_of(bounds, trait_param.as_ref()),
             Self::Type { .. } => MetaTy::Type,
         }
     }
@@ -5218,13 +5223,14 @@ impl ParamDecl {
             Self::Type {
                 bounds,
                 callable_bound,
+                trait_param,
                 ..
             } => TyArg::Ty(
                 TyKind::Param {
                     binder: self.binder(),
                     bounds: bounds.clone(),
                     callable_bound: callable_bound.clone(),
-                    trait_param: None,
+                    trait_param: trait_param.clone().map(Box::new),
                 }
                 .into(),
             ),
@@ -5448,6 +5454,14 @@ impl TyArg {
     /// closed and the tabulation selecting among them otherwise.
     pub fn type_list(elements: Vec<Ty>) -> Self {
         Self::expr(ParamContext::detached().type_list(elements))
+    }
+
+    /// [`Self::type_list`] rebuilt for a list of meta-type `meta`, which
+    /// keeps the trait typing an open list
+    /// ([`ParamContext::list_at`]).
+    pub fn type_list_as(elements: Vec<Ty>, meta: &MetaTy) -> Self {
+        let context = ParamContext::detached();
+        Self::expr(context.list_at(&context.type_list(elements), meta))
     }
 
     /// A value pack's list of the arguments its elements bound, closed or
@@ -9260,8 +9274,12 @@ pub fn map_tyargs(args: &[TyArg], mut f: impl FnMut(&Ty) -> Ty) -> Vec<TyArg> {
             TyArg::Ty(t) => TyArg::Ty(f(t)),
             // A pack bound whole (`Pair[T, Int]` as one list) holds type
             // positions too: its element types map like `TyArg::Ty`.
-            TyArg::Val(_) if let Some(elements) = a.type_list_elements() => {
-                TyArg::type_list(elements.iter().map(&mut f).collect())
+            TyArg::Val(list) if let Some(elements) = a.type_list_elements() => {
+                let meta = list
+                    .meta()
+                    .try_map_types(&mut |ty| Ok::<_, std::convert::Infallible>(f(ty)))
+                    .unwrap_or_else(|never| match never {});
+                TyArg::type_list_as(elements.iter().map(&mut f).collect(), &meta)
             }
             TyArg::Val(v) => TyArg::Val(ParamContext::detached().map_leaf_type(v, &mut f)),
             // Origin substitution is threaded separately; pass origins through.
@@ -9490,12 +9508,17 @@ fn rewrite_value_argument(
             meta.try_map_types(&mut |ty| rewrite_ty(ty, rewrite))
         });
     }
+    // An open list of types keeps the trait typing it.
     if let Some(types) = residual_type_list(expr) {
-        return Ok(TyArg::type_list(
+        let meta = expr
+            .meta()
+            .try_map_types(&mut |ty| rewrite_ty(ty, rewrite))?;
+        return Ok(TyArg::type_list_as(
             types
                 .iter()
                 .map(|ty| rewrite_ty(ty, rewrite))
                 .collect::<Result<_, _>>()?,
+            &meta,
         ));
     }
     if let Some(ty) = expr.as_type() {
@@ -9604,7 +9627,7 @@ fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
 /// The element types of the open type list `expr` is
 /// ([`ParamContext::type_list`]'s tabulation), when its length is known.
 pub(crate) fn residual_type_list(expr: &ParamExpr) -> Option<Vec<Ty>> {
-    if *expr.meta() != MetaTy::type_list() {
+    if !expr.meta().is_type_list() {
         return None;
     }
     ParamContext::detached()
@@ -10422,12 +10445,20 @@ fn type_bindings(subst: &TySubst) -> ParamBindings {
     let context = ParamContext::detached();
     let mut bindings = ParamBindings::new();
     for (id, ty) in subst {
-        if let Some(TyKind::Param { binder, .. }) =
-            pack_spread(std::slice::from_ref(ty)).map(Ty::kind)
+        if let Some(TyKind::Param {
+            binder,
+            bounds,
+            trait_param,
+            ..
+        }) = pack_spread(std::slice::from_ref(ty)).map(Ty::kind)
         {
             bindings.bind(
                 id.clone(),
-                context.decl_ref(binder.id.clone(), &binder.name, MetaTy::type_list()),
+                context.decl_ref(
+                    binder.id.clone(),
+                    &binder.name,
+                    MetaTy::type_pack_of(bounds, trait_param.as_deref()),
+                ),
             );
         }
         bindings.bind_type(id.clone(), ty.clone());
@@ -11811,8 +11842,13 @@ mod parameter_replacement_tests {
     #[test]
     fn a_forwarded_pack_substitutes_its_list_inside_a_dependent_type() {
         let context = ParamContext::detached();
-        let list =
-            |owner: &str| context.decl_ref(ParamId::new(owner, 0), "Ts", MetaTy::type_list());
+        let list = |owner: &str| {
+            context.decl_ref(
+                ParamId::new(owner, 0),
+                "Ts",
+                MetaTy::type_pack_of(&[], None),
+            )
+        };
         let element = |owner: &str| -> Ty {
             let index = context.decl_ref(ParamId::new("$k", 0), "i", MetaTy::int());
             TyKind::Dependent(DependentType::Parameter(
@@ -12610,7 +12646,10 @@ mod type_pack_decl_tests {
         assert!(decls[0].is_pack_list() && decls[2].is_type_pack());
         assert_eq!(ParamDecl::pack_list(&decls, &decls[2]), Some(&decls[0]));
         assert_eq!(ParamDecl::type_pack_list(&decls, "Ts"), Some(&decls[0]));
-        assert_eq!(decls[0].binder_meta(), MetaTy::type_list());
+        assert_eq!(
+            decls[0].binder_meta(),
+            MetaTy::type_pack_of(&["Movable".to_string()], None)
+        );
         assert_eq!(&*decls[0].binder().name, "*Ts");
         assert_eq!(decls[2].value_element_ty(), None);
         assert_eq!(decls[2].pack_value(), Some(ParamDecl::type_list_value()));

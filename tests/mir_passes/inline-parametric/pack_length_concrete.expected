@@ -19,7 +19,7 @@
         blocks: [
           bb0 {
             instructions: [
-              comptime.if { results: [], values: [param(param_expr { op: eq, type: meta_value(Bool), operands: [param_constant(ct_int(2)), param_pack_query { pack: param_decl_ref { owner: "two", slot: 0, name: Ts, type: meta_param_list(meta_type) }, query: pack_length }] })], arms: [[bb0 { instructions: [const { dest: %r0, value: int_literal(1) }, literal.materialize { dest: %r4, value: %r0, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r1, fields: [%r4] }], terminator: return { value: present(%r1) } }]], else: [bb0 { instructions: [const { dest: %r2, value: int_literal(2) }, literal.materialize { dest: %r5, value: %r2, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r3, fields: [%r5] }], terminator: return { value: present(%r3) } }] }
+              comptime.if { results: [], values: [param(param_expr { op: eq, type: meta_value(Bool), operands: [param_constant(ct_int(2)), param_pack_query { pack: param_decl_ref { owner: "two", slot: 0, name: Ts, type: meta_param_list(meta_trait(trait_type([AnyType]))) }, query: pack_length }] })], arms: [[bb0 { instructions: [const { dest: %r0, value: int_literal(1) }, literal.materialize { dest: %r4, value: %r0, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r1, fields: [%r4] }], terminator: return { value: present(%r1) } }]], else: [bb0 { instructions: [const { dest: %r2, value: int_literal(2) }, literal.materialize { dest: %r5, value: %r2, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r3, fields: [%r5] }], terminator: return { value: present(%r3) } }] }
             ],
             terminator: return { value: absent }
           }

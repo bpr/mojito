@@ -55,7 +55,7 @@ impl Decoder {
                     let expr = self.param_expr(inner)?;
                     // A trait-valued parameter types the elements of the
                     // raw list it bounds (`KGENParamList[Trait]`).
-                    if *expr.meta() == MetaTy::type_list()
+                    if expr.meta().is_type_list()
                         || expr
                             .meta()
                             .as_value()

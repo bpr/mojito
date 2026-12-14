@@ -1818,15 +1818,19 @@ impl<'d> Instantiation<'d> {
                         TyKind::RuntimePack(elements).into(),
                     ),
                     TyArg::Ty(pack) => {
-                        let TyKind::Param { binder, .. } =
-                            pack_spread(std::slice::from_ref(pack))?.kind()
+                        let TyKind::Param {
+                            binder,
+                            bounds,
+                            trait_param,
+                            ..
+                        } = pack_spread(std::slice::from_ref(pack))?.kind()
                         else {
                             return None;
                         };
                         let value = self.context.decl_ref(
                             binder.id.clone(),
                             binder.name.trim_start_matches('*'),
-                            MetaTy::ParamList(Box::new(MetaTy::Type)),
+                            MetaTy::type_pack_of(bounds, trait_param.as_deref()),
                         );
                         (value, pack.clone())
                     }

@@ -1521,6 +1521,15 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `Checker::typed_typelist_receiver` (its `Trait` argument,
   `type_list_trait`), and `infer_enum_payload_projection` produce it, MIR
   text spells it `meta_trait`, and the dialect imports it as `lit.trait`.
+  A list of types is typed by its trait too: `MetaTy::type_pack_of` is a
+  type pack's list meta-type (built by `ParamDecl::binder_meta` and, from a
+  use's `TyKind::Param`, by `Checker::type_pack_reference`
+  (`constraints.rs`) and `types.rs:type_bindings`), `MetaTy::is_type_list`
+  asks for any list of types, `ParamContext::list_at` types an open list of
+  plain types by the slot it binds, and `TyArg::type_list_as` rebuilds an
+  argument's list keeping its trait (`map_tyargs`,
+  `rewrite_value_argument`). `Checker::param_list_argument_error`
+  (`type_resolution.rs`) words a raw-list argument a closed slot rejects.
   `denoted_typed_type` / `typed_denotation` keep it for
   `resolve_param_arg`, which judges such an argument by
   `check_trait_typed_argument` (`type_resolution.rs`). `opaque_element` is the element's

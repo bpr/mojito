@@ -855,6 +855,13 @@ impl ParamContext {
             );
         }
         let list = self.intern(list);
+        // A list typed by a trait types its elements by it, whatever trait
+        // the read declares, as KGEN types `#kgen.param_list.get` from its
+        // list's type.
+        let element = match list.meta() {
+            MetaTy::ParamList(own) if matches!(**own, MetaTy::Trait(_)) => Some(&**own),
+            _ => element,
+        };
         if let Some(CtValue::Tuple(values)) = list.as_constant()
             && let Some(elements) = values
                 .iter()
@@ -994,18 +1001,30 @@ impl ParamContext {
                 "parameter list index {position} is negative"
             )));
         }
-        // An element of a declared pack takes its trait from the pack's
-        // declaration alone, whose binder's meta-type keeps none, so every
-        // route to `Ts[i]` builds the one type.
+        // A list of plain types takes the trait the read declares.
         let element = match declared {
-            Some(declared)
-                if declared.is_type() && element.is_type() && list.as_decl_ref().is_none() =>
-            {
-                declared.clone()
-            }
+            Some(declared) if declared.is_type() && element.is_type() => declared.clone(),
             _ => *element,
         };
         Ok(self.make(element, ParamKind::ListGet { list, index }))
+    }
+
+    /// `list` bound where a list of `declared` meta-type is expected: an
+    /// open list of plain types (`Ts.values` of a pack built from its
+    /// arguments) at a list of a trait's types (`KGENParamList[Copyable]`)
+    /// is typed by that trait, as upstream types an attribute by the slot
+    /// it binds. Any other list is itself.
+    pub fn list_at(&self, list: &ParamExpr, declared: &MetaTy) -> ParamExpr {
+        match declared {
+            MetaTy::ParamList(element)
+                if matches!(**element, MetaTy::Trait(_))
+                    && list.as_constant().is_none()
+                    && *list.meta() == MetaTy::type_list() =>
+            {
+                self.list_typed(list, element)
+            }
+            _ => list.clone(),
+        }
     }
 
     /// The bound index of a [`ParamKind::ListTabulate`] element.
@@ -1038,10 +1057,10 @@ impl ParamContext {
         {
             return Ok(list.clone());
         }
-        // A list of types holds `!kgen.type`s whatever trait types the
-        // element it tabulates.
+        // A list is typed by its element, as upstream's `tabulate` is
+        // typed `KGENParamList[Trait]` by the element it builds.
         let list = self.make(
-            MetaTy::ParamList(Box::new(element.meta().erased())),
+            MetaTy::ParamList(Box::new(element.meta().clone())),
             ParamKind::ListTabulate { count, element },
         );
         let constants = self.list_elements(&list)?.and_then(|elements| {
@@ -1086,6 +1105,7 @@ impl ParamContext {
                 ParamKind::DeclRef(_)
                 | ParamKind::ListTabulate { .. }
                 | ParamKind::ListLiteral { .. } => flat.push(list),
+                _ if rebound_list(&list).is_some() => flat.push(list),
                 _ => {
                     return Err(ParamError::TypeMismatch {
                         operation: "parameter list concatenation".to_string(),
@@ -1211,6 +1231,7 @@ impl ParamContext {
                 })?;
                 self.constant(CtValue::Int(length))
             }
+            _ if let Some(rebound) = rebound_list(list) => self.list_length(rebound),
             ParamKind::ListConcat { lists } => {
                 let lengths: Vec<ParamExpr> = lists
                     .iter()
@@ -1268,6 +1289,7 @@ impl ParamContext {
                     .map(Some)
             }
             ParamKind::ListLiteral { elements } => Ok(Some(elements.clone())),
+            _ if let Some(rebound) = rebound_list(list) => self.list_elements(rebound),
             ParamKind::ListConcat { lists } => {
                 let mut elements = Vec::new();
                 for list in lists {
@@ -3188,11 +3210,17 @@ impl ParamContext {
                 });
             }
         };
-        if operands[1].meta().is_value_of(&ty) {
+        let meta = MetaTy::value(ty.clone());
+        // A closed list of types is a list of any trait's types.
+        if operands[1].meta().is_value_of(&ty)
+            || (operands[1].as_constant().is_some()
+                && meta.is_type_list()
+                && operands[1].meta().is_list_of(&meta))
+        {
             return Ok(operands[1].clone());
         }
         Ok(self.make(
-            MetaTy::value(ty),
+            meta,
             ParamKind::Op {
                 op: ParamOp::Rebind,
                 operands,
@@ -4072,6 +4100,26 @@ impl ParamContext {
         }
     }
 
+    /// The open list of types `list` with every element typed by the
+    /// trait-typed meta-type `element`: a tabulation's element is retyped,
+    /// so the list's meta-type follows it through every rebuild.
+    fn list_typed(&self, list: &ParamExpr, element: &MetaTy) -> ParamExpr {
+        let meta = MetaTy::ParamList(Box::new(element.clone()));
+        match list.kind() {
+            ParamKind::ListTabulate {
+                count,
+                element: tabulated,
+            } if tabulated.meta().is_type() => self.make(
+                meta,
+                ParamKind::ListTabulate {
+                    count: count.clone(),
+                    element: self.retyped(tabulated, element.clone()),
+                },
+            ),
+            _ => self.retyped(list, meta),
+        }
+    }
+
     /// Install a bound value for a reference: its meta-type must be the
     /// reference's after literal conversion, and its free signature indices
     /// shift past the binders the replacement descended through.
@@ -4141,6 +4189,11 @@ impl ParamContext {
             {
                 self.constant_as(constant.clone(), &ty)?
             }
+            // An open list of plain types bound where a list of a trait's
+            // types is declared (`Ts.values` at `KGENParamList[Copyable]`)
+            // is typed by that slot, as upstream's substitution types the
+            // attribute by its binder.
+            (MetaTy::ParamList(_), None) => self.list_at(value, &declared),
             _ => value.clone(),
         };
         if value.meta().erased() != declared.erased()
@@ -4587,7 +4640,7 @@ impl ParamExpr {
     /// run-time value holds: a [trait](Self::is_trait_valued), or a list of
     /// types (a type pack's `Ts.values`).
     pub fn is_metatype_valued(&self) -> bool {
-        self.is_trait_valued() || *self.meta() == MetaTy::type_list()
+        self.is_trait_valued() || self.meta().is_type_list()
     }
 
     /// Whether this residual is compile-time data no run-time value holds:
@@ -5664,7 +5717,9 @@ impl MetaTy {
     /// `TypeType`, a `ParamList`, or a `Trait`.
     pub fn value(ty: Ty) -> Self {
         match ty.kind() {
-            TyKind::ParamList(element) => Self::ParamList(Box::new(Self::value(element.clone()))),
+            TyKind::ParamList(element) => Self::ParamList(Box::new(
+                Self::trait_typed(element.clone()).unwrap_or_else(|| Self::value(element.clone())),
+            )),
             TyKind::Trait(_) | TyKind::TypeType => Self::Type,
             TyKind::Dependent(dependent)
                 if dependent
@@ -5770,7 +5825,10 @@ impl MetaTy {
     pub fn value_ty(&self) -> Option<Ty> {
         match self {
             Self::Value(ty) => Some(ty.clone()),
-            Self::ParamList(element) => element.value_ty().map(|ty| TyKind::ParamList(ty).into()),
+            Self::ParamList(element) => match &**element {
+                Self::Trait(ty) => Some(TyKind::ParamList(ty.clone()).into()),
+                element => element.value_ty().map(|ty| TyKind::ParamList(ty).into()),
+            },
             _ => None,
         }
     }
@@ -5872,6 +5930,35 @@ impl MetaTy {
         Self::ParamList(Box::new(Self::Type))
     }
 
+    /// The meta-type of a type pack binder's list (`Ts.values`), as
+    /// upstream types `*Ts: Tr` `KGENParamList[Tr]`: a list of types of its
+    /// bound composition (`AnyType` when it declares none), or of the
+    /// trait-valued binder `trait_param` bounding it, whose declared set
+    /// `bounds` then is.
+    pub fn type_pack_of(bounds: &[String], trait_param: Option<&ParamRef>) -> Self {
+        let traits = if bounds.is_empty() {
+            vec!["AnyType".to_string()]
+        } else {
+            bounds.to_vec()
+        };
+        let element = match trait_param {
+            Some(binder) => {
+                crate::types::DependentType::resolve(ParamContext::detached().decl_ref(
+                    binder.id.clone(),
+                    &binder.name,
+                    Self::Value(TyKind::AnyTrait(traits).into()),
+                ))
+            }
+            None => TyKind::Trait(crate::types::trait_set(traits)).into(),
+        };
+        Self::ParamList(Box::new(Self::Trait(element)))
+    }
+
+    /// Whether this is a list of types, typed by a trait or not.
+    pub fn is_type_list(&self) -> bool {
+        matches!(self, Self::ParamList(element) if element.is_type())
+    }
+
     pub fn is_integer(&self) -> bool {
         self.as_value().is_some_and(Ty::is_int_literal)
             || self
@@ -5888,7 +5975,7 @@ impl MetaTy {
             (self, declared),
             (Self::Tuple(members), Self::ParamList(element))
                 if members.iter().all(|member| {
-                    member == &**element || member.is_unresolved_struct(element)
+                    member.erased() == element.erased() || member.is_unresolved_struct(element)
                 })
         )
     }
@@ -7937,6 +8024,21 @@ fn generator_origins(
             _ => None,
         })
         .collect()
+}
+
+/// The list a `kgen.rebind` of one list of types to another retypes
+/// (`rebind[KGENParamList[!kgen.type]](Ts.values)`): the same types, so
+/// its length and elements are the operand's.
+fn rebound_list(list: &ParamExpr) -> Option<&ParamExpr> {
+    match list.kind() {
+        ParamKind::Op {
+            op: ParamOp::Rebind,
+            operands,
+        } if list.meta().is_type_list() => operands.get(1).filter(|operand| {
+            operand.meta().is_type_list() || operand.meta().is_list_of(list.meta())
+        }),
+        _ => None,
+    }
 }
 
 fn generator_bindings(

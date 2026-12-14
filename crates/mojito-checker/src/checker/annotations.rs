@@ -200,13 +200,14 @@ pub(super) fn type_parameter(decl: &ParamDecl) -> Option<Ty> {
         ParamDecl::Type {
             bounds,
             callable_bound,
+            trait_param,
             ..
         } => Some(
             TyKind::Param {
                 binder: decl.binder(),
                 bounds: bounds.clone(),
                 callable_bound: callable_bound.clone(),
-                trait_param: None,
+                trait_param: trait_param.clone().map(Box::new),
             }
             .into(),
         ),

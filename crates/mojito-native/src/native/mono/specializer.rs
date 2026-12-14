@@ -2183,11 +2183,24 @@ impl<'a> Specializer<'a> {
         for (decl, arg) in scope.iter().zip(args) {
             let binder = decl.binder();
             match decl {
-                ParamDecl::Type { .. } => {
+                ParamDecl::Type { variadic, .. } => {
                     let ty = match arg.kind() {
                         ParamKind::DeclRef(reference) => bindings.types.get(reference).cloned(),
                         ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => {
                             substitute_ty(ty, bindings).ok()
+                        }
+                        // An enclosing pack is read as its list, which the
+                        // instance closes to its runtime pack.
+                        ParamKind::Constant(CtValue::Tuple(elements)) if *variadic => {
+                            runtime_pack(elements, bindings)
+                        }
+                        ParamKind::ListTabulate { .. } | ParamKind::ListConcat { .. }
+                            if *variadic =>
+                        {
+                            match eval_ct(arg, bindings) {
+                                Ok(CtValue::Tuple(elements)) => runtime_pack(&elements, bindings),
+                                _ => None,
+                            }
                         }
                         _ => None,
                     };

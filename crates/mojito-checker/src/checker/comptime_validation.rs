@@ -832,7 +832,7 @@ impl Checker {
                 _ => self.param_context.decl_ref(
                     decl.id().clone(),
                     decl.spelling(),
-                    mojito_types::param_expr::MetaTy::Type,
+                    decl.binder_meta(),
                 ),
             })
             .collect();
@@ -5279,14 +5279,10 @@ impl Checker {
             .iter()
             .chain(mutability_binders)
             .filter_map(|decl| match decl {
-                ParamDecl::Type { variadic, .. } => Some(self.param_context.decl_ref(
+                ParamDecl::Type { .. } => Some(self.param_context.decl_ref(
                     decl.id().clone(),
                     decl.spelling(),
-                    if *variadic {
-                        MetaTy::type_list()
-                    } else {
-                        MetaTy::Type
-                    },
+                    decl.binder_meta(),
                 )),
                 ParamDecl::Value {
                     ty,
@@ -5326,7 +5322,7 @@ impl Checker {
             let mut lists: Vec<ParamExpr> = packs
                 .into_iter()
                 .flat_map(HashMap::values)
-                .filter(|list| *list.meta() != MetaTy::type_list())
+                .filter(|list| !list.meta().is_type_list())
                 .cloned()
                 .collect();
             lists.sort();
@@ -6714,7 +6710,7 @@ impl Checker {
     /// an open declaration's, innermost first, else the enclosing struct's.
     fn type_pack_declared(&self, pack: &ParamExpr) -> Option<Ty> {
         let list = pack.as_decl_ref()?;
-        if *pack.meta() != mojito_types::param_expr::MetaTy::type_list() {
+        if !pack.meta().is_type_list() {
             return None;
         }
         let names_list = |ty: &Ty| {

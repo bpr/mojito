@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A list of types kept no trait: a raw-list value parameter
+  (`raw: _MLIR.KGENParamListType[AnyType]`) failed to bind as a
+  `TypeList`'s `values`, a tuple element at an open index failed an
+  `AnyType` binder, and a struct member's `TypeList.of[Trait=Copyable,
+  …].values` failed a `KGENParamListType[Copyable]` requirement. Every list
+  of types is now typed `KGENParamList[Trait]` as upstream types it, an
+  element takes its list's trait, and a raw-list argument a closed slot
+  rejects reports the pin's "has 'KGENParamList[Copyable]' type" (R1200).
+
 - A type selected from a type list whose `Trait` is closed
   (`TypeList[Trait=AnyType, L]()[i]`, an `enum` payload projection) forgot
   the trait: a `rebind`-shaped overload pair found no match or picked the
