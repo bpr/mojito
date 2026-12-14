@@ -80,13 +80,14 @@ use mojito_mir::mir::visit::{
 };
 use mojito_mir::mir::{
     Const, ConstructionTypes, ConsumeJudge, LoopLabel, MirBlock, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirTerm, Proj, Raises, Reg,
-    RegionFrame, RegisterTable, TypeConstructionError, construct_type_parameters,
+    MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirRefinedBound, MirTerm, Proj,
+    Raises, Reg, RegionFrame, RegisterTable, TypeConstructionError, construct_type_parameters,
     defined_registers, dunder_method_call, for_each_register, forward_trivial_lifecycles,
     fresh_register, instruction_regions, instruction_regions_mut, instruction_subscript_call,
     instruction_subscript_call_mut, loop_breaks_mut, loop_continues_mut, lower_copies_and_moves,
-    lower_pointer_consumes, member_receiver_ty, name_constructors, operator_method, region_exit,
-    with_removed_argument_forwards_erased, without_removed_arguments,
+    lower_pointer_consumes, member_receiver_ty, name_constructors, operator_method,
+    receiver_value_ty, region_exit, with_removed_argument_forwards_erased,
+    without_removed_arguments,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Origin;
@@ -1139,6 +1140,7 @@ fn instantiated<'c>(
     let mut instantiation =
         Instantiation::new(declaration, owner, arguments, (declarations, caller))?;
     let mut function = callee.clone();
+    record_selecting_bounds(&mut function.body, &function.reg_types, declarations);
     // A body's `Pointer[mut=m, T, o.unsafe_mut_cast[m]()]` registers take
     // the binder's mutability, as the call's own result type does: an
     // argument over the caller's binders leaves `m` symbolic, and a
@@ -1164,6 +1166,7 @@ fn instantiated<'c>(
     instantiation.read_binders(&mut function);
     let mut blocks = std::mem::take(&mut function.body);
     fold_witnesses(&mut blocks, &function, declarations);
+    forget_spelled_bounds(&mut blocks, &function.reg_types, declarations);
     adopt_callee_binders(&mut blocks, &function);
     function.body = blocks;
     Some(Cow::Owned(function))
@@ -1172,9 +1175,10 @@ fn instantiated<'c>(
 /// Fold each witness lookup the substitution closed in `blocks`.
 ///
 /// `blocks` is the body of `function`, whose own blocks are taken. A call
-/// through a bound whose receiver the substitution made a struct is
-/// respelled to the member that struct's witness table records for the
-/// call's requirement, as upstream's substitution folds the witness lookup:
+/// through a bound whose receiver the substitution made a struct, a `SIMD`
+/// application included, is respelled to the member that struct's witness
+/// table records for the call's requirement, as upstream's substitution
+/// folds the witness lookup:
 /// a method call takes the member's own compile-time parameter
 /// declarations, which its arguments bind by position as they bound the
 /// requirement's, the implicit pair of a `ref` argument by name
@@ -1427,6 +1431,92 @@ fn adopt_callee_binders(block: &mut MirBlock, function: &MirFunction) {
         if generic.argument_view().len() == ParamDecl::argument_view(param_decls).len() {
             mojito_mir::mir::witness_arguments(param_decls, &generic.decls, param_arg_regs);
             param_decls.clone_from(&generic.decls);
+        }
+    }
+}
+
+/// Record on each call in `block` through a bound its receiver's type
+/// parameter spells the bound itself, as its `refined_bound`.
+///
+/// Upstream's call names `@Trait::method` whatever its receiver's type,
+/// and substitution rewrites only the witness's type: a receiver the
+/// substitution makes a pack element (`Ts[i]`), a conditional type, or any
+/// other type spelling no bound still binds the requirement through the
+/// bound recorded here. [`forget_spelled_bounds`] drops it again where the
+/// substituted receiver's own bounds bind the requirement.
+fn record_selecting_bounds(
+    block: &mut MirBlock,
+    reg_types: &HashMap<u32, Ty>,
+    declarations: &MirDeclarations,
+) {
+    for instruction in &mut block.instrs {
+        for region in instruction_regions_mut(instruction) {
+            record_selecting_bounds(region, reg_types, declarations);
+        }
+        let (MirInstr::MethodCall {
+            recv: receiver,
+            resolved: Some(target),
+            refined_bound: refined_bound @ None,
+            ..
+        }
+        | MirInstr::BinOp {
+            a: receiver,
+            resolved: Some(target),
+            refined_bound: refined_bound @ None,
+            ..
+        }) = instruction
+        else {
+            continue;
+        };
+        let receiver = reg_types.get(&receiver.0);
+        if declarations
+            .call_requirement(target, receiver, None)
+            .is_none()
+        {
+            continue;
+        }
+        if let Some(TyKind::Param { bounds, .. }) =
+            receiver.map(|receiver| receiver_value_ty(receiver).kind())
+        {
+            *refined_bound = Some(MirRefinedBound::boxed(bounds.clone()));
+        }
+    }
+}
+
+/// Drop each `refined_bound` in `block` that no longer selects anything:
+/// one on a call [`fold_witnesses`] named its witness's member, and one its
+/// receiver's own type parameter bounds already answer, as the check
+/// records one only where it differs from what the receiver spells.
+fn forget_spelled_bounds(
+    block: &mut MirBlock,
+    reg_types: &HashMap<u32, Ty>,
+    declarations: &MirDeclarations,
+) {
+    for instruction in &mut block.instrs {
+        for region in instruction_regions_mut(instruction) {
+            forget_spelled_bounds(region, reg_types, declarations);
+        }
+        let (MirInstr::MethodCall {
+            recv: receiver,
+            resolved: Some(target),
+            refined_bound: refined_bound @ Some(_),
+            ..
+        }
+        | MirInstr::BinOp {
+            a: receiver,
+            resolved: Some(target),
+            refined_bound: refined_bound @ Some(_),
+            ..
+        }) = instruction
+        else {
+            continue;
+        };
+        if !mojito_symbol::symbol::is_trait_dispatch_symbol(target)
+            || declarations
+                .call_requirement(target, reg_types.get(&receiver.0), None)
+                .is_some()
+        {
+            *refined_bound = None;
         }
     }
 }

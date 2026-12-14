@@ -1713,7 +1713,9 @@ type's own — a nullary one as its default construction, at a struct (a
 (`MirDeclarations::default_initializer`), `T(copy=x)` as the value copy or
 `mir::struct_copy`'s, each call passing the struct's arguments as
 `instantiated_args`, as upstream's substitution folds the witness to the
-member symbol — before unrolling for a parameter
+member symbol (`inline-parametric` folds a call through a bound at a
+`SIMD` receiver to its witness's member alike, through
+`MirDeclarations::witness`) — before unrolling for a parameter
 or a literal index, and in each unrolled copy for the loop's index; a
 binding of the element under the loop takes the copy's own slot at its
 element type. `inline-parametric` runs the same rewrite on an inlined
@@ -3026,9 +3028,15 @@ do not bind the requirement's shape. A generic `for` loop's `__iter__` and
 `__next__` record the bound they select through
 (`IterationProtocol::prepare_refined_bound`,
 `CheckedIteratorCall::refined_bound`), so a projection iterator binds. A
-dispatch call whose receiver names no bound (a receiver substitution made
-concrete, or a `rebind` of a call's reference result, which lowers to the
-operand's handle) binds nothing and is not yet checked (R2329, R3026,
+call `inline-parametric` splices keeps naming its requirement: one whose
+receiver the substitution made a struct, a `SIMD` application included,
+becomes the call of the member the struct's witness table records, and one
+whose receiver became a pack element, a conditional type, or a function
+type records the bound it was selected through as its `refined_bound`, as
+upstream's call keeps naming `@Trait::method`. A dispatch call whose
+receiver still names no bound (a `def(...)` bound's call on an inflated
+nested lambda, or a `rebind` of a call's reference result, which lowers to
+the operand's handle) binds nothing and is not yet checked (R3129, R3026,
 R2330). A MIR text
 artifact older than 1.192 is upgraded as it loads
 (`call_addresses::upgrade_call_operands`), and one older than 1.198 has its

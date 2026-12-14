@@ -1,0 +1,76 @@
+mojito-mir 1.275
+artifact {
+  features: [],
+  files: [
+    file { id: file0, path: present("sw.mojo"), module: absent }
+  ],
+  traits: [trait { name: Absable, param_decls: [type_param { owner: "Absable", slot: 0, name: _Self, bounds: [Absable], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], refines: [], requirements: [requirement { name: __abs__, arity: 0, dispatch: "__trait_dispatch.__abs__$ov$", param_names: [], param_types: [], defaults: [], param_conventions: [], variadic_index: absent, required: [], positional_only: absent, keyword_only: absent, variadic: absent, kw_variadic: absent, variadic_convention: absent, receiver_convention: absent, param_decls: [], return_type: Self }] }],
+  structs: [
+    struct { name: SIMD, fields: [field { name: _mlir_value, type: kgen_simd { dtype: ct_expr(param_decl_ref { owner: "SIMD", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: ct_expr(param_decl_ref { owner: "SIMD", slot: 1, name: length, type: meta_value(struct_type { name: SIMDLength, arguments: [] }) }) } }], param_decls: [value_param { owner: "SIMD", slot: 0, name: dtype, type: struct_type { name: DType, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }, value_param { owner: "SIMD", slot: 1, name: length, type: struct_type { name: SIMDLength, arguments: [] }, default: absent, callable_default: absent, infer_only: false, variadic: false, constraints: [] }], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true), constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: Absable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], register_passable: true, transparent_wrapper: true, module: "std.simd" }
+  ],
+  decls: [
+    decl { lowered_name: "SIMD.__abs__", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: absent, param_conventions: [], return_type: simd { dtype: ct_expr(param_decl_ref { owner: "SIMD", slot: 0, name: dtype, type: meta_value(struct_type { name: DType, arguments: [] }) }), width: ct_expr(param_decl_ref { owner: "SIMD", slot: 1, name: length, type: meta_value(struct_type { name: SIMDLength, arguments: [] }) }) }, returns_reference: false, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [], inline: builtin },
+    decl { lowered_name: magnitude, param_names: [x], param_types: [param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [type_param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [], inline: always },
+    decl { lowered_name: run, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: magnitude,
+        registers: 3,
+        vars: 0,
+        var_names: [],
+        params: 1,
+        entry_registers: [%r2],
+        param_types: [param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent }],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: ref { referent: param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent } }, reg_type { reg: %r2, type: kgen_pointer { element: param { owner: "magnitude", slot: 0, name: T, bounds: [Absable], callable_bound: absent } } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 64, end: 65, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 64, end: 75, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pointer.convert { dest: %r0, value: %r2 },
+              call.method { dest: %r1, recv: %r0, method: __abs__, resolved: present("__trait_dispatch.__abs__$ov$"), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: run,
+        registers: 4,
+        vars: 0,
+        var_names: [],
+        params: 0,
+        param_types: [],
+        owned_params: [],
+        deinit_params: [],
+        ref_params: [],
+        returns_reference: false,
+        var_types: [],
+        return_type: present(Int),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 117, end: 124, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 117, end: 124, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 107, end: 125, origin: absent }) }, reg_loc { reg: %r3, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              pop.stack_allocation { dest: %r3 },
+              const { dest: %r0, value: int(-3) },
+              pop.store { value: %r0, pointer: %r3 },
+              pointer.convert { dest: %r1, value: %r3 },
+              call { dest: %r2, func: magnitude, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(Int)], spread: absent }
+            ],
+            terminator: return { value: present(%r2) }
+          }
+        ]
+      }
+  ]
+}

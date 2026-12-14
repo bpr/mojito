@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call through a trait bound that `inline-parametric` spliced at a
+  `SIMD` receiver (`Int`, `Float64`, `Scalar[dtype]`; `abs`, `trunc`,
+  `index`, `Bool(x)`, `x.copy()`) kept its `__trait_dispatch.…` symbol,
+  since the witness lookup skipped `SIMD`, and one spliced at a pack
+  element, a conditional type, or a function value lost its bound. MIR
+  bound no requirement for either, so the verifier checked nothing. The
+  splice now folds a `SIMD` receiver's call to the member its witness
+  table records, as it does any struct's, and keeps the bound a call was
+  selected through where the new receiver spells none, as upstream's
+  substitution folds the witness or keeps naming `@Trait::method` (R2329).
+
 - A method or operator call through a pack element's trait bound
   (`args[i].write_to(w)` over `*Ts: Writable`, `print`'s and
   `Writer.write`'s `write_to`, the `Tuple` comparisons, `PackTuple`'s

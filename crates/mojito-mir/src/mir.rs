@@ -434,16 +434,18 @@ impl MirDeclarations {
 
     /// The member a call through a bound runs on a `receiver`.
     ///
-    /// It is the one the receiver's struct (a reference's referent's)
-    /// records in its witness tables for the requirement whose dispatch
-    /// symbol is `requirement`; `None` for any other type, or a struct that
-    /// records none.
+    /// It is the one the receiver's struct (a reference's referent's, an
+    /// instance's template's, a `SIMD` application's among them) records in
+    /// its witness tables for the requirement whose dispatch symbol is
+    /// `requirement`, as upstream's substitution folds the witness lookup
+    /// at any conforming struct; `None` for any other type, or a struct
+    /// that records none.
     pub fn witness(&self, receiver: &Ty, requirement: &str) -> Option<&str> {
         match receiver.kind() {
             TyKind::Ref(reference) => self.witness(&reference.referent, requirement),
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
-                self.structure(name)?.witness(requirement)
-            }
+            TyKind::Struct(name, _) => self
+                .structure(mojito_types::types::struct_template(name))?
+                .witness(requirement),
             _ => None,
         }
     }

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3129**.
+Next free ID: **R3130**.
 
 ## Ordered Work
 
@@ -10048,24 +10048,33 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R3099.
   - Model: Opus, Not Planned.
 
-- [ ] **R2329 A call through a trait bound on a concrete receiver binds no
-  requirement**
+- [ ] **R3129 A call through a `def(...)` bound on an inflated nested
+  lambda binds no requirement before elaboration**
 
-  A builtin body or a substitution leaves a `__trait_dispatch.…` call
-  whose receiver is a concrete type, which names no bound, so
-  `MirDeclarations::call_requirement` binds nothing and the verifier
-  cannot check its operands. Upstream's call keeps naming
-  `@Trait::method` until the witness resolves it.
-  - Fix: record the selecting trait on the call, or resolve the witness
-    where the receiver becomes concrete, as `inline-parametric` resolves
-    `Bag.__iter__`, so no dispatch call outlives its bound.
-  - Probe: `SIMD.__mod__`'s `__trunc__` on `ref SIMD[dtype, length]`.
-  - Probe: `_write_int`'s `__abs__`/`__trunc__` on `ref Scalar[dtype]`.
-  - Probe: `$comptime$…` `__eq__` on `Int`, `$inflated$…` receivers, and
-    `copy` on `Int` in `tests/mir_passes/sroa/generic_instance.mir`.
-  - Found while landing R2319 (2026-11-18).
+  A generic body's `f()` through `F: def(...)`, spliced where `F` is a
+  nested lambda's inflated function type, keeps its
+  `__trait_dispatch.__call__`. `fold_witnesses` skips it on purpose, since
+  only the elaborator applies the lambda's generator to its enclosing
+  arguments, and `bound_call_contract` answers only a type-parameter
+  receiver, so the verifier checks nothing. Upstream folds the
+  `#__CALL__#` witness there.
+  - Probe: `print(Bool(Optional[Int](None)))` prints `False` at the pin
+    and in Mojito. `Optional.__init__$ov$None`, `__copyinit__`,
+    `__moveinit__`, and the other initializers keep `__call__` on
+    `$inflated$…[Tuple.__init__$ov$$$lambda$3033[$pack[], TypeList()]]`,
+    from `Tuple.__init__()`'s spliced `init_with`.
+  - Probe: `Array.__init__$ov$` keeps `__call__` on
+    `$inflated$…[Array.__init__$ov$$$lambda$5773[T, length]]`
+    (`tuple_array_defaultable.mojo`).
+  - Probe: `main` in `generic_struct_initializer_callable_bound.mojo`
+    keeps `__call__` on `$inflated$…[Cell.__init__$ov$$$lambda$821[Int]]`.
+  - Lever: bind the call against the inflated struct's `__CALL__`
+    signature substituted at the receiver's application, or fold it to
+    the nested body's generator applied to its enclosing arguments, as
+    the elaborator names it.
+  - Found while landing R2329 (2026-12-13).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2330 The verifier accepts a trait-dispatch call that binds no
   requirement**
@@ -10078,7 +10087,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - A census of unbound dispatch calls leaves out a `def(...)` bound's
     `__call__`, which `verify_bound_call` checks by its function type.
   - Found while landing R2319 (2026-11-18).
-  - Depends on R2329, R3026, R1496.
+  - Depends on R3129, R3026, R1496.
   - Model: Fable, Not Planned.
 
 - [ ] **R2333 A membership link inside a chained comparison does not
@@ -12810,6 +12819,10 @@ follow-ups the landed producer stages filed come last.
     operand's handle (`through_rebind` in `Flatten::reference_handle`),
     typed `ref Ts[i]`, so the `__eq__` the checker resolved through `T`
     binds no requirement. The pin's `ref` overload returns `ref[src] T`.
+  - Probe: the same unbound `__eq__` in `Bag.count_matching`
+    (`pack_element_rebind.mojo`), and in `main` where
+    `generic_reads_copy_nothing.mojo` splices `Tuple.__contains__`, on
+    `ref type_sequence[Tally, Int][…]`.
   - Harness: `target/probes/R3018/price_none.py`, keys `rbd`, `crb`,
     `grb`, `grbs`, `grb2`, `gwvn`, `gwv1`.
   - Probes, pin then Mojito: `sinkf(rebind[Float64](x))` 4 and 0, a
@@ -12848,10 +12861,9 @@ follow-ups the landed producer stages filed come last.
   holds nine operations for it there, by a rule not yet known.
   - Mojito's check writes a concrete `x.copy()` at a built-in as a value
     copy, which costs one.
-  - A dispatched `copy()` on a type binder the splice binds to `Int` stays
-    a `__trait_dispatch.copy` method call on the receiver's address until
-    elaboration rewrites it (`copy_builtin_receivers`,
-    `native/mono/substitute.rs`). So the receiver stays in memory.
+  - A dispatched `copy()` on a type binder the splice binds to `Int`
+    folds to the call of `SIMD.copy` (since R2329), which the pass does
+    not splice in turn. The probes below were priced before that fold.
   - Harness: R3008's. Prices are pin then Mojito.
   - Probe: `sink(x.copy())`: 10 and 2. `sink(Int(copy=x))` costs 1 at
     both.
@@ -12860,12 +12872,14 @@ follow-ups the landed producer stages filed come last.
     through its slot.
   - Probe: `var y = x.copy(); sink(y); sink(y)`: 12 and 3. Two
     `sink(x.copy())` keep `f` at m = 0 at the pin, and price 4 in Mojito.
-  - Probe: `sinkb(Bool(x))` over `Float64`: 7 and 20 (M/H harness, R3017's).
-    `Bool.__init__[T: Boolable]`'s `value.__bool__()` stays a
-    `__trait_dispatch.__bool__` call on `x`'s slot, so each padding
-    `sinkf(x)` loads it.
-  - Probe: `sinkf(abs(x))` over `Float64`: 13 and 20 (M/H harness).
-    `abs[T: Absable]` dispatches `value.__abs__()` the same way.
+  - Probe: `sinkb(Bool(x))` over `Float64`: 7 and 20 (M/H harness, R3017's;
+    measured before R2329). The splice of `Bool.__init__[T: Boolable]`
+    now folds `value.__bool__()` to the call of `SIMD.__bool__`, which
+    the pass does not splice in turn, where the pin inlines the
+    `builtin` member. Prices are not yet remeasured.
+  - Probe: `sinkf(abs(x))` over `Float64`: 13 and 20 (M/H harness, before
+    R2329). `abs[T: Absable]`'s `value.__abs__()` folds to `SIMD.__abs__`
+    the same way.
   - Lever: lower `copy()` as the call of the trait default the check
     selects, as upstream does, then find the nine operations.
   - Found while closing R2104 (2026-12-09).
@@ -13136,7 +13150,7 @@ follow-ups the landed producer stages filed come last.
     witness lookup and a parameter call, and give the dialect
     `kgen.call_param` and `#kgen.get_witness`.
   - Found while landing R3052 (2026-12-11).
-  - Depends on R2329, R3026, R3086.
+  - Depends on R3129, R3026, R3086.
   - Model: Opus, Not Planned.
 
 - [ ] **R3088 An indirect call binds a generic callable's parameters
