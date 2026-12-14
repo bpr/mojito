@@ -1319,6 +1319,18 @@ pub(super) fn listed_name(symbol: &str) -> String {
     mojito_symbol::symbol::split_method_symbol(base).map_or_else(|| base.to_string(), listed_member)
 }
 
+/// Whether `ty` is a bounded element view [`Checker::opaque_element`] built:
+/// a type only the check reads capabilities through, never one a later phase
+/// sees, since the checked expression keeps the dependent element.
+pub(super) fn is_pack_element_view(ty: &Ty) -> bool {
+    matches!(ty.kind(), TyKind::Param { binder, .. }
+        if binder.id.owner.starts_with(PACK_ELEMENT_VIEW_OWNER))
+}
+
+/// The prefix of a bounded element view's binder owner, which the viewed
+/// element's spelling completes.
+const PACK_ELEMENT_VIEW_OWNER: &str = "$view:";
+
 /// The name [`applicable_functions`] lists module `def` `statement` under,
 /// and the site its entry is found by.
 fn def_entry_site(statement: &Stmt) -> Option<(&str, mojito_checked::checked::GenericSite)> {
@@ -7320,7 +7332,7 @@ fn substitute_identifiers<'a>(expr: &Expr, lookup: &dyn Fn(&str) -> Option<&'a E
 /// [`Checker::restore_pack_elements`] finds it again.
 fn pack_element_view_binder(name: &str) -> ParamRef {
     ParamRef {
-        id: ParamId::new(&format!("$view:{name}"), 0),
+        id: ParamId::new(&format!("{PACK_ELEMENT_VIEW_OWNER}{name}"), 0),
         name: name.into(),
     }
 }

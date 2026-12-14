@@ -250,7 +250,9 @@ pub struct CheckedCallContract {
     /// The bound a call through an archetype receiver was selected by when
     /// it differs from what the receiver's type spells: a type parameter
     /// refined by the scope's `where` clauses or `comptime if` conditions,
-    /// or an associated projection. Upstream rebinds such a receiver to
+    /// an associated projection, or an element of a pack still a parameter
+    /// (`args[i]` of `*Ts: Writable`), whose bound the pack declares.
+    /// Upstream rebinds such a receiver to
     /// the downcast type `downcast(T, Traits)` (`maybeRefineParamType`);
     /// later phases find the requirement the call names through it.
     #[serde(default)]

@@ -1088,7 +1088,8 @@ impl MirDeclarations {
     /// symbol `target` binds over a receiver of type `receiver`, as
     /// upstream's `lit.call` names `@Trait::method`: the one the bound it
     /// was selected through declares (`refined_bound`, upstream's downcast
-    /// receiver), else the one the receiver type parameter's own bounds
+    /// receiver, and the element bound of a pack element receiver), else
+    /// the one the receiver type parameter's own bounds
     /// declare, through any reference to it.
     pub fn call_requirement(
         &self,

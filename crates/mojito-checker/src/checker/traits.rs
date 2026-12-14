@@ -4529,11 +4529,18 @@ impl Checker {
     /// The refined bound a call on the archetype `ty` records when it
     /// differs from what `ty` spells, upstream's downcast receiver: a type
     /// parameter a scope's assumptions refine, or any associated projection,
-    /// whose bound only its declaring trait states.
+    /// whose bound only its declaring trait states. A pack element's bounded
+    /// view ([`Checker::opaque_element`]) always records its bound, since no
+    /// later phase sees the view: the call's receiver is the dependent
+    /// element, which spells none.
     pub(super) fn recorded_refined_bound(&self, ty: &Ty) -> Option<Vec<String>> {
         let refined = self.refined_bound(ty)?;
         match ty.kind() {
-            TyKind::Param { bounds, .. } if *bounds == refined => None,
+            TyKind::Param { bounds, .. }
+                if *bounds == refined && !super::comptime_validation::is_pack_element_view(ty) =>
+            {
+                None
+            }
             _ => Some(refined),
         }
     }

@@ -1801,7 +1801,10 @@ raw-list member (`TypeList[Trait=AnyType, T._types]()[0]`, a `ListGet` over a
 member's declared list holds (`_MLIR.KGENParamListType[Copyable]`); at a call,
 `Checker::resolve_assoc_ty` answers the substituted member read on the
 concrete conformer (`Checker::answer_concrete_members`), so the element
-closes. Storage over an unbound
+closes. A call selected through the view records the view's bounds as its
+`refined_bound` (`Checker::recorded_refined_bound`), as upstream's call on
+`Ts[i]` names the element trait's `@Trait::method`: later phases see the
+dependent element, which spells no bound. Storage over an unbound
 pack is a list that spreads it (`TyKind::Tuple`, `TyKind::Variant`, or a `Tuple[...]`
 application whose one argument is the starred `TyKind::Param`,
 `types::pack_spread`); a spread beside other arguments is rejected. A
@@ -3007,8 +3010,9 @@ point. No call can pass a keyword operand: the fill places each recorded
 keyword at its parameter's slot or reports an invariant error naming it,
 and the MIR text reader rejects a call spelling `kwargs`. A `call.method` or checked subscript
 accessor through a trait bound (`__trait_dispatch.…`) binds the requirement
-`MirDeclarations::call_requirement` finds over its recorded `refined_bound`,
-else the receiver type parameter's bounds, the one resolver lowering's
+`MirDeclarations::call_requirement` finds over its recorded `refined_bound`
+(a pack element's always records its element bound), else the receiver type
+parameter's bounds, the one resolver lowering's
 `Callees::requirement` and `register_ends::Callee::resolve` also use, as
 upstream's `lit.call` of `@Trait::method` is verified against the
 requirement's signature: `verify_requirement_call` rejects a value at the
@@ -3022,9 +3026,10 @@ do not bind the requirement's shape. A generic `for` loop's `__iter__` and
 `__next__` record the bound they select through
 (`IterationProtocol::prepare_refined_bound`,
 `CheckedIteratorCall::refined_bound`), so a projection iterator binds. A
-dispatch call whose receiver names no bound (a pack element, a receiver
-substitution made concrete) binds nothing and is not yet checked
-(R2328, R2329, R2330). A MIR text
+dispatch call whose receiver names no bound (a receiver substitution made
+concrete, or a `rebind` of a call's reference result, which lowers to the
+operand's handle) binds nothing and is not yet checked (R2329, R3026,
+R2330). A MIR text
 artifact older than 1.192 is upgraded as it loads
 (`call_addresses::upgrade_call_operands`), and one older than 1.198 has its
 operands over a `ref` binding's slot forwarded

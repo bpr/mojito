@@ -952,7 +952,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   lookup over an archetype asks it (methods, associated types and values,
   generators, in-place operators, iteration, `__mlir_index__`, the effects
   dispatch set, default construction), and `recorded_refined_bound` is the
-  part a call records. `conforms_to`, `is_copyable`,
+  part a call records, always for a pack element's bounded view
+  (`comptime_validation::is_pack_element_view`), which no later phase sees. `conforms_to`, `is_copyable`,
   `is_implicitly_copyable`, `is_movable`, and `is_deinitable` are its
   `is_proven()` projections, as upstream's `provenConformsTo`; the
   three-valued `register_passability`, which `conforms_to(_,

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3128**.
+Next free ID: **R3129**.
 
 ## Ordered Work
 
@@ -1632,6 +1632,30 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     (`tests/vm_test.rs`) discards an `Element: Movable` with `_ =
     it.__next__()`; give it a non-discarding read when this lands.
   - Depends on R792, R669.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3128 An operator's or subscript's result temporary is not asked
+  whether it may be abandoned**
+
+  Upstream's `a + b`, `-a`, and `a[i]` are calls of `__add__`,
+  `__neg__`, and `__getitem__`, so a result the expression discards is a
+  call's temporary, which the pin rejects when its type is not
+  `Deinitable`. `record_linear_temporary` (`checker/places.rs`) records
+  only a `Call`, `MethodCall`, `Invoke`, or display, so Mojito runs such
+  a program.
+  - Probe: `(a + a).val()` in `def one[T: Getter](a: T)`, where `Getter`
+    declares `__add__(self, other: Self) -> Self` and `val`, prints `2`
+    in Mojito. The pin rejects it: "'(expression temporary)' abandoned
+    without being explicitly destroyed: unhandled explicitly destroyed
+    type 'Getter'". The same holds over a pack element
+    (`(args[i] + args[i]).val()`).
+  - Probe: `(-a).val()` through `__neg__(self) -> Self`, the same.
+  - Probe: `a[3].val()` through `__getitem__(self, i: Int) -> Self`, the
+    same.
+  - Probe: `a.dup().val()` and `make(a).val()` are already rejected as
+    at the pin.
+  - Found while landing R2328 (2026-12-13).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R1500 An owned capture is a closure-local snapshot, where
@@ -10024,31 +10048,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R3099.
   - Model: Opus, Not Planned.
 
-- [ ] **R2328 A call through a trait bound over a pack element binds no
-  requirement**
-
-  Upstream's `lit.call` names `@Trait::method`, so a requirement call on
-  a pack element `Ts[i]` is verified against the pack's element trait.
-  Mojito's `__trait_dispatch.…` call records no bound for such a
-  receiver, and `MirDeclarations::call_requirement` finds bounds only on
-  a `TyKind::Param` receiver or a recorded `refined_bound`, so neither
-  lowering nor `verify_requirement_call` checks its operands.
-  - Fix: record the pack's declared element bound on the call, as
-    `refined_bound` records a downcast receiver (or read it off the
-    element type once R1496 lands).
-  - Probe: the `write_to` calls on `ref Ts[paramfor_next_value…]` in
-    `print`, `Writer.write`, and `VariadicPack._write_to`.
-  - Probe: `__eq__`/`__ne__`/`__lt__` on the same receiver in
-    `Tuple.__eq__`…`__ge__` and `Variant.__eq__`.
-  - Probe: `copy` on `ref Ts[index]` in `PackTuple.__getitem__`, and on
-    `ref Ts[i]` in `Tuple.__copyinit__`'s storage lambda.
-  - To list them: log each dispatch `call.method` that `call_requirement`
-    leaves unbound in `verify_call_instruction`, and run any program that
-    prints.
-  - Found while landing R2319 (2026-11-18).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2329 A call through a trait bound on a concrete receiver binds no
   requirement**
 
@@ -10076,8 +10075,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `call.method` or subscript whose requirement
   `MirDeclarations::call_requirement` finds, and accepts one it cannot.
   - Fix: once every dispatch call binds, report one that does not.
+  - A census of unbound dispatch calls leaves out a `def(...)` bound's
+    `__call__`, which `verify_bound_call` checks by its function type.
   - Found while landing R2319 (2026-11-18).
-  - Depends on R2328, R2329, R1496.
+  - Depends on R2329, R3026, R1496.
   - Model: Fable, Not Planned.
 
 - [ ] **R2333 A membership link inside a chained comparison does not
@@ -12803,6 +12804,12 @@ follow-ups the landed producer stages filed come last.
     list.
   - Probe: `rebind[T](i)` with `T: AnyType` is the pin's `ref` overload,
     a place, where `rebinds_by_value` reads the operand alone.
+  - Probe: `rebind[T](self[i]) == value` in `Tuple.__contains__`, and
+    the same in a user `find[T: Equatable, *Ts: Equatable](value: T,
+    *args: *Ts)` under `comptime if T == Ts[i]`. The rebind lowers to its
+    operand's handle (`through_rebind` in `Flatten::reference_handle`),
+    typed `ref Ts[i]`, so the `__eq__` the checker resolved through `T`
+    binds no requirement. The pin's `ref` overload returns `ref[src] T`.
   - Harness: `target/probes/R3018/price_none.py`, keys `rbd`, `crb`,
     `grb`, `grbs`, `grb2`, `gwvn`, `gwv1`.
   - Probes, pin then Mojito: `sinkf(rebind[Float64](x))` 4 and 0, a
@@ -13129,7 +13136,7 @@ follow-ups the landed producer stages filed come last.
     witness lookup and a parameter call, and give the dialect
     `kgen.call_param` and `#kgen.get_witness`.
   - Found while landing R3052 (2026-12-11).
-  - Depends on R2328, R2329, R3086.
+  - Depends on R2329, R3026, R3086.
   - Model: Opus, Not Planned.
 
 - [ ] **R3088 An indirect call binds a generic callable's parameters

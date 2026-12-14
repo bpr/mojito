@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A method or operator call through a pack element's trait bound
+  (`args[i].write_to(w)` over `*Ts: Writable`, `print`'s and
+  `Writer.write`'s `write_to`, the `Tuple` comparisons, `PackTuple`'s
+  `copy`) recorded no bound, so MIR bound no requirement for it and
+  neither lowering, register ends, register loans, nor the verifier
+  checked its operands against one. The checker now records the
+  element's bound, the pack's declared one or one a `comptime if
+  conforms_to` arm proves, as the call's `refined_bound`, as upstream's
+  call on `Ts[i]` names `@Trait::method` (R2328).
+
 - A subscript stayed an `index.get`, `index.multi`, or `index.multi_set`
   instruction carrying its checked call until the elaborator, so the
   dialect carried it as the gap ops `mojito.index_get`,

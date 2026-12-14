@@ -1152,6 +1152,90 @@ fn verifier_requires_a_reference_at_a_requirement_operand() {
     }
 }
 
+/// A call through a pack's element trait binds the requirement the pack's
+/// bound declares, as upstream's `lit.call` of `@Trait::method` on `Ts[i]`
+/// is verified against the element trait: each such call records the
+/// bound it was selected through (the pack's own, or one a `comptime if
+/// conforms_to` arm proves), and the verifier rejects a value where the
+/// requirement takes the receiver (a `read self` of a memory-only element)
+/// or an argument (`mut n`) by address.
+#[test]
+fn verifier_requires_a_reference_at_a_pack_element_requirement_operand() {
+    let source = "trait Shape:\n    def area(self) -> Int: ...\n    def bump(self, mut n: Int): ...\n\ndef use_all[*Ts: Shape](*args: *Ts) -> Int:\n    var total = 0\n    comptime for i in range(args.__len__()):\n        var n = 1\n        args[i].bump(n)\n        total += args[i].area() + n\n    return total\n\ndef refined[*Ts: Writable](*args: *Ts) -> Int:\n    var total = 0\n    comptime for i in range(args.__len__()):\n        comptime if conforms_to(Ts[i], Shape):\n            var n = 1\n            args[i].bump(n)\n            total += args[i].area() + n\n    return total\n";
+    let mut mir = lower_linked_source(source);
+    let errors = verify(&mir);
+    assert!(
+        errors.is_empty(),
+        "the pack-element requirement calls verify: {errors:?}"
+    );
+    for function in ["use_all", "refined"] {
+        let declarations = mir.declarations.clone();
+        let body = function_named(&mut mir, function);
+        let receivers = body.reg_types.clone();
+        let calls: Vec<_> = leaf_instructions_mut(&mut body.body)
+            .into_iter()
+            .filter_map(|instruction| match instruction {
+                MirInstr::MethodCall {
+                    resolved: Some(callee),
+                    recv,
+                    refined_bound,
+                    ..
+                } if callee.starts_with("__trait_dispatch.") => {
+                    Some((callee.clone(), *recv, refined_bound.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 2, "{function} calls both requirements");
+        for (callee, recv, refined_bound) in calls {
+            let traits = refined_bound
+                .map(|bound| bound.traits)
+                .expect("a pack-element call records its bound");
+            assert!(
+                traits.iter().any(|name| name == "Shape"),
+                "{function}'s {callee} records Shape: {traits:?}"
+            );
+            assert!(
+                declarations
+                    .call_requirement(&callee, receivers.get(&recv.0), Some(&traits))
+                    .is_some(),
+                "{function}'s {callee} binds its requirement"
+            );
+        }
+    }
+    for function in ["use_all", "refined"] {
+        for (target, needle) in [
+            ("area", "receiver of '__trait_dispatch.area"),
+            ("bump", "receiver of '__trait_dispatch.bump"),
+            ("bump", "argument 0 of '__trait_dispatch.bump"),
+        ] {
+            let mut mir = mir.clone();
+            let body = function_named(&mut mir, function);
+            if needle.starts_with("argument") {
+                let argument = leaf_instructions_mut(&mut body.body)
+                    .into_iter()
+                    .find_map(|instruction| match instruction {
+                        MirInstr::MethodCall { method, args, .. } if method == target => {
+                            Some(args[0])
+                        }
+                        _ => None,
+                    })
+                    .expect("the function calls the requirement");
+                load_in_place_of_address(body, argument);
+            } else {
+                read_receiver_by_value(body, target);
+            }
+            expect_finding(&mir, needle);
+            let body = function_named(&mut mir, function).clone();
+            let errors = verify_function_in(function, &body, &mir.declarations);
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "a loaded function's verify applies the requirement rule: {errors:?}"
+            );
+        }
+    }
+}
+
 /// A memory-only `read` index of a subscript accessor is its place's
 /// address, as upstream's accessor `lit.call` takes a `!lit.ref` wherever
 /// the accessor's signature does: the verifier rejects the value read from
@@ -1255,6 +1339,46 @@ fn load_in_place_of_address(function: &mut MirFunction, argument: Reg) {
         };
         function.reg_types.insert(argument.0, referent);
     }
+}
+
+/// Pass the first `method` call in `function` the value its receiver
+/// reference reads (a `ref.read` of it) in place of the reference.
+fn read_receiver_by_value(function: &mut MirFunction, method: &str) {
+    fn rewrite(block: &mut MirBlock, method: &str, value: Reg) -> Option<(Reg, usize)> {
+        for at in 0..block.instrs.len() {
+            if let MirInstr::MethodCall {
+                method: called,
+                recv,
+                ..
+            } = &mut block.instrs[at]
+                && called == method
+            {
+                let reference = std::mem::replace(recv, value);
+                block.instrs.insert(
+                    at,
+                    MirInstr::ReadRef {
+                        dest: value,
+                        reference,
+                    },
+                );
+                return Some((reference, at));
+            }
+            for region in mojito::mir::instruction_regions_mut(&mut block.instrs[at]) {
+                if let Some(found) = rewrite(region, method, value) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    let value = Reg(function.n_regs);
+    function.n_regs += 1;
+    let (reference, _) = rewrite(&mut function.body, method, value).expect("the call is found");
+    let referent = match function.reg_types.get(&reference.0).map(Ty::kind) {
+        Some(TyKind::Ref(reference)) => reference.referent.clone(),
+        other => panic!("the receiver is a reference: {other:?}"),
+    };
+    function.reg_types.insert(value.0, referent);
 }
 
 fn function_named<'p>(program: &'p mut MirProgram, name: &str) -> &'p mut MirFunction {
