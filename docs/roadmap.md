@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3151**.
+Next free ID: **R3160**.
 
 ## Ordered Work
 
@@ -695,7 +695,15 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Done when `clamp` in `assets/ok/always_inline_small_calls.mojo` steps
     at its own lines natively and the heavy lane's debug premise holds.
   - Found while landing R923 (2026-10-16).
-  - Depends on nothing.
+  - Probe: the dialect carries two halves of such a chain as gaps
+    (`docs/notes/hlcf-dialect.md` §Gaps). `mojito_source_sites` is a
+    `kgen.source_loc`'s call sites (5 in
+    `assets/ok/reflection_source_location.mojo`), and `mojito_spliced`
+    marks a `kgen.param_assert` a call graph pass spliced in with its
+    callee (15,427 of 15,501 assertions in the corpus). Upstream reads
+    both off the op's `callsite` location.
+  - Depends on R3145: a location per instruction comes before its
+    inlined-at chain.
   - Model: Fable, Not Planned.
 
 - [ ] **R987 Native code drops every function's inline level**
@@ -816,6 +824,9 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Precondition: every allocation that holds a value has a start
     before it, or no marker at all (R3144).
   - Found landing R3119 (2026-12-14).
+  - Off the dialect path: landing it closes no `mojito.*` gap
+    (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
+    out.
   - Depends on R3144.
   - Model: Opus, Not Planned.
 
@@ -1003,6 +1014,38 @@ conversion or as a `LegalityCheckPass`. It replaces the owner's branch
     `DIALECT_OPS` with the `op_ids` of every Mojito dialect, both ways.
   - The same enumeration lets a test check exit criterion 2, a
     malformed-op test per op, which each family claims today.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3158 Pliron's symbols are identifiers and its blocks carry one
+  location, so the dialect keeps `mojito_symbol` and fuses argument
+  locations**
+
+  MLIR's `sym_name` is any string, and each block argument has its own
+  location. Pliron 0.20.0 has neither, so a generator's MIR symbol rides
+  beside its legalised `sym_name` as `mojito_symbol`, and a block's one
+  location fuses one span per argument
+  (`crates/mojito-dialect/src/location.rs`).
+  - Upstream has no fix proposed for either (`docs/pliron-future.md`,
+    "Pliron-side work", items 5 and 6).
+  - Done when a Pliron release carries string symbol names and
+    per-argument locations and Mojito moves to it. Then delete
+    `mojito_symbol` and the fused block location.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3159 The census's body-header round trip refuses every declared
+  body since R3121**
+
+  `dialect_census --decls` empties each body to a bare `return` and
+  round-trips the header (`round_trip_headers` in
+  `examples/dialect_census.rs`). It keeps the body's register types and
+  spans, which import refuses since R3121 ("keeps the type or span of
+  %rN, which no value defines").
+  - Probe: on 2026-12-14, 16,636 declared body headers in 2,094 fixtures
+    are refused and 575 pass.
+  - Lever: drop the emptied header's register types and spans, as the
+    pipeline drops them with their definitions.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1676,6 +1719,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `a.dup().val()` and `make(a).val()` are already rejected as
     at the pin.
   - Found while landing R2328 (2026-12-13).
+  - Off the dialect path: landing it closes no `mojito.*` gap
+    (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
+    out.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -4732,6 +4778,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `target/probes/R3025/v9.mojo`, a module constant over the
     same list.
   - Found while planning R3025 (2026-12-13).
+  - Off the dialect path: landing it closes no `mojito.*` gap
+    (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
+    out.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -7430,6 +7479,9 @@ Track: `divergences`.
     Mojito `True True False`).
   - Probe: `target/probes/R3025/conf5.mojo`.
   - Found while landing R3025 (2026-12-13).
+  - Off the dialect path: landing it closes no `mojito.*` gap
+    (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
+    out.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -7455,6 +7507,9 @@ Track: `divergences`.
   - Probe: `target/probes/R3135/c.mojo` (pin `True True True True True`
     twice, Mojito `False False False True True` for the `String` items).
   - Found while landing R3135 (2026-12-14).
+  - Off the dialect path: landing it closes no `mojito.*` gap
+    (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
+    out.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9863,34 +9918,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R3150 The dialect's remaining gaps are closed one per session, and
-  each landing files its neighbours as new residue**
-
-  The last run closed 9 `mojito.*` gaps and filed 21 entries, each a
-  neighbouring difference from upstream found while landing one gap. No
-  list says which sites each remaining gap reaches, so every session
-  discovers the next one.
-  - Scope: every `mojito.*` op, attribute, and type `crates/mojito-dialect`
-    still registers, and every open `mojo-shape` entry that names one or
-    was found landing one (R3122 to R3149 included).
-  - For each gap, list every site that builds it: the MIR form, its
-    lowering and elaboration sites, and its corpus and `std` counts from
-    `examples/dialect_census.rs`.
-  - Record the result as one table in `docs/notes/hlcf-dialect.md` §Gaps:
-    gap, upstream form, sites, the entry that owns it.
-  - File every cause with no entry, one checkbox per cause. Merge open
-    entries that share a cause (R3140 and R3141, R3125 and R3126), deleting
-    the merged ones.
-  - Chain every entry by Depends so structural work comes first: a
-    location per instruction (R3145) and one signature per function
-    (R3146, R3147) before the gap closers that read them.
-  - Mark an entry off the dialect path (R3127, R3128, R3131, R3133, R3137,
-    R3139) as such in its own bullet, so a run can leave it out.
-  - Changes no code. Done when the table lists every registered gap and
-    every gap names its entries.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R867 A conditional's literal arm reaches its carrier
   unmaterialized**
 
@@ -10204,6 +10231,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     immutable to a mutable reference: no finding.
   - Probe: rename it to an undeclared `Box.__setitem__`: no finding.
   - Found landing R3116 (2026-12-13).
+  - Off the dialect path: landing it closes no `mojito.*` gap
+    (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
+    out.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -10445,6 +10475,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     builds for a method value as the signature itself, and read the
     receiver as slot 0 everywhere.
   - Found while landing R2412 (2026-11-21).
+  - Probe: `mojito.fn_decl`'s `method` flag tells a receiver from a
+    parameter spelled `self` (`docs/notes/hlcf-dialect.md` §Gaps).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -10893,6 +10925,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `CheckedStmtOp::Comptime`, `CheckedStructComptime`, and
     `CheckedTraitComptime` hold them.
   - Found while landing R630 (2026-10-13).
+  - Probe: the dialect carries a struct's associated members with
+    parameters of their own in `mojito.struct_decl`'s
+    `parameterized_associated_types` and `parameterized_associated_values`
+    (`docs/notes/hlcf-dialect.md` §Gaps), since no `lit.alias_decl` holds
+    a parameter list.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12288,6 +12325,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`inline-parametric/capturing_callable_binder`,
     `canonicalize/dead_reference_closure`,
     `mem-2-reg/reference_closure_slot`).
+  - Then build a function value of a lifted body as a `const` of its
+    symbol, as upstream's `kgen.param_constant` is, and delete
+    `MirInstr::MakeClosure` with the `mojito.closure_make` gap (19 in 8
+    fixtures on 2026-12-14, none in the std package).
   - Depends on R1946.
   - Model: Opus, Not Planned.
 
@@ -12632,6 +12673,8 @@ follow-ups the landed producer stages filed come last.
     into the refined type.
   - Needs a MIR text and package format bump.
   - Found while landing R1365 (2026-10-27).
+  - Probe: the dialect carries the bound as `refined_bound` on
+    `mojito.call_method` (`docs/notes/hlcf-dialect.md` §Gaps).
   - Depends on R1495.
   - Model: Fable, Not Planned.
 
@@ -12825,6 +12868,9 @@ follow-ups the landed producer stages filed come last.
   - Lever: `crates/mojito-analysis/src/analysis/inline_parametric/splice.rs`
     (`inline_cost`, `binder_rebinds`, `fresh_surcharge`).
   - Found while planning R3026 (2026-12-13).
+  - Off the dialect path: landing it closes no `mojito.*` gap
+    (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
+    out.
   - Depends on R3136.
   - Model: Fable, Not Planned.
 
@@ -12917,7 +12963,12 @@ follow-ups the landed producer stages filed come last.
     argument.
   - Probe: `numImplicitOriginDecls` has no MIR field, since `SigOrigin`
     names argument slots rather than origin declarations.
-  - Depends on nothing.
+  - Probe: the dialect carries the write and handle-mutability facts as
+    gaps (`docs/notes/hlcf-dialect.md` §Gaps): `mojito.fn_decl`'s
+    `param_writes` and `reference_binders`, and a `kgen.call_param`'s or
+    `mojito.call_method`'s `recv_writes` and `refresult`.
+  - Depends on R3147: a `ref` argument's type is a signature fact, held
+    once.
   - Model: Fable, Not Planned.
 
 - [ ] **R3070 MIR's function type keeps argument facts upstream resolves or
@@ -12936,7 +12987,13 @@ follow-ups the landed producer stages filed come last.
     `origVariadicConvention` or the pack's argument convention.
   - Probe: a capture's write access and the `Default`/`Thin` environment
     have no slot in upstream's `captureOrigins`.
-  - Depends on nothing.
+  - Probe: the dialect carries a call's receiver convention
+    (`receiver_convention` of `mojito.call_param` and
+    `mojito.method_call`), the keyword collector's index
+    (`mojito.fn_decl`'s `kw_variadic_index`), and an argument default as
+    MIR's `CheckedConst` (`ArgDefaultPayload`) as gaps
+    (`docs/notes/hlcf-dialect.md` §Gaps).
+  - Depends on R3147: the argument facts are a signature's, held once.
   - Model: Opus, Not Planned.
 
 - [ ] **R3071 MIR's generator types are not upstream's one
@@ -12970,6 +13027,11 @@ follow-ups the landed producer stages filed come last.
     alone.
   - Probe: `assets/ok/function_type_where_bound.mojo`
     (`dialect_census --types`).
+  - Probe: a conformance's conditions are a disjunction of constraint
+    lists, `mojito.conditions` on a `kgen.conformance` and
+    `mojito.struct_decl`'s `declared`, where upstream's `constraint` is
+    one `#kgen.constraint` and its `!lit.trait` one constraint per
+    symbol.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13009,6 +13071,9 @@ follow-ups the landed producer stages filed come last.
     upstream's `!kgen.param_list<T>` cannot type.
   - Probe: a `MetaTy::Tuple` element may be `Type`, where `Tuple[*Ts]`
     holds values only.
+  - Probe: `mojito.comptime_list`, a compile-time list's shape while it
+    materializes, is the same gap. No elaborated body of the corpus and
+    no std package register holds one.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
@@ -13085,6 +13150,9 @@ follow-ups the landed producer stages filed come last.
     member symbol, then set the `lit.fn`'s effects and `defaultedTraitFn`
     in `crates/mojito-dialect/src/lit/traits.rs`.
   - Found while landing R3078 (2026-12-11).
+  - Probe: the requirement's arity rides beside its signature as the
+    `mojito.trait_fn` gap (`docs/notes/hlcf-dialect.md` §Gaps), where
+    upstream counts the `lit.fn`'s inputs.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13104,7 +13172,11 @@ follow-ups the landed producer stages filed come last.
   - Related to R3069, whose probe holds the `__result__` argument a typed
     raise adds.
   - Found while landing R3052 (2026-12-11).
-  - Depends on nothing.
+  - Probe: `mojito.call_param`'s `receiver` flag says whether operand 0
+    is the receiver, since an initializer's witness takes its `out self`
+    as the result (`docs/notes/hlcf-dialect.md` §Gaps).
+  - Depends on R3147: the `byref_result` input is a signature fact, held
+    once.
   - Model: Opus, Not Planned.
 
 - [ ] **R3085 A `kgen.call`'s operands are not checked against its callee's
@@ -13122,6 +13194,10 @@ follow-ups the landed producer stages filed come last.
     compile-time arguments, then compare operands and results by identity
     in `CallOp`'s verifier (`crates/mojito-dialect/src/kgen/call.rs`).
   - Found while landing R3052 (2026-12-11).
+  - Probe: `mojito.call`'s `param_args` (each compile-time argument by
+    the declaration it binds) and `receiver` (the spelled receiver of a
+    static call on a generic struct) are what such a typed callee holds
+    (`docs/notes/hlcf-dialect.md` §Gaps).
   - Depends on R3084.
   - Model: Opus, Not Planned.
 
@@ -13138,46 +13214,42 @@ follow-ups the landed producer stages filed come last.
   - Lever: split the binding into its own instruction, then narrow
     `CallIndirectOp`'s callee to `!kgen.func`.
   - Found while landing R3052 (2026-12-11).
+  - Probe: `mojito.call_indirect`'s `resolved`, the checker-selected
+    `__call__`, rides beside the binding (`docs/notes/hlcf-dialect.md`
+    §Gaps).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3140 An operator resolved through a trait bound stays a
-  `binary`, where upstream calls the requirement's witness**
+- [ ] **R3140 An operator or a `def(...)` bound's call through a trait
+  bound stays a MIR method form, where upstream calls the requirement's
+  witness**
 
-  A comparison or arithmetic operator whose operand is bound by a trait
-  stays a `binary` naming a `__trait_dispatch.…` symbol as its
-  `resolved`, which the dialect carries as the `mojito.operator_call`
-  gap. Upstream emits the operator as the method call it names
-  (`emitBinOpCall`), so a bound operand's operator is a `kgen.call_param`
-  over the requirement's `#kgen.get_witness`, as a method call through a
-  bound now is (`call.param`).
+  Upstream emits an operator as the method call it names (`emitBinOpCall`)
+  and a callable-bound value's call as its `#__CALL__#` requirement's, so
+  through a bound either is a `kgen.call_param` over the requirement's
+  `#kgen.get_witness`, as a method call through a bound already is
+  (`call.param`). MIR keeps the operator as a `binary` naming a
+  `__trait_dispatch.…` symbol, the `mojito.operator_call` gap, and the
+  bound call as a `call.method` of `__trait_dispatch.__call__$ov$…`, the
+  `mojito.call_method` gap.
   - Probe: `above_chain` in `assets/ok/reflected_comparisons.mojo`
     keeps `binary { op: gt, …, resolved:
     present("__trait_dispatch.__gt__$ov$Int") }` in `mojito emit-mir`.
+    The corpus holds 9 such operators in 5 fixtures, and the std package
+    none (`dialect_census --calls`).
+  - Probe: `assets/ok/generic_struct_initializer_callable_bound.mojo`
+    keeps 6 `call.method`s of `__trait_dispatch.__call__$ov$` beside 20
+    `call.param`s. The corpus holds 124 in 63 fixtures, every one a
+    `__call__`, and the std package's bodies 42.
   - Lever: lower a `binary` resolving to a requirement its operand's
     bound declares as the `call.param` of its witness, the reflected
-    operand order kept (`mir::method_call_witness`), then delete
-    `mojito.operator_call`.
-  - Found while landing R3087 (2026-12-14).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3141 A call through a `def(...)` bound stays a `call.method` of
-  `__call__`, where upstream calls its `#__CALL__#` witness**
-
-  A call of a value bound by a callable trait (`def(...)` bound) keeps
-  `call.method` of `__trait_dispatch.__call__$ov$`, which the dialect
-  carries as `mojito.call_method`. Upstream calls the bound's
-  `#__CALL__#` witness through `kgen.call_param`, as it calls any
-  requirement through a bound.
-  - Probe: `assets/ok/generic_struct_initializer_callable_bound.mojo`
-    keeps 6 `call.method`s of `__trait_dispatch.__call__$ov$` in
-    `mojito emit-mir`, beside 20 `call.param`s.
+    operand order kept (`mir::method_call_witness`).
   - Lever: give a `MirWitness` the callable bound's contract as its
     requirement (`mir::bound_call_contract`), emit the bound call as
     `call.param`, and bind it in `verify_bound_call` and
-    `inline_parametric::fold_witnesses` from that form; then
-    `mojito.call_method` holds only unresolved calls.
+    `inline_parametric::fold_witnesses` from that form.
+  - Then delete `mojito.operator_call` and its attribute. What
+    `mojito.call_method` still holds is R3155's.
   - Found while landing R3087 (2026-12-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13191,13 +13263,14 @@ follow-ups the landed producer stages filed come last.
   `#pop.int_literal_convert` (or its float form) at the storage type, with
   no operand, so the dialect carries the op as the gap
   `mojito.literal_materialize`.
-  - Probe: 7,449 `literal.materialize`s in 1,144 fixtures
-    (`dialect_census --calls`).
+  - Probe: 182 `literal.materialize`s in 58 fixtures
+    (`dialect_census --calls`, 2026-12-14).
   - Lever: lower each materialization of a literal whose value the
     literal's type parameter holds to a `const` of the converted
     parameter, and keep the register form only where no parameter holds
     it.
   - Found while landing R3053 (2026-12-11).
+  - Probe: the std package's bodies hold 304 more.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13233,7 +13306,8 @@ follow-ups the landed producer stages filed come last.
     count `index`. The sites wait for MIR locations that chain call
     sites.
   - Found while landing R3053 (2026-12-11).
-  - Depends on nothing.
+  - Probe: the std package's bodies hold 8 more.
+  - Depends on R1074: the call-site chain is a location's.
   - Model: Opus, Not Planned.
 
 - [ ] **R3093 MIR spells one constant in several `Const` forms, where
@@ -13441,13 +13515,15 @@ follow-ups the landed producer stages filed come last.
   - Model: Fable, Not Planned.
 
 - [ ] **R3125 Lowering builds a subscript as an instruction the argument
-  fill rewrites, where upstream's call binding emits the accessor's call**
+  fill rewrites, and MIR still declares it, where upstream's call binding
+  emits the accessor's call**
 
   Upstream binds a subscript's arguments as a call's: `s[byte=i]` is
-  `s.__getitem__(i)` after sema. Lowering builds `index.get`,
-  `index.multi`, and `index.multi_set`, the fill places their keyword
-  operands and a store's value, and only then does
-  `mir::call_subscript_accessors` make each the call of its accessor.
+  `s.__getitem__(i)` after sema, and no stage has a subscript
+  instruction. Lowering builds `index.get`, `index.multi`, and
+  `index.multi_set`, the fill places their keyword operands and a store's
+  value, and only then does `mir::call_subscript_accessors` make each the
+  call of its accessor.
   - Lever: emit the `call.method` of the accessor directly, with a
     `LoweredCall` record whose `keywords` name the keyword operands and a
     store's value parameter, so the fill places them through the method
@@ -13462,29 +13538,10 @@ follow-ups the landed producer stages filed come last.
     `lower_subscript_reference_set`, `multi_index_reference_handle`, and
     `lower_destructure_elements` (`lower_stmt.rs`), `emit_write_back` and
     `materialize_write_back_place` (`write_back.rs`), and `widen_index`.
-  - Probe: no lowering site constructs `MirInstr::Index { call: Some }`,
-    `MultiIndex`, or `MultiSet` (`rg` over `crates/mojito-mir/src/mir/`),
-    and `call_subscript_accessors` is gone.
-  - Probe: a `__getitem_param__` subscript evaluates no index.
-    `subscript_expr_fwd` (`Grid(7)[n + 1]`,
-    `assets/ok/forwarded_parameter_instances.mojo`) still lowers a dead
-    `SIMD.__add__` call on `n`, which upstream never emits, since its
-    index is the parameter expression `n + 1`.
-  - Found landing R3116 (2026-12-13).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
-- [ ] **R3126 MIR still declares subscript instructions no verified body
-  holds**
-
-  Upstream has no subscript instruction at any stage. Once lowering builds
-  the accessor's call (R3125), nothing builds `MirInstr::Index` with a
-  call, `MultiIndex`, or `MultiSet`, and no corpus or std body builds a
-  storage `index.get` (R3116's probe).
-  - Lever: delete the three variants with `MirSubscriptCall`,
-    `MirSubscriptArg` (R1423's subject, which this lands), and
-    `MirIntrinsicSubscript`, and every reader arm the compiler then names
-    (about 90 in 30 files).
+  - Then delete `MirInstr::Index` with a call, `MultiIndex`, and
+    `MultiSet`, with `MirSubscriptCall`, `MirSubscriptArg` (R1423's
+    subject, which this lands), and `MirIntrinsicSubscript`, and every
+    reader arm the compiler then names (about 90 in 30 files).
   - Among them: the elaborator's `rewrite_subscript_call`,
     `subscript_read_as_call`, and `shed_subscript_read`;
     `RemoveUnusedParams`' `shed_subscript_operands`,
@@ -13495,12 +13552,18 @@ follow-ups the landed producer stages filed come last.
   - Bump the MIR text schema, and keep the reader reading older
     `index.*` text as the `call.method` it denotes.
   - Find what reaches `index_expr` with no contract
-    (`intrinsic_index_dispatch`); if no program spells it, reject it in
+    (`intrinsic_index_dispatch`). If no program spells it, reject it in
     the checker and record it in `docs/non-goals.md`.
   - Probe: `rg "MirInstr::(Index|MultiIndex|MultiSet)" crates/` finds
-    nothing; delete R1423 with this entry.
+    nothing, and `call_subscript_accessors` is gone. Delete R1423 with
+    this entry.
+  - Probe: a `__getitem_param__` subscript evaluates no index.
+    `subscript_expr_fwd` (`Grid(7)[n + 1]`,
+    `assets/ok/forwarded_parameter_instances.mojo`) still lowers a dead
+    `SIMD.__add__` call on `n`, which upstream never emits, since its
+    index is the parameter expression `n + 1`.
   - Found landing R3116 (2026-12-13).
-  - Depends on R3125.
+  - Depends on nothing.
   - Model: Fable, Not Planned.
 
 - [ ] **R3142 MIR fuses a consuming load and its destroy into
@@ -13547,6 +13610,9 @@ follow-ups the landed producer stages filed come last.
     `call_addresses::store_in_blocks` ends an owned operand's temporary,
     and start the entry rebind's.
   - Found landing R3119 (2026-12-14).
+  - Off the dialect path: landing it closes no `mojito.*` gap
+    (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
+    out.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13608,7 +13674,14 @@ follow-ups the landed producer stages filed come last.
     `std`; an argument cannot dangle.
   - This needs its own plan, which splits it into sessions.
   - Found landing R3121 (2026-12-14).
-  - Depends on nothing.
+  - Probe: a `try`'s handlers name their error slots by register, the
+    `mojito.try_error_slots` gap on `lit.try` (791 in 325 fixtures,
+    `dialect_census --regions`), where upstream's raise path names the
+    handler's `__try_error__` declaration.
+  - Probe: `mojito.body`'s `error_slot` is the body's own slot register,
+    which this replaces with the argument.
+  - Depends on R3147: the `byref_error` input is a signature fact, held
+    once.
   - Model: Fable, Not Planned.
 
 - [ ] **R3149 A generator keeps the arguments its `_REMOVED_ARG` clone
@@ -13625,6 +13698,161 @@ follow-ups the landed producer stages filed come last.
   - Lever: delete `MirFunction::removed_args` and `BodyAttr::removed_args`.
   - Found landing R3121 (2026-12-14).
   - Depends on R3103, R3105.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3151 A `*args` collector is compiler storage the call fills by
+  position, where upstream's call builds the `VariadicPack` or
+  `VariadicList` its callee takes**
+
+  Upstream's callee takes a homogeneous `*args: T` as a `VariadicList`
+  and a heterogeneous `*args: *Ts` as a `VariadicPack` of references, and
+  each call builds that value. MIR types the collector's storage
+  `TyKind::VariadicPack` or `TyKind::RuntimePack`, and a call names the
+  operand its collector takes whole by position (`Call::spread`), which
+  the elaborator spreads into a pack per instance.
+  - The dialect carries the storage types as `mojito.variadic_pack` and
+    `mojito.runtime_pack`, and the position as the `spread` field of
+    `mojito.call`, `mojito.call_indirect`, `mojito.call_param`, and
+    `mojito.method_call` (`docs/notes/hlcf-dialect.md` §Gaps).
+  - Probe: 10 `RuntimePack` types in 8 fixtures' elaborated bodies, such
+    as `assets/ok/trait_requirement_variadic_collector.mojo`
+    (`dialect_census --types`). No elaborated body and no std package
+    register holds a `VariadicPack`.
+  - Lever: build the callee's declared `VariadicList` or `VariadicPack`
+    at the call, as upstream's call emission does, and pass it as one
+    operand. Then delete the two `TyKind`s, their gap types, and
+    `spread`.
+  - R548 (forwarding a homogeneous collector with `*xs`) and R2336 (a
+    spread pack against its collector) touch the same operand.
+  - Depends on R3147: the collector's argument type is a signature fact.
+  - Model: Fable, Planned.
+
+- [ ] **R3152 A MIR location is a byte span and the variable it originates
+  in, where upstream's is a file, line, and column**
+
+  Upstream's op location is a `FileLineColLoc`, or a fused or call-site
+  location over them. MIR's `SourceSpan` holds a file and byte offsets,
+  and a register's span entry the variable it originates in, so every
+  dialect location carries the `#mojito.span` gap beside its file, line,
+  and column (`crates/mojito-dialect/src/location.rs`).
+  - Probe: every location the dialect builds, one per register span and
+    one per block argument, in all 2,096 counted fixtures.
+  - Lever: find what reads the byte offsets and the origin variable below
+    the MIR waist (a diagnostic's caret, the native debug info's variable
+    names). Read each from the line and column and from the op that
+    declares the variable, then build the location without
+    `#mojito.span`.
+  - Depends on R3145: an op's location is its own before its form
+    changes.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3153 MIR keeps every declaration flat beside the generators,
+  where upstream nests a function in its struct and file module and
+  `lower-lit` erases the struct and trait declarations**
+
+  Upstream's `lit.file_module` nests each `lit.struct_decl`, which nests
+  its member `lit.fn`s, and a nested function's `lit.fn` sits inside the
+  function that declares it. `lower-lit` lowers them to generators and
+  witness tables and drops the declarations. MIR keeps one flat table of
+  declarations beside the generators, so the dialect carries the nesting
+  in gap attributes (`docs/notes/hlcf-dialect.md` §Gaps).
+  - `mojito.fn_decl`'s `enclosing` (the declaring function),
+    `region_binders` (the enclosing `comptime for` indices), and
+    `synthesized` (upstream's `lit.fn` `synthetic`, which `lower-lit`
+    drops).
+  - `mojito.struct_decl`'s `module` (the `lit.file_module` nesting),
+    `members` (the member functions upstream nests), and
+    `provided_defaults` (the stubs upstream declares and drops).
+  - `mojito.struct_decl`'s explicit-destroy facts beyond
+    `linearTypeErrorMsg` (`explicit_destructors`,
+    `explicit_destroy_declared`, `explicit_destroy_fields`), which
+    upstream's destructor insertion reads off the nested members.
+  - The trait declarations themselves: upstream's post-`lower-lit` IR
+    holds none. `immediateParents` keeps `refines` in declaration order,
+    where upstream's `#kgen.trait_symbols` sorts by flattened name.
+  - Probe: 17,211 declared bodies, 1,390 struct declarations in 881
+    fixtures, and 174 trait declarations in 132 (`dialect_census
+    --decls`), and the std package's 2,450 bodies.
+  - This needs a plan: which of these facts each pass after `lower-lit`
+    still reads, and at which stage MIR keeps the nesting upstream keeps.
+  - Depends on R3146: a generator's signature is its declaration's before
+    the declaration moves.
+  - Model: Fable, Planned.
+
+- [ ] **R3154 A `comptime for` iterates by parameter expressions over its
+  binder, where upstream's `hlcf.comptime_for` names its iterator's
+  generators**
+
+  Upstream's `hlcf.comptime_for` holds `hasNext` and `getNextIter` as
+  `!kgen.generator` symbols, and the body reads the loop variable through
+  `paramfor_next_value` of its iterator. MIR's `comptime.for` holds
+  `initial`, `has_next`, and `next_iter` as parameter expressions over the
+  loop's binder, and `next_value` the loop variable's value, which the
+  dialect carries as the `mojito_next_value` gap
+  (`docs/notes/hlcf-dialect.md` §Region ops).
+  - Probe: 1,283 `comptime.for`s in 382 fixtures (`dialect_census
+    --regions`), and 125 in the std package's bodies.
+  - Lever: give each loop the stub generators' symbols
+    (`paramfor_has_next`, `paramfor_next_iter`), as upstream's parser
+    does, and read the loop variable where the body reads it rather than
+    from the op.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3155 A generic capture-list closure called with explicit
+  compile-time arguments names an undeclared storage symbol, so the call
+  stays `call.method`**
+
+  `show.__call__[String]("a")` over a nested `def show[T: Writable](x: T)
+  {k}` keeps a `call.method` resolved to `$closure$…$__storage.__call__`,
+  where MIR declares the member as `main$show$__storage.__call__`. So no
+  pass makes it the `call` of the member, and the dialect carries it as
+  `mojito.call_method`. Upstream's call is a `kgen.call` of the member's
+  symbol.
+  - Probe: one each in `assets/ok/closure_storage_call_method.mojo` and
+    `assets/ok/capturing_lambda_storage.mojo` (`(lambda [N: Int](x: Int)
+    {var k} -> Int: x + N + k)[5](3)`), the corpus's only `call.method`s
+    to an undeclared symbol (`dialect_census --calls`).
+  - Lever: resolve the call to the storage's declared member, as a call
+    without bracket arguments is, so `mir::call_resolved_methods` makes
+    it a `call`.
+  - Then nothing builds `mojito.call_method`. Delete it with
+    `MethodCallAttr`.
+  - Depends on R3140: the bound calls leave `mojito.call_method` first.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3156 A call through an iterator bound copies a conformer's
+  reference `__next__` result itself, where upstream's witness returns the
+  value**
+
+  Mojo lets `Iterator.__next__ -> Element` be implemented as `__next__ ->
+  ref[o] Element` when `Element: Copyable`. MIR's method call carries a
+  `MirResultAdapter` that copies the concrete reference result at each
+  call through the bound, which the dialect carries as the
+  `result_adapter` field of `mojito.call_param` and `mojito.method_call`
+  (`docs/notes/hlcf-dialect.md` §Gaps).
+  - Probe: `assets/ok/copyable_iterator_reference_aggregate.mojo`.
+  - `CheckedResultAdapter::CopyIteratorReference`
+    (`crates/mojito-checked/src/checked.rs`) is the adapter's one kind.
+  - Lever: find how the pin binds such a witness (`--emit mlir` of a
+    conformer whose `__next__` returns a reference), and copy there
+    rather than at each call.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3157 Two MIR origin forms have no upstream origin attribute**
+
+  The dialect's origin attribute carries `Origin::Of` (`origin_of(o)` over
+  an origin binder, compared apart from `o` only in an abstract associated
+  application) and `OriginSeg::AnyIndex` (an index outside the origin's
+  identity) as payloads no upstream class names
+  (`crates/mojito-dialect/src/lit/origin.rs`).
+  - Probe: `docs/notes/hlcf-dialect.md` §Origin attributes marks both "no
+    attribute".
+  - Lever: find the pin's spelling of each (`--emit mlir` over a
+    signature's `origin_of(x)` of a `ref[o] x` argument, and over an
+    element reference at a run-time index), then carry that.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 ### Grow The CPU Standard Library *(demand-first)*

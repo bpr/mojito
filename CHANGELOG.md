@@ -2632,6 +2632,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `docs/notes/hlcf-dialect.md` §Gaps now lists every gap the Pliron
+  dialects still register in one table: each `mojito` op, type, and
+  attribute, each `mojito_*` key on an upstream op, and each MIR shape an
+  upstream op accepts as a gap, with its upstream form, the MIR form and
+  builders that make it, its corpus and `std` counts, and the roadmap
+  entry that owns it. The causes no entry owned are filed (R3151 to
+  R3159), entries sharing a cause are merged, and the entries are chained
+  so a location per instruction and one signature per function come
+  before the gap closers that read them (R3150).
+
 - A call's compile-time arguments are attributes alone, as `kgen.call`'s
   callee carries every parameter: a bracket argument over the caller's
   binders (`twice[k]()`, `twice[k + 1]()`), one an `@implicit`

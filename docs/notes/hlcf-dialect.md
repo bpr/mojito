@@ -379,6 +379,76 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
 
 ### Gaps: forms with no single upstream op
 
+R3150 listed every gap the dialect still registers, with the sites that
+build it and the entry that owns it, so a session closing one gap does
+not discover the next. The counts are from 2026-12-14. A corpus count is
+`dialect_census --calls`, `--types`, `--decls`, or `--regions` over the
+own elaborated bodies of the 2,096 `assets/ok` fixtures and compile
+benchmarks, as occurrences in fixtures. The census reaches no package
+body, so a `std` count is a walk of the bundled package's 2,450
+finished bodies (`PackageBodies::all()`), before elaboration.
+
+The first rows are the `mojito` dialect's ops, types, and attributes, and
+the `mojito_*` keys it hangs on upstream ops. The last rows are the gaps
+an upstream op of the dialect accepts. An entry after "after" is a
+prerequisite of the owning entry. The `mojito.*` ops are named by the
+MIR forms in the inventory (`crates/mojito-dialect/src/inventory.rs`),
+and a builder is the lowering or elaboration function that constructs the
+MIR form.
+
+| Gap | Upstream form | Sites: MIR form, builders, corpus and `std` counts | Entries |
+|---|---|---|---|
+| `mojito.call_method`, its `mojito_method_call` (`MethodCallAttr`) | `kgen.call_param` of a `def(...)` bound's `#__CALL__#` witness, or `kgen.call` of the member | `call.method` that `mir::call_resolved_methods` leaves: a callable bound's `__call__` (`lower_expr/calls.rs::emit_indirect_invocation`), and a generic capture-list closure's `__call__` with bracket arguments, which resolves to an undeclared storage symbol. 124 trait-dispatch calls in 63 fixtures, every one `__call__`, and 2 undeclared in 2. `std`: 42, all `__call__` | R3140, R3155; `refined_bound` R1496 |
+| `mojito.literal_materialize` | `kgen.param.constant` of `#pop.int_literal_convert` or its float form | `literal.materialize`: `call_defaults.rs::materialize`, `lower_expr/calls.rs`, and the elaborator's `mono/equiv.rs::register_constant`. 182 in 58. `std`: 304 | R3090 |
+| `mojito.store_to_mem` | `kgen.param.constant` of `#interp.store_to_mem` | `store_to_mem`: `calls.rs::bind_comptime_memory`. 585 in 181. `std`: 87 | R3091 |
+| `mojito.pointer_convert` | `kgen.struct.create` or `kgen.struct.extract` of `Pointer`'s one field; after `LowerLIT` a reference is its pointer | `pointer.convert` other than a reference to its own pointer: `lower_expr/expr_call.rs::pointer_convert`, `address_op.rs::address_expr`, `mlir_op.rs`, `lower_stmt.rs`, `lower-memory` (`spill_to_allocation`, `untracked_reference`, `pointer_in`, `retype`), and the elaborator's `mono/rebind.rs`. `Pointer` to `!kgen.pointer` 21,076 in 1,531, back 19,695 in 1,477, `Pointer` to `!lit.ref` 27 in 15; `!kgen.pointer` to `!lit.ref` 116,793 in 2,094, a reference to another pointer 45 in 25. `std`: 1,822, 1,404, 16; 7,984, 42 | R3095 (the `Pointer` forms), R3096 (the `!lit.ref` forms) |
+| `mojito.field_get` | `kgen.struct.extract` of the lowered `!kgen.struct` at the field's index | `field.get` by name: `lower_expr/expr_access.rs::member_expr`, `expr_call.rs::field_invocation`, `scalar_truth.rs`, `by_type_drops.rs`, `lower_memory.rs`, `canonicalize.rs::hoist_wrapper_fields`. 141,803 in 2,093. `std`: 13,058 | R3096 |
+| `mojito.closure_make` | `kgen.param_constant` of the function's symbol | `closure.make`: `lower_expr/calls.rs::emit_nested_closure`, the elaborator's `specializer.rs::instantiate_nested_bodies`. 19 in 8, none capturing. `std`: 0 | R1947, after R1946 |
+| `mojito.not` | `Bool.__invert__`, `pop.simd.xor` with `true` | `unary not` of a `Bool`: `lower_expr/expr.rs::prefix_op`. 7,092 in 1,044. `std`: 726 | R3097, after R3079 |
+| `mojito.operator_call`, its `mojito_operator_call` | `kgen.call_param` of the requirement's witness | a resolved `binary`: `lower_expr/expr.rs::emit_comparison`. 9 in 5. `std`: 0 | R3140 |
+| `mojito.value_copy` | the value, or a call of `__copyinit__` through the bound's witness | `value.copy` naming no member, left by drop elaboration (`copy_calls.rs`) and named per instance (`by_type_copies.rs`). 298 in 168. `std`: 21 | R3123; tuple and `Variant` storage R3124 |
+| `mojito.value_move` | the value, or a call of `__moveinit__` through the witness | `value.move` naming no member (`copy_calls.rs`, `lower_memory.rs::lower_parametric_use`). 397 in 199. `std`: 85 | R3123 |
+| `mojito.drop_reg` | a call of `__deinit__` through the witness | `drop.reg` naming no member (`drop_calls.rs`, `lower_memory.rs::lower_drop`, `by_type_drops.rs`). 5 in 4. `std`: 13 | R3123; R3142 adds the consuming loads |
+| `mojito.infer` | the constant's own type | a constant `MetaTy::of_value` cannot type: a frozen pointer (4,966 `Const::Value(Pointer)`s in 1,030), a stored reference, a function symbol, a removed argument | R3073 |
+| `mojito.index` | MLIR's `builtin.index` | `TyKind::Index`: 11,363 in 1,437. `std`: 1,279 registers | R3109 (a Pliron release) |
+| `mojito.runtime_pack`, `mojito.variadic_pack` | a `VariadicPack` of references, a `VariadicList` | `TyKind::RuntimePack` 10 in 8, `TyKind::VariadicPack` 0, built for a collector's storage (`call_defaults.rs`). `std`: 0 registers | R3151 |
+| `mojito.comptime_list` | the `List` struct | `TyKind::ComptimeList`: 0. `std`: 0 registers | R3074 |
+| `mojito.meta_tuple`, `meta_list`, `meta_set`, `meta_dict` | the `Tuple`, `List`, `Set`, or `Dict` struct | a compile-time aggregate's meta-type, one per element (`ParamContext::value_list`) | R3074 |
+| `#mojito.span` | a `FileLineColLoc` | every location: a span's byte offsets and origin variable | R3152, after R3145 |
+| `mojito_symbol`; a block's fused argument locations | a string `sym_name`; one location per block argument | every generator; every block with arguments | R3158 (a Pliron release) |
+| `mojito.body` (`mojito_body`) | the generator's own signature, the `byref_error` argument, `RemoveUnusedParams`' clone | every body: 19,307, of which 2,096 module initializers. `std`: 2,450 | signature copy R3146 then R3147; `error_slot` R3148; `removed_args` R3149; `callee_removed_args` R3103; `removed_params`, `callee_removed_params` R912 |
+| `mojito.fn_decl` (`mojito_fn_decl`) | the `lit.fn`'s nesting and `synthetic`, `!lit.ref` arguments, the pog list | every declared function: 17,211 | `method` R2451; `enclosing`, `region_binders`, `synthesized` R3153; `kw_variadic_index` R3070; `param_writes`, `reference_binders` R3069 |
+| `mojito.struct_decl` (`mojito_struct_decl`) | the nesting of `lit.file_module` and `lit.struct_decl`, which `lower-lit` erases | 1,390 struct declarations in 881 | `module`, `members`, `provided_defaults`, the explicit-destroy facts R3153; `declared` R3072; parameterized associated members R759 |
+| `mojito.trait_fn` (`mojito_trait_fn`) | the `lit.fn`'s input count | each requirement of 174 traits in 132 | R3083; the declarations themselves R3153 |
+| `mojito.conditions` | one `#kgen.constraint` | each synthesized `kgen.conformance` answer | R3072 |
+| `mojito.try_error_slots` (`mojito_try_error_slots`) | the handler's `__try_error__` declaration | each `lit.try` handler: 791 in 325 | R3148 |
+| `mojito.call` (`mojito_call`) | `kgen.call` of a callee applied to its compile-time arguments, over a `VariadicPack` the call builds | every `call`: 91,055 in 2,094 | `param_args`, `receiver` R3085; each `param_args` entry's dead `value` flag R3100; `spread` R3151 |
+| `mojito.call_indirect` (`mojito_call_indirect`) | `lit.bind_params`, then `kgen.call_indirect` of a `!kgen.func` | every `call.indirect`: 207 in 58, 44 over a `GenericFunc` in 17. `std`: 10 | R3088; `spread` R3151 |
+| `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3084; `refresult`, `recv_writes` R3069; `receiver_convention` R3070; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
+| `mojito.const_form` (`mojito_const_form`) | the constant's attribute alone | a `Const` form the value does not say: 6,089 parameters of a constant node in 1,166, 14 function instances with a receiver in 3, 28 string lists read at an `Array` in 13 | R3093; the string lists R900 |
+| `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location; an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092, after R1074 |
+| `mojito_spliced` | the op's `callsite` location | a `kgen.param_assert` a call graph pass spliced in: 15,427 of 15,501 | R1074, after R3145 |
+| `mojito_message_form` | a `!kgen.string` message | `kgen.param_assert`: 15,436 `Const::Str` messages, 28 parameters, 37 absent | R3098 |
+| `mojito_index_form`, `mojito_fastmath_form`, `mojito_ordering_form`, `mojito_failure_ordering_form`, `mojito_syncscope_form`, `mojito_intrin_form`, `mojito_has_side_effects_form` | the attribute alone | a `Const` form: 110 `kgen.struct_extract` indices and 11 array indices spelled as a parameter or value, 23 fast-math flags, the orderings and scope of 13,936 atomics in 1,023, the names of 69 and the effects of 73 intrinsic calls | R3093 |
+| `mojito_next_value` on `hlcf.comptime_for` | `hasNext` and `getNextIter` as `!kgen.generator` symbols | `comptime.for`: 1,283 in 382. `std`: 125 | R3154 |
+| A `Bool` condition (`is_condition`) | `!kgen.scalar<bool>` | 44,383 `if`s, 51 `if.elifcond.yield`s, every raise flag, every `is_run_in_comptime_interpreter`, and every compare into a `Bool` | R3079 |
+| A numbered loop label | no label on a source loop | 555 loops, 574 `break`s, 565 `continue`s | R3080 |
+| `lit.error_return` without its flag | `lit.error_return %true` | 666 in 211 | R3081 |
+| A requirement's `lit.fn` without `throws` or `defaultedTraitFn` | both | 6 raising and about 48 defaulted requirements | R3083 |
+| A call one operand short (an `out` result) | a `byref_result` operand | 13,867 calls in 1,544 | R3084 |
+| A callee typed by its declaration | by its instantiation | 55,993 calls in 1,799 unlike it | R3085, after R3084 |
+| Element types alike once origins erase | identity after `LowerLIT` | 26,041 `pop.store`s and 1,218 `pop.load`s | R3094 |
+| `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
+| Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
+| `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
+| Function and generator type metadata (`#lit.fn_origin_metadata` contracts, unspelled conventions, `DeclExtra`, `ConstraintPayload`) | `!lit.ref` arguments, resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3069, R3070, R3071, R3072 |
+| A symbol from a linked package | resolved through its symbol table | most callees and structs of a program linking `std` | R3122 |
+
+Two forms differ from upstream's only as a subset and own no entry:
+`#pop.bin_op` holds MIR's five combinations of upstream's nine, and
+`pop.external_call` carries no `numFixedArgs` or argument attributes,
+which MIR's closed libc table gives each callee.
+
 Decision 3 puts each in the `mojito` dialect, inside its family's entry, as a
 gap to close: `call.method`, `closure.make`, `drop.reg`,
 `literal.materialize`, `store_to_mem`, `value.copy`, and `value.move`.
@@ -467,7 +537,9 @@ generators hold more (§Module and functions):
   takes a receiver (static requirements are rejected, R942).
 - **Calls** (§Calls). `mojito.call_method`, left only for a
   `def(...)` bound's `__call__`, which upstream calls through the
-  `#__CALL__#` witness (R3141), and for a dispatch symbol no bound declares; a
+  `#__CALL__#` witness (R3140), and for a generic capture-list closure's
+  `__call__` with bracket arguments, which names an undeclared storage
+  symbol (R3155); a
   call through a trait bound is `kgen.call_param` of its witness, and a
   call of a declared method `kgen.call` of its symbol; `kgen.call_param`
   keeps the receiver's write and convention and the requirement's
@@ -1281,7 +1353,7 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
 | `kgen.call` | `KGEN_CallOp` | `call` | `callee`, a `#kgen.func_symbol<sym, [args] : !kgen.generator<…>>` typed by the callee's declared generator; `mojito_call` |
 | `kgen.call_indirect` | `KGEN_CallIndirectOp` | `call.indirect` | `mojito_call_indirect` |
 | `kgen.call_param` | `KGEN_CallParamOp` | `call.param` | `callee`, a `#kgen.get_witness<type, trait, "requirement"> : !kgen.generator<…>` typed by the requirement's generator; `mojito_call_param` |
-| `mojito.call_method` | none: upstream calls a `def(...)` bound's `#__CALL__#` witness through `kgen.call_param` (R3141) | `call.method` | `mojito_method_call` |
+| `mojito.call_method` | none: upstream calls a `def(...)` bound's `#__CALL__#` witness through `kgen.call_param` (R3140); a generic capture-list closure's `__call__` with bracket arguments is a `kgen.call` of its member (R3155) | `call.method` | `mojito_method_call` |
 
 - **Operands**, in order: the callee value of `kgen.call_indirect` or
   the receiver of `kgen.call_param` and `mojito.call_method`; the arguments; the error slot's
