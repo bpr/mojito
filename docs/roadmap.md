@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3139**.
+Next free ID: **R3140**.
 
 ## Ordered Work
 
@@ -7407,6 +7407,31 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3139 An MLIR literal struct answers `TrivialRegisterPassable`
+  and the lifecycle traits item by item, where the pin's `!kgen.struct`
+  holds each whatever its items**
+
+  The pin passes `!kgen.struct<:param_list<type> L>` to a
+  `TrivialRegisterPassable`, `RegisterPassable`, `ImplicitlyCopyable`,
+  `Copyable`, or `Movable` binder for any `L`, `String` and `List[Int]`
+  items or an open `AnyType` pack included. Mojito proves each only where
+  every item does.
+  - Cause: `TyKind::Tuple` is both the pin's `!kgen.struct` and the
+    compiler-private `__RuntimeTuple` storage, whose copy Mojito derives
+    from its items. `conformance::leaf_conformance` (the lifecycle arm)
+    and `modelled_conformance` (the register-passable arms) ask every
+    item, and MIR's `copy_is_identity` has no `Tuple` case.
+  - Lever: hold every lifecycle trait and `TrivialRegisterPassable`
+    unconditionally, as `!pop.array` already does, once MIR copies the
+    storage bitwise as `LowerLIT` copies a `!kgen.struct`.
+  - Probe: `target/probes/R3135/b.mojo` (pin `trp` five times, Mojito
+    `ref ref ref trp ref`).
+  - Probe: `target/probes/R3135/c.mojo` (pin `True True True True True`
+    twice, Mojito `False False False True True` for the `String` items).
+  - Found while landing R3135 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2977 Appending to a `List` inside a `for` over it is rejected,
   where the pin runs it**
 
@@ -12757,44 +12782,6 @@ follow-ups the landed producer stages filed come last.
     its field; the lowered body before `name_constructors` holds no call
     naming `P`.
   - Found while landing R1416 (2026-12-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3135 The tuple storage of a tabulated pointer list is not
-  `TrivialRegisterPassable`, where the pin's `!kgen.struct` of pointers
-  is**
-
-  `VariadicPack.get_as_kgen_pack` spells
-  `rebind[Self._kgen_pack_with_pointer_type](self._value)`. Both sides are
-  MLIR types, so the pin selects `rebind`'s by-value overload.
-  - Mojito types `!kgen.struct<:param_list<type> L>` as `TyKind::Tuple`
-    (`type_resolution.rs`, `mlir_param_list_struct`). Its one item is a
-    bare `Dependent` `param_list.tabulate(…, [idx]
-    !kgen.pointer<Ts[$0]>)`.
-  - `TrivialRegisterPassable` is a library trait, so `conformance` sends
-    the tuple to `mojito_types::conformance::modelled_conformance`.
-    `modelled_trivial_register_passable` has no `Tuple` case and never
-    asks the items.
-  - The tabulate item would not be recognized either: the `list_spread`
-    … `ListTabulate` arm of `Checker::conformance` does not match a bare
-    tabulate.
-  - Rule to add: a `Tuple` (MLIR struct storage) is register-passable when
-    every item is, and a tabulated list's item conforms as its element.
-  - Probe: `target/probes/R3026/p/c.mojo`. The pin prints `trp trp trp`,
-    and Mojito `trp ref ref`.
-  - Check after the change, on the checker builtin: `bit_count_ops.mojo`,
-    `variadic_pack_pointer_maps.mojo`, `builtin_rebind_param_list.mojo`,
-    and a `simd_*` fixture still run.
-  - Sites R3136 reaches: every `llvm_intrinsic` call
-    (`get_loaded_kgen_pack`), so `pop_count`, `copysign`, `SIMD.slice`,
-    `log2_floor`, and `debug_assert`. 48 `assets/` fixtures in the R3026
-    trial's sweep fail without it, with "rebind input type 'ref[…]
-    !lit.ref.pack<[Int32], …>' does not match result type 'ref[…]
-    Tuple[!kgen.pointer<Int32>]'".
-  - A crude stand-in for the rule in the trial
-    (`target/probes/R3026/trial.patch`, `TMP_G4`) made those run once
-    R3136's `struct.create` fix was in.
-  - Found while planning R3026 (2026-12-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

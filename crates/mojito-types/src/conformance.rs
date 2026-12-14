@@ -254,7 +254,11 @@ pub fn leaf_conforms(
 /// `SIMD` and the literals list `Defaultable`, and `SIMD`, `Bool`, the
 /// numeric literals, and `DType` `TrivialRegisterPassable`, which refines `RegisterPassable`; `Tuple`
 /// lists `Defaultable` and `RegisterPassable` where every element
-/// conforms, which `element` answers. A thin function is
+/// conforms, which `element` answers. The tuple storage of an MLIR
+/// literal struct (`!kgen.struct<:param_list<type> L>`) is
+/// `TrivialRegisterPassable` where every item is, and a tabulated list's
+/// item (`variadic_ptr_map` of a pack) is as its element is: the pin's
+/// `!kgen.struct` of pointers is. A thin function is
 /// `TrivialRegisterPassable`, and a closure's storage `RegisterPassable`
 /// or `TrivialRegisterPassable` where each of its captures is.
 ///
@@ -303,7 +307,10 @@ pub fn modelled_conformance(
             }
             _ => is_numeric_like(ty) || ty.is_string_literal(),
         },
-        Some(LangItem::TrivialRegisterPassable) => modelled_trivial_register_passable(ty),
+        Some(LangItem::TrivialRegisterPassable) => match ty.kind() {
+            TyKind::Tuple(items) => return every(items, trait_name, element),
+            _ => modelled_trivial_register_passable(ty),
+        },
         Some(LangItem::RegisterPassable) => match ty.kind() {
             TyKind::Tuple(items) | TyKind::RuntimePack(items) => {
                 return every(items, trait_name, element);
@@ -429,5 +436,22 @@ mod tests {
         ] {
             assert!(modelled_declares(&list, item.linked(), &mut |_, _| false));
         }
+    }
+
+    /// The tuple storage of an MLIR literal struct is
+    /// `TrivialRegisterPassable` where every item is, as the pin's
+    /// `!kgen.struct` of pointers is, and not where an item is not.
+    #[test]
+    fn a_literal_struct_is_trivially_register_passable_by_its_items() {
+        let trp = LangItem::TrivialRegisterPassable.linked();
+        let items = &mut |item: &Ty, trait_name: &str| {
+            modelled_declares(item, trait_name, &mut |_, _| false)
+        };
+        let registers: Ty =
+            TyKind::Tuple(vec![TyKind::Index.into(), TyKind::KgenString.into()]).into();
+        assert!(modelled_declares(&registers, trp, items));
+        let with_type: Ty =
+            TyKind::Tuple(vec![TyKind::Index.into(), TyKind::TypeType.into()]).into();
+        assert!(!modelled_declares(&with_type, trp, items));
     }
 }

@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The `!kgen.struct` of pointers a pack's `get_as_kgen_pack` rebinds to
+  was not `TrivialRegisterPassable`, so a `rebind`-shaped overload pair
+  picked the `ref` candidate where the pin picks the by-value one. An MLIR
+  literal struct is now `TrivialRegisterPassable` where every item is, a
+  tabulated list's item as its element (R3135).
+
 - A list of types kept no trait: a raw-list value parameter
   (`raw: _MLIR.KGENParamListType[AnyType]`) failed to bind as a
   `TypeList`'s `values`, a tuple element at an open index failed an
