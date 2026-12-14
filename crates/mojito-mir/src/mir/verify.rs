@@ -115,10 +115,15 @@ pub fn types_agree(found: &Ty, expected: &Ty) -> bool {
     types_compatible(found, expected) || types_compatible(&lowered(found), &lowered(expected))
 }
 
-/// The types a `value.rebind` from `input` to `result` judges: a rebound
-/// `!kgen.pointer`'s elements, the storage `lower-memory` lowers a place's
-/// rebind step to address, or the value's own types.
+/// The types a `value.rebind` from `input` to `result` judges.
+///
+/// They are a rebound `!kgen.pointer`'s elements, the storage
+/// `lower-memory` lowers a place's rebind step to address, a rebound
+/// `!lit.ref`'s referents, which `LowerLIT` makes the elements of the
+/// `!kgen.pointer` the pin judges, so origins and their `mut=` are not
+/// compared, or the value's own types.
 pub fn rebound_types<'a>(input: &'a Ty, result: &'a Ty) -> (&'a Ty, &'a Ty) {
+    use mojito_types::origin::RefTy;
     use mojito_types::types::TyKind;
     match (input.kind(), result.kind()) {
         (
@@ -126,6 +131,14 @@ pub fn rebound_types<'a>(input: &'a Ty, result: &'a Ty) -> (&'a Ty, &'a Ty) {
             TyKind::KgenPointer {
                 element: result, ..
             },
+        )
+        | (
+            TyKind::Ref(RefTy {
+                referent: input, ..
+            }),
+            TyKind::Ref(RefTy {
+                referent: result, ..
+            }),
         ) => (input, result),
         _ => (input, result),
     }

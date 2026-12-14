@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A rebind of one reference to another whose referents differ only in a
+  `mut=` argument, which the body of upstream's `ref` overload of `rebind`
+  spells, failed the instance ("rebind input type 'ref[…] V$mono$Vtrue'
+  does not match result type 'ref[…] V$mono$Vfalse'"). The elaborator now
+  judges such a rebind by its referents, as the pin judges the pointers
+  `LowerLIT` lowers both references to, and bitcasts the address.
+
 - A run-time value of a `T: TrivialRegisterPassable` binder was destroyed
   as if its type might own storage, so a value parameter passed by value
   (`var k = h(v)` in `def g[T: TrivialRegisterPassable, v: T]()`) was

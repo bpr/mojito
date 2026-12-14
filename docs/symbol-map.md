@@ -1797,7 +1797,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   the first), as LLVM translation sees both types. In a body
   `lower-memory` lowered before the elaborator, a place step is a
   `MirInstr::Rebind` of its `!kgen.pointer` (`lower_memory.rs`'s
-  `rebind_address`), judged by the pointees (`verify::rebound_types`).
+  `rebind_address`), judged by the pointees (`verify::rebound_types`),
+  as is a value rebind of two references, by their referents, which
+  `bitcast_references` bitcasts where `LowerLIT` types them apart.
   Upstream's by-value body, ``__mlir_op.`kgen.rebind`[_type=T](v)``, is
   `infer_kgen_rebind_op` (`checker/method_calls/mlir_op.rs`), recorded as
   `MlirOpKind::Rebind` and lowered by `Flatten::lower_kgen_rebind` through

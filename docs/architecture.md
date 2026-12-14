@@ -2262,7 +2262,12 @@ step's `!kgen.pointer`, which `discharge_rebinds` judges by its pointees
 `LowerLIT` still types the pointees apart (`View[True, o]` and
 `View[False, o]`), since the accesses through it read the storage at the
 rebind's type; a value rebind's retyped root a `pop.load` defines likewise
-loads through its address bitcast to the new type. A `Proj::FieldAt` step is
+loads through its address bitcast to the new type. A value rebind of two
+`!lit.ref`s, which the body of upstream's `ref` overload of `rebind`
+spells, is judged by their referents, the pointees of the `!kgen.pointer`s
+`LowerLIT` lowers both to, and where `LowerLIT` types the referents apart it
+becomes the `pop.pointer.bitcast` of the reference's address, converted
+back to the result reference (`bitcast_references`). A `Proj::FieldAt` step is
 a `kgen.struct.gep` whose `types::FieldIndex` is the step's parameter, which
 substitution closes to a known index; a `Variant` step at a parameter alternative is likewise a
 `pop.variant.bitcast` at its `types::VariantIndex`.

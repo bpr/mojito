@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3134**.
+Next free ID: **R3138**.
 
 ## Ordered Work
 
@@ -10100,7 +10100,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `__call__`, which `verify_bound_call` checks by its function type,
     and `verify_inflated_bound_call` by an inflated callee's signature.
   - Found while landing R2319 (2026-11-18).
-  - Depends on R3129, R3026, R1496.
+  - Depends on R3129, R3136, R1496.
   - Model: Fable, Not Planned.
 
 - [ ] **R2333 A membership link inside a chained comparison does not
@@ -12785,7 +12785,88 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3026 `rebind` is the checker builtin, where the pin's is two
+- [ ] **R3134 A type selected from a type list by a parameter forgets the
+  list's element trait, so a bound on the selected type is misjudged**
+
+  Upstream types `TypeList.__getitem_param__` as `#kgen.param_list.get<…>
+  : +Self.Trait`, and the bundled `stdlib/std/builtin/variadics.mojo`
+  spells the same. A selected type's own type is the list's `Trait`: it
+  meets that trait and what it implies, and a bound beyond it is not met.
+  - Mojito folds a constant list indexed by a parameter to
+    `ParamKind::Select { elements, index }` (`param_expr.rs`, `list_get`),
+    whose meta-type `MetaTy::Type` carries no trait.
+  - `Checker::conformance` (`checker/traits.rs`) answers any
+    `TyKind::Dependent` with `Conformance::Unknown`, even for `AnyType`.
+  - A homogeneous list folds further, to its element
+    (`ParamContext::open_select`). The fold must stay: turning it off
+    breaks eight `assets/` fixtures that pass at the pin, such as
+    `tuple_elements_passed_mut.mojo` and `pointer_address_builtins.mojo`.
+    So the trait must travel beside the folded type, and a bound on an
+    explicit parameter argument is judged by the argument's own type, the
+    list's `Trait`.
+  - A list derived from others, like `param_list.concat(Ts, OtherTs)[i]`
+    in `Tuple.concat`, needs the same answer, for `AnyType` at least.
+  - Lever: `opaque_element` and `member_list_traits`
+    (`checker/comptime_validation.rs`) already answer a pack's declared
+    list by its traits. Give a `param_list.get` over a constant or derived
+    list the same answer.
+  - Probe: `target/probes/R3026/p/d.mojo` (user overloads `f` shaped like
+    `rebind`). The pin prints `ref` for `TypeList[Trait=AnyType, Bool,
+    Int]()[id]` and `trp` for `Trait=TrivialRegisterPassable`. Mojito
+    reports "no overload matches the supplied arguments".
+  - Probe: `p/d8.mojo`, over `Int, Int`. The pin prints `ref` and `5`.
+    Mojito selects the by-value overload and fails with "reference binding
+    to a non-place expression".
+  - Probe: `p/b_refonly.mojo`. A lone `def f[S: AnyType, //, D: AnyType]`
+    over such a `D` is "does not conform to trait 'AnyType'" in Mojito.
+  - Sites R3136 reaches: `Optional._unsafe_get_union_payload`, the
+    parser-generated union accessor (`crates/mojito-parser/src/enums.rs`,
+    every `union`), `Tuple.concat`, and the extension fixtures that spell
+    the accessor by hand (`enum_like_callable_binder_cases.mojo` is the
+    homogeneous one).
+  - Found while planning R3026 (2026-12-13).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R3135 The tuple storage of a tabulated pointer list is not
+  `TrivialRegisterPassable`, where the pin's `!kgen.struct` of pointers
+  is**
+
+  `VariadicPack.get_as_kgen_pack` spells
+  `rebind[Self._kgen_pack_with_pointer_type](self._value)`. Both sides are
+  MLIR types, so the pin selects `rebind`'s by-value overload.
+  - Mojito types `!kgen.struct<:param_list<type> L>` as `TyKind::Tuple`
+    (`type_resolution.rs`, `mlir_param_list_struct`). Its one item is a
+    bare `Dependent` `param_list.tabulate(…, [idx]
+    !kgen.pointer<Ts[$0]>)`.
+  - `TrivialRegisterPassable` is a library trait, so `conformance` sends
+    the tuple to `mojito_types::conformance::modelled_conformance`.
+    `modelled_trivial_register_passable` has no `Tuple` case and never
+    asks the items.
+  - The tabulate item would not be recognized either: the `list_spread`
+    … `ListTabulate` arm of `Checker::conformance` does not match a bare
+    tabulate.
+  - Rule to add: a `Tuple` (MLIR struct storage) is register-passable when
+    every item is, and a tabulated list's item conforms as its element.
+  - Probe: `target/probes/R3026/p/c.mojo`. The pin prints `trp trp trp`,
+    and Mojito `trp ref ref`.
+  - Check after the change, on the checker builtin: `bit_count_ops.mojo`,
+    `variadic_pack_pointer_maps.mojo`, `builtin_rebind_param_list.mojo`,
+    and a `simd_*` fixture still run.
+  - Sites R3136 reaches: every `llvm_intrinsic` call
+    (`get_loaded_kgen_pack`), so `pop_count`, `copysign`, `SIMD.slice`,
+    `log2_floor`, and `debug_assert`. 48 `assets/` fixtures in the R3026
+    trial's sweep fail without it, with "rebind input type 'ref[…]
+    !lit.ref.pack<[Int32], …>' does not match result type 'ref[…]
+    Tuple[!kgen.pointer<Int32>]'".
+  - A crude stand-in for the rule in the trial
+    (`target/probes/R3026/trial.patch`, `TMP_G4`) made those run once
+    R3136's `struct.create` fix was in.
+  - Found while planning R3026 (2026-12-13).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3136 `rebind` is the checker builtin, where the pin's is two
   library overloads its first run splices**
 
   The pin's two `rebind` overloads (`std/builtin/rebind.mojo`) are an
@@ -12793,44 +12874,76 @@ follow-ups the landed producer stages filed come last.
   types, returning `kgen.rebind[_type=DestType](src)`, and an
   `@inline(.nodebug)` `ref[src]` one over `AnyType`. Mojito's is the
   checker builtin (`checker/rebind.rs`), erased to its operand before the
-  check, so `inline_cost` sees no splice and no rebinding to price.
-  - Ready: the `kgen.rebind` op (`MlirOpKind::Rebind`), the
-    `@__unsafe_nested_origins_read_none` decorator, the `ref` ranking the
-    two overloads need, and per-instance judging of a spliced closed
-    mismatch (`verify_rebind` is gone) all landed with R3021.
-  - Plan: `R3021-rebind-is-the-checker-builtin-where-plan.md`, slices S5
-    (declare the overloads verbatim, delete `erase_rebinds` and
-    `RebindTargets`, keep the refinement rebinds) and S6 (prices).
-  - Stale expectations S5 must update: the mismatch fixtures move to the
-    instance's "rebind input type 'X' does not match result type 'Y'",
-    `value_call_assignment_target.mojo` and the four
-    `rebind_register_passable_*` fixtures take the pin's "expression must
-    be mutable" wording, and the named tests in the plan's Verification
-    list.
-  - Probe: `rebind[T](i)` with `T: AnyType` is the pin's `ref` overload,
-    a place, where `rebinds_by_value` reads the operand alone.
-  - Probe: `rebind[T](self[i]) == value` in `Tuple.__contains__`, and
-    the same in a user `find[T: Equatable, *Ts: Equatable](value: T,
-    *args: *Ts)` under `comptime if T == Ts[i]`. The rebind lowers to its
-    operand's handle (`through_rebind` in `Flatten::reference_handle`),
-    typed `ref Ts[i]`, so the `__eq__` the checker resolved through `T`
-    binds no requirement. The pin's `ref` overload returns `ref[src] T`.
-  - Probe: the same unbound `__eq__` in `Bag.count_matching`
-    (`pack_element_rebind.mojo`), and in `main` where
-    `generic_reads_copy_nothing.mojo` splices `Tuple.__contains__`, on
-    `ref type_sequence[Tally, Int][…]`.
-  - Harness: `target/probes/R3018/price_none.py`, keys `rbd`, `crb`,
-    `grb`, `grbs`, `grb2`, `gwvn`, `gwv1`.
-  - Probes, pin then Mojito: `sinkf(rebind[Float64](x))` 4 and 0, a
-    concrete `nodebug` `return rebind[Float64](a)` 4 and 1, the same over
-    `[dt]` 7 and 4, `rebind[Scalar[dt]](a)` 6 and 2,
-    `rebind[Scalar[dt]](rebind[Float64](a))` 11 and 2, a `nodebug`
-    `W(rebind[Float64](a)).v` 7 and 4, and `sinkf(gwv(x))` over a generic
-    `gwv(a)` returning `W(rebind[Float64](a)).v` 11 and 10.
+  check.
+  - Plan: `R3026-rebind-is-the-checker-builtin-where-plan.md`, slices S1
+    (declare the overloads verbatim, the nine std imports, delete
+    `erase_rebinds` and `RebindTargets`, keep the refinement rebinds), S2,
+    and S3. Its trial is `target/probes/R3026/trial.patch`, and its HEAD
+    sweep is `target/probes/R3026/sbase/` (`sweep2.sh`, `diffsweep.sh`).
+  - S2 item 2 has landed: the elaborator judges a `ref`-level rebind by
+    its referents and bitcasts one across `mut=`
+    (`assets/ok/rebind_reference_across_mut_argument.mojo`).
+  - S2 item 3, the plan's unlocated `struct.create` (finding 4):
+    `discharge_rebinds` (`mono/rebind.rs`) retypes the chain root to the
+    rebind's `!kgen.struct` of `!kgen.pointer`s. Once the spliced
+    by-value `src` forwards to the pack's `lit.ref.pack.create`, that root
+    is the create, whose operands stay `ref`s.
+  - Fix, checked on the trial: a `retype_created_roots` beside
+    `retype_loaded_roots` turns such a root into a `struct.create` of each
+    element's `pointer.convert` to the item's `!kgen.pointer`, as
+    `LowerLIT` lowers a `lit.ref.pack.create`
+    (`target/probes/R3026/struct_create_fix.patch`, and the whole trial
+    with it in `trial2.patch`). Probes:
+    `bit_count_ops.mojo`, `target/probes/R3026/q/s2.mojo` (`pop_count`),
+    and `q/r8.mojo` (`rotate_left`).
+  - S2 item 4 (finding 5, `SIMD.reduce`) has no cause of its own.
+    `reduce`'s `comptime for … in range(log2_floor(…))` runs `log2_floor`
+    at compile time through `llvm_intrinsic`, which fails until R3135 and
+    the fix above are in. With both in, `p/red_w2.mojo`, `p/red.mojo`, and
+    `simd_bitwise_reductions.mojo` print HEAD's output.
+  - The failed application surfaced as `split`'s "the simd width must be
+    at least 2" (`q/r6.mojo`, a user copy of `reduce`), not as its own
+    error. If that masking shows again, file it.
+  - Stale expectations S2 item 5 lists, with the plan's corrections: a
+    by-value mismatch keeps "rebind input type 'Float64' does not match
+    result type 'Int'", and a `ref` mismatch is judged on the litref, so
+    its expectation spells no origin id.
+  - Fixes R515 (S2 item 6: delete it and add its probe as an
+    `assets/ok` fixture).
+  - Fixes the unbound `__eq__` of `rebind[T](self[i]) == value` in
+    `Tuple.__contains__`, `pack_element_rebind.mojo`, and
+    `generic_reads_copy_nothing.mojo` (plan finding 10), which R2330 and
+    R3087 wait on.
+  - R514's bullets cite `Checker::rebound_ty` and `rebind_translated_ty`,
+    which this deletes. Reword them.
   - Found while landing R3018 (2026-12-09).
-  - Depends on R3025, R3132 (`var k = rebind[Int](v)` over `v: T` would
-    fail the verifier).
+  - Depends on R3134, R3135.
   - Model: Fable, Planned.
+
+- [ ] **R3137 `inline_cost` prices a spliced library `rebind` unlike the
+  pin's**
+
+  Once `rebind` is the pin's two library overloads (R3136), its splice
+  is priced, and the R3026 trial priced it one to three operations above
+  the pin.
+  - Harness: `target/probes/R3026/price.py` (`../R3018/price.py` with the
+    binary from `MOJ_BIN`), keys `rbd`, `crb`, `grb`, `grbs`, `grb2`,
+    `gwvn`, `gwv1`. The plan's S4 has the command.
+  - Probe, pin then HEAD then the trial: `sinkf(rebind[Float64](x))` 4,
+    0, 6, and a concrete `nodebug` `return rebind[Float64](a)` 4, 1, 6.
+  - Probe: the same over `[dt]` 7, 4, 8, and `rebind[Scalar[dt]](a)` 6,
+    2, 9.
+  - Probe: `rebind[Scalar[dt]](rebind[Float64](a))` 11, 2, 14, and a
+    `nodebug` `W(rebind[Float64](a)).v` 7, 4, 8.
+  - Probe: `sinkf(gwv(x))` over a generic `gwv(a)` returning
+    `W(rebind[Float64](a)).v` 11, 10, 14.
+  - The trial's prices predate R3134, R3135, and R3136's fixes. Measure
+    again first.
+  - Lever: `crates/mojito-analysis/src/analysis/inline_parametric/splice.rs`
+    (`inline_cost`, `binder_rebinds`, `fresh_surcharge`).
+  - Found while planning R3026 (2026-12-13).
+  - Depends on R3136.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3023 `Bool == Bool` is a primitive compare, where the pin
   splices `Bool.__eq__`**
@@ -13147,7 +13260,7 @@ follow-ups the landed producer stages filed come last.
     witness lookup and a parameter call, and give the dialect
     `kgen.call_param` and `#kgen.get_witness`.
   - Found while landing R3052 (2026-12-11).
-  - Depends on R3129, R3026, R3086.
+  - Depends on R3129, R3136, R3086.
   - Model: Opus, Not Planned.
 
 - [ ] **R3088 An indirect call binds a generic callable's parameters
