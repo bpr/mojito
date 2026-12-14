@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3150**.
+Next free ID: **R3151**.
 
 ## Ordered Work
 
@@ -9862,6 +9862,34 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
+
+- [ ] **R3150 The dialect's remaining gaps are closed one per session, and
+  each landing files its neighbours as new residue**
+
+  The last run closed 9 `mojito.*` gaps and filed 21 entries, each a
+  neighbouring difference from upstream found while landing one gap. No
+  list says which sites each remaining gap reaches, so every session
+  discovers the next one.
+  - Scope: every `mojito.*` op, attribute, and type `crates/mojito-dialect`
+    still registers, and every open `mojo-shape` entry that names one or
+    was found landing one (R3122 to R3149 included).
+  - For each gap, list every site that builds it: the MIR form, its
+    lowering and elaboration sites, and its corpus and `std` counts from
+    `examples/dialect_census.rs`.
+  - Record the result as one table in `docs/notes/hlcf-dialect.md` §Gaps:
+    gap, upstream form, sites, the entry that owns it.
+  - File every cause with no entry, one checkbox per cause. Merge open
+    entries that share a cause (R3140 and R3141, R3125 and R3126), deleting
+    the merged ones.
+  - Chain every entry by Depends so structural work comes first: a
+    location per instruction (R3145) and one signature per function
+    (R3146, R3147) before the gap closers that read them.
+  - Mark an entry off the dialect path (R3127, R3128, R3131, R3133, R3137,
+    R3139) as such in its own bullet, so a run can leave it out.
+  - Changes no code. Done when the table lists every registered gap and
+    every gap names its entries.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R867 A conditional's literal arm reaches its carrier
   unmaterialized**
