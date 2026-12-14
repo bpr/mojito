@@ -57,6 +57,54 @@ pub fn bound_call_contract<'t, S: BuildHasher>(
         .flatten()
 }
 
+/// The signature a `def(...)` bound's `__call__` requirement call binds
+/// on a function's inflated type: the type's [`INFLATED_CALLEE`] signature,
+/// as its declaration records it, at the receiver's application.
+///
+/// Upstream's `#__CALL__#` is the inflated type's `__call__` witness, so
+/// the requirement call binds its callee's signature. The arguments of a
+/// callee nested in another body lead with the binders in scope where it
+/// is declared ([`super::nested_application_scope`]), which the signature
+/// names by identity and the application replaces. `None` for any other
+/// call, or a receiver whose signature the application does not close.
+///
+/// [`INFLATED_CALLEE`]: mojito_symbol::symbol::INFLATED_CALLEE
+pub fn inflated_bound_call_contract(
+    instruction: &MirInstr,
+    function: &MirFunction,
+    declarations: &super::MirDeclarations,
+) -> Option<Ty> {
+    let MirInstr::MethodCall {
+        recv,
+        method,
+        resolved: Some(target),
+        ..
+    } = instruction
+    else {
+        return None;
+    };
+    if method != "__call__" || !is_callable_contract_dispatch(target) {
+        return None;
+    }
+    let receiver = peel_refs(function.reg_types.get(&recv.0)?);
+    let callee = mojito_symbol::symbol::inflated_callee(receiver)?;
+    let (name, _) = receiver.kind().as_non_pointer_struct()?;
+    let mojito_types::types::ParamDecl::Value { ty: signature, .. } =
+        declarations.structure(name)?.param_decls.first()?
+    else {
+        return None;
+    };
+    let scope = super::nested_application_scope(
+        &callee.symbol,
+        |name| declarations.function(name),
+        |name| declarations.structure(name),
+        |name| declarations.trait_declaration(name),
+    );
+    let arguments = callee.arguments.get(..scope.len())?;
+    mojito_types::types::struct_instance_types(&scope, arguments, std::slice::from_ref(signature))?
+        .pop()
+}
+
 /// Rewrite a `__call__` requirement call on an inflated function type
 /// into the direct call of its callee.
 ///

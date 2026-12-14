@@ -2147,45 +2147,15 @@ impl<'a> Specializer<'a> {
     }
 
     /// The binders a compile-time application of the nested body
-    /// `function` binds before its own parameters: the struct parameters of
-    /// the method it is nested in, then its enclosing scope's binders
-    /// ([`mojito_mir::mir::application_scope`]), each enclosing
-    /// declaration's own origin `mut=` binders among them, origins erased,
-    /// each once.
+    /// `function` binds before its own parameters
+    /// ([`mojito_mir::mir::nested_application_scope`]).
     fn nested_application_scope(&self, function: &str) -> Vec<ParamDecl> {
-        let mut root = function;
-        while let Some(enclosing) = self
-            .declarations
-            .get(root)
-            .and_then(|declaration| declaration.enclosing.as_deref())
-        {
-            root = enclosing;
-        }
-        let owner = mojito_symbol::symbol::split_method_symbol(root)
-            .and_then(|(owner, _)| self.structs.get(owner))
-            .map_or_default(|owner| owner.argument_view().into_owned());
-        let mut scope: Vec<ParamDecl> = self
-            .trait_owner_binders(function)
-            .unwrap_or_default()
-            .iter()
-            .chain(mojito_mir::mir::application_scope(
-                function,
-                |name| self.declarations.get(name),
-                |name| self.structs.get(name),
-            ))
-            .cloned()
-            .collect();
-        let own = self.declarations.get(function).map_or(0, |declaration| {
-            mojito_mir::mir::application_binders(declaration).len()
-        });
-        scope.truncate(scope.len().saturating_sub(own));
-        let mut seen = std::collections::HashSet::new();
-        owner
-            .into_iter()
-            .chain(scope)
-            .filter(|decl| !matches!(decl, ParamDecl::Origin { .. }))
-            .filter(|decl| seen.insert(decl.id().clone()))
-            .collect()
+        mojito_mir::mir::nested_application_scope(
+            function,
+            |name| self.declarations.get(name),
+            |name| self.structs.get(name),
+            |name| self.source.declarations.trait_declaration(name),
+        )
     }
 
     /// The bindings of the binders `scope` of the nested body `function` to
@@ -3146,22 +3116,12 @@ impl<'a> Specializer<'a> {
     /// as a struct's binders enclose its methods, so each of its instances
     /// is keyed on it. `None` for any other function.
     pub(super) fn trait_owner_binders(&self, template: &str) -> Option<&[ParamDecl]> {
-        let mut root = template;
-        while let Some(enclosing) = self
-            .declarations
-            .get(root)
-            .and_then(|declaration| declaration.enclosing.as_deref())
-        {
-            root = enclosing;
-        }
-        let (owner, _) = mojito_symbol::symbol::split_method_symbol(root)?;
-        if self.structs.get(owner).is_some() {
-            return None;
-        }
-        self.source
-            .declarations
-            .trait_declaration(owner)
-            .map(|declaration| declaration.param_decls.as_slice())
+        mojito_mir::mir::trait_owner_binders(
+            template,
+            |name| self.declarations.get(name),
+            |name| self.structs.get(name),
+            |name| self.source.declarations.trait_declaration(name),
+        )
     }
 
     /// Point each closure and function value naming a body nested in

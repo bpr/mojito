@@ -10048,34 +10048,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R3099.
   - Model: Opus, Not Planned.
 
-- [ ] **R3129 A call through a `def(...)` bound on an inflated nested
-  lambda binds no requirement before elaboration**
-
-  A generic body's `f()` through `F: def(...)`, spliced where `F` is a
-  nested lambda's inflated function type, keeps its
-  `__trait_dispatch.__call__`. `fold_witnesses` skips it on purpose, since
-  only the elaborator applies the lambda's generator to its enclosing
-  arguments, and `bound_call_contract` answers only a type-parameter
-  receiver, so the verifier checks nothing. Upstream folds the
-  `#__CALL__#` witness there.
-  - Probe: `print(Bool(Optional[Int](None)))` prints `False` at the pin
-    and in Mojito. `Optional.__init__$ov$None`, `__copyinit__`,
-    `__moveinit__`, and the other initializers keep `__call__` on
-    `$inflated$…[Tuple.__init__$ov$$$lambda$3033[$pack[], TypeList()]]`,
-    from `Tuple.__init__()`'s spliced `init_with`.
-  - Probe: `Array.__init__$ov$` keeps `__call__` on
-    `$inflated$…[Array.__init__$ov$$$lambda$5773[T, length]]`
-    (`tuple_array_defaultable.mojo`).
-  - Probe: `main` in `generic_struct_initializer_callable_bound.mojo`
-    keeps `__call__` on `$inflated$…[Cell.__init__$ov$$$lambda$821[Int]]`.
-  - Lever: bind the call against the inflated struct's `__CALL__`
-    signature substituted at the receiver's application, or fold it to
-    the nested body's generator applied to its enclosing arguments, as
-    the elaborator names it.
-  - Found while landing R2329 (2026-12-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2330 The verifier accepts a trait-dispatch call that binds no
   requirement**
 
@@ -10085,7 +10057,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `MirDeclarations::call_requirement` finds, and accepts one it cannot.
   - Fix: once every dispatch call binds, report one that does not.
   - A census of unbound dispatch calls leaves out a `def(...)` bound's
-    `__call__`, which `verify_bound_call` checks by its function type.
+    `__call__`, which `verify_bound_call` checks by its function type,
+    and `verify_inflated_bound_call` by an inflated callee's signature.
   - Found while landing R2319 (2026-11-18).
   - Depends on R3129, R3026, R1496.
   - Model: Fable, Not Planned.
@@ -12150,6 +12123,16 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `def outer[n: Int]() -> Int:` declaring `def helper() -> Int:
     return n * 2` lowers `outer$helper` with `enclosing: outer`; the pin's
     `helper` is a top-level function parameterized on `n`.
+  - Probe: `inline-parametric` keeps a `def(...)` bound's `__call__` on
+    an inflated nested lambda (`fold_witnesses`), which the verifier
+    binds against the callee's signature
+    (`mir::inflated_bound_call_contract`), where upstream folds the
+    `#__CALL__#` witness to the promoted function's direct call: `main`
+    in `generic_struct_initializer_callable_bound.mojo` keeps `__call__`
+    on `$inflated$…[Cell.__init__$ov$$$lambda$821[Int]]`, and
+    `Optional.__init__$ov$None` on `Tuple.__init__()`'s `init_with`
+    lambda. MIR's direct call of a nested body binds its enclosing
+    binders from the caller's instance, so only the elaborator folds it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

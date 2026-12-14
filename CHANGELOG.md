@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call through a `def(...)` bound that `inline-parametric` spliced at
+  an inflated nested lambda (`Tuple()`'s and `Optional`'s `init_with`,
+  `Array()`'s fill, a lambda passed from a generic initializer) kept its
+  `__call__` requirement with no bound to bind it, so the verifier checked
+  nothing until the elaborator folded it. The verifier now binds it
+  against the callee's signature at the receiver's application, the
+  inflated type's `#__CALL__#` witness, its enclosing binders replaced by
+  the callee's leading arguments over the scope the elaborator applies a
+  nested generator to, now shared from `mojito-mir` (R3129).
+
 - A call through a trait bound that `inline-parametric` spliced at a
   `SIMD` receiver (`Int`, `Float64`, `Scalar[dtype]`; `abs`, `trunc`,
   `index`, `Bool(x)`, `x.copy()`) kept its `__trait_dispatch.…` symbol,

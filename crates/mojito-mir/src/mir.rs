@@ -62,6 +62,7 @@ pub mod visit;
 mod bound_calls;
 pub use bound_calls::{
     bound_call_contract, callable_bound_requirement, direct_from_inflated_bound_call,
+    inflated_bound_call_contract,
 };
 mod call_addresses;
 pub use call_addresses::{
@@ -1343,6 +1344,59 @@ pub fn application_binders(declaration: &MirFunctionDeclaration) -> Vec<&ParamDe
         .collect()
 }
 
+/// The compile-time parameters of the trait whose member `name` is, or is
+/// nested in: upstream's `_Self`, which encloses the member as a struct's
+/// binders enclose its methods. `None` for any other body.
+pub fn trait_owner_binders<'a>(
+    name: &str,
+    lookup: impl Fn(&str) -> Option<&'a MirFunctionDeclaration>,
+    structs: impl Fn(&str) -> Option<&'a MirStructDeclaration>,
+    traits: impl Fn(&str) -> Option<&'a TraitDeclaration>,
+) -> Option<&'a [ParamDecl]> {
+    let root = enclosing_root(name, &lookup);
+    let (owner, _) = mojito_symbol::symbol::split_method_symbol(root)?;
+    if structs(owner).is_some() {
+        return None;
+    }
+    traits(owner).map(|declaration| declaration.param_decls.as_slice())
+}
+
+/// The binders a compile-time application of the nested body `name` binds
+/// before its own parameters, as upstream applies a nested generator to
+/// the binders in scope where it is declared.
+///
+/// They are the struct parameters of the method it is nested in, then its
+/// trait owner's ([`trait_owner_binders`]), then its enclosing scope's
+/// ([`application_scope`]), each enclosing declaration's own origin `mut=`
+/// binders among them, origins erased, each once. An inflated function
+/// type's nested callee leads its arguments with these.
+pub fn nested_application_scope<'a>(
+    name: &str,
+    lookup: impl Fn(&str) -> Option<&'a MirFunctionDeclaration> + Copy,
+    structs: impl Fn(&str) -> Option<&'a MirStructDeclaration> + Copy,
+    traits: impl Fn(&str) -> Option<&'a TraitDeclaration>,
+) -> Vec<ParamDecl> {
+    let root = enclosing_root(name, &lookup);
+    let owner = mojito_symbol::symbol::split_method_symbol(root)
+        .and_then(|(owner, _)| structs(owner))
+        .map_or_default(|owner| owner.argument_view().into_owned());
+    let mut scope: Vec<ParamDecl> = trait_owner_binders(name, lookup, structs, traits)
+        .unwrap_or_default()
+        .iter()
+        .chain(application_scope(name, lookup, structs))
+        .cloned()
+        .collect();
+    let own = lookup(name).map_or(0, |declaration| application_binders(declaration).len());
+    scope.truncate(scope.len().saturating_sub(own));
+    let mut seen = HashSet::new();
+    owner
+        .into_iter()
+        .chain(scope)
+        .filter(|decl| !matches!(decl, ParamDecl::Origin { .. }))
+        .filter(|decl| seen.insert(decl.id().clone()))
+        .collect()
+}
+
 /// Lower `checked` to typed, verified MIR in upstream's structured `hlcf`
 /// form.
 ///
@@ -1722,6 +1776,20 @@ pub fn place_value_ty(place: &MirPlace, binds_root: bool) -> Option<&Ty> {
 
 /// The binders in scope of the body `name` ([`binder_scope`]), each
 /// declaration contributing the binders `view` gives of it.
+/// The outermost declaration `name` is nested in, or `name` itself.
+fn enclosing_root<'n, 'a: 'n>(
+    name: &'n str,
+    lookup: &impl Fn(&str) -> Option<&'a MirFunctionDeclaration>,
+) -> &'n str {
+    let mut root = name;
+    while let Some(enclosing) =
+        lookup(root).and_then(|declaration| declaration.enclosing.as_deref())
+    {
+        root = enclosing;
+    }
+    root
+}
+
 fn scope_by<'a>(
     name: &str,
     lookup: impl Fn(&str) -> Option<&'a MirFunctionDeclaration>,

@@ -3034,10 +3034,15 @@ becomes the call of the member the struct's witness table records, and one
 whose receiver became a pack element, a conditional type, or a function
 type records the bound it was selected through as its `refined_bound`, as
 upstream's call keeps naming `@Trait::method`. A dispatch call whose
-receiver still names no bound (a `def(...)` bound's call on an inflated
-nested lambda, or a `rebind` of a call's reference result, which lowers to
-the operand's handle) binds nothing and is not yet checked (R3129, R3026,
-R2330). A MIR text
+receiver still names no bound (a `rebind` of a call's reference result,
+which lowers to the operand's handle) binds nothing and is not yet checked
+(R3026, R2330). A `def(...)` bound's call the splice leaves on an inflated
+nested lambda binds its callee's signature, the inflated type's
+`#__CALL__#` witness, at the receiver's application: the callee's leading
+arguments bind the binders in scope where it is declared
+(`mir::nested_application_scope`, which the elaborator applies the
+nested generator over), and the verifier checks the call against the
+result (`mir::inflated_bound_call_contract`). A MIR text
 artifact older than 1.192 is upgraded as it loads
 (`call_addresses::upgrade_call_operands`), and one older than 1.198 has its
 operands over a `ref` binding's slot forwarded

@@ -181,6 +181,23 @@ pub(super) fn verify_call_instruction(
                     errors,
                 );
             }
+            // On a function's inflated type the requirement binds its
+            // callee's signature, the type's `#__CALL__#` witness.
+            if !callable_bound
+                && let Some(contract) = crate::mir::inflated_bound_call_contract(
+                    instruction,
+                    cx.function,
+                    cx.declarations,
+                )
+            {
+                verify_inflated_bound_call(
+                    cx,
+                    &contract,
+                    instruction,
+                    *recv_writes || receiver_convention.is_some(),
+                    errors,
+                );
+            }
             if let Some(position) = spread {
                 verify_pack_spread(
                     prefix,
@@ -1327,6 +1344,119 @@ fn verify_bound_call(
         *spread,
         errors,
     );
+}
+
+/// Check a `def(...)` bound's `__call__` requirement call on a function's
+/// inflated type against `contract`, its callee's signature at the
+/// receiver's application ([`crate::mir::inflated_bound_call_contract`]).
+///
+/// The call keeps the compile-time parameters of the bound it was selected
+/// through, which apply the callee's by position, and a callee raising
+/// nothing answers a raising bound, as `callable_bound_accepts` lets it.
+fn verify_inflated_bound_call(
+    cx: &InstrCx<'_>,
+    contract: &Ty,
+    instruction: &MirInstr,
+    owned_receiver: bool,
+    errors: &mut Vec<String>,
+) {
+    let prefix = cx.prefix;
+    let MirInstr::MethodCall {
+        dest,
+        recv,
+        raises,
+        args,
+        spread,
+        param_arg_regs,
+        param_decls,
+        instantiated_args,
+        ..
+    } = instruction
+    else {
+        return;
+    };
+    if owned_receiver {
+        errors.push(format!(
+            "{prefix}: a `def(...)` bound's `__call__` takes its receiver `read`"
+        ));
+    }
+    if cx
+        .reg_ty(*recv)
+        .and_then(crate::mir::addressed_receiver)
+        .is_some_and(|reference| {
+            reference.mutability != mojito_types::origin::Mutability::Immutable
+        })
+    {
+        errors.push(format!(
+            "{prefix}: a `def(...)` bound's `__call__` receiver is a mutable reference"
+        ));
+    }
+    let instantiated = match contract.kind() {
+        TyKind::GenericFunc(_) if !instantiated_args.is_empty() => {
+            verify_param_arguments(
+                prefix,
+                cx.function,
+                param_decls,
+                param_arg_regs,
+                instantiated_args,
+                None,
+                errors,
+            );
+            match instantiate_generic_callable_contract(contract, instantiated_args) {
+                Ok(signature) => signature,
+                Err(reason) => {
+                    errors.push(format!(
+                        "{prefix}: invalid inflated callee instantiation: {reason}"
+                    ));
+                    return;
+                }
+            }
+        }
+        TyKind::GenericFunc(_) => contract.clone(),
+        _ if !param_decls.is_empty()
+            || !param_arg_regs.is_empty()
+            || !instantiated_args.is_empty() =>
+        {
+            errors.push(format!(
+                "{prefix}: a monomorphic inflated callee's call carries compile-time parameter metadata"
+            ));
+            return;
+        }
+        _ => contract.clone(),
+    };
+    let call_raises = raises.as_ref().map(|raises| &raises.ty);
+    verify_callable_contract_call(
+        cx,
+        &raising_as(instantiated, call_raises),
+        call_raises,
+        *dest,
+        args,
+        *spread,
+        errors,
+    );
+}
+
+/// `signature`, raising `error` where it raises nothing and a call of it
+/// raises `error`: a non-raising callee answers a raising bound.
+fn raising_as(signature: Ty, error: Option<&Ty>) -> Ty {
+    let raising = |func: &FuncTy, error: &Ty| FuncTy {
+        raises: true,
+        error: Some(error.clone()),
+        ..func.clone()
+    };
+    match (signature.kind(), error) {
+        (TyKind::Func(func), Some(error)) if !func.raises => {
+            TyKind::Func(Box::new(raising(func, error))).into()
+        }
+        (TyKind::GenericFunc(generic), Some(error)) if !generic.func.raises => {
+            TyKind::GenericFunc(Box::new(GenericFuncTy {
+                func: raising(&generic.func, error),
+                ..(**generic).clone()
+            }))
+            .into()
+        }
+        _ => signature,
+    }
 }
 
 fn verify_indirect_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
