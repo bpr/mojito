@@ -86,13 +86,14 @@ impl<'d> Signature<'d> {
         is_ref(&self.convention(slot))
     }
 
-    /// The type slot `slot` binds: a regular parameter's declared type, and
+    /// The type slot `slot` binds: a regular parameter's value type (a
+    /// `ref` argument's referent, [`MirFunctionDeclaration::value_ty`]), and
     /// the receiver's or a collector's as `function` types its entry
     /// ([`body_slot_ty`]).
     pub fn param_ty(&self, slot: usize, function: &MirFunction) -> Option<Ty> {
         let declaration = self.declaration.filter(|_| slot < self.slot_count())?;
         match declaration.slot_parameter(slot) {
-            SlotParameter::Position(index) => declaration.param_types.get(index).cloned(),
+            SlotParameter::Position(index) => declaration.value_ty(index).cloned(),
             SlotParameter::Receiver | SlotParameter::Variadic | SlotParameter::KwVariadic => {
                 body_slot_ty(function, slot)
             }

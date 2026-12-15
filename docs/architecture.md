@@ -6117,8 +6117,9 @@ the parameter each operand binds, the slot of its position in the callee's
 layout, as upstream reads an operand's convention off the callee's type; a
 call carries no convention list of its own
 (a program-wide `CalleeRefParams` table): a place retained at a slot whose
-`param_writes` mask is set — a `mut` parameter, or a `ref` whose declared
-origin is statically mutable — is an exclusive write, while a place lent to
+argument writes (`FunctionDeclaration::writes`) — a `mut`, `var`, or
+`deinit` parameter, or a `ref` whose declared `!lit.ref` type is statically
+mutable — is an exclusive write, while a place lent to
 any other slot — a read convention, or a `ref` under an immutable,
 parametric, or bare contract, which no body can write through (a
 borrowing-view constructor, `Named`) — is a shared read. A construction
@@ -7231,14 +7232,19 @@ and `automatic-inline`'s splice binds it to the call's mutability (R1339).
 MIR spells both the same way: the `ref.make` that lowering
 (`Flatten::place_handle_ty`) forms for an operand
 rooted at the function's own `ref` parameter carries the mutability its
-handle has (`FunctionDeclaration::handle_mutability`), that of the origin
-binder a declared clause names under a `mut=` binder, its `mut=` binder's, a bare `ref`'s implicit
-`x_is_origin` among them, which the check records per parameter
-(`DeclarationEffect::reference_binders`, from `RefSig::mut_binder_origin` or
-a struct binder's `MethodSig::origin_binders` entry) and the declaration
-carries (`FunctionDeclaration::reference_binders`, MIR text 1.248). A clause
-naming no such binder (`ref[MutAnyOrigin]`, a union) carries none, and its
-handle is as mutable as its declared type says. `inline-parametric` and
+handle has (`FunctionDeclaration::handle_mutability`): the mutability of
+the argument's declared `!lit.ref<T, o>` type, as upstream types a `ref`
+argument. The check lowers each `ref` clause to that type
+(`ref_argument_types`, recorded as `DeclarationEffect::ref_arguments`, the
+receiver's first): its origin is the binder or origin the clause names (a
+bare `ref`'s implicit `x_is_origin`, a struct binder's
+`MethodSig::origin_binders` entry), and its mutability the clause's, that
+binder's `mut=` binder where it has one. The declaration holds it as the
+argument's type (`FunctionDeclaration::param_types`, a receiver's as
+`receiver_ref`, MIR text 1.286), every reader of the value type going
+through `FunctionDeclaration::value_ty`. A clause naming another argument
+that is no `ref` itself, upstream's implicit origin, is refused
+(`docs/non-goals.md`). `inline-parametric` and
 `always-inline` bind it to the argument's mutability where the body is spliced
 (`argument_mutabilities`), as the check's solve binds `o`'s `mut=` binder to
 the lent capability, under an immutable receiver too: a place reached
@@ -9055,7 +9061,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   reference captures folds the same way, as `CallIndirectOp::canonicalize`
   prepends a `create_closure`'s captures: each captured place is a
   `ref.make` before the call, passed as a leading operand with a
-  `capture_accesses` entry its parameter's `param_writes` decides, as a
+  `capture_accesses` entry its parameter's declared type decides
+  (`FunctionDeclaration::writes`), as a
   direct call of a storage-less nested body passes it. Its `drop.reg`,
   when its last reader, goes with it, since a closure of references
   destroys nothing. A method is never the target: a capture-list `def`

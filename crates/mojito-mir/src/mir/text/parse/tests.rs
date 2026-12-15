@@ -2318,7 +2318,16 @@ fn declaration_metadata_reprints_byte_identically() {
     let add = MirFunctionDeclaration {
         lowered_name: "add".into(),
         param_names: vec!["lhs".into(), "rhs".into(), "scale".into()],
-        param_types: vec![Ty::int(), Ty::int(), Ty::float64()],
+        param_types: vec![
+            Ty::int(),
+            Ty::int(),
+            Ty::lit_ref(mojito_types::origin::RefTy {
+                referent: Ty::float64(),
+                origin: mojito_types::origin::Origin::Param(OriginParamId(1)),
+                mutability: mojito_types::origin::Mutability::Mutable,
+                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+            }),
+        ],
         defaults: vec![
             None,
             Some(CheckedConst::Int(parse_int_literal("-7").unwrap())),
@@ -2354,8 +2363,7 @@ fn declaration_metadata_reprints_byte_identically() {
         raises: true,
         error_ty: Some(Ty::error()),
         ref_params: vec![false, false, true],
-        param_writes: vec![false, false, true],
-        reference_binders: vec![None, None, None, Some(OriginParamId(1))],
+        receiver_ref: None,
         availability: vec![GenericConstraint::WithMessage(
             Box::new(GenericConstraint::Conforms {
                 operand: ConstraintOperand::Param(ParamRef {
@@ -2415,8 +2423,7 @@ fn declaration_metadata_reprints_byte_identically() {
         raises: false,
         error_ty: None,
         ref_params: vec![false, false, false, false, false],
-        param_writes: vec![false, false, false, false, false],
-        reference_binders: Vec::new(),
+        receiver_ref: None,
         availability: Vec::new(),
         enclosing: Some("add".into()),
         region_binders: vec![ParamDecl::Value {
@@ -4192,7 +4199,6 @@ fn converted_default_application_round_trips_and_reads_from_older_artifacts() {
         let mut declaration = inc_declaration();
         declaration.param_conventions = vec![None];
         declaration.ref_params = vec![false];
-        declaration.param_writes = vec![false];
         declaration.defaults = vec![Some(CheckedConst::Construct {
             target: SymbolRef::new("StringSpan.__init__"),
             arg: Box::new(CheckedConst::String("x".into())),
@@ -6320,8 +6326,7 @@ fn inc_declaration() -> MirFunctionDeclaration {
         raises: false,
         error_ty: None,
         ref_params: vec![true],
-        param_writes: vec![true],
-        reference_binders: Vec::new(),
+        receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),

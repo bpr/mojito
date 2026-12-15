@@ -989,20 +989,9 @@ fn lower_closure_storage(
             },
         })
         .collect();
-    let param_writes = parameters
-        .iter()
-        .zip(&storage.declared.fields)
-        .map(|(parameter, declared)| {
-            declared.reference.clone().map_or_else(
-                || is_owned(&parameter.convention),
-                |reference| reference.mutability == mojito_types::origin::Mutability::Mutable,
-            )
-        })
-        .collect();
     lower_fieldwise_members(
         (name, &storage.param_decls, loc),
         &parameters,
-        param_writes,
         functions,
         declarations,
     );
@@ -1361,7 +1350,7 @@ fn closure_trait_witness_table(
     let arity = method.param_types.len();
     let closure_trait = Ty::new(TyKind::Func(Box::new(mojito_types::types::FuncTy {
         environment: mojito_types::origin::CallableEnvironment::Default,
-        params: method.param_types.clone(),
+        params: method.value_types(),
         names: method.param_names.clone(),
         ret: method.ret_ty.clone(),
         required: vec![true; arity],
@@ -1515,17 +1504,40 @@ fn lower_nested_node(
     };
     let mut declaration_names = leading_names;
     declaration_names.extend(regular.iter().map(|(_, parameter)| parameter.name.clone()));
-    let mut declaration_types = leading_types;
-    declaration_types.extend(regular.iter().map(|(index, parameter)| {
-        signature.param(*index).cloned().unwrap_or_else(|| {
-            panic!(
-                "checked type missing for parameter '{}' of nested function",
-                parameter.name
-            )
-        })
-    }));
     let return_ty = signature.result.clone().unwrap_or_else(Ty::none);
     let effect = signature.effect.clone().unwrap_or_default();
+    // A capture a body without storage takes as a leading `ref` argument
+    // names its enclosing place, which no binder of the declaration does:
+    // its `!lit.ref` is untracked, as mutable as the body writes it.
+    let mut declaration_types: Vec<Ty> = leading_types
+        .into_iter()
+        .zip(&leading_writes)
+        .map(|(ty, writes)| {
+            Ty::lit_ref(mojito_types::origin::RefTy {
+                referent: ty,
+                origin: mojito_types::origin::Origin::Untracked { mutable: *writes },
+                mutability: mojito_types::origin::Mutability::of(*writes),
+                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+            })
+        })
+        .collect();
+    declaration_types.extend(
+        regular
+            .iter()
+            .enumerate()
+            .map(|(position, (index, parameter))| {
+                let ty = signature.param(*index).cloned().unwrap_or_else(|| {
+                    panic!(
+                        "checked type missing for parameter '{}' of nested function",
+                        parameter.name
+                    )
+                });
+                crate::mir::declared_argument_ty(
+                    ty,
+                    effect.ref_arguments.get(position).cloned().flatten(),
+                )
+            }),
+    );
     let capture_count = if method { 0 } else { leading };
     let binders = enclosing_binders.with(signature.argument_binders());
     let defaults: Vec<_> = std::iter::repeat_n(None, capture_count)
@@ -1590,17 +1602,7 @@ fn lower_nested_node(
                     .map(|(_, parameter)| is_ref(&parameter.convention)),
             )
             .collect(),
-        param_writes: leading_writes
-            .into_iter()
-            .chain(effect.param_writes.iter().copied())
-            .collect(),
-        reference_binders: if effect.reference_binders.is_empty() {
-            Vec::new()
-        } else {
-            std::iter::repeat_n(None, usize::from(method) + capture_count)
-                .chain(effect.reference_binders.iter().copied())
-                .collect()
-        },
+        receiver_ref: None,
         availability: Vec::new(),
         enclosing: (!method).then(|| enclosing.name.to_string()),
         region_binders: if method {
@@ -1647,12 +1649,8 @@ fn lower_nested_node(
             .expect("a nested def names a node of its tables")
             .location(),
     );
-    let handle_binders = nested_handle_binders(
-        leading,
-        &caller_params,
-        &regular,
-        (&effect.reference_binders, &signature.parameters),
-    );
+    let handle_binders =
+        nested_handle_binders(leading, &caller_params, &regular, &effect.ref_arguments);
     let mut thunks = ComptimeThunks::for_owner(mangled);
     let mut nf = lower_cfg_nested(
         &ncfg,
@@ -1898,24 +1896,21 @@ fn def_of(
 }
 
 /// The mutability each slot's `ref` handle of a nested function has, its
-/// `leading` captures or storage first ([`reference_handle_mutability`]):
-/// that of the origin binder among `decls` that `declared`, aligned with
-/// `regular`, names.
+/// `leading` captures or storage first: that of the `!lit.ref` type
+/// `arguments`, aligned with `regular`, declares it at.
 fn nested_handle_binders(
     leading: usize,
     caller_params: &[(usize, &mojito_checked::checked::CheckedFnParam)],
     regular: &[(usize, &mojito_checked::checked::CheckedFnParam)],
-    (declared, decls): (&[Option<mojito_types::origin::OriginParamId>], &[ParamDecl]),
+    arguments: &[Option<mojito_types::origin::RefTy>],
 ) -> Vec<Option<mojito_types::origin::Mutability>> {
-    let declared = |parameter| {
-        regular
-            .iter()
-            .position(|(_, candidate)| std::ptr::eq(*candidate, parameter))
-            .and_then(|position| declared.get(position).copied().flatten())
-    };
     std::iter::repeat_n(None, leading)
         .chain(caller_params.iter().map(|(_, parameter)| {
-            reference_handle_mutability(parameter.convention, declared(*parameter), decls)
+            regular
+                .iter()
+                .position(|(_, candidate)| std::ptr::eq(*candidate, *parameter))
+                .and_then(|position| arguments.get(position).cloned().flatten())
+                .map(|reference| reference.mutability)
         }))
         .collect()
 }

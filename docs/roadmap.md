@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3168**.
+Next free ID: **R3174**.
 
 ## Ordered Work
 
@@ -1144,6 +1144,24 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `origins/exclusivity.rs` judges only arguments with no syntactic
     place.
   - Found while landing R2903 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3173 A `ref` argument whose clause names another's origin
+  rejects the aliasing that clause declares**
+
+  `def total(ref a: List[Int], ref [origin_of(a)] b: List[Int])` called
+  as `total(xs, xs)` over a `var xs` prints 4 at the pin. Mojito rejects
+  it with "'xs' is borrowed mutably and also used at the same call (a
+  mutable borrow must be exclusive)": the syntactic rule
+  (`Checker::check_call_aliasing`) does not see that `b`'s declared
+  origin is `a`'s, so the two may alias.
+  - Probe: `target/probes/r3069/p11.mojo`; `total(xs, ys)` over distinct
+    lists already runs (`p13.mojo`).
+  - The declaration now types `b` as `!lit.ref` over `a`'s binder
+    (`ref_argument_types`, `checker/origins/sig.rs`), the fact the rule
+    should read.
+  - Found while landing R3069 (2026-12-14); the baseline rejects it too.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -11186,23 +11204,26 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Model: Opus, Not Planned.
 
 - [ ] **R589 A method's reference contracts are held as checker `RefSig`s
-  beside MIR's coarser masks**
+  beside the declaration's argument types**
 
   A method's signature keeps each `ref` parameter's origin contract and
-  mutability as a `RefSig` (`MethodSig::ref_params`, `ref_return`), while
-  its MIR declaration holds `ref_params` and `param_writes` bool masks.
-  - `ref_params` restates `param_conventions`.
-  - `param_writes` derives from the conventions plus the mutability a
-    `RefSig` decides.
+  mutability as a `RefSig` (`MethodSig::self_ref`, `ref_params`,
+  `ref_return`), naming argument slots, while its MIR declaration types
+  each `ref` argument `!lit.ref<T, o>` (R3069).
   - The package keeps both: the residue's `RefSig`s and the declaration's
-    masks.
+    types.
   - Upstream's parameter type holds the reference contract, and nothing
     restates it.
-  - The lever: the declaration holds each contract with its parameter, and
-    the masks and the residue's `ref_params`/`ref_return` derive from it.
+  - The lever: replace `SigOrigin`, `SigMutability`, and `RefSig`
+    (`crates/mojito-types/src/origin.rs`) with `Origin` and `Mutability`
+    over R3168's `Origin::Implicit` in `MethodSig` and the `origins`
+    module (`subst.rs` 98 uses, `sig.rs` 49, `transfer.rs` 34, `solve.rs`
+    32), call substitution becoming upstream's
+    `substituteImplicitOriginsIntoValues`.
+  - This needs its own plan, which splits it into sessions.
   - Related: R581 drops the mask the directory row restates.
   - Found while landing R574 (2026-10-10).
-  - Depends on nothing.
+  - Depends on R3171.
   - Model: Fable, Not Planned.
 
 - [ ] **R788 A local compile-time binding of a non-application parameter expression still stores a slot**
@@ -13025,31 +13046,84 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3069 A `ref` argument's or result's contract is function-type
-  metadata, not a `!lit.ref` argument**
+- [ ] **R3168 A declaration's by-address argument is typed by its value,
+  where upstream types it `!lit.ref<T, *[0,k]>` over an implicit origin**
 
-  Upstream types a `ref` argument `!lit.ref<T, o>` over the function's own
-  implicit origin declarations, but MIR's `FuncTy` keeps the argument's
-  type bare and its contract (`RefSig`) beside it, naming argument slots.
-  - `kgen.func` holds the contracts in its `#lit.fn_origin_metadata` as
-    `PayloadRefArg` (`crates/mojito-dialect/src/lit/signature.rs`), a
-    Mojito half with no upstream slot.
-  - Probe: a `ref` result is `refresult` over a `!lit.ref` result upstream.
-    MIR keeps `ref_return` and a bare result type.
-  - Probe: a typed `raises` crosses as an implicit `__error__`
-    `byref_error` argument typed by the error itself, where upstream's is
-    `!lit.ref<E, mut *[0,0]>` beside a `__result__` `byref_result`
-    argument.
+  Upstream gives each by-address argument (a `read` of a type that is not
+  `RegisterPassableTrivial`, `mut`, an in-memory `var`, `deinit`, `out`,
+  `__error__`) an implicit origin declaration and types it over
+  `#lit.implicit.origin.ref<0, k>` (`Signatures.cpp:2408-2421`,
+  `makeImplicitRefTypeForArg`). MIR types it by its value and decides
+  by-address passing from its convention and the `ref_params` mask
+  (`by_address`, `crates/mojito-mir/src/mir/call_addresses.rs`).
+  - Lever: add `Origin::Implicit { depth, index }` (printed
+    `*[depth,index]`) to the types, MIR text, and the `lit` dialect; type
+    the `read` (by address today) and `mut` arguments and receivers over
+    it; make `by_address` read the type; delete
+    `FunctionDeclaration::ref_params` and the package's copy.
+  - Probe: a `ref` clause naming another argument that is no `ref` itself
+    (`def f(mut a: List[Int], ref [a] b: Int)`) names that argument's
+    implicit origin upstream. The check refuses it
+    (`ref_argument_types`, `docs/non-goals.md`), which this lifts.
+  - Probe: `var`, `deinit`, and `out` stay by value until R3084 and R3070
+    type them `owned_in_mem`, `deinit_mem`, and `byref_result`.
+  - Probe: a storage-less nested function's leading capture argument is
+    typed `!lit.ref<T, untracked>`, since the declaration has no binder for
+    the enclosing place it names.
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+- [ ] **R3169 A declaration's `ref` result is a flag beside a bare result
+  type, where upstream's is `refresult` over a `!lit.ref` result**
+
+  `FunctionDeclaration` keeps `returns_reference` and a bare `ret_ty`, so
+  the result's origin exists only at each call site: the destination's
+  `!lit.ref`, and `MethodCall`'s and `CallParam`'s `reference_result`
+  (`crates/mojito-mir/src/mir/ir.rs`). Upstream types the result
+  `!lit.ref<T, o>` under the `refresult` effect (`Signatures.cpp:2584-2600`).
+  - Lever: the check records the result's `!lit.ref` in
+    `DeclarationEffect` as it records the `ref` arguments' types
+    (`ref_arguments`), its origin over the binders and R3168's implicit
+    origins; `ret_ty` holds it and `returns_reference` derives from it.
+  - Probe: the readers are `.ret_ty` (51) and `.returns_reference` (38),
+    most through `Signature::ret_ty` and `returns_reference`.
+  - Depends on R3168.
+  - Model: Fable, Not Planned.
+- [ ] **R3170 A call keeps `refresult`, `reference_result`, and
+  `recv_writes` facts its callee's signature types**
+
+  `MethodCall`'s and `CallParam`'s `reference_result` and `recv_writes`,
+  and `mojito.call_param`'s `refresult` and `recv_writes` gaps
+  (`docs/notes/hlcf-dialect.md` §Gaps), restate the callee's result and
+  receiver types at each call.
+  - Lever: read them from the callee's result and receiver types under
+    the call's binding of its implicit origins, the operands' `!lit.ref`
+    origins, as upstream's call emission collects them
+    (`UncheckedCallEmission.cpp:1954-2014`).
+  - Depends on R3169, R3085.
+  - Model: Fable, Not Planned.
+- [ ] **R3171 MIR's function type keeps `ref` contracts beside bare
+  argument types, and no implicit-origin count**
+
+  Upstream's function type types a `ref` argument `!lit.ref<T, o>` and a
+  `ref` result under `refresult`, with `numImplicitOriginDecls` in its
+  `#lit.fn_origin_metadata`. MIR's `FuncTy` keeps bare types beside
+  `ref_params` and `ref_return` contracts (`RefSig`) naming argument
+  slots.
+  - Probe: `kgen.func` holds the contracts in `#lit.fn_origin_metadata` as
+    `PayloadRefArg` and `ref_result`
+    (`crates/mojito-dialect/src/lit/signature.rs`), Mojito halves with no
+    upstream slot.
   - Probe: `numImplicitOriginDecls` has no MIR field, since `SigOrigin`
     names argument slots rather than origin declarations.
-  - Probe: the dialect carries the write and handle-mutability facts as
-    gaps (`docs/notes/hlcf-dialect.md` §Gaps): `mojito.fn_decl`'s
-    `param_writes` and `reference_binders`, and a `kgen.call_param`'s or
-    `mojito.call_method`'s `recv_writes` and `refresult`.
-  - Depends on R3147: a `ref` argument's type is a signature fact, held
-    once.
+  - Probe: `assets/ok/instance_method_value.mojo` and
+    `assets/ok/origin_bracket_function_value.mojo` hold the only corpus
+    function types with a contract after elaboration.
+  - Lever: `FuncTy` gains `implicit_origins` and loses `ref_params` and
+    `ref_return`, each checker `FuncTy` construction converting
+    (`rg -n "FuncTy \{" crates`); a nested function type's origins use
+    `depth > 0`; `Origin::SelfParam` folds into R3168's `Origin::Implicit`.
+  - Depends on R3168, R3169.
   - Model: Fable, Not Planned.
-
 - [ ] **R3070 MIR's function type keeps argument facts upstream resolves or
   keeps elsewhere**
 
@@ -13072,6 +13146,10 @@ follow-ups the landed producer stages filed come last.
     (`mojito.fn_decl`'s `kw_variadic_index`), and an argument default as
     MIR's `CheckedConst` (`ArgDefaultPayload`) as gaps
     (`docs/notes/hlcf-dialect.md` §Gaps).
+  - Probe: a `read` argument is `imm` only for a `RegisterPassableTrivial`
+    type and `imm_mem`, with an implicit origin, otherwise, a generic or
+    `T: RegisterPassable` one included (`Signatures.cpp:2347-2364`), where
+    `by_address` passes by value any `register_passable` type.
   - Depends on R3147: the argument facts are a signature's, held once.
   - Model: Opus, Not Planned.
 
@@ -13248,8 +13326,10 @@ follow-ups the landed producer stages filed come last.
   - Lever: allocate the result slot at the call site, pass its address as
     the `byref_result` operand, and read the value from it, as upstream's
     call emission does.
-  - Related to R3069, whose probe holds the `__result__` argument a typed
-    raise adds.
+  - Probe: upstream's `byref_result` input is typed `!lit.ref<T, mut
+    *[0,k]>` over an implicit origin (R3168), and a raising function's
+    result passes this way too, as a trailing `__result__`
+    (`Signatures.cpp:2741-2790`).
   - Found while landing R3052 (2026-12-11).
   - Probe: `mojito.call_param`'s `receiver` flag says whether operand 0
     is the receiver, since an initializer's witness takes its `out self`
@@ -13740,6 +13820,9 @@ follow-ups the landed producer stages filed come last.
     handler's `__try_error__` declaration.
   - Probe: `mojito.body`'s `error_slot` is the body's own slot register,
     which this replaces with the argument.
+  - Probe: the `__error__` input is typed by the error itself
+    (`lit.struct<"Error">`), where upstream's is `!lit.ref<E, mut *[0,k]>`
+    over an implicit origin (R3168).
   - Depends on R3147: the `byref_error` input is a signature fact, held
     once.
   - Model: Fable, Not Planned.

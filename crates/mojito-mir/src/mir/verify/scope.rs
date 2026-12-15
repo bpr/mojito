@@ -1201,8 +1201,7 @@ pub(super) mod tests {
                 raises: false,
                 error_ty: None,
                 ref_params: Vec::new(),
-                param_writes: Vec::new(),
-                reference_binders: Vec::new(),
+                receiver_ref: None,
                 availability: Vec::new(),
                 enclosing: None,
                 region_binders: Vec::new(),
@@ -1581,7 +1580,6 @@ pub(super) mod tests {
         declaration.required = vec![true];
         declaration.param_conventions = vec![None];
         declaration.ref_params = vec![false];
-        declaration.param_writes = vec![false];
         let with = |instrs: Vec<MirInstr>| MirFunction {
             body: MirBlock {
                 instrs: crate::mir::unlocated(instrs),
@@ -1626,7 +1624,6 @@ pub(super) mod tests {
         declaration.required = vec![true];
         declaration.param_conventions = vec![None];
         declaration.ref_params = vec![false];
-        declaration.param_writes = vec![false];
         let mut callee = declarations.functions[0].clone();
         callee.lowered_name = "g".to_string();
         declarations.functions.push(callee);

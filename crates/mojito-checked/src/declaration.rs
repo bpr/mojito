@@ -15,7 +15,7 @@ use mojito_symbol::symbol::{
 use mojito_types::origin::{Origin, OriginParamId};
 use mojito_types::param_expr::{ParamBindings, ParamContext, ParamExpr, ParamRef};
 use mojito_types::types::{
-    GenericConstraint, ParamDecl, Ty, TyArg, replace_parameters, substitute_origin_params,
+    GenericConstraint, ParamDecl, Ty, TyArg, TyKind, replace_parameters, substitute_origin_params,
 };
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -712,6 +712,10 @@ pub struct FunctionDeclaration {
     #[serde(skip)]
     pub lowered_name: String,
     pub param_names: Vec<String>,
+    /// Each runtime parameter's declared type, as upstream's function type
+    /// types its input: a `ref` argument's is its `!lit.ref<T, o>`
+    /// ([`Self::value_ty`] reads `T`), its origin the binder or origin its
+    /// clause names and its mutability the clause's.
     pub param_types: Vec<Ty>,
     pub defaults: Vec<Option<CheckedConst>>,
     pub required: Vec<bool>,
@@ -752,19 +756,10 @@ pub struct FunctionDeclaration {
     /// ([`Self::conventions_mask`]), so no other encoding may rely on it.
     #[serde(skip)]
     pub ref_params: Vec<bool>,
-    /// Whether each runtime parameter writes through that retained caller
-    /// place (`mut`/`var`/`deinit`, or a `ref` under a statically mutable
-    /// origin contract); `ref_params` says only that it needs one. The loan
-    /// analysis classifies a retained argument place by this mask. Same
-    /// order as `param_types`.
-    pub param_writes: Vec<bool>,
-    /// The origin binder each `ref` parameter's clause names whose handle
-    /// is as mutable as that binder (`ref[o]` over `o: Origin[mut=m]`), the
-    /// receiver's first when the function has one, then in
-    /// `param_conventions` order; a bare `ref` names its implicit
-    /// `x_is_origin`. Empty when no parameter declares one
-    /// ([`Self::handle_mutability`]).
-    pub reference_binders: Vec<Option<mojito_types::origin::OriginParamId>>,
+    /// The `!lit.ref<Self, o>` type of a `ref` receiver, as upstream types
+    /// argument 0: the binder or origin its clause names, at the clause's
+    /// mutability. `None` for every other receiver.
+    pub receiver_ref: Option<mojito_types::origin::RefTy>,
     /// A struct member's `where` clauses, one entry per clause, over the
     /// owner's and the member's binders. An instance whose arguments
     /// disprove one does not have the member. Empty on a concrete instance,
@@ -821,8 +816,7 @@ impl FunctionDeclaration {
             raises: false,
             error_ty: None,
             ref_params: vec![false; count],
-            param_writes: vec![false; count],
-            reference_binders: Vec::new(),
+            receiver_ref: None,
             availability: Vec::new(),
             enclosing: None,
             region_binders: Vec::new(),
@@ -857,21 +851,58 @@ impl FunctionDeclaration {
         ParamDecl::mutability_binders(&self.param_decls)
     }
 
+    /// The value type of the runtime parameter at `index`: a `ref`
+    /// argument's referent, every other one's declared type.
+    pub fn value_ty(&self, index: usize) -> Option<&Ty> {
+        self.param_types.get(index).map(|ty| {
+            self.ref_argument(index)
+                .map_or(ty, |reference| &reference.referent)
+        })
+    }
+
+    /// [`Self::value_ty`] of every runtime parameter, in order.
+    pub fn value_types(&self) -> Vec<Ty> {
+        (0..self.param_types.len())
+            .filter_map(|index| self.value_ty(index).cloned())
+            .collect()
+    }
+
+    /// The `!lit.ref` type of the runtime parameter at `index` when it is
+    /// a `ref` argument typed as one.
+    pub fn ref_argument(&self, index: usize) -> Option<&mojito_types::origin::RefTy> {
+        let is_ref =
+            self.param_conventions.get(index).copied().flatten() == Some(ArgConvention::Ref);
+        match self.param_types.get(index).map(Ty::kind) {
+            Some(TyKind::Ref(reference)) if is_ref => Some(reference),
+            _ => None,
+        }
+    }
+
+    /// Whether the runtime parameter at `index` writes through its retained
+    /// caller place: a `mut`, `var`, or `deinit` argument, or a `ref` one
+    /// whose type is statically mutable. A `ref` under an immutable or
+    /// parametric mutability only reads (its body cannot prove more), so a
+    /// place lent to it stays a shared access for loan checking.
+    pub fn writes(&self, index: usize) -> bool {
+        match self.param_conventions.get(index).copied().flatten() {
+            Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit) => true,
+            Some(ArgConvention::Ref) => self.ref_argument(index).is_some_and(|reference| {
+                reference.mutability == mojito_types::origin::Mutability::Mutable
+            }),
+            _ => false,
+        }
+    }
+
     /// The mutability the handle of the `ref` parameter at runtime `slot`
-    /// (the receiver counted) carries: that of the origin binder its clause
-    /// names ([`Self::reference_binders`]). `None` for a clause naming no
-    /// `mut=`-governed binder, a collector, and any other convention.
+    /// (the receiver counted) carries: its `!lit.ref` type's. `None` for a
+    /// collector and any other convention.
     pub fn handle_mutability(&self, slot: usize) -> Option<mojito_types::origin::Mutability> {
-        let declared = |index: usize| self.reference_binders.get(index).copied().flatten();
-        let (convention, declared) = match self.slot_parameter(slot) {
-            SlotParameter::Receiver => (self.receiver_convention, declared(0)),
-            SlotParameter::Position(position) => (
-                self.param_conventions.get(position).copied().flatten(),
-                declared(usize::from(self.has_receiver) + position),
-            ),
-            SlotParameter::Variadic | SlotParameter::KwVariadic => return None,
+        let reference = match self.slot_parameter(slot) {
+            SlotParameter::Receiver => self.receiver_ref.as_ref(),
+            SlotParameter::Position(position) => self.ref_argument(position),
+            SlotParameter::Variadic | SlotParameter::KwVariadic => None,
         };
-        reference_handle_mutability(convention, declared, &self.param_decls)
+        reference.map(|reference| reference.mutability.clone())
     }
 
     /// Whether the compiler synthesized the function for a struct that
@@ -942,22 +973,6 @@ impl FunctionDeclaration {
         }
         overload_family(&self.lowered_name).map(|family| (family, self.source_arity()))
     }
-}
-
-/// The mutability a `ref` parameter's handle has.
-///
-/// For a parameter of `convention`, it is that of `declared`, the origin
-/// binder among `decls` its clause names (a bare `ref`'s implicit
-/// `x_is_origin`), which is its `mut=` binder's
-/// ([`ParamDecl::origin_mutability`]).
-pub fn reference_handle_mutability(
-    convention: Option<ArgConvention>,
-    declared: Option<OriginParamId>,
-    decls: &[ParamDecl],
-) -> Option<mojito_types::origin::Mutability> {
-    declared
-        .filter(|_| convention == Some(ArgConvention::Ref))
-        .and_then(|binder| ParamDecl::origin_mutability(decls, binder))
 }
 
 /// Where a function declaration comes from.

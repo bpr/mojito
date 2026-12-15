@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.285
+# Mojito Textual MIR Format, Version 1.286
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.285 is implemented end to end for inspection and loading: canonical
+Version 1.286 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,7 +25,7 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.285
+mojito-mir 1.286
 ```
 
 The writer emits 1.285. The reader accepts 1.0 through 1.285; *Schema 1.0*
@@ -1678,6 +1678,16 @@ accessor once the argument fill has placed its operands
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
 
+Schema 1.286 types a declaration's `ref` argument by its `!lit.ref<T,
+o>`, as upstream's signature types it, and a `ref` receiver by
+`receiver_ref` (*Declarations*); the declaration loses its `param_writes`
+mask and `reference_binders` list, which the types answer. The reader
+converts an older artifact's declaration: a `ref` argument whose
+`reference_binders` entry names a binder is typed over it at that binder's
+`mut=`, one the mask says writes and that names none is an untracked
+mutable reference, and any other keeps its value type. The package format
+moves to `mojito-package 355` (R3069).
+
 Schema 1.285 removes a `fn` record's copy of its signature
 (`param_types`, `owned_params`, `deinit_params`, `ref_params`,
 `returns_reference`, `return_type`, `raises`, and `error_type`): a body
@@ -2944,13 +2954,18 @@ decl {
   returns_reference: false,
   raises: false,
   error_type: absent,
-  ref_params: [false, false],
-  param_writes: [false, false]
+  ref_params: [false, false]
 }
 ```
 
 The parameter names, types, defaults, required mask, conventions, and reference
-mask have equal lengths. Variadic conventions are independent of the fixed
+mask have equal lengths. A `ref` argument's type is its `!lit.ref<T, o>`
+(`ref { referent: T, origin: …, mutability: …, address_space: … }`), as
+upstream types the argument: its origin is the binder or origin its clause
+names (a bare `ref x`'s implicit `x_is_origin`), and its mutability the
+clause's, `mutability_param(m)` under a `mut=` binder `m`. A call's operand
+for it is still a reference to the caller's storage; the body's parameter
+holds the value type `T` (`FunctionDeclaration::value_ty`). Variadic conventions are independent of the fixed
 parameter list. Indexes use runtime ABI slot numbering. Receiver presence and
 convention are separate because a plain receiver has an absent convention.
 A nested function's `enclosing` names the declaration it is nested in; the
@@ -2967,18 +2982,14 @@ function, and the reader takes an absent field as `automatic`; any other
 spelling is an error. A package record carries the level beside the rest of
 the declaration (package format 65).
 
-A declaration may end with `reference_binders: [absent,
-present(origin_param(N)), …]` after `synthesized` (schema 1.248): per
-parameter, the receiver first when the declaration has one and then in
-`param_conventions` order, the origin binder a `ref` parameter's clause
-names whose `mut=` is a binder (`ref[o] x` over `o: Origin[mut=m]`, or the
-enclosing struct's `ref[Self.origin] to`). A `ref.make` of that parameter's
-storage, and a call's inlined body, read the handle's mutability as
-the `mutability_param` of `o`'s `mut=` binder, as upstream types `x` as
-`!lit.ref<T, o>`; a bare
-`ref` names its implicit `x_is_origin` binder here like any other. The
-writer omits the list when no parameter declares one, and the reader takes
-an absent list as empty.
+A declaration may end with `receiver_ref: ref { referent: Self, … }` after
+`synthesized` (schema 1.286): a `ref` receiver's `!lit.ref<Self, o>`, as
+upstream types argument 0, its origin and mutability those its clause
+names, as a `ref` argument's type holds them. The writer omits it for every
+other receiver. Whether an argument writes through its caller's place (a
+`mut`, `var`, or `deinit` one, or a `ref` whose type is statically
+mutable) and the mutability a `ref` argument's handle has are read off
+these types (`FunctionDeclaration::writes`, `handle_mutability`).
 
 A declaration may end with `synthesized: true` after `inline` (schema
 1.70): the compiler synthesized the function for a struct that declares
@@ -3768,7 +3779,7 @@ artifact {
     has_receiver: false, receiver_convention: absent,
     param_conventions: [absent], return_type: Int,
     returns_reference: false, raises: false, error_type: absent,
-    ref_params: [false], param_writes: [false], availability: [],
+    ref_params: [false], availability: [],
     enclosing: absent, region_binders: []
   }],
   functions: [fn {

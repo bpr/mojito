@@ -1156,7 +1156,7 @@ fn folded_callee<'c, 'd>(
             && place
                 .ty
                 .as_ref()
-                .is_some_and(|ty| declaration.param_types.get(index) == Some(ty))
+                .is_some_and(|ty| declaration.value_ty(index) == Some(ty))
     });
     let binds = captures_bind
         && !declaration.has_receiver
@@ -1166,7 +1166,7 @@ fn folded_callee<'c, 'd>(
         && spread.is_none()
         && declaration.variadic.is_none()
         && declaration.kw_variadic.is_none()
-        && declaration.param_types.get(leading..) == Some(contract.params.as_slice())
+        && declaration.value_types().get(leading..) == Some(contract.params.as_slice())
         && declaration.param_conventions.get(leading..) == Some(contract.conventions.as_slice())
         && contract.ret == declaration.ret_ty
         && contract.ref_return.is_some() == declaration.returns_reference
@@ -1222,7 +1222,7 @@ fn direct_call(
         let access = MirCaptureAccess {
             root: place.root,
             path: capture_path(place),
-            access: if declaration.param_writes.get(index) == Some(&true) {
+            access: if declaration.writes(index) {
                 CaptureAccess::Write
             } else {
                 CaptureAccess::Read

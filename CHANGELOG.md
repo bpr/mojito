@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A declaration's `ref` argument was typed as its referent, with its
+  origin binder and write fact kept in two side masks (`param_writes`,
+  `reference_binders`). It is now typed `!lit.ref<T, o>` over the binder
+  or origin its clause names, as upstream types it, and a `ref` receiver
+  carries its own `receiver_ref`; handle mutability and writes are read
+  off the type. MIR text 1.286 and `mojito.fn_decl` drop the masks, and
+  the reader converts them before 1.286. A clause naming an argument
+  that is no `ref` is rejected until R3168 (R3069).
+- A bare place in a `ref [...]` result clause was not judged as
+  `origin_of` judges it, so `-> ref [x] Int` over a register-passable
+  `x` was accepted. It is now rejected, as at the pin.
 - A MIR body kept its own copy of its signature (parameter types,
   conventions, result, and raising effect) beside its declaration's. It
   now reads its signature from its declaration (`mir::Signature`,

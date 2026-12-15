@@ -5888,58 +5888,31 @@ pub struct DeclarationEffect {
     pub raises: bool,
     pub error: Option<Ty>,
     pub returns_reference: bool,
-    /// Whether each explicit runtime parameter (receiver excluded, in
-    /// declaration order) writes through its retained caller place: a
-    /// `mut`/`var`/`deinit` parameter, or a `ref` whose declared origin is
-    /// statically mutable. A `ref` under an immutable, parametric, or bare
-    /// contract only reads (its body cannot prove mutability), so a place
-    /// lent to it stays a shared access for loan checking.
-    pub param_writes: Vec<bool>,
     /// A struct member's trailing `where` clauses, one entry per clause,
     /// over the owner's and the member's binders. A clause that does not
     /// hold under an instance's arguments leaves the member out of that
     /// instance.
     pub availability: Vec<mojito_types::types::GenericConstraint>,
-    /// The origin binder each `ref` parameter's clause names whose handle
-    /// is as mutable as that binder ([`mojito_types::origin::RefSig::mut_binder_origin`]),
-    /// per runtime parameter, the receiver first when the declaration has
-    /// one. Empty when no parameter declares one.
-    pub reference_binders: Vec<Option<mojito_types::origin::OriginParamId>>,
+    /// The `!lit.ref<T, o>` type each `ref` argument is declared at, as
+    /// upstream types it, per runtime parameter, the receiver first when
+    /// the declaration has one, `None` for every other convention. Its
+    /// origin is the binder or origin the clause names (a bare `ref x`
+    /// its implicit `x_is_origin`), and its mutability the clause's. Empty
+    /// when no parameter is a `ref`.
+    pub ref_arguments: Vec<Option<mojito_types::origin::RefTy>>,
 }
 
 impl DeclarationEffect {
-    /// [`Self::reference_binders`] from each parameter's binder, empty
-    /// when none has one.
-    pub fn reference_binders(
-        binders: impl IntoIterator<Item = Option<mojito_types::origin::OriginParamId>>,
-    ) -> Vec<Option<mojito_types::origin::OriginParamId>> {
-        let binders: Vec<_> = binders.into_iter().collect();
-        if binders.iter().all(Option::is_none) {
+    /// [`Self::ref_arguments`] from each parameter's type, empty when
+    /// none is a `ref`.
+    pub fn ref_arguments(
+        arguments: impl IntoIterator<Item = Option<mojito_types::origin::RefTy>>,
+    ) -> Vec<Option<mojito_types::origin::RefTy>> {
+        let arguments: Vec<_> = arguments.into_iter().collect();
+        if arguments.iter().all(Option::is_none) {
             return Vec::new();
         }
-        binders
-    }
-
-    /// The `param_writes` mask of a declaration from its parameter
-    /// conventions and checked `ref` contracts (aligned, receiver excluded).
-    pub fn param_writes(
-        conventions: &[Option<mojito_ast::ast::ArgConvention>],
-        ref_params: &[Option<mojito_types::origin::RefSig>],
-    ) -> Vec<bool> {
-        use mojito_ast::ast::ArgConvention;
-        use mojito_types::origin::SigMutability;
-        conventions
-            .iter()
-            .enumerate()
-            .map(|(index, convention)| match convention {
-                Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit) => true,
-                Some(ArgConvention::Ref) => ref_params
-                    .get(index)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|signature| signature.mutability == SigMutability::Mutable),
-                _ => false,
-            })
-            .collect()
+        arguments
     }
 }
 

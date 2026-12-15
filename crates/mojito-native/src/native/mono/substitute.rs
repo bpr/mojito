@@ -189,6 +189,13 @@ pub(super) fn substitute_declaration(
     for ty in &mut decl.param_types {
         *ty = substitute_ty(ty, bindings)?;
     }
+    // The receiver's `!lit.ref` is over `Self`, which its instance
+    // stays: only its mutability and address space close.
+    if let Some(reference) = &mut decl.receiver_ref {
+        reference.mutability =
+            substitute_reference_mutability(&reference.origin, &reference.mutability, bindings);
+        reference.address_space = substitute_address_space(&reference.address_space, bindings);
+    }
     if let Some(ty) = &mut decl.variadic {
         *ty = substitute_ty(ty, bindings)?;
     }

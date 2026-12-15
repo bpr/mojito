@@ -590,11 +590,12 @@ pub(super) fn verify_direct_call(
     };
     let operands = bound_operands(args, parameters);
     verify_by_address_operands(cx, declaration, &operands, errors);
-    let param_types = owner_instance_param_types(cx, declaration, &operands);
+    let param_types = owner_instance_param_types(cx, declaration, &operands)
+        .unwrap_or_else(|| declaration.value_types());
     verify_operand_types(
         cx,
         &declaration.lowered_name,
-        param_types.as_deref().unwrap_or(&declaration.param_types),
+        &param_types,
         &declaration.param_conventions,
         &operands,
         errors,
@@ -684,7 +685,7 @@ pub(super) fn verify_by_address_operands(
     for (index, operand) in operands.iter().enumerate() {
         if let Some(parameter) = operand.parameter
             && crate::mir::by_address_parameter(declaration, cx.declarations, parameter).is_some()
-            && let Some(expected) = declaration.param_types.get(parameter)
+            && let Some(expected) = declaration.value_ty(parameter)
             && let Some(found) = cx.reg_ty(operand.register)
             && crate::mir::addressed_operand(found, expected).is_none()
         {
@@ -1834,7 +1835,7 @@ fn owner_instance_param_types(
     let decls = &cx.declarations.structure(owner)?.param_decls;
     let own = ParamDecl::self_arguments(decls);
     let instance = operands.iter().find_map(|operand| {
-        let expected = declaration.param_types.get(operand.parameter?)?;
+        let expected = declaration.value_ty(operand.parameter?)?;
         let (_, arguments) = expected.kind().as_non_simd_struct()?;
         let found = cx.reg_ty(operand.register)?;
         let (found_name, found) = crate::mir::addressed_operand(found, expected)
@@ -1843,7 +1844,7 @@ fn owner_instance_param_types(
             .as_non_simd_struct()?;
         (found_name == owner && *arguments == own && *found != own).then_some(found)
     })?;
-    mojito_types::types::struct_instance_types(decls, instance, &declaration.param_types)
+    mojito_types::types::struct_instance_types(decls, instance, &declaration.value_types())
 }
 
 /// The MIR text spelling of a top-level placeholder slot in a call's

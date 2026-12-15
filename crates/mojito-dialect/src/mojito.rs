@@ -272,21 +272,19 @@ pub struct CalleeArgs {
 /// generator's `funcTypeGenerator` and `inlineLevel`.
 ///
 /// - `method`: the signature's first input is the receiver, typed
-///   `kgen.param<Self>`, as upstream's method signature holds `self`; it
-///   tells the receiver from a parameter spelled `self`.
+///   `kgen.param<Self>` (a `ref` one `!lit.ref<kgen.param<Self>, o>`), as
+///   upstream's method signature holds `self`; it tells the receiver from
+///   a parameter spelled `self`.
 /// - `synthesized`: the compiler synthesized the function. Upstream's
 ///   `lit.fn` has `synthetic`; `kgen.generator` has no such slot.
 /// - `kw_variadic_index`: where the keyword collector stands.
-/// - `param_writes` and `reference_binders`: each parameter's write and
-///   handle-mutability facts, which upstream types into the argument
-///   (`!lit.ref<T, origin>`, R3069).
 /// - `enclosing`: the declaration a nested function is declared in, which
 ///   upstream nests the `lit.fn` in.
 /// - `region_binders`: the enclosing `comptime for` indices, as the input
 ///   list of a `!kgen.generator` over `kgen.none`.
 #[pliron_attr(
     name = "mojito.fn_decl",
-    format = "`<` $method `, ` $synthesized `, ` $kw_variadic_index `, [` vec($param_writes, CharSpace(`,`)) `], [` vec($reference_binders, CharSpace(`,`)) `], ` $enclosing `, ` $region_binders `>`",
+    format = "`<` $method `, ` $synthesized `, ` $kw_variadic_index `, ` $enclosing `, ` $region_binders `>`",
     verifier = "succ"
 )]
 #[derive(
@@ -296,8 +294,6 @@ pub struct FnDeclAttr {
     pub method: bool,
     pub synthesized: bool,
     pub kw_variadic_index: OptionalNumber,
-    pub param_writes: Vec<bool>,
-    pub reference_binders: Vec<OptionalNumber>,
     pub enclosing: OptionalName,
     pub region_binders: TypeHandle,
 }

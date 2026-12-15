@@ -4356,6 +4356,18 @@ impl Checker {
         let effect_raises = declared_error
             .as_ref()
             .is_some_and(|ty| *ty != TyKind::Never);
+        let referents: Vec<Ty> = caller_regular
+            .iter()
+            .map(|parameter| {
+                params
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, *parameter))
+                    .and_then(|index| param_tys.get(index).cloned())
+                    .unwrap_or_else(Ty::error)
+            })
+            .collect();
+        let ref_arguments =
+            super::origins::ref_argument_types(None, &ref_params, &[], &referents, &decls)?;
         let initial_environment = if self.function_bases.is_empty() {
             mojito_types::origin::CallableEnvironment::Thin
         } else {
@@ -4371,20 +4383,9 @@ impl Checker {
                 raises: effect_raises,
                 error: effect_raises.then(|| declared_error.clone()).flatten(),
                 returns_reference: ref_return.is_some(),
-                param_writes: mojito_checked::checked::DeclarationEffect::param_writes(
-                    &caller_regular
-                        .iter()
-                        .map(|parameter| parameter.convention)
-                        .collect::<Vec<_>>(),
-                    &ref_params,
-                ),
                 availability: Vec::new(),
-                reference_binders: mojito_checked::checked::DeclarationEffect::reference_binders(
-                    ref_params.iter().map(|signature| {
-                        signature
-                            .as_ref()
-                            .and_then(mojito_types::origin::RefSig::mut_binder_origin)
-                    }),
+                ref_arguments: mojito_checked::checked::DeclarationEffect::ref_arguments(
+                    ref_arguments,
                 ),
             },
         );

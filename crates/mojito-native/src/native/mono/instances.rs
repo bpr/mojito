@@ -117,8 +117,7 @@ impl Specializer<'_> {
     pub(super) fn writes_protocol(&self, target: &str) -> bool {
         self.declarations.get(target).is_none_or(|declaration| {
             declaration
-                .param_types
-                .first()
+                .value_ty(0)
                 .is_some_and(mojito_types::types::is_writer_parameter)
         })
     }

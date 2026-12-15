@@ -333,8 +333,6 @@ pub fn export_trait(
         method: true,
         synthesized: false,
         kw_variadic_index: OptionalNumber::Absent,
-        param_writes: Vec::new(),
-        reference_binders: Vec::new(),
         enclosing: OptionalName::Absent,
         region_binders: import_generator(ctx, &[], NoneType::get(ctx).into())?,
     };
@@ -384,8 +382,7 @@ pub(crate) fn requirement_declaration(requirement: &TraitRequirement) -> Functio
         raises: false,
         error_ty: None,
         ref_params: Vec::new(),
-        param_writes: vec![false; requirement.param_types.len()],
-        reference_binders: Vec::new(),
+        receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),

@@ -607,10 +607,6 @@ fn write_declarations(output: &mut String, declarations: &[MirFunctionDeclaratio
                     list(declaration.ref_params.iter().map(bool::to_string)),
                 ),
                 (
-                    "param_writes",
-                    list(declaration.param_writes.iter().map(bool::to_string)),
-                ),
-                (
                     "availability",
                     list(declaration.availability.iter().map(constraint)),
                 ),
@@ -633,14 +629,12 @@ fn write_declarations(output: &mut String, declarations: &[MirFunctionDeclaratio
                     .is_synthesized()
                     .then(|| ("synthesized", "true".to_string())),
             )
-            .chain((!declaration.reference_binders.is_empty()).then(|| {
-                (
-                    "reference_binders",
-                    list(declaration.reference_binders.iter().map(|binder| {
-                        option(binder.map(|id| positional("origin_param", &id.0.to_string())))
-                    })),
-                )
-            }))
+            .chain(
+                declaration
+                    .receiver_ref
+                    .as_ref()
+                    .map(|reference| ("receiver_ref", ty_value(&Ty::lit_ref(reference.clone())))),
+            )
             .collect::<Vec<_>>(),
         );
         write!(output, "    {value}").unwrap();

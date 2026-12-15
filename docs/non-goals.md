@@ -568,3 +568,19 @@ parameter list is none.
 - Spelling that runs: a struct `comptime` member, as
   `assets/ok/builtin_rebind_param_list.mojo`'s `P._pointers`.
 - Revisit when a library body spells one.
+
+### A `ref` clause naming an argument that is no `ref` is rejected
+
+`def total(a: List[Int], ref [a] b: List[Int])` is rejected with "a 'ref'
+argument's origin naming an argument that is not itself a 'ref' (an
+implicit origin); name an origin parameter both share instead". Upstream
+gives the by-address argument `a` an implicit origin
+(`#lit.implicit.origin.ref`) and types `b` as `!lit.ref` over it. Mojito
+types a declaration's `ref` arguments as `!lit.ref<T, o>` but has no
+implicit origin for a by-address one to name.
+
+- No corpus fixture or bundled library function spells one (2026-12-14).
+- Spelling that runs: make the named argument a `ref` too (`ref a:
+  List[Int], ref [origin_of(a)] b: List[Int]`), or bind an origin
+  parameter both arguments name.
+- R3168 lifts it, typing by-address arguments over `Origin::Implicit`.

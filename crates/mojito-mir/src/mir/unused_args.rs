@@ -170,7 +170,6 @@ pub fn without_removed_arguments(
         })
         .collect();
     let below = |limit: usize| positions.range(..limit).count();
-    let receiver = usize::from(declaration.has_receiver);
     let mut keyword_shift = declaration.kw_variadic_index.map_or(0, below);
     declaration.variadic_index = declaration.variadic_index.map(|index| index - below(index));
     for parameter in &parameters {
@@ -178,6 +177,7 @@ pub fn without_removed_arguments(
             SlotParameter::Receiver => {
                 declaration.has_receiver = false;
                 declaration.receiver_convention = None;
+                declaration.receiver_ref = None;
             }
             SlotParameter::Variadic => {
                 declaration.variadic = None;
@@ -217,15 +217,6 @@ pub fn without_removed_arguments(
         if remove(declaration.ref_params.len()) {
             declaration.ref_params.remove(position);
         }
-        if remove(declaration.param_writes.len()) {
-            declaration.param_writes.remove(position);
-        }
-        if receiver + position < declaration.reference_binders.len() {
-            declaration.reference_binders.remove(receiver + position);
-        }
-    }
-    if receiver == 1 && !declaration.has_receiver && !declaration.reference_binders.is_empty() {
-        declaration.reference_binders.remove(0);
     }
     // A marker no kept parameter stands behind goes, but a positional
     // collector's, which marks where the keyword-only parameters start.
@@ -1251,8 +1242,7 @@ impl Retarget<'_> {
                 crate::mir::by_address_parameter(self.declaration, self.declarations, 0).is_none()
                     || self
                         .declaration
-                        .param_types
-                        .first()
+                        .value_ty(0)
                         .is_some_and(|param| crate::mir::addressed_operand(ty, param).is_some())
             });
         receiver_fits && argument_fits
@@ -1534,8 +1524,7 @@ mod tests {
             raises: false,
             error_ty: None,
             ref_params: vec![false, false],
-            param_writes: vec![false, false],
-            reference_binders: Vec::new(),
+            receiver_ref: None,
             availability: Vec::new(),
             enclosing: None,
             region_binders: Vec::new(),

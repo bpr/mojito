@@ -695,10 +695,12 @@ impl<'a> DefaultedCallee<'a> {
         }
     }
 
-    fn param_types(self) -> &'a [Ty] {
+    /// The value type of each regular parameter
+    /// ([`MirFunctionDeclaration::value_ty`]).
+    fn param_types(self) -> std::borrow::Cow<'a, [Ty]> {
         match self {
-            Self::Declared(declaration) => &declaration.param_types,
-            Self::Required(requirement) => &requirement.param_types,
+            Self::Declared(declaration) => std::borrow::Cow::Owned(declaration.value_types()),
+            Self::Required(requirement) => std::borrow::Cow::Borrowed(&requirement.param_types),
         }
     }
 
@@ -758,9 +760,6 @@ impl<'a> DefaultedCallee<'a> {
         }
     }
 
-    /// Whether the parameter at `slot` writes through its argument's place
-    /// ([`MirFunctionDeclaration::param_writes`]); a requirement's
-    /// reference parameter takes no default.
     /// Whether the parameter at `slot` takes its argument's storage, the
     /// value of type `ty` at the call ([`by_address_parameter`]).
     fn by_address(self, slot: usize, ty: &Ty, declarations: &MirDeclarations) -> bool {

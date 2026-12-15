@@ -721,7 +721,7 @@ impl Decoder {
         let fields = self.record(value, "decl").ok()?;
         let lowered_name = self.req(value, fields, "lowered_name", Self::symbol)?;
         let param_names = self.req(value, fields, "param_names", |d, v| Some(d.strings(v)))?;
-        let param_types = self.req(value, fields, "param_types", |d, v| Some(d.types(v)))?;
+        let mut param_types = self.req(value, fields, "param_types", |d, v| Some(d.types(v)))?;
         let defaults = self.req(value, fields, "defaults", |d, v| {
             Some(d.list(v).map_or_default(|values| {
                 values
@@ -768,7 +768,24 @@ impl Decoder {
             Some(d.option_ty(Some(v)))
         })?;
         let ref_params = self.req(value, fields, "ref_params", |d, v| Some(d.bools(v)))?;
-        let param_writes = self.req(value, fields, "param_writes", |d, v| Some(d.bools(v)))?;
+        // Before 1.286 a `ref` argument's type is its referent, beside a
+        // mask of the arguments that write and the origin binder each
+        // `ref` clause names; since, the argument's `!lit.ref` type holds
+        // both, and so does the `receiver_ref` of a `ref` receiver.
+        let legacy_ref_masks = self.minor < 286;
+        let param_writes = if legacy_ref_masks {
+            self.req(value, fields, "param_writes", |d, v| Some(d.bools(v)))?
+        } else {
+            Vec::new()
+        };
+        let receiver_ref = self
+            .field(fields, "receiver_ref")
+            .ok()
+            .and_then(|value| self.ty(value))
+            .and_then(|ty| match ty.kind() {
+                mojito_types::types::TyKind::Ref(reference) => Some(reference.clone()),
+                _ => None,
+            });
         // Schema 1.9 carries a member's `where` clauses; an older artifact
         // has none.
         let availability = self
@@ -790,9 +807,10 @@ impl Decoder {
             .ok()
             .and_then(|value| self.inline_level(value))
             .unwrap_or_default();
-        // Schema 1.248 names the origin binder a `ref` parameter's clause
-        // makes its handle as mutable as; an older artifact names none.
-        let reference_binders = self
+        // Schema 1.248 to 1.285 names the origin binder a `ref` parameter's
+        // clause makes its handle as mutable as; an older artifact names
+        // none.
+        let reference_binders: Vec<Option<mojito_types::origin::OriginParamId>> = self
             .field(fields, "reference_binders")
             .ok()
             .and_then(|value| self.list(value).ok())
@@ -827,8 +845,10 @@ impl Decoder {
             ("required", required.len()),
             ("param_conventions", param_conventions.len()),
             ("ref_params", ref_params.len()),
-            ("param_writes", param_writes.len()),
-        ] {
+        ]
+        .into_iter()
+        .chain(legacy_ref_masks.then_some(("param_writes", param_writes.len())))
+        {
             if length != param_names.len() {
                 self.error(
                     value.span,
@@ -865,15 +885,65 @@ impl Decoder {
                 "raises",
                 "error_type",
                 "ref_params",
-                "param_writes",
                 "availability",
                 "enclosing",
                 "region_binders",
                 "inline",
                 "synthesized",
-                "reference_binders",
-            ],
+            ]
+            .into_iter()
+            .chain(
+                if legacy_ref_masks {
+                    ["param_writes", "reference_binders"].as_slice()
+                } else {
+                    ["receiver_ref"].as_slice()
+                }
+                .iter()
+                .copied(),
+            )
+            .collect::<Vec<_>>(),
         );
+        let receiver = usize::from(has_receiver);
+        let legacy_reference = |slot: usize, referent: &Ty, writes: bool| {
+            let binder = reference_binders.get(slot).copied().flatten();
+            let (origin, mutability) = match binder {
+                Some(id) => (
+                    Origin::Param(id),
+                    ParamDecl::origin_mutability(&param_decls, id)?,
+                ),
+                None if writes => (
+                    Origin::Untracked { mutable: true },
+                    mojito_types::origin::Mutability::Mutable,
+                ),
+                None => return None,
+            };
+            Some(mojito_types::origin::RefTy {
+                referent: referent.clone(),
+                origin,
+                mutability,
+                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+            })
+        };
+        let receiver_ref = if legacy_ref_masks {
+            (has_receiver && receiver_convention == Some(ArgConvention::Ref))
+                .then(|| legacy_reference(0, &Ty::self_type(), false))
+                .flatten()
+        } else {
+            receiver_ref
+        };
+        if legacy_ref_masks {
+            for (index, ty) in param_types.iter_mut().enumerate() {
+                if param_conventions.get(index).copied().flatten() == Some(ArgConvention::Ref)
+                    && let Some(reference) = legacy_reference(
+                        receiver + index,
+                        ty,
+                        param_writes.get(index).copied().unwrap_or_default(),
+                    )
+                {
+                    *ty = Ty::lit_ref(reference);
+                }
+            }
+        }
         Some(MirFunctionDeclaration {
             lowered_name,
             param_names,
@@ -897,8 +967,7 @@ impl Decoder {
             raises,
             error_ty,
             ref_params,
-            param_writes,
-            reference_binders,
+            receiver_ref,
             availability,
             enclosing,
             region_binders,

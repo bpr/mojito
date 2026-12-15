@@ -3090,6 +3090,7 @@ impl<'a> Specializer<'a> {
         owner: &str,
         declaration: &mut MirFunctionDeclaration,
     ) -> Result<(), MonoError> {
+        let value_types = declaration.value_types();
         for (index, default) in declaration.defaults.iter_mut().enumerate() {
             let Some(CheckedConst::Construct { target, arg, .. }) = default else {
                 continue;
@@ -3100,7 +3101,7 @@ impl<'a> Specializer<'a> {
             if !self.functions.contains_key(target.as_str()) {
                 continue;
             }
-            let Some(param_ty) = declaration.param_types.get(index) else {
+            let Some(param_ty) = value_types.get(index) else {
                 continue;
             };
             let Some((struct_name, arguments)) = param_ty.kind().as_non_simd_struct() else {

@@ -28,7 +28,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance};
-use mojito_types::origin::{CallableEnvironment, OriginParamId};
+use mojito_types::origin::CallableEnvironment;
 use mojito_types::param_expr::ParamContext;
 use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
@@ -60,11 +60,10 @@ pub fn import_declaration(
         declaration.required.len(),
         declaration.param_conventions.len(),
         declaration.ref_params.len(),
-        declaration.param_writes.len(),
     ];
-    if lengths != [count; 6] {
+    if lengths != [count; 5] {
         return input_err_noloc!(
-            "declaration `{}` holds one name, default, `required` flag, convention, `ref` flag, and write flag per parameter",
+            "declaration `{}` holds one name, default, `required` flag, convention, and `ref` flag per parameter",
             declaration.lowered_name
         );
     }
@@ -122,8 +121,21 @@ pub fn import_declaration(
         ref_return: None,
         transfers: TransferSet::default(),
     };
+    if declaration.receiver_ref.is_some()
+        && declaration.receiver_convention != Some(mojito_ast::ast::ArgConvention::Ref)
+    {
+        return input_err_noloc!(
+            "declaration `{}` types a receiver that is not a `ref` as a `!lit.ref`",
+            declaration.lowered_name
+        );
+    }
     if declaration.has_receiver {
-        func.params.push(Ty::new(TyKind::SelfType));
+        func.params.push(
+            declaration
+                .receiver_ref
+                .clone()
+                .map_or_else(|| Ty::new(TyKind::SelfType), Ty::lit_ref),
+        );
         func.names.push(RECEIVER.to_string());
         func.required.push(true);
         func.conventions.push(declaration.receiver_convention);
@@ -190,12 +202,6 @@ pub fn import_declaration(
         method: declaration.has_receiver,
         synthesized: declaration.provenance == FunctionProvenance::Synthesized,
         kw_variadic_index: optional_number(declaration.kw_variadic_index)?,
-        param_writes: declaration.param_writes.clone(),
-        reference_binders: declaration
-            .reference_binders
-            .iter()
-            .map(|binder| binder.map_or(OptionalNumber::Absent, |id| OptionalNumber::Some(id.0)))
-            .collect(),
         enclosing: declaration
             .enclosing
             .clone()
@@ -306,10 +312,15 @@ pub fn export_declaration(
         );
     }
     let mut receiver_convention = None;
+    let mut receiver_ref = None;
     if extra.method {
         let is_receiver = func
             .params
             .first()
+            .map(|ty| match ty.kind() {
+                TyKind::Ref(reference) => &reference.referent,
+                _ => ty,
+            })
             .is_some_and(|ty| matches!(ty.kind(), TyKind::SelfType))
             && func.names.first().is_some_and(|name| name == RECEIVER)
             && func.required.first() == Some(&true)
@@ -320,7 +331,9 @@ pub fn export_declaration(
                 signature.symbol
             );
         }
-        func.params.remove(0);
+        if let TyKind::Ref(reference) = func.params.remove(0).kind() {
+            receiver_ref = Some(reference.clone());
+        }
         func.names.remove(0);
         func.required.remove(0);
         defaults.remove(0);
@@ -360,15 +373,7 @@ pub fn export_declaration(
         raises: func.raises,
         error_ty: func.error,
         ref_params: Vec::new(),
-        param_writes: extra.param_writes.clone(),
-        reference_binders: extra
-            .reference_binders
-            .iter()
-            .map(|binder| match binder {
-                OptionalNumber::Some(id) => Some(OriginParamId(*id)),
-                OptionalNumber::Absent => None,
-            })
-            .collect(),
+        receiver_ref,
         availability,
         enclosing: match &extra.enclosing {
             OptionalName::Some(name) => Some(name.clone()),

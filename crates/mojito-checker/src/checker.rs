@@ -3561,32 +3561,6 @@ impl MethodSig {
         ParamDecl::argument_view(&self.declared)
     }
 
-    /// The origin binder each runtime parameter's `ref` clause makes its
-    /// handle as mutable as, the receiver first: one the method declares
-    /// ([`mojito_types::origin::RefSig::mut_binder_origin`]) or the
-    /// enclosing struct's (`ref[Self.origin] to`) under a `mut=` binder,
-    /// as the body types the binding
-    /// ([`Checker::register_reference_binder`]).
-    fn handle_binders(
-        &self,
-    ) -> impl Iterator<Item = Option<mojito_types::origin::OriginParamId>> + '_ {
-        let own = |signature: Option<&mojito_types::origin::RefSig>| {
-            signature.and_then(mojito_types::origin::RefSig::mut_binder_origin)
-        };
-        let receiver = self.has_self.then(|| own(self.self_ref.as_ref()));
-        let regular = self
-            .ref_params
-            .iter()
-            .enumerate()
-            .map(move |(index, signature)| {
-                own(signature.as_ref()).or_else(|| match self.origin_binders.get(index) {
-                    Some(Some((id, mojito_types::origin::Mutability::Param(_)))) => Some(*id),
-                    _ => None,
-                })
-            });
-        receiver.into_iter().chain(regular)
-    }
-
     fn intrinsic(params: Vec<Ty>, ret: Ty) -> Self {
         let len = params.len();
         Self {

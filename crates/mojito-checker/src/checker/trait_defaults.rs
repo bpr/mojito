@@ -802,15 +802,22 @@ impl Checker {
         self.declaration_types
             .borrow_mut()
             .insert(return_site.clone(), sig.ret.clone());
+        let self_ty = Ty::self_type();
+        let ref_arguments = super::origins::ref_argument_types(
+            sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
+            &sig.ref_params,
+            &sig.origin_binders,
+            &sig.params,
+            &sig.declared,
+        )?;
         self.declaration_effects.borrow_mut().insert(
             return_site,
             DeclarationEffect {
                 raises: sig.raises,
                 error: sig.raises.then(|| sig.error.clone()).flatten(),
                 returns_reference: sig.ref_return.is_some(),
-                param_writes: DeclarationEffect::param_writes(&sig.conventions, &sig.ref_params),
                 availability: sig.availability.clone(),
-                reference_binders: DeclarationEffect::reference_binders(sig.handle_binders()),
+                ref_arguments: DeclarationEffect::ref_arguments(ref_arguments),
             },
         );
         let info = self.structs.get_mut(name).ok_or_else(|| {
@@ -891,7 +898,7 @@ impl Checker {
         self.pop_param_scope();
         let (all_types, mut sig) = signature?;
         sig.overload = mojito_symbol::symbol::overload_qualifier(symbol).map(str::to_string);
-        self.record_method_sites((module, trait_name, index), &all_types, &sig);
+        self.record_method_sites((module, trait_name, index), &all_types, &sig)?;
         if symbol != format!("{trait_name}.{}", m.name) {
             self.declaration_symbols.borrow_mut().insert(
                 mojito_checked::checked::GenericSite::Method {

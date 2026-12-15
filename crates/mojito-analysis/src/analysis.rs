@@ -148,12 +148,12 @@ pub fn check_ownership_program(prog: &MirProgram) -> Result<(), OwnershipError> 
 /// A call carries no conventions of its own: as upstream reads an
 /// operand's convention off its callee's type, a retained place is an
 /// exclusive write only where the callee's declaration says the parameter
-/// it binds writes through it (`param_writes`: `mut`, or `ref` under a
-/// statically mutable origin); a place lent to any other slot — a read
-/// convention, or an immutable, parametric, or bare `ref` (a borrowing-view
-/// constructor, `Named`) — is a shared read. A callee without a declaration
-/// falls back to its function's `ref_params` mask (receiver at slot zero),
-/// and an unknown callee's access is unclassified
+/// it binds writes through it (`FunctionDeclaration::writes`: `mut`, or a
+/// `ref` whose `!lit.ref` type is mutable); a place lent to any other slot
+/// — a read convention, or an immutable, parametric, or bare `ref` (a
+/// borrowing-view constructor, `Named`) — is a shared read. A callee
+/// without a declaration falls back to its function's `ref_params` mask
+/// (receiver at slot zero), and an unknown callee's access is unclassified
 /// (`LoanAccess::Unclassified`). A construction calls its `__init__`, whose
 /// declaration it names. `ref_params` and `declarations` cover the
 /// program's own functions and declarations; a name they miss is looked up
@@ -187,9 +187,7 @@ impl CalleeRefParams<'_> {
                 return convention_access(declaration.variadic_convention);
             }
             return match declaration.call_layout().slot(argument) {
-                Some(LayoutSlot::Regular(slot)) => {
-                    writes_access(declaration.param_writes.get(slot).copied())
-                }
+                Some(LayoutSlot::Regular(slot)) => writes_access(Some(declaration.writes(slot))),
                 Some(LayoutSlot::Variadic) => convention_access(declaration.variadic_convention),
                 Some(LayoutSlot::KwVariadic) => {
                     convention_access(declaration.kw_variadic_convention)

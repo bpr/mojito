@@ -641,7 +641,7 @@ impl Checker {
         };
         let mut roots = Vec::new();
         for expression in reference.into_iter().flatten() {
-            origin_roots(expression, self, &mut roots);
+            clause_roots(expression, params, self, &mut roots);
         }
         result_origin_roots(annotation, self, &mut roots);
         for root in roots {
@@ -1288,6 +1288,20 @@ fn result_origin_roots<'a>(
 /// The `origin_of(...)` place roots of one origin expression, under its
 /// mutability casts and interior projections.
 fn origin_roots<'a>(expression: &'a Expr, values: &dyn OriginDecls, roots: &mut Vec<&'a str>) {
+    let expression = origin_operand(expression, values);
+    if let ExprKind::Call { name, args, .. } = &expression.kind
+        && name == "origin_of"
+    {
+        roots.extend(
+            args.iter()
+                .filter_map(|argument| place_path(argument).map(|(root, _)| root)),
+        );
+    }
+}
+
+/// An origin expression under its mutability casts, conversions, and
+/// interior projections.
+fn origin_operand<'a>(expression: &'a Expr, values: &dyn OriginDecls) -> &'a Expr {
     let mut expression = expression;
     loop {
         if let Some(operand) = conversion_operand(expression) {
@@ -1299,16 +1313,37 @@ fn origin_roots<'a>(expression: &'a Expr, values: &dyn OriginDecls, roots: &mut 
         } else if let Some(application) = values.application(expression) {
             expression = application.operand;
         } else {
-            break;
+            return expression;
         }
     }
-    if let ExprKind::Call { name, args, .. } = &expression.kind
-        && name == "origin_of"
-    {
-        roots.extend(
-            args.iter()
-                .filter_map(|argument| place_path(argument).map(|(root, _)| root)),
-        );
+}
+
+/// The place roots one `ref [...]` clause operand names: its
+/// `origin_of(...)` places, or the place it names bare (`ref [x]`,
+/// `ref [self.f]`), as upstream reads a bare place as that place's origin.
+/// An operand naming a declared origin value or binder (`o`, `Self.o`) or
+/// a pack's origin (`args.origin`) names no place.
+fn clause_roots<'a>(
+    expression: &'a Expr,
+    params: &[FnParam],
+    values: &dyn OriginDecls,
+    roots: &mut Vec<&'a str>,
+) {
+    let operand = origin_operand(expression, values);
+    let names_origin = matches!(
+        &operand.kind,
+        ExprKind::Member { object, .. }
+            if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
+    ) || params
+        .iter()
+        .any(|param| names_pack_origin(operand, &param.name));
+    match &operand.kind {
+        ExprKind::Identifier(_) | ExprKind::Member { .. } | ExprKind::Index { .. }
+            if !names_origin && values.value(operand).is_none() =>
+        {
+            roots.extend(place_path(operand).map(|(root, _)| root));
+        }
+        _ => origin_roots(expression, values, roots),
     }
 }
 
@@ -1379,5 +1414,183 @@ fn sig_origin_has_parametric_tag(origin: &mojito_types::origin::SigOrigin) -> bo
         }
         SigOrigin::Union(members) => members.iter().any(sig_origin_has_parametric_tag),
         _ => false,
+    }
+}
+
+/// The `!lit.ref` type of each `ref` argument a declaration declares, as
+/// upstream types it: the receiver's first when `receiver` is given (its
+/// contract and type), then each regular argument's of `regular`,
+/// `referents` typing them. An argument whose clause names an enclosing
+/// struct's origin binder (`ref [Self.origin] list`, `binders`) is typed
+/// over that binder; any other clause's origin is the binder or origin it
+/// names, an argument it names that argument's own origin, and its
+/// mutability the clause's, a binder's `mut=` read from `decls`. `None`
+/// for every other convention.
+pub(in crate::checker) fn ref_argument_types(
+    receiver: Option<(Option<&mojito_types::origin::RefSig>, &Ty)>,
+    regular: &[Option<mojito_types::origin::RefSig>],
+    binders: &[Option<(
+        mojito_types::origin::OriginParamId,
+        mojito_types::origin::Mutability,
+    )>],
+    referents: &[Ty],
+    decls: &[ParamDecl],
+) -> Result<Vec<Option<mojito_types::origin::RefTy>>, TypeError> {
+    let scope = RefArgumentScope {
+        receiver: receiver.and_then(|(signature, _)| signature),
+        regular,
+        binders,
+    };
+    let lower = |signature: &mojito_types::origin::RefSig,
+                 referent: &Ty,
+                 binder: Option<&(
+        mojito_types::origin::OriginParamId,
+        mojito_types::origin::Mutability,
+    )>| {
+        let (origin, mutability) = if let Some((id, mutability)) = binder {
+            (mojito_types::origin::Origin::Param(*id), mutability.clone())
+        } else {
+            let origin = scope.origin(&signature.origin, 0)?;
+            let mutability = ref_argument_mutability(signature, &origin, decls)?;
+            (origin, mutability)
+        };
+        Ok(mojito_types::origin::RefTy {
+            referent: referent.clone(),
+            origin,
+            mutability,
+            address_space: signature.address_space.clone(),
+        })
+    };
+    receiver
+        .map(|(signature, ty)| {
+            signature
+                .map(|signature| lower(signature, ty, None))
+                .transpose()
+        })
+        .into_iter()
+        .chain(
+            regular
+                .iter()
+                .zip(referents)
+                .enumerate()
+                .map(|(index, (signature, referent))| {
+                    signature
+                        .as_ref()
+                        .map(|signature| {
+                            lower(
+                                signature,
+                                referent,
+                                binders.get(index).and_then(Option::as_ref),
+                            )
+                        })
+                        .transpose()
+                }),
+        )
+        .collect()
+}
+
+/// The `ref` contracts a declaration's clauses name one another through
+/// ([`ref_argument_types`]).
+struct RefArgumentScope<'s> {
+    receiver: Option<&'s mojito_types::origin::RefSig>,
+    regular: &'s [Option<mojito_types::origin::RefSig>],
+    binders: &'s [Option<(
+        mojito_types::origin::OriginParamId,
+        mojito_types::origin::Mutability,
+    )>],
+}
+
+impl RefArgumentScope<'_> {
+    /// The origin a clause origin `origin` names in the declaration's
+    /// binder scope.
+    fn origin(
+        &self,
+        origin: &mojito_types::origin::SigOrigin,
+        depth: usize,
+    ) -> Result<mojito_types::origin::Origin, TypeError> {
+        use mojito_types::origin::{Origin, SigOrigin};
+        // Upstream names a by-address argument's implicit origin
+        // (`#lit.implicit.origin.ref`), which no declaration in the corpus
+        // or the library spells.
+        let named = |signature: Option<&mojito_types::origin::RefSig>| {
+            let signature = signature
+                .filter(|_| depth <= self.regular.len())
+                .ok_or_else(|| {
+                    TypeError::Unsupported(
+                        "a 'ref' argument's origin naming an argument that is not itself a 'ref' (an implicit origin); name an origin parameter both share instead".to_string(),
+                    )
+                })?;
+            self.origin(&signature.origin, depth + 1)
+        };
+        Ok(match origin {
+            SigOrigin::Bound(origin) => origin.clone(),
+            SigOrigin::Static => Origin::Static,
+            SigOrigin::Untracked { mutable } => Origin::Untracked { mutable: *mutable },
+            SigOrigin::UnsafeAny { mutable } => Origin::UnsafeAny { mutable: *mutable },
+            SigOrigin::Projected(base, path) => {
+                Origin::Projected(Box::new(self.origin(base, depth)?), path.clone())
+            }
+            SigOrigin::Union(members) => Origin::union(
+                members
+                    .iter()
+                    .map(|member| self.origin(member, depth))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            SigOrigin::Param(index) => match self.binders.get(*index).and_then(Option::as_ref) {
+                Some((id, _)) => Origin::Param(*id),
+                None => named(self.regular.get(*index).and_then(Option::as_ref))?,
+            },
+            SigOrigin::Self_ => named(self.receiver)?,
+            SigOrigin::Infer | SigOrigin::Carried(_) => {
+                return Err(TypeError::InvariantViolation(format!(
+                    "a declaration's 'ref' argument names no origin ({origin:?})"
+                )));
+            }
+        })
+    }
+}
+
+/// The mutability a `ref` argument's clause `signature` gives its handle,
+/// its `origin` lowered: a fixed one, else the one its origin decides
+/// ([`origin_mutability`]).
+fn ref_argument_mutability(
+    signature: &mojito_types::origin::RefSig,
+    origin: &mojito_types::origin::Origin,
+    decls: &[ParamDecl],
+) -> Result<mojito_types::origin::Mutability, TypeError> {
+    use mojito_types::origin::{Mutability, SigMutability};
+    match &signature.mutability {
+        SigMutability::Immutable => Ok(Mutability::Immutable),
+        SigMutability::Mutable => Ok(Mutability::Mutable),
+        SigMutability::BoolParam(_) | SigMutability::Infer => origin_mutability(origin, decls)
+            .ok_or_else(|| {
+                TypeError::InvariantViolation(format!(
+                    "a 'ref' argument's origin {origin:?} decides no mutability"
+                ))
+            }),
+    }
+}
+
+/// The mutability `origin` decides: an origin binder's `mut=` among
+/// `decls`, a projection's base's, a union's when its members agree, and
+/// a static or untracked origin's own.
+fn origin_mutability(
+    origin: &mojito_types::origin::Origin,
+    decls: &[ParamDecl],
+) -> Option<mojito_types::origin::Mutability> {
+    use mojito_types::origin::{Mutability, Origin};
+    match origin {
+        Origin::Param(id) => ParamDecl::origin_mutability(decls, *id),
+        Origin::Projected(base, _) => origin_mutability(base, decls),
+        Origin::Union(members) => {
+            let mut members = members
+                .iter()
+                .map(|member| origin_mutability(member, decls));
+            let first = members.next()??;
+            members
+                .all(|member| member.as_ref() == Some(&first))
+                .then_some(first)
+        }
+        other => other.static_mutability().map(Mutability::of),
     }
 }

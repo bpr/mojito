@@ -1562,7 +1562,7 @@ fn method_projection_differs(
         ("receiver", sig.has_self == declaration.has_receiver),
         (
             "parameter types",
-            same_bytes(&sig.params, &declaration.param_types),
+            same_bytes(&sig.params, &declaration.value_types()),
         ),
         ("parameter names", sig.names == declaration.param_names),
         ("required", sig.required == declaration.required),
@@ -1714,7 +1714,7 @@ impl MethodResidue {
                 .to_vec(),
             availability: declaration.availability.clone(),
             has_self: declaration.has_receiver,
-            params: declaration.param_types.clone(),
+            params: declaration.value_types(),
             names: declaration.param_names.clone(),
             required: declaration.required.clone(),
             defaults: declaration
@@ -1805,7 +1805,7 @@ impl ProjectedBinding {
                     .unwrap_or_default(),
             )
         });
-        let params = declaration.param_types.clone();
+        let params = declaration.value_types();
         let names = declaration.param_names.clone();
         let ret = declaration.ret_ty.clone();
         let required = declaration.required.clone();
@@ -2071,8 +2071,7 @@ mod tests {
             raises: false,
             error_ty: None,
             ref_params: Vec::new(),
-            param_writes: Vec::new(),
-            reference_binders: Vec::new(),
+            receiver_ref: None,
             availability: Vec::new(),
             enclosing: None,
             region_binders: Vec::new(),

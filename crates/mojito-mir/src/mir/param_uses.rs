@@ -1597,7 +1597,7 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
     /// ([`crate::mir::fill_omitted_arguments`]).
     fn signature(&mut self, declaration: &MirFunctionDeclaration) {
         for ty in declaration
-            .param_types
+            .value_types()
             .iter()
             .chain(&declaration.variadic)
             .chain(&declaration.kw_variadic)

@@ -472,7 +472,7 @@ impl Checker {
                 // trait's member.
                 if m.default_body.is_none() {
                     let module = module.map(str::to_string);
-                    self.record_method_sites((module.as_ref(), name, index), &all_types, &sig);
+                    self.record_method_sites((module.as_ref(), name, index), &all_types, &sig)?;
                     if member != format!("{name}.{}", m.name) {
                         self.declaration_symbols.borrow_mut().insert(
                             mojito_checked::checked::GenericSite::Method {
@@ -1702,7 +1702,7 @@ impl Checker {
             (declaration.module.as_ref(), name, method_index),
             &all_types,
             &sig,
-        );
+        )?;
         let overloads = self
             .declared_methods_mut(name)?
             .entry(method_name.to_string())
@@ -1737,7 +1737,7 @@ impl Checker {
         (module, name, method_index): (Option<&String>, &str, usize),
         all_types: &[Ty],
         sig: &MethodSig,
-    ) {
+    ) -> Result<(), TypeError> {
         use mojito_checked::checked::{AnnotationSite, DeclarationEffect, GenericSite};
         self.generic_parameters.borrow_mut().insert(
             GenericSite::Method {
@@ -1777,17 +1777,25 @@ impl Checker {
                 receiver.clone(),
             );
         }
+        let self_ty = Ty::self_type();
+        let ref_arguments = super::origins::ref_argument_types(
+            sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
+            &sig.ref_params,
+            &sig.origin_binders,
+            &sig.params,
+            &sig.declared,
+        )?;
         self.declaration_effects.borrow_mut().insert(
             result,
             DeclarationEffect {
                 raises: sig.raises,
                 error: sig.raises.then(|| sig.error.clone()).flatten(),
                 returns_reference: sig.ref_return.is_some(),
-                param_writes: DeclarationEffect::param_writes(&sig.conventions, &sig.ref_params),
                 availability: sig.availability.clone(),
-                reference_binders: DeclarationEffect::reference_binders(sig.handle_binders()),
+                ref_arguments: DeclarationEffect::ref_arguments(ref_arguments),
             },
         );
+        Ok(())
     }
 
     /// Method `m`'s parameter types and signature, the `method_index`-th of

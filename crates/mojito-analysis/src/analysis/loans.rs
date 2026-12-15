@@ -687,8 +687,8 @@ pub(super) const fn convention_access(
     }
 }
 
-/// The access a retained place at a slot whose `param_writes` entry is
-/// `writes` performs; a slot the declaration does not list is unclassified.
+/// The access a retained place at a slot the declaration says `writes`
+/// (`FunctionDeclaration::writes`) performs; a slot the declaration does not list is unclassified.
 pub(super) const fn writes_access(writes: Option<bool>) -> LoanAccess {
     match writes {
         Some(false) => LoanAccess::Read,

@@ -177,7 +177,7 @@ pub fn by_address_parameter(
     by_address(
         declaration.param_conventions.get(parameter).copied()?,
         declaration.ref_params.get(parameter).copied()?,
-        declaration.param_types.get(parameter)?,
+        declaration.value_ty(parameter)?,
         declarations,
     )
 }
@@ -1037,7 +1037,7 @@ impl<'a> Contract<'a> {
     /// requirement spells it over `Self`.
     fn parameter_ty(self, parameter: usize) -> Option<&'a Ty> {
         match self {
-            Self::Declared(declaration) => declaration.param_types.get(parameter),
+            Self::Declared(declaration) => declaration.value_ty(parameter),
             Self::Required(requirement) => requirement.param_types.get(parameter),
             Self::Signature(signature) => signature.params.get(parameter),
         }
@@ -2350,7 +2350,7 @@ fn by_value_parameter<'d>(
         .copied()
         .unwrap_or(true)
         && by_address_parameter(declaration, declarations, parameter).is_none())
-    .then(|| declaration.param_types.get(parameter))
+    .then(|| declaration.value_ty(parameter))
     .flatten()
 }
 

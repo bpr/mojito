@@ -230,8 +230,7 @@ mod tests {
             raises: false,
             error_ty: None,
             ref_params: vec![false; count],
-            param_writes: vec![false; count],
-            reference_binders: Vec::new(),
+            receiver_ref: None,
             availability: Vec::new(),
             enclosing: None,
             region_binders: Vec::new(),
@@ -272,7 +271,6 @@ mod tests {
         g.has_receiver = true;
         g.receiver_convention = Some(ArgConvention::Mut);
         g.param_conventions[0] = Some(ArgConvention::Var);
-        g.param_writes[0] = true;
         g.variadic = Some(Ty::int());
         g.variadic_convention = Some(ArgConvention::Var);
         g.keyword_only = Some(1);

@@ -878,10 +878,6 @@ fn widen(declaration: &mut MirFunctionDeclaration, added: &[(u32, Ty)]) {
         declaration.required.push(true);
         declaration.param_conventions.push(None);
         declaration.ref_params.push(false);
-        declaration.param_writes.push(false);
-        if !declaration.reference_binders.is_empty() {
-            declaration.reference_binders.push(None);
-        }
     }
 }
 

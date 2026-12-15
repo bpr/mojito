@@ -7237,11 +7237,8 @@ fn nested_call_by_name_passes_its_closure_storage() {
             .unwrap_or_else(|| panic!("declaration {name}"))
     };
     assert_eq!(declaration("outer$cap$__storage.cap").ref_params, [false]);
-    assert_eq!(declaration("outer$cap$__storage.cap").param_writes, [false]);
-    assert_eq!(
-        declaration("outer$bump$__storage.bump").param_writes,
-        [false]
-    );
+    assert!(!declaration("outer$cap$__storage.cap").writes(0));
+    assert!(!declaration("outer$bump$__storage.bump").writes(0));
     for storage in ["outer$cap$__storage", "outer$bump$__storage"] {
         assert!(
             mir.declarations

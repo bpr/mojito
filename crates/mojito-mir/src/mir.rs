@@ -29,7 +29,6 @@ use mojito_checked::checked::{
     CheckedStmtId, CheckedStmtOp, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::LoopIndex;
-use mojito_checked::declaration::reference_handle_mutability;
 pub use mojito_checked::declaration::{
     FunctionDeclaration as MirFunctionDeclaration, SlotParameter,
     StructDeclaration as MirStructDeclaration, StructMember as MirStructMember, TraitDeclaration,
@@ -2135,8 +2134,7 @@ fn lower_synthesized_member(
         raises: false,
         error_ty: None,
         ref_params: vec![false; usize::from(source_param)],
-        param_writes: vec![member == SynthesizedMember::Move; usize::from(source_param)],
-        reference_binders: Vec::new(),
+        receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -2197,13 +2195,9 @@ fn lower_fieldwise_constructor(
             })
         })
         .collect();
-    let conventions: Vec<Option<ArgConvention>> =
-        fields.iter().map(|field| field.convention).collect();
-    let param_writes = mojito_checked::checked::DeclarationEffect::param_writes(&conventions, &[]);
     lower_fieldwise_members(
         (&declaration.name, parameters, Some(loc)),
         &fields,
-        param_writes,
         functions,
         declarations,
     );
@@ -2219,12 +2213,12 @@ struct FieldwiseParameter<'a> {
 }
 
 /// Lower the fieldwise `__init__` of the struct `name` over its `fields`,
-/// [`lower_fieldwise_constructor`]'s body, each parameter writing its
-/// place as `param_writes` says.
+/// [`lower_fieldwise_constructor`]'s body. A `ref` parameter, as a
+/// closure storage's by-reference capture takes its `!lit.ref` field, is
+/// declared at the field's type.
 fn lower_fieldwise_members(
     (name, parameters, loc): (&str, &[ParamDecl], Option<&SourceSpan>),
     parameter_fields: &[FieldwiseParameter<'_>],
-    param_writes: Vec<bool>,
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
 ) {
@@ -2320,7 +2314,17 @@ fn lower_fieldwise_members(
             .iter()
             .map(|field| field.parameter.to_string())
             .collect(),
-        param_types: param_types.clone(),
+        param_types: fields
+            .iter()
+            .zip(&param_types)
+            .map(|((_, ty, convention), referent_ty)| {
+                if referent(ty, *convention).is_some() {
+                    ty.clone()
+                } else {
+                    referent_ty.clone()
+                }
+            })
+            .collect(),
         defaults: vec![None; arity],
         required: vec![true; arity],
         variadic: None,
@@ -2340,8 +2344,7 @@ fn lower_fieldwise_members(
         raises: false,
         error_ty: None,
         ref_params,
-        param_writes,
-        reference_binders: Vec::new(),
+        receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -2671,14 +2674,15 @@ fn lower_function(
         invariant_errors,
     );
     let effect = effect_or_record(signature, &format!("function '{name}'"), invariant_errors);
+    let ref_argument = |index: usize| effect.ref_arguments.get(index).cloned().flatten();
     let inferred: Vec<_> = caller_params
         .iter()
         .map(|p| {
-            let declared = regular
+            regular
                 .iter()
                 .position(|candidate| std::ptr::eq(*candidate, *p))
-                .and_then(|index| effect.reference_binders.get(index).copied().flatten());
-            reference_handle_mutability(p.convention, declared, &param_decls)
+                .and_then(ref_argument)
+                .map(|reference| reference.mutability)
         })
         .collect();
     let defaults = regular
@@ -2709,16 +2713,20 @@ fn lower_function(
         param_names: regular.iter().map(|p| p.name.clone()).collect(),
         param_types: regular
             .iter()
-            .map(|p| {
-                checked_or_record(
-                    signature.param(
-                        params
-                            .iter()
-                            .position(|candidate| std::ptr::eq(candidate, *p))
-                            .unwrap_or(params.len()),
+            .enumerate()
+            .map(|(index, p)| {
+                declared_argument_ty(
+                    checked_or_record(
+                        signature.param(
+                            params
+                                .iter()
+                                .position(|candidate| std::ptr::eq(candidate, *p))
+                                .unwrap_or(params.len()),
+                        ),
+                        &format!("parameter '{}' of function '{name}'", p.name),
+                        invariant_errors,
                     ),
-                    &format!("parameter '{}' of function '{name}'", p.name),
-                    invariant_errors,
+                    ref_argument(index),
                 )
             })
             .collect(),
@@ -2753,8 +2761,7 @@ fn lower_function(
         raises: effect.raises,
         error_ty: effect.error.clone(),
         ref_params: regular.iter().map(|p| is_ref(&p.convention)).collect(),
-        param_writes: effect.param_writes.clone(),
-        reference_binders: effect.reference_binders.clone(),
+        receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -2843,6 +2850,7 @@ fn lower_struct_member<P: DeclaredParam>(
         &format!("method '{source_mangled}'"),
         invariant_errors,
     );
+    let ref_argument = |index: usize| effect.ref_arguments.get(index).cloned().flatten();
     let mut param_decls = signature.parameters.clone();
     if mojito_symbol::symbol::is_initializer_member(method_name) {
         // A constructor's compile-time interface is the struct's
@@ -2860,14 +2868,6 @@ fn lower_struct_member<P: DeclaredParam>(
         param_decls = struct_decls.into_iter().chain(param_decls).collect();
     }
     let struct_declared = &structure.binders();
-    // The binders a `ref` parameter's clause may name: the method's own,
-    // then its struct's.
-    let binder_decls: Vec<ParamDecl> = signature
-        .parameters
-        .iter()
-        .chain(struct_declared.iter())
-        .cloned()
-        .collect();
     // `Self`'s binders: every struct parameter but an origin, each origin's
     // `mut=` binder among them, which a member's types and lifted
     // expressions read.
@@ -2907,16 +2907,20 @@ fn lower_struct_member<P: DeclaredParam>(
             .collect(),
         param_types: regular
             .iter()
-            .map(|param| {
-                checked_or_record(
-                    signature.param(
-                        m.params
-                            .iter()
-                            .position(|candidate| std::ptr::eq(candidate, *param))
-                            .unwrap_or(m.params.len()),
+            .enumerate()
+            .map(|(index, param)| {
+                declared_argument_ty(
+                    checked_or_record(
+                        signature.param(
+                            m.params
+                                .iter()
+                                .position(|candidate| std::ptr::eq(candidate, *param))
+                                .unwrap_or(m.params.len()),
+                        ),
+                        &format!("parameter '{}' of method '{source_mangled}'", param.name()),
+                        invariant_errors,
                     ),
-                    &format!("parameter '{}' of method '{source_mangled}'", param.name()),
-                    invariant_errors,
+                    ref_argument(usize::from(m.has_self) + index),
                 )
             })
             .collect(),
@@ -2954,8 +2958,7 @@ fn lower_struct_member<P: DeclaredParam>(
             .iter()
             .map(|param| is_ref(&param.convention()))
             .collect(),
-        param_writes: effect.param_writes.clone(),
-        reference_binders: effect.reference_binders.clone(),
+        receiver_ref: m.has_self.then(|| ref_argument(0)).flatten(),
         availability: effect.availability.clone(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -2969,14 +2972,10 @@ fn lower_struct_member<P: DeclaredParam>(
     let mut owned: Vec<bool> = Vec::new();
     let mut refp: Vec<bool> = Vec::new();
     let receiver = usize::from(m.has_self);
-    let declared_binder = |index: usize| effect.reference_binders.get(index).copied().flatten();
+    let handle = |index: usize| ref_argument(index).map(|reference| reference.mutability);
     let mut inferred = Vec::new();
     if m.has_self {
-        inferred.push(reference_handle_mutability(
-            m.self_convention,
-            declared_binder(0),
-            &binder_decls,
-        ));
+        inferred.push(handle(0));
         names.push("self".to_string());
         ptys.push(signature.receiver.clone().unwrap_or_else(|| {
             if structure.is_trait {
@@ -3016,11 +3015,10 @@ fn lower_struct_member<P: DeclaredParam>(
     owned.extend(caller_params().map(|(_, p)| is_owned(&p.convention())));
     refp.extend(caller_params().map(|(_, p)| is_ref(&p.convention())));
     inferred.extend(caller_params().map(|(_, p)| {
-        let declared = regular
+        regular
             .iter()
             .position(|candidate| std::ptr::eq(*candidate, p))
-            .and_then(|position| declared_binder(receiver + position));
-        reference_handle_mutability(p.convention(), declared, &binder_decls)
+            .and_then(|position| handle(receiver + position))
     }));
     lower_fn_nested(
         FunctionLowering {
@@ -3358,8 +3356,7 @@ fn lower_expression_thunk(
         raises: false,
         error_ty: None,
         ref_params: Vec::new(),
-        param_writes: Vec::new(),
-        reference_binders: Vec::new(),
+        receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -3802,6 +3799,19 @@ fn checked_or_record(ty: Option<&Ty>, description: &str, invariant_errors: &mut 
         invariant_errors.push(format!("missing checked type for {description}"));
         Ty::none()
     })
+}
+
+/// The type a declaration declares a runtime argument of checked type `ty`
+/// at: a `ref` argument's `!lit.ref` type `reference` over it, as upstream
+/// types the argument, every other one's `ty`.
+pub(crate) fn declared_argument_ty(ty: Ty, reference: Option<mojito_types::origin::RefTy>) -> Ty {
+    match reference {
+        Some(reference) => Ty::lit_ref(mojito_types::origin::RefTy {
+            referent: ty,
+            ..reference
+        }),
+        None => ty,
+    }
 }
 
 /// The checked effect `signature` holds for the declaration `description`;
