@@ -23,7 +23,6 @@ pub(super) struct FunctionLowering<'a> {
     /// The enclosing struct's binders, then the function's own.
     pub(super) enclosing_binders: EnclosingBinders,
     pub(super) owned_parameters: Vec<bool>,
-    pub(super) deinit_parameters: Vec<bool>,
     pub(super) reference_parameters: Vec<bool>,
     /// Per parameter, the receiver counted, the binder a `ref`
     /// parameter's handle is as mutable as: the origin binder its clause
@@ -65,7 +64,6 @@ pub(super) fn lower_fn_nested(
         parameter_types: param_types,
         enclosing_binders,
         owned_parameters: owned_params,
-        deinit_parameters: deinit_params,
         reference_parameters: ref_params,
         handle_binders,
         returns_reference,
@@ -123,17 +121,9 @@ pub(super) fn lower_fn_nested(
     thunks.inherit_callables(&registry);
     thunks.lower(checked, overloads, out, declarations, invariant_errors);
     f.n_params = param_types.len();
-    for (slot, ty) in param_types.iter().enumerate() {
-        f.var_tys.entry(slot as VarId).or_insert_with(|| ty.clone());
+    for (slot, ty) in param_types.into_iter().enumerate() {
+        f.var_tys.entry(slot as VarId).or_insert(ty);
     }
-    f.param_types = param_types;
-    f.owned_params = owned_params;
-    f.deinit_params = deinit_params;
-    f.ref_params = ref_params;
-    f.returns_reference = returns_reference;
-    f.ret_ty = Some(ret_ty);
-    f.raises = raises;
-    f.error_ty = error_ty;
     if let Some(result) = named_result {
         materialize_named_result_return(&mut f, result);
     }
@@ -1334,9 +1324,9 @@ fn lower_storage_call_witness(
     let n_params = param_types.len();
     let error_slot = method.raises.then_some(error_slot);
     let mut var_tys: HashMap<VarId, Ty> = param_types
-        .iter()
+        .into_iter()
         .enumerate()
-        .map(|(var, ty)| (var as VarId, ty.clone()))
+        .map(|(var, ty)| (var as VarId, ty))
         .collect();
     var_tys.extend(error_slot.map(|slot| (slot, error_ty)));
     functions.push((
@@ -1353,24 +1343,8 @@ fn lower_storage_call_witness(
                 .chain(error_slot.map(|_| "$error".to_string()))
                 .collect(),
             n_params,
-            owned_params: std::iter::once(false)
-                .chain(
-                    parameters
-                        .iter()
-                        .map(|(.., convention)| is_owned(convention)),
-                )
-                .collect(),
-            deinit_params: vec![false; n_params],
-            ref_params: std::iter::once(false)
-                .chain(parameters.iter().map(|(.., convention)| is_ref(convention)))
-                .collect(),
-            returns_reference: method.returns_reference,
             var_tys,
-            param_types,
             reg_types,
-            ret_ty: Some(method.ret_ty.clone()),
-            raises: method.raises,
-            error_ty: method.error_ty.clone(),
             error_slot: error_slot.map(ErrorSlot::Var),
             ..MirFunction::default()
         },
@@ -1512,13 +1486,6 @@ fn lower_nested_node(
         caller_params
             .iter()
             .map(|(_, parameter)| is_owned(&parameter.convention)),
-    );
-    // Captures are borrowed, never `deinit` sources.
-    let mut deinit2: Vec<bool> = vec![false; leading];
-    deinit2.extend(
-        caller_params
-            .iter()
-            .map(|(_, parameter)| is_deinit(&parameter.convention)),
     );
     // A capture without storage is `mut` (its final value is written back
     // to the enclosing variable); a storage is read.
@@ -1710,22 +1677,8 @@ fn lower_nested_node(
     thunks.inherit_callables(&registry);
     thunks.lower(checked, overloads, out, declarations, invariant_errors);
     nf.n_params = ptys.len();
-    for (slot, ty) in ptys.iter().enumerate() {
-        nf.var_tys
-            .entry(slot as VarId)
-            .or_insert_with(|| ty.clone());
-    }
-    nf.param_types = ptys;
-    nf.owned_params = owned2;
-    nf.deinit_params = deinit2;
-    nf.ref_params = refp2;
-    nf.returns_reference = effect.returns_reference;
-    // The nested `def` was checked as an ordinary declaration, so its
-    // return and raising contract are recorded checked facts.
-    nf.ret_ty.clone_from(&signature.result);
-    if let Some(effect) = &signature.effect {
-        nf.raises = effect.raises;
-        nf.error_ty.clone_from(&effect.error);
+    for (slot, ty) in ptys.into_iter().enumerate() {
+        nf.var_tys.entry(slot as VarId).or_insert(ty);
     }
     if let Some(result) = named_result {
         materialize_named_result_return(&mut nf, &result.name);

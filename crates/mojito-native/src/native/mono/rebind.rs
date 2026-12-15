@@ -16,14 +16,11 @@
 //! other instructions read too becomes that constant at the rebind's type,
 //! as `kgen.rebind` folds over a constant attribute: the folder keeps one
 //! constant per value, so the constant is not the rebind's alone to retype.
-//! A re-typed root that is a receiver's or collector's entry register
-//! re-types that parameter's signature copy, since the instance reads it at
-//! that type.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_mir::mir::Proj;
 use mojito_mir::mir::verify::{instruction_places_mut, place_base_ty, rebound_types, types_agree};
-use mojito_mir::mir::{Proj, SlotParameter, entry_parameter_ty};
 use mojito_mir::mir::{
     count_register_reads, instruction_regions_mut, instruction_regs_mut, terminator_regs_mut,
 };
@@ -122,7 +119,6 @@ impl Specializer<'_> {
                 .flatten()
                 .collect();
             let roots: HashSet<u32> = retyped.iter().map(|(reg, _)| *reg).collect();
-            self.retype_entry_copies(template, function, &retyped);
             function.reg_types.extend(retyped);
             let mut body = std::mem::take(&mut function.body);
             retype_loaded_roots(&mut body, function, &roots);
@@ -194,44 +190,6 @@ impl Specializer<'_> {
                 Some(template),
                 format!("rebind input type '{input}' does not match result type '{result}'"),
             )
-        }
-    }
-
-    /// Re-type the signature copy of each receiver or collector of the
-    /// instance `function` of `template` whose entry register `retyped`
-    /// re-types, since the instance reads it at that type: the copy names
-    /// the entry's type, or a `!kgen.pointer` entry's pointee
-    /// ([`entry_parameter_ty`]). A regular parameter's copy is its
-    /// declaration's.
-    fn retype_entry_copies(
-        &self,
-        template: &str,
-        function: &mut MirFunction,
-        retyped: &[(u32, Ty)],
-    ) {
-        let Some(declaration) = self.declarations.get(template) else {
-            return;
-        };
-        for (reg, ty) in retyped {
-            let Some(slot) = function.entry_regs.iter().position(|entry| entry.0 == *reg) else {
-                continue;
-            };
-            if matches!(declaration.slot_parameter(slot), SlotParameter::Position(_)) {
-                continue;
-            }
-            let (Some(old), Some(copy)) =
-                (function.reg_types.get(reg), function.param_types.get(slot))
-            else {
-                continue;
-            };
-            let retyped_copy = if copy == old {
-                ty.clone()
-            } else if copy == entry_parameter_ty(old) {
-                entry_parameter_ty(ty).clone()
-            } else {
-                continue;
-            };
-            function.param_types[slot] = retyped_copy;
         }
     }
 }

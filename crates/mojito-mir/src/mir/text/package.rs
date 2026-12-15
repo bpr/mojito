@@ -968,7 +968,7 @@ pub fn write_package(
                 bodies.push(PackagedBody {
                     name: name.clone(),
                     n_params: function.n_params,
-                    ref_params: function.ref_params.clone(),
+                    ref_params: program.declarations.signature(name).ref_mask(),
                     range: range.clone(),
                 });
             }

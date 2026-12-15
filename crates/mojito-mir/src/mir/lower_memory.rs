@@ -34,8 +34,8 @@
 use crate::mir::{
     ConcreteMir, Const, ErrorSlot, FuncRef, LoweredMir, MirBlock, MirDeclarations, MirFunction,
     MirInstr, MirLoc, MirOp, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg,
-    UseMode, instruction_regions, instruction_regions_mut, instruction_slots, operand_addresses,
-    parameter_bindings, place_holds_reference,
+    Signature, UseMode, instruction_regions, instruction_regions_mut, instruction_slots,
+    operand_addresses, parameter_bindings, place_holds_reference,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::mlir::PopOp;
@@ -83,7 +83,7 @@ pub fn lower_functions_memory(
                 return Some(at);
             }
             let own = bindings.get(name.as_str()).map_or(&[][..], Vec::as_slice);
-            rebind_entry_registers(function, own).then_some(at)
+            rebind_entry_registers(function, declarations.signature(name), own).then_some(at)
         })
         .collect()
 }
@@ -187,13 +187,20 @@ pub fn spill_to_allocation(
 /// value gets a value entry register, which the entry stores into storage
 /// the old entry register now allocates. One the generator took by value
 /// and the instance by address gets an address entry register, which the
-/// entry loads the old one from.
-fn rebind_entry_registers(function: &mut MirFunction, bindings: &[ParameterBinding]) -> bool {
+/// entry loads the old one from. `signature` is the body's.
+fn rebind_entry_registers(
+    function: &mut MirFunction,
+    signature: Signature,
+    bindings: &[ParameterBinding],
+) -> bool {
+    let params: Vec<Option<Ty>> = (0..bindings.len())
+        .map(|parameter| signature.param_ty(parameter, function))
+        .collect();
     let mut prologue = Vec::new();
     for (parameter, binding) in bindings.iter().enumerate() {
         let (Some(&entry), Some(param)) = (
             function.entry_regs.get(parameter),
-            function.param_types.get(parameter),
+            params[parameter].as_ref(),
         ) else {
             continue;
         };
@@ -262,6 +269,7 @@ fn lower_function(
     let (entry_regs, error_slot, n_regs, reg_types) = {
         let mut lowering = Lowering {
             function,
+            signature: declarations.signature(name),
             declarations,
             bindings,
             parametric,
@@ -308,6 +316,8 @@ fn lower_function(
 /// The lowering of one function.
 struct Lowering<'a> {
     function: &'a MirFunction,
+    /// The function's signature.
+    signature: Signature<'a>,
     declarations: &'a MirDeclarations,
     bindings: &'a HashMap<String, Vec<ParameterBinding>>,
     /// Whether the body is parametric, one the elaborator has yet to
@@ -371,10 +381,9 @@ impl Lowering<'_> {
             let Some(storage) = self.storage_ty(slot).filter(|_| !retired) else {
                 self.addresses.push(None);
                 if var < function.n_params {
-                    let param = function
-                        .param_types
-                        .get(var)
-                        .cloned()
+                    let param = self
+                        .signature
+                        .param_ty(var, function)
                         .unwrap_or_else(Ty::none);
                     entry_regs.push(self.fresh(param));
                 }
@@ -1439,7 +1448,10 @@ impl Lowering<'_> {
 
     /// Whether `place` is a whole slot holding an address by declaration.
     fn holds_reference(&self, place: &MirPlace) -> bool {
-        place_holds_reference(place, self.function.binds_address(place.root))
+        place_holds_reference(
+            place,
+            self.function.binds_address(place.root, self.signature),
+        )
     }
 
     /// Whether `var` is a parameter bound to its caller's storage.

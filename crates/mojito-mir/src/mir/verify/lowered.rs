@@ -98,6 +98,7 @@ fn verify_lowered_function(
         errors.push(format!("{prefix} raises out through a variable slot"));
     }
     let context = RegionContext {
+        signature: declarations.signature(name),
         regions: vec![RegionKind::Function],
         protected: false,
         asserted: false,

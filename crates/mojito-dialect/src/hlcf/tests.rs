@@ -58,11 +58,6 @@ fn function(entry: &[(u32, Ty)], defined: &[(u32, Ty)], body: MirBlock) -> MirFu
             .unwrap_or_default(),
         n_params: count,
         entry_regs: entry.iter().map(|(reg, _)| Reg(*reg)).collect(),
-        param_types: entry.iter().map(|(_, ty)| ty.clone()).collect(),
-        owned_params: vec![false; count],
-        deinit_params: vec![false; count],
-        ref_params: vec![false; count],
-        ret_ty: Some(Ty::int()),
         ..MirFunction::default()
     };
     for (reg, ty) in entry.iter().chain(defined) {
@@ -157,8 +152,6 @@ fn raise(label: u32, handler: u32, values: &[u32]) -> MirTerm {
 
 /// A raising body.
 fn raising(mut function: MirFunction) -> MirFunction {
-    function.raises = true;
-    function.error_ty = Some(Ty::int());
     function.error_slot = Some(ErrorSlot::Address(Reg(9)));
     function.n_regs = function.n_regs.max(10);
     function

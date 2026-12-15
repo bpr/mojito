@@ -44,9 +44,10 @@ pub(super) fn elaborate_store_drops(
 ) {
     let entry = entry_move_states(f, initializer_receiver_entry(f, name, declarations));
     let handles = make_ref_places(&f.body);
+    let signature = declarations.signature(name);
     let mut overwrites: HashMap<*const MirInstr, MirPlace> = HashMap::new();
-    let observed = observe_move_states(f, declarations, entry, &mut |state, instr| {
-        if let Some(place) = replaced_place(instr, state, f, &handles)
+    let observed = observe_move_states(f, signature, declarations, entry, &mut |state, instr| {
+        if let Some(place) = replaced_place(instr, state, f, signature, &handles)
             && !walked(instr, place)
         {
             overwrites.insert(std::ptr::from_ref(instr), place.clone());
@@ -73,6 +74,7 @@ pub(super) fn module_scope_maybe_moved_refill(
     let mut refill = None;
     observe_move_states(
         f,
+        Signature::undeclared(),
         declarations,
         entry_move_states(f, None),
         &mut |state, instr| {
@@ -146,15 +148,16 @@ fn replaced_place<'a>(
     instr: &'a MirInstr,
     state: &[Node],
     f: &MirFunction,
+    signature: Signature,
     handles: &'a HashMap<u32, MirPlace>,
 ) -> Option<&'a MirPlace> {
     match instr {
         MirInstr::Store { place, .. } => (overwrites_initialized(state, place)
-            || overwrites_through_reference(state, place, f))
+            || overwrites_through_reference(state, place, f, signature))
         .then_some(place),
         MirInstr::WriteRef { reference, .. } => handles
             .get(&reference.0)
-            .filter(|place| overwrites_through_reference(state, place, f)),
+            .filter(|place| overwrites_through_reference(state, place, f, signature)),
         _ => None,
     }
 }
@@ -199,13 +202,18 @@ fn droppable_static_subplace(place: &MirPlace) -> bool {
 /// a `ref` slot holding a call's returned reference).
 /// Only an intact subtree qualifies — dropping a partially moved value whole
 /// would free a hole, and no backend guards a drop at run time.
-fn overwrites_through_reference(state: &[Node], place: &MirPlace, f: &MirFunction) -> bool {
+fn overwrites_through_reference(
+    state: &[Node],
+    place: &MirPlace,
+    f: &MirFunction,
+    signature: Signature,
+) -> bool {
     let Some(through) = place.through.filter(|_| place.is_whole_root()) else {
         return false;
     };
     let root = place.root as usize;
     let reference_root = through != place.root
-        || (root < f.n_params && f.ref_params.get(root).copied().unwrap_or(false))
+        || (root < f.n_params && signature.is_ref(root))
         || f.binds_reference(place.root);
     reference_root
         && place

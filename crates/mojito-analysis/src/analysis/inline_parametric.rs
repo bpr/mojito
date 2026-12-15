@@ -86,7 +86,7 @@ use mojito_mir::mir::visit::{
 use mojito_mir::mir::{
     Const, ConstructionTypes, ConsumeJudge, LoopLabel, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirLoc, MirOp, MirParamArg, MirPlace, MirRefinedBound,
-    MirTerm, Proj, Raises, Reg, RegionFrame, RegisterTable, TypeConstructionError,
+    MirTerm, Proj, Raises, Reg, RegionFrame, RegisterTable, Signature, TypeConstructionError,
     construct_type_parameters, defined_registers, dunder_method_call, for_each_register,
     forward_trivial_lifecycles, fresh_register, instruction_regions, instruction_regions_mut,
     instruction_subscript_call, instruction_subscript_call_mut, loop_breaks_mut,
@@ -201,12 +201,15 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// costs one less than `pass`, a body of splices one less than its
 /// `None`-returning twin, and a generic `M[k]` asserting `k < 3` and `k <
 /// 4` one more than asserting `k < 3` alone, at either round.
+///
+/// `signature` is `callee`'s.
 pub fn inline_cost(
     callee: &MirFunction,
+    signature: Signature,
     declarations: &MirDeclarations,
     elaborated: bool,
 ) -> usize {
-    splice::inline_cost(callee, declarations, elaborated)
+    splice::inline_cost(callee, signature, declarations, elaborated)
 }
 
 /// Inline into `function` every call [`Callees::body`] answers whose shape
@@ -253,13 +256,14 @@ impl Admission {
         callee: &MirFunction,
         declarations: &MirDeclarations,
     ) -> bool {
+        let signature = Signature::of(Some(declaration));
         match (self, declaration.inline) {
             (_, InlineLevel::Never) => false,
             (Self::Parametric, InlineLevel::Always) => {
-                inline_cost(callee, declarations, false) < INLINE_SIZE_BOUND
+                inline_cost(callee, signature, declarations, false) < INLINE_SIZE_BOUND
             }
             (Self::Automatic { bound }, InlineLevel::Automatic) => {
-                inline_cost(callee, declarations, true) < bound
+                inline_cost(callee, signature, declarations, true) < bound
             }
             (Self::Mandatory, _) => is_inlined_before_elaboration(declaration),
             _ => true,
@@ -996,16 +1000,11 @@ impl ContinueWalk {
     }
 }
 
-/// What the callee returns through: nothing when it returns `None` by
-/// value, else the wrapper loop's result, a reference to a `None` among
-/// them.
-fn result_of(callee: &MirFunction) -> Returned {
-    if !callee.returns_reference
-        && callee
-            .ret_ty
-            .as_ref()
-            .is_none_or(|ty| matches!(ty.kind(), TyKind::None))
-    {
+/// What a callee of `signature` returns through: nothing when it returns
+/// `None` by value, else the wrapper loop's result, a reference to a `None`
+/// among them.
+fn result_of(signature: Signature) -> Returned {
+    if !signature.returns_reference() && matches!(signature.ret_ty().kind(), TyKind::None) {
         Returned::None
     } else {
         Returned::Value
@@ -1092,9 +1091,12 @@ fn owner_instance<'d>(
     if admission.after_elaboration() {
         return Some(Owner::Unbound);
     }
-    let template = match template {
-        Some(template) => template,
-        None => nominal_parts(callee.param_types.first()?)?.0,
+    let receiver;
+    let template = if let Some(template) = template {
+        template
+    } else {
+        receiver = mojito_mir::mir::body_slot_ty(callee, 0)?;
+        nominal_parts(&receiver)?.0
     };
     let structure = declarations.structure(template)?;
     let decls = structure.argument_view();
@@ -1134,17 +1136,20 @@ fn owner_instance<'d>(
     }
 }
 
-/// `callee` with its own compile-time parameters bound to the call's
-/// `arguments`, and its `owner`'s to the owner's type: the callee itself
-/// when it declares none and has no parametric owner, `None` when the
-/// binding keeps the call.
-fn instantiated<'c>(
+/// `callee`, so declared, with its own compile-time parameters bound to
+/// the call's `arguments`, and its `owner`'s to the owner's type, beside
+/// the instance's declaration: its regular parameters, result, and error
+/// type bound alike, as upstream's instance generator binds its function
+/// type, its receiver and collectors typed by the instance's entry
+/// registers. The callee itself when it declares none and has no
+/// parametric owner, `None` when the binding keeps the call.
+fn instantiated<'c, 'd>(
     callee: &'c MirFunction,
-    declaration: &MirFunctionDeclaration,
+    declaration: &'d MirFunctionDeclaration,
     owner: Option<&OwnerInstance<'_>>,
     arguments: &Arguments<'_>,
     (declarations, caller): (&MirDeclarations, &str),
-) -> Option<Cow<'c, MirFunction>> {
+) -> Option<(Cow<'c, MirFunction>, Cow<'d, MirFunctionDeclaration>)> {
     if owner.is_none()
         && declaration.argument_binders().next().is_none()
         && arguments
@@ -1155,10 +1160,19 @@ fn instantiated<'c>(
         return arguments
             .binding(&declaration.param_decls)
             .is_empty()
-            .then_some(Cow::Borrowed(callee));
+            .then_some((Cow::Borrowed(callee), Cow::Borrowed(declaration)));
     }
     let mut instantiation =
         Instantiation::new(declaration, owner, arguments, (declarations, caller))?;
+    let mut instance = declaration.clone();
+    for ty in instance
+        .param_types
+        .iter_mut()
+        .chain(std::iter::once(&mut instance.ret_ty))
+        .chain(&mut instance.error_ty)
+    {
+        *ty = instantiation.instantiate(ty).ok()?;
+    }
     let mut function = callee.clone();
     record_selecting_bounds(&mut function.body, &function.reg_types, declarations);
     // A body's `Pointer[mut=m, T, o.unsafe_mut_cast[m]()]` registers take
@@ -1191,7 +1205,7 @@ fn instantiated<'c>(
     forget_spelled_bounds(&mut blocks, &function.reg_types, declarations);
     adopt_callee_binders(&mut blocks, &function);
     function.body = blocks;
-    Some(Cow::Owned(function))
+    Some((Cow::Owned(function), Cow::Owned(instance)))
 }
 
 /// Fold each witness lookup the substitution closed in `blocks`.
@@ -2311,7 +2325,6 @@ mod tests {
         MirFunction {
             body: blocks,
             n_regs: 1,
-            ret_ty: Some(Ty::none()),
             reg_types: HashMap::from([(0, Ty::bool())]),
             ..MirFunction::default()
         }

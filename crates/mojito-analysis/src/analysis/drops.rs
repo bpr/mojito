@@ -42,6 +42,7 @@ use mojito_mir::mir::{
 /// entry or before it.
 pub(super) fn elaborate_drops(
     mut function: MirFunction,
+    signature: Signature,
     receiver: Option<VarId>,
     values: &DropValues,
     declarations: &MirDeclarations,
@@ -49,23 +50,23 @@ pub(super) fn elaborate_drops(
     let passing = ArgumentPassing::new(declarations);
     let loan_roots = drop_loan_generations(&function, values);
     let generation_dests = loan_generation_dests(&function);
-    let split_parameters = |flags: &[bool]| -> Vec<VarId> {
+    let split_parameters = |flag: &dyn Fn(usize) -> bool| -> Vec<VarId> {
         (0..function.n_params)
-            .map(|v| v as VarId)
-            .filter(|v| values.is_split(*v) && flags.get(*v as usize).copied() == Some(true))
+            .filter(|&slot| values.is_split(slot as VarId) && flag(slot))
+            .map(|slot| slot as VarId)
             .collect()
     };
     // A `mut` or `ref` parameter laid out in parts, or rewritten whole
     // through its own reference, must be whole again wherever the function
     // leaves, as upstream's `checkTerminatorOp` demands a value live on
     // exit; a `deinit` parameter is marked destroyed there.
-    let mut parameters = split_parameters(&function.ref_params);
+    let mut parameters = split_parameters(&|slot| signature.is_ref(slot));
     parameters.extend(values.rewritten().filter(|v| !values.is_split(*v)));
     let demands = ExitDemands {
         receiver,
         error: function.error_slot.and_then(ErrorSlot::var),
         parameters,
-        deinit: split_parameters(&function.deinit_params),
+        deinit: split_parameters(&|slot| signature.is_deinit(slot)),
     };
     let mut facts = DropFacts::new(
         &function,
@@ -99,6 +100,7 @@ pub(super) fn elaborate_drops(
     facts.moved_block(root, &blocks);
     let splice = Splice {
         f: &function,
+        signature,
         addresses: &addresses,
         receiver,
         demands: &demands,
@@ -142,15 +144,9 @@ pub(super) fn elaborate_drops(
     // whose whole-object bit dies on a path reaching no exit — drop
     // elaboration emits an ordinary `DropVar`; rewrite those to `ConsumeVar`,
     // which destroys nothing.
-    if function.deinit_params.iter().any(|&d| d) {
-        let is_deinit_param = |var: VarId| {
-            (var as usize) < function.n_params
-                && function
-                    .deinit_params
-                    .get(var as usize)
-                    .copied()
-                    .unwrap_or(false)
-        };
+    if (0..function.n_params).any(|slot| signature.is_deinit(slot)) {
+        let is_deinit_param =
+            |var: VarId| (var as usize) < function.n_params && signature.is_deinit(var as usize);
         for_each_instr_deep_mut(&mut blocks, &mut |instr| {
             if let MirInstr::DropVar { var, .. } = instr
                 && is_deinit_param(*var)
@@ -568,6 +564,8 @@ impl Effects {
 /// before the blocks holding them.
 struct Splice<'a> {
     f: &'a MirFunction,
+    /// The function's signature.
+    signature: Signature<'a>,
     addresses: &'a OperandAddresses,
     /// An initializer's `out self`, which a path leaving without returning
     /// drops.
@@ -588,7 +586,7 @@ impl Splice<'_> {
     fn droppable(&self, v: VarId) -> bool {
         self.values.is_register_root(v)
             || self.receiver == Some(v)
-            || is_droppable_root(self.f, v)
+            || is_droppable_root(self.f, self.signature, v)
             || self.values.is_rewritten(v)
     }
 

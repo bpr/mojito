@@ -8,28 +8,27 @@ pub(super) fn verify_terminator(
     name: &str,
     function: &MirFunction,
     terminator: &MirTerm,
-    context: &RegionContext,
+    context: &RegionContext<'_>,
     errors: &mut Vec<String>,
 ) {
     let prefix = format!("MIR function '{name}'");
+    let signature = context.signature;
     match terminator {
         MirTerm::Return(value) => {
             // `Return(None)` doubles as the lowering placeholder terminator, so
             // only value-carrying returns are checked.
             if let Some(register) = value
-                && !function.returns_reference
-                && let (Some(found), Some(expected)) = (
-                    function.reg_types.get(&register.0),
-                    function.ret_ty.as_ref(),
-                )
-                && !types_compatible(found, expected)
+                && !signature.returns_reference()
+                && let Some(found) = function.reg_types.get(&register.0)
+                && let expected = signature.ret_ty()
+                && !types_compatible(found, &expected)
             {
                 errors.push(format!(
                     "{prefix}: return of {found} from a function returning {expected}"
                 ));
             }
         }
-        MirTerm::ErrorReturn if !function.raises => {
+        MirTerm::ErrorReturn if !signature.raises() => {
             errors.push(format!(
                 "{prefix}: unprotected raise in nonraising function"
             ));
@@ -126,6 +125,7 @@ pub fn place_base_ty(place: &MirPlace) -> Option<&Ty> {
 pub(super) fn verify_place(
     function_name: &str,
     function: &MirFunction,
+    signature: Signature,
     declarations: &MirDeclarations,
     place: &MirPlace,
     executable: bool,
@@ -152,12 +152,8 @@ pub(super) fn verify_place(
                 "{prefix} place has invalid through-reference slot {through}"
             ));
         } else {
-            let parameter_handle = (through as usize) < function.n_params
-                && function
-                    .ref_params
-                    .get(through as usize)
-                    .copied()
-                    .unwrap_or(false);
+            let parameter_handle =
+                (through as usize) < function.n_params && signature.is_ref(through as usize);
             let receiver_handle = through == 0
                 && declarations
                     .function(function_name)

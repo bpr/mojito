@@ -481,11 +481,11 @@ generators hold more (§Module and functions):
   as the `byref_error` argument, and the removed parameters and
   arguments, upstream's `RemoveUnusedParams` result, which upstream
   applies rather than keeps. The body reads its signature from the
-  generator, as upstream's does (R3146): export derives MIR's copy of it
-  from the declaration and the entry arguments
-  (`mir::SignatureCopy::declared`), and import refuses a copy its
-  declaration does not give (`mir::signature_copy_findings`) and an
-  undeclared body (the module initializer) that takes parameters.
+  generator, as upstream's does, and so does MIR's (R3147): export and
+  import both refuse a body whose slots its declaration does not declare
+  or whose receiver or collector its entry does not type, and an
+  undeclared body (the module initializer) that takes parameters
+  (`mir::signature_findings`).
   It carries no register count and no register no value defines (R3121):
   export counts one past the highest register the body names
   (`mir::register_bound`), and import refuses a body whose count is

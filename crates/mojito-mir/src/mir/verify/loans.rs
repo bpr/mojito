@@ -55,7 +55,8 @@ pub(super) fn verify_loan_instruction(
                     .through
                     .and_then(|through| cx.function.var_tys.get(&through))
                     .and_then(reference_capability);
-                let place_capability = make_ref_target(&loan.place, cx.function);
+                let place_capability =
+                    make_ref_target(&loan.place, cx.function, cx.context.signature);
                 let permission = through_capability
                     .as_ref()
                     .map(|capability| capability.permission.clone())
@@ -75,7 +76,8 @@ pub(super) fn verify_loan_instruction(
                 // projections extend it. Which prefix is not recorded, so the
                 // capability target has to match one of them.
                 if let Some(capability) = through_capability
-                    && let Some(designations) = through_designations(&loan.place, cx.function)
+                    && let Some(designations) =
+                        through_designations(&loan.place, cx.function, cx.context.signature)
                     && !designations
                         .iter()
                         .any(|target| types_compatible(capability.target, target))
@@ -173,11 +175,15 @@ pub(super) fn verify_loan_instruction(
 /// chain at one of these positions and the place's remaining projections run
 /// from there; `through` does not record which position, so every one of them
 /// is an admissible capability target.
-fn through_designations<'p>(place: &'p MirPlace, function: &MirFunction) -> Option<Vec<&'p Ty>> {
+fn through_designations<'p>(
+    place: &'p MirPlace,
+    function: &MirFunction,
+    signature: Signature,
+) -> Option<Vec<&'p Ty>> {
     let root = place.root_ty.as_ref()?;
     // The root designates what `make_ref_target` says its whole designates:
     // a pointer root reached through another slot is the pointer itself.
-    let root_designation = if pointer_root_is_value(place, function) {
+    let root_designation = if pointer_root_is_value(place, function, signature) {
         root
     } else {
         reference_capability(root).map_or(root, |capability| capability.target)

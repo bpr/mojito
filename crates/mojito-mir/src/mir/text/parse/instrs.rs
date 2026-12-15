@@ -4,14 +4,32 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::{
-    ErrorSlot, LoopLabel, MirCase, MirElif, MirHandler, MirOp, MirRefinedBound, MirResultAdapter,
-    MirWitness, TryLabel,
+    ErrorSlot, LoopLabel, MirCase, MirElif, MirFunctionDeclaration, MirHandler, MirOp,
+    MirRefinedBound, MirResultAdapter, MirWitness, Signature, TryLabel,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::types::{ScalarKind, TyKind};
 
+/// The fields of the signature copy a `fn` record kept before 1.285.
+const SIGNATURE_COPY_FIELDS: [&str; 8] = [
+    "param_types",
+    "owned_params",
+    "deinit_params",
+    "ref_params",
+    "returns_reference",
+    "return_type",
+    "raises",
+    "error_type",
+];
+
 impl Decoder {
-    pub(super) fn function(&mut self, value: &Value) -> Option<(String, MirFunction)> {
+    /// The `fn` record `value`, whose signature is its declaration's among
+    /// `declarations`.
+    pub(super) fn function(
+        &mut self,
+        value: &Value,
+        declarations: &[MirFunctionDeclaration],
+    ) -> Option<(String, MirFunction)> {
         self.legacy_calls.clear();
         let fields = self.record(value, "fn").ok()?;
         let name = self.symbol(self.field(fields, "name").ok()?)?;
@@ -23,11 +41,6 @@ impl Decoder {
         let n_vars = self.uint(self.field(fields, "vars").ok()?)?;
         let var_names = self.strings(self.field(fields, "var_names").ok()?);
         let n_params = self.uint(self.field(fields, "params").ok()?)?;
-        let param_types = self.types(self.field(fields, "param_types").ok()?);
-        let owned_params = self.bools(self.field(fields, "owned_params").ok()?);
-        let deinit_params = self.bools(self.field(fields, "deinit_params").ok()?);
-        let ref_params = self.bools(self.field(fields, "ref_params").ok()?);
-        let returns_reference = self.boolean(self.field(fields, "returns_reference").ok()?)?;
         let var_type_rows = self.field(fields, "var_types").ok()?;
         let var_tys = self.type_map(var_type_rows, "var_type", "var", "$v");
         // Before 1.224 a slot bound a reference exactly when its type was
@@ -39,9 +52,6 @@ impl Decoder {
             None if self.minor < 224 => self.slots_written_as_ref(var_type_rows),
             None => std::collections::BTreeSet::new(),
         };
-        let ret_ty = self.option_ty(self.field(fields, "return_type").ok());
-        let raises = self.boolean(self.field(fields, "raises").ok()?)?;
-        let error_ty = self.option_ty(self.field(fields, "error_type").ok());
         let error_slot = self
             .field(fields, "error_slot")
             .ok()
@@ -98,44 +108,37 @@ impl Decoder {
                 ),
             );
         }
-        for (label, length) in [
-            ("param_types", param_types.len()),
-            ("owned_params", owned_params.len()),
-            ("deinit_params", deinit_params.len()),
-            ("ref_params", ref_params.len()),
-        ] {
-            if length != n_params {
-                self.error(value.span, format!("function `{name}` declares {n_params} params but `{label}` has {length} entries"));
-            }
-        }
+        // Before 1.285 a body kept a copy of its declaration's signature,
+        // which it reads from its declaration since.
+        let copy: &[&str] = if self.minor < 285 {
+            &SIGNATURE_COPY_FIELDS
+        } else {
+            &[]
+        };
         self.unknown(
             fields,
             &[
-                "name",
-                "registers",
-                "vars",
-                "var_names",
-                "params",
-                "entry_registers",
-                "param_types",
-                "owned_params",
-                "deinit_params",
-                "ref_params",
-                "returns_reference",
-                "ref_bindings",
-                "var_types",
-                "return_type",
-                "raises",
-                "error_type",
-                "error_slot",
-                "register_types",
-                "locations",
-                "blocks",
-                "removed_params",
-                "callee_removed_params",
-                "removed_args",
-                "callee_removed_args",
-            ],
+                &[
+                    "name",
+                    "registers",
+                    "vars",
+                    "var_names",
+                    "params",
+                    "entry_registers",
+                    "ref_bindings",
+                    "var_types",
+                    "error_slot",
+                    "register_types",
+                    "locations",
+                    "blocks",
+                    "removed_params",
+                    "callee_removed_params",
+                    "removed_args",
+                    "callee_removed_args",
+                ][..],
+                copy,
+            ]
+            .concat(),
         );
         let mut function = MirFunction {
             body,
@@ -147,19 +150,11 @@ impl Decoder {
                 .field(fields, "entry_registers")
                 .ok()
                 .map_or_default(|regs| self.regs(regs)),
-            param_types,
-            owned_params,
-            deinit_params,
-            ref_params,
-            returns_reference,
             ref_bindings,
             var_tys: var_tys
                 .into_iter()
                 .map(|(id, ty)| (id as u32, ty))
                 .collect(),
-            ret_ty,
-            raises,
-            error_ty,
             error_slot,
             spans,
             reg_types,
@@ -174,7 +169,10 @@ impl Decoder {
             upgrade_error_slots(&mut function);
         }
         if function.error_slot.is_none() {
-            upgrade_function_error_slot(&mut function);
+            let declaration = declarations
+                .iter()
+                .find(|declaration| declaration.lowered_name == name);
+            upgrade_function_error_slot(&mut function, Signature::of(declaration));
         }
         let edge_errors = std::mem::take(&mut self.legacy_edge_errors);
         if !edge_errors.is_empty() {
@@ -1820,11 +1818,12 @@ pub(super) fn upgrade_error_slots(function: &mut MirFunction) {
 /// Give `function`, read from text older than MIR 1.108, the error slot it
 /// raises out through when it raises or holds a raise out of it, a fresh
 /// `$error` typed as its error: the stores [`legacy_error_store`] made
-/// before each raise out of it store into the slot.
-pub(super) fn upgrade_function_error_slot(function: &mut MirFunction) {
+/// before each raise out of it store into the slot. `signature` is the
+/// function's.
+pub(super) fn upgrade_function_error_slot(function: &mut MirFunction, signature: Signature) {
     let slot = VarId::try_from(function.n_vars).unwrap_or(VarId::MAX);
-    let ty = function.error_ty.clone().unwrap_or_else(Ty::error);
-    if !name_function_error_slot(&mut function.body, slot, &ty) && !function.raises {
+    let ty = signature.error_ty().cloned().unwrap_or_else(Ty::error);
+    if !name_function_error_slot(&mut function.body, slot, &ty) && !signature.raises() {
         return;
     }
     function.n_vars += 1;

@@ -31,7 +31,7 @@ use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
     ConcreteMir, Const, LoweredMir, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirOp, MirPlace, MirProgram, MirStructDeclaration, OpBuilder,
-    Reg,
+    Reg, Signature,
 };
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
@@ -115,10 +115,13 @@ impl SpecializedProgram {
     /// backend runs a call the pin cannot compile.
     pub fn translated(self) -> Result<Self, MonoError> {
         let finding = self.program.functions.iter().find_map(|(name, function)| {
-            mojito_mir::mir::verify::llvm_translation_findings(function)
-                .into_iter()
-                .next()
-                .map(|finding| (name.clone(), finding))
+            mojito_mir::mir::verify::llvm_translation_findings(
+                function,
+                self.program.declarations.signature(name),
+            )
+            .into_iter()
+            .next()
+            .map(|finding| (name.clone(), finding))
         });
         match finding {
             None => Ok(self),
@@ -838,6 +841,10 @@ struct Specializer<'a> {
     /// Each output function's position in `output_functions`, by name.
     output_positions: HashMap<String, usize>,
     output_function_decls: Vec<MirFunctionDeclaration>,
+    /// Each output function declaration's position in
+    /// `output_function_decls`, by name, until the finished program sorts
+    /// them.
+    output_decl_positions: HashMap<String, usize>,
     output_structs: Vec<MirStructDeclaration>,
     /// Each output struct's position in `output_structs`, by name.
     output_struct_positions: HashMap<String, usize>,

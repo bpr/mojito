@@ -146,24 +146,15 @@ pub(super) fn verify_scope(
         family: Family::Other,
         callee: None,
     };
-    let signature = function
-        .param_types
-        .iter()
-        .map(|ty| ("parameter type".to_string(), ty))
-        .chain(
-            function
-                .ret_ty
-                .iter()
-                .map(|ty| ("return type".to_string(), ty)),
-        )
-        .chain(
-            function
-                .error_ty
-                .iter()
-                .map(|ty| ("error type".to_string(), ty)),
-        );
-    for (role, ty) in signature {
-        cx.walk(&role, ty);
+    let signature = crate::mir::Signature::of(declaration);
+    for ty in signature.param_tys(function) {
+        cx.walk("parameter type", &ty);
+    }
+    if signature.declaration().is_some() {
+        cx.walk("return type", &signature.ret_ty());
+    }
+    if let Some(ty) = signature.error_ty() {
+        cx.walk("error type", ty);
     }
     let mut slots: Vec<_> = function.var_tys.iter().collect();
     slots.sort_by_key(|(slot, _)| **slot);
@@ -233,11 +224,8 @@ impl Family {
     /// The role a finding spells for a type at `site` of this instruction.
     pub(super) fn ty_role(self, site: TySite) -> String {
         match (site, self) {
-            (TySite::Parameter, _) => "parameter type".into(),
             (TySite::Slot(slot), _) => format!("variable slot {slot}"),
             (TySite::Register(register), _) => format!("register r{register}"),
-            (TySite::Return, _) => "return type".into(),
-            (TySite::Error, _) => "error type".into(),
             (TySite::Place, _) => "place".into(),
             (TySite::TupleElement, _) => "tuple element".into(),
             (TySite::SubscriptParameter, _) => "subscript parameter".into(),
@@ -1168,16 +1156,8 @@ pub(super) mod tests {
             n_vars: 0,
             var_names: Vec::new(),
             n_params: 0,
-            param_types: Vec::new(),
-            owned_params: Vec::new(),
-            deinit_params: Vec::new(),
-            ref_params: Vec::new(),
-            returns_reference: false,
             ref_bindings: std::collections::BTreeSet::new(),
             var_tys: HashMap::new(),
-            ret_ty: Some(Ty::none()),
-            raises: false,
-            error_ty: None,
             error_slot: None,
             entry_regs: Vec::new(),
             spans: crate::mir::SpanTable(HashMap::new()),
@@ -1352,7 +1332,12 @@ pub(super) mod tests {
             ],
         );
         assert_eq!(findings(&function, &declarations), Vec::<String>::new());
-        let concrete = super::super::concrete_function_findings("f", &function, None);
+        let concrete = super::super::concrete_function_findings(
+            "f",
+            &function,
+            declarations.signature("f"),
+            None,
+        );
         assert!(
             concrete
                 .iter()
@@ -1606,10 +1591,6 @@ pub(super) mod tests {
             n_vars: 1,
             var_names: vec!["a".to_string()],
             n_params: 1,
-            param_types: vec![Ty::int()],
-            owned_params: vec![true],
-            deinit_params: vec![false],
-            ref_params: vec![false],
             var_tys: HashMap::from([(0, Ty::int())]),
             removed_args: vec![0],
             lowered_calls: Vec::new(),
@@ -1678,10 +1659,6 @@ pub(super) mod tests {
             n_vars: 1,
             var_names: vec!["a".to_string()],
             n_params: 1,
-            param_types: vec![Ty::int()],
-            owned_params: vec![false],
-            deinit_params: vec![false],
-            ref_params: vec![false],
             var_tys: HashMap::from([(0, Ty::int())]),
             removed_args: vec![0],
             lowered_calls: Vec::new(),

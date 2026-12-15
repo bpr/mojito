@@ -86,16 +86,8 @@ fn function_with(reg_types: Vec<Ty>, instrs: Vec<MirInstr>) -> MirFunction {
         n_vars: 0,
         var_names: Vec::new(),
         n_params: 0,
-        param_types: Vec::new(),
-        owned_params: Vec::new(),
-        deinit_params: Vec::new(),
-        ref_params: Vec::new(),
-        returns_reference: false,
         ref_bindings: std::collections::BTreeSet::new(),
         var_tys: HashMap::new(),
-        ret_ty: Some(Ty::none()),
-        raises: false,
-        error_ty: None,
         error_slot: None,
         entry_regs: Vec::new(),
         spans: SpanTable(HashMap::new()),
@@ -179,6 +171,14 @@ fn assert_reprints(program: &MirProgram) {
     assert_eq!(write::program(&parsed.program), text);
 }
 
+/// A free function `name` that takes nothing and raises an `Error`.
+fn raising_declaration(name: &str) -> MirFunctionDeclaration {
+    let mut declaration = MirFunctionDeclaration::positional(name, [], Ty::none());
+    declaration.raises = true;
+    declaration.error_ty = Some(Ty::error());
+    declaration
+}
+
 fn diagnostics(text: &str) -> Vec<String> {
     artifact(text.as_bytes(), "unit.mir".to_string())
         .expect_err("expected artifact diagnostics")
@@ -192,10 +192,7 @@ fn artifact_with_register_type(ty_text: &str) -> String {
     format!(
         "mojito-mir 1.0\nartifact {{\n  features: [],\n  files: [],\n  structs: [],\n  \
          decls: [],\n  functions: [\n    fn {{\n      name: main,\n      registers: 1,\n      \
-         vars: 0,\n      var_names: [],\n      params: 0,\n      param_types: [],\n      \
-         owned_params: [],\n      deinit_params: [],\n      ref_params: [],\n      \
-         returns_reference: false,\n      var_types: [],\n      return_type: present(None),\n      \
-         raises: false,\n      error_type: absent,\n      \
+         vars: 0,\n      var_names: [],\n      params: 0,\n      var_types: [],\n      \
          register_types: [reg_type {{ reg: %r0, type: {ty_text} }}],\n      locations: [],\n      \
          blocks: [bb0 {{ instructions: [], terminator: return {{ value: absent }} }}]\n    }}\n  \
          ]\n}}\n"
@@ -1788,10 +1785,13 @@ fn error_return_terminator_reprints() {
     function.n_vars = 1;
     function.var_names = vec!["$error".to_string()];
     function.var_tys.insert(0, Ty::error());
-    function.raises = true;
     function.error_slot = Some(ErrorSlot::Var(0));
     function.body.term = MirTerm::ErrorReturn;
-    let program = program_with(vec![("raising".into(), function)]);
+    let mut program = program_with(vec![("raising".into(), function)]);
+    program
+        .declarations
+        .functions
+        .push(raising_declaration("raising"));
     assert_reprints(&program);
     let text = write::program(&program);
     assert!(text.contains("error_slot: $v0,"));
@@ -6037,13 +6037,15 @@ fn older_raise_edge_writes_a_slot_of_its_own() {
         ],
     );
     raising.body.term = MirTerm::Return(None);
-    raising.raises = true;
-    raising.error_ty = Some(Ty::error());
     raising.error_slot = Some(ErrorSlot::Var(0));
     raising.n_vars = 1;
     raising.var_names = vec!["$error".into()];
     raising.var_tys.insert(0, Ty::error());
-    let program = program_with(vec![("f".into(), raising)]);
+    let mut program = program_with(vec![("f".into(), raising)]);
+    program
+        .declarations
+        .functions
+        .push(raising_declaration("f"));
     let text = legacy_text(&program, 192, &[positional_places(&[])])
         .replacen("error: $v0 }", "error: %r2 }", 1)
         .replacen(
@@ -6525,12 +6527,12 @@ fn unpaired_legacy_operand_places_are_rejected() {
     let fields = decoder.record(&artifact, "artifact").expect("artifact");
     let functions = decoder.field(fields, "functions").expect("functions");
     let value = &decoder.list(functions).expect("function list")[0];
-    let function = decoder.function(value).expect("decoded function");
+    let function = decoder.function(value, &[]).expect("decoded function");
     assert!(decoder.diagnostics.is_empty(), "{:?}", decoder.diagnostics);
     let paired = decoder.paired_legacy_calls(value, &function);
     assert_eq!(paired.len(), 1);
     assert!(decoder.diagnostics.is_empty(), "{:?}", decoder.diagnostics);
-    decoder.function(value).expect("decoded function");
+    decoder.function(value, &[]).expect("decoded function");
     decoder.legacy_calls.push(LegacyCallPlaces::default());
     decoder.paired_legacy_calls(value, &function);
     assert!(

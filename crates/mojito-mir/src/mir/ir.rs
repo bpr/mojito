@@ -1381,8 +1381,7 @@ pub fn trim_registers(function: &mut MirFunction) {
 /// Remove the parameter slots `retired`, none still addressed, from
 /// `function`, as [`retire_slots`] removes a local.
 ///
-/// The parameter tables lose their entries, a span naming one names no
-/// slot, and every slot above one moves down past it. A lowered body
+/// A span naming one names no slot, and every slot above one moves down past it. A lowered body
 /// ([`MirFunction::is_lowered_only`]) has no slots: it loses each retired
 /// parameter's entry register instead, and the dead spill of each
 /// ([`crate::mir::erase_retired_spills`]). An entry register a direct call
@@ -1401,21 +1400,6 @@ pub fn retire_parameters(function: &mut MirFunction, retired: &BTreeSet<VarId>) 
         "only a parameter slot is retired"
     );
     let lowered = function.is_lowered_only();
-    for &slot in retired.iter().rev() {
-        let slot = slot as usize;
-        for table in [
-            &mut function.owned_params,
-            &mut function.deinit_params,
-            &mut function.ref_params,
-        ] {
-            if slot < table.len() {
-                table.remove(slot);
-            }
-        }
-        if slot < function.param_types.len() {
-            function.param_types.remove(slot);
-        }
-    }
     function.n_params -= retired.len();
     if lowered {
         let entries: Vec<Reg> = retired
@@ -4830,24 +4814,6 @@ pub struct MirFunction {
     /// the parameters are the leading slots.
     #[serde(default)]
     pub entry_regs: Vec<Reg>,
-    /// The checker-resolved type of each parameter (same order/length as the
-    /// params), used when binding arguments. Empty for `__toplevel__`.
-    pub param_types: Vec<Ty>,
-    /// Whether each parameter is consuming (the callee takes ownership, so it drops
-    /// the value — unlike a borrowed `read`/`mut` parameter). Same order as the
-    /// params; the caller transfers with `^`, so its own drop is skipped.
-    pub owned_params: Vec<bool>,
-    /// Whether each parameter is a `deinit` (destructor/move-source) parameter.
-    /// Same order/length as the params. Such a parameter is *consumed* at its
-    /// drop point — its fields die by their own drops but its whole-value
-    /// `__deinit__` is skipped (its resources moved into the receiver), so drop
-    /// elaboration ends it with `ConsumeVar` instead of `DropVar`.
-    pub deinit_params: Vec<bool>,
-    /// Whether each parameter is a `mut`/`ref` **reference** (its final value is
-    /// written back to the caller). Same order as the params, `self` included:
-    /// a `mut self` receiver is parameter 0 and is flagged here.
-    pub ref_params: Vec<bool>,
-    pub returns_reference: bool,
     /// The slots that bind a reference, upstream's `!lit.ref`-valued
     /// binding: a `ref` parameter or local, whose reads read through the
     /// reference it holds. The binding position decides it, never the
@@ -4858,13 +4824,6 @@ pub struct MirFunction {
     /// path; instruction typing and verification read slot types from here.
     #[serde(serialize_with = "super::sorted_map")]
     pub var_tys: HashMap<VarId, Ty>,
-    /// Checked return type. `None` only on unchecked compatibility paths;
-    /// production lowering always records it (`TyKind::None` for no return).
-    pub ret_ty: Option<Ty>,
-    /// Checked raising contract (`raises Never` records as nonraising).
-    pub raises: bool,
-    /// Declared error type when `raises` is true and the contract is typed.
-    pub error_ty: Option<Ty>,
     /// The slot a raise out of the function stores its error into before
     /// its [`MirTerm::ErrorReturn`], upstream's error argument, which
     /// `findNearestErrorSlot` returns outside every `try`: uninitialized on
@@ -5022,13 +4981,6 @@ impl LoweredCall {
 }
 
 impl MirFunction {
-    /// Whether a call of this function can leave by a raise: it raises,
-    /// and its error type is not `Never`, which elaborating a `raises E`
-    /// at `E = Never` leaves and which no raise produces.
-    pub fn can_raise(&self) -> bool {
-        self.raises && self.error_ty.as_ref().is_none_or(|ty| *ty != TyKind::Never)
-    }
-
     /// Whether this body is lowered MIR, which `lower-memory` made: it
     /// keeps no variable slot and binds one entry register per parameter.
     /// A body with neither parameters nor slots is both forms at once.
@@ -5058,16 +5010,17 @@ impl MirFunction {
     /// ([`crate::mir::addressed_operand`]), which its call binds to the
     /// argument's address as upstream binds a by-address parameter to a
     /// `!lit.ref`. A parameter declared of reference type holds that
-    /// reference as its value, not an address of it.
-    pub fn binds_address(&self, var: VarId) -> bool {
+    /// reference as its value, not an address of it. `signature` is the
+    /// body's.
+    pub fn binds_address(&self, var: VarId, signature: Signature) -> bool {
         self.binds_reference(var)
             || ((var as usize) < self.n_params
                 && self
                     .var_tys
                     .get(&var)
-                    .zip(self.param_types.get(var as usize))
+                    .zip(signature.param_ty(var as usize, self))
                     .is_some_and(|(slot, value)| {
-                        crate::mir::addressed_operand(slot, value).is_some()
+                        crate::mir::addressed_operand(slot, &value).is_some()
                     }))
     }
 

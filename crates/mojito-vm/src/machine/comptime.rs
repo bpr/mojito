@@ -82,6 +82,7 @@ impl VmBackend {
             .index_of(name)
             .ok_or_else(|| RuntimeError::UndefinedVariable(name.to_string()))?;
         let function = &mir.functions[index].1;
+        let signature = mir.declarations.signature(name);
         let bindings = loaded.bindings(index);
         let out = usize::from(bindings.first() == Some(&Binding::Out));
         if args.len() + out != bindings.len() {
@@ -97,21 +98,19 @@ impl VmBackend {
         }
         for (slot, arg) in args.iter().enumerate() {
             let slot = slot + out;
-            let ty = function.param_types.get(slot).ok_or_else(|| {
+            let ty = signature.param_ty(slot, function).ok_or_else(|| {
                 RuntimeError::Unsupported(format!("vm: the untyped parameter {slot} of `{name}`"))
             })?;
             // A `ref` parameter takes the reference the application spells
             // (`store_to_mem`), never a value.
-            if function.ref_params.get(slot).copied().unwrap_or(false)
-                && !matches!(arg, CtValue::StoreToMem(_))
-            {
+            if signature.is_ref(slot) && !matches!(arg, CtValue::StoreToMem(_)) {
                 return Err(RuntimeError::Unsupported(format!(
                     "compile-time application of '{name}' passes a value to its reference \
                      parameter {}",
                     slot - out
                 )));
             }
-            bound.push(self.thaw(cx, loaded, arg, ty, bindings[slot])?);
+            bound.push(self.thaw(cx, loaded, arg, &ty, bindings[slot])?);
         }
         self.fuel = Some(fuel);
         self.attribute = None;
@@ -123,9 +122,9 @@ impl VmBackend {
         }
         // An initializer's result is the `out self` it constructs.
         let ty = if out == 1 {
-            function.param_types.first()
+            signature.param_ty(0, function)
         } else {
-            function.ret_ty.as_ref()
+            signature.declaration().map(|_| signature.ret_ty())
         }
         .ok_or_else(|| RuntimeError::Unsupported(format!("vm: the untyped result of `{name}`")))?;
         let mut freezer = Freezer {
@@ -136,10 +135,10 @@ impl VmBackend {
             active: HashSet::new(),
         };
         // A `ref` result is the address of its referent.
-        let value = if function.returns_reference {
-            freezer.referent(word(held(&result.bytes, &result.init)?), ty)?
+        let value = if signature.returns_reference() {
+            freezer.referent(word(held(&result.bytes, &result.init)?), &ty)?
         } else {
-            freezer.freeze(&result.bytes, &result.init, ty)?
+            freezer.freeze(&result.bytes, &result.init, &ty)?
         };
         Ok((value, remaining))
     }

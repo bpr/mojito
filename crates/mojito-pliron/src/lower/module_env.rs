@@ -229,15 +229,10 @@ pub fn declare_function(
     layout: &LayoutCx<'_>,
     declarations: &MirDeclarations,
 ) -> Result<(FuncOp, FnSignature), PlironError> {
-    let ret_ty = func.ret_ty.as_ref().ok_or_else(|| PlironError {
-        function: Some(name.to_string()),
-        kind: PlironErrorKind::Unsupported {
-            construct: "function without a recorded return type".into(),
-        },
-        location: None,
-    })?;
-    let (result, returns_value, ret, sret, outcome) = if func.returns_reference {
-        if func.can_raise() {
+    let signature = mojito_mir::mir::Signature::of(declaration);
+    let ret_ty = &signature.ret_ty();
+    let (result, returns_value, ret, sret, outcome) = if signature.returns_reference() {
+        if signature.can_raise() {
             let outcome = reference_outcome(layout, ret_ty).map_err(|error| PlironError {
                 function: Some(name.to_string()),
                 kind: PlironErrorKind::Unsupported {
@@ -263,7 +258,7 @@ pub fn declare_function(
                 None,
             )
         }
-    } else if func.can_raise() {
+    } else if signature.can_raise() {
         // A raising function returns `void` through a prepended outcome
         // out-pointer; its ok payload (any kind) lives inline in the outcome.
         // A `raises -> Never` function's ok arm is never taken: it has the
@@ -314,31 +309,40 @@ pub fn declare_function(
             ),
         }
     };
-    let mut params = Vec::with_capacity(func.param_types.len());
-    let mut param_handles = Vec::with_capacity(func.param_types.len() + 1);
+    let param_types = (0..signature.slot_count())
+        .map(|slot| {
+            signature.param_ty(slot, func).ok_or_else(|| PlironError {
+                function: Some(name.to_string()),
+                kind: PlironErrorKind::Unsupported {
+                    construct: format!("parameter {slot}, which its entry types by nothing"),
+                },
+                location: None,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut params = Vec::with_capacity(param_types.len());
+    let mut param_handles = Vec::with_capacity(param_types.len() + 1);
     if sret.is_some() || outcome.is_some() {
         param_handles.push(PointerType::get(ctx, 0).into());
     }
-    let mut ref_params = func.ref_params.clone();
     // An owned parameter `lower-arg-conventions` keeps in memory passes as
     // the pointer to its caller's temporary, as a `mut` one passes its
     // caller's storage.
     let bindings = mojito_mir::mir::parameter_bindings(name, func, declarations);
-    for (index, owned) in func.owned_params.iter().enumerate() {
-        if *owned
-            && bindings.get(index) == Some(&mojito_mir::mir::ParameterBinding::Address)
-            && let Some(by_reference) = ref_params.get_mut(index)
-        {
-            *by_reference = true;
-        }
-    }
+    let mut ref_params: Vec<bool> = (0..param_types.len())
+        .map(|slot| {
+            signature.is_ref(slot)
+                || (signature.is_owned(slot)
+                    && bindings.get(slot) == Some(&mojito_mir::mir::ParameterBinding::Address))
+        })
+        .collect();
     // An `out self` receiver held as a scalar (a `SIMD`) is the caller's
     // result storage, as an aggregate one is: its writes reach the caller.
     let out_receiver = mojito_symbol::symbol::lifecycle_constructor(name).is_some()
         && declaration.is_some_and(|declaration| {
             declaration.has_receiver && declaration.receiver_convention == Some(ArgConvention::Out)
         });
-    for (index, ty) in func.param_types.iter().enumerate() {
+    for (index, ty) in param_types.iter().enumerate() {
         let lowered = lower_ty(name, ty, layout, declarations, None)?;
         if index == 0
             && out_receiver
@@ -383,16 +387,13 @@ pub fn declare_function(
             // A `deinit` parameter consumes its argument as a `var` one does:
             // the callee ends the value, so the register passed to it
             // transfers.
-            owned_params: func
-                .owned_params
-                .iter()
-                .zip(func.deinit_params.iter().chain(std::iter::repeat(&false)))
-                .map(|(owned, deinit)| *owned || *deinit)
+            owned_params: (0..param_types.len())
+                .map(|slot| signature.is_owned(slot) || signature.is_deinit(slot))
                 .collect(),
             ref_params,
-            deinit_receiver: func.deinit_params.first().copied().unwrap_or(false),
+            deinit_receiver: signature.is_deinit(0),
             out_receiver,
-            result_form: if func.returns_reference {
+            result_form: if signature.returns_reference() {
                 ResultForm::Reference
             } else {
                 ResultForm::Value

@@ -509,7 +509,7 @@ fn fill_call(
         &mut site,
         &shape,
         &record.unpacked,
-        caller.declarations,
+        caller,
         function,
         location.as_ref(),
         (prelude, postlude),
@@ -1127,7 +1127,7 @@ fn build_collector(
     site: &mut Site,
     shape: &CallShape<'_>,
     unpacked: &[usize],
-    declarations: &MirDeclarations,
+    caller: &Caller<'_>,
     function: &mut MirFunction,
     location: Option<&SourceSpan>,
     (prelude, postlude): (&mut OpBuilder, &mut Vec<MirInstr>),
@@ -1135,6 +1135,7 @@ fn build_collector(
     let Some(element) = shape.variadic else {
         return;
     };
+    let declarations = caller.declarations;
     let skip = site.leading;
     let names = shape.param_names.get(skip..).unwrap_or_default();
     let keywords: Vec<&str> = site.kwargs.iter().map(|(name, _)| name.as_str()).collect();
@@ -1249,7 +1250,7 @@ fn build_collector(
         let elements = elements
             .into_iter()
             .map(|register| {
-                (!owned && !reads_value_parameter(prelude, register, function, declarations))
+                (!owned && !reads_value_parameter(prelude, register, function, caller))
                     .then(|| {
                         borrowed_element(prelude, register, &element, function, location)
                             .or_else(|| {
@@ -1316,7 +1317,7 @@ fn build_collector(
             .into_iter()
             .zip(element_types)
             .map(|(register, element)| {
-                (!owned && !reads_value_parameter(prelude, register, function, declarations))
+                (!owned && !reads_value_parameter(prelude, register, function, caller))
                     .then(|| {
                         pack_reference(prelude, register, element, mutable, function, location)
                     })
@@ -1625,8 +1626,9 @@ fn reads_value_parameter(
     prelude: &[MirOp],
     register: Reg,
     function: &MirFunction,
-    declarations: &MirDeclarations,
+    caller: &Caller<'_>,
 ) -> bool {
+    let signature = caller.declarations.signature(caller.name);
     let read = prelude
         .iter()
         .rev()
@@ -1641,14 +1643,14 @@ fn reads_value_parameter(
         });
     read.is_some_and(|var| {
         let index = var as usize;
-        index < function.n_params
-            && function.ref_params.get(index) == Some(&false)
-            && function.owned_params.get(index) == Some(&false)
+        index < signature.slot_count()
+            && !signature.is_ref(index)
+            && !signature.is_owned(index)
             && !function.ref_bindings.contains(&var)
             && function
                 .var_tys
                 .get(&var)
-                .is_some_and(|ty| declarations.register_passable(ty))
+                .is_some_and(|ty| caller.declarations.register_passable(ty))
     })
 }
 

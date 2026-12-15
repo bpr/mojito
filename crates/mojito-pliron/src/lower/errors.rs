@@ -73,7 +73,7 @@ impl FnLowering<'_> {
             return Ok(block);
         }
         let outcome = self.signatures[self.name].outcome.clone();
-        if outcome.is_none() && !self.func.raises {
+        if outcome.is_none() && !self.signature.raises() {
             return Err(self.unsupported(
                 "raise propagation out of a nonraising function".into(),
                 None,

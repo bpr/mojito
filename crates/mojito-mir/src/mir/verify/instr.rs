@@ -11,7 +11,7 @@ pub(super) fn verify_instruction(
     function: &MirFunction,
     declarations: &MirDeclarations,
     instruction: &MirInstr,
-    context: &RegionContext,
+    context: &RegionContext<'_>,
     errors: &mut Vec<String>,
 ) {
     let prefix = format!("MIR function '{name}'");
@@ -24,6 +24,7 @@ pub(super) fn verify_instruction(
         verify_place(
             name,
             function,
+            context.signature,
             declarations,
             place,
             executable_place,
@@ -357,7 +358,8 @@ fn verify_effect_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &
     let prefix = cx.prefix;
     verify_regions(cx, instruction, errors);
     // A call carrying a checked error contract raises unless handled.
-    if instruction.call_error().is_some() && !cx.function.raises && !cx.context.protected {
+    if instruction.call_error().is_some() && !cx.context.signature.raises() && !cx.context.protected
+    {
         errors.push(format!(
             "{prefix}: unprotected raising call in nonraising function"
         ));
@@ -473,7 +475,9 @@ fn verify_reference_instruction(
                     ));
                     return;
                 };
-                if let Some((target, source_permission)) = make_ref_target(place, cx.function) {
+                if let Some((target, source_permission)) =
+                    make_ref_target(place, cx.function, cx.context.signature)
+                {
                     if !types_compatible(capability.target, target) {
                         errors.push(format!(
                             "{prefix}: MakeRef destination targets {}, incompatible with place storage {target}",
@@ -2349,7 +2353,6 @@ mod tests {
                 term: MirTerm::Return(None),
             },
             n_regs: reg_types.len() as u32,
-            ret_ty: Some(Ty::none()),
             reg_types: reg_types
                 .into_iter()
                 .enumerate()
@@ -2515,7 +2518,6 @@ mod tests {
                     term: MirTerm::Return(None),
                 },
                 n_regs: 2,
-                ret_ty: Some(Ty::none()),
                 reg_types: HashMap::from([(0, pointer(Ty::int())), (1, pointer(Ty::int()))]),
                 ..MirFunction::default()
             };

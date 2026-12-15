@@ -70,7 +70,7 @@ impl Decoder {
         };
         let mut legacy = LegacyOperandTables::default();
         for value in function_values {
-            if let Some(function) = self.function(value) {
+            if let Some(function) = self.function(value, &function_declarations) {
                 legacy.push_function(self.paired_legacy_calls(value, &function));
                 functions.push(function);
             }

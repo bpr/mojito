@@ -2038,7 +2038,14 @@ fn hash_leaf_instantiates_the_hasher_template_per_vector_type() {
         .functions
         .iter()
         .filter(|(name, _)| name.contains("AHasher") && name.contains("._update_with_simd$"))
-        .filter_map(|(_, function)| function.param_types.get(1).map(ToString::to_string))
+        .filter_map(|(name, function)| {
+            concrete
+                .program
+                .declarations
+                .signature(name)
+                .param_ty(1, function)
+                .map(|ty| ty.to_string())
+        })
         .collect();
     assert!(
         leaves.iter().any(|leaf| leaf == "SIMD[DType.int32, 4]"),

@@ -1641,8 +1641,9 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         self.layout = layout;
     }
 
-    /// The body: its blocks, and the types of its signature, slots, and
-    /// registers.
+    /// The body: its blocks, and the types of its slots and registers,
+    /// the receiver's and collectors' among them; its declaration's
+    /// [`Self::signature`] walks the rest of its signature.
     fn body(&mut self, function: &MirFunction) {
         self.visit(&function.body);
         // A slot no instruction names holds nothing the body reads.
@@ -1653,14 +1654,7 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
             .iter()
             .filter(|(slot, _)| (**slot as usize) < function.n_params || named.contains(*slot))
             .map(|(_, ty)| ty);
-        for ty in function
-            .param_types
-            .iter()
-            .chain(slots)
-            .chain(&function.ret_ty)
-            .chain(&function.error_ty)
-            .chain(function.reg_types.values())
-        {
+        for ty in slots.chain(function.reg_types.values()) {
             self.ty(ty);
         }
     }

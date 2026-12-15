@@ -1710,18 +1710,10 @@ fn header_text(function: &MirFunction) -> String {
         .collect();
     let spans: BTreeMap<_, _> = function.spans.0.iter().collect();
     format!(
-        "{} {} {:?} {:?} {:?} {:?} {:?} {} {:?} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        "{} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
         function.n_regs,
         function.n_params,
         function.entry_regs,
-        function.param_types,
-        function.owned_params,
-        function.deinit_params,
-        function.ref_params,
-        function.returns_reference,
-        function.ret_ty,
-        function.raises,
-        function.error_ty,
         function.error_slot,
         reg_types,
         spans,
@@ -2121,17 +2113,12 @@ impl RegionWalk<'_> {
             }
             MirTerm::Unreachable => {}
             MirTerm::ErrorReturn => {
-                let raising = if self.function.raises {
-                    "raising"
-                } else {
-                    "non-raising"
-                };
                 let declared = match self.declared_raises {
                     None => "undeclared",
                     Some(true) => "declared raising",
                     Some(false) => "declared non-raising",
                 };
-                self.add(format!("error_return: {raising} body, {declared}"));
+                self.add(format!("error_return: {declared}"));
             }
             MirTerm::Yield(values) => match innermost {
                 Some(RegionScope::IfArm(results)) => self.edge("yield", values, &results),
@@ -2287,10 +2274,10 @@ fn round_trip_calls(census: &mut Census, compiled: &mojito::CompiledProgram) {
     let imported = program.declarations.imported.clone();
     let packages = |name: &str| imported.clone().filter(|_| name == STD_PACKAGE);
     let locate = |span: &_| compiled.source_point(span);
-    let declarations = program.declarations.clone();
+    let mut declarations = program.declarations.clone();
     let mut parts = Vec::new();
     for (name, function) in &program.functions {
-        match registered_part(function) {
+        match registered_part(name, function, &mut declarations) {
             Some(part) => parts.push((name.clone(), part)),
             None => census.add("call_round_trip", "untyped: body"),
         }

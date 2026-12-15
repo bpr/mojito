@@ -210,13 +210,13 @@ pub(super) fn for_each_instr_deep_mut(block: &mut MirBlock, visit: &mut impl FnM
 /// at its last use in the body (Mojo destroys an unused `deinit self`'s fields
 /// at the callee's entry); a borrowed parameter or a non-parameter `self`
 /// never (the caller owns a borrow; `self` is written back / would recurse).
-pub(super) fn is_droppable_root(f: &MirFunction, v: VarId) -> bool {
+/// `signature` is `f`'s.
+pub(super) fn is_droppable_root(f: &MirFunction, signature: Signature, v: VarId) -> bool {
     let vi = v as usize;
     if vi < f.n_params {
         // A consuming `var` parameter is destroyed here; a `deinit` parameter is
         // *consumed* here (its teardown is rewritten to `ConsumeVar` below).
-        return f.owned_params.get(vi).copied().unwrap_or(false)
-            || f.deinit_params.get(vi).copied().unwrap_or(false);
+        return signature.is_owned(vi) || signature.is_deinit(vi);
     }
     // A `self` outside the leading parameter range (generated/specialized
     // method CFGs whose stable binding slot is not leading) is caller-owned:

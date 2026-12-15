@@ -63,6 +63,7 @@ impl<'a> Specializer<'a> {
             output_functions: Vec::new(),
             output_positions: HashMap::new(),
             output_function_decls: Vec::new(),
+            output_decl_positions: HashMap::new(),
             output_structs: Vec::new(),
             output_struct_positions: HashMap::new(),
             pending_struct_members: HashMap::new(),
@@ -842,7 +843,18 @@ impl<'a> Specializer<'a> {
                         .functions
                         .get(known.template.as_str())
                         .zip(self.functions.get(template))
-                        .is_some_and(|(known, template)| functions_equivalent(known, template)))
+                        .is_some_and(|(known_body, template_body)| {
+                            functions_equivalent(
+                                (
+                                    known_body,
+                                    Signature::of(self.declarations.get(known.template.as_str())),
+                                ),
+                                (
+                                    template_body,
+                                    Signature::of(self.declarations.get(template)),
+                                ),
+                            )
+                        }))
                     || (known.template == key.template && known.reduced == key.reduced))
         }) {
             self.record_struct_member(member.as_ref(), &name);
@@ -1095,8 +1107,8 @@ impl<'a> Specializer<'a> {
         let Some(&position) = self.output_positions.get(&self.instances[index].1) else {
             return Vec::new();
         };
-        let function = &self.output_functions[position].1;
-        let mut types: Vec<Ty> = function_types(function).cloned().collect();
+        let (name, function) = &self.output_functions[position];
+        let mut types: Vec<Ty> = function_types(function, self.instance_signature(name)).collect();
         push_instruction_types(&function.body, &mut types);
         let mut references = Vec::new();
         while let Some(ty) = types.pop() {
@@ -1348,9 +1360,11 @@ impl<'a> Specializer<'a> {
             declaration.enclosing = None;
             self.instantiate_constructed_defaults(&key.template, &mut declaration)?;
             owned_pack = mojito_mir::mir::owned_pack_slot(&declaration);
+            self.output_decl_positions
+                .insert(name.clone(), self.output_function_decls.len());
             self.output_function_decls.push(declaration);
         }
-        self.discover_structs(&key.template, &function)?;
+        self.discover_structs(&key.template, &name, &function)?;
         // The `comptime for` of a pack's library destructor, unrolled
         // after `lower-lit`, so no `consume.var` ends its slot.
         mojito_mir::mir::refine_pack_drops(&mut function, owned_pack, false, &|ty| {
@@ -1400,7 +1414,11 @@ impl<'a> Specializer<'a> {
         // The ops the instance folded or erased take their registers'
         // types and spans with them, as MLIR's do.
         mojito_mir::mir::retire_unnamed_registers(&mut function);
-        ensure_concrete_function(&key.template, &name, &function)?;
+        ensure_concrete_function(
+            &key.template,
+            &name,
+            (&function, self.instance_signature(&name)),
+        )?;
         self.output_positions
             .insert(name.clone(), self.output_functions.len());
         self.output_functions.push((name, function));
@@ -3105,7 +3123,9 @@ impl<'a> Specializer<'a> {
                 let Some(body) = self.functions.get(target.as_str()) else {
                     continue;
                 };
-                if function_types(body).any(is_symbolic) {
+                if function_types(body, Signature::of(self.declarations.get(target.as_str())))
+                    .any(|ty| is_symbolic(&ty))
+                {
                     continue;
                 }
                 *target = SymbolRef::new(self.enqueue(target, self.base_bindings(), Vec::new())?);
@@ -4515,7 +4535,8 @@ impl<'a> Specializer<'a> {
         let Some(body) = self.functions.get(target) else {
             return Ok(None);
         };
-        if function_types(body).any(is_symbolic)
+        if function_types(body, Signature::of(self.declarations.get(target)))
+            .any(|ty| is_symbolic(&ty))
             || self
                 .declarations
                 .get(target)
@@ -4527,12 +4548,25 @@ impl<'a> Specializer<'a> {
             .map(Some)
     }
 
+    /// The signature of the output instance `name`, read from the
+    /// declaration its materialization made.
+    pub(super) fn instance_signature(&self, name: &str) -> Signature<'_> {
+        Signature::of(
+            self.output_decl_positions
+                .get(name)
+                .map(|&position| &self.output_function_decls[position]),
+        )
+    }
+
+    /// Discover the structs the instance `function` of `owner`, named
+    /// `name`, names.
     pub(super) fn discover_structs(
         &mut self,
         owner: &str,
+        name: &str,
         function: &MirFunction,
     ) -> Result<(), MonoError> {
-        let mut seeds = function_types(function).cloned().collect::<Vec<_>>();
+        let mut seeds = function_types(function, self.instance_signature(name)).collect::<Vec<_>>();
         // Storage take/destroy intrinsics name their element type directly on
         // the instruction; seed it so the element's struct lays out and its
         // lifecycle members join the walk even when no register or variable
@@ -4640,7 +4674,7 @@ impl<'a> Specializer<'a> {
             let declaration = self.instance_declaration(template, name, fields, &bindings);
             self.declare_output_struct(declaration);
         }
-        self.enqueue_lifecycle_members(owner, function)
+        self.enqueue_lifecycle_members(owner, name, function)
     }
 
     /// Declare the `SIMD` instance the closed `SIMD` type `ty` names
@@ -4815,6 +4849,7 @@ impl<'a> Specializer<'a> {
     fn enqueue_lifecycle_members(
         &mut self,
         owner: &str,
+        name: &str,
         function: &MirFunction,
     ) -> Result<(), MonoError> {
         let structs = |name: &str| {
@@ -4825,18 +4860,18 @@ impl<'a> Specializer<'a> {
         let fields = |name: &str| structs(name).map(|declaration| declaration.fields.as_slice());
         let destroyed = destroyed_structs(function, &fields);
         let relocated = relocated_structs(function, &structs);
-        let named = || {
-            let mut types = function_types(function).cloned().collect::<Vec<_>>();
+        let mut named = Vec::new();
+        if destroyed.symbolic || relocated.symbolic {
+            let mut types =
+                function_types(function, self.instance_signature(name)).collect::<Vec<_>>();
             push_instruction_types(&function.body, &mut types);
-            let mut structs = Vec::new();
             while let Some(ty) = types.pop() {
                 collect_nested_types(&ty, &mut types);
                 if ty.kind().is_non_simd_struct() {
-                    structs.push(ty);
+                    named.push(ty);
                 }
             }
-            structs
-        };
+        }
         let demands = [
             ("__deinit__", destroyed.structs, destroyed.symbolic),
             ("__copyinit__", relocated.copied, relocated.symbolic),
@@ -4844,7 +4879,7 @@ impl<'a> Specializer<'a> {
         ];
         for (method, mut structs, symbolic) in demands {
             if symbolic {
-                structs.extend(named());
+                structs.extend(named.iter().cloned());
             }
             let mut seen = HashSet::new();
             for ty in structs {

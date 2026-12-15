@@ -788,6 +788,49 @@ pub struct FunctionDeclaration {
 }
 
 impl FunctionDeclaration {
+    /// A free function `lowered_name` of required positional parameters
+    /// `params` under the default convention, returning `ret_ty` without
+    /// raising.
+    pub fn positional(
+        lowered_name: &str,
+        params: impl IntoIterator<Item = (String, Ty)>,
+        ret_ty: Ty,
+    ) -> Self {
+        let (param_names, param_types): (Vec<_>, Vec<_>) = params.into_iter().unzip();
+        let count = param_types.len();
+        Self {
+            lowered_name: lowered_name.to_string(),
+            param_names,
+            param_types,
+            defaults: vec![None; count],
+            required: vec![true; count],
+            variadic: None,
+            variadic_convention: None,
+            variadic_index: None,
+            kw_variadic: None,
+            kw_variadic_convention: None,
+            kw_variadic_index: None,
+            positional_only: None,
+            keyword_only: None,
+            param_decls: Vec::new(),
+            has_receiver: false,
+            receiver_convention: None,
+            param_conventions: vec![None; count],
+            ret_ty,
+            returns_reference: false,
+            raises: false,
+            error_ty: None,
+            ref_params: vec![false; count],
+            param_writes: vec![false; count],
+            reference_binders: Vec::new(),
+            availability: Vec::new(),
+            enclosing: None,
+            region_binders: Vec::new(),
+            inline: InlineLevel::default(),
+            provenance: FunctionProvenance::default(),
+        }
+    }
+
     /// The binders a call binds by position, in declared order
     /// ([`ParamDecl::argument_binders`]): a call infers the origins from
     /// places.

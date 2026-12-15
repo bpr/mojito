@@ -33,8 +33,9 @@ use crate::mir::bound_calls::callable_bound_requirement;
 use crate::mir::legacy_places::{LegacyCallPlaces, LegacyCursor, LegacyOperandTables};
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirPlace,
-    MirSubscriptArg, Proj, Reg, TraitRequirement, count_register_reads, instruction_regions,
-    instruction_regions_mut, mir_place_handle_ty, place_holds_reference, place_value_ty,
+    MirSubscriptArg, Proj, Reg, Signature, TraitRequirement, count_register_reads,
+    instruction_regions, instruction_regions_mut, mir_place_handle_ty, place_holds_reference,
+    place_value_ty,
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
@@ -219,15 +220,14 @@ pub fn parameter_bindings(
     function: &MirFunction,
     declarations: &MirDeclarations,
 ) -> Vec<ParameterBinding> {
-    let by_address = address_parameters(function, declarations);
+    let signature = declarations.signature(name);
+    let by_address = address_parameters(function, signature, declarations);
     let out_self = is_initializer(name, declarations);
     (0..function.n_params)
         .map(|slot| {
             if slot == 0 && out_self {
                 ParameterBinding::Out
-            } else if function.ref_params.get(slot).copied().unwrap_or(false)
-                || by_address.get(slot).copied().unwrap_or(false)
-            {
+            } else if signature.is_ref(slot) || by_address.get(slot).copied().unwrap_or(false) {
                 ParameterBinding::Address
             } else {
                 ParameterBinding::Value
@@ -246,20 +246,21 @@ pub fn parameter_bindings(
 /// owned (`var`) one [`owned_in_memory`] keeps in memory are addresses;
 /// any other owned (`var`, `deinit`) or register-passable `read` one is the
 /// value. A parameter declared of reference type holds that reference as
-/// its value, not an address of it.
+/// its value, not an address of it. `signature` is the function's.
 #[must_use]
-pub fn address_parameters(function: &MirFunction, declarations: &MirDeclarations) -> Vec<bool> {
+pub fn address_parameters(
+    function: &MirFunction,
+    signature: Signature,
+    declarations: &MirDeclarations,
+) -> Vec<bool> {
     (0..function.n_params)
         .map(|parameter| {
-            let Some(ty) = function.param_types.get(parameter) else {
+            let Some(ty) = signature.param_ty(parameter, function) else {
                 return false;
             };
-            let reference = function.ref_params.get(parameter).copied().unwrap_or(false);
-            let owned = function
-                .owned_params
-                .get(parameter)
-                .copied()
-                .unwrap_or(false);
+            let ty = &ty;
+            let reference = signature.is_ref(parameter);
+            let owned = signature.is_owned(parameter);
             let convention = Some(if owned {
                 ArgConvention::Var
             } else {
@@ -1625,21 +1626,23 @@ impl ParameterKinds {
     /// The parameters of `function`, whose `declaration` spells each
     /// one's convention.
     fn of(function: &MirFunction, declaration: Option<&MirFunctionDeclaration>) -> Self {
+        let signature = Signature::of(declaration);
         let handle_binders = (0..function.n_params)
             .map(|slot| {
-                function
-                    .ref_params
-                    .get(slot)
-                    .copied()
-                    .unwrap_or(false)
+                signature
+                    .is_ref(slot)
                     .then(|| declaration?.handle_mutability(slot))
                     .flatten()
             })
             .collect();
         Self {
             count: function.n_params,
-            owned: function.owned_params.clone(),
-            reference: function.ref_params.clone(),
+            owned: (0..function.n_params)
+                .map(|slot| signature.is_owned(slot))
+                .collect(),
+            reference: (0..function.n_params)
+                .map(|slot| signature.is_ref(slot))
+                .collect(),
             ref_bindings: function.ref_bindings.clone(),
             handle_binders,
         }
@@ -2471,20 +2474,31 @@ mod tests {
         let memory_only = list_of_span(Origin::Static);
         let function = MirFunction {
             n_params: 5,
-            param_types: vec![
+            ..MirFunction::default()
+        };
+        let mut declaration = MirFunctionDeclaration::positional(
+            "f",
+            [
                 Ty::int(),
                 memory_only.clone(),
                 Ty::int(),
                 memory_only,
                 reference(Ty::int()),
-            ],
-            ref_params: vec![true, false, false, false, false],
-            owned_params: vec![false, false, false, true, false],
-            ..MirFunction::default()
-        };
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, ty)| (format!("p{index}"), ty)),
+            Ty::none(),
+        );
+        declaration.param_conventions[0] = Some(ArgConvention::Mut);
+        declaration.param_conventions[3] = Some(ArgConvention::Var);
         assert_eq!(
-            address_parameters(&function, &MirDeclarations::default()),
-            [true, true, false, false, false]
+            address_parameters(
+                &function,
+                Signature::of(Some(&declaration)),
+                &MirDeclarations::default()
+            ),
+            [true, true, false, true, false]
         );
     }
 

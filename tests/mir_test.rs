@@ -174,7 +174,15 @@ fn a_refined_out_self_is_typed_by_its_declaration() {
             .find(|(name, function)| {
                 name.starts_with("W.__init__") && function.var_names.iter().any(|v| v == parameter)
             })
-            .map(|(_, function)| function.param_types[0].to_string())
+            .map(|(name, function)| {
+                compiled
+                    .mir()
+                    .declarations
+                    .signature(name)
+                    .param_ty(0, function)
+                    .expect("a typed receiver")
+                    .to_string()
+            })
             .expect("initializer body")
     };
     assert_eq!(receiver("whole"), "W[2]");
@@ -936,16 +944,8 @@ fn verify_rejects_an_untyped_used_slot() {
                     n_vars: 2,
                     var_names: vec!["value".into(), "local".into()],
                     n_params: 1,
-                    param_types: vec![Ty::int()],
-                    owned_params: vec![false],
-                    deinit_params: vec![false],
-                    ref_params: vec![false],
-                    returns_reference: false,
                     ref_bindings: std::collections::BTreeSet::new(),
                     var_tys,
-                    ret_ty: Some(Ty::int()),
-                    raises: false,
-                    error_ty: None,
                     error_slot: None,
                     entry_regs: Vec::new(),
                     spans: SpanTable::default(),
@@ -2994,7 +2994,10 @@ fn executable_mir_carries_checked_binding_and_parameter_types() {
         .find(|(name, _)| name == "widen")
         .expect("lowered function");
 
-    assert_eq!(function.1.param_types, vec![Ty::uint()]);
+    assert_eq!(
+        mir.declarations.signature("widen").param_tys(&function.1),
+        vec![Ty::uint()]
+    );
     assert!(function.1.body.instrs.iter().any(|instruction| matches!(
         &**instruction,
         MirInstr::DefVar {
@@ -4245,8 +4248,11 @@ fn mir_declarations_carry_generic_free_and_method_keyword_collectors() {
             vec![mojito::types::TyArg::Ty(element)],
         ));
         let function = collector_body(name);
-        assert_eq!(function.param_types.last(), Some(&body_type));
         let collector_slot = function.n_params - 1;
+        assert_eq!(
+            mojito::mir::body_slot_ty(&function, collector_slot),
+            Some(body_type.clone())
+        );
         assert_eq!(
             function.var_tys.get(&(collector_slot as u32)),
             Some(&body_type)
@@ -6728,21 +6734,15 @@ fn checked_lowering_records_declaration_contracts() {
         "{:?}",
         mir.invariant_errors
     );
-    let function = |name: &str| {
-        &mir.functions
-            .iter()
-            .find(|(candidate, _)| candidate == name)
-            .unwrap_or_else(|| panic!("function '{name}' lowered"))
-            .1
-    };
-    assert_eq!(function("main").ret_ty, Some(Ty::none()));
-    assert!(!function("main").raises);
-    assert_eq!(function("plain").ret_ty, Some(Ty::int()));
-    assert!(function("failing").raises);
-    assert_eq!(function("__toplevel__").ret_ty, Some(Ty::none()));
+    let signature = |name: &str| mir.declarations.signature(name);
+    assert_eq!(signature("main").ret_ty(), Ty::none());
+    assert!(!signature("main").raises());
+    assert_eq!(signature("plain").ret_ty(), Ty::int());
+    assert!(signature("failing").raises());
+    assert_eq!(signature("__toplevel__").ret_ty(), Ty::none());
     // The ref-returning method records the checked fact without reading
     // source return syntax.
-    assert!(function("Box.get").returns_reference);
+    assert!(signature("Box.get").returns_reference());
     let declaration = |name: &str| {
         mir.declarations
             .functions
@@ -6786,15 +6786,16 @@ fn recursively_lifted_declarations_preserve_checked_call_abis() {
     assert!(declaration.raises);
     assert_eq!(declaration.ret_ty, Ty::int());
     assert_eq!(declaration.ref_params, [false, false, false]);
-
     let function = &mir
         .functions
         .iter()
         .find(|(name, _)| name == DEEP)
         .expect("deep function")
         .1;
-    assert!(function.raises);
-    assert_eq!(function.ret_ty, Some(Ty::int()));
+    assert_eq!(
+        mojito::mir::signature_findings(DEEP, function, mir.declarations.signature(DEEP)),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -6806,16 +6807,6 @@ fn recursively_lifted_reference_return_keeps_its_checked_contract() {
         "{:?}",
         mir.invariant_errors
     );
-    let function = &mir
-        .functions
-        .iter()
-        .find(|(name, _)| name == "main$middle$inner")
-        .expect("deep reference-returning function")
-        .1;
-    assert!(function.returns_reference);
-    assert_eq!(function.ret_ty, Some(Ty::int()));
-    assert_eq!(function.ref_params, [true]);
-
     let declaration = mir
         .declarations
         .functions
@@ -7316,7 +7307,12 @@ fn closure_storage_carries_the_binders_its_body_names() {
         .find(|(name, _)| name == "frame$body$__storage.body")
         .expect("body is its storage's method");
     // `n` as the receiver's argument and as the body's read of it.
-    let Some((_, arguments)) = body.1.param_types[0].kind().as_non_simd_struct() else {
+    let receiver = mir
+        .declarations
+        .signature(&body.0)
+        .param_ty(0, &body.1)
+        .expect("a typed receiver");
+    let Some((_, arguments)) = receiver.kind().as_non_simd_struct() else {
         panic!("body's receiver is its storage")
     };
     let mut references: Vec<_> = arguments

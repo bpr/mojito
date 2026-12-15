@@ -154,7 +154,7 @@ pub fn compile(
             FnMeta {
                 mangled: signature.mangled.clone(),
                 returns_value: signature.returns_value,
-                n_params: function.param_types.len(),
+                n_params: function.n_params,
                 ret: signature.ret,
                 outcome: signature
                     .outcome
@@ -845,11 +845,16 @@ fn reachable_set<'p>(
     let mut seen_structs: HashSet<&str> = HashSet::new();
     while let Some(name) = queue.pop_front() {
         let function = functions[name];
+        // The signature is the declaration's, its receiver and collectors
+        // typed by the body's entries.
+        let declared = declarations.get(name).into_iter().flat_map(|declaration| {
+            declaration
+                .param_types
+                .iter()
+                .chain(std::iter::once(&declaration.ret_ty))
+        });
         let mut discovered = Vec::new();
-        for ty in function
-            .param_types
-            .iter()
-            .chain(function.ret_ty.as_ref())
+        for ty in declared
             .chain(function.var_tys.values())
             .chain(function.reg_types.values())
         {
@@ -1139,16 +1144,8 @@ mod tests {
                 n_vars: n_params,
                 var_names: (0..n_params).map(|i| format!("v{i}")).collect(),
                 n_params,
-                param_types,
-                owned_params: vec![false; n_params],
-                deinit_params: vec![false; n_params],
-                ref_params: vec![false; n_params],
-                returns_reference: false,
                 ref_bindings: std::collections::BTreeSet::new(),
-                var_tys: HashMap::new(),
-                ret_ty: Some(Ty::none()),
-                raises: false,
-                error_ty: None,
+                var_tys: (0..).zip(param_types).collect(),
                 error_slot: None,
                 entry_regs: Vec::new(),
                 spans: mojito_mir::mir::SpanTable::default(),

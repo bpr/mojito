@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A MIR body kept its own copy of its signature (parameter types,
+  conventions, result, and raising effect) beside its declaration's. It
+  now reads its signature from its declaration (`mir::Signature`,
+  `MirDeclarations::signature`), as upstream's body reads it from its
+  generator: the receiver and collectors are typed by their entry
+  registers, an undeclared body takes nothing, returns `None`, and never
+  raises, and the verifier and the dialect refuse a body whose slots its
+  declaration does not declare. `inline-parametric` substitutes an
+  instance's declaration beside its body. MIR text 1.285 drops the eight
+  fields from a `fn` record; the reader ignores them before 1.285
+  (R3147).
 - A generator's `mojito.body` kept its own copy of its signature, and a
   refined `out self` (`out self: W[2]`) or a whole assignment to `self`
   typed the body's receiver apart from its declaration and entry. The

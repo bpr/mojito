@@ -21,8 +21,12 @@ pub(super) fn fields_equivalent(a: &[(String, Ty)], b: &[(String, Ty)]) -> bool 
 /// Whether two template functions have one native shape: the same frame,
 /// the same block and instruction counts, and equivalent parameter, return,
 /// and register types (see [`ty_equivalent`]). Two clones of one method that
-/// differ only in pointer provenance compare equal.
-pub(super) fn functions_equivalent(a: &MirFunction, b: &MirFunction) -> bool {
+/// differ only in pointer provenance compare equal. Each body comes beside
+/// its signature.
+pub(super) fn functions_equivalent(
+    (a, a_signature): (&MirFunction, Signature),
+    (b, b_signature): (&MirFunction, Signature),
+) -> bool {
     let types_equivalent = |a: &[Ty], b: &[Ty]| {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ty_equivalent(a, b))
     };
@@ -30,11 +34,8 @@ pub(super) fn functions_equivalent(a: &MirFunction, b: &MirFunction) -> bool {
         && a.n_vars == b.n_vars
         && a.n_params == b.n_params
         && a.body.instrs.len() == b.body.instrs.len()
-        && types_equivalent(&a.param_types, &b.param_types)
-        && match (&a.ret_ty, &b.ret_ty) {
-            (Some(a), Some(b)) => ty_equivalent(a, b),
-            (a, b) => a == b,
-        }
+        && types_equivalent(&a_signature.param_tys(a), &b_signature.param_tys(b))
+        && ty_equivalent(&a_signature.ret_ty(), &b_signature.ret_ty())
         && a.reg_types.len() == b.reg_types.len()
         && a.reg_types.iter().all(|(register, a)| {
             b.reg_types

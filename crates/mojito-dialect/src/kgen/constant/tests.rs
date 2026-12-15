@@ -24,24 +24,32 @@ use super::{
     SourceLocOp,
 };
 use crate::kgen::call::tests::{
-    body, crosses, declaration, first, func_ty, invalid, module, program, refused, three,
-    value_param,
+    body, crosses, declaration, declared_body, first, func_ty, invalid, module, program, refused,
+    three, value_param,
 };
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_SOURCE_SITES, ConstFormAttr, LiteralMaterializeOp,
     PayloadConstForm, StoreToMemOp,
 };
 
-/// `f() = %r<ret>` over `defined`, holding `instrs`, beside `callees`.
+/// `f() = %r<ret>` over `defined`, holding `instrs`, beside `callees`,
+/// which declare `f` returning `%r<ret>`'s type unless they declare it.
 fn constants(
     defined: &[(u32, Ty)],
     instrs: Vec<MirInstr>,
     ret: u32,
-    callees: Vec<mojito_checked::declaration::FunctionDeclaration>,
+    mut callees: Vec<mojito_checked::declaration::FunctionDeclaration>,
 ) -> MirProgram {
-    let mut function = body(&[], defined, instrs, MirTerm::Return(Some(Reg(ret))));
-    let ret_ty = function.reg_types.get(&ret).cloned();
-    function.ret_ty = ret_ty;
+    let function = body(&[], defined, instrs, MirTerm::Return(Some(Reg(ret))));
+    if !callees.iter().any(|callee| callee.lowered_name == "f") {
+        let mut declared = declared_body("f", &function);
+        declared.ret_ty = function
+            .reg_types
+            .get(&ret)
+            .cloned()
+            .unwrap_or_else(Ty::none);
+        callees.push(declared);
+    }
     program(function, callees)
 }
 

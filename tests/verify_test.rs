@@ -23,11 +23,12 @@ fn parse(source: &str) -> Result<Vec<mojito::ast::Stmt>, String> {
 
 // --- Negative coverage: hand-built malformed MIR per verifier check class ---
 
+use mojito::ast::ArgConvention;
 use mojito::mir::{
     Const, ErrorSlot, FuncRef, LoopLabel, MirBlock, MirCase, MirDeclarations, MirFunction,
-    MirHandler, MirInstr, MirInteriorOrigin, MirIntrinsicSubscript, MirLoan, MirParamArg, MirPlace,
-    MirProgram, MirSubscriptArg, MirTerm, Proj, Raises, Reg, SpanTable, TraitDeclaration,
-    TraitRequirement, TryLabel, UseMode,
+    MirFunctionDeclaration, MirHandler, MirInstr, MirInteriorOrigin, MirIntrinsicSubscript,
+    MirLoan, MirParamArg, MirPlace, MirProgram, MirSubscriptArg, MirTerm, Proj, Raises, Reg,
+    SpanTable, TraitDeclaration, TraitRequirement, TryLabel, UseMode,
 };
 use mojito::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
 use mojito::types::DependentType;
@@ -43,16 +44,8 @@ fn function(blocks: MirBlock, n_regs: u32, reg_types: &[(u32, Ty)]) -> MirFuncti
         n_vars: 2,
         var_names: vec!["x".to_string(), "$try_error0".to_string()],
         n_params: 0,
-        param_types: Vec::new(),
-        owned_params: Vec::new(),
-        deinit_params: Vec::new(),
-        ref_params: Vec::new(),
-        returns_reference: false,
         ref_bindings: std::collections::BTreeSet::new(),
         var_tys: HashMap::new(),
-        ret_ty: Some(Ty::int()),
-        raises: false,
-        error_ty: None,
         error_slot: None,
         entry_regs: Vec::new(),
         spans: SpanTable::default(),
@@ -72,6 +65,27 @@ fn program(f: MirFunction) -> MirProgram {
         declarations: MirDeclarations::default(),
         invariant_errors: Vec::new(),
     }
+}
+
+/// [`program`] of `f`, its body `test` declared to take `params`, each
+/// under its convention, and return `None`.
+fn declared_program(f: MirFunction, params: &[(Ty, Option<ArgConvention>)]) -> MirProgram {
+    let mut declaration = MirFunctionDeclaration::positional(
+        "test",
+        params
+            .iter()
+            .enumerate()
+            .map(|(index, (ty, _))| (format!("p{index}"), ty.clone())),
+        Ty::none(),
+    );
+    declaration.param_conventions = params.iter().map(|(_, convention)| *convention).collect();
+    declaration.ref_params = params
+        .iter()
+        .map(|(_, convention)| ArgConvention::is_reference(*convention))
+        .collect();
+    let mut program = program(f);
+    program.declarations.functions.push(declaration);
+    program
 }
 
 fn block(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
@@ -371,14 +385,11 @@ fn verifier_reads_a_whole_pointer_slot_as_the_pointer() {
             &[(0, reference_ty(target, mojito::Mutability::Immutable))],
         );
         made.var_tys.insert(0, pointer.clone());
-        if reference_parameter {
-            made.n_params = 1;
-            made.param_types = vec![pointer.clone()];
-            made.owned_params = vec![false];
-            made.deinit_params = vec![false];
-            made.ref_params = vec![true];
+        if !reference_parameter {
+            return program(made);
         }
-        program(made)
+        made.n_params = 1;
+        declared_program(made, &[(pointer.clone(), Some(ArgConvention::Mut))])
     };
     let whole = MirPlace::root(0, Some(pointer.clone()));
     let mut through = MirPlace::root(0, Some(pointer.clone()));
@@ -1872,7 +1883,14 @@ fn verifier_rejects_unprotected_raising_accessor_calls() {
         accessor_calls, 4,
         "each subscript is a raising accessor call"
     );
-    main.raises = false;
+    let declaration = mir
+        .declarations
+        .functions
+        .iter_mut()
+        .find(|declaration| declaration.lowered_name == "main")
+        .expect("main is declared");
+    declaration.raises = false;
+    declaration.error_ty = None;
     let errors = verify(&mir);
     let unprotected = errors
         .iter()
@@ -2195,8 +2213,6 @@ fn verifier_rejects_return_type_mismatches() {
 #[test]
 fn verifier_rejects_runtime_pack_types_in_function_body_slots() {
     let mut f = function(block(Vec::new(), MirTerm::Return(None)), 0, &[]);
-    f.n_params = 1;
-    f.param_types = vec![TyKind::RuntimePack(vec![Ty::int(), Ty::string_literal_of("s")]).into()];
     f.var_tys.insert(
         0,
         TyKind::RuntimePack(vec![Ty::int(), Ty::string_literal_of("s")]).into(),
@@ -2222,7 +2238,6 @@ fn verifier_rejects_unprotected_raises_in_nonraising_functions() {
 
 #[test]
 fn verifier_rejects_mismatched_declared_call_arguments() {
-    use mojito::mir::MirFunctionDeclaration;
     let f = function(
         block(
             vec![
@@ -3325,14 +3340,11 @@ fn owned_register_findings(
     f.n_vars = 2;
     f.var_names = vec!["x".to_string(), "y".to_string()];
     f.n_params = 1;
-    f.param_types = vec![s.clone()];
-    f.owned_params = vec![false];
-    f.deinit_params = vec![false];
-    f.ref_params = vec![false];
-    f.var_tys = HashMap::from([(0, s.clone()), (1, s)]);
-    f.ret_ty = Some(Ty::none());
-    let mut program = program(f);
+    f.var_tys = HashMap::from([(0, s.clone()), (1, s.clone())]);
+    let mut program = declared_program(f, &[(s, None)]);
+    let test = program.declarations.functions.pop();
     program.declarations = declarations;
+    program.declarations.functions.extend(test);
     verify(&program)
 }
 
@@ -4257,7 +4269,7 @@ fn verifier_checks_a_generic_def_bound_requirement_call() {
 /// The elaborated body `name` of a register-passable struct whose `bump`
 /// takes its receiver by address and whose `get` takes it by value, with
 /// the program's declarations.
-fn signature_copy_body(name: &str) -> (MirFunction, MirDeclarations) {
+fn register_passable_method_body(name: &str) -> (MirFunction, MirDeclarations) {
     let source = "struct S(TrivialRegisterPassable):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def bump(mut self):\n        self.v += 1\n    def get(self) -> Int:\n        return self.v\n\ndef main():\n    var s = S(1)\n    s.bump()\n    print(s.get())\n";
     let compiled = mojito::Compiler::default()
         .compile_source(source, Path::new("verify_test.mojo"))
@@ -4273,9 +4285,9 @@ fn signature_copy_body(name: &str) -> (MirFunction, MirDeclarations) {
 }
 
 #[test]
-fn verifier_types_a_receiver_copy_by_its_entry_register() {
+fn verifier_types_a_receiver_by_its_entry_register() {
     for (name, by_address) in [("S.bump", true), ("S.get", false)] {
-        let (function, declarations) = signature_copy_body(name);
+        let (function, declarations) = register_passable_method_body(name);
         let entry = &function.reg_types[&function.entry_regs[0].0];
         assert_eq!(
             matches!(entry.kind(), TyKind::KgenPointer { .. }),
@@ -4290,20 +4302,39 @@ fn verifier_types_a_receiver_copy_by_its_entry_register() {
 }
 
 #[test]
-fn verifier_rejects_a_signature_copy_its_declaration_does_not_give() {
-    let (mut function, declarations) = signature_copy_body("S.bump");
-    function.owned_params[0] = true;
-    function.param_types[0] = Ty::int();
-    function.ret_ty = None;
+fn verifier_rejects_a_body_binding_a_slot_its_declaration_does_not_declare() {
+    let (mut function, declarations) = register_passable_method_body("S.bump");
+    function.n_params += 1;
     let findings = verify_function_in("S.bump", &function, &declarations);
-    for needle in [
-        "keeps parameter 0's owned flag true, where its declaration gives false",
-        "keeps parameter 0's type `Int`, where its declaration gives `S`",
-        "keeps the result absent, where its declaration gives `None`",
-    ] {
-        assert!(
-            findings.iter().any(|finding| finding.contains(needle)),
-            "expected a finding containing '{needle}', got {findings:?}"
-        );
-    }
+    assert!(
+        findings.iter().any(|finding| finding.contains(
+            "MIR function 'S.bump' has 2 parameter slots, where its declaration declares 1"
+        )),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn verifier_rejects_an_undeclared_body_taking_parameters() {
+    let (function, _) = register_passable_method_body("S.bump");
+    let findings = verify_function_in("S.bump", &function, &MirDeclarations::default());
+    assert!(
+        findings.iter().any(|finding| finding
+            .contains("MIR function 'S.bump' takes parameters no declaration declares")),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn verifier_rejects_a_receiver_its_entry_does_not_type() {
+    let (mut function, declarations) = register_passable_method_body("S.get");
+    let entry = function.entry_regs[0].0;
+    function.reg_types.remove(&entry);
+    let findings = verify_function_in("S.get", &function, &declarations);
+    assert!(
+        findings.iter().any(
+            |finding| finding.contains("MIR function 'S.get' types its parameter 0 by nothing")
+        ),
+        "{findings:?}"
+    );
 }

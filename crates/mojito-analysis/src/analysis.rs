@@ -50,7 +50,7 @@ use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirInteriorOrigin,
-    MirIntrinsicSubscript, MirPlace, MirProgram, MirSubscriptArg, MirTerm, Proj, Reg,
+    MirIntrinsicSubscript, MirPlace, MirProgram, MirSubscriptArg, MirTerm, Proj, Reg, Signature,
     lower_copies_and_moves,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -111,7 +111,7 @@ pub fn check_ownership_program(prog: &MirProgram) -> Result<(), OwnershipError> 
     } = prog;
     let masks: Vec<(String, Vec<bool>)> = functions
         .iter()
-        .map(|(name, function)| (name.clone(), function.ref_params.clone()))
+        .map(|(name, _)| (name.clone(), declarations.signature(name).ref_mask()))
         .collect();
     let callees = CalleeRefParams {
         ref_params: masks
@@ -129,7 +129,7 @@ pub fn check_ownership_program(prog: &MirProgram) -> Result<(), OwnershipError> 
     for (name, f) in functions {
         {
             let _lifetimes = timing::span("lifetimes");
-            analyze_lifetimes(f, declarations)?;
+            analyze_lifetimes(f, declarations.signature(name), declarations)?;
             if name == "__toplevel__" {
                 module_scope_maybe_moved_refill(f, declarations)?;
             }
@@ -284,28 +284,29 @@ pub fn elaborate_drops_function(
     declarations: &MirDeclarations,
 ) -> MirFunction {
     let receiver = initializer_receiver_entry(&function, name, declarations).map(|_| 0);
-    let pack = declarations
-        .function(name)
+    let signature = declarations.signature(name);
+    let pack = signature
+        .declaration()
         .and_then(mojito_mir::mir::owned_pack_slot);
-    let flag = |v: VarId, flags: &[bool]| {
-        (v as usize) < function.n_params && flags.get(v as usize).copied() == Some(true)
-    };
+    let parameter = |v: VarId| (v as usize) < function.n_params;
     let owned = mojito_mir::mir::RegisterEnds::new(&function, declarations).owned_registers();
     let values = DropValues::new(
         &function,
+        signature,
         declarations,
         &owned,
         |v| {
             Some(v) != receiver
                 && Some(v) != pack
-                && (is_droppable_root(&function, v) || flag(v, &function.ref_params))
+                && (is_droppable_root(&function, signature, v)
+                    || (parameter(v) && signature.is_ref(v as usize)))
         },
-        |v| flag(v, &function.deinit_params),
+        |v| parameter(v) && signature.is_deinit(v as usize),
     );
     elaborate_store_drops(&mut function, name, declarations, &|instr, place| {
         values.defines_part(place) || values.rewrite(instr).is_some()
     });
-    let mut elaborated = elaborate_drops(function, receiver, &values, declarations);
+    let mut elaborated = elaborate_drops(function, signature, receiver, &values, declarations);
     refine_receiver_drops(&mut elaborated, name, declarations);
     elide_dying_copies(&mut elaborated, declarations);
     mojito_mir::mir::refine_pack_drops(&mut elaborated, pack, true, &|ty| {
@@ -354,7 +355,9 @@ mod unused_params;
 #[cfg(test)]
 mod constant_tuple_place_tests {
     use super::*;
+    use mojito_ast::ast::ArgConvention;
     use mojito_mir::mir::SpanTable;
+    use mojito_types::types::Ty;
 
     fn place(projection: Proj) -> MirPlace {
         let mut place = MirPlace::root(0, None);
@@ -389,16 +392,8 @@ mod constant_tuple_place_tests {
             n_vars: 3,
             var_names: vec!["argument".into(), "self".into(), "local".into()],
             n_params: 1,
-            param_types: Vec::new(),
-            owned_params: vec![false],
-            deinit_params: vec![false],
-            ref_params: vec![false],
-            returns_reference: false,
             ref_bindings: std::collections::BTreeSet::new(),
             var_tys: HashMap::new(),
-            ret_ty: None,
-            raises: false,
-            error_ty: None,
             error_slot: None,
             entry_regs: Vec::new(),
             spans: SpanTable::default(),
@@ -411,28 +406,20 @@ mod constant_tuple_place_tests {
             fresh_splices: Vec::new(),
         };
 
-        assert!(!is_droppable_root(&function, 1));
-        assert!(is_droppable_root(&function, 2));
+        assert!(!is_droppable_root(&function, Signature::undeclared(), 1));
+        assert!(is_droppable_root(&function, Signature::undeclared(), 2));
     }
 
     #[test]
     fn consuming_receivers_are_droppable_roots_of_the_callee() {
-        let mut function = MirFunction {
+        let function = MirFunction {
             body: MirBlock::default(),
             n_regs: 0,
             n_vars: 3,
             var_names: vec!["self".into(), "other".into(), "local".into()],
             n_params: 2,
-            param_types: Vec::new(),
-            owned_params: vec![false, false],
-            deinit_params: vec![true, false],
-            ref_params: vec![false, false],
-            returns_reference: false,
             ref_bindings: std::collections::BTreeSet::new(),
             var_tys: HashMap::new(),
-            ret_ty: None,
-            raises: false,
-            error_ty: None,
             error_slot: None,
             entry_regs: Vec::new(),
             spans: SpanTable::default(),
@@ -444,13 +431,20 @@ mod constant_tuple_place_tests {
             lowered_calls: Vec::new(),
             fresh_splices: Vec::new(),
         };
-        assert!(is_droppable_root(&function, 0));
-        assert!(!is_droppable_root(&function, 1));
+        let mut declaration =
+            MirFunctionDeclaration::positional("f", [("other".to_string(), Ty::int())], Ty::none());
+        declaration.has_receiver = true;
+        declaration.receiver_convention = Some(ArgConvention::Deinit);
+        let droppable = |declaration: &MirFunctionDeclaration, slot| {
+            is_droppable_root(&function, Signature::of(Some(declaration)), slot)
+        };
+        assert!(droppable(&declaration, 0));
+        assert!(!droppable(&declaration, 1));
 
-        function.deinit_params = vec![false, false];
-        assert!(!is_droppable_root(&function, 0));
-        function.owned_params = vec![true, false];
-        assert!(is_droppable_root(&function, 0));
+        declaration.receiver_convention = None;
+        assert!(!droppable(&declaration, 0));
+        declaration.receiver_convention = Some(ArgConvention::Var);
+        assert!(droppable(&declaration, 0));
     }
 }
 
@@ -576,16 +570,8 @@ mod interior_origin_tests {
             n_vars: 3,
             var_names: vec!["values".into(), "first".into(), "second".into()],
             n_params: 0,
-            param_types: Vec::new(),
-            owned_params: Vec::new(),
-            deinit_params: Vec::new(),
-            ref_params: Vec::new(),
-            returns_reference: false,
             ref_bindings: std::collections::BTreeSet::new(),
             var_tys: HashMap::new(),
-            ret_ty: Some(Ty::none()),
-            raises: false,
-            error_ty: None,
             error_slot: None,
             entry_regs: Vec::new(),
             spans: span_table,
@@ -612,7 +598,7 @@ mod interior_origin_tests {
             ),
             &[(1, (10, 20)), (2, (30, 35))],
         );
-        match analyze_lifetimes(&f, &MirDeclarations::default()) {
+        match analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()) {
             Err(OwnershipError::InvalidatedInteriorReference {
                 reference,
                 origin,
@@ -642,7 +628,7 @@ mod interior_origin_tests {
             &[(1, (10, 20)), (2, (30, 35))],
         );
         assert!(matches!(
-            analyze_lifetimes(&f, &MirDeclarations::default()),
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()),
             Err(OwnershipError::InvalidatedInteriorReference { .. })
         ));
     }
@@ -662,7 +648,7 @@ mod interior_origin_tests {
             &[(1, (10, 20)), (2, (30, 35))],
         );
         assert!(matches!(
-            analyze_lifetimes(&f, &MirDeclarations::default()),
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()),
             Err(OwnershipError::InvalidatedInteriorReference { .. })
         ));
     }
@@ -689,7 +675,7 @@ mod interior_origin_tests {
             &[(1, (10, 20)), (2, (30, 35))],
         );
         assert!(matches!(
-            analyze_lifetimes(&f, &MirDeclarations::default()),
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()),
             Err(OwnershipError::InvalidatedInteriorReference { .. })
         ));
     }
@@ -713,7 +699,7 @@ mod interior_origin_tests {
             ),
             &[(1, (10, 20)), (2, (30, 35))],
         );
-        match analyze_lifetimes(&f, &MirDeclarations::default()) {
+        match analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()) {
             Err(OwnershipError::UseAfterMove { var, span }) => {
                 assert_eq!(var, "values");
                 assert_eq!(span.span, (30, 35));
@@ -736,7 +722,9 @@ mod interior_origin_tests {
             ),
             &[],
         );
-        assert!(analyze_lifetimes(&f, &MirDeclarations::default()).is_ok());
+        assert!(
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()).is_ok()
+        );
     }
 
     #[test]
@@ -753,7 +741,9 @@ mod interior_origin_tests {
             ),
             &[],
         );
-        assert!(analyze_lifetimes(&f, &MirDeclarations::default()).is_ok());
+        assert!(
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()).is_ok()
+        );
     }
 
     #[test]
@@ -1006,7 +996,7 @@ mod interior_origin_tests {
             &[(1, (10, 20)), (3, (30, 35))],
         );
         assert!(matches!(
-            analyze_lifetimes(&f, &MirDeclarations::default()),
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()),
             Err(OwnershipError::InvalidatedInteriorReference { .. })
         ));
     }
@@ -1085,8 +1075,6 @@ mod structured_move_tests {
             n_vars: 2,
             var_names: vec!["x".into(), "s".into()],
             n_params: 1,
-            ref_params: vec![false],
-            ret_ty: Some(Ty::none()),
             ..MirFunction::default()
         }
     }
@@ -1178,7 +1166,7 @@ mod structured_move_tests {
             MirTerm::Return(None),
         );
         assert!(matches!(
-            analyze_lifetimes(&f, &MirDeclarations::default()),
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()),
             Err(OwnershipError::ConditionallyMoved { .. })
         ));
     }
@@ -1194,7 +1182,7 @@ mod structured_move_tests {
             MirTerm::Return(None),
         );
         assert!(matches!(
-            analyze_lifetimes(&f, &MirDeclarations::default()),
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()),
             Err(OwnershipError::ConditionallyMoved { .. })
         ));
     }
@@ -1207,7 +1195,7 @@ mod structured_move_tests {
             MirTerm::Return(None),
         );
         assert!(matches!(
-            analyze_lifetimes(&f, &MirDeclarations::default()),
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()),
             Err(OwnershipError::UseAfterMove { .. })
         ));
     }
@@ -1227,7 +1215,9 @@ mod structured_move_tests {
             vec![labelled(block(vec![body], CONTINUE)), store, read(X, 3)],
             MirTerm::Return(None),
         );
-        assert!(analyze_lifetimes(&f, &MirDeclarations::default()).is_ok());
+        assert!(
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()).is_ok()
+        );
     }
 
     #[test]
@@ -1237,7 +1227,9 @@ mod structured_move_tests {
             vec![labelled(block(vec![body], CONTINUE)), read(X, 3)],
             MirTerm::Return(None),
         );
-        assert!(analyze_lifetimes(&f, &MirDeclarations::default()).is_ok());
+        assert!(
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()).is_ok()
+        );
     }
 
     #[test]
@@ -1265,7 +1257,7 @@ mod structured_move_tests {
             MirTerm::Return(None),
         );
         assert!(matches!(
-            analyze_lifetimes(&f, &MirDeclarations::default()),
+            analyze_lifetimes(&f, Signature::undeclared(), &MirDeclarations::default()),
             Err(OwnershipError::UseAfterMove { .. })
         ));
     }
@@ -1273,12 +1265,18 @@ mod structured_move_tests {
     #[test]
     fn structured_unreachable_checks_no_exit() {
         let mut f = function(vec![take(S, 1)], MirTerm::Unreachable);
-        f.ref_params = vec![false, true];
         f.n_params = 2;
-        assert!(analyze_lifetimes(&f, &MirDeclarations::default()).is_ok());
+        let mut declaration = MirFunctionDeclaration::positional(
+            "f",
+            [("x".to_string(), Ty::int()), ("s".to_string(), Ty::int())],
+            Ty::none(),
+        );
+        declaration.param_conventions[1] = Some(mojito_ast::ast::ArgConvention::Mut);
+        let signature = Signature::of(Some(&declaration));
+        assert!(analyze_lifetimes(&f, signature, &MirDeclarations::default()).is_ok());
         f.body.term = MirTerm::Return(None);
         assert!(matches!(
-            analyze_lifetimes(&f, &MirDeclarations::default()),
+            analyze_lifetimes(&f, signature, &MirDeclarations::default()),
             Err(OwnershipError::ReferenceParameterLeftUninitialized { .. })
         ));
     }

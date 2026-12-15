@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.284
+# Mojito Textual MIR Format, Version 1.285
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.284 is implemented end to end for inspection and loading: canonical
+Version 1.285 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.284
+mojito-mir 1.285
 ```
 
-The writer emits 1.284. The reader accepts 1.0 through 1.284; *Schema 1.0*
+The writer emits 1.285. The reader accepts 1.0 through 1.285; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1678,16 +1678,26 @@ accessor once the argument fill has placed its operands
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
 
-Schema 1.284 requires a declared body's copy of its signature (`param_types`,
-`owned_params`, `deinit_params`, `ref_params`, `return_type`,
-`returns_reference`, `raises`, and the error type) to be its declaration's,
-as upstream's body reads its signature from its generator: a regular
-parameter is typed by the declaration, and the receiver and collectors by
-their entry registers (a `!kgen.pointer` entry's pointee) or, in slot
-form, their slots (`mir::SignatureCopy`, `verify/signature.rs`). The
-syntax is unchanged; `load_artifact` gives each declared body of an older
-artifact its declaration's copy before it verifies, which fills a
-`return_type: absent` the declaration types (R3146).
+Schema 1.285 removes a `fn` record's copy of its signature
+(`param_types`, `owned_params`, `deinit_params`, `ref_params`,
+`returns_reference`, `return_type`, `raises`, and `error_type`): a body
+reads its signature from its declaration, as upstream's body reads it
+from its generator (`mir::Signature`, `MirDeclarations::signature`). A
+regular parameter is typed by the declaration, and the receiver and
+collectors by their entry registers (a `!kgen.pointer` entry's pointee)
+or, in slot form, their slots. A body no declaration declares (the module
+initializer's) takes no parameters, returns `None`, and does not raise.
+The verifier refuses a declared body whose `params` differ from the slots
+its declaration declares or whose receiver or collector its entry does not
+type, and an undeclared body that takes parameters
+(`mir::signature_findings`). The reader still accepts the eight fields
+before 1.285 and ignores them, refusing them from 1.285; a body of an
+older artifact that kept parameters or a result without a declaration no
+longer verifies, and must be re-emitted (R3147).
+
+Schema 1.284 required a declared body's copy of its signature to be its
+declaration's, the receiver and collectors typed by their entry registers
+or slots; the syntax was unchanged (R3146).
 
 Schema 1.283 gives an inlined op's location MLIR's call-site chain,
 `callsite(callee at caller)`: a splice of a plain `@always_inline` or
@@ -3000,16 +3010,8 @@ fn {
   vars: 2,
   var_names: [lhs, rhs],
   params: 2,
-  param_types: [Int, Int],
-  owned_params: [false, false],
-  deinit_params: [false, false],
-  ref_params: [false, false],
-  returns_reference: false,
   var_types: [var_type { var: $v0, type: Int },
               var_type { var: $v1, type: Int }],
-  return_type: present(Int),
-  raises: false,
-  error_type: absent,
   register_types: [reg_type { reg: %r0, type: Int }],
   locations: [reg_loc { reg: %r0, location: absent }],
   blocks: [
@@ -3021,12 +3023,15 @@ fn {
 }
 ```
 
-Counts are explicit and checked against referenced identities. Parameter masks
-align with `param_types`. Production artifacts require a present return type.
-Register types are explicit and are not re-inferred from mnemonics.
+Counts are explicit and checked against referenced identities. A body's
+signature — its parameter types and conventions, its result, and its
+raising effect — is its declaration's `decl` row (schema 1.285), and
+`params` counts the slots that declaration declares, receiver and
+collectors included. Register types are explicit and are not re-inferred
+from mnemonics.
 
 A function with a `ref` binding carries `ref_bindings: [$vN, ...]` after
-`returns_reference` (schema 1.224), ascending: the slots that hold a
+`params` (and `entry_registers`) (schema 1.224), ascending: the slots that hold a
 reference their reads go through, upstream's `!lit.ref`-valued bindings.
 The binding position decides membership, never the slot's type. The
 verifier requires a binding to be typed as a reference; a `ref`-typed
@@ -3748,10 +3753,11 @@ Unknown terminators and instructions are fatal for schema major version 1.
 ## Complete Artifact Example
 
 ```text
-mojito-mir 1.51
+mojito-mir 1.285
 artifact {
   features: [],
   files: [file { id: file0, path: present("main.mojo"), module: absent }],
+  traits: [],
   structs: [],
   decls: [decl {
     lowered_name: identity, param_names: [value], param_types: [Int],
@@ -3762,14 +3768,12 @@ artifact {
     has_receiver: false, receiver_convention: absent,
     param_conventions: [absent], return_type: Int,
     returns_reference: false, raises: false, error_type: absent,
-    ref_params: [false], param_writes: [false]
+    ref_params: [false], param_writes: [false], availability: [],
+    enclosing: absent, region_binders: []
   }],
   functions: [fn {
     name: identity, registers: 1, vars: 1, var_names: [value], params: 1,
-    param_types: [Int], owned_params: [false], deinit_params: [false],
-    ref_params: [false], returns_reference: false,
     var_types: [var_type { var: $v0, type: Int }],
-    return_type: present(Int), raises: false, error_type: absent,
     register_types: [reg_type { reg: %r0, type: Int }],
     locations: [reg_loc { reg: %r0, location: present(loc {
       file: file0, start: 35, end: 40, origin: present($v0)

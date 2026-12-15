@@ -29,16 +29,8 @@ fn identity_program() -> MirProgram {
         n_vars: 1,
         var_names: vec!["value".into()],
         n_params: 1,
-        param_types: vec![Ty::int()],
-        owned_params: vec![false],
-        deinit_params: vec![false],
-        ref_params: vec![false],
-        returns_reference: false,
         ref_bindings: std::collections::BTreeSet::new(),
         var_tys: HashMap::from([(0, Ty::int())]),
-        ret_ty: Some(Ty::int()),
-        raises: false,
-        error_ty: None,
         error_slot: None,
         entry_regs: Vec::new(),
         spans: SpanTable(HashMap::from([(
@@ -58,7 +50,10 @@ fn identity_program() -> MirProgram {
     };
     MirProgram {
         functions: vec![("identity".into(), function)],
-        declarations: MirDeclarations::default(),
+        declarations: MirDeclarations {
+            functions: vec![identity_declaration()],
+            ..MirDeclarations::default()
+        },
         invariant_errors: Vec::new(),
     }
 }
@@ -120,16 +115,8 @@ fn control_flow_program() -> MirProgram {
         n_vars: 1,
         var_names: vec!["flag".into()],
         n_params: 1,
-        param_types: vec![Ty::bool()],
-        owned_params: vec![false],
-        deinit_params: vec![false],
-        ref_params: vec![false],
-        returns_reference: false,
         ref_bindings: std::collections::BTreeSet::new(),
         var_tys: HashMap::from([(0, Ty::bool())]),
-        ret_ty: Some(Ty::int()),
-        raises: false,
-        error_ty: None,
         error_slot: None,
         entry_regs: Vec::new(),
         spans: SpanTable::default(),
@@ -154,10 +141,20 @@ fn control_flow_program() -> MirProgram {
         functions: vec![("choose".into(), function)],
         declarations: MirDeclarations {
             structs: vec![simd_declaration()],
+            functions: vec![MirFunctionDeclaration::positional(
+                "choose",
+                [("flag".to_string(), Ty::bool())],
+                Ty::int(),
+            )],
             ..MirDeclarations::default()
         },
         invariant_errors: Vec::new(),
     }
+}
+
+/// `identity(value: Int) -> Int`.
+fn identity_declaration() -> MirFunctionDeclaration {
+    MirFunctionDeclaration::positional("identity", [("value".to_string(), Ty::int())], Ty::int())
 }
 
 /// The bundled library's `SIMD` declaration, which a `struct.create` of
@@ -210,42 +207,45 @@ fn metadata_program() -> MirProgram {
             witness_tables: Vec::new(),
             members: Vec::new(),
         }],
-        functions: vec![MirFunctionDeclaration {
-            lowered_name: "scale".into(),
-            param_names: vec!["value".into(), "by".into()],
-            param_types: vec![Ty::int(), Ty::float64()],
-            defaults: vec![
-                None,
-                Some(CheckedConst::Float(
-                    FloatLiteral::parse_exact("157/50").unwrap(),
-                )),
-            ],
-            required: vec![true, false],
-            variadic: None,
-            variadic_convention: None,
-            variadic_index: None,
-            kw_variadic: None,
-            kw_variadic_convention: None,
-            kw_variadic_index: None,
-            positional_only: None,
-            keyword_only: Some(1),
-            param_decls: Vec::new(),
-            has_receiver: false,
-            receiver_convention: None,
-            param_conventions: vec![None, Some(ArgConvention::Imm)],
-            ret_ty: Ty::int(),
-            returns_reference: false,
-            raises: false,
-            error_ty: None,
-            ref_params: vec![false, false],
-            param_writes: vec![false, false],
-            reference_binders: Vec::new(),
-            availability: Vec::new(),
-            enclosing: None,
-            region_binders: Vec::new(),
-            inline: mojito_checked::declaration::InlineLevel::default(),
-            provenance: mojito_checked::declaration::FunctionProvenance::default(),
-        }],
+        functions: vec![
+            identity_declaration(),
+            MirFunctionDeclaration {
+                lowered_name: "scale".into(),
+                param_names: vec!["value".into(), "by".into()],
+                param_types: vec![Ty::int(), Ty::float64()],
+                defaults: vec![
+                    None,
+                    Some(CheckedConst::Float(
+                        FloatLiteral::parse_exact("157/50").unwrap(),
+                    )),
+                ],
+                required: vec![true, false],
+                variadic: None,
+                variadic_convention: None,
+                variadic_index: None,
+                kw_variadic: None,
+                kw_variadic_convention: None,
+                kw_variadic_index: None,
+                positional_only: None,
+                keyword_only: Some(1),
+                param_decls: Vec::new(),
+                has_receiver: false,
+                receiver_convention: None,
+                param_conventions: vec![None, Some(ArgConvention::Imm)],
+                ret_ty: Ty::int(),
+                returns_reference: false,
+                raises: false,
+                error_ty: None,
+                ref_params: vec![false, false],
+                param_writes: vec![false, false],
+                reference_binders: Vec::new(),
+                availability: Vec::new(),
+                enclosing: None,
+                region_binders: Vec::new(),
+                inline: mojito_checked::declaration::InlineLevel::default(),
+                provenance: mojito_checked::declaration::FunctionProvenance::default(),
+            },
+        ],
         traits: Vec::new(),
         imported: None,
         collectors: mojito::mir::variadics::CollectorParams::default(),

@@ -222,9 +222,8 @@ pub struct TryErrorSlotsAttr(pub Vec<OptionalNumber>);
 /// - the removed parameters and arguments: upstream's
 ///   `RemoveUnusedParams` result, which upstream applies rather than keeps.
 ///
-/// The body reads its signature from the generator, as upstream's does:
-/// its copy of it is derived on export (`mir::SignatureCopy::declared`),
-/// and import refuses a copy its declaration does not give. The register
+/// The body reads its signature from the generator, as upstream's does,
+/// and so does a MIR body, from its declaration (`mir::Signature`). The register
 /// count is not kept: a body counts one past the highest register it names
 /// (`mir::register_bound`), and only a value carries a register's type and
 /// span, as in MLIR.

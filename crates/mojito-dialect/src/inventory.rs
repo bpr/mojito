@@ -13,9 +13,10 @@ use std::collections::{BTreeSet, HashSet};
 use mojito_mir::mir::text::{instruction_mnemonic, terminator_mnemonic};
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::{
-    MirBlock, MirFunction, MirInstr, MirTerm, Reg, instruction_regions, instruction_regions_mut,
-    terminator_regs,
+    MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirTerm, Reg,
+    instruction_regions, instruction_regions_mut, terminator_regs,
 };
+use mojito_types::types::Ty;
 
 /// Every op the dialects register, with its dialect, the MIR form it
 /// stands for, and the entry that added it.
@@ -778,14 +779,21 @@ pub fn refusal(mnemonic: &str, family: Family) -> String {
     }
 }
 
-/// The registered part of `function`, or `None` when it reads an untyped
-/// register nothing kept defines.
+/// The registered part of `function`, the body of `name`, or `None` when
+/// it reads an untyped register nothing kept defines.
 ///
 /// It is the body with every instruction whose family is not
 /// [`Family::Registered`] removed, at every depth, and each register a
 /// kept instruction or terminator reads that nothing kept defines made a
 /// trailing entry register, typed from `reg_types` and passed by value.
-pub fn registered_part(function: &MirFunction) -> Option<MirFunction> {
+/// Its declaration among `declarations` widens to match, a trailing
+/// required by-value parameter per added entry register, as the body's
+/// signature is its declaration's ([`mojito_mir::mir::Signature`]).
+pub fn registered_part(
+    name: &str,
+    function: &MirFunction,
+    declarations: &mut MirDeclarations,
+) -> Option<MirFunction> {
     let mut part = function.clone();
     retain_registered(&mut part.body);
     let mut defined: HashSet<u32> = part.entry_regs.iter().map(|reg| reg.0).collect();
@@ -796,14 +804,28 @@ pub fn registered_part(function: &MirFunction) -> Option<MirFunction> {
         .map(|reg| reg.0)
         .filter(|reg| !defined.contains(reg))
         .collect();
-    for reg in added {
-        let ty = function.reg_types.get(&reg)?.clone();
-        part.entry_regs.push(Reg(reg));
-        part.param_types.push(ty);
-        part.owned_params.push(false);
-        part.deinit_params.push(false);
-        part.ref_params.push(false);
+    let added = added
+        .into_iter()
+        .map(|reg| Some((reg, function.reg_types.get(&reg)?.clone())))
+        .collect::<Option<Vec<_>>>()?;
+    if added.is_empty() {
+        return Some(part);
     }
+    let mut declaration = declarations
+        .function(name)
+        .cloned()
+        .unwrap_or_else(|| undeclared(name));
+    widen(&mut declaration, &added);
+    match declarations
+        .functions
+        .iter_mut()
+        .find(|own| own.lowered_name == name)
+    {
+        Some(own) => *own = declaration,
+        None => declarations.functions.push(declaration),
+    }
+    part.entry_regs
+        .extend(added.iter().map(|(reg, _)| Reg(*reg)));
     part.n_params = part.entry_regs.len();
     Some(part)
 }
@@ -834,6 +856,33 @@ fn registers_of(block: &MirBlock, defined: &mut HashSet<u32>, read: &mut Vec<Reg
         }
     }
     read.extend(terminator_regs(&block.term));
+}
+
+/// The declaration of the undeclared body `name`, the module
+/// initializer's signature: no parameters, a `None` result, and no raise.
+fn undeclared(name: &str) -> MirFunctionDeclaration {
+    MirFunctionDeclaration::positional(name, [], Ty::none())
+}
+
+/// Widen `declaration` by a trailing required by-value parameter per
+/// register of `added`, named `%r{n}` and typed as it is: each binds the
+/// slot past every one it declared, its collectors pinned where they were.
+fn widen(declaration: &mut MirFunctionDeclaration, added: &[(u32, Ty)]) {
+    let layout = declaration.call_layout();
+    declaration.variadic_index = declaration.variadic.as_ref().and(layout.variadic);
+    declaration.kw_variadic_index = declaration.kw_variadic.as_ref().and(layout.kw_variadic);
+    for (reg, ty) in added {
+        declaration.param_names.push(format!("%r{reg}"));
+        declaration.param_types.push(ty.clone());
+        declaration.defaults.push(None);
+        declaration.required.push(true);
+        declaration.param_conventions.push(None);
+        declaration.ref_params.push(false);
+        declaration.param_writes.push(false);
+        if !declaration.reference_binders.is_empty() {
+            declaration.reference_binders.push(None);
+        }
+    }
 }
 
 #[cfg(test)]

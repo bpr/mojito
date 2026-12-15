@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3167**.
+Next free ID: **R3168**.
 
 ## Ordered Work
 
@@ -1016,6 +1016,21 @@ is the maintainer's `check_dialect_legality` (pliron#337, open), a
 `DialectLegality` walk of ops, types, and attributes run after a
 conversion or as a `LegalityCheckPass`. It replaces the owner's branch
 `conversion-target`.
+
+- [ ] **R3167 `a_programs_lifecycle_ops_round_trip` expects an unnamed
+  `drop.reg` that none of its fixtures' elaborated bodies hold**
+
+  The test (`tests/dialect_test.rs`) fails at 8f22ecd46 on
+  `("drop.reg", false)`. The elaborated MIR of
+  `explicit_transfer_convention`, `pointer_to_tuple_element`, and
+  `tstring_template_served` holds no `drop.reg` at all, so the round trip
+  no longer covers an unnamed one.
+  - Lever: find which fixture still elaborates an unnamed `drop.reg` and
+    name it in the test, or drop that form from the assertion if no
+    elaborated body can hold one any more.
+  - Found landing R3147 (2026-12-14); it fails the same way without R3147.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3122 The dialect verifier resolves no symbol a linked package
   defines**
@@ -9023,8 +9038,8 @@ Track: `divergences`.
     `!kgen.scalar<f32>` into `Float64`.
   - Pinned by `conformance/probes/rebind_layout_identical_struct.mojo`.
   - Probe: `discharge_rebinds` re-types an entry register that roots a
-    rebind chain, and `retype_entry_copies` re-types the instance's
-    receiver copy with it (`View.as_imm$mono` in
+    rebind chain, which re-types the instance's receiver, typed by its
+    entry (`View.as_imm$mono` in
     `assets/ok/rebind_across_origin_arguments.mojo`), where upstream's
     argument keeps its type; judging on lowered types leaves the root
     alone.
@@ -13700,26 +13715,6 @@ follow-ups the landed producer stages filed come last.
     out.
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R3147 `MirFunction` keeps its own copy of its signature, which
-  upstream's body reads from its generator**
-
-  Every pass, the VM, and Pliron read `MirFunction::param_types`,
-  `owned_params`, `deinit_params`, `ref_params`, `returns_reference`,
-  `raises`, and `error_ty`, which repeat the function's declaration.
-  - Upstream's `kgen.generator` holds the signature once, and its region
-    holds none.
-  - Lever: read each fact from `MirDeclarations::function`, an undeclared
-    `__toplevel__` having no parameters, and delete the fields with their
-    text fields (a MIR schema bump).
-  - Every fact is derivable: the verifier holds each declared body's copy
-    to `mir::SignatureCopy::declared`, its receiver and collectors typed by
-    their entry registers, and the dialect already derives it (R3146).
-  - This needs its own plan, which splits it into one entry per reader
-    family (passes, VM, Pliron, text).
-  - Found landing R3121 (2026-12-14).
-  - Depends on R3146.
-  - Model: Fable, Not Planned.
 
 - [ ] **R3148 A raising MIR body allocates its own error slot, where
   upstream's callee writes the caller's `byref_error` argument**

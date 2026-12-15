@@ -7023,22 +7023,27 @@ finished body's `n_regs` is one past the highest register it names
 pre-elaboration pipeline on the program's and a package body's seam), so
 the count is derivable, as upstream's values are unnumbered.
 
-A declared body's copy of its signature (`param_types`, the
-`owned`/`deinit`/`ref` flags, the result, `returns_reference`, `raises`,
-and the error type) is its declaration's, as upstream's body reads its
-signature from its generator: a regular parameter is typed by the
-declaration, and the receiver and collectors, whose types the
+A `MirFunction` keeps no signature: its parameter types and
+conventions, its result, `returns_reference`, and its raising effect are
+its declaration's, as upstream's body reads its signature from its
+generator. Every reader asks `MirDeclarations::signature(name)` for a
+`mir::Signature` (`mir/signature.rs`), which types a regular parameter by
+the declaration, and the receiver and collectors, whose types the
 declaration does not spell per body, by their entry registers (a
-`!kgen.pointer` entry's pointee) or, before `lower-memory`, their slots.
-`mir::verify` refuses a copy that differs (`verify/signature.rs`), the
-verifier, the dialect's import, and its export all reading one derivation
-(`mir::SignatureCopy`, `mir/signature_copy.rs`). A parameter's slot keeps
-its declared type through a whole assignment (`lower_bind`), a refined
-`out self` (`out self: W[2]`) types the receiver by its declared type
-(`CheckedSignature::receiver`), and the elaborator re-types a
-receiver's copy with the entry register `discharge_rebinds` re-types
-(R514 owns that re-typing). `load_artifact` gives a declared body of an
-artifact older than MIR 1.284 its declaration's copy before verifying.
+`!kgen.pointer` entry's pointee) or, before `lower-memory`, their slots,
+as upstream types its entry block arguments. A body no declaration
+declares is the module initializer's: it takes no parameters, returns
+`None`, and never raises. `mir::verify` refuses a declared body whose slot
+count is not its declaration's or whose receiver or collector its entry
+does not type, and an undeclared body that takes parameters
+(`mir::signature_findings`, `verify/signature.rs`); the dialect's import
+and export refuse by the same findings. `inline-parametric` substitutes
+an instance's declaration beside its body, as upstream instantiates the
+generator, and the elaborator reads an instance's signature from the
+declaration it records for it (`Specializer::instance_signature`). A
+parameter's slot keeps its declared type through a whole assignment
+(`lower_bind`), and a refined `out self` (`out self: W[2]`) types the
+receiver by its declared type (`CheckedSignature::receiver`).
 
 ## Stage 6: Ownership Analysis
 

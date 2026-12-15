@@ -418,14 +418,19 @@ pub(super) fn arg_has_symbolic(arg: &TyArg) -> bool {
             .is_some_and(|expr| !expr.is_closed_application()),
     }
 }
-pub(super) fn function_types(function: &MirFunction) -> impl Iterator<Item = &Ty> {
-    function
-        .param_types
-        .iter()
-        .chain(function.ret_ty.iter())
-        .chain(function.error_ty.iter())
-        .chain(function.var_tys.values())
-        .chain(function.reg_types.values())
+/// The types `function` names in its signature, `signature` being its,
+/// and in its slots and registers.
+pub(super) fn function_types<'a>(
+    function: &'a MirFunction,
+    signature: Signature<'a>,
+) -> impl Iterator<Item = Ty> + 'a {
+    signature
+        .param_tys(function)
+        .into_iter()
+        .chain(signature.declaration().map(|_| signature.ret_ty()))
+        .chain(signature.error_ty().cloned())
+        .chain(function.var_tys.values().cloned())
+        .chain(function.reg_types.values().cloned())
 }
 
 /// Collect already-substituted types named only by instructions, recursing
@@ -530,16 +535,17 @@ impl mojito_mir::mir::visit::TypeVisitor for PlaceTypes<'_> {
 pub(super) fn ensure_concrete_function(
     template: &str,
     name: &str,
-    function: &MirFunction,
+    (function, signature): (&MirFunction, Signature),
 ) -> Result<(), MonoError> {
-    if let Some(dtype) = mojito_mir::mir::verify::laneless_simd_lane(function) {
+    if let Some(dtype) = mojito_mir::mir::verify::laneless_simd_lane(function, signature) {
         return Err(MonoError {
             kind: MonoErrorKind::Unsupported,
             function: Some(template.to_string()),
             construct: mojito_types::types::laneless_simd_message(dtype),
         });
     }
-    let findings = mojito_mir::mir::verify::concrete_function_findings(name, function, None);
+    let findings =
+        mojito_mir::mir::verify::concrete_function_findings(name, function, signature, None);
     if findings.is_empty() {
         Ok(())
     } else {

@@ -66,15 +66,12 @@ impl<'t> SymbolTable<'t> {
     }
 
     /// The symbols the body `function` names: in its instructions and
-    /// terminators, and in the types of its signature, slots, and
-    /// registers.
+    /// terminators, and in the types of its slots and registers. Its
+    /// signature is its declaration's, whose [`Self::uses`] name the rest.
     pub fn function_uses(&mut self, function: &MirFunction) -> Vec<&'t str> {
         let MirFunction {
             body: blocks,
-            param_types,
             var_tys,
-            ret_ty,
-            error_ty,
             reg_types,
             // Counts, local spellings, conventions, and locations name no
             // symbol.
@@ -83,12 +80,7 @@ impl<'t> SymbolTable<'t> {
             var_names: _,
             n_params: _,
             entry_regs: _,
-            owned_params: _,
-            deinit_params: _,
-            ref_params: _,
-            returns_reference: _,
             ref_bindings: _,
-            raises: _,
             error_slot: _,
             spans: _,
             // The function's own binders name no symbol.
@@ -101,13 +93,7 @@ impl<'t> SymbolTable<'t> {
         } = function;
         let mut uses = self.uses(blocks);
         self.function_list_uses(blocks, reg_types, &mut uses);
-        let types = param_types
-            .iter()
-            .chain(var_tys.values())
-            .chain(ret_ty)
-            .chain(error_ty)
-            .chain(reg_types.values());
-        for ty in types {
+        for ty in var_tys.values().chain(reg_types.values()) {
             uses.extend(self.type_uses(ty));
         }
         uses
@@ -711,15 +697,18 @@ mod tests {
             call("not_in_the_table"),
         ]);
         function.var_names.push("h".to_string());
-        function.param_types.push(Ty::new(TyKind::Param {
-            binder: ParamRef {
-                id: ParamId::new("k", 0),
-                name: "T".into(),
-            },
-            bounds: Vec::new(),
-            callable_bound: None,
-            trait_param: None,
-        }));
+        function.var_tys.insert(
+            0,
+            Ty::new(TyKind::Param {
+                binder: ParamRef {
+                    id: ParamId::new("k", 0),
+                    name: "T".into(),
+                },
+                bounds: Vec::new(),
+                callable_bound: None,
+                trait_param: None,
+            }),
+        );
         assert_eq!(table.function_uses(&function), Vec::<&str>::new());
     }
 

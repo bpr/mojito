@@ -23,16 +23,10 @@ use mojito_types::types::{LaneMask, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, 
 /// matches on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TySite {
-    /// A function parameter's type.
-    Parameter,
     /// A variable slot's type.
     Slot(VarId),
     /// A register's type.
     Register(u32),
-    /// The function's return type.
-    Return,
-    /// The function's declared error type.
-    Error,
     /// A place's root, projection, or designated type.
     Place,
     /// A type an instruction names: a size query's, a literal
@@ -215,26 +209,17 @@ macro_rules! type_visitor {
             }
         }
 
-        /// Visit `function`'s parameter, slot, register, return, and error
-        /// types, then its blocks.
+        /// Visit `function`'s slot and register types, then its blocks.
+        /// Its signature is its declaration's, which it holds no copy of.
         pub fn $walk_function<V: $Visitor + ?Sized>(
             visitor: &mut V,
             function: &$($m)? MirFunction,
         ) -> Result<(), V::Error> {
-            for ty in &$($m)? function.param_types {
-                visitor.visit_ty(ty, TySite::Parameter)?;
-            }
             for (var, ty) in &$($m)? function.var_tys {
                 visitor.visit_ty(ty, TySite::Slot(*var))?;
             }
             for (reg, ty) in &$($m)? function.reg_types {
                 visitor.visit_ty(ty, TySite::Register(*reg))?;
-            }
-            if let Some(ty) = &$($m)? function.ret_ty {
-                visitor.visit_ty(ty, TySite::Return)?;
-            }
-            if let Some(ty) = &$($m)? function.error_ty {
-                visitor.visit_ty(ty, TySite::Error)?;
             }
             $walk_blocks(visitor, &$($m)? function.body)
         }
@@ -829,8 +814,6 @@ mod tests {
             term: MirTerm::TryYield(Vec::new()),
         };
         MirFunction {
-            param_types: vec![int()],
-            ret_ty: Some(int()),
             reg_types: std::iter::once((0, int())).collect(),
             body: MirBlock {
                 instrs: vec![
@@ -935,9 +918,7 @@ mod tests {
         assert_eq!(
             counter.sites,
             [
-                TySite::Parameter,
                 TySite::Register(0),
-                TySite::Return,
                 TySite::VectorSlots,
                 TySite::Place,
                 TySite::Place,

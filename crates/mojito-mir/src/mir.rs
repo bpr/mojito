@@ -144,10 +144,8 @@ pub use register_ends::{
     ArgumentBinding, BoundArgument, CallArguments, CallReceiver, Callee, ParameterContract,
     RegisterEnds, owned_register, owned_result_regs, receiver_ty, region_argument_regs,
 };
-mod signature_copy;
-pub use signature_copy::{
-    SignatureCopy, body_slot_ty, entry_parameter_ty, signature_copy_findings,
-};
+mod signature;
+pub use signature::{Signature, body_slot_ty, entry_parameter_ty, signature_findings};
 mod struct_reads;
 pub use struct_reads::{
     LIFECYCLE_MEMBERS, LayoutReads, StructReads, struct_layout_reads, table_member,
@@ -1905,7 +1903,7 @@ fn lower_program(
             })
         })
         .collect();
-    let mut toplevel_fn = {
+    let toplevel_fn = {
         let _toplevel = timing::span("toplevel");
         let mut thunks = ComptimeThunks::for_owner("__toplevel__");
         let cfg = Cfg::build_checked_fn(checked, &[], &toplevel);
@@ -1942,8 +1940,6 @@ fn lower_program(
             &mut invariant_errors,
         );
     }
-    // The synthetic module initializer returns nothing and never raises.
-    toplevel_fn.ret_ty = Some(Ty::none());
     functions.push(("__toplevel__".to_string(), toplevel_fn));
     if let Some(compiled) = package {
         link::link_declarations(&mut declarations, compiled);
@@ -2164,17 +2160,10 @@ fn lower_synthesized_member(
             n_vars: n_params,
             var_names,
             n_params,
-            param_types: vec![receiver.clone(); n_params],
-            owned_params: vec![false; n_params],
-            deinit_params: (0..n_params)
-                .map(|index| index == n_params - 1 && member != SynthesizedMember::Copy)
-                .collect(),
-            ref_params: vec![false; n_params],
             var_tys: (0..n_params)
                 .map(|index| (index as VarId, receiver.clone()))
                 .collect(),
             reg_types,
-            ret_ty: Some(Ty::none()),
             ..MirFunction::default()
         },
     ));
@@ -2345,12 +2334,12 @@ fn lower_fieldwise_members(
         param_decls: parameters.to_vec(),
         has_receiver: true,
         receiver_convention: Some(ArgConvention::Out),
-        param_conventions: conventions.clone(),
+        param_conventions: conventions,
         ret_ty: Ty::none(),
         returns_reference: false,
         raises: false,
         error_ty: None,
-        ref_params: ref_params.clone(),
+        ref_params,
         param_writes,
         reference_binders: Vec::new(),
         availability: Vec::new(),
@@ -2364,7 +2353,7 @@ fn lower_fieldwise_members(
         .chain(parameter_fields.iter().map(|field| field.parameter))
         .map(str::to_string)
         .collect();
-    let var_types: Vec<Ty> = std::iter::once(receiver).chain(param_types).collect();
+    let var_types = std::iter::once(receiver).chain(param_types);
     functions.push((
         symbol,
         MirFunction {
@@ -2379,19 +2368,8 @@ fn lower_fieldwise_members(
             n_vars: n_params,
             var_names,
             n_params,
-            param_types: var_types.clone(),
-            owned_params: std::iter::once(false)
-                .chain(conventions.iter().map(is_owned))
-                .collect(),
-            deinit_params: vec![false; n_params],
-            ref_params: std::iter::once(false).chain(ref_params).collect(),
-            var_tys: var_types
-                .into_iter()
-                .enumerate()
-                .map(|(index, ty)| (index as VarId, ty))
-                .collect(),
+            var_tys: (0..).zip(var_types).collect(),
             reg_types,
-            ret_ty: Some(Ty::none()),
             ..MirFunction::default()
         },
     ));
@@ -2675,10 +2653,6 @@ fn lower_function(
         .iter()
         .map(|p| is_owned(&p.convention))
         .collect();
-    let deinit = caller_params
-        .iter()
-        .map(|p| is_deinit(&p.convention))
-        .collect();
     let refp = caller_params
         .iter()
         .map(|p| is_ref(&p.convention))
@@ -2795,7 +2769,6 @@ fn lower_function(
             parameter_types: ptys,
             enclosing_binders,
             owned_parameters: owned,
-            deinit_parameters: deinit,
             reference_parameters: refp,
             handle_binders: inferred,
             returns_reference: effect.returns_reference,
@@ -2994,7 +2967,6 @@ fn lower_struct_member<P: DeclaredParam>(
     let mut names: Vec<String> = Vec::new();
     let mut ptys: Vec<Ty> = Vec::new();
     let mut owned: Vec<bool> = Vec::new();
-    let mut deinit: Vec<bool> = Vec::new();
     let mut refp: Vec<bool> = Vec::new();
     let receiver = usize::from(m.has_self);
     let declared_binder = |index: usize| effect.reference_binders.get(index).copied().flatten();
@@ -3014,7 +2986,6 @@ fn lower_struct_member<P: DeclaredParam>(
             }
         }));
         owned.push(is_owned(&m.self_convention));
-        deinit.push(is_deinit(&m.self_convention));
         refp.push(is_ref(&m.self_convention));
     }
     // The named result follows the ABI parameters as a
@@ -3043,7 +3014,6 @@ fn lower_struct_member<P: DeclaredParam>(
         )
     }));
     owned.extend(caller_params().map(|(_, p)| is_owned(&p.convention())));
-    deinit.extend(caller_params().map(|(_, p)| is_deinit(&p.convention())));
     refp.extend(caller_params().map(|(_, p)| is_ref(&p.convention())));
     inferred.extend(caller_params().map(|(_, p)| {
         let declared = regular
@@ -3060,7 +3030,6 @@ fn lower_struct_member<P: DeclaredParam>(
             parameter_types: ptys,
             enclosing_binders,
             owned_parameters: owned,
-            deinit_parameters: deinit,
             reference_parameters: refp,
             handle_binders: inferred,
             returns_reference: effect.returns_reference,
@@ -3349,7 +3318,6 @@ fn lower_expression_thunk(
             parameter_types: Vec::new(),
             enclosing_binders: binders.clone(),
             owned_parameters: Vec::new(),
-            deinit_parameters: Vec::new(),
             reference_parameters: Vec::new(),
             handle_binders: Vec::new(),
             returns_reference: false,
@@ -3862,6 +3830,10 @@ struct WalrusYield {
 /// built, which `f.body` holds while it builds.
 struct Flatten<'a> {
     f: &'a mut MirFunction,
+    /// An expression thunk's result, which its value converts to as it
+    /// returns, since no check recorded the conversion on the expression;
+    /// `None` for any other body.
+    thunk_result: Option<Ty>,
     next_reg: u32,
     /// Interner: a variable name's first appearance assigns its `VarId`.
     vars: Vec<String>,
@@ -5435,18 +5407,8 @@ fn lower_cfg_nested(
                 .as_ref()
                 .map_or(0, |storage| storage.fields.len()),
         entry_regs: Vec::new(),
-        param_types: Vec::new(),
-        owned_params: Vec::new(),
-        deinit_params: Vec::new(),
-        ref_params: Vec::new(),
-        returns_reference,
         ref_bindings: BTreeSet::new(),
         var_tys: HashMap::new(),
-        // An expression thunk's result converts at its type as it returns,
-        // since no check recorded the conversion on the expression.
-        ret_ty: thunk_result,
-        raises: false,
-        error_ty: None,
         error_slot: None,
         spans: SpanTable::default(),
         reg_types: HashMap::new(),
@@ -5461,6 +5423,7 @@ fn lower_cfg_nested(
     {
         let mut fl = Flatten {
             f: &mut mir,
+            thunk_result,
             next_reg: 0,
             vars: cfg.vars.clone(),
             var_types: declared,

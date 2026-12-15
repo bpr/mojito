@@ -57,6 +57,7 @@ impl DropValues {
     /// declarations list; a register is one bit.
     pub(super) fn new(
         f: &MirFunction,
+        signature: Signature,
         declarations: &MirDeclarations,
         owned: &[Reg],
         splittable: impl Fn(VarId) -> bool,
@@ -134,7 +135,7 @@ impl DropValues {
         }
         starts.push(next);
         let anchors = register_anchors(f, owned);
-        let (rewritten, write_handles) = rewritten_parameters(f);
+        let (rewritten, write_handles) = rewritten_parameters(f, signature);
         Self {
             starts,
             layouts,
@@ -427,13 +428,17 @@ impl DropValues {
 /// than at it. A handle qualifies when it feeds `ref.write`s alone; any
 /// other handle to the place is a use, and a write through it destroys the
 /// old value at the write.
-fn rewritten_parameters(f: &MirFunction) -> (HashMap<VarId, MirPlace>, HashMap<u32, VarId>) {
+fn rewritten_parameters(
+    f: &MirFunction,
+    signature: Signature,
+) -> (HashMap<VarId, MirPlace>, HashMap<u32, VarId>) {
     let mut places: HashMap<VarId, MirPlace> = HashMap::new();
     let mut handles: HashMap<u32, VarId> = HashMap::new();
     for_each_instr_deep(&f.body, &mut |instr| {
         if let MirInstr::MakeRef { dest, place } = instr
             && whole_through_itself(place)
-            && f.ref_params.get(place.root as usize).copied() == Some(true)
+            && (place.root as usize) < f.n_params
+            && signature.is_ref(place.root as usize)
             && place
                 .ty
                 .as_ref()
@@ -884,6 +889,7 @@ mod tests {
         };
         DropValues::new(
             &function,
+            Signature::undeclared(),
             &MirDeclarations::default(),
             &[],
             |_| true,

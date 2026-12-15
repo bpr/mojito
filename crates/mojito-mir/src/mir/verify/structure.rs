@@ -226,7 +226,7 @@ pub(super) fn verify_region_terminator(
     prefix: &str,
     function: &MirFunction,
     terminator: &MirTerm,
-    context: &RegionContext,
+    context: &RegionContext<'_>,
     errors: &mut Vec<String>,
 ) {
     let mnemonic = terminator_mnemonic(terminator);
@@ -378,6 +378,7 @@ fn verify_region(
     let mut regions = cx.context.regions.clone();
     regions.push(kind);
     let context = RegionContext {
+        signature: cx.context.signature,
         regions,
         protected,
         asserted: cx.context.asserted,
@@ -471,7 +472,7 @@ fn yielded_values(
 /// The arguments of the region a `match.next` enters and the results a
 /// `match.complete` defines: the nearest enclosing `match` case's
 /// `next_args` and its op's `results`; `None` outside every case.
-fn enclosing_case(context: &RegionContext) -> Option<(&[Reg], &[Reg])> {
+fn enclosing_case<'c>(context: &'c RegionContext<'_>) -> Option<(&'c [Reg], &'c [Reg])> {
     context.regions.iter().rev().find_map(|kind| match kind {
         RegionKind::MatchCase { next_args, results } => {
             Some((next_args.as_slice(), results.as_slice()))
@@ -528,7 +529,10 @@ fn comptime_for_values(
 /// The arguments and results of the loop a `break`/`continue` with `label`
 /// names: the nearest enclosing loop when unlabelled, else the nearest
 /// carrying the label; `None` when no enclosing loop matches.
-fn enclosing_loop(context: &RegionContext, label: Option<LoopLabel>) -> Option<(&[Reg], &[Reg])> {
+fn enclosing_loop<'c>(
+    context: &'c RegionContext<'_>,
+    label: Option<LoopLabel>,
+) -> Option<(&'c [Reg], &'c [Reg])> {
     context.regions.iter().rev().find_map(|kind| match kind {
         RegionKind::LoopBody {
             label: found,
@@ -542,7 +546,7 @@ fn enclosing_loop(context: &RegionContext, label: Option<LoopLabel>) -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{Const, ErrorSlot, MirProgram, SpanTable};
+    use crate::mir::{Const, ErrorSlot, MirFunctionDeclaration, MirProgram, SpanTable};
     use mojito_checked::checked::ComptimeSequence;
     use mojito_types::param_expr::{ParamContext, ParamId, ParamRef};
 
@@ -562,7 +566,6 @@ mod tests {
             n_vars: 1,
             var_names: vec!["i".into()],
             var_tys: HashMap::from([(0, Ty::int())]),
-            ret_ty: Some(Ty::none()),
             spans: SpanTable(HashMap::new()),
             reg_types: HashMap::from([(0, Ty::bool()), (1, Ty::int()), (2, Ty::int())]),
             ..MirFunction::default()
@@ -570,7 +573,36 @@ mod tests {
     }
 
     fn findings(function: &MirFunction) -> Vec<String> {
-        verify_function_in("f", function, &MirDeclarations::default())
+        verify_function_in("f", &retired(function), &MirDeclarations::default())
+    }
+
+    /// The findings on `function` as the body `declaration` declares.
+    fn declared_findings(
+        function: &MirFunction,
+        declaration: MirFunctionDeclaration,
+    ) -> Vec<String> {
+        let declarations = MirDeclarations {
+            functions: vec![declaration],
+            ..MirDeclarations::default()
+        };
+        verify_function_in("f", &retired(function), &declarations)
+    }
+
+    /// `function` without the register types [`function_with`] gives the
+    /// registers a case neither defines nor reads, as every pipeline seam
+    /// retires them.
+    fn retired(function: &MirFunction) -> MirFunction {
+        let mut function = function.clone();
+        crate::mir::retire_unnamed_registers(&mut function);
+        function
+    }
+
+    /// The findings on `function` as a body raising an `Error`.
+    fn raising_findings(function: &MirFunction) -> Vec<String> {
+        let mut declaration = MirFunctionDeclaration::positional("f", [], Ty::none());
+        declaration.raises = true;
+        declaration.error_ty = Some(Ty::error());
+        declared_findings(function, declaration)
     }
 
     fn assert_finding(found: &[String], expected: &str) {
@@ -1436,8 +1468,6 @@ mod tests {
         let mut function = function_with(instrs);
         function.n_regs = 4;
         function.reg_types.insert(3, Ty::bool());
-        function.raises = true;
-        function.error_ty = Some(Ty::error());
         function.n_vars = 2;
         function.var_names.push("$error".into());
         function.var_tys.insert(1, Ty::error());
@@ -1460,7 +1490,7 @@ mod tests {
 
     #[test]
     fn a_raising_instruction_followed_by_its_error_region_verifies() {
-        let found = findings(&raising_with(vec![error_region()]));
+        let found = raising_findings(&raising_with(vec![error_region()]));
         assert!(
             !found.iter().any(|finding| finding.contains("error region")),
             "{found:?}"
@@ -1469,7 +1499,7 @@ mod tests {
 
     #[test]
     fn a_raising_instruction_without_its_error_region_is_a_finding() {
-        let found = findings(&raising_with(Vec::new()));
+        let found = raising_findings(&raising_with(Vec::new()));
         assert_finding(
             &found,
             "raising instruction has no error region on its flag %r3",
@@ -1489,7 +1519,7 @@ mod tests {
                 values: vec![Reg(3)],
             },
         );
-        let found = findings(&function);
+        let found = raising_findings(&function);
         assert!(
             !found.iter().any(|finding| finding.contains("error region")),
             "{found:?}"
@@ -1654,7 +1684,7 @@ mod tests {
             binding_ty: None,
             in_place: false,
         };
-        let found = findings(&raising_with(vec![read, error_region()]));
+        let found = raising_findings(&raising_with(vec![read, error_region()]));
         assert_finding(
             &found,
             "%r1 is read before the error region decides it is defined",
@@ -1731,13 +1761,15 @@ mod tests {
     fn a_literal_returned_unconverted_from_a_scalar_function_is_a_finding() {
         let mut function = function_with(Vec::new());
         function.body = one(Vec::new(), MirTerm::Return(Some(Reg(1))));
-        function.ret_ty = Some(Ty::float64());
         function.reg_types.insert(
             1,
             Ty::int_literal_of(&mojito_common::literal::IntLiteral::from(2)),
         );
         assert_finding(
-            &findings(&function),
+            &declared_findings(
+                &function,
+                MirFunctionDeclaration::positional("f", [], Ty::float64()),
+            ),
             "return of IntLiteral[2] from a function returning Float64",
         );
     }

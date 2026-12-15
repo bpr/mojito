@@ -37,7 +37,7 @@
 
 use super::{
     FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-    MirIntrinsicSubscript, MirPlace, MirProgram, MirTerm, Proj, Reg,
+    MirIntrinsicSubscript, MirPlace, MirProgram, MirTerm, Proj, Reg, Signature,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Mutability;
@@ -93,6 +93,7 @@ pub fn verify_concrete_function_in(
     errors.extend(concrete_function_findings(
         name,
         function,
+        declarations.signature(name),
         Some(declarations),
     ));
     errors
@@ -232,7 +233,7 @@ pub use places::{instruction_places, instruction_places_mut, place_base_ty};
 use registers::verify_register_tables;
 pub use regs::*;
 use scope::verify_scope;
-use signature::verify_signature_copy;
+use signature::verify_signature;
 use structure::{verify_region_terminator, verify_regions};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use subscripts::*;
@@ -293,7 +294,9 @@ pub fn reference_record(ty: &Ty) -> Option<&mojito_types::origin::RefTy> {
 /// Where a block sits: the function's top level, or one region of a region
 /// op (with its handler-protection status).
 #[derive(Clone)]
-struct RegionContext {
+struct RegionContext<'s> {
+    /// The signature of the function the block is in.
+    signature: crate::mir::Signature<'s>,
     /// The kind of each region from the function's top level in, this
     /// region's last: a region terminator is checked against the regions
     /// enclosing it.
@@ -306,7 +309,7 @@ struct RegionContext {
     asserted: bool,
 }
 
-impl RegionContext {
+impl RegionContext<'_> {
     fn kind(&self) -> &RegionKind {
         self.regions.last().unwrap_or(&RegionKind::Function)
     }
@@ -398,7 +401,7 @@ struct InstrCx<'a> {
     prefix: &'a str,
     function: &'a MirFunction,
     declarations: &'a MirDeclarations,
-    context: &'a RegionContext,
+    context: &'a RegionContext<'a>,
 }
 
 impl<'a> InstrCx<'a> {

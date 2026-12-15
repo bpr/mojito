@@ -73,8 +73,7 @@ use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirOp, MirProgram, MirTerm, MirWitness, Raises, Reg, SignatureCopy, SpanTable,
-    entry_parameter_ty,
+    MirInstr, MirOp, MirProgram, MirTerm, MirWitness, Raises, Reg, SpanTable, signature_findings,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::{ParamContext, ParamId};
@@ -325,23 +324,15 @@ fn export_function(
     let BodyExport {
         reg_types, spans, ..
     } = export;
-    let copy = if let Some(declaration) = &declaration {
-        SignatureCopy::declared(declaration, |slot| {
-            let entry = entry_regs.get(slot)?;
-            reg_types
-                .get(&entry.0)
-                .map(|ty| entry_parameter_ty(ty).clone())
-        })
-        .map_or_else(
-            || input_err_noloc!("generator `{name}` has an argument per parameter slot"),
-            Ok,
-        )?
-    } else if entry_regs.is_empty() {
-        let (raises, error_ty) = export_undeclared_contract(ctx, params, &signature)?;
-        SignatureCopy::undeclared(raises, error_ty)
-    } else {
-        return input_err_noloc!("generator `{name}` takes arguments no declaration declares");
-    };
+    // The body's signature is its declaration's; an undeclared body's,
+    // the module initializer's, returns `None` and never raises.
+    let body_signature = mojito_mir::mir::Signature::of(declaration.as_ref());
+    if declaration.is_none() && export_undeclared_contract(ctx, params, &signature)?.0 {
+        return input_err_noloc!("generator `{name}` raises, which no declaration declares");
+    }
+    if ret_ty.as_ref() != Some(&body_signature.ret_ty()) {
+        return input_err_noloc!("generator `{name}` returns other than its declaration declares");
+    }
     let mut function = MirFunction {
         body: function_body,
         n_params: entry_regs.len(),
@@ -371,10 +362,10 @@ fn export_function(
             .collect(),
         ..MirFunction::default()
     };
-    copy.apply(&mut function);
-    // The result is `functionType`'s, which import keeps the declaration's.
-    function.ret_ty = ret_ty;
     function.n_regs = mojito_mir::mir::register_bound(&function);
+    if let Some(finding) = signature_findings(&name, &function, body_signature).first() {
+        return input_err_noloc!("generator `{name}`: {finding}");
+    }
     Ok((name, function, declaration))
 }
 

@@ -252,11 +252,6 @@ mod tests {
             n_regs: 1,
             n_params: 1,
             entry_regs: vec![Reg(0)],
-            param_types: vec![Ty::int()],
-            owned_params: vec![false],
-            deinit_params: vec![false],
-            ref_params: vec![false],
-            ret_ty: Some(Ty::int()),
             ..MirFunction::default()
         };
         function.reg_types.insert(0, Ty::int());
@@ -397,14 +392,13 @@ mod tests {
     }
 
     #[test]
-    fn a_signature_copy_its_declaration_does_not_give_is_refused() {
+    fn a_body_binding_a_slot_its_declaration_does_not_declare_is_refused() {
         let mut program = program();
-        program.functions[0].1.owned_params[0] = true;
+        program.declarations.functions[0] = declaration("f", &[]);
         let error = round_trip(&program, &unplaced, &|_| None).unwrap_err();
         assert!(
             error.to_string().contains(
-                "MIR function 'f' keeps parameter 0's owned flag true, where its declaration \
-                 gives false"
+                "MIR function 'f' has 1 parameter slots, where its declaration declares 0"
             ),
             "{error}"
         );
@@ -418,7 +412,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("`f` takes parameters no declaration declares"),
+                .contains("MIR function 'f' takes parameters no declaration declares"),
             "{error}"
         );
     }

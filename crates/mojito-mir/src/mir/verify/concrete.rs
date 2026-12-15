@@ -33,13 +33,14 @@ use mojito_types::types::{TyKind, has_no_llvm_type};
 /// With the program's `declarations`, an LLVM intrinsic call's signature is
 /// checked too, on the result type LLVM translation sees
 /// ([`MirDeclarations::translated_type`]); the elaborator, which checks it
-/// as it closes the call, passes none.
+/// as it closes the call, passes none. `signature` is the function's.
 pub fn concrete_function_findings(
     name: &str,
     function: &MirFunction,
+    signature: Signature,
     declarations: Option<&MirDeclarations>,
 ) -> Vec<String> {
-    if let Some(dtype) = laneless_simd_lane(function) {
+    if let Some(dtype) = laneless_simd_lane(function, signature) {
         return vec![format!(
             "MIR function '{name}' holds {}, which are not supported yet",
             mojito_types::types::laneless_simd_message(dtype)
@@ -47,14 +48,14 @@ pub fn concrete_function_findings(
     }
     let mut errors = Vec::new();
     let head = format!("MIR function '{name}'");
-    let signature = function
-        .param_types
-        .iter()
-        .map(|ty| ("parameter", ty))
-        .chain(function.ret_ty.iter().map(|ty| ("return", ty)))
-        .chain(function.error_ty.iter().map(|ty| ("error", ty)));
-    for (role, ty) in signature {
-        require_concrete_value(&head, &format!("{role} type"), ty, &mut errors);
+    for ty in signature.param_tys(function) {
+        require_concrete_value(&head, "parameter type", &ty, &mut errors);
+    }
+    if signature.declaration().is_some() {
+        require_concrete_value(&head, "return type", &signature.ret_ty(), &mut errors);
+    }
+    if let Some(ty) = signature.error_ty() {
+        require_concrete_value(&head, "error type", ty, &mut errors);
     }
     let mut slots: Vec<_> = function.var_tys.iter().collect();
     slots.sort_by_key(|(slot, _)| **slot);
@@ -73,26 +74,31 @@ pub fn concrete_function_findings(
 /// The first laneless dtype a `SIMD` value of `function` names.
 ///
 /// A dtype is laneless when [`Dtype::has_lane`] refuses it. The values are
-/// the signature's and those of the registers an instruction of the body
-/// defines: a register table entry no instruction defines is the residue
-/// of a pruned `comptime if` branch, which holds no value.
+/// the signature's, `signature` being the function's, and those of the
+/// registers an instruction of the body defines: a register table entry no
+/// instruction defines is the residue of a pruned `comptime if` branch,
+/// which holds no value.
 ///
 /// [`Dtype::has_lane`]: mojito_ast::ast::Dtype::has_lane
-pub fn laneless_simd_lane(function: &MirFunction) -> Option<mojito_ast::ast::Dtype> {
+pub fn laneless_simd_lane(
+    function: &MirFunction,
+    signature: Signature,
+) -> Option<mojito_ast::ast::Dtype> {
     let mut defined = Vec::new();
     crate::mir::defined_registers(&function.body, &mut defined);
     defined.sort_unstable_by_key(|register| register.0);
-    function
-        .param_types
-        .iter()
-        .chain(function.ret_ty.iter())
-        .chain(function.error_ty.iter())
+    signature
+        .param_tys(function)
+        .into_iter()
+        .chain(signature.declaration().map(|_| signature.ret_ty()))
+        .chain(signature.error_ty().cloned())
         .chain(
             defined
                 .iter()
-                .filter_map(|register| function.reg_types.get(&register.0)),
+                .filter_map(|register| function.reg_types.get(&register.0))
+                .cloned(),
         )
-        .find_map(mojito_types::types::laneless_simd_dtype)
+        .find_map(|ty| mojito_types::types::laneless_simd_dtype(&ty))
 }
 
 /// What LLVM translation rejects in a folded function body.
@@ -114,11 +120,11 @@ pub fn laneless_simd_lane(function: &MirFunction) -> Option<mojito_ast::ast::Dty
 /// [`has_no_llvm_type`]: mojito_types::types::has_no_llvm_type
 /// [`LlvmIntrinsic::index_is_immediate`]: mojito_types::llvm_intrinsic::LlvmIntrinsic::index_is_immediate
 /// [`LlvmIntrinsic::index_error`]: mojito_types::llvm_intrinsic::LlvmIntrinsic::index_error
-pub fn llvm_translation_findings(function: &MirFunction) -> Vec<String> {
+pub fn llvm_translation_findings(function: &MirFunction, signature: Signature) -> Vec<String> {
     let mut constants = HashMap::new();
     integer_constants(&function.body, &mut constants);
     let mut errors = Vec::new();
-    untranslatable_values(function, &mut errors);
+    untranslatable_values(function, signature, &mut errors);
     translation_blocks(function, &function.body, &constants, &mut errors);
     errors
 }
@@ -136,6 +142,7 @@ pub(super) fn verify_concrete_program(program: &MirProgram, errors: &mut Vec<Str
         errors.extend(concrete_function_findings(
             name,
             function,
+            program.declarations.signature(name),
             Some(&program.declarations),
         ));
     }
@@ -738,13 +745,13 @@ fn concrete_llvm_intrinsic(
 }
 
 /// [`llvm_translation_findings`] over `blocks` and the regions they hold.
-fn untranslatable_values(function: &MirFunction, errors: &mut Vec<String>) {
+fn untranslatable_values(function: &MirFunction, signature: Signature, errors: &mut Vec<String>) {
     let untranslatable =
         |ty: &Ty| mojito_types::types::mentions(ty, &|ty| has_no_llvm_type(ty.kind()));
-    if function
-        .param_types
+    if signature
+        .param_tys(function)
         .iter()
-        .chain(function.ret_ty.iter())
+        .chain(signature.declaration().map(|_| signature.ret_ty()).as_ref())
         .any(untranslatable)
     {
         errors.push("failed to convert func signature".to_string());
@@ -1067,7 +1074,7 @@ impl TypeVisitor for ConcreteCx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{MirPlace, MirTerm, Reg};
+    use crate::mir::{MirFunctionDeclaration, MirPlace, MirTerm, Reg};
     use mojito_types::origin::{Mutability, Origin, RefTy};
 
     fn ref_int() -> Ty {
@@ -1090,16 +1097,8 @@ mod tests {
             n_vars: 1,
             var_names: vec!["r".to_string()],
             n_params: 0,
-            param_types: Vec::new(),
-            owned_params: Vec::new(),
-            deinit_params: Vec::new(),
-            ref_params: Vec::new(),
-            returns_reference: false,
             ref_bindings: std::collections::BTreeSet::from([0]),
             var_tys: HashMap::from([(0, ref_int())]),
-            ret_ty: Some(Ty::none()),
-            raises: false,
-            error_ty: None,
             error_slot: None,
             entry_regs: Vec::new(),
             spans: crate::mir::SpanTable(HashMap::new()),
@@ -1118,7 +1117,12 @@ mod tests {
             dest: Reg(0),
             place: MirPlace::root(0, Some(ref_int())),
         };
-        concrete_function_findings("f", &function_with(instruction, dest_ty), None)
+        concrete_function_findings(
+            "f",
+            &function_with(instruction, dest_ty),
+            Signature::undeclared(),
+            None,
+        )
     }
 
     fn use_var(mode: UseMode) -> Vec<String> {
@@ -1128,7 +1132,12 @@ mod tests {
             mode,
             constructor: None,
         };
-        concrete_function_findings("f", &function_with(instruction, ref_int()), None)
+        concrete_function_findings(
+            "f",
+            &function_with(instruction, ref_int()),
+            Signature::undeclared(),
+            None,
+        )
     }
 
     #[test]
@@ -1172,8 +1181,12 @@ mod tests {
             "ownership.mark_initialized",
             "ownership.mark_destroyed",
         ]) {
-            let findings =
-                concrete_function_findings("f", &function_with(marker, Ty::none()), None);
+            let findings = concrete_function_findings(
+                "f",
+                &function_with(marker, Ty::none()),
+                Signature::undeclared(),
+                None,
+            );
             assert_eq!(findings.len(), 1, "{findings:?}");
             assert!(findings[0].contains(&format!("keeps the lifetime marker `{mnemonic}`")));
         }
@@ -1196,7 +1209,12 @@ mod tests {
                 destructor: None,
             },
         ] {
-            let findings = concrete_function_findings("f", &function_with(drop, Ty::int()), None);
+            let findings = concrete_function_findings(
+                "f",
+                &function_with(drop, Ty::int()),
+                Signature::undeclared(),
+                None,
+            );
             assert!(
                 findings
                     .iter()
@@ -1222,8 +1240,12 @@ mod tests {
             mode: UseMode::Move,
             constructor: None,
         };
-        let findings =
-            concrete_function_findings("f", &function_with(instruction, Ty::int()), None);
+        let findings = concrete_function_findings(
+            "f",
+            &function_with(instruction, Ty::int()),
+            Signature::undeclared(),
+            None,
+        );
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert!(findings[0].contains("moves reference slot $0 into register %0"));
     }
@@ -1245,7 +1267,9 @@ mod tests {
             },
             Ty::bool(),
         );
-        assert!(concrete_function_findings("f", &function, None).is_empty());
+        assert!(
+            concrete_function_findings("f", &function, Signature::undeclared(), None).is_empty()
+        );
     }
 
     fn attribute_constant(dest_ty: Ty) -> MirFunction {
@@ -1258,11 +1282,13 @@ mod tests {
 
     #[test]
     fn attribute_valued_function_is_concrete_but_not_translatable() {
-        let mut function = attribute_constant(TyKind::KgenDeferred.into());
-        function.ret_ty = Some(TyKind::KgenDeferred.into());
-        let findings = concrete_function_findings("attr", &function, None);
+        let function = attribute_constant(TyKind::KgenDeferred.into());
+        let declaration =
+            MirFunctionDeclaration::positional("attr", [], TyKind::KgenDeferred.into());
+        let signature = Signature::of(Some(&declaration));
+        let findings = concrete_function_findings("attr", &function, signature, None);
         assert!(findings.is_empty(), "{findings:?}");
-        let findings = llvm_translation_findings(&function);
+        let findings = llvm_translation_findings(&function, signature);
         assert!(
             findings.contains(&"failed to convert func signature".to_string()),
             "{findings:?}"
@@ -1271,7 +1297,10 @@ mod tests {
 
     #[test]
     fn surviving_attribute_value_is_not_translatable() {
-        let findings = llvm_translation_findings(&attribute_constant(TyKind::KgenDeferred.into()));
+        let findings = llvm_translation_findings(
+            &attribute_constant(TyKind::KgenDeferred.into()),
+            Signature::undeclared(),
+        );
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert!(findings[0].contains("failed to legalize operation defining %r0"));
     }
@@ -1302,7 +1331,12 @@ mod tests {
     }
 
     fn concrete_findings_of(instruction: MirInstr) -> Vec<String> {
-        concrete_function_findings("f", &function_with(instruction, Ty::none()), None)
+        concrete_function_findings(
+            "f",
+            &function_with(instruction, Ty::none()),
+            Signature::undeclared(),
+            None,
+        )
     }
 
     /// Whether a finding of `role` keeps `T`, alone or as a reference's

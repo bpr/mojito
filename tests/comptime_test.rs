@@ -1793,14 +1793,14 @@ fn a_trait_members_self_resolves_to_its_binder_unrespelled() {
         .iter()
         .find(|(name, _)| name == "T.d")
         .expect("MIR lowers the trait member");
+    let receiver = mir.declarations.signature("T.d").param_ty(0, function);
     assert!(
         matches!(
-            function.param_types.first().map(mojito::types::Ty::kind),
+            receiver.as_ref().map(mojito::types::Ty::kind),
             Some(mojito::types::TyKind::Param { binder, .. })
                 if &*binder.name == "_Self" && &*binder.id.owner == "T"
         ),
-        "the receiver is the trait's binder: {:?}",
-        function.param_types.first()
+        "the receiver is the trait's binder: {receiver:?}"
     );
     assert_eq!(
         checked.checked_type_at(&site(0)).map(ToString::to_string),

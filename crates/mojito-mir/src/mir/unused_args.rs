@@ -13,7 +13,7 @@ use crate::mir::param_uses::erase_forward_chains;
 use crate::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirSubscriptArg,
-    MirSubscriptCall, Reg, SlotParameter, dunder_method_call, function_register_reads,
+    MirSubscriptCall, Reg, Signature, SlotParameter, dunder_method_call, function_register_reads,
     instruction_regions, instruction_regions_mut, instruction_slots, instruction_subscript_call,
     instruction_subscript_call_mut, operator_method, retire_parameters, store_operands,
     subscript_store_call, table_member, terminator_regs,
@@ -56,19 +56,23 @@ pub fn unused_arguments(
         return Vec::new();
     }
     let used = used_parameters(function, declarations);
+    let signature = Signature::of(Some(declaration));
     (0..function.n_params)
         .filter(|&slot| {
-            !function.deinit_params.get(slot).copied().unwrap_or(true)
-                && !mentions(&function.param_types[slot], &|ty| {
-                    matches!(
-                        ty.kind(),
-                        TyKind::Func(_)
-                            | TyKind::GenericFunc(_)
-                            | TyKind::Param {
-                                callable_bound: Some(_),
-                                ..
-                            }
-                    )
+            slot < signature.slot_count()
+                && !signature.is_deinit(slot)
+                && !signature.param_ty(slot, function).is_some_and(|ty| {
+                    mentions(&ty, &|ty| {
+                        matches!(
+                            ty.kind(),
+                            TyKind::Func(_)
+                                | TyKind::GenericFunc(_)
+                                | TyKind::Param {
+                                    callable_bound: Some(_),
+                                    ..
+                                }
+                        )
+                    })
                 })
         })
         .map(|slot| slot as VarId)
@@ -632,7 +636,6 @@ fn used_slots(function: &MirFunction, declarations: &MirDeclarations) -> BTreeSe
         function
             .var_tys
             .get(&slot)
-            .or_else(|| function.param_types.get(slot as usize))
             .is_some_and(|ty| declarations.drop_runs_no_code(ty))
     };
     let mut used = BTreeSet::new();
@@ -1466,10 +1469,6 @@ mod tests {
         MirFunction {
             n_params: 2,
             entry_regs: vec![Reg(0), Reg(2)],
-            param_types: vec![Ty::int(), Ty::int()],
-            owned_params: vec![false, false],
-            deinit_params: vec![false, false],
-            ref_params: vec![false, false],
             n_regs: 5,
             reg_types: (0..5).map(ty).collect(),
             body: MirBlock {
@@ -1593,10 +1592,6 @@ mod tests {
         let mut function = MirFunction {
             n_params: 1,
             entry_regs: vec![Reg(0)],
-            param_types: vec![Ty::int()],
-            owned_params: vec![false],
-            deinit_params: vec![false],
-            ref_params: vec![false],
             n_regs: 2,
             reg_types: [(0, Ty::int()), (1, Ty::none())].into_iter().collect(),
             body: MirBlock {

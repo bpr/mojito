@@ -118,11 +118,6 @@ pub fn body(
             .unwrap_or_default(),
         n_params: count,
         entry_regs: entry.iter().map(|(reg, _)| Reg(*reg)).collect(),
-        param_types: entry.iter().map(|(_, ty)| ty.clone()).collect(),
-        owned_params: vec![false; count],
-        deinit_params: vec![false; count],
-        ref_params: vec![false; count],
-        ret_ty: Some(Ty::int()),
         ..MirFunction::default()
     };
     for (reg, ty) in entry.iter().chain(defined) {
@@ -146,30 +141,16 @@ pub fn program(function: MirFunction, mut callees: Vec<FunctionDeclaration>) -> 
     program
 }
 
-/// The declaration `name` of a hand-built body `function`, whose copy of
-/// its signature it gives: each parameter at its copied type, a consuming
-/// one `var`, a `deinit` one `deinit`, and a reference one `mut`.
+/// The declaration `name` of a hand-built body `function`: each parameter
+/// at the type its entry binds, an `Int` result, and an `Error` raise when
+/// the body keeps an error slot.
 pub fn declared_body(name: &str, function: &MirFunction) -> FunctionDeclaration {
-    let mut declaration = declaration(
-        name,
-        &function.param_types,
-        function.ret_ty.clone().unwrap_or_else(Ty::none),
-    );
-    declaration.param_conventions = (0..function.param_types.len())
-        .map(|slot| {
-            if function.owned_params[slot] {
-                Some(mojito_ast::ast::ArgConvention::Var)
-            } else if function.deinit_params[slot] {
-                Some(mojito_ast::ast::ArgConvention::Deinit)
-            } else {
-                function.ref_params[slot].then_some(mojito_ast::ast::ArgConvention::Mut)
-            }
-        })
+    let params: Vec<Ty> = (0..function.n_params)
+        .map(|slot| mojito_mir::mir::body_slot_ty(function, slot).unwrap_or_else(Ty::none))
         .collect();
-    declaration.ref_params.clone_from(&function.ref_params);
-    declaration.returns_reference = function.returns_reference;
-    declaration.raises = function.raises;
-    declaration.error_ty.clone_from(&function.error_ty);
+    let mut declaration = declaration(name, &params, Ty::int());
+    declaration.raises = function.error_slot.is_some();
+    declaration.error_ty = declaration.raises.then(Ty::error);
     declaration
 }
 
@@ -362,8 +343,6 @@ fn raising(after: Vec<MirInstr>, slot: ErrorSlot) -> MirProgram {
         instrs,
         MirTerm::Return(Some(Reg(1))),
     );
-    function.raises = true;
-    function.error_ty = Some(Ty::error());
     function.error_slot = Some(ErrorSlot::Address(Reg(2)));
     let mut f = declaration("f", &[Ty::int(), slot_ty()], Ty::int());
     f.raises = true;

@@ -4063,7 +4063,7 @@ impl<'a> Flatten<'a> {
             } else {
                 self.expr_hir(expression)
             };
-            match self.f.ret_ty.clone() {
+            match self.thunk_result.clone() {
                 Some(target) => {
                     let location = self.hir_node(expression).location();
                     self.materialize_register(value, &target, location)

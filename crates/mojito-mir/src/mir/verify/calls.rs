@@ -12,7 +12,7 @@ pub(super) fn verify_block(
     function: &MirFunction,
     declarations: &MirDeclarations,
     block: &MirBlock,
-    context: &RegionContext,
+    context: &RegionContext<'_>,
     errors: &mut Vec<String>,
 ) {
     let mut asserted = None;
@@ -1085,9 +1085,10 @@ fn enclosing_binders(name: &str, declarations: &MirDeclarations) -> HashSet<Stri
 pub(super) fn make_ref_target<'p>(
     place: &'p MirPlace,
     function: &MirFunction,
+    signature: Signature,
 ) -> Option<(&'p Ty, Option<ReferencePermission>)> {
     let root_capability = place.root_ty.as_ref().and_then(reference_capability);
-    let pointer_value = pointer_root_is_value(place, function);
+    let pointer_value = pointer_root_is_value(place, function, signature);
     match (root_capability, place.is_whole_root()) {
         (Some(_), true) if pointer_value => place.ty.as_ref().map(|target| (target, None)),
         (Some(capability), true) => Some((capability.target, Some(capability.permission))),
@@ -1117,12 +1118,13 @@ pub(super) fn make_ref_target<'p>(
 /// the caller's pointer, so through itself it is still the pointer. A `ref`
 /// binding's slot ([`MirFunction::binds_reference`]) holds a handle, never
 /// a pointer value, whatever its reference type is spelled.
-pub(super) fn pointer_root_is_value(place: &MirPlace, function: &MirFunction) -> bool {
-    let reference_parameter = function
-        .ref_params
-        .get(place.root as usize)
-        .copied()
-        .unwrap_or(false);
+pub(super) fn pointer_root_is_value(
+    place: &MirPlace,
+    function: &MirFunction,
+    signature: Signature,
+) -> bool {
+    let reference_parameter =
+        (place.root as usize) < function.n_params && signature.is_ref(place.root as usize);
     (place.through != Some(place.root) || reference_parameter)
         && !function.binds_reference(place.root)
         && place
@@ -1138,7 +1140,8 @@ pub(super) fn verify_function(
     errors: &mut Vec<String>,
 ) {
     verify_register_tables(name, function, errors);
-    verify_signature_copy(name, function, declarations, errors);
+    let signature = declarations.signature(name);
+    verify_signature(name, function, signature, errors);
     if function.var_names.len() != function.n_vars {
         errors.push(format!(
             "MIR function '{name}' has {} variable names for {} slots",
@@ -1169,12 +1172,12 @@ pub(super) fn verify_function(
         ));
     }
     match function.error_slot {
-        None if function.raises => {
+        None if signature.raises() => {
             errors.push(format!(
                 "MIR function '{name}' raises but has no error slot"
             ));
         }
-        Some(_) if !function.raises => {
+        Some(_) if !signature.raises() => {
             errors.push(format!(
                 "MIR function '{name}' has an error slot but does not raise"
             ));
@@ -1187,13 +1190,6 @@ pub(super) fn verify_function(
             ));
         }
         _ => {}
-    }
-    for (index, ty) in function.param_types.iter().enumerate() {
-        if contains_runtime_pack(ty) {
-            errors.push(format!(
-                "MIR function '{name}' parameter slot {index} retains ABI-only RuntimePack type {ty}"
-            ));
-        }
     }
     for (slot, ty) in &function.var_tys {
         if contains_runtime_pack(ty) {
@@ -1209,21 +1205,12 @@ pub(super) fn verify_function(
             ));
         }
     }
-    for (description, ty) in [
-        ("return", function.ret_ty.as_ref()),
-        ("error", function.error_ty.as_ref()),
-    ] {
-        if ty.is_some_and(contains_runtime_pack) {
-            errors.push(format!(
-                "MIR function '{name}' {description} contract retains ABI-only RuntimePack type"
-            ));
-        }
-    }
     verify_scope(name, function, declarations, errors);
     verify_slot_ends(name, function, declarations, errors);
     verify_register_destroys(name, function, declarations, errors);
     super::lowered::verify_lifetime_markers(name, function, errors);
     let context = RegionContext {
+        signature,
         regions: vec![RegionKind::Function],
         protected: false,
         asserted: false,

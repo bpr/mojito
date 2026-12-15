@@ -1,19 +1,18 @@
-//! A declared body's copy of its signature is its declaration's, as
-//! upstream's body reads its signature from its generator
-//! ([`crate::mir::SignatureCopy`]). An undeclared body (`__toplevel__`) has
-//! no declaration to keep; the dialect refuses one that takes parameters.
+//! A body's parameter slots are its signature's, which its declaration
+//! holds, as upstream's body reads its signature from its generator
+//! ([`crate::mir::Signature`]): a declared body binds one slot per declared
+//! parameter and types its receiver and collectors by its entry, and an
+//! undeclared body (`__toplevel__`) binds none.
 
-use crate::mir::{MirDeclarations, MirFunction, signature_copy_findings};
+use crate::mir::{MirFunction, Signature, signature_findings};
 
-/// Report each way `function`'s signature copy differs from its
-/// declaration's.
-pub(super) fn verify_signature_copy(
+/// Report each way `function`'s parameter slots disagree with its
+/// signature.
+pub(super) fn verify_signature(
     name: &str,
     function: &MirFunction,
-    declarations: &MirDeclarations,
+    signature: Signature,
     errors: &mut Vec<String>,
 ) {
-    if let Some(declaration) = declarations.function(name) {
-        errors.extend(signature_copy_findings(name, function, declaration));
-    }
+    errors.extend(signature_findings(name, function, signature));
 }

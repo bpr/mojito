@@ -98,7 +98,7 @@ use mojito_mir::mir::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor, w
 use mojito_mir::mir::{
     Const, ErrorSlot, FreshSplice, FuncRef, MirBlock, MirDeclarations, MirFunction,
     MirFunctionDeclaration, MirInstr, MirLoc, MirOp, MirParamArg, MirTerm, ParameterBinding, Proj,
-    Reg, TryLabel, count_register_reads, erase_removed_operands, fresh_register,
+    Reg, Signature, TryLabel, count_register_reads, erase_removed_operands, fresh_register,
     instruction_regions, instruction_regions_mut, instruction_regs_mut, owned_operands,
     parameter_bindings, passes_receiver, removed_call_operands, subscript_read_call,
     subscript_store_call, terminator_regs, terminator_regs_mut,
@@ -276,7 +276,7 @@ fn inline_direct_call(
     if !admission.admits(declaration, generator, declarations) {
         return None;
     }
-    let callee = instance(
+    let (callee, instance_declaration) = instance(
         function,
         (name, generator, declaration, full_declaration),
         (*dest, args, instantiated_args, receiver.as_ref()),
@@ -298,19 +298,20 @@ fn inline_direct_call(
         .collect();
     // The callee's error slot, and the storage it binds: the call's raise
     // edge's, or the caller's own when the call has none.
+    let signature = Signature::of(Some(&instance_declaration));
     let error = match callee.error_slot {
         None => None,
         Some(ErrorSlot::Address(slot)) => {
             let (ty, storage) = raises.as_ref().map_or_else(
                 || {
                     (
-                        function.error_ty.as_ref(),
+                        declarations.signature(caller).error_ty(),
                         function.error_slot.and_then(ErrorSlot::address),
                     )
                 },
                 |raises| (Some(&raises.ty), raises.error.address()),
             );
-            if callee.error_ty.as_ref() != ty {
+            if signature.error_ty() != ty {
                 return None;
             }
             Some((slot, storage?))
@@ -321,7 +322,13 @@ fn inline_direct_call(
     // instance may take otherwise (an `Int` for a `T` read by address).
     let bindings = parameter_bindings(name, generator, declarations);
     let result_ty = function.reg_types.get(&dest.0).cloned();
-    let callee = caller_instances(function, callee, &bindings, &args, result_ty.as_ref());
+    let callee = caller_instances(
+        function,
+        (callee, signature),
+        &bindings,
+        &args,
+        result_ty.as_ref(),
+    );
     let callee = callee.as_ref();
     let bound = entry_bindings(function, callee, &bindings, &args)?;
     if bindings.first() == Some(&ParameterBinding::Out) && result_ty.is_none() {
@@ -394,7 +401,7 @@ fn inline_direct_call(
     let result = if out.is_some() {
         Returned::Out
     } else {
-        result_of(callee)
+        result_of(signature)
     };
     let register_result = result_ty
         .as_ref()
@@ -429,7 +436,7 @@ fn inline_direct_call(
     if result == Returned::Value
         && let Some(ty) = function.reg_types.get(&dest.0).cloned()
     {
-        retype_returned(function, &mut blocks, &ty, callee.returns_reference);
+        retype_returned(function, &mut blocks, &ty, signature.returns_reference());
     }
     merge_callee_removals(
         &mut function.callee_removed_params,
@@ -592,6 +599,7 @@ fn inline_direct_call(
 /// and the `kgen.param.assert` stands until elaboration resolves it.
 pub(super) fn inline_cost(
     callee: &MirFunction,
+    signature: Signature,
     declarations: &MirDeclarations,
     elaborated: bool,
 ) -> usize {
@@ -607,7 +615,7 @@ pub(super) fn inline_cost(
     } else {
         0
     };
-    let value_offset = usize::from(!elaborated && result_of(callee) == Returned::Value);
+    let value_offset = usize::from(!elaborated && result_of(signature) == Returned::Value);
     (fresh
         + block_cost(
             &callee.body,
@@ -616,12 +624,12 @@ pub(super) fn inline_cost(
             &mut BTreeSet::new(),
         )
         + structured_back_edges(&callee.body)
-        + match (callee.raises, error_returns) {
+        + match (signature.raises(), error_returns) {
             (false, _) => error_returns,
             (true, 0) => RAISES_COST,
             (true, _) => {
                 error_returns
-                    + usize::from(callee.ret_ty.as_ref().is_some_and(|ty| !ty.is_none_type()))
+                    + usize::from(!signature.ret_ty().is_none_type())
                     + exit_flags(&callee.body, error_returns)
             }
         })
@@ -849,7 +857,7 @@ fn entry_bindings(
 /// erased one: there the erased type stands for both.
 fn caller_instances<'c>(
     function: &MirFunction,
-    callee: Cow<'c, MirFunction>,
+    (callee, signature): (Cow<'c, MirFunction>, Signature),
     bindings: &[ParameterBinding],
     args: &[Reg],
     result_ty: Option<&Ty>,
@@ -873,10 +881,10 @@ fn caller_instances<'c>(
         })
         .map(|(erased, concrete)| (stored(erased), stored(concrete)))
         .collect();
-    if result_of(&callee) == Returned::Value
-        && let Some(pair) = callee.ret_ty.as_ref().zip(result_ty)
+    if result_of(signature) == Returned::Value
+        && let Some(result_ty) = result_ty
     {
-        bound.push((stored(pair.0), stored(pair.1)));
+        bound.push((stored(&signature.ret_ty()), stored(result_ty)));
     }
     let instances: Vec<(Ty, Ty)> = bound
         .iter()
@@ -898,14 +906,12 @@ fn caller_instances<'c>(
     }
     let mut rewrite = CallerInstances(instances);
     let mut retyped = callee.into_owned();
-    let mut retype = |ty: &mut Ty| {
+    let retype = |ty: &mut Ty| {
         if let Ok(rewritten) = rewrite_ty(ty, &mut rewrite) {
             *ty = rewritten;
         }
     };
-    retyped.reg_types.values_mut().for_each(&mut retype);
-    retyped.param_types.iter_mut().for_each(&mut retype);
-    retyped.ret_ty.iter_mut().for_each(&mut retype);
+    retyped.reg_types.values_mut().for_each(retype);
     Cow::Owned(retyped)
 }
 
@@ -917,20 +923,20 @@ fn caller_instances<'c>(
 /// its own to the call's arguments, and its struct's to the type of the
 /// receiver, the call's spelled `receiver` when it passes none (the
 /// `_REMOVED_ARG` clone of a method that removed its receiver, as
-/// upstream's `k3(q::Holder)_REMOVED_ARG()`), or of the constructed value.
-/// The generator itself when it declares none; `None` when the binding
-/// keeps the call.
-fn instance<'c>(
+/// upstream's `k3(q::Holder)_REMOVED_ARG()`), or of the constructed value,
+/// beside the instance's declaration. The generator itself when it
+/// declares none; `None` when the binding keeps the call.
+fn instance<'c, 'd>(
     function: &MirFunction,
     (name, generator, declaration, full): (
         &str,
         &'c MirFunction,
-        &MirFunctionDeclaration,
+        &'d MirFunctionDeclaration,
         &MirFunctionDeclaration,
     ),
     (dest, args, compile_time, receiver): (Reg, &[Reg], &[TyArg], Option<&Ty>),
     (declarations, admission, caller): (&MirDeclarations, Admission, &str),
-) -> Option<Cow<'c, MirFunction>> {
+) -> Option<(Cow<'c, MirFunction>, Cow<'d, MirFunctionDeclaration>)> {
     let spelled = receiver.map(|ty| (peel_refs(ty), nominal_parts(peel_refs(ty))));
     let owner_ty = if let Some((ty, _)) = spelled {
         Some(ty)

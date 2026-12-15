@@ -89,13 +89,13 @@ impl FnLowering<'_> {
     /// The lowered function-return value kind: the reference pointer for a
     /// reference-returning function, else the checked return type's lowering.
     pub(super) fn return_value_lower(&self) -> Result<Option<LowerTy>, PlironError> {
-        if self.func.returns_reference {
+        if self.signature.returns_reference() {
             return Ok(Some(LowerTy::Scalar(ScalarTy::PTR)));
         }
-        match self.func.ret_ty.as_ref() {
-            Some(ty) if *ty != TyKind::None && *ty != TyKind::Never => Ok(Some(lower_ty(
+        match Some(self.signature.ret_ty()) {
+            Some(ty) if ty != TyKind::None && ty != TyKind::Never => Ok(Some(lower_ty(
                 self.name,
-                ty,
+                &ty,
                 &self.layout,
                 self.mir_declarations,
                 None,

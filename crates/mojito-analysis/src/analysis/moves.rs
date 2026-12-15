@@ -4,7 +4,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_mir::mir::{OperandAddresses, operand_addresses};
+use mojito_mir::mir::{OperandAddresses, Signature, operand_addresses};
 
 /// A place's move/init state. A three-point lattice ordered by how "moved" a
 /// place might be; the merge of disagreeing paths is `MaybeMoved`.
@@ -371,6 +371,11 @@ pub(super) struct MoveContext {
     /// The place each `ref.make` addresses, by the register it defines: a
     /// variadic pack's element is read where the pack is formed.
     made_refs: HashMap<u32, MirPlace>,
+    /// The function's `mut` and `ref` parameters, whose storage is the
+    /// caller's.
+    reference_parameters: HashSet<VarId>,
+    /// The function's `deinit` parameters.
+    deinit_parameters: HashSet<VarId>,
 }
 
 /// How an instruction touches a place: a whole-value *read* (using the subtree),
@@ -594,11 +599,12 @@ pub(super) fn join_states(a: &[Node], b: &[Node]) -> Vec<Node> {
 /// each is destroyed on its own.
 pub(super) fn analyze_lifetimes(
     f: &MirFunction,
+    signature: Signature,
     declarations: &MirDeclarations,
 ) -> Result<(), OwnershipError> {
     let scan = LifetimeScan {
         f,
-        context: move_context(f, declarations),
+        context: move_context(f, signature, declarations),
         interior: collect_interior_generations(&f.body),
     };
     // The entry starts every variable `Owned` — the checker guarantees definite
@@ -611,12 +617,7 @@ pub(super) fn analyze_lifetimes(
     let mut check = |state: &LifetimeState, instr: &MirInstr| -> Result<(), OwnershipError> {
         check_instruction_uses(&state.moves, instr, f, &scan.context)?;
         if let MirInstr::DefVar { var, .. } = instr {
-            check_whole_destruction(
-                &state.moves[*var as usize],
-                *var,
-                f,
-                &scan.context.addresses,
-            )?;
+            check_whole_destruction(&state.moves[*var as usize], *var, f, &scan.context)?;
         }
         if !scan.interior.is_empty() {
             check_interior_instruction_uses(
@@ -637,8 +638,8 @@ pub(super) fn analyze_lifetimes(
         (&flow.raises, true),
     ] {
         for (var, node) in (0..).zip(state.iter().flat_map(|state| &state.moves)) {
-            let caller_storage =
-                is_reference_parameter(f, var) || scan.context.caller_aliases.contains(&var);
+            let caller_storage = scan.context.reference_parameters.contains(&var)
+                || scan.context.caller_aliases.contains(&var);
             check_reference_parameter_refilled(
                 node,
                 var,
@@ -657,7 +658,7 @@ pub(super) fn analyze_lifetimes(
         .flatten()
     {
         for (var, node) in (0..).zip(&state.moves) {
-            check_whole_destruction(node, var, f, &scan.context.addresses)?;
+            check_whole_destruction(node, var, f, &scan.context)?;
         }
     }
     Ok(())
@@ -668,13 +669,14 @@ pub(super) fn analyze_lifetimes(
 /// A `finally` body is observed from the join of every channel entering it.
 pub(super) fn observe_move_states(
     f: &MirFunction,
+    signature: Signature,
     declarations: &MirDeclarations,
     entry: Vec<Node>,
     observer: &mut impl FnMut(&[Node], &MirInstr),
 ) -> Result<(), OwnershipError> {
     let scan = LifetimeScan {
         f,
-        context: move_context(f, declarations),
+        context: move_context(f, signature, declarations),
         interior: BTreeMap::new(),
     };
     let entry = LifetimeState {
@@ -785,7 +787,7 @@ fn check_instruction_uses(
         if widens_hole {
             continue;
         }
-        if let Some(hole) = node.disjoint_moved(&path, is_deinit_root(f, root)) {
+        if let Some(hole) = node.disjoint_moved(&path, context.deinit_parameters.contains(&root)) {
             return Err(OwnershipError::ConsumedFieldUsedLater {
                 field: place_display(&f.var_names[root as usize], &hole),
                 var: f.var_names[root as usize].clone(),
@@ -798,8 +800,18 @@ fn check_instruction_uses(
 
 /// The whole-referent handles of `f`'s reference parameters, the owners
 /// of its setup reference slots, and its locals aliasing a borrowed
-/// parameter's place.
-fn move_context(f: &MirFunction, declarations: &MirDeclarations) -> MoveContext {
+/// parameter's place. `signature` is `f`'s.
+fn move_context(
+    f: &MirFunction,
+    signature: Signature,
+    declarations: &MirDeclarations,
+) -> MoveContext {
+    let parameters = |flag: &dyn Fn(usize) -> bool| -> HashSet<VarId> {
+        (0..f.n_params)
+            .filter(|&slot| flag(slot))
+            .map(|slot| slot as VarId)
+            .collect()
+    };
     let mut context = MoveContext {
         refills: HashMap::new(),
         setup_owners: HashMap::new(),
@@ -807,6 +819,8 @@ fn move_context(f: &MirFunction, declarations: &MirDeclarations) -> MoveContext 
         call_operands: HashSet::new(),
         addresses: operand_addresses(f, declarations),
         made_refs: HashMap::new(),
+        reference_parameters: parameters(&|slot| signature.is_ref(slot)),
+        deinit_parameters: parameters(&|slot| signature.is_deinit(slot)),
     };
     for_each_instr_deep(&f.body, &mut |instr| {
         if let MirInstr::MakeRef { dest, place } = instr {
@@ -860,11 +874,7 @@ fn move_context(f: &MirFunction, declarations: &MirDeclarations) -> MoveContext 
         MirInstr::MakeRef { dest, place }
             if place.through.is_none()
                 && (place.root as usize) < f.n_params
-                && !f
-                    .owned_params
-                    .get(place.root as usize)
-                    .copied()
-                    .unwrap_or(false) =>
+                && !signature.is_owned(place.root as usize) =>
         {
             parameter_references.insert(dest.0);
         }
@@ -876,7 +886,7 @@ fn move_context(f: &MirFunction, declarations: &MirDeclarations) -> MoveContext 
         MirInstr::MakeRef { dest, place }
             if place.is_whole_root()
                 && place.through == Some(place.root)
-                && is_reference_parameter(f, place.root) =>
+                && context.reference_parameters.contains(&place.root) =>
         {
             context.refills.insert(dest.0, place.root);
         }
@@ -897,10 +907,6 @@ fn move_context(f: &MirFunction, declarations: &MirDeclarations) -> MoveContext 
     });
     context.setup_owners.retain(|_, owners| !owners.is_empty());
     context
-}
-
-fn is_reference_parameter(f: &MirFunction, var: VarId) -> bool {
-    (var as usize) < f.n_params && f.ref_params.get(var as usize).copied().unwrap_or(false)
 }
 
 /// Reject leaving the function with `var`, holding the caller's storage
@@ -937,23 +943,21 @@ fn check_reference_parameter_refilled(
     })
 }
 
-/// Whether `var` is a `deinit` parameter, whose direct fields are independent
-/// values: each is destroyed at its own last use, so moving one out leaves
-/// no hole in the receiver, while a move below a direct field still does.
-fn is_deinit_root(f: &MirFunction, var: VarId) -> bool {
-    (var as usize) < f.n_params && f.deinit_params.get(var as usize).copied().unwrap_or(false)
-}
-
 /// Reject a whole destruction or redefinition of `var` while a field of it
 /// (or, for a `deinit` parameter, a field of one of its direct fields) is
 /// moved out and not reinitialized.
+///
+/// A `deinit` parameter's direct fields are independent values: each is
+/// destroyed at its own last use, so moving one out leaves no hole in the
+/// receiver, while a move below a direct field still does.
 fn check_whole_destruction(
     node: &Node,
     var: VarId,
     f: &MirFunction,
-    addresses: &OperandAddresses,
+    context: &MoveContext,
 ) -> Result<(), OwnershipError> {
-    let hole = if is_deinit_root(f, var) {
+    let addresses = &context.addresses;
+    let hole = if context.deinit_parameters.contains(&var) {
         node.children.iter().find_map(|(key, child)| {
             child.field_hole().map(|sub| {
                 let mut full = vec![key.clone()];

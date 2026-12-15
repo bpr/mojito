@@ -282,7 +282,8 @@ fn import_function(
     declaration: Option<&FunctionDeclaration>,
 ) -> Result<GeneratorOp> {
     refuse_unlowered(name, function)?;
-    refuse_signature_copy(name, function, declaration)?;
+    let body_signature = mojito_mir::mir::Signature::of(declaration);
+    refuse_unsigned_slots(name, function, body_signature)?;
     let error_slot = match function.error_slot {
         None => OptionalNumber::Absent,
         Some(ErrorSlot::Address(reg)) => OptionalNumber::Some(reg.0),
@@ -295,18 +296,14 @@ fn import_function(
             let (signature, extra) = import_declaration(ctx, declaration)?;
             (signature, Some(extra))
         }
-        None => (undeclared_signature(ctx, name, function)?, None),
+        None => (undeclared_signature(ctx, name)?, None),
     };
     let entry_types = function
         .entry_regs
         .iter()
         .map(|reg| register_type(ctx, name, function, *reg))
         .collect::<Result<Vec<_>>>()?;
-    let results = function
-        .ret_ty
-        .iter()
-        .map(|ty| import_type(ctx, ty))
-        .collect::<Result<Vec<_>>>()?;
+    let results = vec![import_type(ctx, &body_signature.ret_ty())?];
     let function_type = FunctionType::get(ctx, entry_types, results).into();
     let generator = GeneratorOp::new(ctx, legaliser.legalise(name), &signature, function_type);
     let block = generator.body(ctx);
@@ -385,36 +382,20 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
     Ok(())
 }
 
-/// Refuse a body whose copy of its signature its generator would not give
-/// back: a declared body's must be its declaration's
-/// ([`mojito_mir::mir::signature_copy_findings`]), and an undeclared one,
-/// whose generator signs only its result and raising contract, takes no
-/// parameters and returns no reference.
-fn refuse_signature_copy(
+/// Refuse a body whose parameter slots its generator's signature does not
+/// type ([`mojito_mir::mir::signature_findings`]): a declared body binds
+/// one slot per declared parameter, its receiver and collectors typed by
+/// its entry registers, and an undeclared one, whose generator signs no
+/// parameter, binds none.
+fn refuse_unsigned_slots(
     name: &str,
     function: &MirFunction,
-    declaration: Option<&FunctionDeclaration>,
+    signature: mojito_mir::mir::Signature,
 ) -> Result<()> {
-    if let Some(declaration) = declaration {
-        return match mojito_mir::mir::signature_copy_findings(name, function, declaration).first() {
-            Some(finding) => input_err_noloc!("`{name}`: {finding}"),
-            None => Ok(()),
-        };
+    match mojito_mir::mir::signature_findings(name, function, signature).first() {
+        Some(finding) => input_err_noloc!("`{name}`: {finding}"),
+        None => Ok(()),
     }
-    let takes_parameters = function.n_params != 0
-        || !function.param_types.is_empty()
-        || !function.owned_params.is_empty()
-        || !function.deinit_params.is_empty()
-        || !function.ref_params.is_empty();
-    if takes_parameters {
-        return input_err_noloc!("`{name}` takes parameters no declaration declares");
-    }
-    if function.returns_reference || (function.error_ty.is_some() && !function.raises) {
-        return input_err_noloc!(
-            "`{name}` keeps a reference result or an error type no declaration declares"
-        );
-    }
-    Ok(())
 }
 
 /// The signature of each callee a program's calls name, built once.
@@ -2052,21 +2033,21 @@ fn register_type(
 }
 
 /// The signature of a body MIR declares no function for (the module
-/// initializer): no parameters ([`refuse_signature_copy`]) over its own
-/// result and raising contract.
-fn undeclared_signature(ctx: &Context, name: &str, function: &MirFunction) -> Result<Signature> {
+/// initializer): no parameters ([`refuse_unsigned_slots`]), a `None`
+/// result, and no raise.
+fn undeclared_signature(ctx: &Context, name: &str) -> Result<Signature> {
     let func = FuncTy {
         environment: CallableEnvironment::default(),
         params: Vec::new(),
         names: Vec::new(),
-        ret: function.ret_ty.clone().unwrap_or_else(Ty::none_type),
+        ret: Ty::none(),
         required: Vec::new(),
         variadic: None,
         kw_variadic: None,
         positional_only: None,
         keyword_only: None,
-        raises: function.raises,
-        error: function.error_ty.clone(),
+        raises: false,
+        error: None,
         conventions: Vec::new(),
         ref_params: Vec::new(),
         ref_return: None,

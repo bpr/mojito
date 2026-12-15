@@ -79,6 +79,15 @@ fn function<'a>(program: &'a SpecializedProgram, name: &str) -> &'a MirFunction 
         .1
 }
 
+/// The type of each parameter slot of `program`'s body `name`.
+fn param_tys(program: &SpecializedProgram, name: &str) -> Vec<Ty> {
+    program
+        .program
+        .declarations
+        .signature(name)
+        .param_tys(function(program, name))
+}
+
 /// The type of the value the `pop.stack_allocation` `allocation` of
 /// `function` holds.
 fn allocated_ty(function: &MirFunction, allocation: Reg) -> Option<&Ty> {
@@ -1715,7 +1724,12 @@ fn dispatched_copy_of_builtin_instance_is_value_copy() {
             .find_map(|instruction| called_method(instruction, "copy").map(Some));
         // A `SIMD` (`Int`, `UInt8`) is the declared struct, whose `copy` is
         // its own member, as a `String`'s is.
-        let param = &instance.param_types[0];
+        let params = specialized
+            .program
+            .declarations
+            .signature(name)
+            .param_tys(instance);
+        let param = &params[0];
         let owner = if param.is_simd() {
             Some("SIMD.copy")
         } else {
@@ -1984,16 +1998,8 @@ fn method_call_spread_passes_the_bound_pack_itself() {
         n_vars: 1,
         var_names: vec!["a".into()],
         n_params: 1,
-        param_types: vec![pack.clone()],
-        owned_params: vec![false],
-        deinit_params: vec![false],
-        ref_params: vec![false],
-        returns_reference: false,
         ref_bindings: std::collections::BTreeSet::new(),
         var_tys: HashMap::from([(0, pack.clone())]),
-        ret_ty: Some(Ty::none()),
-        raises: false,
-        error_ty: None,
         error_slot: None,
         entry_regs: Vec::new(),
         spans: mojito_mir::mir::SpanTable::default(),
@@ -2049,16 +2055,8 @@ fn llvm_intrinsic_spread_passes_the_moved_pack_elements() {
         n_vars: 1,
         var_names: vec!["loaded_pack".into()],
         n_params: 0,
-        param_types: Vec::new(),
-        owned_params: Vec::new(),
-        deinit_params: Vec::new(),
-        ref_params: Vec::new(),
-        returns_reference: false,
         ref_bindings: std::collections::BTreeSet::new(),
         var_tys: HashMap::from([(0, pack.clone())]),
-        ret_ty: Some(int32.clone()),
-        raises: false,
-        error_ty: None,
         error_slot: None,
         entry_regs: Vec::new(),
         spans: mojito_mir::mir::SpanTable::default(),
@@ -2124,16 +2122,8 @@ fn spread_of_an_unbound_pack_is_the_instance_boundary() {
         n_vars: 1,
         var_names: vec!["a".into()],
         n_params: 1,
-        param_types: vec![pack.clone()],
-        owned_params: vec![false],
-        deinit_params: vec![false],
-        ref_params: vec![false],
-        returns_reference: false,
         ref_bindings: std::collections::BTreeSet::new(),
         var_tys: HashMap::from([(0, pack.clone())]),
-        ret_ty: Some(Ty::none()),
-        raises: false,
-        error_ty: None,
         error_slot: None,
         entry_regs: Vec::new(),
         spans: mojito_mir::mir::SpanTable::default(),
@@ -2413,7 +2403,11 @@ fn an_instance_binds_origin_erased_types() {
                 regs.sort_by_key(|(reg, _)| **reg);
                 (
                     name.clone(),
-                    function.param_types.clone(),
+                    specialized
+                        .program
+                        .declarations
+                        .signature(name)
+                        .param_tys(function),
                     regs.into_iter()
                         .map(|(reg, ty)| (*reg, ty.clone()))
                         .collect::<Vec<_>>(),
@@ -2465,16 +2459,17 @@ fn a_method_instance_s_self_keeps_its_owner_s_origin_binders() {
          \x20   var v = View[Int, origin_of(x)](Pointer(to=x))\n\
          \x20   print(v.same().p[])\n";
     let specialized = specialized_main(source);
-    let (_, same) = specialized
+    let (name, same) = specialized
         .program
         .functions
         .iter()
         .find(|(name, _)| name.starts_with("View") && name.contains("same"))
         .expect("the `same` instance");
-    let origins = same
-        .param_types
+    let signature = specialized.program.declarations.signature(name);
+    let origins = signature
+        .param_tys(same)
         .iter()
-        .chain(same.ret_ty.iter())
+        .chain([signature.ret_ty()].iter())
         .flat_map(struct_origins)
         .collect::<Vec<_>>();
     assert!(
@@ -2564,7 +2559,7 @@ fn an_instance_erases_the_struct_argument_of_a_removed_parameter() {
         vec![TyArg::value(CtValue::RemovedArg)],
     )
     .into();
-    assert_eq!(function(&specialized, "fb$mono").param_types, [erased]);
+    assert_eq!(param_tys(&specialized, "fb$mono"), [erased]);
     let declared = specialized
         .program
         .declarations
@@ -2673,7 +2668,8 @@ fn a_struct_type_argument_erases_its_own_arguments() {
     let specialized =
         specialized_with_removed(source, &[("fl", "n")]).expect("one `fl` for both lists");
     assert_eq!(main_callees(&specialized, "fl"), ["fl$mono", "fl$mono"]);
-    let [param] = function(&specialized, "fl$mono").param_types.as_slice() else {
+    let params = param_tys(&specialized, "fl$mono");
+    let [param] = params.as_slice() else {
         panic!("`fl` takes one parameter");
     };
     let TyKind::Struct(name, arguments) = peel_refs(param).kind() else {
@@ -2724,10 +2720,8 @@ fn a_receiver_method_that_reads_no_struct_parameter_is_one_instance() {
         Vec::<String>::new()
     );
     assert_eq!(instances_of(&specialized, "Box.get"), ["Box.get$mono"]);
-    let [receiver] = function(&specialized, "Box.get$mono")
-        .param_types
-        .as_slice()
-    else {
+    let params = param_tys(&specialized, "Box.get$mono");
+    let [receiver] = params.as_slice() else {
         panic!("`get` takes its receiver");
     };
     assert!(
@@ -3091,7 +3085,8 @@ fn a_displayed_simd_value_tables_its_display_members_in_its_instance() {
             .iter()
             .find(|(name, _)| name == instance)
             .unwrap_or_else(|| panic!("`{instance}` is materialized"));
-        let written = peel_refs(&function.param_types[1])
+        let params = program.declarations.signature(instance).param_tys(function);
+        let written = peel_refs(&params[1])
             .kind()
             .as_non_simd_struct()
             .and_then(|(name, _)| {

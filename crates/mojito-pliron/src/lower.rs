@@ -240,6 +240,7 @@ pub fn lower_body(
     let mut lowering = FnLowering {
         name,
         func,
+        signature: mojito_mir::mir::Signature::of(env.declarations.get(name)),
         signatures: env.signatures,
         declarations: env.declarations,
         struct_decls: env.struct_decls,
@@ -359,6 +360,8 @@ struct TryFrame {
 struct FnLowering<'a> {
     name: &'a str,
     func: &'a MirFunction,
+    /// The function's signature, its declaration's.
+    signature: mojito_mir::mir::Signature<'a>,
     signatures: &'a HashMap<String, FnSignature>,
     declarations: &'a HashMap<String, MirFunctionDeclaration>,
     struct_decls: &'a HashMap<&'a str, &'a MirStructDeclaration>,

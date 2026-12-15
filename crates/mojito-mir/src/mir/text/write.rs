@@ -708,36 +708,6 @@ fn write_function(
         )
         .unwrap();
     }
-    writeln!(
-        output,
-        "{pad}    param_types: {},",
-        list(function.param_types.iter().map(ty_value))
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "{pad}    owned_params: {},",
-        list(function.owned_params.iter().map(bool::to_string))
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "{pad}    deinit_params: {},",
-        list(function.deinit_params.iter().map(bool::to_string))
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "{pad}    ref_params: {},",
-        list(function.ref_params.iter().map(bool::to_string))
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "{pad}    returns_reference: {},",
-        function.returns_reference
-    )
-    .unwrap();
     if !function.ref_bindings.is_empty() {
         writeln!(
             output,
@@ -758,19 +728,6 @@ fn write_function(
             "var_type",
             &[("var", var_value(var)), ("type", ty_value(ty))]
         )))
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "{pad}    return_type: {},",
-        option(function.ret_ty.as_ref().map(ty_value))
-    )
-    .unwrap();
-    writeln!(output, "{pad}    raises: {},", function.raises).unwrap();
-    writeln!(
-        output,
-        "{pad}    error_type: {},",
-        option(function.error_ty.as_ref().map(ty_value))
     )
     .unwrap();
     // A raising function's error slot; a nonraising one has none.

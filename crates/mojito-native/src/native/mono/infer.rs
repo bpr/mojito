@@ -279,8 +279,7 @@ impl Specializer<'_> {
         let receiver_pattern_for_instance = receiver.and_then(|_| {
             self.functions
                 .get(target)
-                .and_then(|function| function.param_types.first())
-                .cloned()
+                .and_then(|function| mojito_mir::mir::body_slot_ty(function, 0))
         });
         let actual_receiver = receiver
             .map(|receiver| reg_ty(caller, receiver, owner).map(peel_refs))
@@ -497,10 +496,10 @@ impl Specializer<'_> {
         let receiver_pattern = self.receiver_pattern(owner, target)?;
         if bindings.self_instance.is_none()
             && let Some((template, arguments)) =
-                peel_refs(receiver_pattern).kind().as_non_simd_struct()
+                peel_refs(&receiver_pattern).kind().as_non_simd_struct()
             && !arguments.is_empty()
         {
-            let concrete = substitute_ty(peel_refs(receiver_pattern), &bindings)?;
+            let concrete = substitute_ty(peel_refs(&receiver_pattern), &bindings)?;
             bindings.self_instance = Some((nominal_template(template).to_string(), concrete));
             if let Some(struct_decl) = self.structs.get(nominal_template(template)) {
                 owner_covered = owner_covered_prefix(
@@ -754,7 +753,7 @@ impl Specializer<'_> {
             }
         }
         let receiver_pattern = self.receiver_pattern(owner, target)?;
-        bind_trait_self(receiver_pattern, actual_receiver, bindings)
+        bind_trait_self(&receiver_pattern, actual_receiver, bindings)
             .map_err(|e| self.error(Some(owner), format!("monomorphizing `{target}`: {e}")))?;
         Ok(owner_covered)
     }
@@ -774,11 +773,12 @@ impl Specializer<'_> {
             })
     }
 
-    /// The declared type of `target`'s receiver parameter.
-    fn receiver_pattern(&self, owner: &str, target: &str) -> Result<&Ty, MonoError> {
+    /// The declared type of `target`'s receiver parameter, which its body's
+    /// entry types.
+    fn receiver_pattern(&self, owner: &str, target: &str) -> Result<Ty, MonoError> {
         self.functions
             .get(target)
-            .and_then(|function| function.param_types.first())
+            .and_then(|function| mojito_mir::mir::body_slot_ty(function, 0))
             .ok_or_else(|| {
                 self.error(
                     Some(owner),

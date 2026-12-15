@@ -109,7 +109,7 @@ fn a_programs_calls_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
         }
         let calls = program
@@ -178,7 +178,7 @@ fn a_programs_constants_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
             mnemonics.extend(
                 mojito::mir::nested_instructions(&function.body)
@@ -223,7 +223,7 @@ fn a_programs_memory_ops_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
             mnemonics.extend(
                 mojito::mir::nested_instructions(&function.body)
@@ -271,7 +271,7 @@ fn a_programs_aggregate_ops_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
             mnemonics.extend(
                 mojito::mir::nested_instructions(&function.body)
@@ -315,7 +315,7 @@ fn a_programs_scalar_ops_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
             mnemonics.extend(
                 mojito::mir::nested_instructions(&function.body)
@@ -354,7 +354,7 @@ fn a_programs_lifecycle_ops_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
             forms.extend(
                 mojito::mir::nested_instructions(&function.body)
@@ -436,7 +436,7 @@ fn a_programs_subscripts_import_as_calls() {
                     _ => {}
                 }
             }
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
         }
         let imported = program.declarations.imported.clone();
@@ -476,7 +476,7 @@ fn a_programs_array_ops_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
             forms.extend(
                 mojito::mir::nested_instructions(&function.body)
@@ -532,7 +532,7 @@ fn a_programs_comptime_ops_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
             forms.extend(
                 mojito::mir::nested_instructions(&function.body)
@@ -617,7 +617,7 @@ fn a_programs_simd_ops_round_trip() {
             .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
         let mut program = compiled.elaborated_mir().clone();
         for (name, function) in &mut program.functions {
-            *function = registered_part(function)
+            *function = registered_part(name, function, &mut program.declarations)
                 .unwrap_or_else(|| panic!("{path}: `{name}`'s registered part is typed"));
             forms.extend(
                 mojito::mir::nested_instructions(&function.body)

@@ -57,7 +57,7 @@ impl FnLowering<'_> {
         ctx: &mut Context,
         value: Option<Reg>,
     ) -> Result<(), PlironError> {
-        if let Some(reg) = value.filter(|_| self.func.returns_reference) {
+        if let Some(reg) = value.filter(|_| self.signature.returns_reference()) {
             let pointer = self.reg_value(ctx, reg, ScalarTy::PTR)?;
             self.require_generic_at_boundary(ctx, pointer, reg, "a `ref` result")?;
         }
