@@ -3,15 +3,22 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::debug::dwarf_file_label;
 use mojito_ast::lang_items::LangItem;
+use mojito_mir::mir::MirLoc;
 use mojito_types::types::{AddressSpaceSlot, ScalarKind, SimdDtype, SimdWidth, TyKind};
 
 impl Locator {
+    /// Register each of `sources`, a label and its text, under its DWARF
+    /// file name ([`dwarf_file_label`]), the name the debug data embeds.
     pub(crate) fn new(ctx: &Context, sources: &[(String, String)]) -> Self {
         let sources = sources
             .iter()
             .map(|(name, text)| {
-                let source = pliron::location::Source::new_from_file(ctx, name.clone());
+                let source = pliron::location::Source::new_from_file(
+                    ctx,
+                    dwarf_file_label(name).to_string(),
+                );
                 let mut line_starts = vec![0];
                 for (offset, byte) in text.bytes().enumerate() {
                     if byte == b'\n' {
@@ -24,19 +31,33 @@ impl Locator {
         Self { sources }
     }
 
-    /// The registered source labels, in registration order — the debug
-    /// table's file-id space.
-    pub(crate) fn source_labels(&self) -> impl Iterator<Item = &str> {
-        self.sources.iter().map(|(name, _, _)| name.as_str())
+    /// The location of an op at `loc`: its span's source position, or, for
+    /// code inlined at a call, MLIR's `callsite(callee at caller)` with the
+    /// callee frame named by the inlined function, which the LLVM
+    /// conversion scopes to that function's inlined subprogram. A frame
+    /// whose span lies in a source not registered here is left out: the
+    /// code is located at the call it was inlined at.
+    pub(super) fn locate(&self, loc: &MirLoc) -> Option<Location> {
+        let own = self.locate_span(&loc.span);
+        let Some(frame) = &loc.inlined_at else {
+            return own;
+        };
+        let Some(caller) = self.locate(&frame.call) else {
+            return own;
+        };
+        let Some(own) = own else {
+            return Some(caller);
+        };
+        Some(Location::CallSite {
+            callee: Box::new(Location::Named {
+                name: frame.callee.clone(),
+                child_loc: Box::new(own),
+            }),
+            caller: Box::new(caller),
+        })
     }
 
-    /// The registered pliron [`pliron::location::Source`] handles, in the
-    /// same order as [`Locator::source_labels`].
-    pub(crate) fn sources(&self) -> impl Iterator<Item = pliron::location::Source> + '_ {
-        self.sources.iter().map(|(_, source, _)| *source)
-    }
-
-    pub(super) fn locate(&self, span: &SourceSpan) -> Option<Location> {
+    fn locate_span(&self, span: &SourceSpan) -> Option<Location> {
         let name = span.source.as_deref()?;
         let (_, source, line_starts) = self.sources.iter().find(|(n, _, _)| n == name)?;
         let byte = span.span.0;

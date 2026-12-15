@@ -182,7 +182,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 282;
+pub const VERSION_MINOR: u16 = 283;
 
 /// Every mnemonic [`instruction_mnemonic`] returns, in `MirInstr` order.
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[

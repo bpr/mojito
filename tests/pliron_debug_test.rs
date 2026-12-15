@@ -2,9 +2,10 @@
 //! DWARF line tables name the right files and lines, backtraces resolve
 //! them at `O0` and keep useful call-site locations at `release`, non-ASCII
 //! sources survive, no build-tree or temp paths leak into the metadata,
-//! and debug info stays byte-deterministic. The corpus-wide
-//! zero-degradation premise is a memory-heavy sweep and lives in
-//! `tests/heavy/main.rs`.
+//! debug info stays byte-deterministic, and every instruction is located
+//! from its op, an inlined plain callee's under its own frame. The
+//! corpus-wide sweep that every runnable fixture converts with debug
+//! information is memory-heavy and lives in `tests/heavy/main.rs`.
 
 #![cfg(feature = "backend-pliron")]
 
@@ -245,28 +246,84 @@ fn pliron_debug_info_is_deterministic() {
     );
 }
 
-/// A `nodebug` callee inlined before elaboration brings its registers at
-/// the call's location, so the caller's line table still correlates with
-/// its MIR calls and nothing degrades.
+/// Every instruction is located from its op, as at the pin: `add`'s
+/// addition, which no call shares a line with, has a row. A plain
+/// `@always_inline` callee's code keeps its own line, scoped to an inlined
+/// subroutine named by the callee at the call's line, and a `nodebug`
+/// callee's code is located at the call.
 #[test]
-fn pliron_debug_inlined_nodebug_calls_degrade_nothing() {
-    let source = include_str!("../assets/ok/always_inline_nodebug_calls.mojo");
-    let module = native_compile(source);
-    assert_eq!(
-        module.debug_degradations().expect("debug attach"),
-        Vec::<String>::new()
+fn pliron_debug_locates_every_instruction_and_inlined_frames() {
+    let source = "\
+@no_inline
+def add(a: Int, b: Int) -> Int:
+    return a + b
+
+
+@no_inline
+def sink(x: Int):
+    print(x)
+
+
+@always_inline(\"nodebug\")
+def nd(x: Int) -> Int:
+    sink(x)
+    return x + 1
+
+
+@always_inline
+def plain(x: Int) -> Int:
+    sink(x)
+    return x + 2
+
+
+def main():
+    sink(nd(add(1, 2)))
+    sink(plain(add(3, 4)))
+";
+    let mut module = native_compile(source);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = build_exe(&mut module, dir.path(), "inlined", OptLevel::O0);
+    let dump = |section: &str| {
+        let output = Command::new(dwarfdump())
+            .arg(section)
+            .arg(&exe)
+            .output()
+            .expect("dwarfdump runs");
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let lines = dump("--debug-line");
+    let rows = fixture_line_rows(&lines);
+    for line in [3, 19, 24] {
+        assert!(rows.contains(&line), "a row at line {line}:\n{lines}");
+    }
+    assert!(!rows.contains(&13), "`nd`'s code is at its call:\n{lines}");
+    let info = dump("--debug-info");
+    assert!(
+        info.contains("DW_TAG_inlined_subroutine")
+            && info.contains("\"plain\")")
+            && info.contains("DW_AT_call_line\t(25)"),
+        "`plain` is inlined at line 25:\n{info}"
     );
+    assert!(!info.contains("\"nd\")"), "`nd` has no frame:\n{info}");
 }
 
-/// A small plain `@always_inline` callee inlined before elaboration brings
-/// its registers at the call's location too (R1074 keeps the callee's own
-/// under `inlinedAt`), so nothing degrades.
-#[test]
-fn pliron_debug_inlined_small_always_calls_degrade_nothing() {
-    let source = include_str!("../assets/ok/always_inline_small_calls.mojo");
-    let module = native_compile(source);
-    assert_eq!(
-        module.debug_degradations().expect("debug attach"),
-        Vec::<String>::new()
-    );
+/// The lines of the line-table rows of the fixture's own unit.
+fn fixture_line_rows(dump: &str) -> Vec<u32> {
+    let mut ours = false;
+    let mut rows = Vec::new();
+    for row in dump.lines() {
+        if row.starts_with("debug_line[") {
+            ours = false;
+        } else if row.contains(&format!("name: \"{FIXTURE_NAME}\"")) {
+            ours = true;
+        } else if ours && row.starts_with("0x") {
+            rows.extend(
+                row.split_whitespace()
+                    .nth(1)
+                    .and_then(|line| line.parse::<u32>().ok()),
+            );
+        }
+    }
+    rows
 }

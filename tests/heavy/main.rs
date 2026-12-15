@@ -590,12 +590,11 @@ fn negative_ownership_fixtures_fail_before_the_backend() {
     });
 }
 
-/// The call-granular correlation premise holds corpus-wide: every runnable
-/// fixture attaches with zero degraded functions. An upstream converter
-/// change that breaks the premise fails here loudly instead of emitting
-/// wrong line numbers.
+/// Debug information converts corpus-wide: every runnable fixture writes
+/// bitcode with line tables from its op locations, inlined frames
+/// included, and the LLVM verifier, which conversion runs, accepts it.
 #[test]
-fn pliron_debug_zero_degradations_across_the_corpus() {
+fn pliron_debug_info_verifies_across_the_corpus() {
     let mut fixtures = fixture_sources("assets/ok");
     fixtures.extend(fixture_sources("assets/ownership_ok"));
     fixtures.extend(fixture_sources("assets/runtime_error"));
@@ -615,17 +614,18 @@ fn pliron_debug_zero_degradations_across_the_corpus() {
         // Ineligible for native compilation (no main); the parity manifest
         // pins which ones.
         let module = native::compile_mir(compiled.drop_elaborated_mir(), &options).ok()?;
-        let degraded = module
-            .debug_degradations()
-            .unwrap_or_else(|error| panic!("{rel}: debug attach: {error}"));
-        (!degraded.is_empty()).then(|| format!("{rel}: {degraded:?}"))
+        let dir = tempfile::tempdir().expect("tempdir");
+        module
+            .write_bitcode(&dir.path().join("debug.bc"), OptLevel::O0, DebugInfo::Lines)
+            .err()
+            .map(|error| format!("{rel}: {error}"))
     })
     .into_iter()
     .flatten()
     .collect();
     assert!(
         report.is_empty(),
-        "degraded debug correlation:\n{}",
+        "debug information failed to convert:\n{}",
         report.join("\n")
     );
 }

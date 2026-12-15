@@ -2152,7 +2152,7 @@ fn lower_synthesized_member(
             body: MirBlock {
                 instrs: instrs
                     .into_iter()
-                    .map(|instr| MirOp::located(instr, loc))
+                    .map(|instr| MirOp::located(instr, loc.cloned().map(MirLoc::from).as_ref()))
                     .collect(),
                 term: MirTerm::Return(None),
             },
@@ -2367,7 +2367,7 @@ fn lower_fieldwise_members(
             body: MirBlock {
                 instrs: instrs
                     .into_iter()
-                    .map(|instr| MirOp::located(instr, loc))
+                    .map(|instr| MirOp::located(instr, loc.cloned().map(MirLoc::from).as_ref()))
                     .collect(),
                 term: MirTerm::Return(None),
             },
@@ -4512,7 +4512,8 @@ impl<'a> Flatten<'a> {
             .and_then(|reg| self.f.spans.0.get(&reg.0))
             .map(|(span, _)| span)
             .or(self.loc.as_ref())
-            .cloned();
+            .cloned()
+            .map(MirLoc::from);
         MirOp::located(i, loc.as_ref())
     }
 

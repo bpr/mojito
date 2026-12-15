@@ -894,7 +894,7 @@ thread_local! {
 fn op_sources(block: &MirBlock, sources: &mut BTreeSet<Option<String>>) {
     for op in &block.instrs {
         if let Some(loc) = &op.loc {
-            sources.insert(loc.source.clone());
+            sources.extend(loc.spans().map(|span| span.source.clone()));
         }
         for region in crate::mir::instruction_regions(op) {
             op_sources(region, sources);
@@ -909,17 +909,7 @@ fn op_value(op: &MirOp) -> String {
     let Some(loc) = &op.loc else {
         return instruction;
     };
-    let file = OP_FILES
-        .with_borrow(|files| files.get(&loc.source).copied())
-        .expect("source files were collected before writing");
-    let location = record(
-        "loc",
-        &[
-            ("file", format!("file{file}")),
-            ("start", loc.span.0.to_string()),
-            ("end", loc.span.1.to_string()),
-        ],
-    );
+    let location = loc_value(loc);
     if let Some(tag) = instruction.strip_suffix(" {}") {
         return format!("{tag} {{ loc: {location} }}");
     }
@@ -927,6 +917,34 @@ fn op_value(op: &MirOp) -> String {
         .strip_suffix(" }")
         .expect("an instruction is a record");
     format!("{fields}, loc: {location} }}")
+}
+
+/// An op's location: a `loc` record of its span, or, for code inlined at
+/// a call, MLIR's `callsite(callee at caller)` as a `callsite` record
+/// naming the inlined function.
+fn loc_value(loc: &MirLoc) -> String {
+    let file = OP_FILES
+        .with_borrow(|files| files.get(&loc.span.source).copied())
+        .expect("source files were collected before writing");
+    let span = record(
+        "loc",
+        &[
+            ("file", format!("file{file}")),
+            ("start", loc.span.span.0.to_string()),
+            ("end", loc.span.span.1.to_string()),
+        ],
+    );
+    let Some(frame) = &loc.inlined_at else {
+        return span;
+    };
+    record(
+        "callsite",
+        &[
+            ("callee", quote(&frame.callee)),
+            ("loc", span),
+            ("caller", loc_value(&frame.call)),
+        ],
+    )
 }
 
 #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]

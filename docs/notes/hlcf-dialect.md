@@ -426,8 +426,8 @@ MIR form.
 | `mojito.call_indirect` (`mojito_call_indirect`) | `lit.bind_params`, then `kgen.call_indirect` of a `!kgen.func` | every `call.indirect`: 207 in 58, 44 over a `GenericFunc` in 17. `std`: 10 | R3088; `spread` R3151 |
 | `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3084; `refresult`, `recv_writes` R3069; `receiver_convention` R3070; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
 | `mojito.const_form` (`mojito_const_form`) | the constant's attribute alone | a `Const` form the value does not say: 6,089 parameters of a constant node in 1,166, 14 function instances with a receiver in 3, 28 string lists read at an `Array` in 13 | R3093; the string lists R900 |
-| `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location; an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092, after R1074 |
-| `mojito_spliced` | the op's `callsite` location | a `kgen.param_assert` a call graph pass spliced in: 15,427 of 15,501 | R1074 |
+| `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location; an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092 |
+| `mojito_spliced` | the op's `callsite` location | a `kgen.param_assert` a call graph pass spliced in: 15,427 of 15,501 | R3166 |
 | `mojito_message_form` | a `!kgen.string` message | `kgen.param_assert`: 15,436 `Const::Str` messages, 28 parameters, 37 absent | R3098 |
 | `mojito_index_form`, `mojito_fastmath_form`, `mojito_ordering_form`, `mojito_failure_ordering_form`, `mojito_syncscope_form`, `mojito_intrin_form`, `mojito_has_side_effects_form` | the attribute alone | a `Const` form: 110 `kgen.struct_extract` indices and 11 array indices spelled as a parameter or value, 23 fast-math flags, the orderings and scope of 13,936 atomics in 1,023, the names of 69 and the effects of 73 intrinsic calls | R3093 |
 | `mojito_next_value` on `hlcf.comptime_for` | `hasNext` and `getNextIter` as `!kgen.generator` symbols | `comptime.for`: 1,283 in 382. `std`: 125 | R3154 |
@@ -1172,6 +1172,10 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   fuses its own (`MirOp::loc`, unknown when it has none) and then one
   span per result (`location::op_location`, read back by `op_spans`), so
   an op that defines nothing, a `pop.store` or a fence, keeps its own.
+  An inlined op's own location is upstream's
+  `callsite("callee"(span) at caller)`, the inlined function naming the
+  inner frame and the caller itself such a chain when the call was
+  inlined too (`location::own_location`).
 - **The registry** is two exhaustive matches, `instruction_family` and
   `terminator_family`, so a new MIR form does not compile until it is
   placed. A form without an op is refused naming its entry (`` `const`

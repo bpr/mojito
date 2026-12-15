@@ -356,7 +356,7 @@ mod tests {
                     failure_ordering: None,
                     syncscope: None,
                 },
-                Some(SourceSpan::new(Some("probe.mojo".into()), (7, 12))),
+                Some(SourceSpan::new(Some("probe.mojo".into()), (7, 12)).into()),
             ));
         let trip = round_trip(&program, &unplaced, &|_| None).unwrap();
         assert_eq!(

@@ -150,7 +150,7 @@ use crate::lit::ops::{
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::import_struct;
 use crate::lit::traits::{import_trait, requirement_declaration};
-use crate::location::{Locate, arguments_location, op_location, span_location};
+use crate::location::{Locate, arguments_location, op_location, own_location};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
@@ -581,7 +581,7 @@ fn locate_op(
     ctx: &Context,
     body: &BodyImport<'_, '_>,
     op: Ptr<Operation>,
-    loc: Option<&mojito_common::token::SourceSpan>,
+    loc: Option<&mojito_mir::mir::MirLoc>,
 ) {
     let own = |results: Location| match results {
         Location::Fused {
@@ -589,9 +589,9 @@ fn locate_op(
             locations,
         } => Location::Fused {
             metadata: None,
-            locations: std::iter::once(loc.map_or(Location::Unknown, |loc| {
-                span_location(ctx, body.locate, &(loc.clone(), None))
-            }))
+            locations: std::iter::once(
+                loc.map_or(Location::Unknown, |loc| own_location(ctx, body.locate, loc)),
+            )
             .chain(locations)
             .collect(),
         },

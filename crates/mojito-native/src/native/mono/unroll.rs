@@ -677,7 +677,7 @@ struct ComptimeForOp {
     body: MirBlock,
     orelse: MirBlock,
     /// The op's location, which the ops unrolling it take.
-    loc: Option<mojito_common::token::SourceSpan>,
+    loc: Option<mojito_mir::mir::MirLoc>,
 }
 
 impl ComptimeForOp {

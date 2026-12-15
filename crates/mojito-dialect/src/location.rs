@@ -14,9 +14,13 @@
 //! own, so a block's location fuses one location per argument, without
 //! metadata, `?` for an argument without a span.
 //!
-//! An op's location is the op's own span, as every MLIR op carries one,
-//! fused, without metadata, ahead of one location per result: the
+//! An op's location is the op's own location, as every MLIR op carries
+//! one, fused, without metadata, ahead of one location per result: the
 //! register spans MIR keeps beside the op's. An op with neither is `?`.
+//! The op's own location is its span, or, for code inlined at a call,
+//! upstream's `callsite(callee at caller)`: the inner span named by the
+//! inlined function (`"callee"(span)`, a `NameLoc`) at the call's own
+//! location, itself such a chain when the call was inlined too.
 
 use pliron::attribute::AttrObj;
 use pliron::combine::stream::position::SourcePosition;
@@ -27,7 +31,7 @@ use pliron::result::Result;
 use pliron::uniqued_any;
 
 use mojito_common::token::SourceSpan;
-use mojito_mir::mir::SourcePoint;
+use mojito_mir::mir::{InlinedAt, MirLoc, SourcePoint};
 
 use crate::kgen::pog::OptionalNumber;
 use crate::mojito::SpanAttr;
@@ -125,15 +129,13 @@ pub fn arguments_location(
 pub fn op_location(
     ctx: &Context,
     locate: Locate<'_>,
-    loc: Option<&SourceSpan>,
+    loc: Option<&MirLoc>,
     spans: &[Option<&RegSpan>],
 ) -> Location {
     if loc.is_none() && spans.is_empty() {
         return Location::Unknown;
     }
-    let own = loc.map_or(Location::Unknown, |loc| {
-        span_location(ctx, locate, &(loc.clone(), None))
-    });
+    let own = loc.map_or(Location::Unknown, |loc| own_location(ctx, locate, loc));
     Location::Fused {
         metadata: None,
         locations: std::iter::once(own)
@@ -144,20 +146,36 @@ pub fn op_location(
     }
 }
 
-/// An op's own span and the spans of its `count` results, from its
+/// An op's own location: its span, or `callsite("callee"(span) at
+/// caller)` for code inlined at a call.
+pub fn own_location(ctx: &Context, locate: Locate<'_>, loc: &MirLoc) -> Location {
+    let span = span_location(ctx, locate, &(loc.span.clone(), None));
+    let Some(frame) = &loc.inlined_at else {
+        return span;
+    };
+    Location::CallSite {
+        callee: Box::new(Location::Named {
+            name: frame.callee.clone(),
+            child_loc: Box::new(span),
+        }),
+        caller: Box::new(own_location(ctx, locate, &frame.call)),
+    }
+}
+
+/// An op's own location and the spans of its `count` results, from its
 /// location ([`op_location`]).
 pub fn op_spans(
     ctx: &Context,
     location: &Location,
     count: usize,
-) -> Result<(Option<SourceSpan>, Vec<Option<RegSpan>>)> {
+) -> Result<(Option<MirLoc>, Vec<Option<RegSpan>>)> {
     match location {
         Location::Unknown if count == 0 => Ok((None, Vec::new())),
         Location::Fused {
             metadata: None,
             locations,
         } if locations.len() == count + 1 => {
-            let own = location_span(ctx, &locations[0])?.map(|(span, _)| span);
+            let own = own_loc(ctx, &locations[0])?;
             let spans = locations[1..]
                 .iter()
                 .map(|location| location_span(ctx, location))
@@ -187,6 +205,27 @@ pub fn argument_spans(
             .collect(),
         _ => input_err_noloc!("a block's location fuses one location per argument, of {count}"),
     }
+}
+
+/// The op's own location [`own_location`] spells, `None` for `?`.
+fn own_loc(ctx: &Context, location: &Location) -> Result<Option<MirLoc>> {
+    let Location::CallSite { callee, caller } = location else {
+        return Ok(location_span(ctx, location)?.map(|(span, _)| MirLoc::from(span)));
+    };
+    let Location::Named { name, child_loc } = callee.as_ref() else {
+        return input_err_noloc!("an inlined op's location names the function it was inlined from");
+    };
+    let (Some((span, _)), Some(call)) = (location_span(ctx, child_loc)?, own_loc(ctx, caller)?)
+    else {
+        return input_err_noloc!("an inlined op's location and its call's are spans");
+    };
+    Ok(Some(MirLoc {
+        span,
+        inlined_at: Some(std::sync::Arc::new(InlinedAt {
+            callee: name.clone(),
+            call,
+        })),
+    }))
 }
 
 #[cfg(test)]
@@ -262,5 +301,27 @@ mod tests {
         assert!(argument_spans(&ctx, &location, 3).is_err());
         let none = arguments_location(&ctx, &PLACED, &[]);
         assert_eq!(argument_spans(&ctx, &none, 0).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn an_inlined_op_location_is_a_callsite_chain() {
+        let mut ctx = Context::new();
+        crate::register(&mut ctx).unwrap();
+        let span = |start, end| SourceSpan::new(Some("a.mojo".into()), (start, end));
+        let loc = MirLoc::from(span(1, 2))
+            .inlined("inner", &MirLoc::from(span(10, 12)))
+            .inlined("outer", &MirLoc::from(span(20, 22)));
+        let location = op_location(&ctx, &PLACED, Some(&loc), &[]);
+        let Location::Fused { locations, .. } = &location else {
+            panic!("an op's location is fused");
+        };
+        assert!(matches!(
+            &locations[0],
+            Location::CallSite { callee, .. }
+                if matches!(callee.as_ref(), Location::Named { name, .. } if name == "inner")
+        ));
+        let (own, spans) = op_spans(&ctx, &location, 0).unwrap();
+        assert_eq!(own, Some(loc));
+        assert!(spans.is_empty());
     }
 }

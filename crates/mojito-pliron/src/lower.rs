@@ -456,7 +456,7 @@ struct FnLowering<'a> {
     /// The location of the MIR op being lowered, which every op its
     /// lowering appends takes, as a rewrite pattern's ops take the location
     /// of the op they replace.
-    op_loc: Option<SourceSpan>,
+    op_loc: Option<mojito_mir::mir::MirLoc>,
     current: Option<Ptr<BasicBlock>>,
 }
 

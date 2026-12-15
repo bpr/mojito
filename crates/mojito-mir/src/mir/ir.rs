@@ -4574,7 +4574,7 @@ pub struct MirOp {
     /// Not encoded, as [`MirFunction::spans`]: a package writes its
     /// bodies' locations against its own file table.
     #[serde(skip)]
-    pub loc: Option<SourceSpan>,
+    pub loc: Option<MirLoc>,
 }
 
 impl std::fmt::Debug for MirOp {
@@ -4585,16 +4585,16 @@ impl std::fmt::Debug for MirOp {
 
 impl MirOp {
     /// `instr` at `loc`.
-    pub const fn new(instr: MirInstr, loc: Option<SourceSpan>) -> Self {
+    pub const fn new(instr: MirInstr, loc: Option<MirLoc>) -> Self {
         Self { instr, loc }
     }
 
     /// `instr` at `loc`, and every op its regions hold without a location
     /// at `loc` too: an op a builder makes, with the ops it nests.
-    pub fn located(mut instr: MirInstr, loc: Option<&SourceSpan>) -> Self {
+    pub fn located(mut instr: MirInstr, loc: Option<&MirLoc>) -> Self {
         /// Locate every op of `block` without a location, at any depth, at
         /// its nearest located enclosing op's location, or at `loc`.
-        fn locate_unlocated(block: &mut MirBlock, loc: &SourceSpan) {
+        fn locate_unlocated(block: &mut MirBlock, loc: &MirLoc) {
             for op in &mut block.instrs {
                 let loc = op.loc.get_or_insert_with(|| loc.clone()).clone();
                 for region in instruction_regions_mut(&mut op.instr) {
@@ -4642,13 +4642,90 @@ impl std::ops::DerefMut for MirOp {
     }
 }
 
+/// An op's location, as MLIR's: the source span it lowered from, inside
+/// the frames of the calls its code was inlined at, as MLIR's
+/// `callsite(callee at caller)` location nests.
+///
+/// A lowered op's location is a span alone. Inlining a plain
+/// `@always_inline` or automatically inlined callee stacks the call onto
+/// the location of every op it brings ([`Self::inlined`]), so the op keeps
+/// its own line inside the callee's frame, as upstream's inliner keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MirLoc {
+    /// The op's own span, in the innermost frame's callee.
+    pub span: SourceSpan,
+    /// The call the innermost frame's code was inlined at, absent for code
+    /// that was never inlined.
+    pub inlined_at: Option<std::sync::Arc<InlinedAt>>,
+}
+
+impl MirLoc {
+    /// This location's code inlined into a caller at `call`, from the
+    /// function named `callee`: the call stacks onto the outermost frame,
+    /// as MLIR's inliner stacks a call site onto the locations it inlines.
+    #[must_use]
+    pub fn inlined(&self, callee: &str, call: &Self) -> Self {
+        let inlined_at = match &self.inlined_at {
+            None => InlinedAt {
+                callee: callee.to_string(),
+                call: call.clone(),
+            },
+            Some(frame) => InlinedAt {
+                callee: frame.callee.clone(),
+                call: frame.call.inlined(callee, call),
+            },
+        };
+        Self {
+            span: self.span.clone(),
+            inlined_at: Some(std::sync::Arc::new(inlined_at)),
+        }
+    }
+
+    /// The span of the outermost frame: where the code sits in the
+    /// function that holds the op, the call it was inlined at when it was.
+    pub fn outermost(&self) -> &SourceSpan {
+        self.inlined_at
+            .as_ref()
+            .map_or(&self.span, |frame| frame.call.outermost())
+    }
+
+    /// Every frame's span, innermost first: the op's own, then each call
+    /// it was inlined at.
+    pub fn spans(&self) -> impl Iterator<Item = &SourceSpan> {
+        std::iter::successors(Some(self), |loc| {
+            loc.inlined_at.as_ref().map(|frame| &frame.call)
+        })
+        .map(|loc| &loc.span)
+    }
+}
+
+impl From<SourceSpan> for MirLoc {
+    fn from(span: SourceSpan) -> Self {
+        Self {
+            span,
+            inlined_at: None,
+        }
+    }
+}
+
+/// The call a frame's code was inlined at: the function whose code holds
+/// the inner span, which names the frame's scope, and the call's own
+/// location.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InlinedAt {
+    /// The inlined function's MIR symbol.
+    pub callee: String,
+    /// The call's location, itself chained when the call was inlined too.
+    pub call: MirLoc,
+}
+
 /// The ops of a block a rewrite rebuilds, as upstream's `OpBuilder`
 /// builds them: each instruction it builds takes the location set last
 /// ([`Self::at`]), that of the op being rewritten.
 #[derive(Debug, Default)]
 pub struct OpBuilder {
     ops: Vec<MirOp>,
-    loc: Option<SourceSpan>,
+    loc: Option<MirLoc>,
 }
 
 impl OpBuilder {
@@ -4665,7 +4742,7 @@ impl OpBuilder {
     }
 
     /// Build the next instructions at `loc`.
-    pub fn at_loc(&mut self, loc: Option<SourceSpan>) {
+    pub fn at_loc(&mut self, loc: Option<MirLoc>) {
         self.loc = loc;
     }
 

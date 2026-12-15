@@ -131,9 +131,9 @@ its own explicit support decision and testing infrastructure.
   (default: the build host; error when the host is unsupported),
   `--target-cpu CPU` (default: the host CPU), `--target-features LIST` (edits
   over the CPU's table), `--native-opt 0|release` (alias: `1`), `--emit KIND`,
-  `-o PATH`, `--native-debug none|lines` (default `lines`: DWARF
-  subprograms plus call-site file/line locations on objects and
-  executables; source labels are embedded exactly as given, never
+  `-o PATH`, `--native-debug none|lines` (default `lines`: DWARF line
+  tables, the pin's `-g1`, locating every instruction from its op, with
+  inlined frames, on objects and executables; source labels are embedded exactly as given, never
   absolute build paths), and `--print-toolchain` (report the resolved
   clang/`opt` paths and versions, target data layout, target CPU and
   effective features, and runtime archive

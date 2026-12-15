@@ -184,6 +184,14 @@ The remaining work, in order:
    location with a boxed metadata attribute per op: about 67 of the
    module's 774 bytes per op, so uniquing would save at most about 60.
    Step 2's memory budget passes without it. Not taken up.
+9. **An inlined subprogram's line and linkage name.** pliron-llvm's
+   location-driven debug conversion (0.20.0), which native debug
+   information has used since R1074, makes the `DISubprogram` of a
+   `callsite` frame from its `Named` name alone, at line 0 without a
+   linkage name, where the pin gives the callee's `def` line and mangled
+   name. It needs a way to carry both on the frame, such as a payload on
+   `Named` or a subprogram attribute as MLIR's `FusedLoc<DISubprogram>`.
+   Not yet taken up (roadmap R3163).
 
 A1 finding 3 (the string printer and parser disagreeing on escapes) is
 fixed in 0.20.0: the printer still uses Rust's `{:?}`, and the parser

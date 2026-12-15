@@ -23,7 +23,7 @@ use pliron_llvm::to_llvm_ir::{self, ToLLVMOptions};
 use mojito_native::native::target::NativeTarget;
 
 use super::artifact::write_atomic;
-use super::debug::{DebugPolicy, DebugTable};
+use super::debug::debug_options;
 use super::pipeline::{Pipeline, timing};
 use super::toolchain::{ResolvedToolchain, ToolchainNeeds};
 use super::{DebugInfo, OptLevel, PlironError, PlironErrorKind};
@@ -39,7 +39,18 @@ pub fn to_llvm(
     module: ModuleOp,
     target: &NativeTarget,
 ) -> Result<(LLVMContext, LLVMModule), PlironError> {
-    let stamped_text = to_stamped_ir(ctx, module, target)?;
+    to_llvm_with(ctx, module, target, ToLLVMOptions::default())
+}
+
+/// [`to_llvm`], converting with `options`: debug information, when they
+/// ask for it, survives the stamping reparse as the text's metadata.
+fn to_llvm_with(
+    ctx: &Context,
+    module: ModuleOp,
+    target: &NativeTarget,
+    options: ToLLVMOptions<'_>,
+) -> Result<(LLVMContext, LLVMModule), PlironError> {
+    let stamped_text = to_stamped_ir(ctx, module, target, options)?;
     let stamped_ctx = LLVMContext::default();
     let buffer = LLVMMemoryBuffer::from_str(&stamped_text, "mojito-target-stamp");
     let stamped_module = LLVMModule::from_ir_in_memory_buffer(&stamped_ctx, buffer)
@@ -52,21 +63,18 @@ pub fn to_llvm(
     Ok((stamped_ctx, stamped_module))
 }
 
-/// Convert the pliron module to verified LLVM IR text stamped with the
-/// target header — the shared front half of [`to_llvm`] and the debug-attach
-/// path, which parses and re-verifies the text itself and so takes the
-/// string directly rather than paying an intermediate reparse/verify.
+/// Convert the pliron module with `options` to verified LLVM IR text
+/// stamped with the target header, the front half of [`to_llvm_with`].
 fn to_stamped_ir(
     ctx: &Context,
     module: ModuleOp,
     target: &NativeTarget,
+    options: ToLLVMOptions<'_>,
 ) -> Result<String, PlironError> {
     timing("llvm-convert", || {
         let llvm_ctx = LLVMContext::default();
-        let llvm_module =
-            to_llvm_ir::convert_module(ctx, &llvm_ctx, module, ToLLVMOptions::default()).map_err(
-                |error| emit_error(format!("LLVM conversion failed: {}", error.disp(ctx))),
-            )?;
+        let llvm_module = to_llvm_ir::convert_module(ctx, &llvm_ctx, module, options)
+            .map_err(|error| emit_error(format!("LLVM conversion failed: {}", error.disp(ctx))))?;
         llvm_module
             .verify()
             .map_err(|error| emit_error(format!("LLVM module verification failed: {error}")))?;
@@ -140,7 +148,7 @@ pub fn write_bitcode(
     target: &NativeTarget,
     path: &Path,
     opt: OptLevel,
-    debug: DebugPolicy<'_>,
+    debug: DebugInfo,
 ) -> Result<(), PlironError> {
     let toolchain = ResolvedToolchain::resolve(
         target,
@@ -156,22 +164,6 @@ pub fn write_bitcode(
     })
 }
 
-/// Report which functions would degrade to subprogram-only debug
-/// correlation — the corpus test's channel; the artifact goes to a scratch
-/// path and is discarded.
-pub fn debug_degradations(
-    ctx: &Context,
-    module: ModuleOp,
-    target: &NativeTarget,
-    table: &DebugTable,
-) -> Result<Vec<String>, PlironError> {
-    let stamped_text = to_stamped_ir(ctx, module, target)?;
-    let scratch = scratch_bitcode_path();
-    let degraded = super::debug::write_bitcode_with_debug(&stamped_text, table, &scratch);
-    let _ = std::fs::remove_file(&scratch);
-    degraded
-}
-
 /// Write a relocatable object to `path` (bitcode + `clang -c`),
 /// failure-atomically.
 pub fn write_object(
@@ -180,7 +172,7 @@ pub fn write_object(
     target: &NativeTarget,
     path: &Path,
     opt: OptLevel,
-    debug: DebugPolicy<'_>,
+    debug: DebugInfo,
 ) -> Result<(), PlironError> {
     let toolchain = ResolvedToolchain::resolve(
         target,
@@ -373,7 +365,7 @@ pub fn write_executable(
     target: &NativeTarget,
     path: &Path,
     opt: OptLevel,
-    debug: DebugPolicy<'_>,
+    debug: DebugInfo,
 ) -> Result<(), PlironError> {
     let toolchain = ResolvedToolchain::resolve(
         target,
@@ -396,7 +388,7 @@ pub fn write_executable_sanitized(
     target: &NativeTarget,
     path: &Path,
     opt: OptLevel,
-    debug: DebugPolicy<'_>,
+    debug: DebugInfo,
 ) -> Result<(), PlironError> {
     let toolchain = ResolvedToolchain::resolve(
         target,
@@ -431,7 +423,7 @@ fn clang_from_bitcode(
     path: &Path,
     extra_args: &[&str],
     toolchain: &ResolvedToolchain,
-    debug: DebugPolicy<'_>,
+    debug: DebugInfo,
 ) -> Result<(), PlironError> {
     let clang = toolchain.require_clang()?;
     let link_inputs: Vec<PathBuf> = toolchain
@@ -516,30 +508,20 @@ fn optimize_bitcode(path: &Path, toolchain: &ResolvedToolchain) -> Result<(), Pl
     Ok(())
 }
 
-/// Convert the module and emit bitcode at `path`, attaching debug
-/// information when the policy asks for it. The debug path hands the stamped
-/// IR text straight to the attach (whose own parse and verify stand in for
-/// [`to_llvm`]'s), so the module is serialized and verified once either way.
-/// Production emission discards the degradation report; the corpus test pins
-/// it through [`debug_degradations`].
+/// Convert the module and emit bitcode at `path`, with the debug
+/// information `debug` asks for.
 fn emit_bitcode(
     ctx: &Context,
     module: ModuleOp,
     target: &NativeTarget,
     path: &Path,
-    debug: DebugPolicy<'_>,
+    debug: DebugInfo,
 ) -> Result<(), PlironError> {
-    match debug.level {
-        DebugInfo::None => {
-            let (_llvm_ctx, llvm_module) = to_llvm(ctx, module, target)?;
-            bitcode_to(&llvm_module, path)
-        }
-        DebugInfo::Lines => {
-            let stamped_text = to_stamped_ir(ctx, module, target)?;
-            super::debug::write_bitcode_with_debug(&stamped_text, debug.table, path)
-                .map(|_degraded| ())
-        }
-    }
+    let options = ToLLVMOptions {
+        debug_info: debug_options(debug),
+    };
+    let (_llvm_ctx, llvm_module) = to_llvm_with(ctx, module, target, options)?;
+    bitcode_to(&llvm_module, path)
 }
 
 fn bitcode_to(llvm_module: &LLVMModule, path: &Path) -> Result<(), PlironError> {

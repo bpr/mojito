@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An inlined plain `@always_inline` or automatically inlined callee's code
+  was located at the call, as a `nodebug` callee's is, and natively only
+  calls carried a line. A MIR op's location is now MLIR's call-site chain
+  (`MirLoc`): the splice keeps each op's own span inside the call's frame,
+  naming the callee, and a `nodebug` or `builtin` callee's ops still take
+  the call's. MIR text 1.283 writes it as a `callsite` record, the
+  dialect as `callsite("callee"(span) at caller)`, and native debug
+  information now comes from pliron-llvm's location-driven conversion,
+  the pin's `-g1` line tables: every instruction is located from its op,
+  and an inlined callee's code steps at its own lines inside an inlined
+  subroutine at the call. The call-count debug attach and its
+  degradation report are gone (R1074).
+
 - A MIR instruction's location was its result register's span, so an
   instruction without a result (a `pop.store`, an atomic store or fence,
   the lifetime markers, an `external_call` of `mjrt_free` or

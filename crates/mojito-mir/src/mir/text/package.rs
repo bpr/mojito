@@ -1222,10 +1222,20 @@ fn op_locations(block: &MirBlock) -> Vec<Option<String>> {
         .instrs
         .iter()
         .flat_map(|op| {
-            let own = op
-                .loc
-                .as_ref()
-                .map(|span| format!("{:?} {:?}", span.source, span.span));
+            let own = op.loc.as_ref().map(|loc| {
+                let own = format!("{:?} {:?}", loc.span.source, loc.span.span);
+                std::iter::successors(loc.inlined_at.as_deref(), |frame| {
+                    frame.call.inlined_at.as_deref()
+                })
+                .fold(own, |mut text, frame| {
+                    let call = &frame.call.span;
+                    let _ = fmt::Write::write_fmt(
+                        &mut text,
+                        format_args!(" in {} at {:?} {:?}", frame.callee, call.source, call.span),
+                    );
+                    text
+                })
+            });
             std::iter::once(own).chain(
                 crate::mir::instruction_regions(op)
                     .into_iter()

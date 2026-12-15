@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.282
+# Mojito Textual MIR Format, Version 1.283
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.282 is implemented end to end for inspection and loading: canonical
+Version 1.283 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.282
+mojito-mir 1.283
 ```
 
-The writer emits 1.282. The reader accepts 1.0 through 1.282; *Schema 1.0*
+The writer emits 1.283. The reader accepts 1.0 through 1.283; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1678,12 +1678,23 @@ accessor once the argument fill has placed its operands
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
 
+Schema 1.283 gives an inlined op's location MLIR's call-site chain,
+`callsite(callee at caller)`: a splice of a plain `@always_inline` or
+automatically inlined callee keeps each op's own span and stacks the
+call onto its outermost frame, written
+`loc: callsite { callee: "sym", loc: loc {…}, caller: <loc or callsite> }`,
+where `callee` is the inlined function's MIR symbol, `loc` the op's own
+span in it, and `caller` the call's location, itself a `callsite` when
+the call was inlined too. A `nodebug` or `builtin` callee's ops still
+take the call's `loc`. An op never inlined keeps its `loc` record, so a
+1.282 artifact reads unchanged.
+
 Schema 1.282 gives each op its own location, as every MLIR op carries
 one: an instruction record ends in `loc: loc { file, start, end }` when
 the op lowered from source, the `loc` record without its `origin`. Lowering
 locates each op at the statement or expression it lowers, a pass's
 replacement ops take the location of the op they replace, and an inlined
-body's ops take the call's. An op that defines nothing (a `pop.store`, an
+body's ops take the call's (but see 1.283). An op that defines nothing (a `pop.store`, an
 `atomic` store or fence, an `external_call` of `mjrt_free`, the lifetime
 markers) is located as one that defines a register is. An op with no
 source construct, such as a drop at a terminator, has no `loc`. The
@@ -2775,6 +2786,7 @@ of the artifact. `start <= end` is required. A register location is either
 `absent` (generated/no source) or `present(loc {...})`; `(0, 0)` is an ordinary
 source range, not a synthetic sentinel. An op's location (schema 1.282) is
 its instruction record's trailing `loc` field, the record without `origin`,
+or a `callsite` record of such records for inlined code (schema 1.283),
 and an op with none omits the field. `SyntaxId` is omitted because occurrence
 identity has already been resolved before MIR.
 

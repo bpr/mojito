@@ -340,8 +340,7 @@ impl Decoder {
                 let loc = fields
                     .iter()
                     .find(|field| field.name == "loc")
-                    .and_then(|field| self.loc(&field.value))
-                    .map(|(span, _)| span);
+                    .and_then(|field| self.op_loc(&field.value));
                 let fields = fields
                     .iter()
                     .filter(|field| field.name != "loc")

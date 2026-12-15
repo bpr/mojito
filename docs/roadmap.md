@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3162**.
+Next free ID: **R3167**.
 
 ## Ordered Work
 
@@ -672,39 +672,77 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1074 Natively, an inlined small `@always_inline` callee's code
-  is located at the call, not at its own lines under an `inlinedAt` scope**
+- [ ] **R3162 Natively, code inlined from a library callee is located at
+  the call, not at its own `std` lines**
 
-  `inline-parametric` gives every register a plain `@always_inline` callee
-  brings the call's location, as it gives a `nodebug` callee's, where the
-  pin keeps the callee's own locations under an `inlinedAt` scope naming
-  the call.
-  - A location has no scope chain: `SourceSpan` is one file and span, and
-    the pliron debug attach degrades a function whose call locations lie
-    in another file, which an inlined library callee's would.
-  - Give a MIR location an optional inlined-at location, emit it as a
-    `DILocation` with `inlinedAt` over the callee's subprogram, and keep
-    the call-count correlation counting the caller's own calls.
-  - Probe: `automatic-inline` locates every plain `def` it inlines after
-    elaboration at the call too, as `add` called from `main` in
-    `tests/mir_passes/automatic-inline/small_recursive_and_no_inline.mir`,
-    where upstream's `AutomaticInline` keeps the callee's locations.
-  - `kgen.source_loc` already keeps such a chain, on the instruction
-    (`MirInstr::SourceLoc`'s `location`); a register's inlined-at
-    location would subsume it.
-  - Done when `clamp` in `assets/ok/always_inline_small_calls.mojo` steps
-    at its own lines natively and the heavy lane's debug premise holds.
-  - Found while landing R923 (2026-10-16).
-  - Probe: the dialect carries two halves of such a chain as gaps
-    (`docs/notes/hlcf-dialect.md` §Gaps). `mojito_source_sites` is a
-    `kgen.source_loc`'s call sites (5 in
-    `assets/ok/reflection_source_location.mojo`), and `mojito_spliced`
-    marks a `kgen.param_assert` a call graph pass spliced in with its
-    callee (15,427 of 15,501 assertions in the corpus). Upstream reads
-    both off the op's `callsite` location.
-  - Depends on R3145: a location per instruction comes before its
-    inlined-at chain.
-  - Model: Fable, Not Planned.
+  The backend locates only the sources `CompileOptions.sources` names, and
+  the CLI passes the main file alone. A frame of an op's call-site chain
+  whose span lies in a `std` file does not locate, so its code sits at the
+  call. The pin keeps such frames under `inlinedAt`, at their
+  `Mojo/stdlib/std/...` lines.
+  - Probe: `emit-mir` of `assets/ok/always_inline_small_calls.mojo` shows
+    `callsite { callee: "StringSpan.__init__…" }` frames in `std` files
+    inside `print`, and `llvm-dwarfdump --debug-info` of its exe has no
+    inlined subroutine for them.
+  - Lever: register the compilation's source texts (`Compiler`'s
+    `SourceTexts`, the bundled `std` included) in `CompileOptions.sources`
+    under package-relative labels, so `dwarf_file_label` embeds no build
+    path.
+  - Found while landing R1074 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3163 Natively, a subprogram is named by its symbol, where the pin
+  names it by its source name at its `def` line**
+
+  The pin's `DISubprogram` for a plain `@always_inline` `plain` is
+  `name: "plain"` with the mangled `linkageName` and its `def` line, for
+  the function and for each of its inlined frames. Mojito's function
+  subprogram is `mj_plain` at its first located op's line. An inlined
+  frame's is the MIR symbol at line 0 with no linkage name.
+  - The function half is Mojito's: give each `llvm.func` a `Named`
+    location of its source name over its `def` span. pliron-llvm reads it
+    as the subprogram's name and line, the symbol as its linkage name.
+  - The inlined half is pliron-llvm's: `inlined_subprogram` makes the
+    subprogram at line 0 without a linkage name. It needs a Pliron change
+    and release (`docs/pliron-future.md`, "Pliron-side work").
+  - Probe: `llvm-dwarfdump --debug-info` of the exe of
+    `assets/ok/always_inline_small_calls.mojo`.
+  - Found while landing R1074 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3164 Natively, a plain `@always_inline` splice leaves no
+  instruction at its call at `-O0`**
+
+  The pin emits `call void asm sideeffect "nop"` at the call's location
+  for each plain splice at `-O0`, and none for a `nodebug` one. Mojito
+  emits nothing there, so a line whose only call was a folded plain
+  splice has no instruction to break on.
+  - Probe: `clamp(5, 1, 3)` folds to a constant in Mojito and at the pin
+    (`assets/ok/always_inline_small_calls.mojo`), and only the pin's
+    `nop` is left at the call.
+  - Lever: find the upstream op that leaves the marker at a splice, splice
+    it at the call, and lower it to the `nop`.
+  - Found while landing R1074 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3165 Natively, a call is located at its callee's name, where the
+  pin locates it at its `(`**
+
+  For `sink(plain(7))` the pin's call column is that of the `(` after
+  `plain`, and Mojito's is that of `plain`, the start of the call
+  expression.
+  - A call op's location is its call expression's span, which starts at
+    the callee.
+  - Lever: locate a call op at its argument list's `(`, after checking
+    what reads the op location's start.
+  - Probe: `DW_AT_call_column` of an inlined `plain` in
+    `llvm-dwarfdump --debug-info`, against the pin's `-g1` output.
+  - Found while landing R1074 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R987 Native code drops every function's inline level**
 
@@ -13327,8 +13365,29 @@ follow-ups the landed producer stages filed come last.
     sites.
   - Found while landing R3053 (2026-12-11).
   - Probe: the std package's bodies hold 8 more.
+  - Probe: an op's `MirLoc` now carries a plain splice's call-site chain,
+    and a `nodebug` splice puts the op at the call, as
+    `extend_source_locations` rewrites the sites.
   - Depends on R1074: the call-site chain is a location's.
   - Model: Opus, Not Planned.
+
+- [ ] **R3166 A `kgen.param_assert` spliced in with its callee carries a
+  mark, where upstream reads the splice off its location**
+
+  `mark_spliced_asserts` marks each assertion a call graph pass splices
+  in, and the elaborator skips a marked one in a dropped tail
+  (`tail_asserts`). The dialect carries the mark as the gap
+  `mojito_spliced`. A plain splice's op now carries a `callsite` chain,
+  but a `nodebug` or `builtin` splice puts its ops at the call, so the
+  location says nothing for most of them.
+  - Probe: 15,427 of 15,501 corpus assertions are spliced, nearly all
+    from `nodebug` `std` callees.
+  - First learn how the pin tells a spliced assertion apart. Its LLVM
+    output cannot show a `nodebug` frame and it has no MLIR emission
+    mode, so probe the behaviour the mark decides instead.
+  - Found while landing R1074 (2026-12-14).
+  - Depends on nothing.
+  - Model: Fable, Planned.
 
 - [ ] **R3093 MIR spells one constant in several `Const` forms, where
   upstream's constant is its attribute alone**

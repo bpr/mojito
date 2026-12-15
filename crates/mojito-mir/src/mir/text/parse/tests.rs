@@ -7065,7 +7065,7 @@ fn an_op_location_round_trips_through_text() {
             },
         ],
     );
-    function.body.instrs[1].loc = Some(file.clone());
+    function.body.instrs[1].loc = Some(MirLoc::from(file.clone()));
     let program = program_with(vec![("main".into(), function)]);
     let text = write::program(&program);
     assert!(
@@ -7075,7 +7075,42 @@ fn an_op_location_round_trips_through_text() {
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     let instrs = &parsed.program.functions[0].1.body.instrs;
     assert_eq!(instrs[0].loc, None);
-    assert_eq!(instrs[1].loc, Some(file));
+    assert_eq!(instrs[1].loc, Some(MirLoc::from(file)));
+    assert_eq!(write::program(&parsed.program), text);
+}
+
+/// An inlined op's location, its own span inside the frames of the calls
+/// it was inlined at, prints as nested `callsite` records, MLIR's
+/// `callsite(callee at caller)`, and reads back whole.
+#[test]
+fn a_callsite_location_round_trips_through_text() {
+    let span =
+        |start, end| mojito_common::token::SourceSpan::new(Some("f.mojo".into()), (start, end));
+    let mut function = function_with(
+        vec![Ty::int()],
+        vec![MirInstr::Const {
+            dest: Reg(0),
+            k: Const::Int(0),
+        }],
+    );
+    let inner = MirLoc::from(span(4, 9));
+    let loc = inner
+        .inlined("inner", &MirLoc::from(span(20, 28)))
+        .inlined("outer", &MirLoc::from(span(40, 48)));
+    assert_eq!(loc.outermost(), &span(40, 48));
+    function.body.instrs[0].loc = Some(loc.clone());
+    let program = program_with(vec![("main".into(), function)]);
+    let text = write::program(&program);
+    assert!(
+        text.contains(
+            "loc: callsite { callee: \"inner\", loc: loc { file: file0, start: 4, end: 9 }, \
+             caller: callsite { callee: \"outer\", loc: loc { file: file0, start: 20, end: 28 }, \
+             caller: loc { file: file0, start: 40, end: 48 } } } }"
+        ),
+        "{text}"
+    );
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    assert_eq!(parsed.program.functions[0].1.body.instrs[0].loc, Some(loc));
     assert_eq!(write::program(&parsed.program), text);
 }
 

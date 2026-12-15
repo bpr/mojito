@@ -66,6 +66,28 @@ impl Decoder {
         Some((SourceSpan::new(source, (start, end)), origin))
     }
 
+    /// An op's location: a `loc` record, or a `callsite` record naming the
+    /// function its code was inlined from, its own location in that
+    /// function, and the location of the call it was inlined at.
+    pub(super) fn op_loc(&mut self, location: &Value) -> Option<MirLoc> {
+        let ValueKind::Record(tag, fields) = &location.kind else {
+            return self.loc(location).map(|(span, _)| MirLoc::from(span));
+        };
+        if tag != "callsite" {
+            return self.loc(location).map(|(span, _)| MirLoc::from(span));
+        }
+        let callee = self.required(location, fields, "callee")?;
+        let callee = self.string(callee)?;
+        let own = self.required(location, fields, "loc")?;
+        let (span, _) = self.loc(own)?;
+        let caller = self.required(location, fields, "caller")?;
+        let call = self.op_loc(caller)?;
+        Some(MirLoc {
+            span,
+            inlined_at: Some(std::sync::Arc::new(InlinedAt { callee, call })),
+        })
+    }
+
     /// A `kgen.source_loc`'s call-site chain, each site naming its file by
     /// path.
     pub(super) fn sites(&mut self, value: &Value) -> Option<Vec<SourceSpan>> {

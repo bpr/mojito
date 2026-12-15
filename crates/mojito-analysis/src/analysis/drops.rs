@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_common::token::SourceSpan;
+use mojito_mir::mir::MirLoc;
 use mojito_mir::mir::{
     ErrorSlot, MirOp, OperandAddresses, instruction_regions, instruction_regions_mut,
     operand_addresses, unlocated,
@@ -1104,7 +1104,7 @@ struct InPlaceDeaths {
     src: Reg,
     dying: Vec<Death>,
     /// The binding's location, which its drops take.
-    loc: Option<SourceSpan>,
+    loc: Option<MirLoc>,
 }
 
 impl InPlaceDeaths {
@@ -1202,7 +1202,7 @@ fn push_drops_reversed(
     reversed: &mut Vec<MirOp>,
     mut deaths: Vec<Death>,
     receiver: Option<VarId>,
-    loc: Option<&SourceSpan>,
+    loc: Option<&MirLoc>,
 ) {
     order_deaths(&mut deaths, receiver);
     reversed.extend(

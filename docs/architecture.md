@@ -5620,7 +5620,17 @@ pub struct MirBlock {
 
 pub struct MirOp {
     pub instr: MirInstr,
-    pub loc: Option<SourceSpan>,
+    pub loc: Option<MirLoc>,
+}
+
+pub struct MirLoc {
+    pub span: SourceSpan,
+    pub inlined_at: Option<Arc<InlinedAt>>,
+}
+
+pub struct InlinedAt {
+    pub callee: String,
+    pub call: MirLoc,
 }
 ```
 
@@ -5629,8 +5639,14 @@ it defines a register. Lowering locates an op at the statement or
 expression it lowers (`Flatten`'s current location, which each HIR
 instruction and statement sets). A rewrite gives the ops it builds the
 location of the op they replace (`MirOp::replacing`, `MirBlock::splice_for`,
-`OpBuilder`), as an MLIR rewrite pattern does, and an inlined body's ops
-take the call's. `lower-memory` locates a slot's hoisted allocation at
+`OpBuilder`), as an MLIR rewrite pattern does. An op's location is
+MLIR's `callsite(callee at caller)` chain: lowering gives a span alone,
+and a splice of a plain `@always_inline` or automatically inlined callee
+stacks the call onto the outermost frame of each op it brings
+(`MirLoc::inlined`, as MLIR's inliner stacks a call site), naming the
+callee, so the op keeps its own span inside the callee's frame; a
+`nodebug` or `builtin` callee's ops take the call's location, as the
+pin's line table places them. `lower-memory` locates a slot's hoisted allocation at
 the first op that uses it, and a synthesized member's ops are at its
 struct's or closure's declaration. A drop at a terminator has none. `MirFunction::spans` still keys a
 register's span and origin variable beside the op that defines it.
@@ -9290,10 +9306,12 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   or a callable bound to a closure), when it
   passes a reference where the callee takes the parameter by value, and
   when the callee raises a type the caller's storage does not hold. Every
-  inlined register takes the call's location, which is what `nodebug`
-  asks for; a
-  `kgen.source_loc` keeps its own call-site chain instead
-  (`extend_source_locations`). A callee on a cycle of followed calls is
+  inlined register takes the call's span; every inlined op keeps its own
+  location inside the call's frame when the callee is plain
+  `@always_inline`, and takes the call's location, which is what
+  `nodebug` asks for, when it is `nodebug` or `builtin`
+  (`inline_locations`); a `kgen.source_loc`'s own call-site chain follows
+  the same rule (`extend_source_locations`). A callee on a cycle of followed calls is
   never inlined: at the program seam the cycles are the strongly connected
   components of the program's followed calls, and at the package seam
   `PackageBodies::on_cycle` decides one from drop-elaborated bodies,
@@ -10098,8 +10116,9 @@ upstream's nested pipeline.
   for stays a call here too. Unlike
   `inline-parametric`, it does not rescan a spliced body: upstream inlines
   only the caller's own call sites, and a recursive callee's call inside
-  its own body would inline without end. Inlined code takes the call's
-  location (R1074).
+  its own body would inline without end. Inlined code keeps its own
+  location inside the call's frame, `callsite(op at call)`, as upstream's
+  `AutomaticInline` keeps the callee's locations.
 - **References.** A callee returning a reference returns it in the
   caller's reference type. Its body spells the reference's mutability as a
   parameter of its own (a `ref self` receiver's), which the splice binds

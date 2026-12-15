@@ -6,12 +6,14 @@
 //!
 //! The callee's body is the one its own run of this pass left
 //! ([`Callees::body`]), drops already inserted, so its drops come with it.
-//! Every register it brings takes the call's location, which is what
-//! `nodebug` asks for: the inlined code steps as the call.
-//! A `kgen.source_loc` keeps its own call-site chain instead, as MLIR's
-//! inliner relocates an op: a plain `@always_inline` or automatic splice
-//! appends the call, and a `nodebug` or `builtin` one replaces the chain
-//! by the call ([`extend_source_locations`]).
+//! Every register it brings takes the call's span. Its ops' locations
+//! follow MLIR's inliner and the pin's line table ([`inline_locations`]):
+//! a plain `@always_inline` or automatic splice stacks the call onto each
+//! op's own location, `callsite(op at call)`, so the inlined code keeps
+//! the callee's lines inside its frame, and a `nodebug` or `builtin` one
+//! puts every op at the call, which is what `nodebug` asks for: the
+//! inlined code steps as the call. A `kgen.source_loc`'s own call-site
+//! chain follows the same rule ([`extend_source_locations`]).
 //! The pin inlines a `nodebug` or `builtin` callee at any size and a plain
 //! `@always_inline` one below a size bound ([`INLINE_SIZE_BOUND`] over
 //! [`inline_cost`]), and refuses one that reaches a cycle of such calls,
@@ -83,14 +85,14 @@ use mojito_mir::mir::visit::{
 };
 use mojito_mir::mir::{
     Const, ConstructionTypes, ConsumeJudge, LoopLabel, MirBlock, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirOp, MirParamArg, MirPlace, MirRefinedBound, MirTerm, Proj,
-    Raises, Reg, RegionFrame, RegisterTable, TypeConstructionError, construct_type_parameters,
-    defined_registers, dunder_method_call, for_each_register, forward_trivial_lifecycles,
-    fresh_register, instruction_regions, instruction_regions_mut, instruction_subscript_call,
-    instruction_subscript_call_mut, loop_breaks_mut, loop_continues_mut, lower_copies_and_moves,
-    lower_pointer_consumes, member_receiver_ty, name_constructors, operator_method,
-    receiver_value_ty, region_exit, with_removed_argument_forwards_erased,
-    without_removed_arguments,
+    MirFunctionDeclaration, MirInstr, MirLoc, MirOp, MirParamArg, MirPlace, MirRefinedBound,
+    MirTerm, Proj, Raises, Reg, RegionFrame, RegisterTable, TypeConstructionError,
+    construct_type_parameters, defined_registers, dunder_method_call, for_each_register,
+    forward_trivial_lifecycles, fresh_register, instruction_regions, instruction_regions_mut,
+    instruction_subscript_call, instruction_subscript_call_mut, loop_breaks_mut,
+    loop_continues_mut, lower_copies_and_moves, lower_pointer_consumes, member_receiver_ty,
+    name_constructors, operator_method, receiver_value_ty, region_exit,
+    with_removed_argument_forwards_erased, without_removed_arguments,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Origin;
@@ -455,7 +457,7 @@ fn extend_source_locations(block: &mut MirBlock, inline: InlineLevel, call: Opti
 fn splice_region(
     function: &mut MirFunction,
     caller: &mut MirBlock,
-    (mut blocks, loc): (MirBlock, Option<&SourceSpan>),
+    (mut blocks, loc): (MirBlock, Option<&MirLoc>),
     resumed: Vec<MirOp>,
     mut exit: ReturnExit,
 ) -> usize {
@@ -591,9 +593,10 @@ impl ReturnExit {
             .map(|(span, _)| span.clone());
         let constant = |function: &mut MirFunction, block: &mut MirBlock, ty: Ty, k| {
             let dest = fresh_register(function, ty, span.as_ref());
+            let loc = span.clone().map(MirLoc::from);
             block
                 .instrs
-                .push(MirOp::located(MirInstr::Const { dest, k }, span.as_ref()));
+                .push(MirOp::located(MirInstr::Const { dest, k }, loc.as_ref()));
             dest
         };
         let raised = matches!(block.term, MirTerm::ErrorReturn);

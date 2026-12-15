@@ -347,9 +347,10 @@ impl OptLevel {
 
 /// How much debug information native binary artifacts carry.
 ///
-/// `Lines` — the default — attaches DWARF subprograms and call-site file/line
-/// locations to objects and executables; textual IR and JIT paths never carry
-/// debug information. `--native-debug` spells them `lines`/`none`.
+/// `Lines` — the default — gives objects and executables DWARF line tables,
+/// the pin's `-g1`, locating every instruction from its op with inlined
+/// frames; textual IR and JIT paths never carry debug information.
+/// `--native-debug` spells them `lines`/`none`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DebugInfo {
     None,

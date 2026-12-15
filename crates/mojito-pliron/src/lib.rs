@@ -198,9 +198,6 @@ pub fn compile(
     verify_module(&context, module)?;
 
     pliron::builtin::given_names::erase_given_names(&context, module.get_operation());
-    // Collected after the cleanup pipeline: passes may delete calls and
-    // unreachable blocks, and correlation must see the final IR.
-    let debug_table = debug::DebugTable::collect(&context, module, &locator);
 
     Ok(NativeModule {
         context,
@@ -210,7 +207,6 @@ pub fn compile(
         target: options.target.clone(),
         exe_wrapper_added: false,
         unhandled_error_declared: shared.declared_rt("mjrt_unhandled_error"),
-        debug_table,
     })
 }
 
@@ -302,8 +298,6 @@ pub struct NativeModule {
     /// Whether body lowering declared `mjrt_unhandled_error` (the wrapper
     /// must not redeclare it).
     unhandled_error_declared: bool,
-    /// Per-function debug facts for the emission-time DWARF attach.
-    debug_table: debug::DebugTable,
 }
 
 impl NativeModule {
@@ -343,14 +337,7 @@ impl NativeModule {
         opt: OptLevel,
         debug: DebugInfo,
     ) -> Result<(), PlironError> {
-        emit::write_bitcode(
-            &self.context,
-            self.module,
-            &self.target,
-            path,
-            opt,
-            self.debug_policy(debug),
-        )
+        emit::write_bitcode(&self.context, self.module, &self.target, path, opt, debug)
     }
 
     /// Write a relocatable object file to `path`, with its sidecar
@@ -364,14 +351,7 @@ impl NativeModule {
         debug: DebugInfo,
     ) -> Result<(), PlironError> {
         self.ensure_exe_wrapper()?;
-        emit::write_object(
-            &self.context,
-            self.module,
-            &self.target,
-            path,
-            opt,
-            self.debug_policy(debug),
-        )
+        emit::write_object(&self.context, self.module, &self.target, path, opt, debug)
     }
 
     /// Link an executable at `path`. Requires a compiled zero-argument
@@ -385,14 +365,7 @@ impl NativeModule {
         debug: DebugInfo,
     ) -> Result<(), PlironError> {
         self.ensure_exe_wrapper()?;
-        emit::write_executable(
-            &self.context,
-            self.module,
-            &self.target,
-            path,
-            opt,
-            self.debug_policy(debug),
-        )
+        emit::write_executable(&self.context, self.module, &self.target, path, opt, debug)
     }
 
     /// [`NativeModule::write_executable`] instrumented with `AddressSanitizer`
@@ -404,29 +377,7 @@ impl NativeModule {
         debug: DebugInfo,
     ) -> Result<(), PlironError> {
         self.ensure_exe_wrapper()?;
-        emit::write_executable_sanitized(
-            &self.context,
-            self.module,
-            &self.target,
-            path,
-            opt,
-            self.debug_policy(debug),
-        )
-    }
-
-    const fn debug_policy(&self, level: DebugInfo) -> debug::DebugPolicy<'_> {
-        debug::DebugPolicy {
-            level,
-            table: &self.debug_table,
-        }
-    }
-
-    /// Attach debug information to the converted module in a scratch file
-    /// and report the functions that degraded to subprogram-only
-    /// correlation. The corpus test pins this to empty; production emission
-    /// degrades identically but silently.
-    pub fn debug_degradations(&self) -> Result<Vec<String>, PlironError> {
-        emit::debug_degradations(&self.context, self.module, &self.target, &self.debug_table)
+        emit::write_executable_sanitized(&self.context, self.module, &self.target, path, opt, debug)
     }
 
     /// JIT-execute a compiled zero-argument value-returning MIR function and

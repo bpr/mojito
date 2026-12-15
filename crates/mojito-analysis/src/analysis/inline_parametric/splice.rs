@@ -91,16 +91,17 @@ use super::{
 };
 use mojito_ast::ast::{ArgConvention, PrefixOp};
 use mojito_checked::checked::ComptimeSequence;
+use mojito_checked::declaration::InlineLevel;
 use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
 use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs};
 use mojito_mir::mir::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor, walk_instruction};
 use mojito_mir::mir::{
     Const, ErrorSlot, FreshSplice, FuncRef, MirBlock, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirOp, MirParamArg, MirTerm, ParameterBinding, Proj, Reg,
-    TryLabel, count_register_reads, erase_removed_operands, fresh_register, instruction_regions,
-    instruction_regions_mut, instruction_regs_mut, owned_operands, parameter_bindings,
-    passes_receiver, removed_call_operands, subscript_read_call, subscript_store_call,
-    terminator_regs, terminator_regs_mut,
+    MirFunctionDeclaration, MirInstr, MirLoc, MirOp, MirParamArg, MirTerm, ParameterBinding, Proj,
+    Reg, TryLabel, count_register_reads, erase_removed_operands, fresh_register,
+    instruction_regions, instruction_regions_mut, instruction_regs_mut, owned_operands,
+    parameter_bindings, passes_receiver, removed_call_operands, subscript_read_call,
+    subscript_store_call, terminator_regs, terminator_regs_mut,
 };
 use mojito_types::param_expr::{ParamError, ParamExpr, ParamId, ParamRef};
 use mojito_types::types::{
@@ -411,7 +412,7 @@ fn inline_direct_call(
         map[slot.0 as usize] = storage;
     }
     renumber(&mut blocks, &map);
-    relocate(&mut blocks, call_loc.as_ref());
+    inline_locations(&mut blocks, declaration.inline, name, call_loc.as_ref());
     extend_source_locations(&mut blocks, declaration.inline, call_span.as_ref());
     for reg in 0..callee.n_regs {
         let inlined = map[reg as usize];
@@ -2389,13 +2390,32 @@ impl TypeVisitor for CarriedBinders<'_> {
     }
 }
 
-/// Put every op of `block`, at any depth, at `loc`: an inlined body's
-/// ops take the call's location, as its registers take the call's span.
-fn relocate(block: &mut MirBlock, loc: Option<&mojito_common::token::SourceSpan>) {
+/// Locate every op of `block`, at any depth, a body inlined from `callee`
+/// at a call located at `call`, as MLIR's inliner relocates an inlined op
+/// and the pin's line table places it: a plain `@always_inline` or
+/// automatic callee's op keeps its own location inside the call's frame,
+/// `callsite(op at call)`, and a `nodebug` or `builtin` callee's takes the
+/// call's location, so its code steps as the call. An op without a
+/// location takes the call's.
+fn inline_locations(
+    block: &mut MirBlock,
+    inline: InlineLevel,
+    callee: &str,
+    call: Option<&MirLoc>,
+) {
     for op in &mut block.instrs {
-        op.loc = loc.cloned();
+        op.loc = match (inline, &op.loc, call) {
+            (InlineLevel::NoDebug | InlineLevel::Builtin, _, _) | (_, None, _) | (_, _, None) => {
+                call.cloned()
+            }
+            (
+                InlineLevel::Always | InlineLevel::Automatic | InlineLevel::Never,
+                Some(own),
+                Some(call),
+            ) => Some(own.inlined(callee, call)),
+        };
         for region in instruction_regions_mut(op) {
-            relocate(region, loc);
+            inline_locations(region, inline, callee, call);
         }
     }
 }

@@ -47,15 +47,22 @@ steps naming a missing file are hard errors, never fallthroughs.
 
 ## Debug information policy
 
-`--native-debug lines` (the default; `none` opts out) attaches DWARF 5
-subprograms and call-granular line locations at emission time:
-pliron-llvm 0.17 drops locations at conversion, so
-`src/backend/pliron/debug.rs` reparses the stamped IR text into a private
-`llvm-sys` context and uses the C DIBuilder — no fork. Correlation rests
-on `CallOp`/`CallIntrinsicOp` being the only call-instruction producers;
-a per-function count-and-same-file assertion degrades to subprogram-only
-(never a wrong line), and `pliron_debug_test` pins zero degradations
-corpus-wide. `DIFile` names are the compilation's source labels —
+`--native-debug lines` (the default; `none` opts out) emits DWARF 5 line
+tables, the pin's `-g1` (`LineTablesOnly`), from op locations, as MLIR's
+LLVM translation emits them for the pin: pliron-llvm's conversion
+(`ToLLVMOptions::debug_info`, `src/backend/pliron/debug.rs` holds its
+options) gives each function with a located op a subprogram and every
+instruction a `!dbg` from its op's location, line 0 for an op without
+one. A MIR op's call-site chain (`MirLoc`) lowers to pliron's
+`callsite(callee at caller)` with the callee frame `Named` after the
+inlined function, which the conversion turns into `inlinedAt` over that
+function's inlined subprogram: a plain `@always_inline` or automatically
+inlined callee keeps its own lines, and a `nodebug` one's code is at the
+call. A frame in a source the backend does not register (a library
+file) is left out, so its code sits at the call. The heavy lane's
+`pliron_debug_info_verifies_across_the_corpus` converts every runnable
+fixture with debug information under the LLVM verifier. `DIFile` names
+are the compilation's source labels —
 relative labels exactly as given, an absolute CLI path degraded to its
 file name — with an empty compile-unit directory, so no absolute or
 temporary path is ever embedded (test-pinned). Textual

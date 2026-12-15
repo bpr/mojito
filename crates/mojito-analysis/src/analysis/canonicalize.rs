@@ -62,13 +62,12 @@ use super::fold;
 use super::pre_elaboration::BodyPass;
 use mojito_ast::ast::InfixOp;
 use mojito_common::timing;
-use mojito_common::token::SourceSpan;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, FuncRef, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirOp, MirPlace, MirTerm, Proj, Reg, count_register_reads,
-    fresh_register, function_register_reads, instruction_regions, instruction_regions_mut,
-    instruction_regs_mut, terminator_regs_mut,
+    MirFunctionDeclaration, MirInstr, MirLoc, MirOp, MirPlace, MirTerm, Proj, Reg,
+    count_register_reads, fresh_register, function_register_reads, instruction_regions,
+    instruction_regions_mut, instruction_regs_mut, terminator_regs_mut,
 };
 use mojito_types::origin::{CaptureAccess, Mutability, OriginSeg};
 use mojito_types::symbol_ref::SymbolRef;
@@ -895,7 +894,7 @@ fn place_wrapper_reads(
 
 /// The location of each field read of `block` and its regions that
 /// defines a register of `reads`, by register.
-fn read_locations(block: &MirBlock, reads: &HashSet<u32>, out: &mut HashMap<u32, SourceSpan>) {
+fn read_locations(block: &MirBlock, reads: &HashSet<u32>, out: &mut HashMap<u32, MirLoc>) {
     for op in &block.instrs {
         if let (MirInstr::GetField { dest, .. }, Some(loc)) = (&op.instr, &op.loc)
             && reads.contains(&dest.0)

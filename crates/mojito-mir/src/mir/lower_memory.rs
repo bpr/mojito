@@ -33,11 +33,10 @@
 
 use crate::mir::{
     ConcreteMir, Const, ErrorSlot, FuncRef, LoweredMir, MirBlock, MirDeclarations, MirFunction,
-    MirInstr, MirOp, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg, UseMode,
-    instruction_regions, instruction_regions_mut, instruction_slots, operand_addresses,
+    MirInstr, MirLoc, MirOp, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg,
+    UseMode, instruction_regions, instruction_regions_mut, instruction_slots, operand_addresses,
     parameter_bindings, place_holds_reference,
 };
-use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
 use mojito_types::mlir::PopOp;
 use mojito_types::types::{AddressSpaceSlot, FieldIndex, Ty, TyKind, lit_lowered_type};
@@ -1839,7 +1838,7 @@ fn projections_agree(recorded: &Proj, used: &Proj) -> bool {
 /// allocation where its variable is first written, as upstream creates a
 /// slot's allocation at its declaration.
 fn allocation_ops(instrs: Vec<MirInstr>, block: &MirBlock) -> Vec<MirOp> {
-    fn first_uses(block: &MirBlock, uses: &mut HashMap<u32, SourceSpan>) {
+    fn first_uses(block: &MirBlock, uses: &mut HashMap<u32, MirLoc>) {
         for op in &block.instrs {
             if let Some(loc) = &op.loc {
                 let mut operands = Vec::new();

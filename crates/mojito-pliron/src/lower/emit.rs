@@ -116,11 +116,11 @@ impl FnLowering<'_> {
     pub(super) fn append(&mut self, ctx: &Context, op: Ptr<Operation>, span_reg: Option<Reg>) {
         let block = self.current.expect("lowering is inside a block");
         op.insert_at_back(block, ctx);
-        if let Some(span) = self
-            .op_loc
-            .clone()
-            .or_else(|| span_reg.and_then(|reg| self.reg_span(reg)))
-            && let Some(location) = self.locator.locate(&span)
+        if let Some(loc) = self.op_loc.clone().or_else(|| {
+            span_reg
+                .and_then(|reg| self.reg_span(reg))
+                .map(mojito_mir::mir::MirLoc::from)
+        }) && let Some(location) = self.locator.locate(&loc)
         {
             op.deref_mut(ctx).set_loc(location);
         }
