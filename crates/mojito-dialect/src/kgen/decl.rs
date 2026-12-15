@@ -12,6 +12,11 @@
 //!   collector's convention its input's, and a `ref` result the effects'
 //!   `refresult`. A struct member's `where` clauses are the generator's
 //!   function-level body constraints ([`ConstraintOwner::Function`]).
+//!   A declaration passing its result in memory (`byref_result`) returns
+//!   `None` and takes the result as its last input, an implicit one named
+//!   [`BYREF_RESULT`] of convention `byref_result` after any `__error__`,
+//!   as upstream's `out` argument is; Mojito types it by the result
+//!   itself, as it types `__error__` by the error.
 //! - `inlineLevel`, upstream's `InlineLevel` number.
 //!
 //! What has no upstream slot is the `mojito.fn_decl` gap ([`FnDeclAttr`]).
@@ -22,11 +27,14 @@
 //! every parameter, which the function type spells as no keyword-only
 //! argument).
 
+use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
+use mojito_checked::checked::ResultConvention;
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance};
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::param_expr::ParamContext;
@@ -37,8 +45,8 @@ use super::func::{
 };
 use super::ops::Signature;
 use super::pog::{
-    BodyConstraint, ConstraintOwner, PassingKind, PogDefault, VariadicKind, export_arg_default,
-    export_constraint, import_arg_default, import_constraint,
+    BodyConstraint, ConstraintOwner, PassingKind, PogDefault, PogMetadata, VariadicKind,
+    export_arg_default, export_constraint, import_arg_default, import_constraint,
 };
 use super::types::{FuncType, GeneratorType, NoneType};
 use crate::mojito::{FnDeclAttr, OptionalName};
@@ -46,6 +54,26 @@ use crate::types::read;
 
 /// The name of a method signature's receiver input.
 pub const RECEIVER: &str = "self";
+
+/// The name of a signature's `byref_result` input: every declaration that
+/// passes its result in memory is an initializer's, whose `out self`
+/// upstream names so.
+pub const BYREF_RESULT: &str = "self";
+
+/// Whether the generator `signature` signs a function taking a
+/// `byref_result` input, its last.
+pub fn passes_byref_result(ctx: &Context, signature: TypeHandle) -> bool {
+    read::<GeneratorType>(ctx, signature)
+        .and_then(|generator| read::<FuncType>(ctx, generator.body))
+        .is_some_and(|func| {
+            func.metadata.conventions.last() == Some(&PayloadConvention::ByrefResult)
+                && func
+                    .args
+                    .pogs
+                    .last()
+                    .is_some_and(|pog| pog.passing == PassingKind::Implicit)
+        })
+}
 
 /// The signature and the `mojito.fn_decl` gap `declaration` crosses as.
 /// A shape export would not give back is refused by name.
@@ -175,6 +203,20 @@ pub fn import_declaration(
         }
     }
     body.metadata.effects.refresult = declaration.returns_reference;
+    if declaration.byref_result() {
+        let (mut inputs, results) = function_parts(ctx, body.values)?;
+        inputs.extend(results);
+        body.values = FunctionType::get(ctx, inputs, vec![NoneType::get(ctx).into()]).into();
+        body.args.pogs.push(PogMetadata {
+            name: BYREF_RESULT.to_string(),
+            passing: PassingKind::Implicit,
+            variadic: VariadicKind::NotVararg,
+            default: PogDefault::Absent,
+        });
+        body.metadata
+            .conventions
+            .push(PayloadConvention::ByrefResult);
+    }
     let body = FuncType::get(ctx, body.values, body.metadata, body.args).into();
     let generator = import_generator(ctx, &declaration.param_decls, body)?;
     let func_type_generator = if declaration.availability.is_empty() {
@@ -262,6 +304,29 @@ pub fn export_declaration(
         return input_err_noloc!("a declaration's generator is over a `!kgen.func`");
     };
     let returns_reference = std::mem::replace(&mut body.metadata.effects.refresult, false);
+    let byref_result = body.args.pogs.last().is_some_and(|pog| {
+        pog.passing == PassingKind::Implicit
+            && pog.name == BYREF_RESULT
+            && pog.variadic == VariadicKind::NotVararg
+            && pog.default == PogDefault::Absent
+    }) && body.metadata.conventions.last()
+        == Some(&PayloadConvention::ByrefResult);
+    if byref_result {
+        body.args.pogs.pop();
+        body.metadata.conventions.pop();
+        let (mut inputs, results) = function_parts(ctx, body.values)?;
+        let none: TypeHandle = NoneType::get(ctx).into();
+        let (Some(result), [returned]) = (inputs.pop(), results.as_slice()) else {
+            return input_err_noloc!("a `!kgen.func` has one result and an input per pog");
+        };
+        if *returned != none || returns_reference {
+            return input_err_noloc!(
+                "declaration `{}` passing its result in memory returns `None`",
+                signature.symbol
+            );
+        }
+        body.values = FunctionType::get(ctx, inputs, vec![result]).into();
+    }
     let mut defaults = Vec::new();
     let mut variadic_convention = None;
     let mut kw_variadic_convention = None;
@@ -362,6 +427,7 @@ pub fn export_declaration(
         param_decls,
         has_receiver: extra.method,
         receiver_convention,
+        result_convention: ResultConvention::slot_if(byref_result),
         param_conventions: func.conventions,
         ret_ty: func.ret,
         returns_reference,
@@ -398,4 +464,14 @@ fn region_binders(
         return input_err_noloc!("a declaration's region binders are over `kgen.none`");
     }
     export_generator(ctx, params, &generator)
+}
+
+/// The inputs and results of the `builtin.function` a `!kgen.func`'s
+/// `values` is.
+fn function_parts(ctx: &Context, values: TypeHandle) -> Result<(Vec<TypeHandle>, Vec<TypeHandle>)> {
+    let values = values.deref(ctx);
+    let Some(function) = values.downcast_ref::<FunctionType>() else {
+        return input_err_noloc!("a `!kgen.func`'s values are a `builtin.function`");
+    };
+    Ok((function.arg_types(), function.res_types()))
 }

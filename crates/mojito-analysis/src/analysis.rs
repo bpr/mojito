@@ -281,7 +281,7 @@ pub fn elaborate_drops_function(
     mut function: MirFunction,
     declarations: &MirDeclarations,
 ) -> MirFunction {
-    let receiver = initializer_receiver_entry(&function, name, declarations).map(|_| 0);
+    let receiver = initializer_receiver_entry(&function, name, declarations).map(|(slot, _)| slot);
     let signature = declarations.signature(name);
     let pack = signature
         .declaration()

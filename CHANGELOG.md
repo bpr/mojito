@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Returning a named `out` result, or an initializer's `out self` returned
+  as a value, ran the type's move initializer, which the pin does not: the
+  result is now forwarded. A register-passable `__moveinit__` returning its
+  own `out self` called itself without end, exhausting memory on the VM.
+  The VM now traps a call past 100,000 frames as a stack overflow.
+- An initializer bound its `out self` as its receiver, a leading argument
+  upstream does not have: upstream's `out` argument is the function's
+  result. An initializer now declares no receiver and returns the struct,
+  by value when the struct is register-passable and the initializer does
+  not raise, and otherwise through a trailing `byref_result` slot its
+  call's `result` addresses, after the error in the dialects'
+  `!kgen.func`; its body binds `self` after its arguments. MIR text 1.289
+  adds the declaration's `byref_result` and upgrades older artifacts, and
+  the package format moves to 358 (R3178).
 - A call of an initializer returned its `out self` as a value, with each
   backend and the inliner inventing the storage it initializes, so its
   `kgen.call` was one operand short of its callee. From `lower-memory`

@@ -92,22 +92,19 @@ pub(super) fn module_scope_maybe_moved_refill(
     refill.map_or(Ok(()), Err)
 }
 
-/// The entry state of an initializer's `out self` receiver (parameter 0 of a
-/// `Type.__init__`/`__copyinit__`/`__moveinit__`): every declared field
-/// uninitialized. A receiver whose struct declaration is unknown stays wholly
-/// uninitialized, so none of its stores destroys anything.
+/// The slot of an initializer's `out self` (a `Type.__init__`/
+/// `__copyinit__`/`__moveinit__`, [`mojito_mir::mir::out_self_slot`]) and
+/// its entry state: every declared field uninitialized, as upstream's
+/// `InitOutArg` enters with its whole-object bit live. A result whose
+/// struct declaration is unknown stays wholly uninitialized, so none of
+/// its stores destroys anything.
 pub(super) fn initializer_receiver_entry(
     f: &MirFunction,
     name: &str,
     declarations: &MirDeclarations,
-) -> Option<Node> {
-    let is_receiver = f.n_params > 0
-        && f.var_names.first().is_some_and(|var| var == "self")
-        && mojito_symbol::symbol::is_initializer_symbol(name);
-    if !is_receiver {
-        return None;
-    }
-    let fields = match f.var_tys.get(&0).map(Ty::kind) {
+) -> Option<(VarId, Node)> {
+    let slot = mojito_mir::mir::out_self_slot(name, f, declarations)?;
+    let fields = match f.var_tys.get(&slot).map(Ty::kind) {
         Some(struct_ty) if let Some((struct_name, _)) = struct_ty.as_non_simd_struct() => {
             declarations.structure(struct_name).map(|decl| {
                 decl.fields
@@ -118,12 +115,15 @@ pub(super) fn initializer_receiver_entry(
         }
         _ => None,
     };
-    Some(fields.map_or_else(Node::moved, Node::with_uninitialized_fields))
+    Some((
+        slot,
+        fields.map_or_else(Node::moved, Node::with_uninitialized_fields),
+    ))
 }
 
 /// Every variable's state entering `f`: parameters initialized, other slots
-/// not, and an initializer's receiver as `receiver` has it.
-pub(super) fn entry_move_states(f: &MirFunction, receiver: Option<Node>) -> Vec<Node> {
+/// not, and an initializer's `out self` as `receiver` has it.
+pub(super) fn entry_move_states(f: &MirFunction, receiver: Option<(VarId, Node)>) -> Vec<Node> {
     let mut entry: Vec<Node> = (0..f.n_vars)
         .map(|var| {
             if var < f.n_params {
@@ -133,8 +133,10 @@ pub(super) fn entry_move_states(f: &MirFunction, receiver: Option<Node>) -> Vec<
             }
         })
         .collect();
-    if let Some(receiver) = receiver {
-        entry[0] = receiver;
+    if let Some((slot, receiver)) = receiver
+        && let Some(state) = entry.get_mut(slot as usize)
+    {
+        *state = receiver;
     }
     entry
 }

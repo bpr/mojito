@@ -475,9 +475,15 @@ lowered concrete MIR and nothing else, which holds no variable slot and no
 place (`verify::verify_lowered`), each parameter an entry register and
 every memory access a `pop.stack_allocation`, a GEP, a `pop.load`, or a
 `pop.store`, as upstream's IR after `LowerLIT`;
+an initializer's `out self` is its result, as upstream's `out` argument
+is: its declaration takes no receiver and returns the struct, by value
+when the struct declares `RegisterPassable` and the initializer does not
+raise, and otherwise through a trailing `byref_result` slot
+(`FunctionDeclaration::byref_result`, `Signature::result_slot`), its body
+binding `self` after its arguments (`mir::out_self_slot`);
 a direct call of an initializer that keeps its result in memory passes
-the address of a caller-allocated result slot, upstream's `byref_result`
-operand (`MirInstr::Call::result`, `mir::passes_result_slot`), and loads
+the address of a caller-allocated result slot as that last input
+(`MirInstr::Call::result`, `mir::passes_result_slot`), and loads
 the value after it (`mir::pass_result_slots`, which `lower-memory`, the
 `lower_copies_and_moves` callers, and the elaborator's emission run, the
 last promoting a slot back where an instance returns the value, as

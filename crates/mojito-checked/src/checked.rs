@@ -1617,6 +1617,13 @@ pub enum ResultConvention {
     Slot,
 }
 
+impl ResultConvention {
+    /// [`Self::Slot`] for a result passed in memory, else [`Self::Direct`].
+    pub const fn slot_if(in_memory: bool) -> Self {
+        if in_memory { Self::Slot } else { Self::Direct }
+    }
+}
+
 /// The callee a call-shaped op applies, with what the check selected for
 /// it.
 ///

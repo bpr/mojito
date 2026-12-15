@@ -1,4 +1,4 @@
-mojito-mir 1.288
+mojito-mir 1.289
 artifact {
   features: [],
   files: [
@@ -10,7 +10,7 @@ artifact {
   ],
   decls: [
     decl { lowered_name: "Box.__deinit__", param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(deinit), param_conventions: [], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [], availability: [], enclosing: absent, region_binders: [], inline: nodebug, synthesized: true },
-    decl { lowered_name: "Box.__init__", param_names: [v], param_types: [param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [type_param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], has_receiver: true, receiver_convention: present(out), param_conventions: [absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [], inline: nodebug },
+    decl { lowered_name: "Box.__init__", param_names: [v], param_types: [param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [type_param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], trait_param: absent, callable_bound: absent, default: absent, infer_only: false, variadic: false, constraints: [] }], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: struct_type { name: Box, arguments: [type_arg(param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent })] }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [], inline: nodebug, byref_result: true },
     decl { lowered_name: constructor, param_names: [x], param_types: [Int], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: Int, returns_reference: false, raises: false, error_type: absent, ref_params: [false], availability: [], enclosing: absent, region_binders: [] }
   ],
   functions: [
@@ -20,7 +20,7 @@ artifact {
         vars: 0,
         var_names: [],
         params: 2,
-        entry_registers: [%r1, %r2],
+        entry_registers: [%r2, %r1],
         var_types: [],
         register_types: [reg_type { reg: %r0, type: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Box, arguments: [type_arg(param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent })] } } }, reg_type { reg: %r2, type: kgen_pointer { element: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } } }, reg_type { reg: %r3, type: ref { referent: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r4, type: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } }, reg_type { reg: %r5, type: kgen_pointer { element: param { owner: "Box", slot: 0, name: T, bounds: [ImplicitlyCopyable, Deinitable], callable_bound: absent } } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 162, end: 163, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }, reg_loc { reg: %r5, location: absent }],

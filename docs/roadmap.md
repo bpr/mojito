@@ -1439,20 +1439,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1048 Returning a named `out` result runs its move initializer,
-  which the pin does not**
-
-  Problem: `def mk2(out c: C): c = C(7)` prints `move` at `var b = mk2()`,
-  where the pin prints nothing.
-  - `materialize_named_result_return` (`mir/nested.rs`) returns the slot
-    with `var.use move`; upstream initializes the caller's storage in
-    place, so it should be a `forward`.
-  - Check `inline-parametric`'s `Returned::Out` result move the same way.
-  - `return c^` from a local moves once at both.
-  - Found while landing R1017 (2026-10-16).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R732 A `@fieldwise_init` construction stores its `var` arguments
   without the fields' move initializers**
 
@@ -13067,8 +13053,8 @@ follow-ups the landed producer stages filed come last.
     (`ref_argument_types`, `docs/non-goals.md`), which this lifts.
   - Probe: `var`, `deinit`, and `out` stay by value until R3174 types
     them `owned_in_mem`, `deinit_mem`, and `byref_result`; a memory-only
-    initializer's result slot is a `!kgen.pointer` (R3084), and R3178 and
-    R3179 make `out` a result.
+    initializer's result slot is a `!kgen.pointer` (R3084), and R3179
+    makes a function's `out` a result as an initializer's is.
   - Probe: a storage-less nested function's leading capture argument is
     typed `!lit.ref<T, untracked>`, since the declaration has no binder for
     the enclosing place it names.
@@ -13390,32 +13376,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3178 An initializer's `out self` is its leading argument, where
-  upstream's `out` argument is its result**
-
-  Upstream's `out` argument is the function's result: returned as a
-  value when its type is register-passable and the function does not
-  raise, and otherwise a trailing `byref_result` input after `__error__`
-  (`Signatures.cpp:2685-2800`). MIR binds an initializer's `out self` as
-  its receiver, slot 0, so every initializer's `!kgen.func` leads with an
-  input upstream places last or does not have.
-  - Probe: a call of a register-passable initializer that survives
-    inlining (a `@no_inline` `R.__init__` of a `TrivialRegisterPassable`
-    struct) passes no result slot and returns the value, so its
-    `kgen.call` stays one operand short of its declaration: 117 `call`s in
-    32 fixtures (`dialect_census --calls`, 2026-12-14).
-  - Probe: a memory-only initializer's result slot is operand 0 of its
-    call (R3084), where upstream's is the last.
-  - Probe: `MirFunctionDeclaration::has_receiver` with
-    `receiver_convention: Out`, `ParameterBinding::Out`, and the VM's
-    `Operand::Out` are what the receiver form keeps.
-  - Lever: make `out` a result of the declaration: the result type when
-    register-passable, else a trailing `byref_result` input that
-    `mir::passes_result_slot` reads.
-  - Found landing R3084 (2026-12-14).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3179 A function's memory-only result returns as a value, where
   upstream passes a result slot**
 
@@ -13423,14 +13383,16 @@ follow-ups the landed producer stages filed come last.
   result, through a trailing `byref_result` input named `__result__` or
   by the `out` argument (`Signatures.cpp:2741-2790`). MIR's `-> String`,
   a named `out r`, and a raising `-> T` return the value, so only an
-  initializer's call passes a slot (R3084).
+  initializer passes its result in memory (R3084): its declaration's
+  `byref_result`, the trailing slot its call's `result` addresses.
   - Probe: a named `out r` of a function is a body-local slot returned
     by value, and its declaration has no argument for it.
-  - Lever: widen `mir::passes_result_slot` to these declarations, and
-    have `lower-memory` lower the callee's `return v` into an
-    initialization of its result entry.
+  - Lever: set `FunctionDeclaration::byref_result` on these declarations
+    as `lower_struct_member` sets it on an initializer, and have
+    `lower-memory` lower the callee's `return v` into an initialization
+    of its result entry.
   - Found landing R3084 (2026-12-14).
-  - Depends on R3178: the slot is the trailing input R3178 places.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3180 A witness or indirect call of an initializer returns its
@@ -13448,8 +13410,8 @@ follow-ups the landed producer stages filed come last.
     `constructor_call`, `crates/mojito-vm/src/machine/load.rs`), and
     Pliron's converting-constructor default argument (`entry_alloca` in
     `crates/mojito-pliron/src/lower/calls.rs`).
-  - Probe: compile-time evaluation refuses an argument bound to an
-    `out self` (`crates/mojito-vm/src/machine/comptime.rs`).
+  - Probe: compile-time evaluation refuses an argument bound to a
+    `byref_result` (`crates/mojito-vm/src/machine/comptime.rs`).
   - Lever: give `call.param` and `call.indirect` the `result` operand,
     and pass it from `mir::pass_result_slots` as a direct call's.
   - Found landing R3084 (2026-12-14).
@@ -13476,8 +13438,7 @@ follow-ups the landed producer stages filed come last.
     the declaration it binds) and `receiver` (the spelled receiver of a
     static call on a generic struct) are what such a typed callee holds
     (`docs/notes/hlcf-dialect.md` §Gaps).
-  - Depends on R3178: a register-passable initializer's call is one
-    operand short until then.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3088 An indirect call binds a generic callable's parameters

@@ -60,6 +60,7 @@ pub fn unused_arguments(
     (0..function.n_params)
         .filter(|&slot| {
             slot < signature.slot_count()
+                && signature.result_slot() != Some(slot)
                 && !signature.is_deinit(slot)
                 && !signature.param_ty(slot, function).is_some_and(|ty| {
                     mentions(&ty, &|ty| {
@@ -187,7 +188,7 @@ pub fn without_removed_arguments(
                 declaration.kw_variadic = None;
                 declaration.kw_variadic_convention = None;
             }
-            SlotParameter::Position(_) => {}
+            SlotParameter::Position(_) | SlotParameter::Result => {}
         }
     }
     for &position in positions.iter().rev() {
@@ -247,7 +248,7 @@ pub fn removed_argument_operands(
                 SlotParameter::Position(position) => LayoutSlot::Regular(position),
                 SlotParameter::Variadic => LayoutSlot::Variadic,
                 SlotParameter::KwVariadic => LayoutSlot::KwVariadic,
-                SlotParameter::Receiver => return None,
+                SlotParameter::Receiver | SlotParameter::Result => return None,
             };
             layout.position(slot).filter(|&at| at < positional)
         })
@@ -575,11 +576,7 @@ fn reducible(name: &str, function: &MirFunction, declaration: &MirFunctionDeclar
                     && table_member(method).is_none()
             }))
         && !declaration.returns_reference
-        && usize::from(declaration.has_receiver)
-            + declaration.param_names.len()
-            + usize::from(declaration.variadic.is_some())
-            + usize::from(declaration.kw_variadic.is_some())
-            == function.n_params
+        && Signature::of(Some(declaration)).slot_count() == function.n_params
         && !declaration
             .param_types
             .iter()
@@ -1514,6 +1511,7 @@ mod tests {
             param_conventions: vec![None, None],
             ret_ty: Ty::int(),
             returns_reference: false,
+            result_convention: mojito_checked::checked::ResultConvention::Direct,
             raises: false,
             error_ty: None,
             ref_params: vec![false, false],

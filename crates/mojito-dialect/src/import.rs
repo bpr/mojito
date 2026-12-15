@@ -1761,14 +1761,14 @@ fn import_call(
                 spread: import_spread(*spread)?,
                 param_args,
             };
-            let (operands, types, results) = body.call_values(
-                ctx,
-                result.as_slice(),
-                args,
-                raises.as_ref(),
-                &registers,
-                Some(*dest),
-            )?;
+            let (mut operands, types, results) =
+                body.call_values(ctx, &[], args, raises.as_ref(), &registers, Some(*dest))?;
+            // The result slot follows the error slot, before the
+            // compile-time registers, as upstream's `out` argument follows
+            // `__error__`.
+            if let Some(slot) = result {
+                operands.insert(operands.len() - registers.len(), body.operand(*slot)?);
+            }
             let op = CallOp::new(ctx, callee, gap, operands, types).get_operation();
             (op, results)
         }

@@ -58,10 +58,10 @@
               const { dest: %r1, value: int_literal(100) },
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r4] },
-              kgen.struct.gep { dest: %r7, container: %r6, index: 0 },
+              kgen.struct.gep { dest: %r7, container: %r5, index: 0 },
               pop.load { dest: %r0, pointer: %r7 },
               binary { op: add, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
-              kgen.struct.gep { dest: %r8, container: %r5, index: 0 },
+              kgen.struct.gep { dest: %r8, container: %r6, index: 0 },
               pop.store { value: %r3, pointer: %r8 }
             ],
             terminator: return { value: absent }

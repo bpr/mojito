@@ -36,7 +36,6 @@ use super::{
     FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirOp,
     MirPlace, Reg, UseMode, VarId, addressed_operand, fresh_register, instruction_regions_mut,
 };
-use mojito_ast::ast::ArgConvention;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 use std::collections::{HashMap, HashSet};
 
@@ -478,8 +477,7 @@ fn constructor_argument(
     applied: bool,
 ) -> Option<ConstructorArgument> {
     let declaration = declarations(symbol)?;
-    let initializer = declaration.has_receiver
-        && declaration.receiver_convention == Some(ArgConvention::Out)
+    let initializer = super::returns_out_self(symbol, declaration)
         && !declaration.raises
         && declaration.variadic.is_none()
         && declaration.kw_variadic.is_none();

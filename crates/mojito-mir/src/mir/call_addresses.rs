@@ -69,23 +69,12 @@ pub fn passes_receiver(declaration: &MirFunctionDeclaration) -> bool {
 /// Upstream's signature makes an `out` result a trailing `byref_result`
 /// input, whose address the call passes, unless the result's type is
 /// register-passable and the function does not raise
-/// (`Signatures.cpp`, `TypeConvention::MemoryOnly`). MIR holds an
-/// initializer's `out self` as its body's slot 0, which the call binds
-/// ([`ParameterBinding::Out`]), and so passes the address for an
-/// initializer of a struct that does not declare itself register-passable
-/// for every instance ([`MirDeclarations::declares_register_passable`]),
-/// or of any struct when it raises. Every other function returns its
-/// result as the call's value.
+/// (`Signatures.cpp`, `TypeConvention::MemoryOnly`): the declaration's
+/// [`MirFunctionDeclaration::byref_result`], its body's last parameter
+/// slot. Every other function returns its result as the call's value.
 #[must_use]
-pub fn passes_result_slot(
-    declaration: &MirFunctionDeclaration,
-    declarations: &MirDeclarations,
-) -> bool {
-    declaration.has_receiver
-        && declaration.receiver_convention == Some(ArgConvention::Out)
-        && (declaration.raises
-            || mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
-                .is_some_and(|(owner, _)| !declarations.declares_register_passable(owner)))
+pub const fn passes_result_slot(declaration: &MirFunctionDeclaration) -> bool {
+    declaration.byref_result()
 }
 
 /// Whether `symbol` names an initializer, the only callee a call may pass
@@ -216,9 +205,11 @@ pub fn by_address_parameter(
 
 /// How a call binds a function's parameter.
 ///
-/// As upstream's argument conventions bind it: to a copy of the operand's value, to the
-/// caller's storage its operand addresses, or, for an initializer's
-/// `out self`, to fresh storage, which the call returns.
+/// As upstream's argument conventions bind it: to a copy of the operand's
+/// value, to the caller's storage its operand addresses, or, for the
+/// trailing `byref_result` ([`MirFunctionDeclaration::byref_result`]), to
+/// the storage the call's result initializes, which the call passes as its
+/// `result`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParameterBinding {
     Value,
@@ -226,26 +217,26 @@ pub enum ParameterBinding {
     Out,
 }
 
-/// Whether the function `name` is an initializer, whose receiver is its
+/// Whether the function `name` is an initializer, whose result is its
 /// `out self`.
 ///
 /// It is an initializer symbol
 /// ([`mojito_symbol::symbol::is_initializer_symbol`]) whose declaration,
-/// when there is one, declares a receiver. A `def` nested in an
-/// initializer shares its symbol's prefix but declares none.
+/// when there is one, declares no receiver
+/// ([`crate::mir::returns_out_self`]).
 #[must_use]
 pub fn is_initializer(name: &str, declarations: &MirDeclarations) -> bool {
     mojito_symbol::symbol::is_initializer_symbol(name)
         && declarations
             .function(name)
-            .is_none_or(|declaration| declaration.has_receiver)
+            .is_none_or(|declaration| crate::mir::returns_out_self(name, declaration))
 }
 
 /// How a call binds each parameter of `function`, named `name`.
 ///
-/// See [`ParameterBinding`]: an initializer's receiver is its `out self`, a
-/// parameter [`address_parameters`] or its reference mask names is the
-/// caller's storage, and any other is the operand's value.
+/// See [`ParameterBinding`]: the `byref_result` slot is the call's result
+/// slot, a parameter [`address_parameters`] or its reference mask names is
+/// the caller's storage, and any other is the operand's value.
 #[must_use]
 pub fn parameter_bindings(
     name: &str,
@@ -254,10 +245,10 @@ pub fn parameter_bindings(
 ) -> Vec<ParameterBinding> {
     let signature = declarations.signature(name);
     let by_address = address_parameters(function, signature, declarations);
-    let out_self = is_initializer(name, declarations);
+    let result = signature.result_slot();
     (0..function.n_params)
         .map(|slot| {
-            if slot == 0 && out_self {
+            if Some(slot) == result {
                 ParameterBinding::Out
             } else if signature.is_ref(slot) || by_address.get(slot).copied().unwrap_or(false) {
                 ParameterBinding::Address

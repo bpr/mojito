@@ -350,6 +350,7 @@ mod tests {
             param_conventions: vec![Some(ArgConvention::Mut), None],
             ret_ty: Ty::none(),
             returns_reference: false,
+            result_convention: mojito_checked::checked::ResultConvention::Direct,
             raises: false,
             error_ty: None,
             ref_params: vec![true, false],

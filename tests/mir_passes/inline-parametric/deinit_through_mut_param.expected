@@ -35,18 +35,18 @@
         vars: 0,
         var_names: [],
         params: 2,
-        entry_registers: [%r1, %r2],
+        entry_registers: [%r1, %r3],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r2, type: Int }, reg_type { reg: %r3, type: kgen_pointer { element: Int } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r4, type: kgen_pointer { element: Int } }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 126, end: 127, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r3, name: v },
-              pop.stack_alloc.lifetime.start { values: [%r3] },
-              pop.store { value: %r2, pointer: %r3 },
-              pop.load { dest: %r0, pointer: %r3 },
-              kgen.struct.gep { dest: %r4, container: %r1, index: 0 },
+              pop.stack_allocation { dest: %r2, name: v },
+              pop.stack_alloc.lifetime.start { values: [%r2] },
+              pop.store { value: %r1, pointer: %r2 },
+              pop.load { dest: %r0, pointer: %r2 },
+              kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
               pop.store { value: %r0, pointer: %r4 }
             ],
             terminator: return { value: absent }
@@ -80,19 +80,19 @@
         vars: 0,
         var_names: [],
         params: 2,
-        entry_registers: [%r7, %r8],
+        entry_registers: [%r7, %r9],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Inner, arguments: [] } }, reg_type { reg: %r2, type: struct_type { name: Inner, arguments: [] } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: struct_type { name: Inner, arguments: [] } }, reg_type { reg: %r5, type: struct_type { name: Inner, arguments: [] } }, reg_type { reg: %r7, type: kgen_pointer { element: struct_type { name: Pair, arguments: [] } } }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: kgen_pointer { element: Int } }, reg_type { reg: %r10, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r11, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r12, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r13, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r14, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r15, type: None }, reg_type { reg: %r16, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r17, type: None }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Inner, arguments: [] } }, reg_type { reg: %r2, type: struct_type { name: Inner, arguments: [] } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: struct_type { name: Inner, arguments: [] } }, reg_type { reg: %r5, type: struct_type { name: Inner, arguments: [] } }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: Pair, arguments: [] } } }, reg_type { reg: %r10, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r11, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r12, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r13, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r14, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r15, type: None }, reg_type { reg: %r16, type: kgen_pointer { element: struct_type { name: Inner, arguments: [] } } }, reg_type { reg: %r17, type: None }],
         locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 301, end: 302, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 295, end: 303, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 295, end: 303, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 327, end: 328, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 321, end: 329, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 321, end: 329, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: present(loc { file: file0, start: 295, end: 303, origin: absent }) }, reg_loc { reg: %r15, location: present(loc { file: file0, start: 295, end: 303, origin: absent }) }, reg_loc { reg: %r16, location: present(loc { file: file0, start: 321, end: 329, origin: absent }) }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 321, end: 329, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
-              pop.stack_allocation { dest: %r9, name: v },
-              pop.stack_alloc.lifetime.start { values: [%r9] },
-              pop.store { value: %r8, pointer: %r9 },
+              pop.stack_allocation { dest: %r8, name: v },
+              pop.stack_alloc.lifetime.start { values: [%r8] },
+              pop.store { value: %r7, pointer: %r8 },
               pop.stack_allocation { dest: %r10 },
               pop.stack_allocation { dest: %r11 },
-              pop.load { dest: %r0, pointer: %r9 },
+              pop.load { dest: %r0, pointer: %r8 },
               pop.stack_allocation { dest: %r14 },
               pop.stack_alloc.lifetime.start { values: [%r14] },
               call { dest: %r15, func: "Inner.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r14 },
@@ -102,9 +102,9 @@
               pop.store { value: %r1, pointer: %r10 },
               pop.load { dest: %r2, pointer: %r10 },
               pop.stack_alloc.lifetime.end { values: [%r10] },
-              kgen.struct.gep { dest: %r12, container: %r7, index: 0 },
+              kgen.struct.gep { dest: %r12, container: %r9, index: 0 },
               pop.store { value: %r2, pointer: %r12 },
-              pop.load { dest: %r3, pointer: %r9 },
+              pop.load { dest: %r3, pointer: %r8 },
               pop.stack_allocation { dest: %r16 },
               pop.stack_alloc.lifetime.start { values: [%r16] },
               call { dest: %r17, func: "Inner.__init__", raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r16 },
@@ -114,7 +114,7 @@
               pop.store { value: %r4, pointer: %r11 },
               pop.load { dest: %r5, pointer: %r11 },
               pop.stack_alloc.lifetime.end { values: [%r11] },
-              kgen.struct.gep { dest: %r13, container: %r7, index: 1 },
+              kgen.struct.gep { dest: %r13, container: %r9, index: 1 },
               pop.store { value: %r5, pointer: %r13 }
             ],
             terminator: return { value: absent }

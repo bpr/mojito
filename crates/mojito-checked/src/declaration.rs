@@ -4,7 +4,7 @@
 //! its bodies, a backend consumes, and a package records once per
 //! declaration.
 
-use crate::checked::{CheckedConst, ExplicitDestroyInfo, StructConformance};
+use crate::checked::{CheckedConst, ExplicitDestroyInfo, ResultConvention, StructConformance};
 use mojito_ast::ast::{ArgConvention, CONTEXTUAL_SENTINEL, Decorator, ExprKind};
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_common::error::TypeError;
@@ -746,6 +746,16 @@ pub struct FunctionDeclaration {
     /// an owned value. The selected call carries the instantiated origin and
     /// mutability; this declaration fact verifies the ABI family.
     pub returns_reference: bool,
+    /// How the result is passed: [`ResultConvention::Slot`] when it is in
+    /// memory, upstream's `hasMemoryOnlyResult`, a trailing `byref_result`
+    /// input after every argument, the body's last parameter slot
+    /// ([`SlotParameter::Result`]), which the result initializes and a
+    /// lowered call passes the address of. Otherwise the function returns
+    /// `ret_ty` as its value. An initializer's `out self` is its result,
+    /// `ret_ty` its struct: in memory when the struct is not
+    /// register-passable or the initializer raises.
+    #[serde(default)]
+    pub result_convention: ResultConvention,
     /// Checked raising contract and its declared error type.
     pub raises: bool,
     pub error_ty: Option<Ty>,
@@ -811,6 +821,7 @@ impl FunctionDeclaration {
             param_conventions: vec![None; count],
             ret_ty,
             returns_reference: false,
+            result_convention: ResultConvention::Direct,
             raises: false,
             error_ty: None,
             ref_params: vec![false; count],
@@ -898,7 +909,7 @@ impl FunctionDeclaration {
         let reference = match self.slot_parameter(slot) {
             SlotParameter::Receiver => self.receiver_ref.as_ref(),
             SlotParameter::Position(position) => self.ref_argument(position),
-            SlotParameter::Variadic | SlotParameter::KwVariadic => None,
+            SlotParameter::Variadic | SlotParameter::KwVariadic | SlotParameter::Result => None,
         };
         reference.map(|reference| reference.mutability.clone())
     }
@@ -934,15 +945,25 @@ impl FunctionDeclaration {
             .collect()
     }
 
+    /// Whether the result is passed in memory, through a trailing
+    /// `byref_result` input ([`Self::result_convention`]).
+    pub const fn byref_result(&self) -> bool {
+        matches!(self.result_convention, ResultConvention::Slot)
+    }
+
     /// The parameter a body slot of the function binds, in the layout the
     /// call binding builds: the receiver first, then the regular
     /// parameters with the positional collector at `variadic_index` among
-    /// them and the keyword collector after both.
+    /// them and the keyword collector after both, then a `byref_result`
+    /// ([`Self::byref_result`]).
     pub fn slot_parameter(&self, slot: usize) -> SlotParameter {
         let Some(index) = slot.checked_sub(usize::from(self.has_receiver)) else {
             return SlotParameter::Receiver;
         };
         let layout = self.call_layout();
+        if self.byref_result() && index == layout.len() {
+            return SlotParameter::Result;
+        }
         match layout.slot(index) {
             Some(LayoutSlot::KwVariadic) => SlotParameter::KwVariadic,
             Some(LayoutSlot::Variadic) => SlotParameter::Variadic,
@@ -999,6 +1020,9 @@ pub enum SlotParameter {
     Variadic,
     /// The keyword collector, `**kwargs`.
     KwVariadic,
+    /// The `byref_result` input the result initializes
+    /// ([`FunctionDeclaration::byref_result`]).
+    Result,
 }
 
 /// How a callable asks to be inlined, as upstream's function op records the

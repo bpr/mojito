@@ -196,7 +196,7 @@ impl ResultSlots<'_> {
         let passes = self
             .declarations
             .function(&func.0)
-            .is_some_and(|declaration| passes_result_slot(declaration, self.declarations));
+            .is_some_and(passes_result_slot);
         match (passes, *result) {
             (true, None) => self.pass_slot(block, at),
             (false, Some(slot)) => self.return_value(block, at, slot),
@@ -931,7 +931,8 @@ impl Lowering<'_> {
 
     /// `var.use`: a load of the slot, its address for a borrow the
     /// register holds as a reference, or a call of the `__copyinit__` or
-    /// `__moveinit__` the use names, binding `out self` and the slot.
+    /// `__moveinit__` the use names, binding the slot, its `out self` the
+    /// call's result.
     fn lower_use_var(
         &mut self,
         dest: Reg,
@@ -943,8 +944,13 @@ impl Lowering<'_> {
         let address = self.address(var)?;
         if let Some(constructor) = constructor {
             let source = match self.bindings.get(constructor.as_str()).map(Vec::as_slice) {
-                Some([ParameterBinding::Out, ParameterBinding::Address]) => address,
-                Some([ParameterBinding::Out, ParameterBinding::Value]) => {
+                Some(
+                    [ParameterBinding::Address]
+                    | [ParameterBinding::Address, ParameterBinding::Out],
+                ) => address,
+                Some(
+                    [ParameterBinding::Value] | [ParameterBinding::Value, ParameterBinding::Out],
+                ) => {
                     let storage = self
                         .storage_ty(var)
                         .ok_or_else(|| format!(" of the untyped slot ${var}"))?;

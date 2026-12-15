@@ -195,7 +195,7 @@ fn count_ops(ctx: &Context, op: Ptr<Operation>) -> usize {
 mod tests {
     use super::*;
     use mojito_ast::ast::ArgConvention;
-    use mojito_checked::checked::CheckedConst;
+    use mojito_checked::checked::{CheckedConst, ResultConvention};
     use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
     use mojito_common::literal::IntLiteral;
     use mojito_common::token::SourceSpan;
@@ -226,6 +226,7 @@ mod tests {
             param_conventions: vec![None; count],
             ret_ty: Ty::int(),
             returns_reference: false,
+            result_convention: ResultConvention::Direct,
             raises: false,
             error_ty: None,
             ref_params: vec![false; count],

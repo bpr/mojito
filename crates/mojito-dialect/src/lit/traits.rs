@@ -376,6 +376,7 @@ pub(crate) fn requirement_declaration(requirement: &TraitRequirement) -> Functio
         param_conventions: requirement.param_conventions.clone(),
         ret_ty: requirement.return_type.clone(),
         returns_reference: false,
+        result_convention: mojito_checked::checked::ResultConvention::Direct,
         raises: false,
         error_ty: None,
         ref_params: Vec::new(),

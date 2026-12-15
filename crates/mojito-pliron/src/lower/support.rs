@@ -8,9 +8,9 @@ use mojito_types::types::{SimdDtype, SimdWidth, TyKind};
 /// Emit the body of an `invoke` thunk (see [`ModuleShared::ensure_thunk`]):
 /// load the capture arguments out of the environment record, forward
 /// the out-pointer and every user argument unchanged, call the lifted
-/// target directly, and return its result. An initializer's `out self`
-/// receiver is the thunk's out-pointer, or storage the thunk reads its
-/// scalar result back from ([`ThunkReceiver`]).
+/// target directly, and return its result. A target's `byref_result`, its
+/// last parameter, is the thunk's out-pointer, or storage the thunk reads
+/// its scalar result back from ([`ThunkReceiver`]).
 pub fn emit_thunk_body(
     ctx: &mut Context,
     func: FuncOp,
@@ -63,12 +63,13 @@ pub fn emit_thunk_body(
             Some(alloca.get_result(ctx))
         }
     };
-    operands.extend(storage);
+    let forwarded = target.params.len() - usize::from(receiver != ThunkReceiver::Forwarded);
     let mut remaining = target
         .params
         .iter()
         .enumerate()
-        .skip(captures + usize::from(receiver != ThunkReceiver::Forwarded))
+        .take(forwarded)
+        .skip(captures)
         .filter(|(index, param)| {
             param.has_slot(target.ref_params.get(*index).copied().unwrap_or(false))
         })
@@ -77,6 +78,7 @@ pub fn emit_thunk_body(
         operands.push(argument(ctx, &mut next_argument));
         remaining -= 1;
     }
+    operands.extend(storage);
     let callee: Identifier = target
         .mangled
         .as_str()
@@ -102,29 +104,28 @@ pub fn emit_thunk_body(
     ret.get_operation().insert_at_back(entry, ctx);
 }
 
-/// What an `invoke` thunk passes as its target's first parameter: the
-/// first forwarded argument, or, for a function value of an initializer,
-/// the `out self` receiver its result is, as upstream's `__init__` returns
-/// the struct it initializes.
+/// What an `invoke` thunk passes as its target's last parameter: the last
+/// forwarded argument, or, for a target whose result is a `byref_result`
+/// input, the storage the function value's result is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ThunkReceiver {
-    /// Not an initializer: every parameter forwards unchanged.
+    /// No `byref_result`: every parameter forwards unchanged.
     Forwarded,
-    /// An aggregate receiver: the thunk's sret out-pointer.
+    /// An aggregate result: the thunk's sret out-pointer.
     OutPointer,
-    /// A receiver held as a scalar: storage the thunk returns the value of.
+    /// A result held as a scalar: storage the thunk returns the value of.
     Scalar(ScalarTy),
 }
 
 impl ThunkReceiver {
-    /// The receiver a function value of `target`, closing over `captures`
-    /// places, passes. A zero-sized receiver passes nothing, so it
+    /// The result storage a function value of `target`, closing over
+    /// `captures` places, passes. A zero-sized result passes nothing, so it
     /// forwards.
     pub fn of(target: &FnSignature, captures: usize) -> Self {
-        if !target.out_receiver || captures > 0 {
+        if !target.byref_result || captures > 0 {
             return Self::Forwarded;
         }
-        match target.params.first() {
+        match target.params.last() {
             Some(LowerTy::Aggregate { .. }) => Self::OutPointer,
             Some(LowerTy::Scalar(scalar)) => Self::Scalar(*scalar),
             _ => Self::Forwarded,

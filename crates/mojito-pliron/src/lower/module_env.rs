@@ -194,8 +194,14 @@ impl ModuleShared {
             param_handles.push(ptr_ty);
         }
         param_handles.push(ptr_ty);
-        let forwarded = captures + usize::from(receiver != ThunkReceiver::Forwarded);
-        for (index, param) in target.params.iter().enumerate().skip(forwarded) {
+        let forwarded = target.params.len() - usize::from(receiver != ThunkReceiver::Forwarded);
+        for (index, param) in target
+            .params
+            .iter()
+            .enumerate()
+            .take(forwarded)
+            .skip(captures)
+        {
             let by_reference = target.ref_params.get(index).copied().unwrap_or(false);
             match param {
                 _ if by_reference => param_handles.push(ptr_ty),
@@ -336,20 +342,16 @@ pub fn declare_function(
                     && bindings.get(slot) == Some(&mojito_mir::mir::ParameterBinding::Address))
         })
         .collect();
-    // An `out self` receiver held as a scalar (a `SIMD`) is the caller's
-    // result storage, as an aggregate one is: its writes reach the caller.
-    let out_receiver = mojito_symbol::symbol::lifecycle_constructor(name).is_some()
-        && declaration.is_some_and(|declaration| {
-            declaration.has_receiver && declaration.receiver_convention == Some(ArgConvention::Out)
-        });
+    // A `byref_result` held as a scalar is the caller's result storage, as
+    // an aggregate one is: its writes reach the caller.
+    let result_slot = signature.result_slot();
     for (index, ty) in param_types.iter().enumerate() {
         let lowered = lower_ty(name, ty, layout, declarations, None)?;
-        if index == 0
-            && out_receiver
+        if result_slot == Some(index)
             && matches!(lowered, LowerTy::Scalar(_))
-            && let Some(receiver) = ref_params.first_mut()
+            && let Some(result) = ref_params.get_mut(index)
         {
-            *receiver = true;
+            *result = true;
         }
         let by_reference = ref_params.get(index).copied().unwrap_or(false);
         match &lowered {
@@ -392,7 +394,7 @@ pub fn declare_function(
                 .collect(),
             ref_params,
             deinit_receiver: signature.is_deinit(0),
-            out_receiver,
+            byref_result: result_slot.is_some(),
             result_form: if signature.returns_reference() {
                 ResultForm::Reference
             } else {

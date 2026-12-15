@@ -2345,9 +2345,7 @@ impl Site {
                 let (mut args, kwargs) = record.split_operands(args)?;
                 let mut spread = *spread;
                 let mut receiver_type = None;
-                if declaration.has_receiver
-                    && declaration.receiver_convention != Some(ArgConvention::Out)
-                {
+                if declaration.has_receiver {
                     if args.is_empty() || spread == Some(0) {
                         return None;
                     }

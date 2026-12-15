@@ -196,6 +196,11 @@ impl Decoder {
                 crate::mir::upgrade_initializer_witnesses(function, &declarations);
             }
         }
+        // Schema 1.289 makes an initializer's `out self` its result; an
+        // older initializer binds it as its receiver, slot 0.
+        if self.minor < 289 {
+            crate::mir::upgrade_initializer_results(&mut functions, &mut declarations);
+        }
         if self.diagnostics.is_empty() {
             Ok((
                 MirProgram {
@@ -825,6 +830,14 @@ impl Decoder {
                     })
                     .collect()
             });
+        // Schema 1.289 marks a result passed in memory; an older artifact
+        // passes an initializer's `out self` as its receiver, which
+        // [`crate::mir::upgrade_initializer_results`] makes its result.
+        let byref_result = self
+            .field(fields, "byref_result")
+            .ok()
+            .and_then(|value| self.boolean(value))
+            .unwrap_or_default();
         // Schema 1.70 marks a function the compiler synthesized.
         let provenance = if self
             .field(fields, "synthesized")
@@ -886,6 +899,7 @@ impl Decoder {
                 "region_binders",
                 "inline",
                 "synthesized",
+                "byref_result",
             ]
             .into_iter()
             // Before 1.287 a declaration records where its keyword collector
@@ -963,6 +977,7 @@ impl Decoder {
             param_conventions,
             ret_ty,
             returns_reference,
+            result_convention: mojito_checked::checked::ResultConvention::slot_if(byref_result),
             raises,
             error_ty,
             ref_params,

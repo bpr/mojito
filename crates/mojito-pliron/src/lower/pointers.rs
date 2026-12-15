@@ -325,7 +325,7 @@ impl FnLowering<'_> {
     }
 
     /// Run the compiled copy or move constructor `constructor` a copy or
-    /// move names, `(out self, source)`, from `src` into `dst`.
+    /// move names, `(source) -> Self`, from `src` into `dst`.
     pub(super) fn emit_constructor_call(
         &mut self,
         ctx: &mut Context,
@@ -345,16 +345,12 @@ impl FnLowering<'_> {
                 span,
             ));
         }
-        let callee: Identifier = signature
-            .mangled
-            .as_str()
-            .try_into()
-            .expect("mangled names are identifier-safe");
-        let func_ty = signature.func_ty;
+        let source_param = signature.params.first().cloned();
+        let source_by_ref = signature.ref_params.first().copied().unwrap_or(false);
         // The constructor's slots are generic `ptr`s: a source or
         // destination in another address space goes through generic
         // storage, a byte copy either side of the call.
-        let staged = match signature.params.get(1) {
+        let staged = match &source_param {
             Some(LowerTy::Aggregate { ty, layout }) => Some((ty.clone(), *layout)),
             _ => None,
         };
@@ -373,30 +369,71 @@ impl FnLowering<'_> {
         };
         let dst_stage = stage(self, ctx, dst);
         let call_dst = dst_stage.as_ref().map_or(dst, |(storage, _, _)| *storage);
-        let source = match (signature.params.get(1), signature.ref_params.get(1)) {
-            (Some(LowerTy::Scalar(scalar)), by_ref) if !by_ref.copied().unwrap_or(false) => {
+        let source = match source_param {
+            Some(LowerTy::Scalar(scalar)) if !source_by_ref => {
                 let handle = scalar.handle(ctx);
                 let load = LoadOp::new(ctx, src, handle);
                 self.append(ctx, load.get_operation(), Some(span));
                 load.get_result(ctx)
             }
+            // A by-value zero-sized source keeps no physical argument, as
+            // the signature lowers it.
+            Some(LowerTy::ZeroSized) if !source_by_ref => {
+                self.emit_initializer_into(ctx, constructor, call_dst, Vec::new(), span)?;
+                if let Some((storage, ty, layout)) = dst_stage {
+                    self.copy_value(ctx, dst, storage, &ty, layout, span);
+                }
+                return Ok(());
+            }
             _ => src,
         };
-        // A by-value zero-sized slot (an empty struct's `out self` or
-        // source) keeps no physical argument, as the signature lowers it.
-        let operands = [call_dst, source]
-            .into_iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                signature.ref_params.get(*index).copied().unwrap_or(false)
-                    || !matches!(signature.params.get(*index), Some(LowerTy::ZeroSized))
-            })
-            .map(|(_, operand)| operand)
-            .collect();
-        let call = CallOp::new(ctx, CallOpCallable::Direct(callee), func_ty, operands);
-        self.append(ctx, call.get_operation(), Some(span));
+        self.emit_initializer_into(ctx, constructor, call_dst, vec![source], span)?;
         if let Some((storage, ty, layout)) = dst_stage {
             self.copy_value(ctx, dst, storage, &ty, layout, span);
+        }
+        Ok(())
+    }
+
+    /// Call the compiled initializer `name` with the physical `operands` of
+    /// its arguments, initializing the storage `dst` addresses: its
+    /// `byref_result` input when it passes its result in memory, else the
+    /// sret out-pointer of an aggregate result or the store of a scalar
+    /// one, as upstream's `__init__` returns a register-passable value.
+    pub(super) fn emit_initializer_into(
+        &mut self,
+        ctx: &mut Context,
+        name: &str,
+        dst: Value,
+        mut operands: Vec<Value>,
+        span: Reg,
+    ) -> Result<(), PlironError> {
+        let Some(signature) = self.signatures.get(name) else {
+            return Err(self.unsupported_reg(format!("initializer `{name}` is not compiled"), span));
+        };
+        if signature.outcome.is_some() {
+            return Err(self.unsupported_reg(format!("raising initializer `{name}`"), span));
+        }
+        let callee: Identifier = signature
+            .mangled
+            .as_str()
+            .try_into()
+            .expect("mangled names are identifier-safe");
+        let func_ty = signature.func_ty;
+        let returns_value = signature.returns_value;
+        if signature.byref_result {
+            let index = signature.params.len() - 1;
+            let by_ref = signature.ref_params.get(index).copied().unwrap_or(false);
+            if signature.params[index].has_slot(by_ref) {
+                operands.push(dst);
+            }
+        } else if signature.sret.is_some() {
+            operands.insert(0, dst);
+        }
+        let call = CallOp::new(ctx, CallOpCallable::Direct(callee), func_ty, operands);
+        self.append(ctx, call.get_operation(), Some(span));
+        if returns_value {
+            let store = StoreOp::new(ctx, call.get_result(ctx), dst);
+            self.append(ctx, store.get_operation(), Some(span));
         }
         Ok(())
     }

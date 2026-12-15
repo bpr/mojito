@@ -33,10 +33,18 @@ pub(super) struct FunctionLowering<'a> {
     pub(super) ret_ty: Ty,
     pub(super) raises: bool,
     pub(super) error_ty: Option<Ty>,
+    /// The `out` argument the function's result is: a declared `out`
+    /// parameter, or an initializer's `out self`. Its slot follows the
+    /// parameters.
     pub(super) named_result: Option<&'a str>,
-    /// Whether the result is the `out self` receiver of an initializer,
-    /// which a `return value` initializes.
+    /// Whether the result is the `out self` of an initializer, which a
+    /// `return value` initializes.
     pub(super) receiver_result: bool,
+    /// How the named result is passed: [`ResultConvention::Slot`] for the
+    /// trailing `byref_result` parameter
+    /// ([`MirFunctionDeclaration::byref_result`]); otherwise every exit
+    /// returns its value.
+    pub(super) result_convention: ResultConvention,
     /// The body's statement nodes, which HIR lowers and nested discovery
     /// walks.
     pub(super) statements: &'a [CheckedStmtId],
@@ -72,11 +80,13 @@ pub(super) fn lower_fn_nested(
         error_ty,
         named_result,
         receiver_result,
+        result_convention,
         statements,
         returned,
         overloads,
         callables,
     } = request;
+    let byref_result = result_convention == ResultConvention::Slot;
     let starts = LoweredFrom::at(out, declarations);
     let closures = ClosureLowering::default();
     let children = analyze_root_children(checked, statements, returned);
@@ -120,15 +130,15 @@ pub(super) fn lower_fn_nested(
     }
     thunks.inherit_callables(&registry);
     thunks.lower(checked, overloads, out, declarations, invariant_errors);
-    f.n_params = param_types.len();
+    f.n_params = param_types.len() + usize::from(byref_result && named_result.is_some());
     for (slot, ty) in param_types.into_iter().enumerate() {
         f.var_tys.entry(slot as VarId).or_insert(ty);
     }
-    if let Some(result) = named_result {
-        materialize_named_result_return(&mut f, result);
-    }
     if receiver_result {
         initialize_receiver_returns(&mut f);
+    }
+    if let Some(result) = named_result.filter(|_| !byref_result) {
+        materialize_named_result_return(&mut f, result);
     }
     out.push((name.to_string(), f));
 
@@ -1591,6 +1601,7 @@ fn lower_nested_node(
         .collect(),
         ret_ty: return_ty,
         returns_reference: effect.returns_reference,
+        result_convention: ResultConvention::Direct,
         raises: effect.raises,
         error_ty: effect.error,
         ref_params: std::iter::repeat_n(storage.is_none(), capture_count)
@@ -1794,7 +1805,9 @@ fn capture_slots(
 
 /// Return the named `out` result at every exit that returns nothing else:
 /// the result is transferred to the caller, so no destructor runs on it
-/// here. The exits are the function's own blocks' and those of the region
+/// here, and it is forwarded, running no move initializer, as upstream's
+/// result slot is the result: a `__moveinit__` returning its `out self`
+/// calls no `__moveinit__`. The exits are the function's own blocks' and those of the region
 /// ops among them, never a `try` part's.
 fn materialize_named_result_return(function: &mut MirFunction, result: &str) {
     let slot = function
@@ -1808,16 +1821,16 @@ fn materialize_named_result_return(function: &mut MirFunction, result: &str) {
 }
 
 /// Make each `return value` exit of an initializer store the value into
-/// its `out self` receiver and return nothing, as `self = value; return`
-/// does: upstream's `return` in an initializer stores into the result
-/// slot. The exits are the function's own blocks' and those of the region
-/// ops among them, never a `try` part's.
+/// its `out self` and return nothing, as `self = value; return` does:
+/// upstream's `return` in an initializer stores into the result. The exits
+/// are the function's own blocks' and those of the region ops among them,
+/// never a `try` part's.
 fn initialize_receiver_returns(function: &mut MirFunction) {
     let receiver = function
         .var_names
         .iter()
         .position(|name| name == "self")
-        .expect("an initializer's receiver leads its variables") as VarId;
+        .expect("an initializer's `out self` follows its parameters") as VarId;
     initialize_receiver_exits(&mut function.body, receiver);
 }
 
@@ -1858,7 +1871,7 @@ fn materialize_named_result_exits(block: &mut MirBlock, slot: VarId, n_regs: &mu
             MirInstr::UseVar {
                 dest: register,
                 var: slot,
-                mode: UseMode::Move,
+                mode: UseMode::Forward,
                 constructor: None,
             }
             .into(),

@@ -1075,7 +1075,8 @@ fn caller_scope<'d>(declarations: &'d MirDeclarations, caller: &str) -> Vec<&'d 
 /// admitting callees by `admission`; `None` when `ty` is no application
 /// of it. The struct is the one `callee`'s receiver parameter names, or
 /// `template` when the callee takes no receiver: the clone of a method
-/// that removed it, whose call spells the receiver's type.
+/// that removed it, whose call spells the receiver's type, or an
+/// initializer, whose `out self` result names it.
 ///
 /// After elaboration a callee is an instance, its owner's binders already
 /// bound, as upstream's `AutomaticInline` and mandatory inliner meet only

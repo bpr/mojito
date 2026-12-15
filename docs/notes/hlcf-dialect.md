@@ -435,8 +435,7 @@ MIR form.
 | A numbered loop label | no label on a source loop | 555 loops, 574 `break`s, 565 `continue`s | R3080 |
 | `lit.error_return` without its flag | `lit.error_return %true` | 666 in 211 | R3081 |
 | A requirement's `lit.fn` without `throws` or `defaultedTraitFn` | both | 6 raising and about 48 defaulted requirements | R3083 |
-| A call one operand short (a register-passable initializer's `out self`) | no input: the result returned | 117 calls in 32 | R3178 |
-| A callee typed by its declaration | by its instantiation | 69,757 calls in 1,860 unlike it | R3085, after R3178 |
+| A callee typed by its declaration | by its instantiation | 69,757 calls in 1,860 unlike it | R3085 |
 | Element types alike once origins erase | identity after `LowerLIT` | 26,041 `pop.store`s and 1,218 `pop.load`s | R3094 |
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
 | Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
@@ -548,8 +547,7 @@ generators hold more (§Module and functions):
   call of a declared method `kgen.call` of its symbol; `kgen.call_param`
   keeps the receiver's write and convention and the requirement's
   `__next__` adapter in `mojito_call_param`; `mojito.call`'s receiver type and
-  spread position; a register-passable initializer's `out self` kept as
-  its leading input, where upstream returns the value (R3178); a
+  spread position; a
   `kgen.call` callee typed
   by its declaration rather than its instantiation (R3085);
   `mojito.call_indirect`'s binding of a generic callable, which upstream
@@ -1030,11 +1028,11 @@ keeps more than upstream's slots.
 
 | Upstream slot | Mojito payload | From `FuncTy` |
 |---|---|---|
-| `FunctionType values` | `builtin.function` | the inputs in call order (`FuncTy::call_layout`: regular arguments, the positional collector at `keyword_only`, the keyword collector), then the implicit `__error__` input for a typed `raises`; one result, `ret` |
+| `FunctionType values` | `builtin.function` | the inputs in call order (`FuncTy::call_layout`: regular arguments, the positional collector at `keyword_only`, the keyword collector), then the implicit `__error__` input for a typed `raises`, then a declaration's implicit `byref_result` input; one result, `ret`, `None` for a `byref_result` declaration |
 | `FnMetadataAttr` `argConventions` | `PayloadConvention` per input | `conventions`: unspelled as `Unspelled` (R3174), a collector's as `Unspelled` too, `var` as `owned_in_mem`, `deinit` as `deinit_mem`, `out` as `byref_result`; `byref_error` for `__error__` |
 | `FnMetadataAttr` `fnEffects` | `FnEffects { throws, refresult }` | `raises`; whether `ref_return` is set |
 | `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `environment` as the captures; Mojito halves `ref_args`, `ref_result` (R3171), and `transfers` (R610) |
-| `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__`; `pos_vararg`/`kw_vararg` on the collectors; default `Elided` where `required` is false, and an unnamed collector (R3176) |
+| `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__` and a declaration's `byref_result` (named `self`); `pos_vararg`/`kw_vararg` on the collectors; default `Elided` where `required` is false, and an unnamed collector (R3176) |
 
 **`GenericFunc` and `Generator` are
 `!kgen.generator<inputParamTypes, body, paramListAttrs>`.** A
@@ -1158,7 +1156,10 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   op names are identifiers). Its signature is upstream's: a
   `!kgen.generator` of `param_decls` over the `!kgen.func` of its
   arguments, a method's receiver the first input `self:
-  kgen.param<Self>`, each `ref` argument its `!lit.ref<T, o>` type (a
+  kgen.param<Self>`, an initializer's `out self` its result (the
+  `!kgen.func`'s one result when register-passable, else a last implicit
+  `byref_result` input named `self` and typed by the struct, the result
+  `None`, R3178), each `ref` argument its `!lit.ref<T, o>` type (a
   `ref` receiver's `!lit.ref<kgen.param<Self>, o>`, R3069), from which
   MIR reads whether the argument writes and its handle's mutability, each
   default its pog's, each collector's convention
@@ -1373,7 +1374,9 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
 - **Operands**, in order: the callee value of `kgen.call_indirect` or
   the receiver of `kgen.call_param` and `mojito.call_method`; the arguments; the error slot's
   address when the call raises, where upstream passes the callee's
-  `__error__`. A call's compile-time arguments are attributes alone, as
+  `__error__`; and the result slot's address when a `kgen.call` returns
+  `None` from a callee taking a `byref_result` input, where upstream
+  passes the callee's `out` argument. A call's compile-time arguments are attributes alone, as
   `kgen.call`'s are: each call op refuses a `param_args` entry that holds
   a run-time register (`verify_attribute_arguments`).
 - **Results.** The raise flag first when the call raises, then the
@@ -1478,6 +1481,10 @@ callee's declared signature, 117 `call`s in 32 fixtures were one operand
 short, each a register-passable initializer's (R3178); 69,757 passed
 other operands and 7,680 identical ones, and 10,703 results were unlike
 it (R3085).
+
+On 2026-12-15, after R3178 made an initializer's `out self` its result,
+no `call` of a sampled initializer fixture was one operand short of its
+callee's declared signature, and the sample round-tripped whole.
 
 `tests/dialect_test.rs` round-trips two fixtures' calls through
 `Compiler`.

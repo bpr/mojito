@@ -1768,8 +1768,7 @@ fn verify_result_slot(
     errors: &mut Vec<String>,
 ) {
     let prefix = cx.prefix;
-    let passes = declaration
-        .is_some_and(|declaration| crate::mir::passes_result_slot(declaration, cx.declarations));
+    let passes = declaration.is_some_and(crate::mir::passes_result_slot);
     let lowered = cx.function.is_lowered_only();
     match result {
         Some(_) if !passes => errors.push(format!(

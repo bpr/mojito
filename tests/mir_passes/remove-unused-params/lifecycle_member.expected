@@ -98,9 +98,9 @@
         blocks: [
           bb0 {
             instructions: [
-              kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
+              kgen.struct.gep { dest: %r4, container: %r2, index: 0 },
               pop.load { dest: %r0, pointer: %r4 },
-              kgen.struct.gep { dest: %r5, container: %r2, index: 0 },
+              kgen.struct.gep { dest: %r5, container: %r3, index: 0 },
               pop.store { value: %r0, pointer: %r5 }
             ],
             terminator: return { value: absent }
@@ -121,9 +121,9 @@
         blocks: [
           bb0 {
             instructions: [
-              kgen.struct.gep { dest: %r4, container: %r3, index: 0 },
+              kgen.struct.gep { dest: %r4, container: %r2, index: 0 },
               pop.load { dest: %r0, pointer: %r4 },
-              kgen.struct.gep { dest: %r5, container: %r2, index: 0 },
+              kgen.struct.gep { dest: %r5, container: %r3, index: 0 },
               pop.store { value: %r0, pointer: %r5 }
             ],
             terminator: return { value: absent }

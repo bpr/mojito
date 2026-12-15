@@ -1559,7 +1559,10 @@ fn method_projection_differs(
             "availability",
             same_bytes(&sig.availability, &declaration.availability),
         ),
-        ("receiver", sig.has_self == declaration.has_receiver),
+        (
+            "receiver",
+            sig.has_self == (declaration.has_receiver || out_self_result(method, declaration)),
+        ),
         (
             "parameter types",
             same_bytes(&sig.params, &declaration.value_types()),
@@ -1599,16 +1602,49 @@ fn method_projection_differs(
             "conventions",
             sig.conventions == declaration.param_conventions,
         ),
-        ("return", same_bytes(&sig.ret, &declaration.ret_ty)),
+        (
+            "return",
+            same_bytes(&sig.ret, &checked_result(method, declaration)),
+        ),
         ("raises", sig.raises == declaration.raises),
         ("error", same_bytes(&sig.error, &declaration.error_ty)),
         (
             "receiver convention",
-            sig.self_convention == declaration.receiver_convention,
+            sig.self_convention == checked_receiver_convention(method, declaration),
         ),
     ]
     .into_iter()
     .find_map(|(fact, same)| (!same).then_some(fact))
+}
+
+/// Whether the lowered `declaration` of `method` is an initializer whose
+/// `out self` is its result, as upstream's signature makes an `out`
+/// argument its result: it declares no receiver, and returns its struct.
+fn out_self_result(method: &str, declaration: &FunctionDeclaration) -> bool {
+    mojito_symbol::symbol::is_initializer_member(method) && !declaration.has_receiver
+}
+
+/// The result the check gives `method`, whose lowered declaration is
+/// `declaration`: an initializer's is `None`, its `out self` the receiver.
+fn checked_result(method: &str, declaration: &FunctionDeclaration) -> Ty {
+    if out_self_result(method, declaration) {
+        Ty::none()
+    } else {
+        declaration.ret_ty.clone()
+    }
+}
+
+/// The receiver convention the check gives `method`, whose lowered
+/// declaration is `declaration`: an initializer's is its `out self`'s.
+fn checked_receiver_convention(
+    method: &str,
+    declaration: &FunctionDeclaration,
+) -> Option<ArgConvention> {
+    if out_self_result(method, declaration) {
+        Some(ArgConvention::Out)
+    } else {
+        declaration.receiver_convention
+    }
 }
 
 /// Whether a signature's default and its lowered declaration's hold the
@@ -1709,7 +1745,7 @@ impl MethodResidue {
                 .unwrap_or_default()
                 .to_vec(),
             availability: declaration.availability.clone(),
-            has_self: declaration.has_receiver,
+            has_self: declaration.has_receiver || out_self_result(method, declaration),
             params: declaration.value_types(),
             names: declaration.param_names.clone(),
             required: declaration.required.clone(),
@@ -1726,10 +1762,10 @@ impl MethodResidue {
             positional_only: declaration.positional_only,
             keyword_only: declaration.keyword_only,
             conventions: declaration.param_conventions.clone(),
-            ret: declaration.ret_ty.clone(),
+            ret: checked_result(method, declaration),
             raises: declaration.raises,
             error: declaration.error_ty.clone(),
-            self_convention: declaration.receiver_convention,
+            self_convention: checked_receiver_convention(method, declaration),
             refined_self: self.refined_self,
             custom_self: self.custom_self,
             self_ref: self.self_ref,
@@ -2062,6 +2098,7 @@ mod tests {
             param_conventions: Vec::new(),
             ret_ty: Ty::none(),
             returns_reference: false,
+            result_convention: mojito_checked::checked::ResultConvention::Direct,
             raises: false,
             error_ty: None,
             ref_params: Vec::new(),

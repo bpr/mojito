@@ -14,7 +14,7 @@ use pliron::printable::Printable;
 use pliron::r#type::Typed;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_checked::checked::CheckedResultAdapter;
+use mojito_checked::checked::{CheckedResultAdapter, ResultConvention};
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCaptureAccess, MirFunction, MirInstr, MirParamArg, MirProgram,
@@ -67,6 +67,7 @@ pub fn declaration(name: &str, params: &[Ty], ret: Ty) -> FunctionDeclaration {
         param_conventions: vec![None; count],
         ret_ty: ret,
         returns_reference: false,
+        result_convention: ResultConvention::Direct,
         raises: false,
         error_ty: None,
         ref_params: vec![false; count],

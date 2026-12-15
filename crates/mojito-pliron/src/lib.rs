@@ -1175,6 +1175,7 @@ mod tests {
             receiver: None,
             instantiated_args: Vec::new(),
             spread: None,
+            result: None,
         };
         let program = MirProgram {
             functions: vec![

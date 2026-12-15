@@ -19,10 +19,10 @@ pub(super) fn refine_receiver_drops(
     name: &str,
     declarations: &MirDeclarations,
 ) {
-    let Some(receiver) = initializer_receiver_entry(f, name, declarations) else {
+    let Some((slot, receiver)) = initializer_receiver_entry(f, name, declarations) else {
         return;
     };
-    let fields = match f.var_tys.get(&0).map(Ty::kind) {
+    let fields = match f.var_tys.get(&slot).map(Ty::kind) {
         Some(struct_ty) if let Some((struct_name, _)) = struct_ty.as_non_simd_struct() => {
             declarations
                 .structure(struct_name)
@@ -30,18 +30,18 @@ pub(super) fn refine_receiver_drops(
         }
         _ => Vec::new(),
     };
-    let root_ty = f.var_tys.get(&0).cloned();
+    let root_ty = f.var_tys.get(&slot).cloned();
     let mut ends: HashMap<*const MirInstr, Vec<MirInstr>> = HashMap::new();
     let observed = observe_move_states(
         f,
         declarations.signature(name),
         declarations,
-        entry_move_states(f, Some(receiver)),
+        entry_move_states(f, Some((slot, receiver))),
         &mut |state, instr| {
-            if matches!(instr, MirInstr::DropVar { var: 0, .. }) {
+            if matches!(instr, MirInstr::DropVar { var, .. } if *var == slot) {
                 ends.insert(
                     std::ptr::from_ref(instr),
-                    receiver_end(&state[0], &fields, root_ty.as_ref()),
+                    receiver_end(slot, &state[slot as usize], &fields, root_ty.as_ref()),
                 );
             }
         },
@@ -49,16 +49,21 @@ pub(super) fn refine_receiver_drops(
     if observed.is_err() {
         ends.clear();
     }
-    rewrite_blocks(&mut f.body, &ends);
+    rewrite_blocks(&mut f.body, slot, &ends);
 }
 
-/// What ends a receiver in state `node`: itself whole, when every field is
+/// What ends the receiver `slot` in state `node`: itself whole, when every field is
 /// initialized; otherwise a `DropPlace` of each field it holds on every
 /// path whose type needs one, in declaration order.
-fn receiver_end(node: &Node, fields: &[(String, Ty)], root_ty: Option<&Ty>) -> Vec<MirInstr> {
+fn receiver_end(
+    slot: VarId,
+    node: &Node,
+    fields: &[(String, Ty)],
+    root_ty: Option<&Ty>,
+) -> Vec<MirInstr> {
     if node.whole().0 == Own::Owned {
         return vec![MirInstr::DropVar {
-            var: 0,
+            var: slot,
             destructor: None,
         }];
     }
@@ -68,7 +73,7 @@ fn receiver_end(node: &Node, fields: &[(String, Ty)], root_ty: Option<&Ty>) -> V
             field_needs_drop(ty) && node.read(&[Key::Field(field.clone())]).0 == Own::Owned
         })
         .map(|(field, ty)| {
-            let mut place = MirPlace::root(0, root_ty.cloned());
+            let mut place = MirPlace::root(slot, root_ty.cloned());
             place.project(Proj::Field(field.clone()), ty.clone());
             MirInstr::DropPlace {
                 place,
@@ -78,15 +83,20 @@ fn receiver_end(node: &Node, fields: &[(String, Ty)], root_ty: Option<&Ty>) -> V
         .collect()
 }
 
-/// Replace each receiver drop in `ends` by its end, recursing into every
-/// region op's regions. A drop is looked up while it is still in place,
-/// before its block is rebuilt; a drop no state reached ends nothing.
-fn rewrite_blocks(block: &mut MirBlock, ends: &HashMap<*const MirInstr, Vec<MirInstr>>) {
+/// Replace each drop of the receiver `slot` in `ends` by its end,
+/// recursing into every region op's regions. A drop is looked up while it
+/// is still in place, before its block is rebuilt; a drop no state reached
+/// ends nothing.
+fn rewrite_blocks(
+    block: &mut MirBlock,
+    slot: VarId,
+    ends: &HashMap<*const MirInstr, Vec<MirInstr>>,
+) {
     let replaced: Vec<Option<Vec<MirInstr>>> = block
         .instrs
         .iter()
         .map(|instr| {
-            matches!(&**instr, MirInstr::DropVar { var: 0, .. }).then(|| {
+            matches!(&**instr, MirInstr::DropVar { var, .. } if *var == slot).then(|| {
                 ends.get(&std::ptr::from_ref(instr))
                     .cloned()
                     .unwrap_or_default()
@@ -95,7 +105,7 @@ fn rewrite_blocks(block: &mut MirBlock, ends: &HashMap<*const MirInstr, Vec<MirI
         .collect();
     for instr in &mut block.instrs {
         for region in instruction_regions_mut(instr) {
-            rewrite_blocks(region, ends);
+            rewrite_blocks(region, slot, ends);
         }
     }
     let instrs = std::mem::take(&mut block.instrs);

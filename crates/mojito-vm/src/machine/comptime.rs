@@ -84,7 +84,7 @@ impl VmBackend {
         let function = &mir.functions[index].1;
         let signature = mir.declarations.signature(name);
         let bindings = loaded.bindings(index);
-        let out = usize::from(bindings.first() == Some(&Binding::Out));
+        let out = usize::from(bindings.last() == Some(&Binding::Out));
         if args.len() + out != bindings.len() {
             return Err(RuntimeError::ArityMismatch {
                 name: name.to_string(),
@@ -93,11 +93,7 @@ impl VmBackend {
             });
         }
         let mut bound = Vec::with_capacity(bindings.len());
-        if out == 1 {
-            bound.push(Bound::Out);
-        }
         for (slot, arg) in args.iter().enumerate() {
-            let slot = slot + out;
             let ty = signature.param_ty(slot, function).ok_or_else(|| {
                 RuntimeError::Unsupported(format!("vm: the untyped parameter {slot} of `{name}`"))
             })?;
@@ -106,11 +102,13 @@ impl VmBackend {
             if signature.is_ref(slot) && !matches!(arg, CtValue::StoreToMem(_)) {
                 return Err(RuntimeError::Unsupported(format!(
                     "compile-time application of '{name}' passes a value to its reference \
-                     parameter {}",
-                    slot - out
+                     parameter {slot}"
                 )));
             }
             bound.push(self.thaw(cx, loaded, arg, &ty, bindings[slot])?);
+        }
+        if out == 1 {
+            bound.push(Bound::Out);
         }
         self.fuel = Some(fuel);
         self.attribute = None;
@@ -120,9 +118,11 @@ impl VmBackend {
         if let Some(value) = self.attribute.take() {
             return Ok((value, remaining));
         }
-        // An initializer's result is the `out self` it constructs.
+        // A result passed in memory is the storage the call binds.
         let ty = if out == 1 {
-            signature.param_ty(0, function)
+            signature
+                .declaration()
+                .map(|declaration| declaration.ret_ty.clone())
         } else {
             signature.declaration().map(|_| signature.ret_ty())
         }
@@ -299,7 +299,7 @@ impl VmBackend {
             (Binding::Address, arg) => (arg, ty),
             (Binding::Out, _) => {
                 return Err(RuntimeError::Unsupported(
-                    "vm: an argument bound to an `out self`".to_string(),
+                    "vm: an argument bound to a `byref_result`".to_string(),
                 ));
             }
         };

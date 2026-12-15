@@ -89,7 +89,7 @@ use super::{
     record_lowered_callees, reduced_generator, references_and_returns, result_of,
     retype_reference_results, scoped_declaration, splice_region, structured_back_edges,
 };
-use mojito_ast::ast::{ArgConvention, PrefixOp};
+use mojito_ast::ast::PrefixOp;
 use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::InlineLevel;
 use mojito_mir::mir::verify::{accessible_as, erased_instance_of};
@@ -336,16 +336,16 @@ fn inline_direct_call(
     };
     // The call passes its operands as the generator takes them, which an
     // instance may take otherwise (an `Int` for a `T` read by address).
-    // A result slot the call passes binds the `out self` as the caller's
-    // storage, as any by-address operand binds its parameter.
+    // A result slot the call passes binds the trailing `byref_result` as
+    // the caller's storage, as any by-address operand binds its parameter.
     let mut bindings = parameter_bindings(name, generator, declarations);
-    let args: Vec<Reg> = match result {
-        Some(slot) if bindings.first() == Some(&ParameterBinding::Out) => {
-            bindings[0] = ParameterBinding::Address;
-            std::iter::once(slot).chain(args).collect()
+    let args: Vec<Reg> = match (result, bindings.last_mut()) {
+        (Some(slot), Some(binding)) if *binding == ParameterBinding::Out => {
+            *binding = ParameterBinding::Address;
+            args.into_iter().chain(std::iter::once(slot)).collect()
         }
-        Some(_) => return None,
-        None => args,
+        (Some(_), _) => return None,
+        (None, _) => args,
     };
     let result_ty = result
         .is_none()
@@ -360,7 +360,7 @@ fn inline_direct_call(
     );
     let callee = callee.as_ref();
     let bound = entry_bindings(function, callee, &bindings, &args)?;
-    if bindings.first() == Some(&ParameterBinding::Out) && result_ty.is_none() {
+    if bindings.last() == Some(&ParameterBinding::Out) && result_ty.is_none() {
         return None;
     }
     let call_span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
@@ -981,14 +981,22 @@ fn instance<'c, 'd>(
         })
     } else if mojito_symbol::symbol::is_initializer_symbol(name) {
         Some(
-            (declaration.receiver_convention == Some(ArgConvention::Out))
+            mojito_mir::mir::returns_out_self(name, declaration)
                 .then_some(result_ty)
                 .flatten()?,
         )
     } else {
         None
     };
-    let template = spelled.and_then(|(_, parts)| parts.map(|(template, _)| template));
+    // An initializer takes no receiver: its owner is the struct its
+    // `out self` result declares.
+    let template = match spelled {
+        Some((_, parts)) => parts.map(|(template, _)| template),
+        None if !passes_receiver(full) && mojito_mir::mir::returns_out_self(name, declaration) => {
+            nominal_parts(&declaration.ret_ty).map(|(template, _)| template)
+        }
+        None => None,
+    };
     let owner = match owner_ty
         .map(|ty| owner_instance(admission, caller, (generator, template), ty, declarations))
     {

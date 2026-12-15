@@ -208,6 +208,12 @@ impl VmBackend {
         continuation: Option<Continuation>,
     ) -> Result<Frame, RuntimeError> {
         self.burn()?;
+        if self.frames.len() >= MAX_CALL_DEPTH {
+            return Err(RuntimeError::Abort(format!(
+                "stack overflow: calling `{}` past {MAX_CALL_DEPTH} frames",
+                mir.functions[index].0
+            )));
+        }
         let (name, function) = &mir.functions[index];
         let loaded_function = &loaded.functions[index];
         if args.len() != function.n_params {
@@ -778,7 +784,7 @@ impl VmBackend {
             RuntimeError::NotCallable("a function value addressing no function".to_string())
         })?;
         let bindings = loaded.bindings(index);
-        let out = usize::from(bindings.first() == Some(&Binding::Out));
+        let out = usize::from(bindings.last() == Some(&Binding::Out));
         let captured = bindings
             .len()
             .checked_sub(out + operands.len())
@@ -788,10 +794,7 @@ impl VmBackend {
                 got: operands.len(),
             })?;
         let mut args = Vec::with_capacity(bindings.len());
-        if out == 1 {
-            args.push(Bound::Out);
-        }
-        for (at, binding) in bindings[out..out + captured].iter().enumerate() {
+        for (at, binding) in bindings[..captured].iter().enumerate() {
             let address = u64::from_le_bytes(
                 self.memory
                     .read_init(env + 8 * at as u64, 8)?
@@ -803,13 +806,16 @@ impl VmBackend {
                 _ => Bound::Bytes(Held::init(address.to_le_bytes().to_vec())),
             });
         }
-        for (operand, binding) in operands.iter().zip(&bindings[out + captured..]) {
+        for (operand, binding) in operands.iter().zip(&bindings[captured..]) {
             args.push(match binding {
                 Binding::Address if operand.address => {
                     Bound::Address(access::address_in(&frame.registers, operand.slot)?)
                 }
                 _ => Bound::Bytes(frame.registers.held(operand.slot)),
             });
+        }
+        if out == 1 {
+            args.push(Bound::Out);
         }
         Ok((index, args))
     }
@@ -888,6 +894,11 @@ impl VmBackend {
         (index < self.functions).then_some(index)
     }
 }
+
+/// The deepest call stack the VM runs: a call past it traps as a native
+/// stack overflow does, rather than growing the heap the frames live in
+/// without bound.
+const MAX_CALL_DEPTH: usize = 100_000;
 
 /// What a call binds a parameter slot to: an operand's bytes, the storage
 /// an address operand designates, or fresh `out self` storage.

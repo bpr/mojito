@@ -1197,6 +1197,7 @@ pub(super) mod tests {
                 param_conventions: Vec::new(),
                 ret_ty: Ty::none(),
                 returns_reference: false,
+                result_convention: mojito_checked::checked::ResultConvention::Direct,
                 raises: false,
                 error_ty: None,
                 ref_params: Vec::new(),

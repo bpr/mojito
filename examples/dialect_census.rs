@@ -3196,9 +3196,9 @@ fn count_call_facts(census: &mut Census, program: &MirProgram) {
                     result,
                     ..
                 } => {
-                    // A result slot is the operand the callee's `out self`
-                    // input takes, first.
-                    let args: Vec<Reg> = result.iter().chain(args).copied().collect();
+                    // A result slot is the operand the callee's
+                    // `byref_result` input takes, last.
+                    let args: Vec<Reg> = args.iter().chain(result).copied().collect();
                     let own = declarations
                         .functions
                         .iter()
@@ -3235,8 +3235,12 @@ fn count_call_facts(census: &mut Census, program: &MirProgram) {
                         census.add("call_facts", "call: signature refused");
                         continue;
                     };
-                    if declaration.error_ty.is_some() {
-                        inputs.pop();
+                    if declaration.error_ty.is_some()
+                        && let Some(at) = inputs
+                            .len()
+                            .checked_sub(1 + usize::from(declaration.byref_result()))
+                    {
+                        inputs.remove(at);
                     }
                     if inputs.len() == args.len() + 1 {
                         census.add("call_facts", "call: one operand short of its signature");

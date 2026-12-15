@@ -1,6 +1,6 @@
 use mojito::SourceSpan;
 use mojito::ast::{ArgConvention, Dtype};
-use mojito::checked::CheckedConst;
+use mojito::checked::{CheckedConst, ResultConvention};
 use mojito::literal::{FloatLiteral, IntLiteral};
 use mojito::mir::{
     self, Const, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
@@ -233,6 +233,7 @@ fn metadata_program() -> MirProgram {
                 param_conventions: vec![None, Some(ArgConvention::Imm)],
                 ret_ty: Ty::int(),
                 returns_reference: false,
+                result_convention: ResultConvention::Direct,
                 raises: false,
                 error_ty: None,
                 ref_params: vec![false, false],

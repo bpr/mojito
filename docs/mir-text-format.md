@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.288
+# Mojito Textual MIR Format, Version 1.289
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.288 is implemented end to end for inspection and loading: canonical
+Version 1.289 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.288
+mojito-mir 1.289
 ```
 
-The writer emits 1.288. The reader accepts 1.0 through 1.288; *Schema 1.0*
+The writer emits 1.289. The reader accepts 1.0 through 1.289; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1678,6 +1678,22 @@ accessor once the argument fill has placed its operands
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
 
+Schema 1.289 makes an initializer's `out self` its result, as upstream's
+`out` argument is (Signatures.cpp): its declaration has no receiver
+(`has_receiver: false`, no `receiver_convention`) and its `return_type`
+is the type it initializes. A declaration may end with `byref_result:
+true` after `synthesized`, written only when true: the result passes in
+memory, through its last slot, past the keyword collector, which a
+lowered call's `result` operand addresses
+(`FunctionDeclaration::byref_result`, upstream's `hasMemoryOnlyResult`).
+An initializer passes its result so when its struct does not declare
+`RegisterPassable` or it raises, and otherwise returns the value. Its body
+binds `self` to the slot after its arguments: the trailing parameter of a
+`byref_result` one, whose exits return nothing, and else a local the
+exits return. The reader upgrades an older artifact's initializer
+declarations and bodies to this form (`mir::upgrade_initializer_results`).
+The package format moves to `mojito-package 358` (R3178).
+
 Schema 1.288 adds a `call`'s `result: %rN`, written last and only when
 present: the address of the storage the call passes as its callee's
 `byref_result` argument, upstream's result slot (Signatures.cpp). From
@@ -3014,6 +3030,13 @@ other receiver. Whether an argument writes through its caller's place (a
 `mut`, `var`, or `deinit` one, or a `ref` whose type is statically
 mutable) and the mutability a `ref` argument's handle has are read off
 these types (`FunctionDeclaration::writes`, `handle_mutability`).
+
+A declaration may end with `byref_result: true` after `synthesized`
+(schema 1.289): its result passes in memory, through its last input, the
+slot after the keyword collector, which a lowered call's `result`
+operand addresses; its `return_type` is that slot's type, and its body
+returns nothing. The writer omits the field for a result returned as a
+value.
 
 A declaration may end with `synthesized: true` after `inline` (schema
 1.70): the compiler synthesized the function for a struct that declares

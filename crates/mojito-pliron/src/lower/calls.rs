@@ -34,132 +34,15 @@ impl FnLowering<'_> {
         let params = self.signatures[name].params.clone();
         let owned = self.signatures[name].owned_params.clone();
         let by_reference = self.signatures[name].ref_params.clone();
-        // A direct call to a compiled `__init__` (the checker's specialized
-        // constructor symbols and their mono instances) binds its `out
-        // self` receiver to the result slot the call passes, or else to
-        // result storage it allocates, whose value is the destination, and
-        // binds the remaining arguments past the receiver — the
-        // struct-name constructor path's exact contract.
-        let result_ty = |lowering: &Self| match result {
-            Some(slot) => lowering
-                .func
-                .reg_types
-                .get(&slot.0)
-                .and_then(|ty| ty.kind().address_parts())
-                .map(|(element, _)| element.clone()),
-            None => lowering.func.reg_types.get(&dest.0).cloned(),
-        };
-        if mojito_mir::mir::is_initializer(name, self.mir_declarations)
-            && !params.is_empty()
-            && let Some(struct_ty) = result_ty(self)
-            && (struct_ty.kind().is_non_simd_struct()
-                || struct_ty.is_simd()
-                || matches!(struct_ty.kind(), TyKind::KgenSimd { .. }))
-        {
-            // A receiver held as a scalar (a one-lane `SIMD`) is read back
-            // from that storage.
-            let (layout, scalar) = match lower_ty(
-                self.name,
-                &struct_ty,
-                &self.layout,
-                self.mir_declarations,
-                self.reg_span(dest),
-            )? {
-                LowerTy::Aggregate { layout, .. } => (layout, None),
-                // An empty register-passable receiver has no `out self`
-                // slot, as upstream's `R::__init__()` takes none: the call
-                // binds the remaining arguments, and its result erases.
-                LowerTy::ZeroSized => {
-                    let lowered = self.bind_call_slots(
-                        ctx,
-                        dest,
-                        name,
-                        &params[1..],
-                        owned.get(1..).unwrap_or_default(),
-                        by_reference.get(1..).unwrap_or_default(),
-                        args,
-                    )?;
-                    self.emit_bound_call(ctx, dest, name, lowered)?;
-                    self.erased.insert(dest.0);
-                    return Ok(());
-                }
-                LowerTy::Scalar(scalar) if by_reference.first().copied().unwrap_or(false) => {
-                    let layout = self.layout.layout_of(&struct_ty).map_err(|error| {
-                        self.unsupported_reg(
-                            format!("constructor result `{struct_ty}` ({error})"),
-                            dest,
-                        )
-                    })?;
-                    (layout, Some(scalar))
-                }
-                LowerTy::Scalar(_) => {
-                    return Err(
-                        self.unsupported_reg(format!("constructor result `{struct_ty}`"), dest)
-                    );
-                }
-            };
-            let storage = match result {
-                Some(slot) => self.reg_value(ctx, slot, ScalarTy::PTR)?,
-                None => self.entry_alloca(ctx, layout.size, layout.align),
-            };
-            let rest = &params[1..];
-            let rest_owned = if owned.len() > 1 { &owned[1..] } else { &[] };
-            let rest_by_reference = if by_reference.len() > 1 {
-                &by_reference[1..]
-            } else {
-                &[]
-            };
-            let mut lowered = vec![storage];
-            // A variadic callee always binds through the slot matcher: an
-            // argument count that happens to equal the physical parameter
-            // count (arity one against the single pack slot) must still
-            // build pack storage, never pass the argument as the pack.
-            if args.len() == rest.len()
-                && !rest_by_reference.iter().any(|&by_ref| by_ref)
-                && !self.variadic_callee(name)
-            {
-                for (i, (arg, expected)) in args.iter().zip(rest).enumerate() {
-                    // A zero-sized argument (the `NoneType` of the `@implicit`
-                    // `Optional.__init__(out self, value: NoneType)`) has no
-                    // physical operand: the compiled signature erased its slot.
-                    if !expected.has_slot(false) {
-                        continue;
-                    }
-                    let owned = rest_owned.get(i).copied().unwrap_or(false);
-                    lowered.push(self.call_operand_value(ctx, *arg, expected, owned, dest)?);
-                }
-            } else {
-                lowered.extend(self.bind_call_slots(
-                    ctx,
-                    dest,
-                    name,
-                    rest,
-                    rest_owned,
-                    rest_by_reference,
-                    args,
-                )?);
-            }
-            self.emit_bound_call(ctx, dest, name, lowered)?;
-            // A result slot the call passes holds the value, which the
-            // caller loads; the call's own result is its `None`.
-            if result.is_some() {
-                self.erased.insert(dest.0);
-                return Ok(());
-            }
-            if let Some(scalar) = scalar {
-                let handle = scalar.handle(ctx);
-                let load = LoadOp::new(ctx, storage, handle);
-                return self.define(ctx, dest, load.get_operation(), load.get_result(ctx));
-            }
-            // `__init__` returns nothing; the constructed value is the
-            // storage its `out self` wrote through.
-            self.erased.remove(&dest.0);
-            self.reg_values.insert(dest.0, storage);
-            return Ok(());
-        }
-        let lowered_args = if args.len() == params.len() && !self.variadic_callee(name) {
+        // A callee whose result is a `byref_result` input takes the storage
+        // the call's `result` slot addresses as its last operand, after the
+        // arguments, as upstream's call passes it.
+        let byref_result = self.signatures[name].byref_result;
+        let value_count = params.len() - usize::from(byref_result);
+        let value_params = &params[..value_count];
+        let mut lowered_args = if args.len() == value_params.len() && !self.variadic_callee(name) {
             let mut lowered = Vec::with_capacity(args.len());
-            for (i, (arg, expected)) in args.iter().zip(&params).enumerate() {
+            for (i, (arg, expected)) in args.iter().zip(value_params).enumerate() {
                 let by_ref = by_reference.get(i).copied().unwrap_or(false);
                 // A by-value zero-sized argument (a numeric literal, a
                 // `NoneType`, an empty register-passable struct) has no
@@ -178,9 +61,52 @@ impl FnLowering<'_> {
             }
             lowered
         } else {
-            self.bind_call_slots(ctx, dest, name, &params, &owned, &by_reference, args)?
+            self.bind_call_slots(
+                ctx,
+                dest,
+                name,
+                value_params,
+                owned.get(..value_count).unwrap_or_default(),
+                by_reference.get(..value_count).unwrap_or_default(),
+                args,
+            )?
         };
-        self.emit_bound_call(ctx, dest, name, lowered_args)
+        if !byref_result {
+            return self.emit_bound_call(ctx, dest, name, lowered_args);
+        }
+        let result_param = &params[value_count];
+        let by_ref = by_reference.get(value_count).copied().unwrap_or(false);
+        // A call a body `lower-memory` left whole passes no result slot: the
+        // call allocates the storage, whose value is the destination.
+        let storage = match (result, result_param) {
+            (Some(slot), _) => Some(self.reg_value(ctx, slot, ScalarTy::PTR)?),
+            (None, LowerTy::Aggregate { layout, .. }) => {
+                Some(self.entry_alloca(ctx, layout.size, layout.align))
+            }
+            // Every native scalar fits one 8-byte slot.
+            (None, LowerTy::Scalar(_)) => Some(self.entry_alloca(ctx, 8, 8)),
+            (None, LowerTy::ZeroSized) => None,
+        };
+        if result_param.has_slot(by_ref) {
+            lowered_args.extend(storage);
+        }
+        self.emit_bound_call(ctx, dest, name, lowered_args)?;
+        match (result, result_param, storage) {
+            (None, LowerTy::Scalar(scalar), Some(storage)) => {
+                let handle = scalar.handle(ctx);
+                let load = LoadOp::new(ctx, storage, handle);
+                self.define(ctx, dest, load.get_operation(), load.get_result(ctx))
+            }
+            (None, LowerTy::Aggregate { .. }, Some(storage)) => {
+                self.erased.remove(&dest.0);
+                self.reg_values.insert(dest.0, storage);
+                Ok(())
+            }
+            _ => {
+                self.erased.insert(dest.0);
+                Ok(())
+            }
+        }
     }
 
     /// Bind a call's operands to the callee's physical parameters: the call
@@ -396,10 +322,11 @@ impl FnLowering<'_> {
                 dest,
             ));
         };
-        // Parameter 0 is the `out self` storage; the recorded literal fills the
-        // single remaining slot. A zero-sized one (`NoneType`) has no operand.
+        // The recorded literal fills the one argument slot, a zero-sized one
+        // (`NoneType`) no operand; the result initializes fresh storage.
         let params = signature.params.clone();
-        let filled: Vec<usize> = (1..params.len())
+        let arguments = params.len() - usize::from(signature.byref_result);
+        let filled: Vec<usize> = (0..arguments)
             .filter(|index| params[*index].has_slot(false))
             .collect();
         if filled.len() > 1 {
@@ -411,12 +338,12 @@ impl FnLowering<'_> {
             ));
         }
         let storage = self.entry_alloca(ctx, layout.size, layout.align);
-        let mut operands = vec![storage];
+        let mut operands = Vec::with_capacity(filled.len());
         for index in filled {
             let value = self.default_argument_value(ctx, arg, &params[index], target, dest)?;
             operands.push(value);
         }
-        self.emit_bound_call(ctx, dest, target, operands)?;
+        self.emit_initializer_into(ctx, target, storage, operands, dest)?;
         Ok(storage)
     }
 
@@ -646,16 +573,17 @@ impl FnLowering<'_> {
                 dest,
             )
         };
-        if target.out_receiver && target.outcome.is_some() && captures == 0 {
+        if target.byref_result && target.outcome.is_some() && captures == 0 {
             return Err(self.unsupported_reg(
                 format!("a function value of the raising initializer `{name}` (roadmap R2032)"),
                 dest,
             ));
         }
-        // An initializer's `out self` is the value's result: its sret slot,
-        // its scalar result, or nothing when it is zero-sized.
-        let receiver = usize::from(target.out_receiver && captures == 0);
-        let agrees = match (receiver, target.params.first()) {
+        // A `byref_result`, the target's last parameter, is the value's
+        // result: its sret slot, its scalar result, or nothing when it is
+        // zero-sized.
+        let receiver = usize::from(target.byref_result && captures == 0);
+        let agrees = match (receiver, target.params.last()) {
             (0, _) => true,
             (_, Some(LowerTy::Aggregate { .. })) => abi.sret.is_some(),
             (_, Some(LowerTy::Scalar(_))) => abi.sret.is_none() && abi.returns_value,
@@ -666,7 +594,7 @@ impl FnLowering<'_> {
             return Err(disagree(self));
         }
         let target_sret = target.sret.is_some()
-            || matches!(target.params.first(), Some(LowerTy::Aggregate { .. })) && receiver == 1;
+            || matches!(target.params.last(), Some(LowerTy::Aggregate { .. })) && receiver == 1;
         if abi.outcome.is_some() != target.outcome.is_some()
             || abi.returns_reference != (target.result_form == ResultForm::Reference)
             || abi.outcome.as_ref().is_some_and(|o| o.ok_is_reference)
@@ -677,7 +605,7 @@ impl FnLowering<'_> {
             return Err(disagree(self));
         }
         for (index, param) in abi.params.iter().enumerate() {
-            let target_index = captures + receiver + index;
+            let target_index = captures + index;
             let target_param = &target.params[target_index];
             let contract_ref = abi.ref_params.get(index).copied().unwrap_or(false);
             let target_ref = target

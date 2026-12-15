@@ -1531,19 +1531,24 @@ impl Loader<'_> {
         let callee = self.program.index_of(constructor).ok_or_else(|| {
             format!(" through `{constructor}`, which the program does not define")
         })?;
-        match self.program.bindings(callee) {
-            // A by-address `read` or `deinit` source is bound to a copy of
-            // the register, as a value handed to a by-address slot is.
-            [Binding::Out, Binding::Address | Binding::Value] => Ok(Op::Call {
-                callee,
-                operands: vec![Operand::Out, Operand::Value(source)],
-                dest: Some(dest),
-                raises: None,
-                variant,
-                attribute: None,
-            }),
-            _ => Err(format!(" through `{constructor}`, which is no constructor")),
-        }
+        // A by-address `read` or `deinit` source is bound to a copy of the
+        // register, as a value handed to a by-address slot is; a result
+        // passed in memory is bound to fresh storage the call returns.
+        let operands = match self.program.bindings(callee) {
+            [Binding::Address | Binding::Value] => vec![Operand::Value(source)],
+            [Binding::Address | Binding::Value, Binding::Out] => {
+                vec![Operand::Value(source), Operand::Out]
+            }
+            _ => return Err(format!(" through `{constructor}`, which is no constructor")),
+        };
+        Ok(Op::Call {
+            callee,
+            operands,
+            dest: Some(dest),
+            raises: None,
+            variant,
+            attribute: None,
+        })
     }
 
     /// `Op::Extract` of the `ty` value at `offset` in the register `base`

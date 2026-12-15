@@ -80,8 +80,8 @@
         params: 1,
         entry_registers: [%r7],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] } }, reg_type { reg: %r2, type: ref { referent: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r3, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] } } }, reg_type { reg: %r10, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r11, type: kgen_pointer { element: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_param(0))] } } }, reg_type { reg: %r12, type: kgen_pointer { element: Int } }, reg_type { reg: %r13, type: kgen_pointer { element: ref { referent: Int, origin: origin_param(0), mutability: immutable } } }, reg_type { reg: %r14, type: kgen_pointer { element: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] } } }, reg_type { reg: %r15, type: ref { referent: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r16, type: Int }, reg_type { reg: %r17, type: Int }, reg_type { reg: %r18, type: kgen_pointer { element: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] } } }, reg_type { reg: %r20, type: kgen_pointer { element: Int } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 346, end: 349, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 351, end: 352, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 351, end: 352, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 351, end: 352, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r13, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r14, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r15, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }, reg_loc { reg: %r16, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }, reg_loc { reg: %r18, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }, reg_loc { reg: %r19, location: absent }, reg_loc { reg: %r20, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r2, type: ref { referent: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r3, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(1))] } }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: Int }, reg_type { reg: %r7, type: Int }, reg_type { reg: %r8, type: kgen_pointer { element: Int } }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] } } }, reg_type { reg: %r10, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r11, type: kgen_pointer { element: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_param(0))] } } }, reg_type { reg: %r12, type: kgen_pointer { element: Int } }, reg_type { reg: %r13, type: kgen_pointer { element: ref { referent: Int, origin: origin_param(0), mutability: immutable } } }, reg_type { reg: %r14, type: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] } }, reg_type { reg: %r15, type: ref { referent: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r16, type: Int }, reg_type { reg: %r17, type: Int }, reg_type { reg: %r18, type: kgen_pointer { element: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_place { root: $v375, path: [] })] } } }, reg_type { reg: %r20, type: kgen_pointer { element: Int } }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 346, end: 349, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 351, end: 352, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 351, end: 352, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 351, end: 352, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r11, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r13, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r14, location: present(loc { file: file0, start: 278, end: 326, origin: absent }) }, reg_loc { reg: %r15, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }, reg_loc { reg: %r16, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }, reg_loc { reg: %r18, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }, reg_loc { reg: %r19, location: absent }, reg_loc { reg: %r20, location: present(loc { file: file0, start: 339, end: 353, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
@@ -89,16 +89,13 @@
               pop.store { value: %r7, pointer: %r8 },
               pop.stack_allocation { dest: %r9, name: get },
               pointer.convert { dest: %r0, value: %r8 },
-              pop.stack_allocation { dest: %r11 },
-              pop.stack_alloc.lifetime.start { values: [%r11] },
               pointer.convert { dest: %r12, value: %r0 },
+              pop.stack_allocation { dest: %r11, name: self },
               pointer.convert { dest: %r10, value: %r12 },
               kgen.struct.gep { dest: %r13, container: %r11, index: 0 },
               pop.store { value: %r10, pointer: %r13 },
-              pointer.bitcast { dest: %r14, value: %r11 },
-              pop.load { dest: %r1, pointer: %r14 },
-              pop.stack_alloc.lifetime.end { values: [%r11] },
-              pop.store { value: %r1, pointer: %r9 },
+              pop.load { dest: %r14, pointer: %r11 },
+              pop.store { value: %r14, pointer: %r9 },
               pointer.convert { dest: %r2, value: %r9 },
               const { dest: %r3, value: int_literal(1) },
               literal.materialize { dest: %r4, value: %r3, target: kgen_simd { dtype: int, width: 1 } },
@@ -116,22 +113,24 @@
       },
       fn {
         name: "storage_fold$get$__storage.__init__",
-        registers: 4,
+        registers: 5,
         vars: 0,
         var_names: [],
-        params: 2,
-        entry_registers: [%r1, %r2],
+        params: 1,
+        entry_registers: [%r2],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_param(0))] } } }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }, reg_type { reg: %r3, type: kgen_pointer { element: ref { referent: Int, origin: origin_param(0), mutability: immutable } } }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: kgen_pointer { element: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_param(0))] } } }, reg_type { reg: %r2, type: kgen_pointer { element: Int } }, reg_type { reg: %r3, type: kgen_pointer { element: ref { referent: Int, origin: origin_param(0), mutability: immutable } } }, reg_type { reg: %r4, type: struct_type { name: "storage_fold$get$__storage", arguments: [origin_arg(origin_param(0))] } }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
         blocks: [
           bb0 {
             instructions: [
+              pop.stack_allocation { dest: %r1, name: self },
               pointer.convert { dest: %r0, value: %r2 },
               kgen.struct.gep { dest: %r3, container: %r1, index: 0 },
-              pop.store { value: %r0, pointer: %r3 }
+              pop.store { value: %r0, pointer: %r3 },
+              pop.load { dest: %r4, pointer: %r1 }
             ],
-            terminator: return { value: absent }
+            terminator: return { value: present(%r4) }
           }
         ]
       },

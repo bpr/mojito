@@ -26,7 +26,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::GenericSite;
 use mojito_checked::checked::{
     CheckedConst, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedProgram, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, WalkResult, Walked,
+    CheckedStmtId, CheckedStmtOp, ResultConvention, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::LoopIndex;
 pub use mojito_checked::declaration::{
@@ -138,6 +138,8 @@ pub use param_uses::{
     method_owner_params, named_lifted_bodies, unread_parameters, unread_parameters_of,
     with_removed_forwards_erased, without_removed_forwards,
 };
+mod out_results;
+pub use out_results::{out_self_slot, returns_out_self, upgrade_initializer_results};
 mod register_ends;
 pub use register_ends::{
     ArgumentBinding, BoundArgument, CallArguments, CallReceiver, Callee, ParameterContract,
@@ -827,16 +829,13 @@ impl MirDeclarations {
     /// Whether the struct `name` declares itself register-passable for
     /// every instance: a `RegisterPassable` or `TrivialRegisterPassable`
     /// conformance, direct or through a refining trait, under no
-    /// condition. It is upstream's `getRegisterPassability` of the struct's
-    /// own `Self`, which judges a conditional conformance by its generic
-    /// default, `MemoryOnly`.
+    /// condition, as its declaration records
+    /// ([`MirStructDeclaration::register_passable`]). It is upstream's
+    /// `getRegisterPassability` of the struct's own `Self`, which judges a
+    /// conditional conformance by its generic default, `MemoryOnly`.
     pub fn declares_register_passable(&self, name: &str) -> bool {
-        self.structure(name).is_some_and(|declaration| {
-            declaration.declared.iter().any(|row| {
-                self.refines_register_passable(&row.trait_name)
-                    && matches!(row.conditions.as_slice(), [GenericConstraint::Bool(true)])
-            })
-        })
+        self.structure(name)
+            .is_some_and(|declaration| declaration.register_passable)
     }
 
     /// Whether `ty` conforms to `trait_name` where the trait is one
@@ -1685,11 +1684,16 @@ pub fn lower_package_unit(
         .ok_or_else(|| "the unit's nodes are not of its kind".to_string())?;
     let mut functions = Vec::new();
     let mut invariant_errors = Vec::new();
+    // A member's struct decides how its initializers pass their result
+    // ([`initializer_byref_result`]), as the program's lowering does.
+    let owner = unit_struct_name(&lowering, unit.program())
+        .and_then(|name| declarations.structure(&name).cloned());
     lower_unit(
         lowering,
         unit.program(),
         &mut functions,
         &mut MirDeclarations {
+            structs: owner.into_iter().collect(),
             collectors: variadics::CollectorParams::of(|name| {
                 Some(declarations.struct_params(name)).filter(|params| !params.is_empty())
             }),
@@ -1715,6 +1719,26 @@ pub fn lower_package_unit(
         Ok(functions)
     } else {
         Err(invariant_errors.join("; "))
+    }
+}
+
+/// The name of the struct a member `unit` lowers belongs to; `None` for a
+/// unit no struct holds.
+fn unit_struct_name(unit: &LoweringUnit<'_>, checked: &CheckedProgram) -> Option<String> {
+    let root = match unit {
+        LoweringUnit::Method { root, .. }
+        | LoweringUnit::Wrapper { root, .. }
+        | LoweringUnit::Destructor { root }
+        | LoweringUnit::FieldwiseConstructor { root }
+        | LoweringUnit::CopyConstructor { root }
+        | LoweringUnit::MoveConstructor { root } => *root,
+        LoweringUnit::Function { .. }
+        | LoweringUnit::TraitMember { .. }
+        | LoweringUnit::Constant { .. } => return None,
+    };
+    match &checked.tables().statement(root)?.op {
+        CheckedStmtOp::Struct(declaration) => Some(declaration.name.clone()),
+        _ => None,
     }
 }
 
@@ -2068,6 +2092,11 @@ fn lower_synthesized_member(
         ),
     };
     let source_param = parameter.is_some();
+    // An initializer's `out self` follows its source parameter, as its
+    // result ([`lower_struct_member`]); a destructor's `deinit self` is its
+    // receiver.
+    let initializer = member != SynthesizedMember::Destroy;
+    let (self_slot, source_slot): (VarId, VarId) = if initializer { (1, 0) } else { (0, 1) };
     let field_place = |root: VarId, field: &str, ty: &Ty| MirPlace {
         root,
         root_ty: Some(receiver.clone()),
@@ -2089,7 +2118,7 @@ fn lower_synthesized_member(
                 let read = register(ty, &mut reg_types);
                 instrs.push(MirInstr::LoadPlace {
                     dest: read,
-                    place: field_place(1, field, ty),
+                    place: field_place(source_slot, field, ty),
                 });
                 let src = if mojito_types::types::trivially_register_passable_leaf(ty.kind()) {
                     read
@@ -2103,7 +2132,7 @@ fn lower_synthesized_member(
                     copy
                 };
                 instrs.push(MirInstr::Store {
-                    place: field_place(0, field, ty),
+                    place: field_place(self_slot, field, ty),
                     src,
                 });
             }
@@ -2111,10 +2140,10 @@ fn lower_synthesized_member(
                 let moved = register(ty, &mut reg_types);
                 instrs.push(MirInstr::MovePlace {
                     dest: moved,
-                    place: field_place(1, field, ty),
+                    place: field_place(source_slot, field, ty),
                 });
                 instrs.push(MirInstr::Store {
-                    place: field_place(0, field, ty),
+                    place: field_place(self_slot, field, ty),
                     src: moved,
                 });
             }
@@ -2122,6 +2151,7 @@ fn lower_synthesized_member(
         }
     }
     let (param_name, param_convention) = parameter.unzip();
+    let byref_result = initializer && initializer_byref_result(name, false, declarations);
     declarations.functions.push(MirFunctionDeclaration {
         lowered_name: symbol.clone(),
         param_names: param_name.map(str::to_string).into_iter().collect(),
@@ -2140,11 +2170,16 @@ fn lower_synthesized_member(
         } else {
             parameters.to_vec()
         },
-        has_receiver: true,
-        receiver_convention: Some(receiver_convention),
+        has_receiver: !initializer,
+        receiver_convention: (!initializer).then_some(receiver_convention),
         param_conventions: param_convention.into_iter().collect(),
-        ret_ty: Ty::none(),
+        ret_ty: if initializer {
+            receiver.clone()
+        } else {
+            Ty::none()
+        },
         returns_reference: false,
+        result_convention: ResultConvention::slot_if(byref_result),
         raises: false,
         error_ty: None,
         ref_params: vec![false; usize::from(source_param)],
@@ -2155,30 +2190,76 @@ fn lower_synthesized_member(
         inline: mojito_checked::declaration::InlineLevel::NoDebug,
         provenance: mojito_checked::declaration::FunctionProvenance::Synthesized,
     });
-    let n_params = 1 + usize::from(source_param);
-    let mut var_names = vec!["self".to_string()];
-    var_names.extend(param_name.map(str::to_string));
+    let n_vars = 1 + usize::from(source_param);
+    let mut var_names: Vec<String> = param_name.map(str::to_string).into_iter().collect();
+    var_names.insert(self_slot as usize, "self".to_string());
+    let (body, n_regs) = initializer_body(
+        instrs,
+        &mut reg_types,
+        initializer.then_some((self_slot, &receiver, byref_result)),
+        loc,
+    );
     functions.push((
         symbol,
         MirFunction {
-            body: MirBlock {
-                instrs: instrs
-                    .into_iter()
-                    .map(|instr| MirOp::located(instr, loc.cloned().map(MirLoc::from).as_ref()))
-                    .collect(),
-                term: MirTerm::Return(None),
-            },
-            n_regs: reg_types.len() as u32,
-            n_vars: n_params,
+            body,
+            n_regs,
+            n_vars,
             var_names,
-            n_params,
-            var_tys: (0..n_params)
+            n_params: n_vars - usize::from(initializer && !byref_result),
+            var_tys: (0..n_vars)
                 .map(|index| (index as VarId, receiver.clone()))
                 .collect(),
             reg_types,
             ..MirFunction::default()
         },
     ));
+}
+
+/// Whether an initializer of the struct `owner`, raising or not, passes
+/// its `out self` result in memory, as upstream's signature makes an `out`
+/// result a `byref_result` input
+/// ([`MirFunctionDeclaration::byref_result`]): when the struct does not
+/// declare itself register-passable for every instance
+/// ([`MirDeclarations::declares_register_passable`]), or when it raises.
+fn initializer_byref_result(owner: &str, raises: bool, declarations: &MirDeclarations) -> bool {
+    raises || !declarations.declares_register_passable(owner)
+}
+
+/// A synthesized body of `instrs` over `reg_types`, each op at `loc`, and
+/// its register count. An initializer's `(self_slot, self_ty,
+/// byref_result)` returns its `out self` slot's value at the exit unless
+/// the result is passed in memory, handing the slot over with no move
+/// initializer, as upstream's result slot is the result; every other body
+/// returns nothing.
+fn initializer_body(
+    instrs: Vec<MirInstr>,
+    reg_types: &mut HashMap<u32, Ty>,
+    initializer: Option<(VarId, &Ty, bool)>,
+    loc: Option<&SourceSpan>,
+) -> (MirBlock, u32) {
+    let mut instrs = instrs;
+    let term = if let Some((self_slot, self_ty, false)) = initializer {
+        let result = Reg(reg_types.len() as u32);
+        reg_types.insert(result.0, self_ty.clone());
+        instrs.push(MirInstr::UseVar {
+            dest: result,
+            var: self_slot,
+            mode: UseMode::Forward,
+            constructor: None,
+        });
+        MirTerm::Return(Some(result))
+    } else {
+        MirTerm::Return(None)
+    };
+    let body = MirBlock {
+        instrs: instrs
+            .into_iter()
+            .map(|instr| MirOp::located(instr, loc.cloned().map(MirLoc::from).as_ref()))
+            .collect(),
+        term,
+    };
+    (body, reg_types.len() as u32)
 }
 
 /// Lower the fieldwise `__init__` the compiler synthesizes for the
@@ -2261,11 +2342,13 @@ fn lower_fieldwise_members(
     };
     let mut instrs = Vec::new();
     let mut reg_types = HashMap::new();
+    // The `out self` result follows the parameters ([`lower_struct_member`]).
+    let self_slot = fields.len() as VarId;
     for (position, (field, ty, convention)) in fields.iter().enumerate() {
         let reg = Reg(reg_types.len() as u32);
-        let var = (position + 1) as VarId;
+        let var = position as VarId;
         let place = MirPlace {
-            root: 0,
+            root: self_slot,
             root_ty: Some(receiver.clone()),
             proj: vec![Proj::Field((*field).to_string())],
             projection_tys: vec![ty.clone()],
@@ -2322,6 +2405,7 @@ fn lower_fieldwise_members(
         .map(|(_, ty, convention)| referent(ty, *convention).is_some())
         .collect();
     let arity = fields.len();
+    let byref_result = initializer_byref_result(name, false, declarations);
     declarations.functions.push(MirFunctionDeclaration {
         lowered_name: symbol.clone(),
         param_names: parameter_fields
@@ -2349,11 +2433,12 @@ fn lower_fieldwise_members(
         positional_only: None,
         keyword_only: None,
         param_decls: parameters.to_vec(),
-        has_receiver: true,
-        receiver_convention: Some(ArgConvention::Out),
+        has_receiver: false,
+        receiver_convention: None,
         param_conventions: conventions,
-        ret_ty: Ty::none(),
+        ret_ty: receiver.clone(),
         returns_reference: false,
+        result_convention: ResultConvention::slot_if(byref_result),
         raises: false,
         error_ty: None,
         ref_params,
@@ -2364,26 +2449,28 @@ fn lower_fieldwise_members(
         inline: mojito_checked::declaration::InlineLevel::NoDebug,
         provenance: mojito_checked::declaration::FunctionProvenance::Synthesized,
     });
-    let n_params = 1 + arity;
-    let var_names: Vec<String> = std::iter::once("self")
-        .chain(parameter_fields.iter().map(|field| field.parameter))
+    let n_vars = 1 + arity;
+    let var_names: Vec<String> = parameter_fields
+        .iter()
+        .map(|field| field.parameter)
+        .chain(std::iter::once("self"))
         .map(str::to_string)
         .collect();
-    let var_types = std::iter::once(receiver).chain(param_types);
+    let (body, n_regs) = initializer_body(
+        instrs,
+        &mut reg_types,
+        Some((self_slot, &receiver, byref_result)),
+        loc,
+    );
+    let var_types = param_types.into_iter().chain(std::iter::once(receiver));
     functions.push((
         symbol,
         MirFunction {
-            body: MirBlock {
-                instrs: instrs
-                    .into_iter()
-                    .map(|instr| MirOp::located(instr, loc.cloned().map(MirLoc::from).as_ref()))
-                    .collect(),
-                term: MirTerm::Return(None),
-            },
-            n_regs: reg_types.len() as u32,
-            n_vars: n_params,
+            body,
+            n_regs,
+            n_vars,
             var_names,
-            n_params,
+            n_params: arity + usize::from(byref_result),
             var_tys: (0..).zip(var_types).collect(),
             reg_types,
             ..MirFunction::default()
@@ -2770,6 +2857,7 @@ fn lower_function(
         param_conventions: regular.iter().map(|p| p.convention).collect(),
         ret_ty: ret_ty.clone(),
         returns_reference: effect.returns_reference,
+        result_convention: ResultConvention::Direct,
         raises: effect.raises,
         error_ty: effect.error.clone(),
         ref_params: regular.iter().map(|p| is_ref(&p.convention)).collect(),
@@ -2796,6 +2884,7 @@ fn lower_function(
             error_ty: effect.error,
             named_result: named_result.map(|p| p.name.as_str()),
             receiver_result: false,
+            result_convention: ResultConvention::Direct,
             statements,
             returned: None,
             overloads,
@@ -2911,6 +3000,26 @@ fn lower_struct_member<P: DeclaredParam>(
             )
         })
         .collect();
+    // An initializer's `out self` is its result, as upstream's `out`
+    // argument is the signature's result argument: no receiver slot leads
+    // its body, and its struct is the declared result, passed in memory
+    // ([`initializer_byref_result`]) or returned as the value.
+    let out_self = m.has_self && m.self_convention == Some(ArgConvention::Out);
+    let receiver_ty = m.has_self.then(|| {
+        signature.receiver.clone().unwrap_or_else(|| {
+            if structure.is_trait {
+                TraitDeclaration::self_type(name)
+            } else {
+                self_receiver_ty(name, struct_declared)
+            }
+        })
+    });
+    let byref_result = out_self && initializer_byref_result(name, effect.raises, declarations);
+    let ret_ty = match &receiver_ty {
+        Some(self_ty) if out_self => self_ty.clone(),
+        _ => ret_ty,
+    };
+    let has_receiver = m.has_self && !out_self;
     declarations.functions.push(MirFunctionDeclaration {
         lowered_name: mangled.clone(),
         param_names: regular
@@ -2958,18 +3067,19 @@ fn lower_struct_member<P: DeclaredParam>(
         positional_only: regular_marker_index(m.params, m.positional_only),
         keyword_only: effective_keyword_only_index(m.params, m.keyword_only, variadic_idx),
         param_decls,
-        has_receiver: m.has_self,
-        receiver_convention: m.self_convention,
+        has_receiver,
+        receiver_convention: m.self_convention.filter(|_| has_receiver),
         param_conventions: regular.iter().map(DeclaredParam::convention).collect(),
         ret_ty: ret_ty.clone(),
         returns_reference: effect.returns_reference,
+        result_convention: ResultConvention::slot_if(byref_result),
         raises: effect.raises,
         error_ty: effect.error.clone(),
         ref_params: regular
             .iter()
             .map(|param| is_ref(&param.convention()))
             .collect(),
-        receiver_ref: m.has_self.then(|| ref_argument(0)).flatten(),
+        receiver_ref: has_receiver.then(|| ref_argument(0)).flatten(),
         availability: effect.availability.clone(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -2985,25 +3095,21 @@ fn lower_struct_member<P: DeclaredParam>(
     let receiver = usize::from(m.has_self);
     let handle = |index: usize| ref_argument(index).map(|reference| reference.mutability);
     let mut inferred = Vec::new();
-    if m.has_self {
+    if let Some(self_ty) = receiver_ty.filter(|_| has_receiver) {
         inferred.push(handle(0));
         names.push("self".to_string());
-        ptys.push(signature.receiver.clone().unwrap_or_else(|| {
-            if structure.is_trait {
-                TraitDeclaration::self_type(name)
-            } else {
-                self_receiver_ty(name, struct_declared)
-            }
-        }));
+        ptys.push(self_ty);
         owned.push(is_owned(&m.self_convention));
         refp.push(is_ref(&m.self_convention));
     }
-    // The named result follows the ABI parameters as a
-    // callee-local uninitialized slot no caller passes.
+    // The named result follows the ABI parameters: an initializer's
+    // `out self`, or a declared `out` parameter.
     let named_result = m
         .params
         .iter()
-        .find(|param| DeclaredParam::is_named_result(*param));
+        .find(|param| DeclaredParam::is_named_result(*param))
+        .map(DeclaredParam::name)
+        .or_else(|| out_self.then_some("self"));
     let caller_params = || {
         m.params
             .iter()
@@ -3011,7 +3117,7 @@ fn lower_struct_member<P: DeclaredParam>(
             .filter(|(_, p)| !p.is_named_result())
     };
     names.extend(caller_params().map(|(_, p)| p.name().to_string()));
-    names.extend(named_result.map(|result| result.name().to_string()));
+    names.extend(named_result.map(str::to_string));
     ptys.extend(caller_params().map(|(param, p)| {
         body_parameter_ty(
             p,
@@ -3045,8 +3151,9 @@ fn lower_struct_member<P: DeclaredParam>(
             ret_ty,
             raises: effect.raises,
             error_ty: effect.error,
-            named_result: named_result.map(DeclaredParam::name),
-            receiver_result: m.has_self && m.self_convention == Some(ArgConvention::Out),
+            named_result,
+            receiver_result: out_self,
+            result_convention: ResultConvention::slot_if(byref_result),
             statements: m.statements,
             returned: None,
             overloads,
@@ -3335,6 +3442,7 @@ fn lower_expression_thunk(
             error_ty: None,
             named_result: None,
             receiver_result: false,
+            result_convention: ResultConvention::Direct,
             statements: prologue,
             returned: Some(node),
             overloads,
@@ -3363,6 +3471,7 @@ fn lower_expression_thunk(
         param_conventions: Vec::new(),
         ret_ty: ty.clone(),
         returns_reference: false,
+        result_convention: ResultConvention::Direct,
         raises: false,
         error_ty: None,
         ref_params: Vec::new(),
@@ -6130,7 +6239,7 @@ fn member_defaults(
     let member = declarations
         .function(&wrapper.member)
         .ok_or("the member's declaration is not reached")?;
-    if !member.has_receiver {
+    if !member.has_receiver && !returns_out_self(&wrapper.member, member) {
         return Err("the member takes no receiver".into());
     }
     if member.param_names != own.param_names {

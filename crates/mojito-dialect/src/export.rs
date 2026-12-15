@@ -633,16 +633,11 @@ impl BodyExport<'_> {
                 };
                 let operands = self.call_operands(call.call_operands(ctx))?;
                 let (dest, raises) = self.call_results(results, operands.error_slot)?;
-                let mut args = self.registers(operands.arguments.into_iter())?;
-                // An initializer's call returning `None` passes its `out
-                // self`'s result slot first, as its `!kgen.func` takes it.
-                let result = (mojito_mir::mir::names_initializer(&callee.symbol)
-                    && self
-                        .reg_types
-                        .get(&dest.0)
-                        .is_some_and(|ty| matches!(ty.kind(), TyKind::None))
-                    && !args.is_empty())
-                .then(|| args.remove(0));
+                let args = self.registers(operands.arguments.into_iter())?;
+                let result = operands
+                    .result_slot
+                    .map(|slot| value_register(ctx, slot).map(Reg))
+                    .transpose()?;
                 MirInstr::Call {
                     dest,
                     func: FuncRef(SymbolRef::new(callee.symbol)),

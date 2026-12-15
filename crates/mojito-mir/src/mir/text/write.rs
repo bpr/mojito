@@ -627,6 +627,11 @@ fn write_declarations(output: &mut String, declarations: &[MirFunctionDeclaratio
             )
             .chain(
                 declaration
+                    .byref_result()
+                    .then(|| ("byref_result", "true".to_string())),
+            )
+            .chain(
+                declaration
                     .receiver_ref
                     .as_ref()
                     .map(|reference| ("receiver_ref", ty_value(&Ty::lit_ref(reference.clone())))),

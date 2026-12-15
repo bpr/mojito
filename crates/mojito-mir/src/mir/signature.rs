@@ -46,14 +46,31 @@ impl<'d> Signature<'d> {
     }
 
     /// The parameter slots a body binds: its receiver, its regular
-    /// parameters, and its collectors.
+    /// parameters, its collectors, and its `byref_result`.
     pub fn slot_count(&self) -> usize {
         self.declaration.map_or(0, |declaration| {
             usize::from(declaration.has_receiver)
                 + declaration.param_types.len()
                 + usize::from(declaration.variadic.is_some())
                 + usize::from(declaration.kw_variadic.is_some())
+                + usize::from(declaration.byref_result())
         })
+    }
+
+    /// The slot of the `byref_result` the result initializes, the last
+    /// parameter slot ([`MirFunctionDeclaration::byref_result`]); `None`
+    /// when the function returns its result as its value.
+    pub fn result_slot(&self) -> Option<usize> {
+        self.declaration
+            .filter(|declaration| declaration.byref_result())
+            .map(|_| self.slot_count() - 1)
+    }
+
+    /// Whether the result is passed in memory
+    /// ([`MirFunctionDeclaration::byref_result`]).
+    pub fn byref_result(&self) -> bool {
+        self.declaration
+            .is_some_and(MirFunctionDeclaration::byref_result)
     }
 
     /// The convention slot `slot` binds by.
@@ -66,6 +83,7 @@ impl<'d> Signature<'d> {
             }
             SlotParameter::Variadic => declaration.variadic_convention,
             SlotParameter::KwVariadic => declaration.kw_variadic_convention,
+            SlotParameter::Result => Some(ArgConvention::Out),
         }
     }
 
@@ -94,6 +112,7 @@ impl<'d> Signature<'d> {
         let declaration = self.declaration.filter(|_| slot < self.slot_count())?;
         match declaration.slot_parameter(slot) {
             SlotParameter::Position(index) => declaration.value_ty(index).cloned(),
+            SlotParameter::Result => Some(declaration.ret_ty.clone()),
             SlotParameter::Receiver | SlotParameter::Variadic | SlotParameter::KwVariadic => {
                 body_slot_ty(function, slot)
             }
@@ -108,9 +127,12 @@ impl<'d> Signature<'d> {
             .collect()
     }
 
-    /// The declared result; the `None` type for an undeclared body.
+    /// What the body returns: the declared result, or the `None` type
+    /// when the result is passed in memory, as upstream's full result type
+    /// is `None` beside a `byref_result`, and for an undeclared body.
     pub fn ret_ty(&self) -> Ty {
         self.declaration
+            .filter(|declaration| !declaration.byref_result())
             .map_or_else(Ty::none, |declaration| declaration.ret_ty.clone())
     }
 

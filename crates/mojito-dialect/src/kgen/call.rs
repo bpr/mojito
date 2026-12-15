@@ -13,7 +13,11 @@
 //!   `kgen.call_param` or a `mojito.call_method` ([`crate::mojito::call`]);
 //! - the arguments;
 //! - the error slot's address when it raises, where upstream passes the
-//!   callee's `__error__`.
+//!   callee's `__error__`;
+//! - the result slot's address when a `kgen.call` returns `None` from a
+//!   callee whose signature takes a `byref_result` input
+//!   ([`crate::kgen::decl::passes_byref_result`]), where upstream passes
+//!   the callee's `out` argument.
 //!
 //! A call's compile-time arguments are attributes alone, its callee's
 //! ([`verify_attribute_arguments`]).
@@ -48,7 +52,7 @@ use pliron::verify_err;
 use super::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
 use super::ops::{ExternGeneratorOp, GeneratorOp, Signature};
 use super::pog::OptionalType;
-use super::types::{FuncType, GeneratorType, PointerType};
+use super::types::{FuncType, GeneratorType, NoneType, PointerType};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
 use crate::lit::origin::OriginPayload;
@@ -102,6 +106,9 @@ pub struct CallOperands {
     pub leading: Option<Value>,
     pub arguments: Vec<Value>,
     pub error_slot: Option<Value>,
+    /// The address of the storage the callee's `byref_result` input
+    /// initializes.
+    pub result_slot: Option<Value>,
     /// The compile-time arguments' run-time registers.
     pub registers: Vec<Value>,
 }
@@ -142,6 +149,11 @@ pub trait RaiseEdgeInterface {
         1
     }
 
+    /// Whether a result slot follows the error slot.
+    fn passes_result_slot(&self, _ctx: &Context) -> bool {
+        false
+    }
+
     /// Whether the op raises: it returns its raise flag before its values.
     fn raises(&self, ctx: &Context) -> bool {
         self.get_operation().deref(ctx).get_num_results() == self.value_results() + 1
@@ -154,15 +166,18 @@ pub trait RaiseEdgeInterface {
         let operands: Vec<Value> = op.operands().collect();
         let leading = self.leading_operands(ctx);
         let trailing = self.trailing_registers(ctx)?;
-        let fixed = leading + usize::from(raising) + trailing;
+        let result = self.passes_result_slot(ctx);
+        let fixed = leading + usize::from(raising) + usize::from(result) + trailing;
         if operands.len() < fixed {
             return None;
         }
-        let arguments_end = operands.len() - trailing - usize::from(raising);
+        let arguments_end = operands.len() - trailing - usize::from(result) - usize::from(raising);
+        let result_at = arguments_end + usize::from(raising);
         Some(CallOperands {
             leading: (leading == 1).then(|| operands[0]),
             arguments: operands[leading..arguments_end].to_vec(),
             error_slot: raising.then(|| operands[arguments_end]),
+            result_slot: result.then(|| operands[result_at]),
             registers: operands[operands.len() - trailing..].to_vec(),
         })
     }
@@ -251,6 +266,16 @@ impl CallOpInterface for CallOp {
 impl RaiseEdgeInterface for CallOp {
     fn leading_operands(&self, _ctx: &Context) -> usize {
         0
+    }
+
+    fn passes_result_slot(&self, ctx: &Context) -> bool {
+        let returns_none = self
+            .value_result(ctx)
+            .is_some_and(|value| read::<NoneType>(ctx, value.get_type(ctx)).is_some());
+        returns_none
+            && self
+                .callee(ctx)
+                .is_some_and(|callee| super::decl::passes_byref_result(ctx, callee.signature))
     }
 
     fn trailing_registers(&self, ctx: &Context) -> Option<usize> {

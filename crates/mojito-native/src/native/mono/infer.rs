@@ -276,11 +276,8 @@ impl Specializer<'_> {
                 )?;
             }
         }
-        let receiver_pattern_for_instance = receiver.and_then(|_| {
-            self.functions
-                .get(target)
-                .and_then(|function| mojito_mir::mir::body_slot_ty(function, 0))
-        });
+        let receiver_pattern_for_instance =
+            receiver.and_then(|_| self.receiver_pattern(owner, target).ok());
         // An `out self` passed as a result slot is the slot's element.
         let actual_receiver = receiver
             .map(|receiver| {
@@ -780,11 +777,19 @@ impl Specializer<'_> {
     }
 
     /// The declared type of `target`'s receiver parameter, which its body's
-    /// entry types.
+    /// entry types; an initializer's `out self`, its result's.
     fn receiver_pattern(&self, owner: &str, target: &str) -> Result<Ty, MonoError> {
-        self.functions
+        let out_self = self
+            .declarations
             .get(target)
-            .and_then(|function| mojito_mir::mir::body_slot_ty(function, 0))
+            .filter(|declaration| mojito_mir::mir::returns_out_self(target, declaration))
+            .map(|declaration| declaration.ret_ty.clone());
+        out_self
+            .or_else(|| {
+                self.functions
+                    .get(target)
+                    .and_then(|function| mojito_mir::mir::body_slot_ty(function, 0))
+            })
             .ok_or_else(|| {
                 self.error(
                     Some(owner),

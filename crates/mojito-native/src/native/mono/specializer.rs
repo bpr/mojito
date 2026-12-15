@@ -420,8 +420,10 @@ impl<'a> Specializer<'a> {
                     .is_some_and(|declaration| {
                         mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
                             .is_some_and(|(_, member)| member.starts_with("__copyinit__"))
-                            && declaration.receiver_convention
-                                == Some(mojito_ast::ast::ArgConvention::Out)
+                            && mojito_mir::mir::returns_out_self(
+                                &declaration.lowered_name,
+                                declaration,
+                            )
                     })
                 && let Some(ty) = function.reg_types.get(&operand.0).cloned()
                 && !matches!(ty.kind(), TyKind::Ref(_))
@@ -1860,8 +1862,7 @@ impl<'a> Specializer<'a> {
         let (enclosing, args) = args.split_at(scope.as_ref().map_or(0, Vec::len).min(args.len()));
         // A method's receiver is its first runtime argument; an
         // `__init__`'s `out self` is its result.
-        let receives = declaration.has_receiver
-            && declaration.receiver_convention != Some(mojito_ast::ast::ArgConvention::Out);
+        let receives = declaration.has_receiver;
         let arity = |decls: &[ParamDecl]| {
             decls.len() + usize::from(receives) + declaration.param_types.len()
         };
@@ -1939,13 +1940,10 @@ impl<'a> Specializer<'a> {
         // The collector's run is the one list a call passes it, at its
         // slot.
         if collects {
-            // An initializer's `out self` is its first slot, which no
-            // argument carries.
-            let offset = usize::from(declaration.has_receiver && !receives);
             let declared = parameters - own_decls.len();
             let start = (0..=declared)
                 .find(|&slot| {
-                    declaration.slot_parameter(slot + offset)
+                    declaration.slot_parameter(slot)
                         == mojito_checked::declaration::SlotParameter::Variadic
                 })
                 .unwrap_or(declared);
@@ -4170,13 +4168,9 @@ impl<'a> Specializer<'a> {
                                 if declaration.is_some_and(mojito_mir::mir::passes_receiver) {
                                     args.first().copied()
                                 } else {
-                                    (mojito_symbol::symbol::is_initializer_symbol(&target)
-                                        && declaration.is_some_and(|declaration| {
-                                            declaration.has_receiver
-                                                && declaration.receiver_convention
-                                                    == Some(mojito_ast::ast::ArgConvention::Out)
-                                        })
-                                        && function.reg_types.contains_key(&dest.0))
+                                    (declaration.is_some_and(|declaration| {
+                                        mojito_mir::mir::returns_out_self(&target, declaration)
+                                    }) && function.reg_types.contains_key(&dest.0))
                                     .then_some(*dest)
                                 };
                             // A generic `def` nested in this body binds

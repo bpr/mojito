@@ -25,16 +25,16 @@
         name: "D.__init__",
         registers: 1,
         vars: 2,
-        var_names: [self, v],
+        var_names: [v, self],
         params: 2,
-        var_types: [var_type { var: $v0, type: struct_type { name: D, arguments: [value_arg(ct_expr(param_decl_ref { owner: "D", slot: 0, name: k, type: meta_value(Int) }))] } }, var_type { var: $v1, type: Int }],
+        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: struct_type { name: D, arguments: [value_arg(ct_expr(param_decl_ref { owner: "D", slot: 0, name: k, type: meta_value(Int) }))] } }],
         register_types: [reg_type { reg: %r0, type: Int }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 138, end: 139, origin: present($v1) }) }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 138, end: 139, origin: present($v0) }) }],
         blocks: [
           bb0 {
             instructions: [
-              var.use { dest: %r0, var: $v1, mode: copy },
-              place.store { place: place { root: $v0, root_type: present(struct_type { name: D, arguments: [value_arg(ct_expr(param_decl_ref { owner: "D", slot: 0, name: k, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent }, src: %r0 }
+              var.use { dest: %r0, var: $v0, mode: copy },
+              place.store { place: place { root: $v1, root_type: present(struct_type { name: D, arguments: [value_arg(ct_expr(param_decl_ref { owner: "D", slot: 0, name: k, type: meta_value(Int) }))] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent }, src: %r0 }
             ],
             terminator: return { value: absent }
           }
