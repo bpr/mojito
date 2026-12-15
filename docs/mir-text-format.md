@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.286
+# Mojito Textual MIR Format, Version 1.287
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.286 is implemented end to end for inspection and loading: canonical
+Version 1.287 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.286
+mojito-mir 1.287
 ```
 
-The writer emits 1.285. The reader accepts 1.0 through 1.285; *Schema 1.0*
+The writer emits 1.287. The reader accepts 1.0 through 1.287; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1678,6 +1678,13 @@ accessor once the argument fill has placed its operands
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
 
+Schema 1.287 removes a declaration's `kw_variadic_index`: the keyword
+collector binds the slot past the regular arguments and the positional
+collector, as upstream's argument list places its pog, so the call layout
+derives its place (`CallLayout::new`). The reader accepts the field in an
+older artifact and ignores it. The package format moves to
+`mojito-package 356` (R3070).
+
 Schema 1.286 types a declaration's `ref` argument by its `!lit.ref<T,
 o>`, as upstream's signature types it, and a `ref` receiver by
 `receiver_ref` (*Declarations*); the declaration loses its `param_writes`
@@ -2943,7 +2950,6 @@ decl {
   variadic_index: absent,
   kw_variadic: absent,
   kw_variadic_convention: absent,
-  kw_variadic_index: absent,
   positional_only: absent,
   keyword_only: absent,
   param_decls: [],
@@ -2966,7 +2972,9 @@ names (a bare `ref x`'s implicit `x_is_origin`), and its mutability the
 clause's, `mutability_param(m)` under a `mut=` binder `m`. A call's operand
 for it is still a reference to the caller's storage; the body's parameter
 holds the value type `T` (`FunctionDeclaration::value_ty`). Variadic conventions are independent of the fixed
-parameter list. Indexes use runtime ABI slot numbering. Receiver presence and
+parameter list. Indexes use runtime ABI slot numbering. The keyword
+collector has no index: it binds the slot past every other, as upstream's
+argument list places its pog. Receiver presence and
 convention are separate because a plain receiver has an absent convention.
 A nested function's `enclosing` names the declaration it is nested in; the
 verifier's binder scope for its body is its own `param_decls` and
@@ -3774,7 +3782,7 @@ artifact {
     lowered_name: identity, param_names: [value], param_types: [Int],
     defaults: [absent], required: [true], variadic: absent,
     variadic_convention: absent, variadic_index: absent, kw_variadic: absent,
-    kw_variadic_convention: absent, kw_variadic_index: absent,
+    kw_variadic_convention: absent,
     positional_only: absent, keyword_only: absent, param_decls: [],
     has_receiver: false, receiver_convention: absent,
     param_conventions: [absent], return_type: Int,

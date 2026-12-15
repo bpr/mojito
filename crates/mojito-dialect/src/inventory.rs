@@ -816,6 +816,7 @@ pub fn registered_part(
         .cloned()
         .unwrap_or_else(|| undeclared(name));
     widen(&mut declaration, &added);
+    let keyword_collector = declaration.kw_variadic.is_some();
     match declarations
         .functions
         .iter_mut()
@@ -824,8 +825,13 @@ pub fn registered_part(
         Some(own) => *own = declaration,
         None => declarations.functions.push(declaration),
     }
+    // The keyword collector binds the last slot, past the added ones.
+    let at = part
+        .entry_regs
+        .len()
+        .saturating_sub(usize::from(keyword_collector));
     part.entry_regs
-        .extend(added.iter().map(|(reg, _)| Reg(*reg)));
+        .splice(at..at, added.iter().map(|(reg, _)| Reg(*reg)));
     part.n_params = part.entry_regs.len();
     Some(part)
 }
@@ -866,11 +872,11 @@ fn undeclared(name: &str) -> MirFunctionDeclaration {
 
 /// Widen `declaration` by a trailing required by-value parameter per
 /// register of `added`, named `%r{n}` and typed as it is: each binds the
-/// slot past every one it declared, its collectors pinned where they were.
+/// slot past every one it declared but the keyword collector, which
+/// trails every argument, its positional collector pinned where it was.
 fn widen(declaration: &mut MirFunctionDeclaration, added: &[(u32, Ty)]) {
     let layout = declaration.call_layout();
     declaration.variadic_index = declaration.variadic.as_ref().and(layout.variadic);
-    declaration.kw_variadic_index = declaration.kw_variadic.as_ref().and(layout.kw_variadic);
     for (reg, ty) in added {
         declaration.param_names.push(format!("%r{reg}"));
         declaration.param_types.push(ty.clone());

@@ -2341,7 +2341,6 @@ fn declaration_metadata_reprints_byte_identically() {
         variadic_index: Some(3),
         kw_variadic: Some(Ty::bool()),
         kw_variadic_convention: Some(ArgConvention::Imm),
-        kw_variadic_index: Some(4),
         positional_only: Some(1),
         keyword_only: Some(2),
         param_decls: vec![ParamDecl::Value {
@@ -2411,7 +2410,6 @@ fn declaration_metadata_reprints_byte_identically() {
         variadic_index: None,
         kw_variadic: None,
         kw_variadic_convention: None,
-        kw_variadic_index: None,
         positional_only: None,
         keyword_only: None,
         param_decls: Vec::new(),
@@ -6314,7 +6312,6 @@ fn inc_declaration() -> MirFunctionDeclaration {
         variadic_index: None,
         kw_variadic: None,
         kw_variadic_convention: None,
-        kw_variadic_index: None,
         positional_only: None,
         keyword_only: None,
         param_decls: Vec::new(),

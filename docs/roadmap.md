@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3174**.
+Next free ID: **R3178**.
 
 ## Ordered Work
 
@@ -13065,7 +13065,7 @@ follow-ups the landed producer stages filed come last.
     (`def f(mut a: List[Int], ref [a] b: Int)`) names that argument's
     implicit origin upstream. The check refuses it
     (`ref_argument_types`, `docs/non-goals.md`), which this lifts.
-  - Probe: `var`, `deinit`, and `out` stay by value until R3084 and R3070
+  - Probe: `var`, `deinit`, and `out` stay by value until R3084 and R3174
     type them `owned_in_mem`, `deinit_mem`, and `byref_result`.
   - Probe: a storage-less nested function's leading capture argument is
     typed `!lit.ref<T, untracked>`, since the declaration has no binder for
@@ -13099,6 +13099,10 @@ follow-ups the landed producer stages filed come last.
     the call's binding of its implicit origins, the operands' `!lit.ref`
     origins, as upstream's call emission collects them
     (`UncheckedCallEmission.cpp:1954-2014`).
+  - Probe: `MethodCall`'s and `CallParam`'s `receiver_convention`, the
+    `receiver_convention` gap of `mojito.call_param` and
+    `mojito.call_method`, restates the callee's or the requirement's
+    receiver convention (`MirDeclarations::witness_requirement`).
   - Depends on R3169, R3085.
   - Model: Fable, Not Planned.
 - [ ] **R3171 MIR's function type keeps `ref` contracts beside bare
@@ -13124,34 +13128,105 @@ follow-ups the landed producer stages filed come last.
     `depth > 0`; `Origin::SelfParam` folds into R3168's `Origin::Implicit`.
   - Depends on R3168, R3169.
   - Model: Fable, Not Planned.
-- [ ] **R3070 MIR's function type keeps argument facts upstream resolves or
-  keeps elsewhere**
+- [ ] **R3174 MIR keeps an argument's convention as its source spelling,
+  where upstream's function type holds the convention its signature
+  resolves**
 
-  `!kgen.func`'s conventions and argument list hold resolved facts where
-  MIR's `FuncTy` holds source spellings, so `kgen.func` carries Mojito
-  values in upstream's slots (`crates/mojito-dialect/src/kgen/func.rs`).
-  - Probe: an unspelled convention crosses as `Unspelled`, where
-    upstream's parser resolves it to `imm` or `imm_mem` by
-    register-passability.
-  - Probe: `required` crosses as the pog default `Elided`, where upstream's
-    pog holds the default value.
-  - Probe: a collector has no name and no convention in MIR, where
-    upstream's pog is named and its convention is the list's
-    `origVariadicConvention` or the pack's argument convention.
-  - Probe: a capture's write access and the `Default`/`Thin` environment
-    have no slot in upstream's `captureOrigins`.
-  - Probe: the dialect carries a call's receiver convention
-    (`receiver_convention` of `mojito.call_param` and
-    `mojito.method_call`), the keyword collector's index
-    (`mojito.fn_decl`'s `kw_variadic_index`), and an argument default as
-    MIR's `CheckedConst` (`ArgDefaultPayload`) as gaps
-    (`docs/notes/hlcf-dialect.md` §Gaps).
-  - Probe: a `read` argument is `imm` only for a `RegisterPassableTrivial`
-    type and `imm_mem`, with an implicit origin, otherwise, a generic or
-    `T: RegisterPassable` one included (`Signatures.cpp:2347-2364`), where
-    `by_address` passes by value any `register_passable` type.
-  - Depends on R3147: the argument facts are a signature's, held once.
+  `FuncTy::conventions`, a declaration's `param_conventions`,
+  `receiver_convention`, and collector conventions, and a trait
+  requirement's are `Option<ArgConvention>` spellings. Upstream's
+  `!kgen.func` holds one resolved `ArgConvention` per input
+  (`KGENEnums.td:191-283`).
+  - Probe: an unspelled convention crosses `kgen.func` as
+    `PayloadConvention::Unspelled`
+    (`crates/mojito-dialect/src/kgen/func.rs`). Upstream's signature
+    resolves a `read` argument to `imm` for a `RegisterPassableTrivial`
+    type and to `imm_mem` otherwise (`Signatures.cpp:2346-2364`).
+  - Probe: a function type's collectors carry no convention (`import_func`
+    writes `Unspelled`). Upstream's collector passes its list `imm_mem`,
+    `owned_in_mem` for `var`, with a `mut *args` list's element convention
+    kept as `origVariadicConvention`, and a pack `pack_*`
+    (`Signatures.cpp:2376-2403`).
+  - Probe: a `ref` argument whose clause is statically mutable is
+    upstream's `mutref`, where MIR keeps `ref`.
+  - Lever: a convention type in `mojito-types` that is upstream's
+    `ArgConvention`. The check resolves it where it builds a declaration
+    and a function type, judging `RegisterPassableTrivial` as
+    `MirDeclarations::copy_is_identity` does.
+  - Lever: `kgen.func` carries it as it is, and MIR text spells it
+    (`imm`, `imm_mem`, …).
+  - Keep `by_address`'s verdicts in this slice: R3175 makes it read the
+    resolved convention.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
+- [ ] **R3175 A non-trivial register-passable `read` argument passes by
+  value before elaboration, where upstream passes it `imm_mem`**
+
+  `by_address` (`crates/mojito-mir/src/mir/call_addresses.rs`) passes a
+  `read` argument by value for any register-passable type. Upstream
+  passes it `imm_mem` unless the type is `RegisterPassableTrivial`, and
+  `LowerArgConventions` moves it to a register only after elaboration, for
+  a register-passable type up to `mem-to-reg-size-limit`
+  (`LowerArgConventions.cpp:72-115`, `:255-300`).
+  - Probe: `read t: Tuple[Int, Int]` and `read o: Optional[Int]`
+    (conditionally `RegisterPassable`, never `TrivialRegisterPassable`)
+    pass by value in a template body.
+  - Probe: `read x: T` over `T: RegisterPassable` passes by value in the
+    template, where `getRegisterPassability` answers `RegisterPassable`,
+    not trivial, so upstream's is `imm_mem`.
+  - Probe: a register-passable type over `MEM_TO_REG_SIZE_LIMIT` passes
+    by value after elaboration, where `LowerArgConventions` keeps it in
+    memory, as `owned_in_memory` already models for an owned argument.
+  - Lever: `by_address` reads R3174's resolved convention.
+  - Lever: after `native::mono`, a promotion beside
+    `store_owned_in_memory_operands` passes an `imm_mem` argument of a
+    register-passable type within the limit as its value, at the callee's
+    parameter and at each call.
+  - Depends on R3174.
+  - Model: Fable, Not Planned.
+- [ ] **R3176 MIR's argument list keeps whether an argument has a default
+  and no collector's name, where upstream's pog holds both**
+
+  Upstream's `#kgen.pog_metadata` holds each input's name and its default
+  value as a parameter attribute (`KGENAttrs.td:3008-3040`). `FuncTy`
+  keeps only a `required` flag per argument and no collector name. A
+  declaration keeps each default as MIR's `CheckedConst` and no collector
+  name either.
+  - Probe: a function type's optional argument crosses `kgen.func` as
+    `PogDefault::Elided` (`crates/mojito-dialect/src/kgen/func.rs`).
+  - Probe: a declaration's default crosses `mojito.fn_decl`'s pog as
+    `PogDefault::Argument` over `ArgDefaultPayload`
+    (`crates/mojito-dialect/src/kgen/pog.rs`), a Mojito half
+    (`docs/notes/hlcf-dialect.md` §Gaps).
+  - Probe: a collector's pog is named `""` in both the function type and
+    the declaration, where upstream's carries `args` or `kwargs`.
+  - Lever: once R2173 records a default as its parameter expression, the
+    declaration's and the function type's argument lists hold it, and
+    `required` derives from it.
+  - Lever: the declaration and `FuncTy` name each collector, as the
+    check's `MethodSig::variadic_name` already does for the positional one.
+  - Depends on R2173: a default is a `ParamExpr` first.
+  - Model: Opus, Not Planned.
+- [ ] **R3177 MIR's function type keeps an environment kind and a write
+  flag per capture, where upstream's keeps only `captureOrigins`**
+
+  `FuncTy::environment` is `Default`, `Thin`, or `Capturing` over captures
+  that each carry a `CaptureAccess`. Upstream's `#lit.fn_origin_metadata`
+  holds one `captureOrigins` origin set (`LITAttrs.td:97-140`): a `thin`
+  function type's is empty, and a captured origin carries its own
+  mutability.
+  - Probe: `kgen.func` carries the kind and each capture's access as
+    Mojito halves of `captureOrigins` (`PayloadEnvironment`,
+    `crates/mojito-dialect/src/lit/signature.rs`).
+  - Probe: `Default`, the unqualified `def(...)`, is the pin's closure
+    trait rather than a function type (R1772's parameter case), and
+    upstream's parser reads a `def(...)` bound as that trait
+    (`ParamInf.cpp:225-245`).
+  - Lever: a `Default` contract becomes the closure-trait bound and a
+    function type is `thin`, its captures one origin set whose members'
+    mutability says what `CaptureAccess` says today.
+  - Depends on R1772.
+  - Model: Fable, Not Planned.
 
 - [ ] **R3071 MIR's generator types are not upstream's one
   `!kgen.generator`**

@@ -417,14 +417,14 @@ MIR form.
 | `#mojito.span` | a `FileLineColLoc` | every location: a span's byte offsets and origin variable | R3152 |
 | `mojito_symbol`; a block's fused argument locations | a string `sym_name`; one location per block argument | every generator; every block with arguments | R3158 (a Pliron release) |
 | `mojito.body` (`mojito_body`) | the `byref_error` argument, `RemoveUnusedParams`' clone | every body: 19,307, of which 2,096 module initializers. `std`: 2,450 | `error_slot` R3148; `removed_args` R3149; `callee_removed_args` R3103; `removed_params`, `callee_removed_params` R912 |
-| `mojito.fn_decl` (`mojito_fn_decl`) | the `lit.fn`'s nesting and `synthetic`, `!lit.ref` arguments, the pog list | every declared function: 17,211 | `method` R2451; `enclosing`, `region_binders`, `synthesized` R3153; `kw_variadic_index` R3070 |
+| `mojito.fn_decl` (`mojito_fn_decl`) | the `lit.fn`'s nesting and `synthetic`, `!lit.ref` arguments, the pog list | every declared function: 17,211 | `method` R2451; `enclosing`, `region_binders`, `synthesized` R3153; the argument defaults (`ArgDefaultPayload`) R3176 |
 | `mojito.struct_decl` (`mojito_struct_decl`) | the nesting of `lit.file_module` and `lit.struct_decl`, which `lower-lit` erases | 1,390 struct declarations in 881 | `module`, `members`, `provided_defaults`, the explicit-destroy facts R3153; `declared` R3072; parameterized associated members R759 |
 | `mojito.trait_fn` (`mojito_trait_fn`) | the `lit.fn`'s input count | each requirement of 174 traits in 132 | R3083; the declarations themselves R3153 |
 | `mojito.conditions` | one `#kgen.constraint` | each synthesized `kgen.conformance` answer | R3072 |
 | `mojito.try_error_slots` (`mojito_try_error_slots`) | the handler's `__try_error__` declaration | each `lit.try` handler: 791 in 325 | R3148 |
 | `mojito.call` (`mojito_call`) | `kgen.call` of a callee applied to its compile-time arguments, over a `VariadicPack` the call builds | every `call`: 91,055 in 2,094 | `param_args`, `receiver` R3085; each `param_args` entry's dead `value` flag R3100; `spread` R3151 |
 | `mojito.call_indirect` (`mojito_call_indirect`) | `lit.bind_params`, then `kgen.call_indirect` of a `!kgen.func` | every `call.indirect`: 207 in 58, 44 over a `GenericFunc` in 17. `std`: 10 | R3088; `spread` R3151 |
-| `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3084; `refresult`, `recv_writes` R3170; `receiver_convention` R3070; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
+| `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3084; `refresult`, `recv_writes`, `receiver_convention` R3170; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
 | `mojito.const_form` (`mojito_const_form`) | the constant's attribute alone | a `Const` form the value does not say: 6,089 parameters of a constant node in 1,166, 14 function instances with a receiver in 3, 28 string lists read at an `Array` in 13 | R3093; the string lists R900 |
 | `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location; an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092 |
 | `mojito_spliced` | the op's `callsite` location | a `kgen.param_assert` a call graph pass spliced in: 15,427 of 15,501 | R3166 |
@@ -441,7 +441,7 @@ MIR form.
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
 | Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
 | `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
-| Function and generator type metadata (`#lit.fn_origin_metadata` contracts, unspelled conventions, `DeclExtra`, `ConstraintPayload`) | `!lit.ref` arguments, resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3171, R3070, R3071, R3072 |
+| Function and generator type metadata (`#lit.fn_origin_metadata` contracts, unspelled conventions, `DeclExtra`, `ConstraintPayload`) | `!lit.ref` arguments, resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3171, R3174, R3176, R3177, R3071, R3072 |
 | A symbol from a linked package | resolved through its symbol table | most callees and structs of a program linking `std` | R3122 |
 
 Two forms differ from upstream's only as a subset and own no entry:
@@ -470,7 +470,7 @@ until a Pliron release carries `builtin.index` (R3109). Its gap is in
 Pliron, not in MIR.
 
 The callable types hold Mojito halves where MIR keeps more than
-upstream's slots (§Callable types, R3070 to R3072, R3171). The module and its
+upstream's slots (§Callable types, R3071, R3072, R3171, R3174, R3176, R3177). The module and its
 generators hold more (§Module and functions):
 
 - **Symbol names.** Pliron's are identifiers and MLIR's strings, so
@@ -492,11 +492,12 @@ generators hold more (§Module and functions):
   looser or that keeps a type or span no value carries.
 - **`mojito.fn_decl`.** Whether the first input is a method's receiver,
   whether the compiler synthesized the function (upstream's `lit.fn` has
-  `synthetic`; `kgen.generator` has none), the keyword collector's index,
-  the enclosing declaration (upstream nests the `lit.fn`), and the region
-  binders.
+  `synthetic`; `kgen.generator` has none), the enclosing declaration
+  (upstream nests the `lit.fn`), and the region binders. The keyword
+  collector's place is its pog's, past every other input, as upstream's
+  argument list places it, so the gap holds no index.
 - **`ArgDefaultPayload`.** An argument default as MIR's `CheckedConst`,
-  where upstream's pog holds the folded default's typed attribute.
+  where upstream's pog holds the folded default's typed attribute (R3176).
 - **`#mojito.span`.** A location's byte offsets and origin variable,
   beside upstream's file, line, and column.
 - **Block argument locations.** Pliron gives a block one location and
@@ -1029,10 +1030,10 @@ keeps more than upstream's slots.
 | Upstream slot | Mojito payload | From `FuncTy` |
 |---|---|---|
 | `FunctionType values` | `builtin.function` | the inputs in call order (`FuncTy::call_layout`: regular arguments, the positional collector at `keyword_only`, the keyword collector), then the implicit `__error__` input for a typed `raises`; one result, `ret` |
-| `FnMetadataAttr` `argConventions` | `PayloadConvention` per input | `conventions`: unspelled as `Unspelled` (R3070), `var` as `owned_in_mem`, `deinit` as `deinit_mem`, `out` as `byref_result`; `byref_error` for `__error__` |
+| `FnMetadataAttr` `argConventions` | `PayloadConvention` per input | `conventions`: unspelled as `Unspelled` (R3174), a collector's as `Unspelled` too, `var` as `owned_in_mem`, `deinit` as `deinit_mem`, `out` as `byref_result`; `byref_error` for `__error__` |
 | `FnMetadataAttr` `fnEffects` | `FnEffects { throws, refresult }` | `raises`; whether `ref_return` is set |
 | `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `environment` as the captures; Mojito halves `ref_args`, `ref_result` (R3171), and `transfers` (R610) |
-| `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__`; `pos_vararg`/`kw_vararg` on the collectors; default `Elided` where `required` is false (R3070) |
+| `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__`; `pos_vararg`/`kw_vararg` on the collectors; default `Elided` where `required` is false, and an unnamed collector (R3176) |
 
 **`GenericFunc` and `Generator` are
 `!kgen.generator<inputParamTypes, body, paramListAttrs>`.** A

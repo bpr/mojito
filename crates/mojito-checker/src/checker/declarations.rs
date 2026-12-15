@@ -476,7 +476,6 @@ pub(super) struct Collectors {
     pub(super) variadic_convention: Option<ArgConvention>,
     pub(super) variadic_name: Option<String>,
     pub(super) kw_variadic: Option<Ty>,
-    pub(super) kw_variadic_index: Option<usize>,
     pub(super) keyword_only: Option<usize>,
 }
 
@@ -493,7 +492,6 @@ impl Collectors {
             variadic_convention: variadic_idx.and_then(|index| params[index].convention),
             variadic_name: variadic_idx.map(|index| params[index].name.clone()),
             kw_variadic: kw_variadic_idx.map(|index| all_types[index].clone()),
-            kw_variadic_index: kw_variadic_idx,
             keyword_only: effective_keyword_only_index(params, keyword_only, variadic_idx),
         }
     }
@@ -901,7 +899,6 @@ impl Checker {
             variadic_convention: collectors.variadic_convention,
             variadic_name: collectors.variadic_name,
             kw_variadic: collectors.kw_variadic,
-            kw_variadic_index: collectors.kw_variadic_index,
             positional_only: regular_marker_index(&method.params, method.positional_only),
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, p)| p.convention).collect(),

@@ -4207,7 +4207,7 @@ fn mir_declarations_carry_generic_free_and_method_keyword_collectors() {
     };
 
     for declaration in [collector("collect"), collector("Relay.collect")] {
-        assert_eq!(declaration.kw_variadic_index, Some(0));
+        assert_eq!(declaration.call_layout().kw_variadic, Some(0));
         assert_eq!(
             declaration.kw_variadic_convention,
             Some(mojito::ast::ArgConvention::Var)

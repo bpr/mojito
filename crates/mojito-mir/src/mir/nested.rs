@@ -1576,8 +1576,6 @@ fn lower_nested_node(
             .map(|index| capture_count + index),
         kw_variadic: kw_variadic_idx.map(|index| collector_ty(index).unwrap_or_else(Ty::none)),
         kw_variadic_convention: kw_variadic_idx.and_then(|index| dparams[index].convention),
-        kw_variadic_index: runtime_parameter_index(dparams, kw_variadic_idx)
-            .map(|index| capture_count + index),
         positional_only: regular_marker_index(dparams, *positional_only)
             .map(|index| capture_count + index),
         keyword_only: effective_keyword_only_index(dparams, *keyword_only, variadic_idx)

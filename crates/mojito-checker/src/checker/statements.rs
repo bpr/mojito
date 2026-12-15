@@ -5383,10 +5383,6 @@ fn closure_call_method(
         variadic_convention: collector.and_then(|collector| collector.convention),
         variadic_name: collector.map(|collector| collector.name.clone()),
         kw_variadic: func.kw_variadic.clone(),
-        kw_variadic_index: func
-            .kw_variadic
-            .as_ref()
-            .map(|_| func.params.len() + usize::from(func.variadic.is_some())),
         ..MethodSig::intrinsic(func.params.clone(), func.ret.clone())
     })
 }

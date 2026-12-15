@@ -583,7 +583,6 @@ mod tests {
             variadic_index: None,
             kw_variadic: None,
             kw_variadic_convention: None,
-            kw_variadic_index: None,
             positional_only: None,
             keyword_only: None,
             param_decls: Vec::new(),

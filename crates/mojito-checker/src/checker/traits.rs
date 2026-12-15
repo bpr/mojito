@@ -762,7 +762,11 @@ impl Checker {
             Some((m.self_convention, &Ty::self_type())),
         )?;
         let collectors = Collectors::of(&m.params, m.keyword_only, &all_types);
-        if let Some(index) = collectors.kw_variadic_index {
+        if let Some(index) = m
+            .params
+            .iter()
+            .position(|param| param.kind == mojito_ast::ast::ParamKind::KwVariadic)
+        {
             self.kwargs_collector_ty(
                 all_types[index].clone(),
                 &format!("trait method '{}.{}' keyword collector", name, m.name),
@@ -791,7 +795,6 @@ impl Checker {
             variadic_convention: collectors.variadic_convention,
             variadic_name: collectors.variadic_name,
             kw_variadic: collectors.kw_variadic,
-            kw_variadic_index: collectors.kw_variadic_index,
             positional_only: m.positional_only,
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, param)| param.convention).collect(),
@@ -2525,7 +2528,6 @@ impl Checker {
                 .kw_variadic
                 .as_ref()
                 .map(|ty| self.requirement_ty_at(ty, self_ty)),
-            kw_variadic_index: req_sig.kw_variadic_index,
             positional_only: req_sig.positional_only,
             keyword_only: req_sig.keyword_only,
             conventions: req_sig.conventions.clone(),

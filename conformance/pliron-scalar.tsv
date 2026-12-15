@@ -695,6 +695,7 @@ assets/ok/kgen_string_literal_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/kgen_string_runtime.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/kgen_type_type_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/kwargs.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/kwargs_beside_variadic.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/kwargs_keyed_read.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lambda_basic.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lambda_capture_storage_values.mojo	-	ineligible	no-scalar-entry-shape

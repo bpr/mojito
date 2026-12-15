@@ -37,8 +37,8 @@ use super::func::{
 };
 use super::ops::Signature;
 use super::pog::{
-    BodyConstraint, ConstraintOwner, OptionalNumber, PassingKind, PogDefault, VariadicKind,
-    export_arg_default, export_constraint, import_arg_default, import_constraint,
+    BodyConstraint, ConstraintOwner, PassingKind, PogDefault, VariadicKind, export_arg_default,
+    export_constraint, import_arg_default, import_constraint,
 };
 use super::types::{FuncType, GeneratorType, NoneType};
 use crate::mojito::{FnDeclAttr, OptionalName};
@@ -201,7 +201,6 @@ pub fn import_declaration(
     let extra = FnDeclAttr {
         method: declaration.has_receiver,
         synthesized: declaration.provenance == FunctionProvenance::Synthesized,
-        kw_variadic_index: optional_number(declaration.kw_variadic_index)?,
         enclosing: declaration
             .enclosing
             .clone()
@@ -358,10 +357,6 @@ pub fn export_declaration(
         variadic_convention,
         kw_variadic: func.kw_variadic,
         kw_variadic_convention,
-        kw_variadic_index: match extra.kw_variadic_index {
-            OptionalNumber::Some(index) => Some(index as usize),
-            OptionalNumber::Absent => None,
-        },
         positional_only: func.positional_only,
         keyword_only,
         param_decls,
@@ -389,15 +384,6 @@ pub fn export_declaration(
     };
     declaration.ref_params = declaration.conventions_mask();
     Ok(declaration)
-}
-
-fn optional_number(value: Option<usize>) -> Result<OptionalNumber> {
-    value.map_or(Ok(OptionalNumber::Absent), |value| {
-        u32::try_from(value).map_or_else(
-            |_| input_err_noloc!("index {value} does not fit an `i32` attribute"),
-            |value| Ok(OptionalNumber::Some(value)),
-        )
-    })
 }
 
 fn region_binders(

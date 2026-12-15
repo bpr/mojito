@@ -1591,10 +1591,6 @@ fn method_projection_differs(
             same_bytes(&sig.kw_variadic, &declaration.kw_variadic),
         ),
         (
-            "keyword variadic index",
-            sig.kw_variadic_index == declaration.kw_variadic_index,
-        ),
-        (
             "positional-only",
             sig.positional_only == declaration.positional_only,
         ),
@@ -1727,7 +1723,6 @@ impl MethodResidue {
             variadic_convention: declaration.variadic_convention,
             variadic_name: self.variadic_name,
             kw_variadic: declaration.kw_variadic.clone(),
-            kw_variadic_index: declaration.kw_variadic_index,
             positional_only: declaration.positional_only,
             keyword_only: declaration.keyword_only,
             conventions: declaration.param_conventions.clone(),
@@ -2059,7 +2054,6 @@ mod tests {
             variadic_index: None,
             kw_variadic: None,
             kw_variadic_convention: None,
-            kw_variadic_index: None,
             positional_only: None,
             keyword_only: None,
             param_decls: Vec::new(),

@@ -166,7 +166,7 @@ impl FnLowering<'_> {
     /// as upstream's call does, which is the physical parameter order, the
     /// positional collector at `variadic_index` (the pack it builds or the
     /// caller's own pack it spreads) and the keyword collector at
-    /// `kw_variadic_index` (the dictionary it builds or forwards, which the
+    /// the end (the dictionary it builds or forwards, which the
     /// callee owns). A call through a function value whose target lowering
     /// did not hold stops short of trailing constant defaults, which bind
     /// here as the VM's do. `params`, `owned`, and `by_reference` are the
@@ -206,43 +206,40 @@ impl FnLowering<'_> {
         let mut lowered = Vec::with_capacity(params.len());
         for (i, expected) in params.iter().enumerate() {
             let owned_slot = owned.get(i).copied();
-            let slot = match layout.slot(i) {
-                Some(LayoutSlot::Regular(slot)) => slot,
-                Some(LayoutSlot::Variadic) => {
-                    let Some(collector) = operands.variadic else {
+            let by_ref = by_reference.get(i).copied().unwrap_or(false);
+            // A collector passes its pack or dictionary whole: by its
+            // address where the callee takes it so (an owned dictionary
+            // `lower-arg-conventions` keeps in memory), as its value
+            // otherwise.
+            let collector = match layout.slot(i) {
+                Some(LayoutSlot::Regular(slot)) => Err(slot),
+                Some(LayoutSlot::Variadic) => Ok((operands.variadic, "positional", false)),
+                Some(LayoutSlot::KwVariadic) | None => Ok((operands.kw_variadic, "keyword", true)),
+            };
+            let slot = match collector {
+                Err(slot) => slot,
+                Ok((operand, kind, owned_default)) => {
+                    let Some(collector) = operand else {
                         return Err(self.unsupported_reg(
-                            format!("a call of `{name}` passes no positional collector"),
+                            format!("a call of `{name}` passes no {kind} collector"),
                             dest,
                         ));
                     };
-                    lowered.push(self.call_operand_value(
-                        ctx,
-                        args[collector],
-                        expected,
-                        owned_slot.unwrap_or(false),
-                        dest,
-                    )?);
-                    continue;
-                }
-                Some(LayoutSlot::KwVariadic) | None => {
-                    let Some(collector) = operands.kw_variadic else {
-                        return Err(self.unsupported_reg(
-                            format!("a call of `{name}` passes no keyword collector"),
+                    lowered.push(if by_ref {
+                        self.by_address_operand(ctx, args[collector], dest)?
+                    } else {
+                        self.call_operand_value(
+                            ctx,
+                            args[collector],
+                            expected,
+                            owned_slot.unwrap_or(owned_default),
                             dest,
-                        ));
-                    };
-                    lowered.push(self.call_operand_value(
-                        ctx,
-                        args[collector],
-                        expected,
-                        owned_slot.unwrap_or(true),
-                        dest,
-                    )?);
+                        )?
+                    });
                     continue;
                 }
             };
             let owned = owned_slot.unwrap_or(false);
-            let by_ref = by_reference.get(i).copied().unwrap_or(false);
             // A by-value zero-sized parameter (the `__list_literal__`
             // marker) has no physical operand; its slot is consumed and
             // skipped.

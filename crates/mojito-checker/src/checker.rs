@@ -3474,7 +3474,6 @@ struct MethodSig {
     /// The positional collector's parameter name.
     variadic_name: Option<String>,
     kw_variadic: Option<Ty>,
-    kw_variadic_index: Option<usize>,
     positional_only: Option<usize>,
     keyword_only: Option<usize>,
     conventions: Vec<Option<ArgConvention>>,
@@ -3577,7 +3576,6 @@ impl MethodSig {
             variadic_convention: None,
             variadic_name: None,
             kw_variadic: None,
-            kw_variadic_index: None,
             positional_only: None,
             keyword_only: None,
             conventions: vec![None; len],

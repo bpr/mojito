@@ -674,7 +674,7 @@ impl TraitRequirement {
         CallLayout::new(
             self.param_names.len(),
             self.variadic.as_ref().map(|_| self.variadic_index),
-            self.kw_variadic.as_ref().map(|_| None),
+            self.kw_variadic.is_some(),
         )
     }
 }
@@ -728,7 +728,6 @@ pub struct FunctionDeclaration {
     /// Declared convention of the keyword variadic collector. Kept
     /// independently because it is not represented in `param_conventions`.
     pub kw_variadic_convention: Option<ArgConvention>,
-    pub kw_variadic_index: Option<usize>,
     pub positional_only: Option<usize>,
     pub keyword_only: Option<usize>,
     pub param_decls: Vec<ParamDecl>,
@@ -804,7 +803,6 @@ impl FunctionDeclaration {
             variadic_index: None,
             kw_variadic: None,
             kw_variadic_convention: None,
-            kw_variadic_index: None,
             positional_only: None,
             keyword_only: None,
             param_decls: Vec::new(),
@@ -939,7 +937,7 @@ impl FunctionDeclaration {
     /// The parameter a body slot of the function binds, in the layout the
     /// call binding builds: the receiver first, then the regular
     /// parameters with the positional collector at `variadic_index` among
-    /// them and the keyword collector at `kw_variadic_index` among both.
+    /// them and the keyword collector after both.
     pub fn slot_parameter(&self, slot: usize) -> SlotParameter {
         let Some(index) = slot.checked_sub(usize::from(self.has_receiver)) else {
             return SlotParameter::Receiver;
@@ -960,7 +958,7 @@ impl FunctionDeclaration {
         CallLayout::new(
             self.param_names.len(),
             self.variadic.as_ref().map(|_| self.variadic_index),
-            self.kw_variadic.as_ref().map(|_| self.kw_variadic_index),
+            self.kw_variadic.is_some(),
         )
     }
 

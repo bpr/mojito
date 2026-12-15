@@ -344,16 +344,12 @@ pub struct LayoutOperands {
 impl CallLayout {
     /// The layout of `regular` parameters with a positional collector at
     /// `variadic` (`None` when the callee takes none; the end when the
-    /// index is unrecorded) and a keyword collector, when `kw_variadic`,
-    /// at `kw_variadic_index` (the end when unrecorded).
-    pub fn new(
-        regular: usize,
-        variadic: Option<Option<usize>>,
-        kw_variadic: Option<Option<usize>>,
-    ) -> Self {
+    /// index is unrecorded) and, when `kw_variadic`, a keyword collector
+    /// after every other slot, where its pog stands in upstream's argument
+    /// list.
+    pub fn new(regular: usize, variadic: Option<Option<usize>>, kw_variadic: bool) -> Self {
         let variadic = variadic.map(|index| index.unwrap_or(regular).min(regular));
-        let kw_variadic = kw_variadic
-            .map(|index| index.unwrap_or_else(|| regular + usize::from(variadic.is_some())));
+        let kw_variadic = kw_variadic.then(|| regular + usize::from(variadic.is_some()));
         Self {
             regular,
             variadic,

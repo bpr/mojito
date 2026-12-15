@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call passing both a `*args` pack and an owned `var **kwargs`
+  dictionary failed natively ("consuming argument passed by reference"):
+  the native binder passed each collector by value, though the callee
+  keeps a memory-only dictionary in memory. It now passes a collector by
+  its address where the callee takes it so
+  (`assets/ok/kwargs_beside_variadic.mojo`).
+- A function declaration recorded where its keyword collector stands
+  (`kw_variadic_index`), which is always past every other slot. The call
+  layout now derives it, as upstream's argument list places the
+  collector's pog, and MIR text 1.287 and `mojito.fn_decl` drop the field;
+  the reader ignores it before 1.287. R3070's other argument facts are
+  filed by cause: resolved conventions (R3174, R3175), the pog list's
+  defaults and collector names (R3176), the capture environment (R3177),
+  and a call's receiver convention (R3170) (R3070).
+
 - A declaration's `ref` argument was typed as its referent, with its
   origin binder and write fact kept in two side masks (`param_writes`,
   `reference_binders`). It is now typed `!lit.ref<T, o>` over the binder

@@ -2118,7 +2118,6 @@ fn lower_synthesized_member(
         variadic_index: None,
         kw_variadic: None,
         kw_variadic_convention: None,
-        kw_variadic_index: None,
         positional_only: None,
         keyword_only,
         param_decls: if member == SynthesizedMember::Destroy {
@@ -2332,7 +2331,6 @@ fn lower_fieldwise_members(
         variadic_index: None,
         kw_variadic: None,
         kw_variadic_convention: None,
-        kw_variadic_index: None,
         positional_only: None,
         keyword_only: None,
         param_decls: parameters.to_vec(),
@@ -2749,7 +2747,6 @@ fn lower_function(
             )
         }),
         kw_variadic_convention: kw_variadic_idx.and_then(|i| params[i].convention),
-        kw_variadic_index: runtime_parameter_index(params, kw_variadic_idx),
         positional_only: regular_marker_index(params, *positional_only),
         keyword_only: effective_keyword_only_index(params, *keyword_only, variadic_idx),
         param_decls,
@@ -2943,7 +2940,6 @@ fn lower_struct_member<P: DeclaredParam>(
             )
         }),
         kw_variadic_convention: kw_variadic_idx.and_then(|index| m.params[index].convention()),
-        kw_variadic_index: runtime_parameter_index(m.params, kw_variadic_idx),
         positional_only: regular_marker_index(m.params, m.positional_only),
         keyword_only: effective_keyword_only_index(m.params, m.keyword_only, variadic_idx),
         param_decls,
@@ -3344,7 +3340,6 @@ fn lower_expression_thunk(
         variadic_index: None,
         kw_variadic: None,
         kw_variadic_convention: None,
-        kw_variadic_index: None,
         positional_only: None,
         keyword_only: None,
         param_decls: binders.declarations.clone(),
@@ -5524,25 +5519,6 @@ fn lower_cfg_nested(
     } // `fl` (the &mut borrow of `mir`) ends here
 
     mir
-}
-
-/// Translate a source parameter marker into the runtime frame layout. Named
-/// `out` results are callee-local slots, so they do not consume an incoming
-/// argument position; variadic collectors do consume one frame position.
-#[allow(
-    clippy::single_option_map,
-    reason = "all 14 call sites thread Option<usize> through unchanged"
-)]
-fn runtime_parameter_index<P: DeclaredParam>(params: &[P], marker: Option<usize>) -> Option<usize> {
-    marker.map(|index| {
-        params[..index]
-            .iter()
-            .filter(|parameter| {
-                !matches!(parameter.convention(), Some(ArgConvention::Out))
-                    && parameter.kind() != ParamKind::KwVariadic
-            })
-            .count()
-    })
 }
 
 /// `*args` is inserted among regular incoming arguments before the collector is

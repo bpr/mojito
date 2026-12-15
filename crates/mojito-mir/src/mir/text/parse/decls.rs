@@ -745,9 +745,6 @@ impl Decoder {
             self.req(value, fields, "kw_variadic_convention", |d, v| {
                 Some(d.option_value(Some(v)).and_then(|v| d.convention(v)))
             })?;
-        let kw_variadic_index = self.req(value, fields, "kw_variadic_index", |d, v| {
-            Some(d.option_uint(v))
-        })?;
         let positional_only = self.req(value, fields, "positional_only", |d, v| {
             Some(d.option_uint(v))
         })?;
@@ -873,7 +870,6 @@ impl Decoder {
                 "variadic_index",
                 "kw_variadic",
                 "kw_variadic_convention",
-                "kw_variadic_index",
                 "positional_only",
                 "keyword_only",
                 "param_decls",
@@ -892,6 +888,10 @@ impl Decoder {
                 "synthesized",
             ]
             .into_iter()
+            // Before 1.287 a declaration records where its keyword collector
+            // stands, which is always past every other slot, as upstream's
+            // argument list places its pog; since, the layout derives it.
+            .chain((self.minor < 287).then_some("kw_variadic_index"))
             .chain(
                 if legacy_ref_masks {
                     ["param_writes", "reference_binders"].as_slice()
@@ -955,7 +955,6 @@ impl Decoder {
             variadic_index,
             kw_variadic,
             kw_variadic_convention,
-            kw_variadic_index,
             positional_only,
             keyword_only,
             param_decls,

@@ -55,7 +55,6 @@ use crate::kgen::conformance::{TraitSymbolsAttr, parent_is, string};
 use crate::kgen::decl::{export_declaration, import_declaration};
 use crate::kgen::func::{export_generator, import_generator};
 use crate::kgen::ops::{FunctionLikeInterface, Signature, function_type, signature_func};
-use crate::kgen::pog::OptionalNumber;
 use crate::kgen::types::{GeneratorType, NoneType};
 use crate::lit::structs::ATTR_KEY_PARAMS;
 use crate::mojito::{
@@ -332,7 +331,6 @@ pub fn export_trait(
     let requirement_extra = FnDeclAttr {
         method: true,
         synthesized: false,
-        kw_variadic_index: OptionalNumber::Absent,
         enclosing: OptionalName::Absent,
         region_binders: import_generator(ctx, &[], NoneType::get(ctx).into())?,
     };
@@ -370,7 +368,6 @@ pub(crate) fn requirement_declaration(requirement: &TraitRequirement) -> Functio
         variadic_index: requirement.variadic_index,
         kw_variadic: requirement.kw_variadic.clone(),
         kw_variadic_convention: None,
-        kw_variadic_index: None,
         positional_only: requirement.positional_only,
         keyword_only: requirement.keyword_only,
         param_decls: requirement.param_decls.clone(),

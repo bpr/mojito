@@ -170,7 +170,6 @@ pub fn without_removed_arguments(
         })
         .collect();
     let below = |limit: usize| positions.range(..limit).count();
-    let mut keyword_shift = declaration.kw_variadic_index.map_or(0, below);
     declaration.variadic_index = declaration.variadic_index.map(|index| index - below(index));
     for parameter in &parameters {
         match parameter {
@@ -183,20 +182,14 @@ pub fn without_removed_arguments(
                 declaration.variadic = None;
                 declaration.variadic_convention = None;
                 declaration.variadic_index = None;
-                // The keyword collector comes last, past the positional one.
-                keyword_shift += 1;
             }
             SlotParameter::KwVariadic => {
                 declaration.kw_variadic = None;
                 declaration.kw_variadic_convention = None;
-                declaration.kw_variadic_index = None;
             }
             SlotParameter::Position(_) => {}
         }
     }
-    declaration.kw_variadic_index = declaration
-        .kw_variadic_index
-        .map(|index| index - keyword_shift);
     for &position in positions.iter().rev() {
         let remove = |length: usize| position < length;
         if remove(declaration.param_names.len()) {
@@ -1512,7 +1505,6 @@ mod tests {
             variadic_index: None,
             kw_variadic: None,
             kw_variadic_convention: None,
-            kw_variadic_index: None,
             positional_only,
             keyword_only,
             param_decls: Vec::new(),

@@ -2186,7 +2186,7 @@ impl FuncTy {
         mojito_ast::call::CallLayout::new(
             self.names.len(),
             self.variadic.as_ref().map(|_| self.keyword_only),
-            self.kw_variadic.as_ref().map(|_| None),
+            self.kw_variadic.is_some(),
         )
     }
 

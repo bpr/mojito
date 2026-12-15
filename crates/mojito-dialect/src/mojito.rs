@@ -277,14 +277,13 @@ pub struct CalleeArgs {
 ///   a parameter spelled `self`.
 /// - `synthesized`: the compiler synthesized the function. Upstream's
 ///   `lit.fn` has `synthetic`; `kgen.generator` has no such slot.
-/// - `kw_variadic_index`: where the keyword collector stands.
 /// - `enclosing`: the declaration a nested function is declared in, which
 ///   upstream nests the `lit.fn` in.
 /// - `region_binders`: the enclosing `comptime for` indices, as the input
 ///   list of a `!kgen.generator` over `kgen.none`.
 #[pliron_attr(
     name = "mojito.fn_decl",
-    format = "`<` $method `, ` $synthesized `, ` $kw_variadic_index `, ` $enclosing `, ` $region_binders `>`",
+    format = "`<` $method `, ` $synthesized `, ` $enclosing `, ` $region_binders `>`",
     verifier = "succ"
 )]
 #[derive(
@@ -293,7 +292,6 @@ pub struct CalleeArgs {
 pub struct FnDeclAttr {
     pub method: bool,
     pub synthesized: bool,
-    pub kw_variadic_index: OptionalNumber,
     pub enclosing: OptionalName,
     pub region_binders: TypeHandle,
 }

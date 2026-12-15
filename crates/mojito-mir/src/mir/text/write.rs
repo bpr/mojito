@@ -563,10 +563,6 @@ fn write_declarations(output: &mut String, declarations: &[MirFunctionDeclaratio
                     option(declaration.kw_variadic_convention.map(convention)),
                 ),
                 (
-                    "kw_variadic_index",
-                    option(declaration.kw_variadic_index.map(|v| v.to_string())),
-                ),
-                (
                     "positional_only",
                     option(declaration.positional_only.map(|v| v.to_string())),
                 ),
