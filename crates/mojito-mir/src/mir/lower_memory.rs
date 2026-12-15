@@ -33,10 +33,11 @@
 
 use crate::mir::{
     ConcreteMir, Const, ErrorSlot, FuncRef, LoweredMir, MirBlock, MirDeclarations, MirFunction,
-    MirInstr, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg, UseMode,
+    MirInstr, MirOp, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg, UseMode,
     instruction_regions, instruction_regions_mut, instruction_slots, operand_addresses,
     parameter_bindings, place_holds_reference,
 };
+use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
 use mojito_types::mlir::PopOp;
 use mojito_types::types::{AddressSpaceSlot, FieldIndex, Ty, TyKind, lit_lowered_type};
@@ -233,8 +234,8 @@ fn rebind_entry_registers(function: &mut MirFunction, bindings: &[ParameterBindi
     }
     let changed = !prologue.is_empty();
     if changed {
-        prologue.append(&mut function.body.instrs);
-        function.body.instrs = prologue;
+        let prologue = allocation_ops(prologue, &function.body);
+        function.body.instrs.splice(0..0, prologue);
     }
     changed
 }
@@ -283,8 +284,8 @@ fn lower_function(
         let mut prologue = Vec::new();
         let entry_regs = lowering.bind_slots(&mut prologue);
         lowering.lower_block(&mut body);
-        prologue.append(&mut body.instrs);
-        body.instrs = prologue;
+        let prologue = allocation_ops(prologue, &body);
+        body.instrs.splice(0..0, prologue);
         let error_slot = match function.error_slot {
             Some(ErrorSlot::Var(var)) => lowering.address_of(var).map(ErrorSlot::Address),
             other => other,
@@ -430,22 +431,27 @@ impl Lowering<'_> {
     fn lower_block(&mut self, block: &mut MirBlock) {
         let instructions = std::mem::take(&mut block.instrs);
         let mut out = Vec::with_capacity(instructions.len());
-        for instruction in instructions {
-            let mnemonic = crate::mir::text::instruction_mnemonic(&instruction);
-            let (starts, ends) = self.lifetime_markers(&instruction);
+        for MirOp { instr, loc } in instructions {
+            let mnemonic = crate::mir::text::instruction_mnemonic(&instr);
+            let (starts, ends) = self.lifetime_markers(&instr);
             let mut lowered = starts;
-            match self
-                .lower_instruction(instruction, &mut lowered)
+            let lowered = match self
+                .lower_instruction(instr, &mut lowered)
                 .and_then(|()| self.typed_accesses(lowered))
             {
                 Ok(mut lowered) => {
-                    out.append(&mut lowered);
-                    out.extend(ends);
+                    lowered.extend(ends);
+                    lowered
                 }
-                Err(what) => out.push(MirInstr::Unsupported(format!(
+                Err(what) => vec![MirInstr::Unsupported(format!(
                     "lower-memory: {mnemonic}{what}"
-                ))),
-            }
+                ))],
+            };
+            out.extend(
+                lowered
+                    .into_iter()
+                    .map(|instr| MirOp::located(instr, loc.as_ref())),
+            );
         }
         block.instrs = out;
     }
@@ -696,24 +702,23 @@ impl Lowering<'_> {
                 .into_iter()
                 .enumerate()
             {
-                let mut allocations = self.scope_allocations((entered, arm));
-                allocations.append(&mut region.instrs);
-                region.instrs = allocations;
+                let allocations = allocation_ops(self.scope_allocations((entered, arm)), region);
+                region.instrs.splice(0..0, allocations);
             }
         }
         if let (Some(entered), MirInstr::ComptimeFor { body, .. }) = (entered, &mut instruction) {
-            let mut allocations = self.scope_allocations((entered, 0));
+            let allocations = self.scope_allocations((entered, 0));
             // They open the iteration arm of the body's `has_next` test.
             let tested = matches!(
-                body.instrs.first(),
+                body.instrs.first().map(|op| &op.instr),
                 Some(MirInstr::ComptimeIf { arms, .. }) if !arms.is_empty()
             );
-            let block = match body.instrs.first_mut() {
+            let block = match body.instrs.first_mut().map(|op| &mut op.instr) {
                 Some(MirInstr::ComptimeIf { arms, .. }) if tested => &mut arms[0],
                 _ => &mut **body,
             };
-            allocations.append(&mut block.instrs);
-            block.instrs = allocations;
+            let allocations = allocation_ops(allocations, block);
+            block.instrs.splice(0..0, allocations);
         }
         out.push(instruction);
         Ok(())
@@ -1536,7 +1541,7 @@ fn count_unsupported(block: &MirBlock) -> usize {
         .instrs
         .iter()
         .map(|instruction| {
-            usize::from(matches!(instruction, MirInstr::Unsupported(_)))
+            usize::from(matches!(&**instruction, MirInstr::Unsupported(_)))
                 + instruction_regions(instruction)
                     .into_iter()
                     .map(count_unsupported)
@@ -1686,7 +1691,7 @@ impl Census {
                 .raise_edge()
                 .and_then(|raises| raises.error.var())
                 .into_iter()
-                .chain(match instruction {
+                .chain(match &**instruction {
                     MirInstr::Try { handlers, .. } => handlers
                         .iter()
                         .filter_map(|handler| handler.error.and_then(ErrorSlot::var))
@@ -1698,12 +1703,12 @@ impl Census {
                 *self.total.entry(var).or_default() += 1;
                 self.enclose(var);
             }
-            if let MirInstr::DeclareVar { var } = instruction {
+            if let MirInstr::DeclareVar { var } = &**instruction {
                 *self.declares.entry(*var).or_default() += 1;
             }
-            let looping = matches!(instruction, MirInstr::ComptimeFor { .. });
+            let looping = matches!(&**instruction, MirInstr::ComptimeFor { .. });
             let entered =
-                (looping || matches!(instruction, MirInstr::ComptimeIf { .. })).then(|| {
+                (looping || matches!(&**instruction, MirInstr::ComptimeIf { .. })).then(|| {
                     self.entered += 1;
                     self.entered - 1
                 });
@@ -1723,7 +1728,7 @@ impl Census {
         }
         let mut suffix: HashMap<VarId, usize> = HashMap::new();
         for (instruction, counts) in block.instrs.iter().zip(per_instruction).rev() {
-            if let MirInstr::DeclareVar { var } = instruction {
+            if let MirInstr::DeclareVar { var } = &**instruction {
                 self.declarations
                     .push((*var, suffix.get(var).copied().unwrap_or(0)));
             }
@@ -1760,7 +1765,7 @@ fn slot_ended(instruction: &MirInstr, addresses: &OperandAddresses) -> Option<Va
 fn index_constants(block: &MirBlock) -> HashMap<u32, FieldIndex> {
     let mut constants = HashMap::new();
     for instruction in &block.instrs {
-        let index = match instruction {
+        let index = match &**instruction {
             MirInstr::Const {
                 dest,
                 k: Const::Int(value) | Const::Value(mojito_types::ct::CtValue::Int(value)),
@@ -1827,4 +1832,42 @@ fn projections_agree(recorded: &Proj, used: &Proj) -> bool {
         (Proj::Rebind, Proj::Rebind) => true,
         _ => false,
     }
+}
+
+/// `instrs`, opening `block`, as ops, each at the location of the first
+/// op of `block` that uses a register it defines, else one it reads: an
+/// allocation where its variable is first written, as upstream creates a
+/// slot's allocation at its declaration.
+fn allocation_ops(instrs: Vec<MirInstr>, block: &MirBlock) -> Vec<MirOp> {
+    fn first_uses(block: &MirBlock, uses: &mut HashMap<u32, SourceSpan>) {
+        for op in &block.instrs {
+            if let Some(loc) = &op.loc {
+                let mut operands = Vec::new();
+                crate::mir::verify::instruction_operand_regs(op, &mut operands);
+                for operand in operands {
+                    uses.entry(operand.0).or_insert_with(|| loc.clone());
+                }
+            }
+            for region in instruction_regions(op) {
+                first_uses(region, uses);
+            }
+        }
+    }
+    let mut uses = HashMap::new();
+    first_uses(block, &mut uses);
+    instrs
+        .into_iter()
+        .map(|instr| {
+            let mut defined = Vec::new();
+            crate::mir::verify::instruction_result_regs(&instr, &mut defined);
+            let mut read = Vec::new();
+            crate::mir::verify::instruction_operand_regs(&instr, &mut read);
+            let loc = defined
+                .iter()
+                .chain(&read)
+                .find_map(|reg| uses.get(&reg.0))
+                .cloned();
+            MirOp::new(instr, loc)
+        })
+        .collect()
 }

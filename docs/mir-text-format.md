@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.281
+# Mojito Textual MIR Format, Version 1.282
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.281 is implemented end to end for inspection and loading: canonical
+Version 1.282 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.281
+mojito-mir 1.282
 ```
 
-The writer emits 1.281. The reader accepts 1.0 through 1.281; *Schema 1.0*
+The writer emits 1.282. The reader accepts 1.0 through 1.282; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1678,6 +1678,17 @@ accessor once the argument fill has placed its operands
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
 
+Schema 1.282 gives each op its own location, as every MLIR op carries
+one: an instruction record ends in `loc: loc { file, start, end }` when
+the op lowered from source, the `loc` record without its `origin`. Lowering
+locates each op at the statement or expression it lowers, a pass's
+replacement ops take the location of the op they replace, and an inlined
+body's ops take the call's. An op that defines nothing (a `pop.store`, an
+`atomic` store or fence, an `external_call` of `mjrt_free`, the lifetime
+markers) is located as one that defines a register is. An op with no
+source construct, such as a drop at a terminator, has no `loc`. The
+reader takes an older artifact's ops as unlocated (R3145).
+
 Schema 1.281 keeps a register's location and type only while its value
 exists, as MLIR erases a value's location and type with the op defining
 it: a function's `locations` name only registers an entry or an
@@ -2762,7 +2773,9 @@ Paths and modules may independently be `absent`. Offsets are unsigned UTF-8 byte
 offsets into the named source when it is available; source contents are not part
 of the artifact. `start <= end` is required. A register location is either
 `absent` (generated/no source) or `present(loc {...})`; `(0, 0)` is an ordinary
-source range, not a synthetic sentinel. `SyntaxId` is omitted because occurrence
+source range, not a synthetic sentinel. An op's location (schema 1.282) is
+its instruction record's trailing `loc` field, the record without `origin`,
+and an op with none omits the field. `SyntaxId` is omitted because occurrence
 identity has already been resolved before MIR.
 
 ## Declarations
@@ -3593,7 +3606,8 @@ origin relationship.
 
 Every instruction is `mnemonic { field: value, ... }`. Field names and order are
 the `MirInstr` variant's public fields in `src/mir/ir.rs`; their values use the
-schema types above. This table is exhaustive and freezes the variant mapping:
+schema types above. A located op (`MirOp::loc`) adds a final `loc: loc { … }`
+field (schema 1.282). This table is exhaustive and freezes the variant mapping:
 
 | MIR variant | Mnemonic |
 |---|---|

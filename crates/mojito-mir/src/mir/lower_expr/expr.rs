@@ -56,6 +56,11 @@ impl<'a> Flatten<'a> {
     /// reads its operands off the handle. `node` is no implicit operation:
     /// its consumer lowers that ([`Self::expr_with_adjustments`]).
     pub(in crate::mir) fn expr_op(&mut self, node: Node<'a>) -> Reg {
+        self.at(node.location(), |this| this.located_expr_op(node))
+    }
+
+    /// [`Self::expr_op`], its ops at `node`'s location.
+    fn located_expr_op(&mut self, node: Node<'a>) -> Reg {
         if node.implicit().is_some() {
             return self.unsupported_value(
                 node.location(),

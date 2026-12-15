@@ -16,7 +16,7 @@
 
 use super::{
     MirBlock, MirFunction, MirInstr, MirPlace, MirTerm, Reg, UseMode, VarId, fresh_register,
-    instruction_regions_mut,
+    instruction_regions_mut, unlocated,
 };
 use mojito_common::token::SourceSpan;
 use mojito_types::symbol_ref::SymbolRef;
@@ -59,7 +59,7 @@ fn expand_block(block: &mut MirBlock, function: &mut MirFunction, parts: &mut dy
         for region in instruction_regions_mut(&mut instruction) {
             expand_block(region, function, parts);
         }
-        let (dest, source, ty) = match &instruction {
+        let (dest, source, ty) = match &*instruction {
             MirInstr::CopyValue {
                 dest,
                 value,
@@ -84,7 +84,7 @@ fn expand_block(block: &mut MirBlock, function: &mut MirFunction, parts: &mut dy
             .filter(|ty| matches!(ty.kind(), TyKind::Variant(_)) && !parts.copy_runs_no_code(ty))
             .and_then(|ty| copy_variant(dest, source, &ty, function, parts))
         {
-            Some(expansion) => block.instrs.extend(expansion),
+            Some(expansion) => block.instrs.extend(instruction.replacing(expansion)),
             None => block.instrs.push(instruction),
         }
     }
@@ -172,13 +172,13 @@ impl Switch<'_> {
                 results: vec![result],
                 cond,
                 then: Box::new(MirBlock {
-                    instrs: vec![self.payload_copy(copied, first)],
+                    instrs: vec![self.payload_copy(copied, first).into()],
                     term: MirTerm::Yield(vec![copied]),
                 }),
                 elifs: Vec::new(),
                 else_args: Vec::new(),
                 orelse: Box::new(MirBlock {
-                    instrs: fall_through,
+                    instrs: unlocated(fall_through),
                     term: MirTerm::Yield(vec![rest]),
                 }),
             },
@@ -199,6 +199,7 @@ impl Switch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mir::MirOp;
     use std::collections::HashMap;
 
     /// `Noisy` names a copy constructor and `Bare` runs code in its copy
@@ -232,14 +233,17 @@ mod tests {
 
     /// The body of a function copying its one register, of type `ty`, after
     /// the expansion.
-    fn expanded(ty: Ty) -> Vec<MirInstr> {
+    fn expanded(ty: Ty) -> Vec<MirOp> {
         let mut function = MirFunction {
             body: MirBlock {
-                instrs: vec![MirInstr::CopyValue {
-                    dest: Reg(1),
-                    value: Reg(0),
-                    constructor: None,
-                }],
+                instrs: vec![
+                    MirInstr::CopyValue {
+                        dest: Reg(1),
+                        value: Reg(0),
+                        constructor: None,
+                    }
+                    .into(),
+                ],
                 term: MirTerm::Return(Some(Reg(1))),
             },
             n_regs: 2,
@@ -252,10 +256,10 @@ mod tests {
 
     /// The payload copies of `instructions`, regions included, by index and
     /// the constructor each names.
-    fn payload_copies(instructions: &[MirInstr]) -> Vec<(usize, Option<String>)> {
+    fn payload_copies(instructions: &[MirOp]) -> Vec<(usize, Option<String>)> {
         let mut copies = Vec::new();
         for instruction in instructions {
-            match instruction {
+            match &instruction.instr {
                 MirInstr::VariantCopy {
                     index, constructor, ..
                 } => copies.push((
@@ -278,7 +282,7 @@ mod tests {
             TyKind::Variant(vec![Ty::int(), structure("Noisy"), structure("Plain")]).into(),
         );
         assert!(matches!(
-            instructions.as_slice(),
+            instructions.iter().map(|op| &op.instr).collect::<Vec<_>>().as_slice(),
             [MirInstr::VariantIs { .. }, MirInstr::If { results, .. }] if results == &[Reg(1)]
         ));
         assert_eq!(
@@ -299,7 +303,11 @@ mod tests {
             structure("Noisy"),
         ] {
             assert!(matches!(
-                expanded(ty).as_slice(),
+                expanded(ty)
+                    .iter()
+                    .map(|op| &op.instr)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
                 [MirInstr::CopyValue {
                     constructor: None,
                     ..

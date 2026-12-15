@@ -79,7 +79,7 @@ fn program_with(functions: Vec<(String, MirFunction)>) -> MirProgram {
 fn function_with(reg_types: Vec<Ty>, instrs: Vec<MirInstr>) -> MirFunction {
     MirFunction {
         body: MirBlock {
-            instrs,
+            instrs: crate::mir::unlocated(instrs),
             term: MirTerm::TryYield(Vec::new()),
         },
         n_regs: reg_types.len() as u32,
@@ -1814,7 +1814,7 @@ fn an_error_return_older_than_1_108_stores_into_the_function_error_slot() {
     assert_eq!(function.error_slot, Some(ErrorSlot::Var(0)));
     assert_eq!(function.var_names, ["$error"]);
     assert!(matches!(
-        function.body.instrs[..],
+        function.body.instructions()[..],
         [
             _,
             MirInstr::DefVar {
@@ -1830,7 +1830,7 @@ fn an_error_return_older_than_1_108_stores_into_the_function_error_slot() {
 #[test]
 fn nested_try_regions_reprint_without_region_source_marks() {
     let region_block = |term: MirTerm| MirBlock {
-        instrs: vec![MirInstr::KeepAlive { var: 0 }],
+        instrs: vec![MirInstr::KeepAlive { var: 0 }.into()],
         term,
     };
     let inner_try = MirInstr::Try {
@@ -1849,7 +1849,7 @@ fn nested_try_regions_reprint_without_region_source_marks() {
         label: TryLabel(0),
         results: Vec::new(),
         body: Box::new(MirBlock {
-            instrs: vec![inner_try],
+            instrs: vec![inner_try.into()],
             term: MirTerm::TryYield(Vec::new()),
         }),
         handlers: vec![MirHandler {
@@ -1937,7 +1937,7 @@ fn a_try_with_two_handlers_round_trips() {
     let parsed =
         artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse canonical artifact");
     assert_eq!(write::program(&parsed.program), text);
-    let MirInstr::Try { handlers, .. } = &parsed.program.functions[0].1.body.instrs[0] else {
+    let MirInstr::Try { handlers, .. } = &*parsed.program.functions[0].1.body.instrs[0] else {
         panic!("the try reads");
     };
     assert_eq!(handlers.len(), 2);
@@ -1976,7 +1976,7 @@ fn an_absent_handler_reads_as_an_unreachable_stub() {
         .replacen(&header, "mojito-mir 1.266", 1)
         .replace(stub, "handler: absent");
     let parsed = artifact(older.as_bytes(), "unit.mir".to_string()).expect("1.266 text reads");
-    let MirInstr::Try { handlers, .. } = &parsed.program.functions[0].1.body.instrs[0] else {
+    let MirInstr::Try { handlers, .. } = &*parsed.program.functions[0].1.body.instrs[0] else {
         panic!("the try reads");
     };
     let [handler] = &handlers[..] else {
@@ -2049,7 +2049,7 @@ fn tries_older_than_1_92_take_the_labels_their_raises_meant() {
             handlers,
             ..
         },
-    ] = &parsed.program.functions[0].1.body.instrs[..]
+    ] = &parsed.program.functions[0].1.body.instructions()[..]
     else {
         panic!("the outer try reads");
     };
@@ -2069,7 +2069,7 @@ fn tries_older_than_1_92_take_the_labels_their_raises_meant() {
         label: inner,
         body: inner_body,
         ..
-    } = &body.instrs[0]
+    } = &*body.instrs[0]
     else {
         panic!("the inner try reads");
     };
@@ -2082,8 +2082,8 @@ fn tries_older_than_1_92_take_the_labels_their_raises_meant() {
         }
     ));
     assert!(matches!(
-        inner_body.instrs[..],
-        [MirInstr::DefVar { var, src: Reg(0), .. }] if ErrorSlot::Var(var) == *slot
+        inner_body.instructions()[..],
+        [MirInstr::DefVar { var, src: Reg(0), .. }] if ErrorSlot::Var(*var) == *slot
     ));
     // The raise in the outer handler stores into the function's error
     // slot, which the upgrade adds past the `try`'s.
@@ -2091,8 +2091,8 @@ fn tries_older_than_1_92_take_the_labels_their_raises_meant() {
     assert!(error_slot.is_some_and(|error| error != *slot));
     assert!(matches!(handler.term, MirTerm::ErrorReturn));
     assert!(matches!(
-        handler.instrs[..],
-        [MirInstr::DefVar { var, src: Reg(0), .. }] if Some(ErrorSlot::Var(var)) == error_slot
+        handler.instructions()[..],
+        [MirInstr::DefVar { var, src: Reg(0), .. }] if Some(ErrorSlot::Var(*var)) == error_slot
     ));
 }
 
@@ -2855,17 +2855,20 @@ fn pop_array_size_and_constant_round_trip() {
     };
     let mask_ty = mask.pop_array_type().expect("a `#pop.array` is typed");
     let mut function = function_with(vec![symbolic.clone(), mask_ty], Vec::new());
-    function.body.instrs.push(MirInstr::Const {
-        dest: Reg(1),
-        k: Const::Value(mask.clone()),
-    });
+    function.body.instrs.push(
+        MirInstr::Const {
+            dest: Reg(1),
+            k: Const::Value(mask.clone()),
+        }
+        .into(),
+    );
     let program = program_with(vec![("main".into(), function)]);
     let text = write::program(&program);
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     let parsed_function = &parsed.program.functions[0].1;
     assert_eq!(parsed_function.reg_types[&0], symbolic);
     assert!(matches!(
-        &parsed_function.body.instrs[..],
+        &parsed_function.body.instructions()[..],
         [.., MirInstr::Const { k: Const::Value(value), .. }] if *value == mask
     ));
     assert_eq!(write::program(&parsed.program), text);
@@ -3982,7 +3985,7 @@ fn store_value_slot_round_trips() {
         let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
         assert!(
             matches!(
-                parsed.program.functions[0].1.body.instrs[0],
+                parsed.program.functions[0].1.body.instrs[0].instr,
                 MirInstr::MultiSet { value_slot: read, .. } if read == value_slot
             ),
             "{text}"
@@ -4027,7 +4030,7 @@ fn param_list_addresses_round_trip() {
         assert!(text.contains("param_list.address { dest: %r0, values: "));
         let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
         assert!(matches!(
-            &parsed.program.functions[0].1.body.instrs[0],
+            &*parsed.program.functions[0].1.body.instrs[0],
             MirInstr::ParamListAddress { dest: Reg(0), values: read }
                 if format!("{read:?}") == format!("{values:?}")
         ));
@@ -4152,7 +4155,7 @@ fn subscript_instantiated_arguments_round_trip_and_read_from_older_artifacts() {
     };
     let recorded = |text: &str| {
         let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-        match &parsed.program.functions[0].1.body.instrs[0] {
+        match &*parsed.program.functions[0].1.body.instrs[0] {
             MirInstr::Index {
                 call: Some(call), ..
             } => call.instantiated_args.clone(),
@@ -4262,7 +4265,7 @@ fn method_instantiated_arguments_round_trip_and_read_from_older_artifacts() {
     };
     let recorded = |text: &str| {
         let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-        match &parsed.program.functions[0].1.body.instrs[0] {
+        match &*parsed.program.functions[0].1.body.instrs[0] {
             MirInstr::MethodCall {
                 instantiated_args, ..
             } => instantiated_args.clone(),
@@ -4289,7 +4292,7 @@ fn method_instantiated_arguments_round_trip_and_read_from_older_artifacts() {
     assert!(!before_spread.contains("spread"));
     let parsed = artifact(before_spread.as_bytes(), "unit.mir".to_string()).expect("parse 1.23");
     assert!(matches!(
-        &parsed.program.functions[0].1.body.instrs[0],
+        &*parsed.program.functions[0].1.body.instrs[0],
         MirInstr::MethodCall { spread: None, .. }
     ));
 
@@ -4297,7 +4300,7 @@ fn method_instantiated_arguments_round_trip_and_read_from_older_artifacts() {
     // record only whether it is `deinit`, and an older artifact neither.
     let convention = |text: &str| {
         let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-        match &parsed.program.functions[0].1.body.instrs[0] {
+        match &*parsed.program.functions[0].1.body.instrs[0] {
             MirInstr::MethodCall {
                 receiver_convention,
                 ..
@@ -4349,7 +4352,7 @@ fn value_argument_expressions_round_trip_and_read_from_older_artifacts() {
     };
     let recorded = |text: &str| {
         let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-        match &parsed.program.functions[0].1.body.instrs[0] {
+        match &*parsed.program.functions[0].1.body.instrs[0] {
             MirInstr::Call { param_arg_regs, .. } => param_arg_regs[0].expr.clone(),
             other => panic!("expected a call, read {other:?}"),
         }
@@ -4394,7 +4397,7 @@ fn static_call_receivers_round_trip_and_read_from_older_artifacts() {
     };
     let recorded = |text: &str| {
         let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-        match &parsed.program.functions[0].1.body.instrs[0] {
+        match &*parsed.program.functions[0].1.body.instrs[0] {
             MirInstr::Call { receiver, .. } => receiver.clone(),
             other => panic!("expected a call, read {other:?}"),
         }
@@ -4961,8 +4964,8 @@ fn symbolic_variant_index_round_trips() {
     assert!(text.contains("pack_index_of("));
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     let instrs = &parsed.program.functions[0].1.body.instrs;
-    assert!(matches!(&instrs[0], MirInstr::VariantIs { index: read, .. } if *read == index));
-    assert!(matches!(&instrs[1], MirInstr::LoadPlace { place, .. }
+    assert!(matches!(&*instrs[0], MirInstr::VariantIs { index: read, .. } if *read == index));
+    assert!(matches!(&*instrs[1], MirInstr::LoadPlace { place, .. }
         if matches!(place.proj.as_slice(), [Proj::Variant(read)] if *read == index)));
 }
 
@@ -4989,7 +4992,7 @@ fn symbolic_field_step_round_trips() {
     assert!(text.contains("field_at(ct_expr("));
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     let instrs = &parsed.program.functions[0].1.body.instrs;
-    assert!(matches!(&instrs[0], MirInstr::LoadPlace { place, .. }
+    assert!(matches!(&*instrs[0], MirInstr::LoadPlace { place, .. }
         if matches!(place.proj.as_slice(), [Proj::FieldAt(read)] if *read == i)));
 }
 
@@ -5017,7 +5020,7 @@ fn symbolic_struct_gep_index_round_trips() {
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     let instrs = &parsed.program.functions[0].1.body.instrs;
     assert!(
-        matches!(&instrs[0], MirInstr::StructGep { index: FieldIndex::Expr(read), .. }
+        matches!(&*instrs[0], MirInstr::StructGep { index: FieldIndex::Expr(read), .. }
         if *read == i)
     );
 }
@@ -5086,7 +5089,10 @@ fn param_apply_list_get_and_reflect_round_trip() {
 #[test]
 fn structured_region_ops_and_terminators_reprint() {
     use crate::mir::{LoopLabel, MirElif};
-    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock { instrs, term };
+    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock {
+        instrs: crate::mir::unlocated(instrs),
+        term,
+    };
     let binder = test_binder("i");
     let source = mojito_checked::checked::ComptimeSequence {
         initial: int_parameter("$test:it", 0, "it"),
@@ -5259,7 +5265,10 @@ fn structured_region_ops_and_terminators_reprint() {
 /// `values` field: the reader takes the op as carrying none.
 #[test]
 fn a_loop_and_break_without_values_read_as_carrying_none() {
-    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock { instrs, term };
+    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock {
+        instrs: crate::mir::unlocated(instrs),
+        term,
+    };
     let mut function = function_with(
         vec![Ty::bool()],
         vec![MirInstr::Loop {
@@ -5294,7 +5303,10 @@ fn a_loop_and_break_without_values_read_as_carrying_none() {
 #[test]
 fn an_if_and_match_without_arguments_read_as_carrying_none() {
     use crate::mir::{MirCase, MirElif};
-    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock { instrs, term };
+    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock {
+        instrs: crate::mir::unlocated(instrs),
+        term,
+    };
     let mut function = function_with(
         vec![Ty::bool()],
         vec![
@@ -5353,7 +5365,10 @@ fn an_if_and_match_without_arguments_read_as_carrying_none() {
 #[test]
 fn a_match_and_comptime_for_without_values_read_as_carrying_none() {
     use crate::mir::MirCase;
-    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock { instrs, term };
+    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock {
+        instrs: crate::mir::unlocated(instrs),
+        term,
+    };
     let source = mojito_checked::checked::ComptimeSequence {
         initial: int_parameter("$test:it", 0, "it"),
         has_next: int_parameter("$test:has", 0, "has"),
@@ -5418,7 +5433,10 @@ fn a_match_and_comptime_for_without_values_read_as_carrying_none() {
 /// arguments and the continue as carrying none.
 #[test]
 fn a_loop_and_continue_without_arguments_read_as_carrying_none() {
-    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock { instrs, term };
+    let one = |instrs: Vec<MirInstr>, term: MirTerm| MirBlock {
+        instrs: crate::mir::unlocated(instrs),
+        term,
+    };
     let mut function = function_with(
         vec![Ty::bool()],
         vec![MirInstr::Loop {
@@ -5526,7 +5544,7 @@ fn legacy_conforms_pack(text: &str) -> String {
 /// printed.
 fn comptime_if_values(text: &str) -> Vec<String> {
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-    match &parsed.program.functions[0].1.body.instrs[0] {
+    match &*parsed.program.functions[0].1.body.instrs[0] {
         MirInstr::ComptimeIf { values, .. } => {
             values.iter().map(|value| format!("{value:?}")).collect()
         }
@@ -5733,7 +5751,7 @@ fn an_artifact_older_than_1_170_materializes_a_literal_at_its_storage() {
     };
     let current = read(&text);
     assert!(matches!(
-        current.body.instrs[1],
+        current.body.instrs[1].instr,
         MirInstr::MaterializeLiteral { dest: Reg(1), ref target, .. } if *target == Ty::int()
     ));
     let older = text.replacen(
@@ -5747,7 +5765,7 @@ fn an_artifact_older_than_1_170_materializes_a_literal_at_its_storage() {
     assert_eq!(upgraded.n_regs, 3);
     assert_eq!(upgraded.reg_types.get(&2), Some(&storage));
     assert!(matches!(
-        &upgraded.body.instrs[1..],
+        &upgraded.body.instructions()[1..],
         [
             MirInstr::MaterializeLiteral { dest: Reg(2), value: Reg(0), target },
             MirInstr::MakeStruct { dest: Reg(1), fields },
@@ -5868,7 +5886,7 @@ fn pack_concatenations_round_trip() {
     let (_, f) = &parsed.program.functions[0];
     assert!(
         matches!(
-            f.body.instrs.as_slice(),
+            f.body.instructions().as_slice(),
             [
                 MirInstr::ConcatRefPack { dest: Reg(2), packs },
                 MirInstr::StructConcat { dest: Reg(3), structs },
@@ -5911,7 +5929,7 @@ fn global_constant_round_trips() {
     let (_, f) = &parsed.program.functions[0];
     assert!(
         matches!(
-            f.body.instrs.as_slice(),
+            f.body.instructions().as_slice(),
             [MirInstr::GlobalConstant {
                 dest: Reg(0),
                 value: Const::Value(CtValue::PopArray { elements, .. }),
@@ -5951,7 +5969,7 @@ fn older_load_indirect_rebinds_its_reference_pack() {
     let (_, f) = &parsed.program.functions[0];
     assert!(
         matches!(
-            f.body.instrs.as_slice(),
+            f.body.instructions().as_slice(),
             [
                 MirInstr::Rebind {
                     dest: Reg(2),
@@ -6049,12 +6067,12 @@ fn older_raise_edge_writes_a_slot_of_its_own() {
         "{:?}",
         f.body.instrs[0]
     );
-    let MirInstr::If { then, .. } = &f.body.instrs[1] else {
+    let MirInstr::If { then, .. } = &*f.body.instrs[1] else {
         panic!("{:?}", f.body.instrs[1]);
     };
     assert!(
         matches!(
-            then.instrs.as_slice(),
+            then.instructions().as_slice(),
             [
                 MirInstr::MarkInitialized { place },
                 MirInstr::UseVar { dest: Reg(2), var: 1, mode: UseMode::Move, .. },
@@ -6101,7 +6119,10 @@ fn older_mut_argument_loads_as_its_address() {
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     let (_, main) = &parsed.program.functions[0];
     assert!(
-        matches!(main.body.instrs[0], MirInstr::MakeRef { dest: Reg(0), .. }),
+        matches!(
+            main.body.instrs[0].instr,
+            MirInstr::MakeRef { dest: Reg(0), .. }
+        ),
         "{:?}",
         main.body.instrs[0]
     );
@@ -6162,7 +6183,7 @@ fn an_artifact_older_than_1_200_passes_a_deinit_receiver_as_its_operand() {
     let memory_only = read(TyKind::Struct(SymbolRef::new("S"), Vec::new()).into());
     assert!(
         matches!(
-            &memory_only.body.instrs[..],
+            &memory_only.body.instructions()[..],
             [
                 MirInstr::MakeRef { dest: Reg(0), .. },
                 MirInstr::MethodCall { recv: Reg(0), .. },
@@ -6177,7 +6198,7 @@ fn an_artifact_older_than_1_200_passes_a_deinit_receiver_as_its_operand() {
     let register_passable = read(Ty::int());
     assert!(
         matches!(
-            &register_passable.body.instrs[..],
+            &register_passable.body.instructions()[..],
             [
                 MirInstr::UseVar {
                     dest: Reg(0),
@@ -6227,7 +6248,7 @@ fn older_indirect_call_loads_with_no_callee_place() {
     let (_, f) = &parsed.program.functions[0];
     assert!(
         matches!(
-            f.body.instrs.as_slice(),
+            f.body.instructions().as_slice(),
             [MirInstr::CallIndirect { callee: Reg(0), .. }]
         ),
         "{:?}",
@@ -6314,13 +6335,13 @@ fn inc_declaration() -> MirFunctionDeclaration {
 fn older_call_places_pair_with_their_calls_in_every_region() {
     fn addressed(block: &MirBlock, seen: &mut Vec<u32>) {
         for instruction in &block.instrs {
-            if let MirInstr::Call { args, .. } = instruction {
+            if let MirInstr::Call { args, .. } = &**instruction {
                 let [Reg(var)] = args[..] else {
                     panic!("{args:?}");
                 };
                 assert!(
                     block.instrs.iter().any(|defining| matches!(
-                        defining,
+                        &**defining,
                         MirInstr::MakeRef { dest, place }
                             if *dest == Reg(var) && place.root == var
                     )),
@@ -6358,7 +6379,7 @@ fn older_call_places_pair_with_their_calls_in_every_region() {
         ]
     };
     let block = |var: u32, term: MirTerm| MirBlock {
-        instrs: call(var),
+        instrs: crate::mir::unlocated(call(var)),
         term,
     };
     let boxed = |var: u32, term: MirTerm| Box::new(block(var, term));
@@ -6707,7 +6728,8 @@ fn call_with_conventions_text(minor: Option<u16>) -> String {
 fn an_older_call_recording_conventions_is_read_without_them() {
     let text = call_with_conventions_text(Some(241));
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("artifact reads");
-    let [MirInstr::Call { args, .. }] = &parsed.program.functions[0].1.body.instrs[..] else {
+    let [MirInstr::Call { args, .. }] = &parsed.program.functions[0].1.body.instructions()[..]
+    else {
         panic!("one call");
     };
     assert_eq!(args, &[Reg(0)]);
@@ -6762,7 +6784,8 @@ fn call_with_kwargs_text(minor: Option<u16>, kwargs: &str) -> String {
 fn an_older_call_with_empty_kwargs_is_read() {
     let text = call_with_kwargs_text(Some(242), "[]");
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("artifact reads");
-    let [MirInstr::Call { args, .. }] = &parsed.program.functions[0].1.body.instrs[..] else {
+    let [MirInstr::Call { args, .. }] = &parsed.program.functions[0].1.body.instructions()[..]
+    else {
         panic!("one call");
     };
     assert_eq!(args, &[Reg(0)]);
@@ -6854,7 +6877,8 @@ fn an_older_store_passes_its_value_after_its_indexes() {
         "kwargs: [], value_keyword: \"v\", ",
     );
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("artifact reads");
-    let [MirInstr::MultiSet { call, .. }] = &parsed.program.functions[0].1.body.instrs[..] else {
+    let [MirInstr::MultiSet { call, .. }] = &parsed.program.functions[0].1.body.instructions()[..]
+    else {
         panic!("one store");
     };
     assert_eq!(
@@ -7013,4 +7037,73 @@ fn trait_typed_selection_round_trips() {
     assert!(text.contains("meta_trait(trait_type([AnyType]))"), "{text}");
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     assert_eq!(parsed.program.functions[0].1.reg_types[&0], ty);
+}
+
+/// An op's location prints after its fields, a fieldless op's and a
+/// resultless op's alike, and reads back with the op, as every MLIR op
+/// carries one.
+#[test]
+fn an_op_location_round_trips_through_text() {
+    let file = mojito_common::token::SourceSpan::new(Some("/lib/f.mojo".into()), (4, 19));
+    let mut function = function_with(
+        vec![Ty::int()],
+        vec![
+            MirInstr::Const {
+                dest: Reg(0),
+                k: Const::Int(0),
+            },
+            MirInstr::Atomic {
+                dest: None,
+                op: mojito_types::mlir::AtomicOp::Fence,
+                reference: None,
+                operands: Vec::new(),
+                ordering: Const::Value(mojito_types::ct::CtValue::MlirAttr(
+                    "#pop.atomic_ordering<acq_rel>".into(),
+                )),
+                failure_ordering: None,
+                syncscope: None,
+            },
+        ],
+    );
+    function.body.instrs[1].loc = Some(file.clone());
+    let program = program_with(vec![("main".into(), function)]);
+    let text = write::program(&program);
+    assert!(
+        text.contains("syncscope: absent, loc: loc { file: file0, start: 4, end: 19 } }"),
+        "{text}"
+    );
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    let instrs = &parsed.program.functions[0].1.body.instrs;
+    assert_eq!(instrs[0].loc, None);
+    assert_eq!(instrs[1].loc, Some(file));
+    assert_eq!(write::program(&parsed.program), text);
+}
+
+/// An op's location naming a file the artifact's table lacks is refused.
+#[test]
+fn an_op_location_names_a_file_of_the_table() {
+    let program = program_with(vec![(
+        "main".into(),
+        function_with(
+            vec![Ty::int()],
+            vec![MirInstr::Const {
+                dest: Reg(0),
+                k: Const::Int(0),
+            }],
+        ),
+    )]);
+    let text = write::program(&program).replacen(
+        "const { dest: %r0, value: int(0) }",
+        "const { dest: %r0, value: int(0), loc: loc { file: file9, start: 0, end: 1 } }",
+        1,
+    );
+    let error =
+        artifact(text.as_bytes(), "unit.mir".to_string()).expect_err("an unknown file is refused");
+    assert!(
+        error
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("unknown file9")),
+        "{error:?}"
+    );
 }

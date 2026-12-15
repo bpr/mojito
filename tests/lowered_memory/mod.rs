@@ -36,7 +36,7 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
         .instrs
         .iter()
         .enumerate()
-        .find_map(|(at, instruction)| match instruction {
+        .find_map(|(at, instruction)| match &**instruction {
             MirInstr::Call { func, args, .. } if func.0.as_str() == "show" => {
                 Some((at, <[Reg; 3]>::try_from(args.as_slice()).ok()?))
             }
@@ -154,9 +154,9 @@ pub fn lowered(program: &MirProgram) -> MirProgram {
             values: vec![slots, storage],
         },
     ]);
-    if let MirInstr::Call { args, .. } = &mut main.body.instrs[at] {
+    if let MirInstr::Call { args, .. } = &mut *main.body.instrs[at] {
         *args = vec![first, payload, last];
     }
-    main.body.instrs.splice(at..at, lowered);
+    main.body.splice_for(at..at, at, lowered);
     program
 }

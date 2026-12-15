@@ -41,7 +41,7 @@
 use super::pre_elaboration::BodyPass;
 use crate::analysis::pointer_uses::{Census, PointerUse, pointee, typed};
 use mojito_mir::mir::{
-    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, fresh_register,
+    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, OpBuilder, Reg, fresh_register,
     instruction_regions_mut, replace_register_reads, resolve_replacements,
 };
 use mojito_types::types::{
@@ -512,9 +512,10 @@ impl Rewrite {
     }
 
     fn rewrite_block(&self, function: &mut MirFunction, block: &mut MirBlock) {
-        let mut out = Vec::with_capacity(block.instrs.len());
+        let mut out = OpBuilder::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
-            match &instruction {
+            out.at(&instruction);
+            match &*instruction {
                 MirInstr::StackAllocation { dest, name } => {
                     if let Some(split) = self.splits.get(&dest.0) {
                         out.extend(split.parts.iter().zip(&split.allocations).map(
@@ -542,7 +543,7 @@ impl Rewrite {
                                 .map_or_else(|| vec![*value], |split| split.allocations.clone())
                         })
                         .collect();
-                    out.push(match instruction {
+                    out.push(match instruction.instr {
                         MirInstr::StackAllocLifetimeStart { .. } => {
                             MirInstr::StackAllocLifetimeStart { values: parts }
                         }
@@ -607,9 +608,9 @@ impl Rewrite {
             for region in instruction_regions_mut(&mut instruction) {
                 self.rewrite_block(function, region);
             }
-            out.push(instruction);
+            out.push_op(instruction);
         }
-        block.instrs = out;
+        block.instrs = out.finish();
     }
 }
 

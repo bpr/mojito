@@ -20,7 +20,7 @@
 use super::canonicalize::{definition_counts, forward};
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, instruction_regions,
+    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, MirOp, Reg, instruction_regions,
     instruction_regions_mut,
 };
 use mojito_types::types::Ty;
@@ -57,7 +57,7 @@ pub(super) fn replace_folded(
             results.as_slice(),
         ) {
             folded_here.push(*dest);
-            *instruction = MirInstr::Const { dest: *dest, k };
+            **instruction = MirInstr::Const { dest: *dest, k };
         }
     }
     clear_in_place(block, &folded_here.iter().map(|reg| reg.0).collect());
@@ -102,11 +102,11 @@ pub(super) fn materialize_constants(
         return 0;
     }
     forward(&mut function.body, &duplicates);
-    let mut taken: Vec<Vec<MirInstr>> = Vec::new();
+    let mut taken: Vec<Vec<MirOp>> = Vec::new();
     take_moved(&mut function.body, &moved, &mut taken);
-    let mut materialized = HashMap::<usize, Vec<MirInstr>>::new();
+    let mut materialized = HashMap::<usize, Vec<MirOp>>::new();
     for instruction in taken.into_iter().flatten() {
-        if let MirInstr::Const { dest, .. } = &instruction {
+        if let MirInstr::Const { dest, .. } = &*instruction {
             materialized
                 .entry(targets[&dest.0])
                 .or_default()
@@ -169,7 +169,7 @@ impl Plan<'_> {
         for instruction in &block.instrs {
             let target = self.target(instruction, comptime.unwrap_or(0));
             at_entry &= target == Some(scope);
-            if let (Some(target), MirInstr::Const { dest, k }) = (target, instruction) {
+            if let (Some(target), MirInstr::Const { dest, k }) = (target, &instruction.instr) {
                 let key = (target, constant_key(k, &self.reg_types[&dest.0]));
                 if let Some(kept) = self.canonical.get(&key) {
                     self.duplicates.insert(dest.0, *kept);
@@ -183,7 +183,7 @@ impl Plan<'_> {
                 continue;
             }
             let comptime_regions = matches!(
-                instruction,
+                &**instruction,
                 MirInstr::ComptimeIf { .. } | MirInstr::ComptimeFor { .. }
             );
             for region in instruction_regions(instruction) {
@@ -221,11 +221,11 @@ fn constant_key(k: &Const, ty: &Ty) -> String {
 
 /// Remove each `const` of `block` and its regions defining one of `moved`,
 /// pushing them in walk order.
-fn take_moved(block: &mut MirBlock, moved: &HashSet<u32>, taken: &mut Vec<Vec<MirInstr>>) {
+fn take_moved(block: &mut MirBlock, moved: &HashSet<u32>, taken: &mut Vec<Vec<MirOp>>) {
     let mut here = Vec::new();
     let mut kept = Vec::with_capacity(block.instrs.len());
     for mut instruction in std::mem::take(&mut block.instrs) {
-        if matches!(&instruction, MirInstr::Const { dest, .. } if moved.contains(&dest.0)) {
+        if matches!(&*instruction, MirInstr::Const { dest, .. } if moved.contains(&dest.0)) {
             here.push(instruction);
             continue;
         }
@@ -247,7 +247,7 @@ fn take_moved(block: &mut MirBlock, moved: &HashSet<u32>, taken: &mut Vec<Vec<Mi
 fn place(
     block: &mut MirBlock,
     targets: &HashMap<u32, usize>,
-    materialized: &mut HashMap<usize, Vec<MirInstr>>,
+    materialized: &mut HashMap<usize, Vec<MirOp>>,
     next: &mut usize,
 ) {
     let scope = *next;
@@ -261,12 +261,12 @@ fn place_in(
     block: &mut MirBlock,
     scope: usize,
     targets: &HashMap<u32, usize>,
-    materialized: &mut HashMap<usize, Vec<MirInstr>>,
+    materialized: &mut HashMap<usize, Vec<MirOp>>,
     next: &mut usize,
 ) {
     for instruction in &mut block.instrs {
         let comptime_regions = matches!(
-            instruction,
+            &mut **instruction,
             MirInstr::ComptimeIf { .. } | MirInstr::ComptimeFor { .. }
         );
         for region in instruction_regions_mut(instruction) {
@@ -282,7 +282,7 @@ fn place_in(
             .instrs
             .iter()
             .take_while(|instruction| {
-                matches!(instruction, MirInstr::Const { dest, .. }
+                matches!(&***instruction, MirInstr::Const { dest, .. }
                     if targets.get(&dest.0) == Some(&scope))
             })
             .count();
@@ -294,7 +294,7 @@ fn place_in(
 /// of `constants`.
 fn clear_in_place(block: &mut MirBlock, constants: &HashSet<u32>) {
     for instruction in &mut block.instrs {
-        if let MirInstr::DefVar { src, in_place, .. } = instruction
+        if let MirInstr::DefVar { src, in_place, .. } = &mut **instruction
             && constants.contains(&src.0)
         {
             *in_place = false;
@@ -305,7 +305,11 @@ fn clear_in_place(block: &mut MirBlock, constants: &HashSet<u32>) {
 /// [`clear_in_place`] over `block` and its regions.
 fn clear_in_place_everywhere(block: &mut MirBlock, constants: &HashSet<u32>) {
     clear_in_place(block, constants);
-    for region in block.instrs.iter_mut().flat_map(instruction_regions_mut) {
+    for region in block
+        .instrs
+        .iter_mut()
+        .flat_map(|op| instruction_regions_mut(op))
+    {
         clear_in_place_everywhere(region, constants);
     }
 }

@@ -818,11 +818,14 @@ mod tests {
         let mut place = MirPlace::root(0, Some(int()));
         place.project(Proj::Variant(VariantIndex::Known(0)), Ty::bool());
         let region = MirBlock {
-            instrs: vec![MirInstr::MaterializeLiteral {
-                dest: Reg(5),
-                value: Reg(0),
-                target: mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Int, 1),
-            }],
+            instrs: vec![
+                MirInstr::MaterializeLiteral {
+                    dest: Reg(5),
+                    value: Reg(0),
+                    target: mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Int, 1),
+                }
+                .into(),
+            ],
             term: MirTerm::TryYield(Vec::new()),
         };
         MirFunction {
@@ -834,30 +837,35 @@ mod tests {
                     MirInstr::Const {
                         dest: Reg(0),
                         k: Const::Int(1),
-                    },
+                    }
+                    .into(),
                     MirInstr::MakeVariant {
                         dest: Reg(1),
                         alternatives: vec![int()],
                         index: VariantIndex::Known(0),
                         value: Reg(0),
                         constructor: None,
-                    },
+                    }
+                    .into(),
                     MirInstr::SimdShuffle {
                         dest: Reg(2),
                         value: Reg(1),
                         other: None,
                         mask: LaneMask::Known(vec![0]),
-                    },
+                    }
+                    .into(),
                     MirInstr::MakeSimd {
                         dest: Reg(3),
                         dtype: SimdDtype::Known(mojito_ast::ast::Dtype::Int32),
                         width: SimdWidth::Known(4),
                         elems: vec![Reg(0)],
-                    },
+                    }
+                    .into(),
                     MirInstr::LoadPlace {
                         dest: Reg(4),
                         place,
-                    },
+                    }
+                    .into(),
                     MirInstr::Try {
                         label: TryLabel(0),
                         results: Vec::new(),
@@ -865,7 +873,8 @@ mod tests {
                         handlers: vec![MirHandler::unreachable(None)],
                         else_args: Vec::new(),
                         orelse: None,
-                    },
+                    }
+                    .into(),
                     MirInstr::ComptimeIf {
                         results: Vec::new(),
                         values: vec![Const::Bool(true)],
@@ -877,7 +886,8 @@ mod tests {
                             instrs: Vec::new(),
                             term: MirTerm::ComptimeYield(Vec::new()),
                         }),
-                    },
+                    }
+                    .into(),
                 ],
                 term: MirTerm::Return(None),
             },
@@ -946,7 +956,7 @@ mod tests {
     #[test]
     fn read_only_walk_matches_the_mutating_walk() {
         let mut function = fixture();
-        function.body.instrs.push(method_call());
+        function.body.instrs.push(method_call().into());
         let mut read = Counter::default();
         walk_function(&mut read, &function).unwrap();
         let mut written = Counter::default();

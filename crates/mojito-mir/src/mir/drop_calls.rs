@@ -74,7 +74,7 @@ fn lower_list(
             lower_list(region, register_passable, function);
         }
         match lowered(&instruction, register_passable, function) {
-            Some(lowered) => block.instrs.extend(lowered),
+            Some(lowered) => block.instrs.extend(instruction.replacing(lowered)),
             None => block.instrs.push(instruction),
         }
     }
@@ -201,7 +201,7 @@ fn upgrade_deinit_receivers_in(
             .visit(instruction)
             .filter(|_| instruction.deinit_receiver())
             .and_then(|places| places.receiver.clone());
-        let (Some(place), MirInstr::MethodCall { recv, .. }) = (place, instruction) else {
+        let (Some(place), MirInstr::MethodCall { recv, .. }) = (place, &instruction.instr) else {
             index += 1;
             continue;
         };
@@ -215,7 +215,7 @@ fn upgrade_deinit_receivers_in(
             .is_some_and(|ty| declarations.register_passable(ty));
         let loaded = block.instrs[..index].iter().rposition(|instruction| {
             matches!(
-                instruction,
+                &**instruction,
                 MirInstr::LoadPlace { dest, place: read }
                     if *dest == register
                         && super::call_addresses::same_storage(read, &place)
@@ -224,7 +224,7 @@ fn upgrade_deinit_receivers_in(
         });
         let receiver = match (loaded, register_passable) {
             (Some(at), true) => {
-                block.instrs[at] = MirInstr::take_place(register, place);
+                *block.instrs[at] = MirInstr::take_place(register, place);
                 register
             }
             (Some(at), false) => {
@@ -234,7 +234,7 @@ fn upgrade_deinit_receivers_in(
                     ty.unwrap_or_else(Ty::error),
                 );
                 function.reg_types.insert(register.0, handle);
-                block.instrs[at] = MirInstr::MakeRef {
+                *block.instrs[at] = MirInstr::MakeRef {
                     dest: register,
                     place,
                 };
@@ -244,7 +244,7 @@ fn upgrade_deinit_receivers_in(
                 let taken = fresh_register(function, ty.unwrap_or_else(Ty::error), None);
                 block
                     .instrs
-                    .insert(index, MirInstr::take_place(taken, place));
+                    .insert(index, MirInstr::take_place(taken, place).into());
                 index += 1;
                 taken
             }
@@ -260,13 +260,14 @@ fn upgrade_deinit_receivers_in(
                     MirInstr::MakeRef {
                         dest: address,
                         place,
-                    },
+                    }
+                    .into(),
                 );
                 index += 1;
                 address
             }
         };
-        if let MirInstr::MethodCall { recv, .. } = &mut block.instrs[index] {
+        if let MirInstr::MethodCall { recv, .. } = &mut *block.instrs[index] {
             *recv = receiver;
         }
         index += 1;

@@ -96,8 +96,8 @@ use mojito_mir::mir::verify::{instruction_operand_regs, instruction_result_regs}
 use mojito_mir::mir::visit::{ParamArgSite, ParamDeclSite, TySite, TypeVisitor, walk_instruction};
 use mojito_mir::mir::{
     Const, ErrorSlot, FreshSplice, FuncRef, MirBlock, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirParamArg, MirTerm, ParameterBinding, Proj, Reg, TryLabel,
-    count_register_reads, erase_removed_operands, fresh_register, instruction_regions,
+    MirFunctionDeclaration, MirInstr, MirOp, MirParamArg, MirTerm, ParameterBinding, Proj, Reg,
+    TryLabel, count_register_reads, erase_removed_operands, fresh_register, instruction_regions,
     instruction_regions_mut, instruction_regs_mut, owned_operands, parameter_bindings,
     passes_receiver, removed_call_operands, subscript_read_call, subscript_store_call,
     terminator_regs, terminator_regs_mut,
@@ -158,11 +158,12 @@ pub(super) fn inline_call(
     pass: (&MirDeclarations, &Callees<'_>, Admission),
     caller: (&str, &[ParamId], &CallerBody),
 ) -> Option<usize> {
-    if matches!(block.instrs[index], MirInstr::Call { .. }) {
+    if matches!(block.instrs[index].instr, MirInstr::Call { .. }) {
         return inline_direct_call(function, block, index, pass, caller);
     }
     let regs = function.n_regs;
     let call = direct_call(function, &block.instrs[index], pass.0, caller.2)?;
+    let call = block.instrs[index].with(call);
     let original = std::mem::replace(&mut block.instrs[index], call);
     let spliced = inline_direct_call(function, block, index, pass, caller);
     if spliced.is_none() {
@@ -246,7 +247,7 @@ fn inline_direct_call(
         receiver,
         instantiated_args,
         spread: _,
-    } = &block.instrs[index]
+    } = &*block.instrs[index]
     else {
         return None;
     };
@@ -326,6 +327,7 @@ fn inline_direct_call(
         return None;
     }
     let call_span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
+    let call_loc = block.instrs[index].loc.clone();
     let base = function.n_regs;
     function.n_regs += callee.n_regs;
     let mut map: Vec<Reg> = (0..callee.n_regs).map(|reg| Reg(reg + base)).collect();
@@ -409,6 +411,7 @@ fn inline_direct_call(
         map[slot.0 as usize] = storage;
     }
     renumber(&mut blocks, &map);
+    relocate(&mut blocks, call_loc.as_ref());
     extend_source_locations(&mut blocks, declaration.inline, call_span.as_ref());
     for reg in 0..callee.n_regs {
         let inlined = map[reg as usize];
@@ -443,18 +446,26 @@ fn inline_direct_call(
         raises: raises.clone(),
         error_region,
     };
-    block.instrs.append(&mut prologue);
+    let at_call = |instrs: Vec<MirInstr>| -> Vec<MirOp> {
+        instrs
+            .into_iter()
+            .map(|instr| MirOp::located(instr, call_loc.as_ref()))
+            .collect()
+    };
+    block.instrs.extend(at_call(prologue));
     // The value stored for a parameter the callee reads by address dies
     // where the body resumes the caller.
-    let mut resumed: Vec<MirInstr> = (!stored.is_empty())
-        .then_some(MirInstr::StackAllocLifetimeEnd { values: stored })
-        .into_iter()
-        .collect();
+    let mut resumed = at_call(
+        (!stored.is_empty())
+            .then_some(MirInstr::StackAllocLifetimeEnd { values: stored })
+            .into_iter()
+            .collect(),
+    );
     match (result, out) {
-        (Returned::None, _) => resumed.push(MirInstr::Const {
+        (Returned::None, _) => resumed.extend(at_call(vec![MirInstr::Const {
             dest,
             k: mojito_mir::mir::Const::None,
-        }),
+        }])),
         // The initialized result is the call's on the normal path alone:
         // past the call's error region.
         (Returned::Out, Some((allocation, allocation_ty))) => {
@@ -467,9 +478,10 @@ fn inline_direct_call(
             });
             let edge = raises.as_ref().and_then(|raises| {
                 after.iter().position(
-                    |instruction| matches!(instruction, MirInstr::If { cond, .. } if *cond == raises.flag),
+                    |instruction| matches!(&**instruction, MirInstr::If { cond, .. } if *cond == raises.flag),
                 )
             });
+            let mut load = at_call(load);
             match edge {
                 Some(edge) => {
                     let tail = after.split_off(edge + 1);
@@ -483,7 +495,13 @@ fn inline_direct_call(
     }
     resumed.append(&mut after);
     function.fresh_splices.push(splice);
-    Some(splice_region(function, block, blocks, resumed, exit))
+    Some(splice_region(
+        function,
+        block,
+        (blocks, call_loc.as_ref()),
+        resumed,
+        exit,
+    ))
 }
 
 /// The cost of `callee` ([`super::inline_cost`]): upstream's
@@ -613,7 +631,7 @@ pub(super) fn inline_cost(
 /// and of its regions as spliced ([`MirInstr::ComptimeAssert`]).
 fn mark_spliced_asserts(block: &mut MirBlock) {
     for instruction in &mut block.instrs {
-        if let MirInstr::ComptimeAssert { spliced, .. } = instruction {
+        if let MirInstr::ComptimeAssert { spliced, .. } = &mut **instruction {
             *spliced = true;
         }
         for region in instruction_regions_mut(instruction) {
@@ -752,7 +770,7 @@ fn leaves_operation(
 /// its regions by.
 fn constant_keys(block: &MirBlock, out: &mut Vec<String>) {
     for instruction in &block.instrs {
-        if let MirInstr::Const { k, .. } = instruction {
+        if let MirInstr::Const { k, .. } = &**instruction {
             out.push(format!("{k:?}"));
         }
         for region in instruction_regions(instruction) {
@@ -1076,7 +1094,7 @@ fn inline_in_block(
             body,
             orelse,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         {
             loop_binders.push(binder.id.clone());
             changed |= inline_in_block(function, body, pass, (caller, loop_binders, facts));
@@ -1236,7 +1254,7 @@ impl ClosureWalk {
             for region in instruction_regions(instruction) {
                 self.block(region);
             }
-            match instruction {
+            match &**instruction {
                 MirInstr::MakeClosure {
                     dest,
                     function,
@@ -1289,7 +1307,7 @@ fn is_address(ty: &Ty) -> bool {
 /// block's terminator, reads the flag; and the region leaves by its own
 /// raise alone, naming no `try` of `body`, whose tries would take it.
 fn raised_in_place(
-    after: &mut Vec<MirInstr>,
+    after: &mut Vec<MirOp>,
     term: &MirTerm,
     flag: Reg,
     body: &MirBlock,
@@ -1304,7 +1322,7 @@ fn raised_in_place(
         elifs,
         orelse,
         ..
-    }) = after.get(edge)
+    }) = after.get(edge).map(|op| &op.instr)
     else {
         return None;
     };
@@ -1325,7 +1343,7 @@ fn raised_in_place(
         return None;
     }
     let mut markers = after[..edge].to_vec();
-    match after.remove(edge) {
+    match after.remove(edge).instr {
         MirInstr::If { mut then, .. } => {
             markers.append(&mut then.instrs);
             then.instrs = markers;
@@ -1339,7 +1357,7 @@ fn raised_in_place(
 /// and every lifetime marker's mention of it.
 fn remove_allocation(block: &mut MirBlock, slot: Reg) {
     block.instrs.retain(
-        |instruction| !matches!(instruction, MirInstr::StackAllocation { dest, .. } if *dest == slot),
+        |instruction| !matches!(&**instruction, MirInstr::StackAllocation { dest, .. } if *dest == slot),
     );
     for instruction in &mut block.instrs {
         for region in instruction_regions_mut(instruction) {
@@ -1392,7 +1410,7 @@ fn block_cost(
         .instrs
         .iter()
         .map(|instruction| {
-            let own = match instruction {
+            let own = match &**instruction {
                 MirInstr::StackAllocation { dest, .. } | MirInstr::StructGep { dest, .. }
                     if facts.register_results.contains(&dest.0) =>
                 {
@@ -1480,7 +1498,7 @@ fn block_cost(
                 }
                 _ => 1,
             };
-            let regions = match instruction {
+            let regions = match &**instruction {
                 MirInstr::ComptimeFor { body, orelse, .. } => {
                     COMPTIME_FOR_ITERATIONS
                         * (block_cost(body, callee, facts, &mut BTreeSet::new())
@@ -1568,7 +1586,7 @@ fn error_returns(block: &MirBlock) -> usize {
         + block
             .instrs
             .iter()
-            .flat_map(instruction_regions)
+            .flat_map(|op| instruction_regions(op))
             .map(error_returns)
             .sum::<usize>()
 }
@@ -1586,7 +1604,7 @@ fn in_place_results(
 ) {
     let mut flags = BTreeSet::new();
     for instruction in &block.instrs {
-        if let MirInstr::Call { dest, .. } = instruction
+        if let MirInstr::Call { dest, .. } = &**instruction
             && callee
                 .reg_types
                 .get(&dest.0)
@@ -1594,7 +1612,7 @@ fn in_place_results(
         {
             out.insert(dest.0);
         }
-        if matches!(instruction, MirInstr::If { cond, .. } if flags.contains(&cond.0)) {
+        if matches!(&**instruction, MirInstr::If { cond, .. } if flags.contains(&cond.0)) {
             continue;
         }
         if let Some(raises) = instruction.raise_edge() {
@@ -1643,7 +1661,7 @@ fn collect_owned_addresses(
     operands: &mut Vec<u32>,
 ) {
     for instruction in &block.instrs {
-        if let MirInstr::PointerConvert { dest, value } = instruction {
+        if let MirInstr::PointerConvert { dest, value } = &**instruction {
             conversions.insert(dest.0, value.0);
         }
         operands.extend(
@@ -1675,7 +1693,7 @@ fn exit_flags(body: &MirBlock, raises: usize) -> usize {
         .instrs
         .iter()
         .filter(|instruction| {
-            matches!(instruction, MirInstr::If { then, elifs, orelse, .. }
+            matches!(&***instruction, MirInstr::If { then, elifs, orelse, .. }
                 if elifs.is_empty()
                     && matches!(
                         (&then.term, &orelse.term),
@@ -1792,7 +1810,7 @@ fn allocation_addresses(
     facts: &mut BodyFacts,
 ) {
     for instruction in &block.instrs {
-        match instruction {
+        match &**instruction {
             MirInstr::StackAllocation { dest, .. } if !error_slots.contains(dest) => {
                 if empty_reference_array(callee, *dest) {
                     facts.empty_lists.insert(dest.0);
@@ -1817,7 +1835,7 @@ fn allocation_addresses(
 /// `try` of `block` and its regions.
 fn handler_error_slots(block: &MirBlock, out: &mut Vec<Reg>) {
     for instruction in &block.instrs {
-        if let MirInstr::Try { handlers, .. } = instruction {
+        if let MirInstr::Try { handlers, .. } = &**instruction {
             out.extend(
                 handlers
                     .iter()
@@ -1863,7 +1881,7 @@ fn pack_elements(callee: &MirFunction, reg: Reg) -> Option<usize> {
 /// them apart.
 fn source_loc_values(block: &MirBlock, located: &mut BTreeSet<u32>) {
     for instruction in &block.instrs {
-        match instruction {
+        match &**instruction {
             MirInstr::SourceLoc { dest, .. } => {
                 located.insert(dest.0);
             }
@@ -1893,7 +1911,7 @@ fn flattened_singleton((callee, declarations): (&MirFunction, &MirDeclarations),
 /// Add to `out` the label of every `try` of `block` and its regions.
 fn try_labels(block: &MirBlock, out: &mut Vec<TryLabel>) {
     for instruction in &block.instrs {
-        if let MirInstr::Try { label, .. } = instruction {
+        if let MirInstr::Try { label, .. } = &**instruction {
             out.push(*label);
         }
         for region in instruction_regions(instruction) {
@@ -1914,7 +1932,7 @@ fn leaves_by_raise(block: &MirBlock, tries: &[TryLabel]) -> bool {
     own && block
         .instrs
         .iter()
-        .flat_map(instruction_regions)
+        .flat_map(|op| instruction_regions(op))
         .all(|region| leaves_by_raise(region, tries))
 }
 
@@ -2033,7 +2051,7 @@ fn pointer_traffic(
 ) {
     for instruction in &block.instrs {
         if let MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value } =
-            instruction
+            &**instruction
         {
             if let Some(&root) = aliases.get(&value.0) {
                 aliases.insert(dest.0, root);
@@ -2219,7 +2237,7 @@ fn symbolic_reads(
     for instruction in &block.instrs {
         let mut operands = Vec::new();
         instruction_operand_regs(instruction, &mut operands);
-        let builds = match instruction {
+        let builds = match &**instruction {
             MirInstr::StructGep {
                 container: base, ..
             }
@@ -2228,7 +2246,7 @@ fn symbolic_reads(
             | MirInstr::PopStore { pointer: base, .. } => built.contains_key(&base.0),
             _ => false,
         };
-        let derived = match instruction {
+        let derived = match &**instruction {
             MirInstr::StructGep {
                 dest, container, ..
             } => Some((dest, container)),
@@ -2269,7 +2287,7 @@ fn symbolic_reads(
 /// other than to load or store through it.
 fn result_uses(block: &MirBlock, roots: &mut HashMap<u32, u32>, escaped: &mut BTreeSet<u32>) {
     for instruction in &block.instrs {
-        let derived = match instruction {
+        let derived = match &**instruction {
             MirInstr::StructGep {
                 dest, container, ..
             } => Some((dest, container)),
@@ -2289,7 +2307,7 @@ fn result_uses(block: &MirBlock, roots: &mut HashMap<u32, u32>, escaped: &mut BT
                 let Some(&root) = roots.get(&reg.0) else {
                     continue;
                 };
-                let through = match instruction {
+                let through = match &**instruction {
                     MirInstr::PopLoad { pointer, .. } | MirInstr::PopStore { pointer, .. } => {
                         *pointer == reg
                     }
@@ -2312,7 +2330,7 @@ fn result_uses(block: &MirBlock, roots: &mut HashMap<u32, u32>, escaped: &mut BT
 /// reads.
 fn terminator_reads(block: &MirBlock, out: &mut Vec<Reg>) {
     out.extend(terminator_regs(&block.term));
-    for region in block.instrs.iter().flat_map(instruction_regions) {
+    for region in block.instrs.iter().flat_map(|op| instruction_regions(op)) {
         terminator_reads(region, out);
     }
 }
@@ -2368,5 +2386,16 @@ impl TypeVisitor for CarriedBinders<'_> {
     }
     fn visit_sequence(&mut self, _: &ComptimeSequence) -> Result<(), Infallible> {
         Ok(())
+    }
+}
+
+/// Put every op of `block`, at any depth, at `loc`: an inlined body's
+/// ops take the call's location, as its registers take the call's span.
+fn relocate(block: &mut MirBlock, loc: Option<&mojito_common::token::SourceSpan>) {
+    for op in &mut block.instrs {
+        op.loc = loc.cloned();
+        for region in instruction_regions_mut(op) {
+            relocate(region, loc);
+        }
     }
 }

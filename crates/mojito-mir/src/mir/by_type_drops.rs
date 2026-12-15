@@ -18,7 +18,7 @@
 
 use super::{
     Const, MirBlock, MirFunction, MirInstr, MirPlace, MirTerm, Proj, Reg, VarId, fresh_register,
-    instruction_regions_mut,
+    instruction_regions_mut, unlocated,
 };
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
@@ -124,7 +124,7 @@ fn expand_block(
         for region in instruction_regions_mut(&mut instruction) {
             expand_block(region, function, parts, zero);
         }
-        let (target, ty) = match &instruction {
+        let (target, ty) = match &*instruction {
             MirInstr::DropVar {
                 var,
                 destructor: None,
@@ -160,7 +160,7 @@ fn expand_block(
                     parts,
                     &mut expansion,
                 ) {
-                    block.instrs.extend(expansion);
+                    block.instrs.extend(instruction.replacing(expansion));
                 } else {
                     block.instrs.push(instruction);
                 }
@@ -174,7 +174,7 @@ fn expand_block(
         let mut expansion = Vec::new();
         match ty {
             Some(ty) if destroy(target, &ty, function, parts, &mut expansion) => {
-                block.instrs.extend(expansion);
+                block.instrs.extend(instruction.replacing(expansion));
             }
             _ => block.instrs.push(instruction),
         }
@@ -350,7 +350,7 @@ fn destroy_variant(
             results: Vec::new(),
             cond,
             then: Box::new(MirBlock {
-                instrs: arm,
+                instrs: unlocated(arm),
                 term: MirTerm::Yield(Vec::new()),
             }),
             elifs: Vec::new(),
@@ -424,6 +424,7 @@ fn part(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mir::MirOp;
     use std::collections::HashMap;
 
     /// `Noisy` names a destructor, `Plain` holds a `Noisy` field and none,
@@ -464,13 +465,16 @@ mod tests {
 
     /// The body of a function dropping its one slot, of type `ty`, after
     /// the expansion.
-    fn expanded(ty: Ty) -> Vec<MirInstr> {
+    fn expanded(ty: Ty) -> Vec<MirOp> {
         let mut function = MirFunction {
             body: MirBlock {
-                instrs: vec![MirInstr::DropVar {
-                    var: 0,
-                    destructor: None,
-                }],
+                instrs: vec![
+                    MirInstr::DropVar {
+                        var: 0,
+                        destructor: None,
+                    }
+                    .into(),
+                ],
                 term: MirTerm::Return(None),
             },
             n_vars: 1,
@@ -481,10 +485,10 @@ mod tests {
         function.body.instrs
     }
 
-    fn destructors(instructions: &[MirInstr]) -> Vec<String> {
+    fn destructors(instructions: &[MirOp]) -> Vec<String> {
         let mut named = Vec::new();
         for instruction in instructions {
-            match instruction {
+            match &instruction.instr {
                 MirInstr::DropVar {
                     destructor: Some(destructor),
                     ..
@@ -516,7 +520,12 @@ mod tests {
     fn a_struct_without_a_destructor_drops_its_fields() {
         let instructions = expanded(structure("Plain"));
         assert_eq!(destructors(&instructions), ["Noisy.__deinit__"]);
-        let [MirInstr::DropPlace { place, .. }] = instructions.as_slice() else {
+        let [MirInstr::DropPlace { place, .. }] = instructions
+            .iter()
+            .map(|op| &op.instr)
+            .collect::<Vec<_>>()
+            .as_slice()
+        else {
             panic!("one field drop: {instructions:?}");
         };
         assert!(matches!(place.proj.as_slice(), [Proj::Field(field)] if field == "noisy"));
@@ -529,13 +538,13 @@ mod tests {
         );
         let tested: Vec<_> = instructions
             .iter()
-            .filter_map(|instruction| match instruction {
+            .filter_map(|instruction| match &**instruction {
                 MirInstr::VariantIs { index, .. } => index.known(),
                 _ => None,
             })
             .collect();
         assert_eq!(tested, [1, 2]);
-        assert!(matches!(instructions[0], MirInstr::LoadPlace { .. }));
+        assert!(matches!(instructions[0].instr, MirInstr::LoadPlace { .. }));
         assert_eq!(
             destructors(&instructions),
             ["Noisy.__deinit__", "Noisy.__deinit__"]

@@ -296,7 +296,7 @@ impl Scope {
     /// that the body's types and conditions name.
     fn declare_loop_binders(&mut self, block: &MirBlock) {
         for instruction in &block.instrs {
-            if let MirInstr::ComptimeFor { binder, source, .. } = instruction {
+            if let MirInstr::ComptimeFor { binder, source, .. } = &**instruction {
                 self.kinds.insert(binder.id.clone(), source.binder_meta());
             }
             for region in crate::mir::instruction_regions(instruction) {
@@ -1463,32 +1463,35 @@ pub(super) mod tests {
     fn scope_rejects_a_method_argument_over_an_unbound_binder() {
         let declarations = declarations("f", Vec::new());
         let mut function = function_with(vec![Ty::none(), Ty::none()]);
-        function.body.instrs.push(MirInstr::MethodCall {
-            dest: Reg(1),
-            recv: Reg(0),
-            method: "show".into(),
-            resolved: Some(SymbolRef::new("S.show")),
-            raises: None,
-            reference_result: None,
-            result_adapter: None,
-            args: Vec::new(),
-            recv_writes: false,
-            receiver_convention: None,
-            capture_accesses: Vec::new(),
-            param_arg_regs: Vec::new(),
-            param_decls: Vec::new(),
-            instantiated_args: vec![TyArg::Ty(
-                TyKind::Param {
-                    binder: binder("g", 0, "T"),
-                    bounds: Vec::new(),
-                    callable_bound: None,
-                    trait_param: None,
-                }
-                .into(),
-            )],
-            spread: None,
-            refined_bound: None,
-        });
+        function.body.instrs.push(
+            MirInstr::MethodCall {
+                dest: Reg(1),
+                recv: Reg(0),
+                method: "show".into(),
+                resolved: Some(SymbolRef::new("S.show")),
+                raises: None,
+                reference_result: None,
+                result_adapter: None,
+                args: Vec::new(),
+                recv_writes: false,
+                receiver_convention: None,
+                capture_accesses: Vec::new(),
+                param_arg_regs: Vec::new(),
+                param_decls: Vec::new(),
+                instantiated_args: vec![TyArg::Ty(
+                    TyKind::Param {
+                        binder: binder("g", 0, "T"),
+                        bounds: Vec::new(),
+                        callable_bound: None,
+                        trait_param: None,
+                    }
+                    .into(),
+                )],
+                spread: None,
+                refined_bound: None,
+            }
+            .into(),
+        );
         assert!(
             findings(&function, &declarations)
                 .iter()
@@ -1596,7 +1599,7 @@ pub(super) mod tests {
         declaration.param_writes = vec![false];
         let with = |instrs: Vec<MirInstr>| MirFunction {
             body: MirBlock {
-                instrs,
+                instrs: crate::mir::unlocated(instrs),
                 term: MirTerm::Return(None),
             },
             n_regs: 1,
@@ -1654,7 +1657,8 @@ pub(super) mod tests {
                         var: 0,
                         mode: crate::mir::UseMode::Copy,
                         constructor: None,
-                    },
+                    }
+                    .into(),
                     MirInstr::Call {
                         dest: Reg(1),
                         func: crate::mir::FuncRef::named("g"),
@@ -1665,7 +1669,8 @@ pub(super) mod tests {
                         receiver: None,
                         instantiated_args: Vec::new(),
                         spread: None,
-                    },
+                    }
+                    .into(),
                 ],
                 term: MirTerm::Return(None),
             },
@@ -1834,7 +1839,7 @@ pub(super) mod tests {
 
     fn findings_of(instruction: MirInstr) -> Vec<String> {
         let mut function = function_with(vec![Ty::none(), Ty::none()]);
-        function.body.instrs.push(instruction);
+        function.body.instrs.push(instruction.into());
         findings(&function, &declarations("f", Vec::new()))
     }
 

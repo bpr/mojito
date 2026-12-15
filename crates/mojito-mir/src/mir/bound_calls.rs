@@ -273,7 +273,7 @@ fn upgrade_bound_receivers_in(
             .is_some()
             .then_some(&block.instrs[index])
             .zip(place)
-            .and_then(|(instruction, place)| match instruction {
+            .and_then(|(instruction, place)| match &**instruction {
                 MirInstr::MethodCall { recv, .. }
                     if place.is_typed()
                         && function
@@ -304,7 +304,7 @@ fn upgrade_bound_receivers_in(
             };
         let defined = block.instrs[..index]
             .iter()
-            .rposition(|instruction| match instruction {
+            .rposition(|instruction| match &**instruction {
                 MirInstr::UseVar { dest, var, .. } => {
                     *dest == value && place.is_whole_root() && place.root == *var
                 }
@@ -315,7 +315,7 @@ fn upgrade_bound_receivers_in(
             });
         let address = if let Some(at) = defined {
             function.reg_types.insert(value.0, handle);
-            block.instrs[at] = MirInstr::MakeRef { dest: value, place };
+            *block.instrs[at] = MirInstr::MakeRef { dest: value, place };
             value
         } else {
             let span = function.spans.0.get(&value.0).map(|(span, _)| span.clone());
@@ -325,12 +325,13 @@ fn upgrade_bound_receivers_in(
                 MirInstr::MakeRef {
                     dest: address,
                     place,
-                },
+                }
+                .into(),
             );
             index += 1;
             address
         };
-        if let MirInstr::MethodCall { recv, .. } = &mut block.instrs[index] {
+        if let MirInstr::MethodCall { recv, .. } = &mut *block.instrs[index] {
             *recv = address;
         }
         index += 1;

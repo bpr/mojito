@@ -187,7 +187,7 @@ pub(super) fn for_each_block_deep<'a>(block: &'a MirBlock, visit: &mut impl FnMu
 pub(super) fn for_each_instr_outside_try(block: &MirBlock, visit: &mut impl FnMut(&MirInstr)) {
     for instr in &block.instrs {
         visit(instr);
-        if !matches!(instr, MirInstr::Try { .. }) {
+        if !matches!(&**instr, MirInstr::Try { .. }) {
             for region in instruction_regions(instr) {
                 for_each_instr_outside_try(region, visit);
             }

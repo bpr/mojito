@@ -644,7 +644,7 @@ fn used_slots(function: &MirFunction, declarations: &MirDeclarations) -> BTreeSe
 /// where `trivial` answers whether dropping a slot runs no code.
 fn collect_used(block: &MirBlock, trivial: &dyn Fn(VarId) -> bool, used: &mut BTreeSet<VarId>) {
     for instruction in &block.instrs {
-        match instruction {
+        match &**instruction {
             MirInstr::DropVar { var, .. } if trivial(*var) => {}
             _ => used.extend(instruction_slots(instruction)),
         }
@@ -658,7 +658,7 @@ fn collect_used(block: &MirBlock, trivial: &dyn Fn(VarId) -> bool, used: &mut BT
 /// a `drop.var`.
 fn remove_drops(block: &mut MirBlock, retired: &BTreeSet<VarId>) {
     block.instrs.retain(
-        |instruction| !matches!(instruction, MirInstr::DropVar { var, .. } if retired.contains(var)),
+        |instruction| !matches!(&**instruction, MirInstr::DropVar { var, .. } if retired.contains(var)),
     );
     for instruction in &mut block.instrs {
         for region in instruction_regions_mut(instruction) {
@@ -868,12 +868,12 @@ fn drop_removed_operands<'a>(
             resolved: Some(target),
             raises,
             ..
-        } = instruction
+        } = &mut **instruction
             && let Some(method) = operator_method(*op)
             && let Some((slots, declaration)) = callee(target)
         {
             if operands == Operands::Drop {
-                *instruction = dunder_method_call(
+                **instruction = dunder_method_call(
                     *dest,
                     *a,
                     method,
@@ -898,7 +898,7 @@ fn drop_removed_operands<'a>(
                 continue;
             }
         }
-        if let MirInstr::MultiSet { call, .. } = instruction
+        if let MirInstr::MultiSet { call, .. } = &mut **instruction
             && let Some((slots, declaration)) = callee(&call.target)
         {
             let target = call.target.to_string();
@@ -917,7 +917,7 @@ fn drop_removed_operands<'a>(
             && let Some((slots, declaration)) = callee(&call.target)
         {
             let target = call.target.to_string();
-            let count = match &*instruction {
+            let count = match &**instruction {
                 MirInstr::MultiIndex { args, .. } => args.len(),
                 _ => 1,
             };
@@ -935,7 +935,7 @@ fn drop_removed_operands<'a>(
             // call's does.
             if receiver
                 && let MirInstr::Index { base: object, .. } | MirInstr::MultiIndex { object, .. } =
-                    instruction
+                    &mut **instruction
             {
                 let fresh = receivers.fresh(*object);
                 *object = fresh;
@@ -960,7 +960,7 @@ fn drop_removed_operands<'a>(
             discounted.insert(target);
             continue;
         }
-        match instruction {
+        match &mut **instruction {
             MirInstr::Call {
                 func,
                 args,
@@ -1334,7 +1334,7 @@ fn shed_indexes<T>(operands: &mut Vec<T>, indexes: &BTreeSet<usize>) {
 fn erase_stored_slots(blocks: &mut MirBlock, erased: &HashSet<u32>) {
     fn stored(block: &MirBlock, erased: &HashSet<u32>, slots: &mut BTreeSet<VarId>) {
         for instruction in &block.instrs {
-            if let MirInstr::DefVar { var, src, .. } = instruction
+            if let MirInstr::DefVar { var, src, .. } = &**instruction
                 && erased.contains(&src.0)
             {
                 slots.insert(*var);
@@ -1368,7 +1368,7 @@ fn erase_results(block: &mut MirBlock, erased: &HashSet<u32>) {
         for region in instruction_regions_mut(instruction) {
             erase_results(region, erased);
         }
-        if let MirInstr::PopStore { pointer, .. } = instruction {
+        if let MirInstr::PopStore { pointer, .. } = &mut **instruction {
             return !erased.contains(&pointer.0);
         }
         let mut results = Vec::new();
@@ -1391,7 +1391,7 @@ fn dead_parameter_spills(function: &MirFunction, reads: &HashMap<u32, u32>) -> V
     }
     fn walk(block: &MirBlock, spills: &mut Spills) {
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::StackAllocation { dest, .. } => {
                     spills.allocations.insert(dest.0);
                 }
@@ -1432,7 +1432,7 @@ fn dead_parameter_spills(function: &MirFunction, reads: &HashMap<u32, u32>) -> V
 /// maps to.
 fn erase_spills(block: &mut MirBlock, spills: &HashMap<u32, u32>) {
     crate::mir::erase_lifetime_markers(block, &|value| spills.contains_key(&value.0));
-    block.instrs.retain(|instruction| match instruction {
+    block.instrs.retain(|instruction| match &**instruction {
         MirInstr::StackAllocation { dest, .. } => !spills.contains_key(&dest.0),
         MirInstr::PopStore { value, pointer } => spills.get(&pointer.0) != Some(&value.0),
         _ => true,
@@ -1477,23 +1477,28 @@ mod tests {
                     MirInstr::StackAllocation {
                         dest: Reg(1),
                         name: Some("a".to_string()),
-                    },
+                    }
+                    .into(),
                     MirInstr::PopStore {
                         value: Reg(0),
                         pointer: Reg(1),
-                    },
+                    }
+                    .into(),
                     MirInstr::StackAllocation {
                         dest: Reg(3),
                         name: Some("b".to_string()),
-                    },
+                    }
+                    .into(),
                     MirInstr::PopStore {
                         value: Reg(2),
                         pointer: Reg(3),
-                    },
+                    }
+                    .into(),
                     MirInstr::PopLoad {
                         dest: Reg(4),
                         pointer: Reg(3),
-                    },
+                    }
+                    .into(),
                 ],
                 term: MirTerm::Return(Some(Reg(4))),
             },
@@ -1575,7 +1580,7 @@ mod tests {
         assert_eq!(function.entry_regs, vec![Reg(2)]);
         assert!(!function.reg_types.contains_key(&1));
         assert!(function.body.instrs.iter().all(|instruction| !matches!(
-            instruction,
+            &**instruction,
             MirInstr::StackAllocation { dest: Reg(1), .. }
                 | MirInstr::PopStore { value: Reg(0), .. }
         )));
@@ -1595,17 +1600,20 @@ mod tests {
             n_regs: 2,
             reg_types: [(0, Ty::int()), (1, Ty::none())].into_iter().collect(),
             body: MirBlock {
-                instrs: vec![MirInstr::Call {
-                    dest: Reg(1),
-                    func: crate::mir::FuncRef::named("g"),
-                    raises: None,
-                    args: vec![Reg(0)],
-                    capture_accesses: Vec::new(),
-                    param_arg_regs: Vec::new(),
-                    receiver: None,
-                    instantiated_args: Vec::new(),
-                    spread: None,
-                }],
+                instrs: vec![
+                    MirInstr::Call {
+                        dest: Reg(1),
+                        func: crate::mir::FuncRef::named("g"),
+                        raises: None,
+                        args: vec![Reg(0)],
+                        capture_accesses: Vec::new(),
+                        param_arg_regs: Vec::new(),
+                        receiver: None,
+                        instantiated_args: Vec::new(),
+                        spread: None,
+                    }
+                    .into(),
+                ],
                 term: MirTerm::Return(None),
             },
             ..MirFunction::default()

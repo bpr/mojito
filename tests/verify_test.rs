@@ -74,8 +74,11 @@ fn program(f: MirFunction) -> MirProgram {
     }
 }
 
-const fn block(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
-    MirBlock { instrs, term }
+fn block(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
+    MirBlock {
+        instrs: mojito_mir::mir::unlocated(instrs),
+        term,
+    }
 }
 
 fn expect_finding(prog: &MirProgram, needle: &str) {
@@ -144,7 +147,7 @@ fn leaf_instructions_mut(block: &mut MirBlock) -> Vec<&mut MirInstr> {
     let mut leaves = Vec::new();
     for instruction in &mut block.instrs {
         if mojito::mir::instruction_regions(instruction).is_empty() {
-            leaves.push(instruction);
+            leaves.push(&mut instruction.instr);
         } else {
             for region in mojito::mir::instruction_regions_mut(instruction) {
                 leaves.extend(leaf_instructions_mut(region));
@@ -1350,7 +1353,7 @@ fn read_receiver_by_value(function: &mut MirFunction, method: &str) {
                 method: called,
                 recv,
                 ..
-            } = &mut block.instrs[at]
+            } = &mut *block.instrs[at]
                 && called == method
             {
                 let reference = std::mem::replace(recv, value);
@@ -1359,7 +1362,8 @@ fn read_receiver_by_value(function: &mut MirFunction, method: &str) {
                     MirInstr::ReadRef {
                         dest: value,
                         reference,
-                    },
+                    }
+                    .into(),
                 );
                 return Some((reference, at));
             }
@@ -2351,7 +2355,7 @@ fn verifier_rejects_malformed_direct_compile_time_arguments() {
 
     // An argument binds the declaration it names, never a position: one
     // naming none is rejected, and so is a second naming the same one.
-    let MirInstr::Call { param_arg_regs, .. } = &mut prog.functions[0].1.body.instrs[0] else {
+    let MirInstr::Call { param_arg_regs, .. } = &mut *prog.functions[0].1.body.instrs[0] else {
         unreachable!()
     };
     param_arg_regs[0].name = None;
@@ -2359,7 +2363,7 @@ fn verifier_rejects_malformed_direct_compile_time_arguments() {
         &prog,
         "compile-time argument does not match a parameter declaration",
     );
-    let MirInstr::Call { param_arg_regs, .. } = &mut prog.functions[0].1.body.instrs[0] else {
+    let MirInstr::Call { param_arg_regs, .. } = &mut *prog.functions[0].1.body.instrs[0] else {
         unreachable!()
     };
     *param_arg_regs = vec![
@@ -2376,13 +2380,13 @@ fn verifier_rejects_malformed_direct_compile_time_arguments() {
     );
 
     // A value slot no instantiated argument holds is rejected.
-    let MirInstr::Call { param_arg_regs, .. } = &mut prog.functions[0].1.body.instrs[0] else {
+    let MirInstr::Call { param_arg_regs, .. } = &mut *prog.functions[0].1.body.instrs[0] else {
         unreachable!()
     };
     param_arg_regs.truncate(1);
     expect_finding(&prog, "value parameter 'n' has no instantiated argument");
 
-    let MirInstr::Call { param_arg_regs, .. } = &mut prog.functions[0].1.body.instrs[0] else {
+    let MirInstr::Call { param_arg_regs, .. } = &mut *prog.functions[0].1.body.instrs[0] else {
         unreachable!()
     };
     param_arg_regs.clear();
@@ -2452,7 +2456,7 @@ fn verifier_rejects_malformed_indirect_compile_time_arguments() {
         param_arg_regs,
         param_decls,
         ..
-    } = &mut prog.functions[0].1.body.instrs[0]
+    } = &mut *prog.functions[0].1.body.instrs[0]
     else {
         unreachable!()
     };
@@ -2646,7 +2650,7 @@ fn verifier_rejects_corrupt_or_unbound_dependent_callable_indices() {
         instantiated_contract,
         instantiated_args,
         ..
-    } = &mut prog.functions[0].1.body.instrs[0]
+    } = &mut *prog.functions[0].1.body.instrs[0]
     else {
         unreachable!()
     };
@@ -3880,15 +3884,15 @@ fn loop_region(body: MirBlock) -> MirInstr {
 }
 
 /// One block running `instrs` and ending in `term`, as a region.
-const fn region(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
+fn region(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
     block(instrs, term)
 }
 
-const fn yields(instrs: Vec<MirInstr>) -> MirBlock {
+fn yields(instrs: Vec<MirInstr>) -> MirBlock {
     region(instrs, MirTerm::Yield(Vec::new()))
 }
 
-const fn breaks(instrs: Vec<MirInstr>) -> MirBlock {
+fn breaks(instrs: Vec<MirInstr>) -> MirBlock {
     region(
         instrs,
         MirTerm::Break {

@@ -3,8 +3,10 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_common::token::SourceSpan;
 use mojito_mir::mir::{
-    ErrorSlot, OperandAddresses, instruction_regions, instruction_regions_mut, operand_addresses,
+    ErrorSlot, MirOp, OperandAddresses, instruction_regions, instruction_regions_mut,
+    operand_addresses, unlocated,
 };
 
 /// Insert a drop at each value's death, on the structured body, as
@@ -676,7 +678,7 @@ impl Splice<'_> {
         block.instrs = replay.elaborate(&live_out);
         if let Some(ended) = self.facts.ended(block) {
             let consumed = self.demands.consumed_at_exit(&block.term, ended);
-            block.instrs.extend(consumed);
+            block.instrs.extend(unlocated(consumed));
         }
     }
 
@@ -717,9 +719,10 @@ impl Splice<'_> {
         }
         if entries.iter().any(|drops| !drops.is_empty()) {
             for (region, drops) in instruction_regions_mut(instr).into_iter().zip(entries) {
-                region
-                    .instrs
-                    .splice(0..0, drops.into_iter().map(Death::into_drop));
+                region.instrs.splice(
+                    0..0,
+                    drops.into_iter().map(Death::into_drop).map(MirOp::from),
+                );
             }
         }
     }
@@ -822,14 +825,18 @@ impl Splice<'_> {
             let h = &mut handler.block;
             self.region(h);
             let unread = self.unread_arguments(h, &handler.args);
-            h.instrs
-                .splice(0..0, unread.into_iter().map(Death::into_drop));
+            h.instrs.splice(
+                0..0,
+                unread.into_iter().map(Death::into_drop).map(MirOp::from),
+            );
         }
         if let Some(e) = orelse {
             self.region(e);
             let unread = self.unread_arguments(e, else_args);
-            e.instrs
-                .splice(0..0, unread.into_iter().map(Death::into_drop));
+            e.instrs.splice(
+                0..0,
+                unread.into_iter().map(Death::into_drop).map(MirOp::from),
+            );
         }
         self.region(body);
     }
@@ -874,7 +881,7 @@ struct Step<'a> {
 /// One block's instructions with the analysis facts their drop elaboration
 /// reads.
 struct BlockReplay<'a> {
-    instrs: Vec<MirInstr>,
+    instrs: Vec<MirOp>,
     steps: Vec<Step<'a>>,
     /// The generations at the terminator; `None` when it is unreachable.
     end: Option<&'a LoanGenerationState>,
@@ -900,7 +907,7 @@ impl BlockReplay<'_> {
     /// point: its regions end what it uses, and its live-in is the walk's;
     /// an owned register it defines that nothing reads dies right after it.
     /// What the terminator takes ownership of is a use there, not a death.
-    fn elaborate(self, live_out: &DenseSet) -> Vec<MirInstr> {
+    fn elaborate(self, live_out: &DenseSet) -> Vec<MirOp> {
         let values = self.splice.values;
         let mut live = live_out.clone();
         let mut reversed = Vec::with_capacity(self.instrs.len());
@@ -935,6 +942,7 @@ impl BlockReplay<'_> {
                 &mut reversed,
                 self.splice.all_deaths(&dying, &live_after),
                 self.receiver,
+                None,
             );
         }
         live.union(&term_ended);
@@ -960,6 +968,7 @@ impl BlockReplay<'_> {
                     &mut reversed,
                     self.splice.all_deaths(&unread, &live),
                     self.receiver,
+                    instr.loc.as_ref(),
                 );
                 live = live_in.clone();
                 reversed.push(instr);
@@ -1051,7 +1060,7 @@ impl BlockReplay<'_> {
                     held.splice(&mut reversed, Vec::new(), self.receiver);
                 }
             }
-            match &instr {
+            match &*instr {
                 MirInstr::DefVar {
                     var,
                     src,
@@ -1063,14 +1072,17 @@ impl BlockReplay<'_> {
                         var: *var,
                         src: *src,
                         dying,
+                        loc: instr.loc.clone(),
                     });
                 }
-                _ => push_drops_reversed(&mut reversed, dying, self.receiver),
+                _ => push_drops_reversed(&mut reversed, dying, self.receiver, instr.loc.as_ref()),
             }
             // In the order the instruction loads them.
             loaded_deaths.sort_by_key(|death| load_rank(death).unwrap_or(usize::MAX));
+            let loaded = instr.replacing(loaded_deaths.into_iter().rev().map(Death::into_drop));
+            let loaded: Vec<MirOp> = loaded.collect();
             reversed.push(instr);
-            reversed.extend(loaded_deaths.into_iter().rev().map(Death::into_drop));
+            reversed.extend(loaded);
         }
         if let Some(held) = pending {
             held.splice(&mut reversed, Vec::new(), self.receiver);
@@ -1091,6 +1103,8 @@ struct InPlaceDeaths {
     var: VarId,
     src: Reg,
     dying: Vec<Death>,
+    /// The binding's location, which its drops take.
+    loc: Option<SourceSpan>,
 }
 
 impl InPlaceDeaths {
@@ -1102,7 +1116,7 @@ impl InPlaceDeaths {
 
     /// Splice the binding's deaths and its producer's into `reversed`: the
     /// binding's slot first, the rest in drop order ([`order_deaths`]).
-    fn splice(self, reversed: &mut Vec<MirInstr>, producer: Vec<Death>, receiver: Option<VarId>) {
+    fn splice(self, reversed: &mut Vec<MirOp>, producer: Vec<Death>, receiver: Option<VarId>) {
         let var = self.var;
         let (mut own, rest): (Vec<Death>, Vec<Death>) =
             self.dying.into_iter().partition(|death| death.root == var);
@@ -1114,7 +1128,7 @@ impl InPlaceDeaths {
             .into_iter()
             .rev()
             .chain(own.into_iter().rev())
-            .map(Death::into_drop);
+            .map(|death| MirOp::located(death.into_drop(), self.loc.as_ref()));
         reversed.splice(self.mark..self.mark, drops);
     }
 }
@@ -1185,18 +1199,27 @@ fn ends_in_never_call(block: &MirBlock, f: &MirFunction) -> bool {
 /// Push drops in drop order ([`order_deaths`]) onto a block being built
 /// back to front.
 fn push_drops_reversed(
-    reversed: &mut Vec<MirInstr>,
+    reversed: &mut Vec<MirOp>,
     mut deaths: Vec<Death>,
     receiver: Option<VarId>,
+    loc: Option<&SourceSpan>,
 ) {
     order_deaths(&mut deaths, receiver);
-    reversed.extend(deaths.into_iter().rev().map(Death::into_drop));
+    reversed.extend(
+        deaths
+            .into_iter()
+            .rev()
+            .map(|death| MirOp::located(death.into_drop(), loc)),
+    );
 }
 
 /// Prepend drops in drop order ([`order_deaths`]) to the front of a block.
-fn prepend_drops(instrs: &mut Vec<MirInstr>, mut deaths: Vec<Death>, receiver: Option<VarId>) {
+fn prepend_drops(instrs: &mut Vec<MirOp>, mut deaths: Vec<Death>, receiver: Option<VarId>) {
     order_deaths(&mut deaths, receiver);
-    instrs.splice(0..0, deaths.into_iter().map(Death::into_drop));
+    instrs.splice(
+        0..0,
+        deaths.into_iter().map(Death::into_drop).map(MirOp::from),
+    );
 }
 
 /// Sort the deaths at one point into the order they drop: an initializer's
@@ -1219,7 +1242,7 @@ fn spill_register_drops(
         for region in instruction_regions_mut(&mut instruction) {
             spill_register_drops(region, function, declarations);
         }
-        let MirInstr::Drop { reg, destructor } = &instruction else {
+        let MirInstr::Drop { reg, destructor } = &*instruction else {
             block.instrs.push(instruction);
             continue;
         };
@@ -1236,15 +1259,21 @@ fn spill_register_drops(
         function.n_vars += 1;
         function.var_names.push(format!("$drop_r{}", reg.0));
         function.var_tys.insert(slot, ty.clone());
-        block.instrs.push(MirInstr::DefVar {
-            var: slot,
-            src: *reg,
-            binding_ty: Some(ty),
-            in_place: false,
-        });
-        block.instrs.push(MirInstr::DropVar {
-            var: slot,
-            destructor: destructor.clone(),
-        });
+        block.instrs.push(
+            MirInstr::DefVar {
+                var: slot,
+                src: *reg,
+                binding_ty: Some(ty),
+                in_place: false,
+            }
+            .into(),
+        );
+        block.instrs.push(
+            MirInstr::DropVar {
+                var: slot,
+                destructor: destructor.clone(),
+            }
+            .into(),
+        );
     }
 }

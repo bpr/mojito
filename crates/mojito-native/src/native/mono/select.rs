@@ -30,7 +30,7 @@ impl Specializer<'_> {
         bindings: &Bindings,
         decided: &mut Decided,
     ) -> Result<Option<usize>, MonoError> {
-        match &mut block.instrs[index] {
+        match &mut *block.instrs[index] {
             MirInstr::ComptimeIf { values, .. } => {
                 let mut taken = None;
                 for (arm, value) in values.clone().iter().enumerate() {
@@ -132,7 +132,7 @@ pub(super) fn splice_comptime_arm(
     taken: Option<usize>,
     decided: &mut Decided,
 ) -> Result<Option<MirBlock>, &'static str> {
-    let (results, mut regions) = match block.instrs.remove(index) {
+    let (results, mut regions) = match block.instrs.remove(index).instr {
         MirInstr::ComptimeIf {
             results,
             mut arms,
@@ -143,7 +143,7 @@ pub(super) fn splice_comptime_arm(
             (results, arms)
         }
         other => {
-            block.instrs.insert(index, other);
+            block.instrs.insert(index, other.into());
             return Err("a decided compile-time branch is no `comptime if`");
         }
     };
@@ -196,9 +196,9 @@ fn dead_loop_binders(block: &MirBlock, binders: &mut Vec<mojito_types::param_exp
 /// a `pop` operation's verifier
 /// ([`mojito_types::types::is_operand_verification_message`]), which
 /// upstream runs only over the operations the instance keeps.
-fn tail_asserts(instructions: &[MirInstr], asserts: &mut Vec<MirInstr>) {
+fn tail_asserts(instructions: &[MirOp], asserts: &mut Vec<MirOp>) {
     for instruction in instructions {
-        match instruction {
+        match &**instruction {
             MirInstr::ComptimeAssert { spliced: true, .. } => {}
             MirInstr::ComptimeAssert {
                 message: Some(Const::Str(message)),

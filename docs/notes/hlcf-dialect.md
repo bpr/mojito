@@ -414,7 +414,7 @@ MIR form.
 | `mojito.runtime_pack`, `mojito.variadic_pack` | a `VariadicPack` of references, a `VariadicList` | `TyKind::RuntimePack` 10 in 8, `TyKind::VariadicPack` 0, built for a collector's storage (`call_defaults.rs`). `std`: 0 registers | R3151 |
 | `mojito.comptime_list` | the `List` struct | `TyKind::ComptimeList`: 0. `std`: 0 registers | R3074 |
 | `mojito.meta_tuple`, `meta_list`, `meta_set`, `meta_dict` | the `Tuple`, `List`, `Set`, or `Dict` struct | a compile-time aggregate's meta-type, one per element (`ParamContext::value_list`) | R3074 |
-| `#mojito.span` | a `FileLineColLoc` | every location: a span's byte offsets and origin variable | R3152, after R3145 |
+| `#mojito.span` | a `FileLineColLoc` | every location: a span's byte offsets and origin variable | R3152 |
 | `mojito_symbol`; a block's fused argument locations | a string `sym_name`; one location per block argument | every generator; every block with arguments | R3158 (a Pliron release) |
 | `mojito.body` (`mojito_body`) | the generator's own signature, the `byref_error` argument, `RemoveUnusedParams`' clone | every body: 19,307, of which 2,096 module initializers. `std`: 2,450 | signature copy R3146 then R3147; `error_slot` R3148; `removed_args` R3149; `callee_removed_args` R3103; `removed_params`, `callee_removed_params` R912 |
 | `mojito.fn_decl` (`mojito_fn_decl`) | the `lit.fn`'s nesting and `synthetic`, `!lit.ref` arguments, the pog list | every declared function: 17,211 | `method` R2451; `enclosing`, `region_binders`, `synthesized` R3153; `kw_variadic_index` R3070; `param_writes`, `reference_binders` R3069 |
@@ -427,7 +427,7 @@ MIR form.
 | `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3084; `refresult`, `recv_writes` R3069; `receiver_convention` R3070; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
 | `mojito.const_form` (`mojito_const_form`) | the constant's attribute alone | a `Const` form the value does not say: 6,089 parameters of a constant node in 1,166, 14 function instances with a receiver in 3, 28 string lists read at an `Array` in 13 | R3093; the string lists R900 |
 | `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location; an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092, after R1074 |
-| `mojito_spliced` | the op's `callsite` location | a `kgen.param_assert` a call graph pass spliced in: 15,427 of 15,501 | R1074, after R3145 |
+| `mojito_spliced` | the op's `callsite` location | a `kgen.param_assert` a call graph pass spliced in: 15,427 of 15,501 | R1074 |
 | `mojito_message_form` | a `!kgen.string` message | `kgen.param_assert`: 15,436 `Const::Str` messages, 28 parameters, 37 absent | R3098 |
 | `mojito_index_form`, `mojito_fastmath_form`, `mojito_ordering_form`, `mojito_failure_ordering_form`, `mojito_syncscope_form`, `mojito_intrin_form`, `mojito_has_side_effects_form` | the attribute alone | a `Const` form: 110 `kgen.struct_extract` indices and 11 array indices spelled as a parameter or value, 23 fast-math flags, the orderings and scope of 13,936 atomics in 1,023, the names of 69 and the effects of 73 intrinsic calls | R3093 |
 | `mojito_next_value` on `hlcf.comptime_for` | `hasNext` and `getNextIter` as `!kgen.generator` symbols | `comptime.for`: 1,283 in 382. `std`: 125 | R3154 |
@@ -1168,7 +1168,10 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   origin>>["path": line L, column C]`, the line and byte column placed by
   `CompiledProgram::source_point` (`0:0` when no text holds the span).
   Export reads the offsets, origin, and path, never the line. A span's
-  `SyntaxId` is not carried: the text never writes it.
+  `SyntaxId` is not carried: the text never writes it. An op's location
+  fuses its own (`MirOp::loc`, unknown when it has none) and then one
+  span per result (`location::op_location`, read back by `op_spans`), so
+  an op that defines nothing, a `pop.store` or a fence, keeps its own.
 - **The registry** is two exhaustive matches, `instruction_family` and
   `terminator_family`, so a new MIR form does not compile until it is
   placed. A form without an op is refused naming its entry (`` `const`
@@ -1295,8 +1298,8 @@ identifier after the dialect, so an upstream mnemonic's inner `.` is `_`.
 - **Values.** A region op's results and its regions' arguments are the
   registers MIR lists, named `r<N>` as entry registers are, typed from
   `reg_types` (a register without a type is refused by name). A region
-  op's location fuses one span per result, and a region block's one per
-  argument; a terminator's is unknown.
+  op's location fuses its own and one span per result, and a region
+  block's one per argument; a terminator's is unknown.
 - **Labels.** `inlined_cf_scope` and `param_for_outer` are upstream's;
   a numbered source loop is `loop<N>` (R3080). A `try` is
   `LowerSemanticCF`'s `try<N>`.

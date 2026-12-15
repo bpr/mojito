@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3160**.
+Next free ID: **R3162**.
 
 ## Ordered Work
 
@@ -11089,20 +11089,40 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3145 A MIR instruction's location is its result register's
-  span, so an instruction without a result has none**
+- [ ] **R3160 A register's span sits in a side table beside the op
+  that defines it**
 
-  `MirFunction::spans` (`crates/mojito-mir/src/mir/ir.rs`) keys each
-  source span by register, while MLIR attaches a location to every op.
-  - Probe: an `external_call` of `mjrt_free` or `mjrt_abort`, and an
-    `llvm.assume`, `llvm.donothing`, or `llvm.trap` call, yield nothing
-    since R3120. Natively the call gets the line-0 location
-    `crates/mojito-pliron/src/debug.rs` gives an unlocated call.
-  - Probe: a `ref.write`, a `pop.store`, an atomic store, a fence, and
-    the lifetime markers have no location in MIR or in the dialect.
-  - Lever: give each instruction its own location, written in MIR text
-    and the package, and read a register's span from its defining op.
-  - Found landing R3120 (2026-12-14).
+  `MirFunction::spans` (`crates/mojito-mir/src/mir/ir.rs`) keys a span and
+  origin variable by register, while every op now carries its own
+  location (`MirOp::loc`). MLIR reads a value's location from its
+  defining op, or from its block argument.
+  - Probe: a pass that renumbers or replaces a register keeps the table
+    in step by hand (`fresh_register`, `retire_unnamed_registers`), and
+    the dialect fuses each op's own location with its results' spans
+    (`crates/mojito-dialect/src/location.rs`, `op_location`).
+  - Lever: read a result's span from its defining op, give entry and
+    region arguments their own locations, and delete the span half of
+    the table. The origin variable is R3152's.
+  - Found landing R3145 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3161 A MIR terminator has no location, nor do the drops placed
+  before one**
+
+  `MirTerm` carries no location, where every MLIR op, a terminator
+  included, has one.
+  - Probe: drop elaboration places a scope's or a function's final drops
+    before its terminator unlocated (`crates/mojito-analysis/src/analysis/drops.rs`).
+    A synthesized `__deinit__`'s field drops and the ops inlined from
+    them are unlocated (`Box.__deinit__` in
+    `assets/ok/type_param_copy_construction_addressed_source.mojo`).
+  - Probe: the dialect gives every terminator an unknown location, and
+    natively a `ret` or branch has none.
+  - Lever: give each block's terminator a location, set by lowering from
+    the HIR terminator's statement (`hir::BasicBlock::statements`), and
+    locate the drops before it there.
+  - Found landing R3145 (2026-12-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

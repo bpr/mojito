@@ -90,7 +90,7 @@ fn rewrite_block(
             ));
             continue;
         };
-        let unpassed = match &*instruction {
+        let unpassed = match &**instruction {
             MirInstr::Index { index, .. } if layout.is_empty() => Some(index.0),
             _ => None,
         };

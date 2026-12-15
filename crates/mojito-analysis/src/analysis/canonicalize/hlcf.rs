@@ -15,6 +15,7 @@
 use super::definition_counts;
 use mojito_ast::ast::Dtype;
 use mojito_common::timing;
+use mojito_mir::mir::MirOp;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, LoopLabel, MirBlock, MirDeclarations, MirElif, MirFunction, MirInstr, MirTerm, Reg,
@@ -226,7 +227,7 @@ impl Walk<'_> {
                 elifs,
                 orelse,
                 ..
-            } = instruction
+            } = &mut **instruction
             {
                 let frame = Enclosing {
                     results: results.clone(),
@@ -265,7 +266,7 @@ impl Walk<'_> {
     /// `try`'s results and its handlers' and `else`'s arguments for a
     /// `try`; `ComptimeIfOp::canonicalize` for a `comptime if`.
     fn apply(&mut self, block: &mut MirBlock, index: usize, enclosing: &[Enclosing]) -> bool {
-        match &block.instrs[index] {
+        match &*block.instrs[index] {
             MirInstr::If { .. } => {
                 self.remove_static_condition(block, index)
                     || self.propagate_condition(block, index)
@@ -300,7 +301,7 @@ impl Walk<'_> {
     /// without one. An elif whose condition carries values is never trivial,
     /// so every region the pattern splices or promotes takes no arguments.
     fn remove_static_condition(&mut self, block: &mut MirBlock, index: usize) -> bool {
-        let MirInstr::If { cond, elifs, .. } = &block.instrs[index] else {
+        let MirInstr::If { cond, elifs, .. } = &*block.instrs[index] else {
             return false;
         };
         let Some(&taken) = self.constants.get(&cond.0) else {
@@ -360,7 +361,7 @@ impl Walk<'_> {
                         else_args,
                         orelse: Box::new(orelse),
                     };
-                    block.instrs.insert(index, promoted);
+                    block.instrs.insert(index, promoted.into());
                     self.counts.static_conditions += 1;
                     return true;
                 }
@@ -388,7 +389,7 @@ impl Walk<'_> {
             elifs,
             orelse,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -419,7 +420,7 @@ impl Walk<'_> {
             }
             let dest = fresh_register(self.function, ty.clone(), span.as_ref());
             self.reads.push(1);
-            if let MirInstr::If { then, orelse, .. } = &mut block.instrs[index] {
+            if let MirInstr::If { then, orelse, .. } = &mut *block.instrs[index] {
                 let arm = if value { then } else { orelse };
                 replace_register_reads(arm, &HashMap::from([(cond.0, dest)]));
             }
@@ -428,7 +429,7 @@ impl Walk<'_> {
                 k: Const::Bool(value),
             });
         }
-        block.instrs.splice(index..index, constants);
+        block.splice_for(index..index, index, constants);
         self.counts.condition_propagations += 1;
         true
     }
@@ -443,7 +444,7 @@ impl Walk<'_> {
             elifs,
             orelse,
             ..
-        } = &block.instrs[index]
+        } = &*block.instrs[index]
         else {
             return false;
         };
@@ -481,7 +482,7 @@ impl Walk<'_> {
             elifs,
             orelse,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -533,7 +534,7 @@ impl Walk<'_> {
             elifs,
             orelse,
             ..
-        } = &block.instrs[index]
+        } = &*block.instrs[index]
         else {
             return false;
         };
@@ -604,7 +605,7 @@ impl Walk<'_> {
             elifs,
             orelse,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             block.instrs.extend(tail.into_iter().flatten());
             return false;
@@ -658,7 +659,7 @@ impl Walk<'_> {
             elifs,
             orelse,
             ..
-        } = &block.instrs[index]
+        } = &*block.instrs[index]
         else {
             return false;
         };
@@ -726,7 +727,7 @@ impl Walk<'_> {
             elifs,
             orelse,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -770,7 +771,7 @@ impl Walk<'_> {
     fn remove_unused_elif_operands(&mut self, block: &mut MirBlock, index: usize) -> bool {
         let MirInstr::If {
             elifs, else_args, ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -823,7 +824,7 @@ impl Walk<'_> {
             elifs,
             else_args,
             orelse,
-        } = &block.instrs[index]
+        } = &*block.instrs[index]
         else {
             return false;
         };
@@ -851,6 +852,7 @@ impl Walk<'_> {
         {
             return false;
         }
+        let loc = block.instrs[index].loc.clone();
         if take_if(block, index).is_none() {
             return false;
         }
@@ -863,7 +865,9 @@ impl Walk<'_> {
                 on_true,
                 on_false,
             });
-        let rewritten: Vec<MirInstr> = std::iter::once(convert).chain(selects).collect();
+        let rewritten = std::iter::once(convert)
+            .chain(selects)
+            .map(|instr| MirOp::located(instr, loc.as_ref()));
         block.instrs.splice(index..index, rewritten);
         self.counts.empty_ifs_to_selects += 1;
         true
@@ -886,7 +890,7 @@ impl Walk<'_> {
             elifs,
             else_args,
             orelse,
-        } = &block.instrs[index]
+        } = &*block.instrs[index]
         else {
             return false;
         };
@@ -906,7 +910,7 @@ impl Walk<'_> {
                 instruction_result_regs(op, &mut defined);
                 defined == [yielded]
                     && self.defined_at_most_once(yielded)
-                    && !matches!(op, MirInstr::VariantGet { .. })
+                    && !matches!(&**op, MirInstr::VariantGet { .. })
                     && mojito_mir::mir::core::effects(op, &self.function.reg_types).speculatable()
             }
             _ => false,
@@ -922,6 +926,7 @@ impl Walk<'_> {
         {
             return false;
         }
+        let loc = block.instrs[index].loc.clone();
         let Some(parts) = take_if(block, index) else {
             return false;
         };
@@ -932,12 +937,12 @@ impl Walk<'_> {
             on_true,
             on_false,
         };
-        let rewritten: Vec<MirInstr> = parts
+        let rewritten: Vec<MirOp> = parts
             .then
             .instrs
             .into_iter()
             .chain(parts.orelse.instrs)
-            .chain([convert, select])
+            .chain([convert, select].map(|instr| MirOp::located(instr, loc.as_ref())))
             .collect();
         block.instrs.splice(index..index, rewritten);
         self.counts.ifs_to_selects += 1;
@@ -962,7 +967,7 @@ impl Walk<'_> {
             elifs,
             else_args,
             orelse,
-        } = &block.instrs[index]
+        } = &*block.instrs[index]
         else {
             return false;
         };
@@ -1015,7 +1020,7 @@ impl Walk<'_> {
             then,
             orelse,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -1036,9 +1041,13 @@ impl Walk<'_> {
                 on_false: *on_false,
             });
         let tail = block.instrs.split_off(index + 1);
-        block
-            .instrs
-            .extend(std::iter::once(convert).chain(after).chain(tail));
+        let loc = block.instrs[index].loc.clone();
+        block.instrs.extend(
+            std::iter::once(convert)
+                .chain(after)
+                .map(|instr| MirOp::located(instr, loc.as_ref()))
+                .chain(tail),
+        );
         self.counts.if_yield_selects += 1;
         true
     }
@@ -1119,7 +1128,7 @@ impl Walk<'_> {
             args,
             results,
             body,
-        } = &block.instrs[index]
+        } = &*block.instrs[index]
         else {
             return false;
         };
@@ -1163,7 +1172,7 @@ impl Walk<'_> {
             results,
             body,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -1207,7 +1216,7 @@ impl Walk<'_> {
             args,
             body,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -1257,7 +1266,7 @@ impl Walk<'_> {
             handlers,
             orelse,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -1298,7 +1307,7 @@ impl Walk<'_> {
             else_args,
             orelse,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -1377,7 +1386,7 @@ impl Walk<'_> {
             values,
             arms,
             orelse,
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
         else {
             return false;
         };
@@ -1393,7 +1402,7 @@ impl Walk<'_> {
         let stop = live
             .instrs
             .iter()
-            .position(|instruction| matches!(instruction, MirInstr::ComptimeFor { .. }))
+            .position(|instruction| matches!(&**instruction, MirInstr::ComptimeFor { .. }))
             .unwrap_or(live.instrs.len());
         let replaces = live.instrs.is_empty() && replaces_comptime_if(&live.term);
         // A purged dead arm with nothing left to hoist is the kept scope.
@@ -1404,7 +1413,7 @@ impl Walk<'_> {
         {
             return false;
         }
-        let hoisted: Vec<MirInstr> = live.instrs.drain(..stop).collect();
+        let hoisted: Vec<MirOp> = live.instrs.drain(..stop).collect();
         let bare = live.instrs.is_empty();
         let live_term = live.term.clone();
         let results = results.clone();
@@ -1425,7 +1434,7 @@ impl Walk<'_> {
                 block.term = term;
             }
             _ => {
-                if let MirInstr::ComptimeIf { arms, orelse, .. } = &mut block.instrs[index] {
+                if let MirInstr::ComptimeIf { arms, orelse, .. } = &mut *block.instrs[index] {
                     let dead = if value { &mut **orelse } else { &mut arms[0] };
                     let purged = std::mem::replace(
                         dead,
@@ -1474,7 +1483,7 @@ impl Walk<'_> {
 
     /// Record the results `instructions` and their regions define as
     /// erased.
-    fn erase_ops(&mut self, instructions: &[MirInstr]) {
+    fn erase_ops(&mut self, instructions: &[MirOp]) {
         for instruction in instructions {
             erased_results(instruction, self.erased);
         }
@@ -1524,7 +1533,7 @@ fn trivial_comptime_if(block: &MirBlock, index: usize) -> bool {
         arms,
         orelse,
         ..
-    } = &block.instrs[index]
+    } = &*block.instrs[index]
     else {
         return false;
     };
@@ -1642,7 +1651,8 @@ struct IfParts {
 /// Remove the `if` at `index` of `block` and return its parts; any other
 /// instruction stays.
 fn take_if(block: &mut MirBlock, index: usize) -> Option<IfParts> {
-    match block.instrs.remove(index) {
+    let op = block.instrs.remove(index);
+    match op.instr {
         MirInstr::If {
             results,
             then,
@@ -1658,7 +1668,7 @@ fn take_if(block: &mut MirBlock, index: usize) -> Option<IfParts> {
             orelse: *orelse,
         }),
         other => {
-            block.instrs.insert(index, other);
+            block.instrs.insert(index, MirOp::new(other, op.loc));
             None
         }
     }
@@ -1669,7 +1679,7 @@ fn take_if(block: &mut MirBlock, index: usize) -> Option<IfParts> {
 /// of a `Bool` over such storage.
 fn bool_constants(block: &MirBlock, definitions: &[u32], out: &mut HashMap<u32, bool>) {
     for instruction in &block.instrs {
-        let known = match instruction {
+        let known = match &**instruction {
             MirInstr::Const {
                 dest,
                 k: Const::Bool(value),

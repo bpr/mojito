@@ -3,6 +3,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::ErrorSlot;
+use crate::mir::MirOp;
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 
@@ -26,7 +27,7 @@ pub(super) fn verify_block(
         );
         if asserted.is_none()
             && !context.asserted
-            && matches!(instruction, MirInstr::ComptimeAssert { .. })
+            && matches!(&**instruction, MirInstr::ComptimeAssert { .. })
         {
             asserted = Some(RegionContext {
                 asserted: true,
@@ -1717,7 +1718,7 @@ fn verify_indirect_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut V
 /// drops elaboration splices after the binding's producer.
 fn verify_in_place_binding(
     name: &str,
-    preceding: &[MirInstr],
+    preceding: &[MirOp],
     instruction: &MirInstr,
     errors: &mut Vec<String>,
 ) {
@@ -1729,12 +1730,16 @@ fn verify_in_place_binding(
     else {
         return;
     };
-    let producer = preceding.iter().rev().find(|instruction| {
-        !matches!(
-            instruction,
-            MirInstr::Drop { .. } | MirInstr::DropVar { .. } | MirInstr::DropPlace { .. }
-        )
-    });
+    let producer = preceding
+        .iter()
+        .map(|op| &op.instr)
+        .rev()
+        .find(|instruction| {
+            !matches!(
+                instruction,
+                MirInstr::Drop { .. } | MirInstr::DropVar { .. } | MirInstr::DropPlace { .. }
+            )
+        });
     let produced = producer.is_some_and(|producer| {
         matches!(
             producer,
@@ -1784,7 +1789,7 @@ fn verify_error_region(
             .contains(&raises.flag)
             .then_some(rest.len())
     };
-    let Some(region) = rest.iter().position(on_flag).or_else(carried) else {
+    let Some(region) = rest.iter().position(|op| on_flag(op)).or_else(carried) else {
         errors.push(format!(
             "{prefix}: raising instruction has no error region on its flag %r{}",
             raises.flag.0

@@ -442,7 +442,7 @@ fn a_source_location_without_an_inline_count_is_refused() {
 #[test]
 fn a_source_location_counting_in_another_type_is_refused() {
     let mut program = the_rest();
-    if let MirInstr::SourceLoc { inline_count, .. } = &mut program.functions[0].1.body.instrs[5] {
+    if let MirInstr::SourceLoc { inline_count, .. } = &mut *program.functions[0].1.body.instrs[5] {
         *inline_count = Const::Param(
             ParamContext::detached()
                 .constant(CtValue::Bool(true))
@@ -498,7 +498,7 @@ fn a_literal_materialized_outside_a_simd_storage_is_refused() {
     let mut program = the_rest();
     let function = &mut program.functions[0].1;
     function.reg_types.insert(1, Ty::int());
-    if let MirInstr::MaterializeLiteral { target, .. } = &mut function.body.instrs[1] {
+    if let MirInstr::MaterializeLiteral { target, .. } = &mut *function.body.instrs[1] {
         *target = Ty::int();
     }
     let (ctx, module) = module(&program);

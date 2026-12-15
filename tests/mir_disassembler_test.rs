@@ -14,12 +14,15 @@ use std::collections::HashMap;
 fn identity_program() -> MirProgram {
     let function = MirFunction {
         body: MirBlock {
-            instrs: vec![MirInstr::UseVar {
-                dest: Reg(0),
-                var: 0,
-                mode: UseMode::Copy,
-                constructor: None,
-            }],
+            instrs: vec![
+                MirInstr::UseVar {
+                    dest: Reg(0),
+                    var: 0,
+                    mode: UseMode::Copy,
+                    constructor: None,
+                }
+                .into(),
+            ],
             term: MirTerm::Return(Some(Reg(0))),
         },
         n_regs: 1,
@@ -93,21 +96,23 @@ fn control_flow_program() -> MirProgram {
                     var: 0,
                     mode: UseMode::Copy,
                     constructor: None,
-                },
+                }
+                .into(),
                 MirInstr::If {
                     results: vec![Reg(5)],
                     cond: Reg(0),
                     then: Box::new(MirBlock {
-                        instrs: literal(1, 6, "7"),
+                        instrs: mojito_mir::mir::unlocated(literal(1, 6, "7")),
                         term: MirTerm::Yield(vec![Reg(2)]),
                     }),
                     elifs: Vec::new(),
                     else_args: Vec::new(),
                     orelse: Box::new(MirBlock {
-                        instrs: literal(3, 7, "-3"),
+                        instrs: mojito_mir::mir::unlocated(literal(3, 7, "-3")),
                         term: MirTerm::Yield(vec![Reg(4)]),
                     }),
-                },
+                }
+                .into(),
             ],
             term: MirTerm::Return(Some(Reg(5))),
         },

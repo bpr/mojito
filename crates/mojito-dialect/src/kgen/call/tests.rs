@@ -106,7 +106,10 @@ pub fn body(
 ) -> MirFunction {
     let count = entry.len();
     let mut function = MirFunction {
-        body: MirBlock { instrs, term },
+        body: MirBlock {
+            instrs: mojito_mir::mir::unlocated(instrs),
+            term,
+        },
         n_regs: entry
             .iter()
             .chain(defined)
@@ -497,7 +500,7 @@ fn a_raising_call_and_its_error_region_round_trip() {
 #[test]
 fn a_call_with_a_receiver_round_trips() {
     let mut program = plain();
-    if let MirInstr::Call { receiver, .. } = &mut program.functions[0].1.body.instrs[0] {
+    if let MirInstr::Call { receiver, .. } = &mut *program.functions[0].1.body.instrs[0] {
         *receiver = Some(Ty::int());
     }
     crosses(&program);
@@ -626,7 +629,7 @@ fn a_call_with_an_unbound_origin_argument_is_refused() {
 fn a_call_with_two_results_and_no_slot_is_refused() {
     let mut program = plain();
     let function = &mut program.functions[0].1;
-    function.body.instrs = vec![call(1, "k", &[])];
+    function.body.instrs = vec![call(1, "k", &[]).into()];
     program
         .declarations
         .functions
@@ -946,7 +949,7 @@ fn a_witness_call_spread_past_the_arguments_is_refused() {
 #[test]
 fn a_witness_of_no_requirement_is_refused() {
     let mut program = one_witness();
-    if let MirInstr::CallParam { callee, .. } = &mut program.functions[0].1.body.instrs[0] {
+    if let MirInstr::CallParam { callee, .. } = &mut *program.functions[0].1.body.instrs[0] {
         callee.requirement = SymbolRef::new("__trait_dispatch.clone$ov$");
     }
     refused(&program, "which declares no such requirement");
@@ -993,7 +996,7 @@ fn a_capture_access_is_refused() {
     let mut program = plain();
     if let MirInstr::Call {
         capture_accesses, ..
-    } = &mut program.functions[0].1.body.instrs[0]
+    } = &mut *program.functions[0].1.body.instrs[0]
     {
         capture_accesses.push(MirCaptureAccess {
             root: 0,
@@ -1032,7 +1035,7 @@ fn a_reference_result_unlike_the_destination_is_refused() {
     let mut program = one_method();
     if let MirInstr::MethodCall {
         reference_result, ..
-    } = &mut program.functions[0].1.body.instrs[0]
+    } = &mut *program.functions[0].1.body.instrs[0]
     {
         *reference_result = Some(Box::new(reference()));
     }

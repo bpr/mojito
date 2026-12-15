@@ -34,7 +34,7 @@ fn name_in_blocks(block: &mut MirBlock, declarations: &MirDeclarations) {
             element,
             destructor,
             ..
-        } = instruction
+        } = &mut **instruction
         {
             *destructor = named(Some(element));
         }

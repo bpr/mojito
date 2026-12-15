@@ -59,6 +59,7 @@
 use super::scan::{for_each_instr_deep, var_def, var_uses, vars_moved};
 use mojito_ast::ast::ArgConvention;
 use mojito_hir::hir::VarId;
+use mojito_mir::mir::MirOp;
 use mojito_mir::mir::verify::instruction_operand_regs;
 use mojito_mir::mir::{
     CALL_RESULT_SLOT, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, OperandAddresses,
@@ -233,7 +234,7 @@ struct DyingCopy {
 /// The source slot and its death of the copy construction at `at`, when the
 /// construction copies a whole slot loaded just before it and that slot's
 /// `DropVar` follows it (or its in-place binding) in the run of drops.
-fn dying_copy(instrs: &[MirInstr], at: usize, elision: &Elision) -> Option<DyingCopy> {
+fn dying_copy(instrs: &[MirOp], at: usize, elision: &Elision) -> Option<DyingCopy> {
     let (dest, operand) = copy_construction(&instrs[at])?;
     if !elision.elidable(elision.reg_types.get(&dest.0)) {
         return None;
@@ -260,7 +261,7 @@ fn dying_copy(instrs: &[MirInstr], at: usize, elision: &Elision) -> Option<Dying
                 through: None,
                 ..
             },
-    }) = &instrs[at - 1]
+    }) = &*instrs[at - 1]
     else {
         return None;
     };
@@ -268,7 +269,7 @@ fn dying_copy(instrs: &[MirInstr], at: usize, elision: &Elision) -> Option<Dying
         return None;
     }
     let var = *root;
-    let (binding_at, held_at) = match instrs.get(at + 1) {
+    let (binding_at, held_at) = match instrs.get(at + 1).map(|op| &op.instr) {
         Some(MirInstr::DefVar { src, in_place, .. }) if src == dest => {
             if *in_place {
                 (Some(at + 1), None)
@@ -283,7 +284,7 @@ fn dying_copy(instrs: &[MirInstr], at: usize, elision: &Elision) -> Option<Dying
         .iter()
         .take_while(|instruction| is_drop(instruction))
         .position(
-            |instruction| matches!(instruction, MirInstr::DropVar { var: dying, .. } if *dying == var),
+            |instruction| matches!(&**instruction, MirInstr::DropVar { var: dying, .. } if *dying == var),
         )?
         + after
         + 1;
@@ -300,7 +301,7 @@ fn dying_copy(instrs: &[MirInstr], at: usize, elision: &Elision) -> Option<Dying
 /// into the slot's load, which [`dying_copy`] matches: the read sees what
 /// the load does. Returns whether it folded, removing the `ref.make` before
 /// `at`.
-fn load_through_fresh_ref(instrs: &mut Vec<MirInstr>, at: usize, elision: &Elision) -> bool {
+fn load_through_fresh_ref(instrs: &mut Vec<MirOp>, at: usize, elision: &Elision) -> bool {
     let Some((_, operand)) = copy_construction(&instrs[at]) else {
         return false;
     };
@@ -311,7 +312,10 @@ fn load_through_fresh_ref(instrs: &mut Vec<MirInstr>, at: usize, elision: &Elisi
             place: place @ MirPlace { through: None, .. },
         }),
         MirInstr::ReadRef { dest, reference },
-    ) = (at.checked_sub(2).map(|made| &instrs[made]), &instrs[at - 1])
+    ) = (
+        at.checked_sub(2).map(|made| &instrs[made].instr),
+        &instrs[at - 1].instr,
+    )
     else {
         return false;
     };
@@ -326,7 +330,7 @@ fn load_through_fresh_ref(instrs: &mut Vec<MirInstr>, at: usize, elision: &Elisi
     {
         return false;
     }
-    instrs[at - 1] = MirInstr::LoadPlace {
+    *instrs[at - 1] = MirInstr::LoadPlace {
         dest: operand,
         place: place.clone(),
     };
@@ -366,8 +370,9 @@ fn copy_construction(instruction: &MirInstr) -> Option<(&Reg, &Reg)> {
 /// nothing past the
 /// source's death up to the call that consumes the slot can raise, names
 /// the source, or names the slot.
-fn forwarding_use(instrs: &[MirInstr], source: DyingCopy, elision: &Elision) -> Option<usize> {
-    let MirInstr::DefVar { var: slot, .. } = instrs[source.binding_at.or(source.held_at)?] else {
+fn forwarding_use(instrs: &[MirOp], source: DyingCopy, elision: &Elision) -> Option<usize> {
+    let MirInstr::DefVar { var: slot, .. } = instrs[source.binding_at.or(source.held_at)?].instr
+    else {
         return None;
     };
     if !elision
@@ -382,7 +387,7 @@ fn forwarding_use(instrs: &[MirInstr], source: DyingCopy, elision: &Elision) -> 
         .iter()
         .enumerate()
         .skip(source.drop_at + 1)
-        .find_map(|(at, instruction)| match instruction {
+        .find_map(|(at, instruction)| match &**instruction {
             MirInstr::UseVar {
                 dest,
                 var,
@@ -397,7 +402,7 @@ fn forwarding_use(instrs: &[MirInstr], source: DyingCopy, elision: &Elision) -> 
             _ => None,
         })?;
     let consumer_at = first_reader(instrs, forward_at + 1..end, forwarded)?;
-    if matches!(instrs[forward_at], MirInstr::MakeRef { .. })
+    if matches!(instrs[forward_at].instr, MirInstr::MakeRef { .. })
         && instrs[consumer_at]
             .consumed_receiver(&elision.addresses)
             .is_none_or(|place| place.root != slot)
@@ -417,8 +422,8 @@ fn forwarding_use(instrs: &[MirInstr], source: DyingCopy, elision: &Elision) -> 
 /// load, the construction, the slot's binding, and the source's death go,
 /// and the slot's forwarding use forwards, or its `ref.make` addresses,
 /// the source instead.
-fn forward(instrs: &mut Vec<MirInstr>, at: usize, source: DyingCopy, forward_at: usize) {
-    match &mut instrs[forward_at] {
+fn forward(instrs: &mut Vec<MirOp>, at: usize, source: DyingCopy, forward_at: usize) {
+    match &mut *instrs[forward_at] {
         MirInstr::UseVar { var, .. } => *var = source.var,
         MirInstr::MakeRef { place, .. } => place.root = source.var,
         _ => {}
@@ -450,7 +455,7 @@ struct Lending {
 /// binding to that use can raise, and nothing from the binding to the slot's last death in
 /// the block names the source.
 fn lending_use(
-    instrs: &[MirInstr],
+    instrs: &[MirOp],
     at: usize,
     source: DyingCopy,
     elision: &Elision,
@@ -460,7 +465,7 @@ fn lending_use(
         Some(binding_at) => binding_at,
         None => (source.drop_at + 1..instrs.len()).find(|&at| !is_drop(&instrs[at]))?,
     };
-    let MirInstr::DefVar { var: slot, src, .. } = &instrs[binding_at] else {
+    let MirInstr::DefVar { var: slot, src, .. } = &*instrs[binding_at] else {
         return None;
     };
     let slot = *slot;
@@ -476,7 +481,7 @@ fn lending_use(
         .iter()
         .enumerate()
         .skip(binding_at + 1)
-        .find_map(|(load_at, instruction)| match instruction {
+        .find_map(|(load_at, instruction)| match &**instruction {
             MirInstr::LoadPlace { dest, place } | MirInstr::MakeRef { dest, place }
                 if place.root == slot =>
             {
@@ -501,10 +506,12 @@ fn lending_use(
     let last_death = instrs[..end]
         .iter()
         .rposition(
-            |instruction| matches!(instruction, MirInstr::DropVar { var, .. } if *var == slot),
+            |instruction| matches!(&**instruction, MirInstr::DropVar { var, .. } if *var == slot),
         )
         .filter(|&death| death > consumer_at)?;
-    let silent = instrs[binding_at + 1..consumer_at].iter().all(cannot_raise);
+    let silent = instrs[binding_at + 1..consumer_at]
+        .iter()
+        .all(|op| cannot_raise(op));
     let untouched =
         !instrs[binding_at + 1..=last_death]
             .iter()
@@ -563,9 +570,9 @@ fn retained_operand_places<'i>(
 /// slot: the load, the construction, the source's death, and the slot's
 /// binding go, and the slot's load, the call's operand, reads the source
 /// instead. The slot's deaths become the source's once the whole function is rewritten.
-fn lend(instrs: &mut Vec<MirInstr>, at: usize, source: DyingCopy, lending: Lending) -> Loan {
+fn lend(instrs: &mut Vec<MirOp>, at: usize, source: DyingCopy, lending: Lending) -> Loan {
     if let MirInstr::LoadPlace { place, .. } | MirInstr::MakeRef { place, .. } =
-        &mut instrs[lending.load_at]
+        &mut *instrs[lending.load_at]
     {
         place.root = source.var;
     }
@@ -585,11 +592,12 @@ fn lend(instrs: &mut Vec<MirInstr>, at: usize, source: DyingCopy, lending: Lendi
 /// death and the dead load go, and the binding is no longer in place. An
 /// unbound copy a callee takes at its setup ([`taken_at_setup`]) becomes
 /// the source's forwarding instead.
-fn elide(instrs: &mut Vec<MirInstr>, at: usize, source: DyingCopy, elision: &Elision) {
+fn elide(instrs: &mut Vec<MirOp>, at: usize, source: DyingCopy, elision: &Elision) {
     instrs.remove(source.drop_at);
     if let Some(MirInstr::DefVar { in_place, .. }) = source
         .binding_at
         .and_then(|binding| instrs.get_mut(binding))
+        .map(|op| &mut op.instr)
     {
         *in_place = false;
     }
@@ -602,7 +610,7 @@ fn elide(instrs: &mut Vec<MirInstr>, at: usize, source: DyingCopy, elision: &Eli
     } else {
         UseMode::Move
     };
-    instrs[at] = MirInstr::UseVar {
+    *instrs[at] = MirInstr::UseVar {
         dest,
         var: source.var,
         mode,
@@ -614,7 +622,7 @@ fn elide(instrs: &mut Vec<MirInstr>, at: usize, source: DyingCopy, elision: &Eli
 /// Delete each copy or constant of `instrs` whose one use is the
 /// `drop.reg` in the run of drops right after it, with that drop: nothing
 /// reads the value, so neither it nor its destruction is observable.
-fn delete_dead_copies(instrs: &mut Vec<MirInstr>, uses: &HashMap<u32, usize>) {
+fn delete_dead_copies(instrs: &mut Vec<MirOp>, uses: &HashMap<u32, usize>) {
     let mut at = 0;
     while at < instrs.len() {
         let dead = dead_value(&instrs[at])
@@ -623,7 +631,7 @@ fn delete_dead_copies(instrs: &mut Vec<MirInstr>, uses: &HashMap<u32, usize>) {
                 instrs[at + 1..]
                     .iter()
                     .take_while(|instruction| is_drop(instruction))
-                    .position(|instruction| matches!(instruction, MirInstr::Drop { reg, .. } if *reg == dest))
+                    .position(|instruction| matches!(&**instruction, MirInstr::Drop { reg, .. } if *reg == dest))
             });
         match dead {
             Some(offset) => {
@@ -656,7 +664,7 @@ fn dead_value(instruction: &MirInstr) -> Option<Reg> {
 /// takes its value, as `optimizeCopyDestroys` turns a copy of a dying
 /// value into a move. An unbound copy a callee takes at its setup
 /// ([`taken_at_setup`]) becomes the slot's forwarding instead.
-fn move_dying_slot_copies(instrs: &mut Vec<MirInstr>, elision: &Elision) {
+fn move_dying_slot_copies(instrs: &mut Vec<MirOp>, elision: &Elision) {
     let mut at = 0;
     while at < instrs.len() {
         let MirInstr::UseVar {
@@ -664,7 +672,7 @@ fn move_dying_slot_copies(instrs: &mut Vec<MirInstr>, elision: &Elision) {
             var,
             mode: UseMode::Copy,
             ..
-        } = instrs[at]
+        } = instrs[at].instr
         else {
             at += 1;
             continue;
@@ -673,14 +681,14 @@ fn move_dying_slot_copies(instrs: &mut Vec<MirInstr>, elision: &Elision) {
             at += 1;
             continue;
         }
-        let after = match instrs.get(at + 1) {
+        let after = match instrs.get(at + 1).map(|op| &op.instr) {
             Some(MirInstr::DefVar { src, .. }) if *src == dest => at + 1,
             _ => at,
         };
         let death = instrs[after + 1..]
             .iter()
             .take_while(|instruction| is_drop(instruction))
-            .position(|instruction| matches!(instruction, MirInstr::DropVar { var: dying, .. } if *dying == var));
+            .position(|instruction| matches!(&**instruction, MirInstr::DropVar { var: dying, .. } if *dying == var));
         if let Some(offset) = death {
             instrs.remove(after + 1 + offset);
             let mode = if after == at && taken_at_setup(instrs, at, dest, var, elision) {
@@ -688,7 +696,7 @@ fn move_dying_slot_copies(instrs: &mut Vec<MirInstr>, elision: &Elision) {
             } else {
                 UseMode::Move
             };
-            instrs[at] = MirInstr::UseVar {
+            *instrs[at] = MirInstr::UseVar {
                 dest,
                 var,
                 mode,
@@ -706,7 +714,7 @@ fn move_dying_slot_copies(instrs: &mut Vec<MirInstr>, elision: &Elision) {
 /// check then merges the copy with the source's destruction into the
 /// callee taking the source's own storage, so no initializer runs.
 fn taken_at_setup(
-    instrs: &[MirInstr],
+    instrs: &[MirOp],
     at: usize,
     dest: Reg,
     source: VarId,
@@ -725,13 +733,13 @@ fn taken_at_setup(
 
 /// The index of the first region op other than `try` at or after `from`,
 /// or the block's end: lowering would end the block there.
-fn segment_end(instrs: &[MirInstr], from: usize) -> usize {
+fn segment_end(instrs: &[MirOp], from: usize) -> usize {
     instrs
         .iter()
         .skip(from)
         .position(|instruction| {
             matches!(
-                instruction,
+                &**instruction,
                 MirInstr::If { .. }
                     | MirInstr::Loop { .. }
                     | MirInstr::ComptimeIf { .. }
@@ -743,7 +751,7 @@ fn segment_end(instrs: &[MirInstr], from: usize) -> usize {
 }
 
 /// The index of the first instruction in `within` that reads `reg`.
-fn first_reader(instrs: &[MirInstr], within: std::ops::Range<usize>, reg: Reg) -> Option<usize> {
+fn first_reader(instrs: &[MirOp], within: std::ops::Range<usize>, reg: Reg) -> Option<usize> {
     let mut operands = Vec::new();
     within.into_iter().find(|&at| {
         operands.clear();
@@ -802,7 +810,7 @@ fn rename_lent_slots(block: &mut MirBlock, lent: &[Loan]) {
 
 fn rename_deaths(block: &mut MirBlock, sources: &HashMap<VarId, VarId>) {
     for instruction in &mut block.instrs {
-        if let MirInstr::DropVar { var, .. } = instruction
+        if let MirInstr::DropVar { var, .. } = &mut **instruction
             && let Some(&source) = sources.get(var)
         {
             *var = source;

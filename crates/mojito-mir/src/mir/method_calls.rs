@@ -194,7 +194,7 @@ pub fn witness_calls_as_method_calls(block: &mut MirBlock) {
             witness_calls_as_method_calls(region);
         }
         if let Some(method_call) = witness_method_call(instruction) {
-            *instruction = method_call;
+            **instruction = method_call;
         }
     }
 }
@@ -213,6 +213,7 @@ fn rewrite_block(block: &mut MirBlock, function: &mut MirFunction, declarations:
             .map_or_default(|declaration| as_call(function, &mut instruction, declaration));
         as_witness_call(function, &mut instruction, declarations);
         let raises = instruction.raise_edge().is_some();
+        let postlude = instruction.replacing(postlude).collect();
         instrs.push(instruction);
         instrs.append(&mut deferred);
         if raises {

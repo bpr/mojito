@@ -103,17 +103,47 @@ struct AugmentedOperand<'a> {
 }
 
 impl<'a> Flatten<'a> {
-    /// Lower one HIR instruction into `self.cur`.
-    pub(super) fn lower_instr(&mut self, i: &'a HirInstr) {
+    /// Lower one HIR instruction, of checked statement `statement`, into
+    /// `self.cur`.
+    pub(super) fn lower_instr(&mut self, i: &'a HirInstr, statement: Option<CheckedStmtId>) {
         // Bracket each HIR instruction for temporary-argument anchors (see
         // `lower_stmt`, whose statements arrive through this dispatcher too):
         // hidden `$arg_loan_r` slots stay live until the consuming call has
         // returned — at the latest the instruction's end — via a `KeepAlive`
         // use; an assignment flushes them before its store.
         let saved = std::mem::take(&mut self.pending_argument_anchors);
-        self.with_write_backs(|this| this.lower_instr_dispatch(i));
-        self.flush_argument_anchors();
+        let lower = |this: &mut Self| {
+            this.with_write_backs(|this| this.lower_instr_dispatch(i));
+            this.flush_argument_anchors();
+        };
+        let location = self.hir_instr_location(i).or_else(|| {
+            statement
+                .and_then(|statement| self.checked.statement(statement))
+                .map(CheckedStmt::location)
+        });
+        match location {
+            Some(loc) => self.at(loc, lower),
+            None => lower(self),
+        }
         self.pending_argument_anchors = saved;
+    }
+
+    /// The location of the expression HIR instruction `i` evaluates or
+    /// tests, which its ops take before its statement's; `None` for one
+    /// that evaluates none.
+    fn hir_instr_location(&self, i: &HirInstr) -> Option<SourceSpan> {
+        let (HirInstr::Bind { expr, .. }
+        | HirInstr::BorrowIter { expr, .. }
+        | HirInstr::Eval(expr)
+        | HirInstr::If {
+            cond: hir::HirCond::Expr(expr),
+            ..
+        }
+        | HirInstr::ComptimeFor { iter: expr, .. }) = i
+        else {
+            return None;
+        };
+        Some(self.hir_node(expr).location())
     }
 
     fn lower_instr_dispatch(&mut self, i: &'a HirInstr) {
@@ -2374,8 +2404,10 @@ impl<'a> Flatten<'a> {
         let saved = std::mem::take(&mut self.pending_argument_anchors);
         let saved_invalidations = std::mem::take(&mut self.emitted_call_invalidations);
         let saved_sites = std::mem::take(&mut self.emitted_call_sites);
-        self.with_write_backs(|this| this.lower_stmt_dispatch(node, hir));
-        self.flush_argument_anchors();
+        self.at(node.location(), |this| {
+            this.with_write_backs(|this| this.lower_stmt_dispatch(node, hir));
+            this.flush_argument_anchors();
+        });
         self.pending_argument_anchors = saved;
         self.emitted_call_invalidations = saved_invalidations;
         self.emitted_call_sites = saved_sites;
@@ -4087,7 +4119,7 @@ impl<'a> Flatten<'a> {
                 args: Vec::new(),
                 results: Vec::new(),
                 body: Box::new(MirBlock {
-                    instrs: vec![test],
+                    instrs: vec![test.into()],
                     term: MirTerm::Unreachable,
                 }),
                 orelse: Box::new(MirBlock {
@@ -4131,8 +4163,8 @@ impl<'a> Flatten<'a> {
         let outer = std::mem::take(&mut self.f.body);
         let reference = self.setup_reference.take();
         let block = &self.cfg.g[region.block];
-        for instr in &block.instrs {
-            self.lower_instr(instr);
+        for (instr, statement) in block.instrs.iter().zip(&block.statements) {
+            self.lower_instr(instr, *statement);
         }
         self.f.body.term = block.term.as_ref().map_or_else(
             || MirTerm::TryYield(Vec::new()),

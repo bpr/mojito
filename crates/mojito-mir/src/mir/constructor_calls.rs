@@ -87,13 +87,13 @@ fn name_in_blocks(
             }
             let copy = registers.read_through(copy);
             let count = copy.len();
-            block.instrs.splice(index..=index, copy);
+            block.splice_for(index..=index, index, copy);
             index += count - 1;
         }
         let reg_types = &*registers.reg_types;
         let instruction = &mut block.instrs[index];
         index += 1;
-        match instruction {
+        match &mut **instruction {
             MirInstr::UseVar {
                 var,
                 mode,

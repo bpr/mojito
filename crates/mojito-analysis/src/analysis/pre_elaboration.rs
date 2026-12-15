@@ -992,7 +992,7 @@ fn followed_callees(
 ) -> Vec<String> {
     fn walk(block: &mojito_mir::mir::MirBlock, out: &mut Vec<String>) {
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::Call { func, .. } => out.push(func.0.to_string()),
                 MirInstr::MethodCall {
                     resolved: Some(target),

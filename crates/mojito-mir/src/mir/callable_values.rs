@@ -61,7 +61,7 @@ pub fn callable_targets(function: &MirFunction) -> HashMap<u32, (SymbolRef, bool
 pub fn nested_instructions(block: &MirBlock) -> Vec<&MirInstr> {
     let mut instructions = Vec::new();
     for instruction in &block.instrs {
-        instructions.push(instruction);
+        instructions.push(&instruction.instr);
         for region in instruction_regions(instruction) {
             instructions.extend(nested_instructions(region));
         }
@@ -90,7 +90,7 @@ fn visit_callables(
 ) -> bool {
     let mut changed = false;
     for instruction in &block.instrs {
-        let resolved = match instruction {
+        let resolved = match &**instruction {
             MirInstr::MakeClosure {
                 dest,
                 function,
@@ -143,7 +143,7 @@ fn visit_callables(
             registers.insert(dest, value);
             changed = true;
         }
-        let defined = match instruction {
+        let defined = match &**instruction {
             MirInstr::DefVar { var, src, .. } => Some((Holder::Var(*var), src)),
             MirInstr::PopStore { value, pointer } if allocations.contains(&pointer.0) => {
                 Some((Holder::Allocation(pointer.0), value))

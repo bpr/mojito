@@ -148,7 +148,7 @@ pub fn construct_type_parameters<C: ConstructionTypes>(
 ) -> Result<(), C::Error> {
     let mut index = 0;
     while index < block.instrs.len() {
-        let built = match &mut block.instrs[index] {
+        let built = match &mut *block.instrs[index] {
             MirInstr::CallParam {
                 dest,
                 callee,
@@ -173,7 +173,7 @@ pub fn construct_type_parameters<C: ConstructionTypes>(
             continue;
         };
         let count = built.len();
-        block.instrs.splice(index..=index, built);
+        block.splice_for(index..=index, index, built);
         index += count;
     }
     Ok(())
@@ -221,7 +221,7 @@ pub fn upgrade_initializer_witnesses(function: &mut MirFunction, declarations: &
                 callee,
                 recv: None,
                 ..
-            } = instruction
+            } = &mut **instruction
             else {
                 continue;
             };

@@ -862,7 +862,7 @@ mod tests {
     fn a_package_body_reads_at_its_first_inline_parametric_run_as_that_run_left_it() {
         fn allocates(block: &crate::mir::MirBlock) -> bool {
             block.instrs.iter().any(|instruction| {
-                matches!(instruction, crate::mir::MirInstr::StackAllocation { .. })
+                matches!(&**instruction, crate::mir::MirInstr::StackAllocation { .. })
                     || crate::mir::instruction_regions(instruction)
                         .into_iter()
                         .any(allocates)

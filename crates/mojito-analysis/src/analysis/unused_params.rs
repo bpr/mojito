@@ -552,7 +552,7 @@ fn retarget_removals(body: &mut MirFunction, name: &str, clone: &str) {
 /// resolved operator, and iteration step in `block` and their regions.
 fn call_targets<'a>(block: &'a MirBlock, targets: &mut BTreeSet<&'a str>) {
     for instruction in &block.instrs {
-        match instruction {
+        match &**instruction {
             MirInstr::Call { func, .. } => {
                 targets.insert(&func.0);
             }
@@ -590,7 +590,7 @@ fn nested_bodies<'a>(
     valued: &mut BTreeSet<&'a str>,
 ) {
     for instruction in &block.instrs {
-        let (body, by_call) = match instruction {
+        let (body, by_call) = match &**instruction {
             MirInstr::Call { func, .. } => (Some(func.0.as_str()), true),
             MirInstr::MakeClosure { function, .. }
             | MirInstr::Const {
@@ -626,7 +626,7 @@ fn self_forwards(
     forwarded: &mut Option<Vec<ParamId>>,
 ) {
     for instruction in &block.instrs {
-        let call = match instruction {
+        let call = match &**instruction {
             MirInstr::Call {
                 func,
                 args,
@@ -968,7 +968,7 @@ fn parameter_spills(function: &MirFunction, entries: &HashMap<u32, VarId>) -> Ha
     fn walk(block: &MirBlock, uses: &mut Uses) {
         let mut operands = Vec::new();
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::StackAllocation { dest, .. } => {
                     uses.allocations.insert(dest.0);
                 }
@@ -1019,7 +1019,7 @@ fn parameter_spills(function: &MirFunction, entries: &HashMap<u32, VarId>) -> Ha
 /// each spill allocation holds.
 fn view_chains(block: &MirBlock, spills: &HashMap<u32, VarId>, views: &mut HashMap<u32, VarId>) {
     for instruction in &block.instrs {
-        let view = match instruction {
+        let view = match &**instruction {
             MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value } => {
                 views.get(&value.0).map(|&parameter| (*dest, parameter))
             }

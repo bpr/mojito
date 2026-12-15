@@ -1536,7 +1536,12 @@ pub fn lower_unit(
                         declaration: declaration.name.clone(),
                     })
                     .map_or_default(<[ParamDecl]>::to_vec);
-                lower_fieldwise_constructor(declaration, &parameters, functions, declarations);
+                lower_fieldwise_constructor(
+                    (declaration, &node.location().without_syntax()),
+                    &parameters,
+                    functions,
+                    declarations,
+                );
             }
         }
         // A trait's requirements have no body (`...`); each default is
@@ -1612,7 +1617,11 @@ pub fn lower_unit(
                     })
                     .map_or_default(<[ParamDecl]>::to_vec);
                 lower_synthesized_member(
-                    (&declaration.name, &parameters),
+                    (
+                        &declaration.name,
+                        &parameters,
+                        Some(&node.location().without_syntax()),
+                    ),
                     &fields,
                     member,
                     functions,
@@ -2017,7 +2026,7 @@ enum SynthesizedMember {
 /// and move constructors restate the struct's `parameters` as a written
 /// one does, each an `__init__` overload upstream.
 fn lower_synthesized_member(
-    (name, parameters): (&str, &[ParamDecl]),
+    (name, parameters, loc): (&str, &[ParamDecl], Option<&SourceSpan>),
     fields: &[(String, Ty)],
     member: SynthesizedMember,
     functions: &mut Vec<(String, MirFunction)>,
@@ -2141,7 +2150,10 @@ fn lower_synthesized_member(
         symbol,
         MirFunction {
             body: MirBlock {
-                instrs,
+                instrs: instrs
+                    .into_iter()
+                    .map(|instr| MirOp::located(instr, loc))
+                    .collect(),
                 term: MirTerm::Return(None),
             },
             n_regs: reg_types.len() as u32,
@@ -2175,7 +2187,7 @@ fn lower_synthesized_member(
 /// moves in by its type's move constructor, which [`name_constructors`]
 /// names, and a read one is copied as the value itself.
 fn lower_fieldwise_constructor(
-    declaration: &mojito_checked::checked::CheckedStruct,
+    (declaration, loc): (&mojito_checked::checked::CheckedStruct, &SourceSpan),
     parameters: &[ParamDecl],
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
@@ -2196,7 +2208,7 @@ fn lower_fieldwise_constructor(
         fields.iter().map(|field| field.convention).collect();
     let param_writes = mojito_checked::checked::DeclarationEffect::param_writes(&conventions, &[]);
     lower_fieldwise_members(
-        (&declaration.name, parameters),
+        (&declaration.name, parameters, Some(loc)),
         &fields,
         param_writes,
         functions,
@@ -2217,7 +2229,7 @@ struct FieldwiseParameter<'a> {
 /// [`lower_fieldwise_constructor`]'s body, each parameter writing its
 /// place as `param_writes` says.
 fn lower_fieldwise_members(
-    (name, parameters): (&str, &[ParamDecl]),
+    (name, parameters, loc): (&str, &[ParamDecl], Option<&SourceSpan>),
     parameter_fields: &[FieldwiseParameter<'_>],
     param_writes: Vec<bool>,
     functions: &mut Vec<(String, MirFunction)>,
@@ -2353,7 +2365,10 @@ fn lower_fieldwise_members(
         symbol,
         MirFunction {
             body: MirBlock {
-                instrs,
+                instrs: instrs
+                    .into_iter()
+                    .map(|instr| MirOp::located(instr, loc))
+                    .collect(),
                 term: MirTerm::Return(None),
             },
             n_regs: reg_types.len() as u32,
@@ -3987,6 +4002,10 @@ struct Flatten<'a> {
     /// `lit.try.raise` to it and `findNearestErrorSlot` finds its `$err`;
     /// `None` outside every `try` body, where a raise leaves the function.
     raise_target: Option<TryTarget>,
+    /// The location an op lowered now takes when it defines no register
+    /// with a span: the statement or expression being lowered, as an MLIR
+    /// builder carries the location of the ops it creates.
+    loc: Option<SourceSpan>,
 }
 
 /// A `try` the raises of its body name: its label, each handler's error
@@ -4465,15 +4484,54 @@ impl<'a> Flatten<'a> {
     /// Emit `i`, followed by its error region ([`Self::error_region`])
     /// when it raises.
     fn emit(&mut self, i: MirInstr) {
-        let raises = i.raise_edge().cloned();
-        self.f.body.instrs.push(i);
+        let op = self.op(i);
+        self.emit_op(op);
+    }
+
+    /// [`Self::emit`] for an op lowered before, at its own location.
+    fn emit_op(&mut self, op: MirOp) {
+        let raises = op.raise_edge().cloned();
+        self.f.body.instrs.push(op);
         self.error_region(raises);
     }
 
     /// Emit a raising call whose error region the caller emits once the
     /// call's tail is in place.
     fn emit_call(&mut self, i: MirInstr) {
-        self.f.body.instrs.push(i);
+        let op = self.op(i);
+        self.f.body.instrs.push(op);
+    }
+
+    /// `i` as an op at its location: its first result's span, else the
+    /// location of the construct being lowered ([`Self::loc`]).
+    fn op(&self, i: MirInstr) -> MirOp {
+        let mut results = Vec::new();
+        verify::instruction_result_regs(&i, &mut results);
+        let loc = results
+            .first()
+            .and_then(|reg| self.f.spans.0.get(&reg.0))
+            .map(|(span, _)| span)
+            .or(self.loc.as_ref())
+            .cloned();
+        MirOp::located(i, loc.as_ref())
+    }
+
+    /// The instruction of the last op lowered into the region being built.
+    fn last_instr(&self) -> Option<&MirInstr> {
+        self.f.body.instrs.last().map(|op| &op.instr)
+    }
+
+    /// `instrs` as ops, each at its location ([`Self::op`]).
+    fn ops(&self, instrs: impl IntoIterator<Item = MirInstr>) -> Vec<MirOp> {
+        instrs.into_iter().map(|i| self.op(i)).collect()
+    }
+
+    /// Run `lower` with `loc` as the location of the ops it lowers.
+    fn at<T>(&mut self, loc: SourceSpan, lower: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.loc.replace(loc.without_syntax());
+        let value = lower(self);
+        self.loc = saved;
+        value
     }
 
     /// The raise edge of a raising instruction about to be lowered, from its
@@ -4550,13 +4608,14 @@ impl<'a> Flatten<'a> {
             return;
         };
         let outer = std::mem::take(&mut self.f.body.instrs);
-        self.f.body.instrs.push(MirInstr::MarkInitialized {
+        self.emit_call(MirInstr::MarkInitialized {
             place: MirPlace::root(error_slot, Some(raises.ty.clone())),
         });
         let term = match self.raise_conversions.remove(&error_slot) {
             Some((conversion, site)) => {
                 let error = self.converted_error(error_slot, &raises.ty, conversion, site);
                 let (exit, term) = self.raise_exit(error, Some(&raises.ty));
+                let exit = self.ops(exit);
                 self.f.body.instrs.extend(exit);
                 term
             }
@@ -4799,7 +4858,7 @@ impl<'a> Flatten<'a> {
     /// closure's `storage` to a reference to the field keeping it: a
     /// reference field's stored handle, read out of a borrow of the field's
     /// slot, else a handle to the owned field.
-    fn capture_storage_prologue(&mut self, storage: &CaptureStorage) -> Vec<MirInstr> {
+    fn capture_storage_prologue(&mut self, storage: &CaptureStorage) -> Vec<MirOp> {
         let outer = std::mem::take(&mut self.f.body);
         for CaptureField {
             slot,
@@ -5463,6 +5522,7 @@ fn lower_cfg_nested(
             walrus_destinations: HashMap::new(),
             next_try: 0,
             raise_target: None,
+            loc: None,
         };
         fl.comptime_thunks.enter_scope(&fl.enclosing_binders);
         if let Some(ty) = error {
@@ -5594,7 +5654,7 @@ fn raises_to(block: &MirBlock, label: TryLabel) -> bool {
         || block
             .instrs
             .iter()
-            .flat_map(instruction_regions)
+            .flat_map(|op| instruction_regions(op))
             .any(|region| raises_to(region, label))
 }
 
@@ -5679,7 +5739,7 @@ fn close_register_types(
             }
         };
         for instr in &block.instrs {
-            let derived: Option<(&Reg, Option<Ty>)> = match instr {
+            let derived: Option<(&Reg, Option<Ty>)> = match &**instr {
                 MirInstr::Const { dest, k } => {
                     let ty = match k {
                         Const::Int(value) => {
@@ -5964,7 +6024,7 @@ fn close_register_types(
                     const_ints,
                 );
             }
-            let results = match instr {
+            let results = match &**instr {
                 MirInstr::If {
                     results,
                     then,

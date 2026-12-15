@@ -107,7 +107,7 @@ fn uninitialized_declaration_defines_nothing_before_its_first_assignment() {
     let instrs: Vec<_> = main.body.instrs.iter().collect();
     assert!(
         !instrs.iter().any(|instr| matches!(
-            instr,
+            &***instr,
             MirInstr::Const {
                 k: mojito::mir::Const::None,
                 ..
@@ -117,15 +117,15 @@ fn uninitialized_declaration_defines_nothing_before_its_first_assignment() {
     );
     let defs = instrs
         .iter()
-        .filter(|instr| matches!(instr, MirInstr::DefVar { var, .. } if *var == slot))
+        .filter(|instr| matches!(&****instr, MirInstr::DefVar { var, .. } if *var == slot))
         .count();
     assert_eq!(defs, 1, "{main:#?}");
     let declare = instrs
         .iter()
-        .position(|instr| matches!(instr, MirInstr::DeclareVar { var } if *var == slot));
+        .position(|instr| matches!(&***instr, MirInstr::DeclareVar { var } if *var == slot));
     let def = instrs
         .iter()
-        .position(|instr| matches!(instr, MirInstr::DefVar { var, .. } if *var == slot));
+        .position(|instr| matches!(&***instr, MirInstr::DefVar { var, .. } if *var == slot));
     assert!(
         declare.is_some_and(|declare| Some(declare) < def),
         "{main:#?}"
@@ -146,7 +146,7 @@ fn transfer_into_owned_parameter_forwards_and_binding_moves() {
             .unwrap_or_else(|| panic!("{name} slot")) as u32
     };
     let mode = |var: u32| {
-        main.body.instrs.iter().find_map(|instr| match instr {
+        main.body.instrs.iter().find_map(|instr| match &**instr {
             MirInstr::UseVar {
                 var: used, mode, ..
             } if *used == var => Some(*mode),
@@ -175,7 +175,7 @@ fn dying_copy_at_read_parameter_lends_its_source() {
         .position(|slot| slot == "a")
         .expect("a slot") as u32;
     assert!(
-        !instrs.iter().any(|instr| match instr {
+        !instrs.iter().any(|instr| match &***instr {
             MirInstr::DefVar { var, .. } => {
                 main.var_names[*var as usize].starts_with(mojito::mir::CALL_RESULT_SLOT)
             }
@@ -186,18 +186,18 @@ fn dying_copy_at_read_parameter_lends_its_source() {
     );
     let argument = instrs
         .iter()
-        .find_map(|instr| match instr {
+        .find_map(|instr| match &***instr {
             MirInstr::Call { func, args, .. } if func.0 == "show" => args.first().copied(),
             _ => None,
         })
         .expect("show call");
     let call_at = instrs
         .iter()
-        .position(|instr| matches!(instr, MirInstr::Call { func, .. } if func.0 == "show"))
+        .position(|instr| matches!(&***instr, MirInstr::Call { func, .. } if func.0 == "show"))
         .expect("show call");
     assert!(
         instrs.iter().any(|instr| matches!(
-            instr,
+            &***instr,
             MirInstr::LoadPlace { dest, place } | MirInstr::MakeRef { dest, place }
                 if *dest == argument && place.root == a
         )),
@@ -206,7 +206,7 @@ fn dying_copy_at_read_parameter_lends_its_source() {
     assert!(
         instrs[call_at..]
             .iter()
-            .any(|instr| matches!(instr, MirInstr::DropVar { var, .. } if *var == a)),
+            .any(|instr| matches!(&***instr, MirInstr::DropVar { var, .. } if *var == a)),
         "{main:#?}"
     );
 }
@@ -367,7 +367,7 @@ fn dying_copy_at_read_receiver_lends_its_source() {
     let instrs = main.body.instrs.iter().collect::<Vec<_>>();
     let a = instrs
         .iter()
-        .find_map(|instr| match instr {
+        .find_map(|instr| match &***instr {
             MirInstr::StackAllocation { dest, name, .. } if name.as_deref() == Some("a") => {
                 Some(*dest)
             }
@@ -375,7 +375,7 @@ fn dying_copy_at_read_receiver_lends_its_source() {
         })
         .expect("a's allocation");
     assert!(
-        !instrs.iter().any(|instr| match instr {
+        !instrs.iter().any(|instr| match &***instr {
             MirInstr::StackAllocation { name, .. } => name
                 .as_deref()
                 .is_some_and(|name| name.starts_with(mojito::mir::CALL_RESULT_SLOT)),
@@ -395,7 +395,7 @@ fn dying_copy_at_read_receiver_lends_its_source() {
     assert!(
         recv == a
             || instrs.iter().any(|instr| matches!(
-                instr,
+                &***instr,
                 MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value }
                     if *dest == recv && *value == a
             )),
@@ -424,7 +424,7 @@ fn display_at_read_parameter_binds_a_read_temporary() {
     let instrs = main.body.instrs.iter().collect::<Vec<_>>();
     assert!(
         !instrs.iter().any(|instr| matches!(
-            instr,
+            &***instr,
             MirInstr::Drop { reg, .. }
                 if matches!(main.reg_types.get(&reg.0).map(Ty::kind), Some(TyKind::Struct(name, _)) if name == "List")
         )),
@@ -447,14 +447,14 @@ fn display_at_owned_parameter_binds_no_read_temporary() {
     let instrs = main.body.instrs.iter().collect::<Vec<_>>();
     assert!(
         instrs.iter().any(|instr| matches!(
-            instr,
+            &***instr,
             MirInstr::UseVar { var, mode: UseMode::Forward, .. } if result_slot(*var)
         )),
         "{main:#?}"
     );
     assert!(
         !instrs.iter().any(|instr| matches!(
-            instr,
+            &***instr,
             MirInstr::LoadPlace { place, .. } if result_slot(place.root)
         )),
         "{main:#?}"
@@ -494,7 +494,7 @@ fn conversion_temporary_argument_binds_a_read_temporary() {
     let main = mir_function(&drops, "main");
     let drops_a_call_result = |function: &MirFunction| {
         function.body.instrs.iter().any(|instr| {
-            matches!(instr, MirInstr::DropVar { var, .. }
+            matches!(&**instr, MirInstr::DropVar { var, .. }
             if function.var_names[*var as usize].starts_with(mojito::mir::CALL_RESULT_SLOT)
                 && function.var_tys.get(var).is_some_and(|ty| matches!(
                     ty.kind(),
@@ -528,7 +528,7 @@ fn dying_copy_receiver_forwards_its_source() {
         let instrs = function.body.instrs.iter().collect::<Vec<_>>();
         assert!(
             !instrs.iter().any(|instr| matches!(
-                instr,
+                &***instr,
                 MirInstr::Call { func, .. } if func.0.contains("__copyinit__")
             )),
             "{function:#?}"
@@ -539,7 +539,7 @@ fn dying_copy_receiver_forwards_its_source() {
                 .iter()
                 .position(|slot| slot.starts_with(prefix))
                 .map(|var| var as u32);
-            instrs.iter().find_map(|instr| match instr {
+            instrs.iter().find_map(|instr| match &***instr {
                 MirInstr::UseVar {
                     var: used, mode, ..
                 } if Some(*used) == var => Some(*mode),
@@ -590,7 +590,7 @@ fn owned_operand_transfers_at_the_call_after_a_raising_operand() {
         .body
         .instrs
         .iter()
-        .find_map(|instr| match instr {
+        .find_map(|instr| match &**instr {
             MirInstr::Try { body, .. } => Some(body),
             _ => None,
         })
@@ -601,7 +601,7 @@ fn owned_operand_transfers_at_the_call_after_a_raising_operand() {
             .iter()
             .position(|instr| {
                 matches!(
-                    instr,
+                    &***instr,
                     MirInstr::UseVar { var: used, mode: UseMode::Forward, .. } if *used == var
                 )
             })
@@ -609,7 +609,7 @@ fn owned_operand_transfers_at_the_call_after_a_raising_operand() {
         // The error region destroys the slot: it forwards it, or calls
         // `M.__deinit__` on its address.
         let destroys = |then: &MirBlock| {
-            then.instrs.iter().any(|instr| match instr {
+            then.instrs.iter().any(|instr| match &**instr {
                 MirInstr::UseVar {
                     var: used,
                     mode: UseMode::Forward,
@@ -617,7 +617,7 @@ fn owned_operand_transfers_at_the_call_after_a_raising_operand() {
                 } => *used == var,
                 MirInstr::Call { func, args, .. } if func.0 == "M.__deinit__" => {
                     then.instrs.iter().any(|made| {
-                        matches!(made, MirInstr::MakeRef { dest, place }
+                        matches!(&**made, MirInstr::MakeRef { dest, place }
                             if args.first() == Some(dest) && place.root == var)
                     })
                 }
@@ -626,23 +626,23 @@ fn owned_operand_transfers_at_the_call_after_a_raising_operand() {
         };
         let last_call_before = instrs[..forward_at]
             .iter()
-            .rposition(|instr| matches!(instr, MirInstr::Call { .. }))
+            .rposition(|instr| matches!(&***instr, MirInstr::Call { .. }))
             .expect("a call before the forward");
         assert!(
-            matches!(&instrs[last_call_before], MirInstr::Call { func, .. } if func.0 == "boom"),
+            matches!(&**instrs[last_call_before], MirInstr::Call { func, .. } if func.0 == "boom"),
             "{main:#?}"
         );
         assert!(
             instrs[last_call_before..forward_at]
                 .iter()
-                .any(|instr| matches!(instr, MirInstr::If { then, .. } if destroys(then))),
+                .any(|instr| matches!(&***instr, MirInstr::If { then, .. } if destroys(then))),
             "{main:#?}"
         );
         let next_call = instrs[forward_at..]
             .iter()
-            .find(|instr| matches!(instr, MirInstr::Call { .. }));
+            .find(|instr| matches!(&****instr, MirInstr::Call { .. }));
         assert!(
-            matches!(next_call, Some(MirInstr::Call { func, .. }) if func.0 == "two"),
+            matches!(next_call.map(|op| &op.instr), Some(MirInstr::Call { func, .. }) if func.0 == "two"),
             "{main:#?}"
         );
     }
@@ -775,7 +775,7 @@ fn raising_next_is_called_in_a_try_whose_handler_breaks() {
     // once the iterator is exhausted.
     assert!(
         body.instrs.iter().any(
-            |instruction| matches!(instruction, MirInstr::DefVar { src, .. } if *src == element)
+            |instruction| matches!(&**instruction, MirInstr::DefVar { src, .. } if *src == element)
         ),
         "{main:#?}"
     );
@@ -892,17 +892,20 @@ fn verify_rejects_an_untyped_used_slot() {
                                 var: 0,
                                 mode: UseMode::Copy,
                                 constructor: None,
-                            },
+                            }
+                            .into(),
                             MirInstr::DefVar {
                                 var: 1,
                                 src: Reg(0),
                                 binding_ty: None,
                                 in_place: false,
-                            },
+                            }
+                            .into(),
                             MirInstr::DropVar {
                                 var: 1,
                                 destructor: None,
-                            },
+                            }
+                            .into(),
                         ],
                         term: MirTerm::Return(Some(Reg(0))),
                     },
@@ -1095,7 +1098,7 @@ fn reads_a_read_temporary(
     };
     operands.iter().any(|operand| {
         instrs.iter().any(|instr| {
-            match instr {
+            match &***instr {
             MirInstr::LoadPlace { dest, place } | MirInstr::MakeRef { dest, place }
                 if dest == operand =>
             {
@@ -1103,7 +1106,7 @@ fn reads_a_read_temporary(
                 [place.root as usize]
                 .starts_with(mojito::mir::CALL_RESULT_SLOT)
                 && instrs[call_at..].iter().any(
-                    |later| matches!(later, MirInstr::DropVar { var, .. } if *var == place.root),
+                    |later| matches!(&***later, MirInstr::DropVar { var, .. } if *var == place.root),
                 )
             }
             _ => false,
@@ -1462,7 +1465,7 @@ def main():
         .body
         .instrs
         .iter()
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &**instruction {
             MirInstr::ComptimeIf { results, .. } => Some(results.len()),
             _ => None,
         })
@@ -1475,7 +1478,7 @@ def main():
 /// in `block`, outermost first.
 fn region_ops(block: &MirBlock, ops: &mut Vec<String>) {
     for instruction in &block.instrs {
-        let regions: Vec<&MirBlock> = match instruction {
+        let regions: Vec<&MirBlock> = match &**instruction {
             MirInstr::If {
                 results,
                 then,
@@ -1544,7 +1547,7 @@ fn checked_function(src: &str, name: &str) -> (Cfg, MirFunction) {
 /// block's instructions.
 fn instrs(src: &str) -> Vec<MirInstr> {
     let (_, mir) = checked_main(src);
-    mir.body.instrs
+    mir.body.instrs.into_iter().map(|op| op.instr).collect()
 }
 
 /// A program declaring pointer storage `xs`, a struct `q` holding pointer
@@ -1586,7 +1589,7 @@ fn nominal_membership_retains_the_borrowed_container_place() {
     );
     assert!(
         !instructions.iter().any(|instruction| matches!(
-            instruction,
+            &***instruction,
             MirInstr::BinOp {
                 op: mojito::ast::InfixOp::In | mojito::ast::InfixOp::NotIn,
                 ..
@@ -1619,7 +1622,7 @@ fn consuming_nominal_element_read_retains_explicit_accessor_dispatch() {
             .body
             .instrs
             .iter()
-            .any(|instruction| matches!(instruction, MirInstr::Index { .. })),
+            .any(|instruction| matches!(&**instruction, MirInstr::Index { .. })),
         "the element read is no intrinsic storage read: {mir:#?}"
     );
     assert!(
@@ -1656,7 +1659,7 @@ fn consuming_dict_element_arguments_retain_explicit_accessor_dispatch() {
             .body
             .instrs
             .iter()
-            .any(|instruction| matches!(instruction, MirInstr::Index { .. })),
+            .any(|instruction| matches!(&**instruction, MirInstr::Index { .. })),
         "no element read is an intrinsic storage read: {mir:#?}"
     );
     assert!(
@@ -1690,7 +1693,7 @@ fn projected_nominal_reference_executes_accessor_before_extending_the_place() {
     assert!(
         instructions.iter().any(|instruction| {
             matches!(
-                instruction,
+                &***instruction,
                 MirInstr::EstablishLoans { loans, .. }
                     if loans.iter().any(|loan| {
                         loan.place.through.is_some()
@@ -1739,7 +1742,7 @@ fn projected_pointer_actual_retains_one_accessor_handle_and_one_dynamic_index() 
     let addresses = mojito::mir::operand_addresses(main, &mir.declarations);
     let retained = instructions
         .iter()
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &***instruction {
             MirInstr::Call { func, args, .. } if matches!(func.0.as_str(), "bump" | "observe") => {
                 args.first().and_then(|arg| addresses.made(*arg))
             }
@@ -1764,7 +1767,7 @@ fn projected_pointer_actual_retains_one_accessor_handle_and_one_dynamic_index() 
             .filter_map(|instruction| accessor_call(instruction, "Pointer.__getitem__"))
             .find(|call| {
                 instructions.iter().any(|bind| {
-                    matches!(bind, MirInstr::DefVar { var, src, .. }
+                    matches!(&***bind, MirInstr::DefVar { var, src, .. }
                         if *src == call.dest && *var == place.root)
                 })
             })
@@ -1772,7 +1775,7 @@ fn projected_pointer_actual_retains_one_accessor_handle_and_one_dynamic_index() 
             .expect("the actual's pointer accessor");
         assert!(
             instructions.iter().any(|instruction| matches!(
-                instruction,
+                &***instruction,
                 MirInstr::LoadPlace { dest, place: data }
                     if *dest == base
                         && referent_named(data.root, "Buffer")
@@ -1843,7 +1846,7 @@ fn augmented_nominal_subscript_retains_both_calls_and_one_operand_evaluation() {
     // `augmented_mutating_index_reloads_typed_source_before_setter`).
     let addresses_base = |register: Reg| {
         instructions.iter().any(|instruction| {
-            matches!(instruction, MirInstr::MakeRef { dest, place }
+            matches!(&***instruction, MirInstr::MakeRef { dest, place }
                 if *dest == register
                     && place.root == base_place.root
                     && place.proj.len() == base_place.proj.len())
@@ -1857,7 +1860,7 @@ fn augmented_nominal_subscript_retains_both_calls_and_one_operand_evaluation() {
         !instructions[index_call + 1..setter_call]
             .iter()
             .any(|instruction| matches!(
-                instruction,
+                &***instruction,
                 MirInstr::LoadPlace { place, .. }
                     if place.root == base_place.root
                         && place.proj.len() == base_place.proj.len()
@@ -1907,7 +1910,7 @@ fn augmented_mutating_index_reloads_typed_source_before_setter() {
     let setter = calls_member("__setitem__").expect("setter");
     let reload = instructions[getter + 1..setter]
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &***instruction {
             MirInstr::LoadPlace { dest, place } => Some((dest, place)),
             _ => None,
         })
@@ -2000,7 +2003,7 @@ fn implicitly_copied_tuple_transform_receivers_take_an_owned_copy() {
     let copied = |receiver: Reg| {
         main.body.instrs.iter().any(|instruction| {
             matches!(
-                instruction,
+                &**instruction,
                 MirInstr::CopyValue { dest, .. }
                     | MirInstr::UseVar { dest, mode: UseMode::Copy, .. } if *dest == receiver
             )
@@ -2018,11 +2021,9 @@ fn implicitly_copied_tuple_transform_receivers_take_an_owned_copy() {
         .position(|name| name == "pair")
         .expect("pair variable") as u32;
     assert!(
-        !main
-            .body
-            .instrs
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::ConsumeVar { var } if *var == pair)),
+        !main.body.instrs.iter().any(
+            |instruction| matches!(&**instruction, MirInstr::ConsumeVar { var } if *var == pair)
+        ),
         "an implicit receiver copy must not consume the source place"
     );
     let suffix = main
@@ -2032,7 +2033,7 @@ fn implicitly_copied_tuple_transform_receivers_take_an_owned_copy() {
         .expect("suffix variable") as u32;
     assert!(
         !main.body.instrs.iter().any(
-            |instruction| matches!(instruction, MirInstr::ConsumeVar { var } if *var == suffix)
+            |instruction| matches!(&**instruction, MirInstr::ConsumeVar { var } if *var == suffix)
         ),
         "an implicitly copied deinit argument must not consume its source place"
     );
@@ -2071,7 +2072,7 @@ fn parameterized_explicit_destroy_receiver_consumes_its_place() {
     assert!(place.is_whole_root() && place.root == counter, "{main:#?}");
     assert!(
         !main.body.instrs.iter().any(|instruction| matches!(
-            instruction,
+            &**instruction,
             MirInstr::UseVar { var, mode: UseMode::Forward, .. } if *var == counter
         )),
         "{main:#?}"
@@ -2364,11 +2365,9 @@ fn parameterized_implicit_receiver_copy_consumes_a_call_result_slot() {
         .iter()
         .position(|name| name == "counter")
         .expect("counter variable") as u32;
-    assert!(
-        !main.body.instrs.iter().any(
-            |instruction| matches!(instruction, MirInstr::ConsumeVar { var } if *var == counter)
-        )
-    );
+    assert!(!main.body.instrs.iter().any(
+        |instruction| matches!(&**instruction, MirInstr::ConsumeVar { var } if *var == counter)
+    ));
 }
 
 #[test]
@@ -2528,11 +2527,11 @@ fn lowers_a_simple_function_body() {
     assert_eq!(ops(|i| matches!(i, MirInstr::DefVar { .. })), 1);
 
     // VarId consistency: the `DefVar` and the returned `UseVar` name the same var.
-    let def = mir.body.instrs.iter().find_map(|i| match i {
+    let def = mir.body.instrs.iter().find_map(|i| match &**i {
         MirInstr::DefVar { var, .. } => Some(*var),
         _ => None,
     });
-    let used = mir.body.instrs.iter().find_map(|i| match i {
+    let used = mir.body.instrs.iter().find_map(|i| match &**i {
         MirInstr::UseVar { var, .. } => Some(*var),
         _ => None,
     });
@@ -2556,7 +2555,7 @@ fn temps_carry_real_source_spans() {
         .body
         .instrs
         .iter()
-        .find_map(|i| match i {
+        .find_map(|i| match &**i {
             MirInstr::Const { dest, .. } => Some(dest.0),
             _ => None,
         })
@@ -2585,7 +2584,10 @@ fn temps_carry_real_source_spans() {
 fn control_flow_block_count_matches_hir() {
     let source = "def main(a: Bool):\n    if a:\n        var x: Int = 1\n    else:\n        var y: Int = 2\n";
     let (_, mir) = checked_main(source);
-    assert!(matches!(mir.body.instrs.last(), Some(MirInstr::If { .. })));
+    assert!(matches!(
+        mir.body.instrs.last().map(|op| &op.instr),
+        Some(MirInstr::If { .. })
+    ));
 }
 
 #[test]
@@ -2628,7 +2630,7 @@ fn loop_labels(block: &MirBlock, labels: &mut Vec<LoopLabel>, leaves: &mut Vec<O
         leaves.push(*label);
     }
     for instruction in &block.instrs {
-        match instruction {
+        match &**instruction {
             MirInstr::Loop { label, body, .. } => {
                 labels.extend(*label);
                 loop_labels(body, labels, leaves);
@@ -2739,7 +2741,7 @@ fn checked_mir_places_carry_root_projection_and_storage_types() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::Store { place, .. } => Some(place),
             _ => None,
         })
@@ -2857,7 +2859,7 @@ fn aug_assign_on_a_name_is_read_modify_write() {
     let is = &main.body.instrs;
     let writes: Vec<_> = is
         .iter()
-        .filter_map(|i| match i {
+        .filter_map(|i| match &**i {
             MirInstr::DefVar { var, .. } => Some(*var),
             _ => None,
         })
@@ -2865,7 +2867,7 @@ fn aug_assign_on_a_name_is_read_modify_write() {
     assert_eq!(writes.len(), 1, "{is:?}");
     let in_place: Vec<_> = is
         .iter()
-        .filter_map(|i| match i {
+        .filter_map(|i| match &**i {
             MirInstr::MethodCall {
                 method,
                 resolved,
@@ -2891,7 +2893,7 @@ fn aug_assign_through_a_place_loads_and_stores_the_same_place() {
     let is = &main.body.instrs;
     let handles: Vec<Reg> = is
         .iter()
-        .filter_map(|i| match i {
+        .filter_map(|i| match &**i {
             MirInstr::Index {
                 dest,
                 call: Some(_),
@@ -2903,11 +2905,11 @@ fn aug_assign_through_a_place_loads_and_stores_the_same_place() {
     let [handle] = handles[..] else {
         panic!("expected one accessor call: {is:?}");
     };
-    let loaded = is.iter().find_map(|i| match i {
+    let loaded = is.iter().find_map(|i| match &**i {
         MirInstr::DefVar { var, src, .. } if *src == handle => Some(*var),
         _ => None,
     });
-    let stored = is.iter().find_map(|i| match i {
+    let stored = is.iter().find_map(|i| match &**i {
         MirInstr::MethodCall { method, recv, .. } if method == "__iadd__" => addresses
             .made(*recv)
             .filter(|place| place.through == Some(place.root) && place.proj.is_empty())
@@ -2971,7 +2973,7 @@ fn executable_mir_carries_checked_binding_and_parameter_types() {
 
     assert_eq!(function.1.param_types, vec![Ty::uint()]);
     assert!(function.1.body.instrs.iter().any(|instruction| matches!(
-        instruction,
+        &**instruction,
         MirInstr::DefVar {
             binding_ty: Some(binding_ty),
             ..
@@ -2994,7 +2996,7 @@ fn literal_materialization_is_explicit_in_typed_mir() {
         .1;
     let instructions = main.body.instrs.iter();
     assert!(instructions.clone().any(|instruction| matches!(
-        instruction,
+        &**instruction,
         MirInstr::Const {
             k: mojito::mir::Const::IntLiteral(value),
             ..
@@ -3005,7 +3007,7 @@ fn literal_materialization_is_explicit_in_typed_mir() {
     let int_storage = mojito::types::storage_ty(&Ty::int());
     let storage = instructions
         .clone()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::MaterializeLiteral { dest, target, .. } if *target == int_storage => {
                 Some(*dest)
             }
@@ -3013,7 +3015,7 @@ fn literal_materialization_is_explicit_in_typed_mir() {
         })
         .expect("materialization at the storage");
     assert!(instructions.clone().any(|instruction| matches!(
-        instruction,
+        &**instruction,
         MirInstr::MakeStruct { dest, fields }
             if fields.as_slice() == [storage] && main.reg_types.get(&dest.0) == Some(&Ty::int())
     )));
@@ -3050,7 +3052,7 @@ fn multi_lane_literal_materializes_at_the_vector_storage() {
         let instructions = function.body.instrs.iter();
         let storage = instructions
             .clone()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &**instruction {
                 MirInstr::MaterializeLiteral { dest, target, .. } if *target == storage_ty => {
                     Some(*dest)
                 }
@@ -3058,14 +3060,14 @@ fn multi_lane_literal_materializes_at_the_vector_storage() {
             })
             .expect("materialization at the vector storage");
         assert!(instructions.clone().any(|instruction| matches!(
-            instruction,
+            &**instruction,
             MirInstr::MakeStruct { dest, fields }
                 if fields.as_slice() == [storage] && function.reg_types.get(&dest.0) == Some(simd)
         )));
         assert!(
             !instructions
                 .clone()
-                .any(|instruction| matches!(instruction, MirInstr::MakeSimd { .. }))
+                .any(|instruction| matches!(&**instruction, MirInstr::MakeSimd { .. }))
         );
     };
     converts_at(
@@ -3098,11 +3100,11 @@ fn scalar_literal_construction_calls_the_declared_initializer() {
     assert!(
         !instructions
             .clone()
-            .any(|instruction| matches!(instruction, MirInstr::MaterializeLiteral { .. }))
+            .any(|instruction| matches!(&**instruction, MirInstr::MaterializeLiteral { .. }))
     );
     let callees = instructions
         .clone()
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &**instruction {
             MirInstr::Call { func, .. } if func.0.starts_with("SIMD.__init__") => {
                 Some(func.0.as_str())
             }
@@ -3111,7 +3113,7 @@ fn scalar_literal_construction_calls_the_declared_initializer() {
         .collect::<Vec<_>>();
     assert_eq!(callees, ["SIMD.__init__$ov$FloatLiteral"]);
     let folded = instructions
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &**instruction {
             MirInstr::Const {
                 k: mojito::mir::Const::Param(value),
                 ..
@@ -3148,7 +3150,7 @@ fn production_tstrings_call_the_bundled_entry_point() {
     let entry = mojito::lang_items::LangItem::MakeTString.linked();
     assert!(
         instrs.iter().any(|instruction| matches!(
-            instruction,
+            &***instruction,
             MirInstr::Call { func, .. } if func.0 == entry
         )),
         "expected a call of {entry} in main"
@@ -3158,7 +3160,7 @@ fn production_tstrings_call_the_bundled_entry_point() {
         instrs
             .iter()
             .filter(|instruction| matches!(
-                instruction,
+                &****instruction,
                 MirInstr::Call { func, .. } if func.0.starts_with(&string_init)
             ))
             .count(),
@@ -3246,7 +3248,7 @@ fn lowered_calls_carry_their_callees_whole_parameter_lists() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::Call {
                 func,
                 instantiated_args,
@@ -3267,7 +3269,7 @@ fn lowered_calls_carry_their_callees_whole_parameter_lists() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::Call {
                 func,
                 param_arg_regs,
@@ -3293,7 +3295,7 @@ fn lowered_calls_carry_their_callees_whole_parameter_lists() {
             func,
             instantiated_args,
             ..
-        } = instruction
+        } = &mut **instruction
             && func.0.starts_with("Holder.read")
         {
             instantiated_args.remove(0);
@@ -3330,7 +3332,7 @@ fn calls_solve_a_value_for_every_declared_parameter() {
         main.body
             .instrs
             .iter()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &**instruction {
                 MirInstr::Call {
                     func,
                     instantiated_args,
@@ -3383,7 +3385,7 @@ fn calls_solve_a_value_for_every_declared_parameter() {
             func,
             instantiated_args,
             ..
-        } = instruction
+        } = &mut **instruction
             && func.0.starts_with("flag")
         {
             instantiated_args.retain(|argument| {
@@ -3424,7 +3426,7 @@ fn construction_records_its_constructed_instance_mutability() {
         main.body
             .instrs
             .iter()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &**instruction {
                 MirInstr::Call {
                     func,
                     instantiated_args,
@@ -3473,7 +3475,7 @@ fn conversions_and_converted_defaults_record_the_constructed_instance() {
         main.body
             .instrs
             .iter()
-            .filter_map(|instruction| match instruction {
+            .filter_map(|instruction| match &**instruction {
                 MirInstr::Call {
                     func,
                     instantiated_args,
@@ -3537,7 +3539,7 @@ fn receiver_and_origin_rooted_mut_slots_record_the_callers_read() {
             .body
             .instrs
             .iter()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &**instruction {
                 MirInstr::Call {
                     func,
                     instantiated_args,
@@ -3585,7 +3587,7 @@ fn ref_receiver_own_origin_binders_record_the_receivers_origin() {
         .body
         .instrs
         .iter()
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &**instruction {
             MirInstr::Call {
                 func,
                 instantiated_args,
@@ -3637,7 +3639,7 @@ fn callable_default_over_earlier_binders_records_its_symbol_at_the_call() {
             .iter()
             .filter(|(name, _)| name == caller)
             .flat_map(|(_, function)| function.body.instrs.iter())
-            .filter_map(|instruction| match instruction {
+            .filter_map(|instruction| match &**instruction {
                 MirInstr::Call {
                     func,
                     instantiated_args,
@@ -3701,7 +3703,7 @@ fn open_conditional_default_specializing_over_caller_binders_records_bind_params
         .iter()
         .filter(|(name, _)| name == "outer")
         .flat_map(|(_, function)| function.body.instrs.iter())
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &**instruction {
             MirInstr::Call {
                 func,
                 instantiated_args,
@@ -3757,7 +3759,7 @@ fn alias_bracket_hole_records_the_inferred_origin() {
             .body
             .instrs
             .iter()
-            .filter_map(|instruction| match instruction {
+            .filter_map(|instruction| match &**instruction {
                 MirInstr::Call {
                     func,
                     instantiated_args,
@@ -3872,7 +3874,7 @@ fn raw_origin_binder_takes_its_naming_siblings_origin() {
         .body
         .instrs
         .iter()
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &**instruction {
             MirInstr::Call {
                 func,
                 instantiated_args,
@@ -3927,7 +3929,7 @@ fn inferred_generic_method_calls_retain_parameter_declarations() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::Call {
                 func,
                 instantiated_args,
@@ -3971,7 +3973,7 @@ fn collection_and_range_literal_boundaries_are_explicit_in_typed_mir() {
         .iter()
         .filter(|instruction| {
             matches!(
-                instruction,
+                &***instruction,
                 MirInstr::MaterializeLiteral { target, .. } if *target == int_storage
             )
         })
@@ -4346,7 +4348,7 @@ fn pointer_construction_calls_its_initializer_with_an_owner_loan() {
         .iter()
         .find(|(name, _)| name == "main")
         .expect("main lowered");
-    let instrs: Vec<&MirInstr> = main.body.instrs.iter().collect();
+    let instrs: Vec<&MirInstr> = main.body.instructions();
     assert!(
         instrs.iter().any(|instr| matches!(
             instr,
@@ -4386,7 +4388,7 @@ fn cast_pointer_deref_reads_through_its_handle() {
         .iter()
         .find(|(name, _)| name == "main")
         .expect("main lowered");
-    let instrs: Vec<&MirInstr> = main.body.instrs.iter().collect();
+    let instrs: Vec<&MirInstr> = main.body.instructions();
     assert!(
         !instrs.iter().any(|instr| matches!(
             instr,
@@ -4448,7 +4450,7 @@ fn list_element_references_lower_with_interior_generation_metadata() {
         .iter()
         .find(|(name, _)| name == "main")
         .expect("main lowered");
-    let instrs: Vec<&MirInstr> = main.body.instrs.iter().collect();
+    let instrs: Vec<&MirInstr> = main.body.instructions();
 
     let (establish_index, reference, owner) = instrs
         .iter()
@@ -4538,7 +4540,7 @@ fn reference_iteration_binding_reestablishes_the_source_loans() {
     let establishes = |reference: u32| {
         main.body.instrs.iter().any(|instruction| {
             matches!(
-                instruction,
+                &**instruction,
                 MirInstr::EstablishLoans { reference: r, loans, .. }
                     if *r == reference && loans.iter().any(|loan| loan.place.root == nums)
             )
@@ -4585,7 +4587,7 @@ fn method_call_temporary_view_argument_anchors_its_source_loan() {
     let instructions = main.body.instrs.iter().collect::<Vec<_>>();
     assert!(
         instructions.iter().any(|instruction| matches!(
-            instruction,
+            &***instruction,
             MirInstr::EstablishLoans { reference, loans, .. }
                 if *reference == anchor && loans.iter().any(|loan| loan.place.root == a)
         )),
@@ -4600,7 +4602,7 @@ fn method_call_temporary_view_argument_anchors_its_source_loan() {
     let keep_alive = instructions
         .iter()
         .position(
-            |instruction| matches!(instruction, MirInstr::KeepAlive { var } if *var == anchor),
+            |instruction| matches!(&***instruction, MirInstr::KeepAlive { var } if *var == anchor),
         )
         .expect("the anchor flushes as a statement-end KeepAlive");
     assert!(keep_alive > call, "the anchor outlives the method call");
@@ -5089,20 +5091,21 @@ def main():
     let copied_through_reference = |function: &MirFunction| {
         let instrs = &function.body.instrs;
         let defining = |reg: Reg| {
-            instrs.iter().find(|instr| match instr {
+            instrs.iter().find(|instr| match &***instr {
                 MirInstr::ReadRef { dest, .. } | MirInstr::Index { dest, .. } => *dest == reg,
                 _ => false,
             })
         };
         instrs.iter().any(|instr| {
-            let MirInstr::CopyValue { value, .. } = instr else {
+            let MirInstr::CopyValue { value, .. } = &**instr else {
                 return false;
             };
-            let Some(MirInstr::ReadRef { reference, .. }) = defining(*value) else {
+            let Some(MirInstr::ReadRef { reference, .. }) = defining(*value).map(|op| &op.instr)
+            else {
                 return false;
             };
             matches!(
-                defining(*reference),
+                defining(*reference).map(|op| &op.instr),
                 Some(MirInstr::Index { call: Some(call), .. })
                     if call.target.starts_with("Pointer.__getitem__")
             ) && matches!(
@@ -5155,20 +5158,20 @@ def main():
         let (_, function) = checked_function(source, name);
         let instrs = &function.body.instrs;
         let copies_field_place = instrs.iter().any(|instr| {
-            let MirInstr::CopyValue { value, .. } = instr else {
+            let MirInstr::CopyValue { value, .. } = &**instr else {
                 return false;
             };
             instrs.iter().any(|defining| {
-                matches!(defining, MirInstr::LoadPlace { dest, place }
+                matches!(&**defining, MirInstr::LoadPlace { dest, place }
                     if dest == value
                         && matches!(place.proj.last(), Some(Proj::Field(field)) if field == "key"))
             })
         });
         assert!(copies_field_place, "{name}: {instrs:#?}");
         assert!(
-            !instrs
-                .iter()
-                .any(|instr| matches!(instr, MirInstr::GetField { field, .. } if field == "key")),
+            !instrs.iter().any(
+                |instr| matches!(&**instr, MirInstr::GetField { field, .. } if field == "key")
+            ),
             "{name}: {instrs:#?}"
         );
     }
@@ -5483,7 +5486,7 @@ fn parameterized_static_temporary_view_arguments_anchor_their_source_loans() {
             .unwrap_or_else(|| panic!("{list} slot")) as u32;
         let anchor = instructions
             .iter()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &***instruction {
                 MirInstr::EstablishLoans {
                     reference, loans, ..
                 } if main.var_names[*reference as usize].starts_with("$arg_loan")
@@ -5498,7 +5501,7 @@ fn parameterized_static_temporary_view_arguments_anchor_their_source_loans() {
             .iter()
             .position(|instruction| {
                 matches!(
-                    instruction,
+                    &***instruction,
                     MirInstr::Call { func, .. } if func.0.contains(callee)
                 )
             })
@@ -5506,7 +5509,7 @@ fn parameterized_static_temporary_view_arguments_anchor_their_source_loans() {
         let keep_alive = instructions
             .iter()
             .position(
-                |instruction| matches!(instruction, MirInstr::KeepAlive { var } if *var == anchor),
+                |instruction| matches!(&***instruction, MirInstr::KeepAlive { var } if *var == anchor),
             )
             .unwrap_or_else(|| panic!("the `{list}` anchor flushes as a statement-end KeepAlive"));
         assert!(
@@ -5542,11 +5545,11 @@ fn assignment_ends_a_temporary_argument_before_the_store() {
     let instructions = main.body.instrs.iter().collect::<Vec<_>>();
     let view = instructions
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &***instruction {
             MirInstr::DefVar { var, src, .. }
                 if instructions.iter().any(|call| {
                     matches!(
-                        call,
+                        &***call,
                         MirInstr::Call { dest, func, .. }
                             if dest == src && func.0.starts_with("StringSpan.__init__$ov$String")
                     )
@@ -5561,19 +5564,19 @@ fn assignment_ends_a_temporary_argument_before_the_store() {
     let call = instructions
         .iter()
         .position(|instruction| {
-            matches!(instruction, MirInstr::Call { func, .. }
+            matches!(&***instruction, MirInstr::Call { func, .. }
                 if func.0.starts_with("__module$std$string$String.__init__$ov$$u2A$Ts"))
         })
         .expect("the String call");
     let ended = instructions
         .iter()
         .position(
-            |instruction| matches!(instruction, MirInstr::DropVar { var, .. } if *var == view),
+            |instruction| matches!(&***instruction, MirInstr::DropVar { var, .. } if *var == view),
         )
         .expect("the view temporary dies");
     let store = instructions
         .iter()
-        .rposition(|instruction| match instruction {
+        .rposition(|instruction| match &***instruction {
             MirInstr::DefVar { var, .. } => *var == s,
             MirInstr::Store { place, .. } => place.root == s,
             _ => false,
@@ -5711,7 +5714,7 @@ fn borrowed_named_user_source_lowers_a_reference_bind_and_element_loan() {
     // source list's element interior, a loan of the whole source at that
     // `element` generation.
     assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
+        &***instruction,
         MirInstr::MakeRef { place, .. } if place.root == nums && place.proj.is_empty()
     )));
     assert!(matches!(
@@ -5721,7 +5724,7 @@ fn borrowed_named_user_source_lowers_a_reference_bind_and_element_loan() {
     let element_loan = |reference: u32| {
         instructions.iter().any(|instruction| {
             matches!(
-                instruction,
+                &***instruction,
                 MirInstr::EstablishLoans { reference: r, loans, .. }
                     if *r == reference
                         && loans.iter().any(|loan| {
@@ -5781,7 +5784,7 @@ fn borrowed_comprehension_sources_lower_like_statement_loops() {
         .expect("iterator-object slot") as u32;
     let instructions = main.body.instrs.iter().collect::<Vec<_>>();
     assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
+        &***instruction,
         MirInstr::MakeRef { place, .. } if place.root == values && place.proj.is_empty()
     )));
     assert!(matches!(
@@ -5791,7 +5794,7 @@ fn borrowed_comprehension_sources_lower_like_statement_loops() {
     let interior_loan = |reference: u32| {
         instructions.iter().any(|instruction| {
             matches!(
-                instruction,
+                &***instruction,
                 MirInstr::EstablishLoans { reference: r, loans, .. }
                     if *r == reference
                         && loans.iter().any(|loan| {
@@ -5846,7 +5849,7 @@ fn borrowed_comprehension_sources_lower_like_statement_loops() {
         .expect("iterator-object slot") as u32;
     let instructions = main.body.instrs.iter().collect::<Vec<_>>();
     assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
+        &***instruction,
         MirInstr::MakeRef { place, .. } if place.root == nums && place.proj.is_empty()
     )));
     assert!(matches!(
@@ -5856,7 +5859,7 @@ fn borrowed_comprehension_sources_lower_like_statement_loops() {
     let element_loan = |reference: u32| {
         instructions.iter().any(|instruction| {
             matches!(
-                instruction,
+                &***instruction,
                 MirInstr::EstablishLoans { reference: r, loans, .. }
                     if *r == reference
                         && loans.iter().any(|loan| {
@@ -6075,7 +6078,7 @@ fn chained_reference_subscript_materializes_a_retained_handle() {
     let instructions = main.body.instrs.iter().collect::<Vec<_>>();
     let addresses = mojito::mir::operand_addresses(main, &mir.declarations);
     assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
+        &***instruction,
         MirInstr::EstablishLoans { reference, .. } if *reference == reference_slot
     )));
     assert!(
@@ -6586,7 +6589,7 @@ fn dynamic_reference_returning_call_actual_retains_one_hidden_place() {
             .iter()
             .filter(|instruction| {
                 // The entry's `index` is qualified beside the library's.
-                matches!(instruction, MirInstr::Call { func, .. }
+                matches!(&****instruction, MirInstr::Call { func, .. }
                     if func.0 == "index" || func.0.ends_with("$$$index"))
             })
             .count(),
@@ -6596,7 +6599,7 @@ fn dynamic_reference_returning_call_actual_retains_one_hidden_place() {
     let addresses = mojito::mir::operand_addresses(main, &mir.declarations);
     let retained = instructions
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &***instruction {
             MirInstr::Call { func, args, .. } if func.0 == "bump" => {
                 args.first().and_then(|arg| addresses.made(*arg))
             }
@@ -6631,7 +6634,7 @@ fn nominal_setter_mir_orders_receiver_index_and_rhs_evaluation() {
             .iter()
             .position(|instruction| {
                 // An entry name beside a library one is module-qualified.
-                matches!(instruction, MirInstr::Call { func, .. }
+                matches!(&***instruction, MirInstr::Call { func, .. }
                     if func.0 == name || func.0.ends_with(&format!("$$${name}")))
             })
             .unwrap_or_else(|| panic!("call to {name} lowered"))
@@ -6899,7 +6902,7 @@ fn nested_def_statement_materializes_explicit_capture_modes_once() {
     let call = |callee: &str| {
         let calls: Vec<_> = instructions
             .iter()
-            .filter_map(|instruction| match instruction {
+            .filter_map(|instruction| match &***instruction {
                 MirInstr::Call { func, args, .. } if func.0 == callee => Some((
                     args,
                     args.iter()
@@ -6919,7 +6922,7 @@ fn nested_def_statement_materializes_explicit_capture_modes_once() {
     );
     assert!(
         instructions.iter().any(|instruction| matches!(
-            instruction,
+            &***instruction,
             MirInstr::LoadPlace { dest, place }
                 if *dest == init_args[0] && place.root == slot("copied")
         )),
@@ -6929,7 +6932,7 @@ fn nested_def_statement_materializes_explicit_capture_modes_once() {
         instructions
             .iter()
             .filter(
-                |instruction| matches!(instruction, MirInstr::UseVar { var, mode, .. }
+                |instruction| matches!(&****instruction, MirInstr::UseVar { var, mode, .. }
                 if *var == slot("moved") && matches!(mode, UseMode::Move | UseMode::Forward))
             )
             .count(),
@@ -6958,7 +6961,7 @@ fn nested_def_statement_materializes_explicit_capture_modes_once() {
     assert!(
         !instructions
             .iter()
-            .any(|instruction| matches!(instruction, MirInstr::MakeClosure { .. })),
+            .any(|instruction| matches!(&***instruction, MirInstr::MakeClosure { .. })),
         "a call by name materializes no closure"
     );
 }
@@ -6992,11 +6995,11 @@ fn sibling_capture_holds_a_reference_to_the_sibling_storage() {
     assert!(
         !instructions
             .iter()
-            .any(|instruction| matches!(instruction, MirInstr::MakeClosure { .. }))
+            .any(|instruction| matches!(&***instruction, MirInstr::MakeClosure { .. }))
     );
     let storage = instructions
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &***instruction {
             MirInstr::Call { dest, func, .. } if func.0 == "main$helper$__storage.__init__" => {
                 Some(*dest)
             }
@@ -7004,13 +7007,13 @@ fn sibling_capture_holds_a_reference_to_the_sibling_storage() {
         })
         .expect("the declaration builds helper's storage");
     assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
+        &***instruction,
         MirInstr::DefVar { var, src, .. } if *var == helper_slot && *src == storage
     )));
     let addresses = mojito::mir::operand_addresses(main, &mir.declarations);
     let captured = instructions
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &***instruction {
             MirInstr::Call { func, args, .. } if func.0 == "main$caller$__storage.__init__" => {
                 args.first().and_then(|arg| addresses.made(*arg))
             }
@@ -7036,7 +7039,7 @@ fn sibling_capture_holds_a_reference_to_the_sibling_storage() {
         .map(|call| call.recv)
         .expect("caller calls helper directly");
     assert!(caller_instructions.iter().any(|instruction| matches!(
-        instruction,
+        &***instruction,
         MirInstr::LoadPlace { dest, place } if *dest == argument
             && place.root == slot(caller, "helper") && place.proj.is_empty()
     )));
@@ -7078,7 +7081,7 @@ fn lifted_body_takes_its_storage_and_reads_captures_through_its_fields() {
         .1;
     assert_eq!(get.n_params, 1);
     assert!(get.body.instrs.iter().any(|instruction| matches!(
-        instruction,
+        &**instruction,
         MirInstr::MakeRef { place, .. } if place.root == 0
             && matches!(place.proj.as_slice(), [Proj::Field(name)] if name == "k")
     )));
@@ -7092,7 +7095,7 @@ fn lifted_body_takes_its_storage_and_reads_captures_through_its_fields() {
         .body
         .instrs
         .iter()
-        .filter_map(called_method)
+        .filter_map(|op| called_method(op))
         .filter(|call| call.resolved == Some("main$get$__storage.get") && call.args.is_empty())
         .count();
     assert_eq!(calls, 2, "twice calls get's method on its storage");
@@ -7126,7 +7129,7 @@ fn forwarded_sibling_capture_parameter_keeps_its_storage_type() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::Call { func, args, .. }
                 if func.0 == "outer$middle$__storage.middle$inner$__storage.__init__" =>
             {
@@ -7307,7 +7310,7 @@ fn closure_storage_carries_the_binders_its_body_names() {
             .body
             .instrs
             .iter()
-            .filter_map(|instruction| match instruction {
+            .filter_map(|instruction| match &**instruction {
                 MirInstr::Const {
                     k: mojito::mir::Const::Param(expr),
                     ..
@@ -7358,13 +7361,13 @@ fn nested_def_closure_is_made_at_its_first_class_use() {
     let made = instructions
         .iter()
         .filter(|instruction| {
-            matches!(instruction, MirInstr::MakeClosure { function, .. } if function == "esc$ign")
+            matches!(&****instruction, MirInstr::MakeClosure { function, .. } if function == "esc$ign")
         })
         .count();
     assert_eq!(made, 1, "one closure, the argument of `apply`");
     assert!(!esc.var_names.iter().any(|name| name == "ign"));
     assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
+        &***instruction,
         MirInstr::Call { func, .. } if func.0 == "esc$ign"
     )));
 }
@@ -7386,7 +7389,7 @@ fn nested_generic_bracket_value_makes_the_instance_closure() {
         .body
         .instrs
         .iter()
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &**instruction {
             MirInstr::MakeClosure {
                 function,
                 arguments,
@@ -7420,7 +7423,7 @@ fn copied_capture_lives_in_the_storage_slot() {
         .position(|name| name == "vc")
         .expect("the storage slot") as u32;
     assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
+        &***instruction,
         MirInstr::DefVar { var, .. } if *var == storage
     )));
     assert!(!outer.var_names.iter().any(|name| name == "vc$m"));
@@ -7431,7 +7434,7 @@ fn copied_capture_lives_in_the_storage_slot() {
     assert!(
         !instructions
             .iter()
-            .any(|instruction| matches!(instruction, MirInstr::CallIndirect { .. }))
+            .any(|instruction| matches!(&***instruction, MirInstr::CallIndirect { .. }))
     );
 }
 
@@ -7546,7 +7549,7 @@ fn closure_storage_holds_reference_captures_as_reference_values() {
         .expect("the storage initializer")
         .1;
     assert!(init.body.instrs.iter().any(|instr| matches!(
-        instr,
+        &**instr,
         MirInstr::Store { place, src }
             if matches!(place.proj.as_slice(), [Proj::Field(field)] if field == "k")
                 && matches!(init.reg_types.get(&src.0).map(Ty::kind), Some(TyKind::Ref(_)))
@@ -7556,7 +7559,7 @@ fn closure_storage_holds_reference_captures_as_reference_values() {
             .body
             .instrs
             .iter()
-            .any(|instr| matches!(instr, MirInstr::StoreRef { .. }))
+            .any(|instr| matches!(&**instr, MirInstr::StoreRef { .. }))
     }));
 }
 
@@ -7582,14 +7585,14 @@ fn origin_specialized_function_values_use_indirect_call_mir() {
     // the value is the constant of that instance of `borrow`.
     let mut instructions = main.body.instrs.iter();
     assert!(instructions.clone().any(|instruction| matches!(
-        instruction,
+        &**instruction,
         MirInstr::Const {
             k: mojito::mir::Const::FunctionInstance { function, .. },
             ..
         } if function == "borrow"
     )));
     assert!(instructions.any(|instruction| matches!(
-        instruction,
+        &**instruction,
         MirInstr::CallIndirect { args, .. }
             if matches!(args.as_slice(), [arg] if addresses.made(*arg).is_some())
     )));
@@ -7638,7 +7641,7 @@ fn explicit_origin_selection_erases_semantic_arguments_and_types_function_consta
         .expect("main lowered")
         .1;
     assert!(main.body.instrs.iter().any(|instruction| matches!(
-        instruction,
+        &**instruction,
         MirInstr::Call {
             func,
             param_arg_regs,
@@ -7647,7 +7650,7 @@ fn explicit_origin_selection_erases_semantic_arguments_and_types_function_consta
             && param_arg_regs.iter().all(|argument| argument.value.is_none())
     )));
     assert!(!main.body.instrs.iter().any(
-        |instruction| matches!(instruction, MirInstr::Call { func, .. } if func.0 == "origin_of")
+        |instruction| matches!(&**instruction, MirInstr::Call { func, .. } if func.0 == "origin_of")
     ));
 
     let contextual = "def choose[origin: Origin[mut=True]](ref[origin] value: Int) -> ref[origin] Int:\n    return value\n\ndef choose[origin: Origin[mut=True]](ref[origin] value: Float64) -> ref[origin] Float64:\n    return value\n\ndef main():\n    var value = 40\n    var function: def(ref[origin_of(value)] Int) thin -> ref[origin_of(value)] Int = choose[origin_of(value)]\n    ref selected = function(value)\n";
@@ -7668,7 +7671,7 @@ fn explicit_origin_selection_erases_semantic_arguments_and_types_function_consta
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::Const {
                 dest,
                 k: mojito::mir::Const::FunctionInstance { function, .. },
@@ -7703,7 +7706,7 @@ fn callable_type_bound_is_retained_and_verifies_its_requirement_calls() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::MethodCall {
                 dest,
                 recv,
@@ -7763,7 +7766,7 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
             .body
             .instrs
             .iter_mut()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &mut **instruction {
                 MirInstr::Call { func, .. } if func.0.starts_with("Choose.__call__") => {
                     Some(&mut func.0)
                 }
@@ -7789,7 +7792,7 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
             .body
             .instrs
             .iter_mut()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &mut **instruction {
                 MirInstr::MethodCall {
                     method, resolved, ..
                 } if method == "__call__" => Some(resolved),
@@ -7859,7 +7862,7 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::CallIndirect { callee, .. } => Some(*callee),
             _ => None,
         })
@@ -7900,7 +7903,7 @@ fn nested_origin_specialization_loads_materialized_closure_with_bound_type() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::MakeClosure { dest, function, .. } if function == "main$borrow" => {
                 main.reg_types.get(&dest.0)
             }
@@ -7917,7 +7920,7 @@ fn nested_origin_specialization_loads_materialized_closure_with_bound_type() {
             ))
     );
     assert!(main.body.instrs.iter().all(|instruction| !matches!(
-        instruction,
+        &**instruction,
         MirInstr::Const {
             k: mojito::mir::Const::Function(name),
             ..
@@ -8102,7 +8105,7 @@ fn subtree_loan_shapes_verify_terminal_only() {
             .body
             .instrs
             .iter_mut()
-            .find(|instruction| matches!(instruction, MirInstr::EstablishLoans { .. }))
+            .find(|instruction| matches!(&***instruction, MirInstr::EstablishLoans { .. }))
             .expect("subtree binding establishes loans")
     }
 
@@ -8192,7 +8195,7 @@ fn bare_element_call_lowers_getter_call_then_call_method() {
                 handlers,
                 orelse,
                 ..
-            } = instruction
+            } = &**instruction
             {
                 collect_instructions(body, out);
                 for handler in handlers {
@@ -8307,7 +8310,7 @@ fn stored_span_iterator_lends_the_span_place() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::EstablishLoans {
                 reference, loans, ..
             } if *reference as usize == it => Some(loans),
@@ -8351,13 +8354,13 @@ fn closed_aggregate_parameter_argument_has_no_runtime_form() {
         .expect("main lowered")
         .1;
     assert!(!main.body.instrs.iter().any(
-        |instruction| matches!(instruction, MirInstr::Call { func, .. } if func.0 == "Tuple" || func.0 == "Q")
+        |instruction| matches!(&**instruction, MirInstr::Call { func, .. } if func.0 == "Tuple" || func.0 == "Q")
     ));
     let (slots, arguments) = main
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::Call {
                 func,
                 param_arg_regs,
@@ -8405,7 +8408,7 @@ fn forwarded_callable_binder_has_no_runtime_form() {
     };
     let forwarded = body("fwd")
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::Call {
                 func,
                 param_arg_regs,
@@ -8420,7 +8423,7 @@ fn forwarded_callable_binder_has_no_runtime_form() {
     );
     let (indirect, instantiated) = body("ap")
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::CallIndirect {
                 param_arg_regs,
                 instantiated_args,
@@ -8645,7 +8648,7 @@ def main():
         .body
         .instrs
         .iter()
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &**instruction {
             MirInstr::Const {
                 k: mojito::mir::Const::Param(application),
                 ..
@@ -8672,7 +8675,7 @@ def main():
         .body
         .instrs
         .iter()
-        .filter_map(called_method)
+        .filter_map(|op| called_method(op))
         .filter(|call| call.method == "get")
         .map(|call| call.args.len())
         .collect();
@@ -8733,7 +8736,7 @@ def main() raises:
     // `y`, filled or written.
     let inner_arities: Vec<usize> = outer
         .iter()
-        .filter_map(called_method)
+        .filter_map(|op| called_method(op))
         .filter(|call| call.resolved == Some("outer$inner$__storage.inner"))
         .map(|call| call.args.len())
         .collect();
@@ -8748,7 +8751,7 @@ def main() raises:
     );
     let seek_arities: Vec<usize> = main
         .iter()
-        .filter_map(called_method)
+        .filter_map(|op| called_method(op))
         .filter(|call| call.method == "seek")
         .map(|call| call.args.len())
         .collect();
@@ -8772,7 +8775,7 @@ fn augmented_reference_getter_store_calls_the_dunder_in_place() {
     };
     let (bump, addresses) = instrs("bump");
     assert!(
-        !bump.iter().any(|instr| match instr {
+        !bump.iter().any(|instr| match &***instr {
             MirInstr::ReadRef { .. } | MirInstr::WriteRef { .. } => true,
             MirInstr::UseVar { mode, .. } => *mode == UseMode::Move,
             MirInstr::Call { func, .. } => {
@@ -8881,7 +8884,7 @@ def main():
     let writes = instructions
         .iter()
         .enumerate()
-        .filter_map(|(at, instruction)| match instruction {
+        .filter_map(|(at, instruction)| match &***instruction {
             MirInstr::WriteRef { reference, .. } => Some((at, *reference)),
             _ => None,
         })
@@ -8891,7 +8894,7 @@ def main():
     };
     assert!(
         matches!(
-            instructions[inner_at - 1],
+            &**instructions[inner_at - 1],
             MirInstr::PointerStorageDestroy { pointer, element, .. }
                 if pointer == inner && element.to_string() == "Inner"
         ),
@@ -8899,7 +8902,7 @@ def main():
     );
     assert!(
         !matches!(
-            instructions[int_at - 1],
+            &**instructions[int_at - 1],
             MirInstr::PointerStorageDestroy { .. }
         ),
         "a trivial pointee destroys nothing: {instructions:#?}"
@@ -9078,7 +9081,7 @@ fn a_generic_loop_binds_the_iter_requirements_implicit_pair() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::MethodCall {
                 method,
                 param_decls,

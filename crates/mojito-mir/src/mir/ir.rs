@@ -316,7 +316,7 @@ pub fn try_raises_mut(
     visit: &mut impl FnMut(u32, &mut Vec<Reg>),
 ) {
     for instruction in &mut block.instrs {
-        match instruction {
+        match &mut **instruction {
             MirInstr::Try {
                 label: inner,
                 handlers,
@@ -4530,8 +4530,184 @@ pub struct TryLabel(pub u32);
 /// every region of a region op hold exactly one.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct MirBlock {
-    pub instrs: Vec<MirInstr>,
+    pub instrs: Vec<MirOp>,
     pub term: MirTerm,
+}
+
+impl MirBlock {
+    /// The block's instructions, without their locations.
+    pub fn instructions(&self) -> Vec<&MirInstr> {
+        self.instrs.iter().map(|op| &op.instr).collect()
+    }
+
+    /// Replace the ops of `range` with `instrs`, each at the location of
+    /// the op at `anchor`, as an MLIR rewrite gives the ops it builds for
+    /// an op that op's location.
+    pub fn splice_for(
+        &mut self,
+        range: impl std::ops::RangeBounds<usize>,
+        anchor: usize,
+        instrs: impl IntoIterator<Item = MirInstr>,
+    ) {
+        let loc = self.instrs.get(anchor).and_then(|op| op.loc.clone());
+        let ops: Vec<MirOp> = instrs
+            .into_iter()
+            .map(|instr| MirOp::located(instr, loc.as_ref()))
+            .collect();
+        self.instrs.splice(range, ops);
+    }
+}
+
+/// An operation of a block: its instruction and its location, as every
+/// MLIR op carries a `Location`.
+///
+/// The location is the source span the op lowered from, absent when the
+/// op stands for no source construct. A rewrite that replaces an op gives
+/// the ops it builds the replaced op's location, as an MLIR rewrite
+/// pattern does ([`Self::replacing`]). It dereferences to its instruction,
+/// and it encodes and debug-prints as its instruction, as MLIR prints an op
+/// without its location unless asked.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct MirOp {
+    pub instr: MirInstr,
+    /// Not encoded, as [`MirFunction::spans`]: a package writes its
+    /// bodies' locations against its own file table.
+    #[serde(skip)]
+    pub loc: Option<SourceSpan>,
+}
+
+impl std::fmt::Debug for MirOp {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.instr.fmt(formatter)
+    }
+}
+
+impl MirOp {
+    /// `instr` at `loc`.
+    pub const fn new(instr: MirInstr, loc: Option<SourceSpan>) -> Self {
+        Self { instr, loc }
+    }
+
+    /// `instr` at `loc`, and every op its regions hold without a location
+    /// at `loc` too: an op a builder makes, with the ops it nests.
+    pub fn located(mut instr: MirInstr, loc: Option<&SourceSpan>) -> Self {
+        /// Locate every op of `block` without a location, at any depth, at
+        /// its nearest located enclosing op's location, or at `loc`.
+        fn locate_unlocated(block: &mut MirBlock, loc: &SourceSpan) {
+            for op in &mut block.instrs {
+                let loc = op.loc.get_or_insert_with(|| loc.clone()).clone();
+                for region in instruction_regions_mut(&mut op.instr) {
+                    locate_unlocated(region, &loc);
+                }
+            }
+        }
+        if let Some(loc) = loc {
+            for region in instruction_regions_mut(&mut instr) {
+                locate_unlocated(region, loc);
+            }
+        }
+        Self::new(instr, loc.cloned())
+    }
+
+    /// `instrs`, each at this op's location: the ops a rewrite builds in
+    /// place of this one.
+    pub fn replacing(
+        &self,
+        instrs: impl IntoIterator<Item = MirInstr>,
+    ) -> impl Iterator<Item = Self> {
+        let loc = self.loc.clone();
+        instrs
+            .into_iter()
+            .map(move |instr| Self::located(instr, loc.as_ref()))
+    }
+
+    /// The op holding `instr` at this op's location.
+    #[must_use]
+    pub fn with(&self, instr: MirInstr) -> Self {
+        Self::located(instr, self.loc.as_ref())
+    }
+}
+
+impl std::ops::Deref for MirOp {
+    type Target = MirInstr;
+    fn deref(&self) -> &MirInstr {
+        &self.instr
+    }
+}
+
+impl std::ops::DerefMut for MirOp {
+    fn deref_mut(&mut self) -> &mut MirInstr {
+        &mut self.instr
+    }
+}
+
+/// The ops of a block a rewrite rebuilds, as upstream's `OpBuilder`
+/// builds them: each instruction it builds takes the location set last
+/// ([`Self::at`]), that of the op being rewritten.
+#[derive(Debug, Default)]
+pub struct OpBuilder {
+    ops: Vec<MirOp>,
+    loc: Option<SourceSpan>,
+}
+
+impl OpBuilder {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            ops: Vec::with_capacity(capacity),
+            loc: None,
+        }
+    }
+
+    /// Build the next instructions at `op`'s location.
+    pub fn at(&mut self, op: &MirOp) {
+        self.loc.clone_from(&op.loc);
+    }
+
+    /// Build the next instructions at `loc`.
+    pub fn at_loc(&mut self, loc: Option<SourceSpan>) {
+        self.loc = loc;
+    }
+
+    /// Append `instr` at the builder's location.
+    pub fn push(&mut self, instr: MirInstr) {
+        self.ops.push(MirOp::located(instr, self.loc.as_ref()));
+    }
+
+    /// Append `op`, kept at its own location.
+    pub fn push_op(&mut self, op: MirOp) {
+        self.ops.push(op);
+    }
+
+    /// The ops built so far.
+    pub fn ops(&self) -> &[MirOp] {
+        &self.ops
+    }
+
+    /// The ops built.
+    pub fn finish(self) -> Vec<MirOp> {
+        self.ops
+    }
+}
+
+impl Extend<MirInstr> for OpBuilder {
+    fn extend<T: IntoIterator<Item = MirInstr>>(&mut self, instrs: T) {
+        for instr in instrs {
+            self.push(instr);
+        }
+    }
+}
+
+/// `instrs` as ops without a location, for a region a builder nests in
+/// an op it then locates ([`MirOp::located`]).
+pub fn unlocated(instrs: impl IntoIterator<Item = MirInstr>) -> Vec<MirOp> {
+    instrs.into_iter().map(MirOp::from).collect()
+}
+
+impl From<MirInstr> for MirOp {
+    fn from(instr: MirInstr) -> Self {
+        Self { instr, loc: None }
+    }
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -4814,7 +4990,7 @@ fn region_counts(block: &MirBlock) -> (usize, usize) {
     block
         .instrs
         .iter()
-        .flat_map(instruction_regions)
+        .flat_map(|op| instruction_regions(op))
         .map(region_counts)
         .fold(
             (block.instrs.len(), 1),
@@ -5062,12 +5238,12 @@ fn exits_in(
     visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
 ) {
     for instruction in &mut block.instrs {
-        let inner = match instruction {
+        let inner = match &mut **instruction {
             MirInstr::Loop { label, .. } => Some(*label),
             _ => None,
         };
         let site = BreakSite {
-            in_try_part: site.in_try_part || matches!(instruction, MirInstr::Try { .. }),
+            in_try_part: site.in_try_part || matches!(&mut **instruction, MirInstr::Try { .. }),
         };
         nested.extend(inner);
         for region in instruction_regions_mut(instruction) {
@@ -5219,9 +5395,9 @@ fn case_exits_in(
 ) {
     for instruction in &mut block.instrs {
         let site = BreakSite {
-            in_try_part: site.in_try_part || matches!(instruction, MirInstr::Try { .. }),
+            in_try_part: site.in_try_part || matches!(&mut **instruction, MirInstr::Try { .. }),
         };
-        match instruction {
+        match &mut **instruction {
             MirInstr::Match { orelse, .. } => case_exits_in(orelse, resume, site, visit),
             _ => {
                 for region in instruction_regions_mut(instruction) {
@@ -5247,11 +5423,11 @@ fn comptime_exits_in(
     visit: &mut impl FnMut(&mut Vec<Reg>, BreakSite),
 ) {
     for instruction in &mut block.instrs {
-        if matches!(instruction, MirInstr::ComptimeFor { .. }) {
+        if matches!(&mut **instruction, MirInstr::ComptimeFor { .. }) {
             continue;
         }
         let site = BreakSite {
-            in_try_part: site.in_try_part || matches!(instruction, MirInstr::Try { .. }),
+            in_try_part: site.in_try_part || matches!(&mut **instruction, MirInstr::Try { .. }),
         };
         for region in instruction_regions_mut(instruction) {
             comptime_exits_in(region, resume, site, visit);
@@ -5272,7 +5448,7 @@ pub fn erase_lifetime_markers(block: &mut MirBlock, erased: &dyn Fn(Reg) -> bool
         for region in instruction_regions_mut(instruction) {
             erase_lifetime_markers(region, erased);
         }
-        match instruction {
+        match &mut **instruction {
             MirInstr::StackAllocLifetimeStart { values }
             | MirInstr::StackAllocLifetimeEnd { values } => {
                 values.retain(|value| !erased(*value));
@@ -5296,7 +5472,7 @@ pub fn lifetime_marker_values(instruction: &MirInstr) -> Option<&[Reg]> {
 /// Whether `block` or one of its regions holds a `pop.stack_allocation`.
 pub fn holds_allocation(block: &MirBlock) -> bool {
     block.instrs.iter().any(|instruction| {
-        matches!(instruction, MirInstr::StackAllocation { .. })
+        matches!(&**instruction, MirInstr::StackAllocation { .. })
             || instruction_regions(instruction)
                 .into_iter()
                 .any(holds_allocation)
@@ -5336,7 +5512,7 @@ fn error_return_count(block: &MirBlock) -> u32 {
         + block
             .instrs
             .iter()
-            .flat_map(instruction_regions)
+            .flat_map(|op| instruction_regions(op))
             .map(error_return_count)
             .sum::<u32>()
 }

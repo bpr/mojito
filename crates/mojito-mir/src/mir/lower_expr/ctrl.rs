@@ -1200,7 +1200,7 @@ impl<'a> Flatten<'a> {
             .instrs
             .iter()
             .rev()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &**instruction {
                 MirInstr::LoadPlace { dest, place } if *dest == value => Some(place.clone()),
                 _ => None,
             })

@@ -185,7 +185,9 @@ impl Specializer<'_> {
         bindings: &Bindings,
         tables: &mut FrameTables<'_>,
         folded: &mut HashMap<u32, Reg>,
-    ) -> Result<Vec<MirInstr>, MonoError> {
+    ) -> Result<Vec<MirOp>, MonoError> {
+        let loc = op.loc.clone();
+        let located = |instr| MirOp::located(instr, loc.as_ref());
         let iterators = self.trip_elements(frame.template, &op.binder, &op.source, bindings)?;
         let mut body = op.body;
         let over_binder: BTreeSet<VarId> = tables
@@ -263,7 +265,7 @@ impl Specializer<'_> {
         let mut iterations = iterations.into_iter();
         for iteration in iterations.by_ref() {
             match simplify_param_for_loop(iteration, folded) {
-                Simplified::Kept(iteration) => outer.instrs.push(*iteration),
+                Simplified::Kept(iteration) => outer.instrs.push(located(*iteration)),
                 Simplified::Spliced(instrs) => outer.instrs.extend(instrs),
                 Simplified::Breakless { body, results } => {
                     tables.forget(&results);
@@ -277,7 +279,7 @@ impl Specializer<'_> {
             let mut dead = Vec::new();
             defined_registers(
                 &MirBlock {
-                    instrs: vec![erased],
+                    instrs: vec![erased.into()],
                     term: MirTerm::Unreachable,
                 },
                 &mut dead,
@@ -292,16 +294,16 @@ impl Specializer<'_> {
             body: Box::new(outer),
         };
         Ok(match simplify_param_for_loop(outer, folded) {
-            Simplified::Kept(outer) => vec![*outer],
+            Simplified::Kept(outer) => vec![located(*outer)],
             Simplified::Spliced(instrs) => instrs,
             // A loop no break leaves stays, as upstream keeps it.
-            Simplified::Breakless { body, results } => vec![MirInstr::Loop {
+            Simplified::Breakless { body, results } => vec![located(MirInstr::Loop {
                 label: Some(LoopLabel::PARAM_FOR_OUTER),
                 operands: Vec::new(),
                 args: Vec::new(),
                 results,
                 body: Box::new(body),
-            }],
+            })],
         })
     }
 
@@ -333,7 +335,8 @@ impl Specializer<'_> {
         } = *looped;
         let template = frame.template;
         let mut clone = body.clone();
-        let Some(MirInstr::ComptimeIf { values, .. }) = clone.instrs.first() else {
+        let Some(MirInstr::ComptimeIf { values, .. }) = clone.instrs.first().map(|op| &op.instr)
+        else {
             return Err(self.error(
                 Some(template),
                 "comptime for body does not open with its has_next test".to_string(),
@@ -467,7 +470,7 @@ impl Specializer<'_> {
         dropped: &mut Vec<Reg>,
     ) -> Result<(), MonoError> {
         for instruction in &mut block.instrs {
-            let (target, call) = match instruction {
+            let (target, call) = match &mut **instruction {
                 MirInstr::MakeClosure {
                     function: target, ..
                 }
@@ -673,12 +676,16 @@ struct ComptimeForOp {
     results: Vec<Reg>,
     body: MirBlock,
     orelse: MirBlock,
+    /// The op's location, which the ops unrolling it take.
+    loc: Option<mojito_common::token::SourceSpan>,
 }
 
 impl ComptimeForOp {
     /// The op at `index` of `instrs`, removed from them; `None`, leaving
     /// them alone, when the instruction there is another.
-    fn take(instrs: &mut Vec<MirInstr>, index: usize) -> Option<Self> {
+    fn take(instrs: &mut Vec<MirOp>, index: usize) -> Option<Self> {
+        let taken = instrs.get_mut(index)?;
+        let loc = taken.loc.clone();
         let MirInstr::ComptimeFor {
             binder,
             source,
@@ -687,7 +694,7 @@ impl ComptimeForOp {
             results,
             body,
             orelse,
-        } = instrs.get_mut(index)?
+        } = &mut taken.instr
         else {
             return None;
         };
@@ -699,6 +706,7 @@ impl ComptimeForOp {
             results: std::mem::take(results),
             body: std::mem::take(&mut **body),
             orelse: std::mem::take(&mut **orelse),
+            loc,
         };
         instrs.remove(index);
         Some(op)
@@ -775,7 +783,7 @@ enum Simplified {
     /// One break leaves the loop, and it ends the loop's body: the body
     /// without it stands where the loop stood, the loop's results read as
     /// the break's values.
-    Spliced(Vec<MirInstr>),
+    Spliced(Vec<MirOp>),
     /// No break leaves the loop: its body, with its terminator, may stand
     /// for the loop and all that follows it, and its `results` are defined
     /// by nothing.
@@ -848,7 +856,7 @@ fn dangling_registers(function: &mut MirFunction) -> HashSet<u32> {
 /// own they are.
 fn retarget_comptime_exits(block: &mut MirBlock) {
     for instruction in &mut block.instrs {
-        if !matches!(instruction, MirInstr::ComptimeFor { .. }) {
+        if !matches!(&mut **instruction, MirInstr::ComptimeFor { .. }) {
             for region in instruction_regions_mut(instruction) {
                 retarget_comptime_exits(region);
             }
@@ -923,7 +931,7 @@ mod tests {
     #[test]
     fn a_loop_its_one_break_ends_is_spliced() {
         let body = MirBlock {
-            instrs: vec![constant(2)],
+            instrs: vec![constant(2).into()],
             term: breaking(None, vec![Reg(2)]),
         };
         let mut folded = HashMap::new();
@@ -933,7 +941,11 @@ mod tests {
             panic!("the loop is spliced");
         };
         assert!(matches!(
-            instrs.as_slice(),
+            instrs
+                .iter()
+                .map(|op| &op.instr)
+                .collect::<Vec<_>>()
+                .as_slice(),
             [MirInstr::Const { dest: Reg(2), .. }]
         ));
         assert_eq!(folded, HashMap::from([(1, Reg(2))]));
@@ -945,7 +957,7 @@ mod tests {
         // own: its body, terminator and all, stands for what follows.
         let outer = Some(LoopLabel::PARAM_FOR_OUTER);
         let body = MirBlock {
-            instrs: vec![constant(2)],
+            instrs: vec![constant(2).into()],
             term: breaking(outer, Vec::new()),
         };
         let mut folded = HashMap::new();
@@ -974,7 +986,7 @@ mod tests {
             orelse: Box::new(arm(MirTerm::Yield(Vec::new()))),
         };
         let body = MirBlock {
-            instrs: vec![guarded],
+            instrs: vec![guarded.into()],
             term: breaking(None, Vec::new()),
         };
         let mut folded = HashMap::new();
@@ -998,7 +1010,7 @@ mod tests {
             },
         );
         let body = MirBlock {
-            instrs: vec![inner],
+            instrs: vec![inner.into()],
             term: breaking(outer, Vec::new()),
         };
         let mut folded = HashMap::new();
@@ -1008,7 +1020,11 @@ mod tests {
             panic!("the outer loop is spliced");
         };
         assert!(matches!(
-            instrs.as_slice(),
+            instrs
+                .iter()
+                .map(|op| &op.instr)
+                .collect::<Vec<_>>()
+                .as_slice(),
             [MirInstr::Loop { label: None, .. }]
         ));
     }
@@ -1047,7 +1063,7 @@ mod tests {
             }),
         };
         let mut blocks = MirBlock {
-            instrs: vec![nested],
+            instrs: vec![nested.into()],
             term: MirTerm::ComptimeBreak(vec![Reg(3)]),
         };
         retarget_comptime_exits(&mut blocks);
@@ -1055,7 +1071,7 @@ mod tests {
             &blocks.term,
             MirTerm::Break { label: Some(LoopLabel::PARAM_FOR_OUTER), values } if values == &[Reg(3)]
         ));
-        let MirInstr::ComptimeFor { body, .. } = &blocks.instrs[0] else {
+        let MirInstr::ComptimeFor { body, .. } = &*blocks.instrs[0] else {
             panic!("the nested op stays");
         };
         assert!(matches!(body.term, MirTerm::ComptimeContinue(_)));

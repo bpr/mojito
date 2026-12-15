@@ -83,7 +83,7 @@ use mojito_mir::mir::visit::{
 };
 use mojito_mir::mir::{
     Const, ConstructionTypes, ConsumeJudge, LoopLabel, MirBlock, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirRefinedBound, MirTerm, Proj,
+    MirFunctionDeclaration, MirInstr, MirOp, MirParamArg, MirPlace, MirRefinedBound, MirTerm, Proj,
     Raises, Reg, RegionFrame, RegisterTable, TypeConstructionError, construct_type_parameters,
     defined_registers, dunder_method_call, for_each_register, forward_trivial_lifecycles,
     fresh_register, instruction_regions, instruction_regions_mut, instruction_subscript_call,
@@ -434,7 +434,7 @@ fn extend_source_locations(block: &mut MirBlock, inline: InlineLevel, call: Opti
         for region in instruction_regions_mut(instruction) {
             extend_source_locations(region, inline, Some(call));
         }
-        if let MirInstr::SourceLoc { location, .. } = instruction {
+        if let MirInstr::SourceLoc { location, .. } = &mut **instruction {
             match inline {
                 InlineLevel::NoDebug | InlineLevel::Builtin => *location = vec![call.clone()],
                 InlineLevel::Always | InlineLevel::Automatic | InlineLevel::Never => {
@@ -450,24 +450,27 @@ fn extend_source_locations(block: &mut MirBlock, inline: InlineLevel, call: Opti
 /// appended to `caller`, the call's block, whose every return, and every
 /// raise when the call has a raise edge, at any depth, breaks that loop as
 /// `exit` rewrites it, or, for a raise, ends in the call's error region
-/// when `exit` places it there; `resumed` follows the loop. Returns the
-/// loop's position.
+/// when `exit` places it there; `resumed` follows the loop, which is at
+/// the call's location. Returns the loop's position.
 fn splice_region(
     function: &mut MirFunction,
     caller: &mut MirBlock,
-    mut blocks: MirBlock,
-    resumed: Vec<MirInstr>,
+    (mut blocks, loc): (MirBlock, Option<&SourceSpan>),
+    resumed: Vec<MirOp>,
     mut exit: ReturnExit,
 ) -> usize {
     exit.break_returns(function, &mut blocks);
     let at = caller.instrs.len();
-    caller.instrs.push(MirInstr::Loop {
-        label: Some(LoopLabel::INLINED_CF_SCOPE),
-        operands: Vec::new(),
-        args: Vec::new(),
-        results: exit.results(),
-        body: Box::new(blocks),
-    });
+    caller.instrs.push(MirOp::located(
+        MirInstr::Loop {
+            label: Some(LoopLabel::INLINED_CF_SCOPE),
+            operands: Vec::new(),
+            args: Vec::new(),
+            results: exit.results(),
+            body: Box::new(blocks),
+        },
+        loc,
+    ));
     caller.instrs.extend(resumed);
     at
 }
@@ -588,7 +591,9 @@ impl ReturnExit {
             .map(|(span, _)| span.clone());
         let constant = |function: &mut MirFunction, block: &mut MirBlock, ty: Ty, k| {
             let dest = fresh_register(function, ty, span.as_ref());
-            block.instrs.push(MirInstr::Const { dest, k });
+            block
+                .instrs
+                .push(MirOp::located(MirInstr::Const { dest, k }, span.as_ref()));
             dest
         };
         let raised = matches!(block.term, MirTerm::ErrorReturn);
@@ -628,7 +633,11 @@ impl ReturnExit {
     /// their regions into a break of the [`LoopLabel::INLINED_CF_SCOPE`]
     /// loop, upstream's `hlcf.break` of `inlined_cf_scope`.
     fn break_returns(&mut self, function: &mut MirFunction, block: &mut MirBlock) {
-        for region in block.instrs.iter_mut().flat_map(instruction_regions_mut) {
+        for region in block
+            .instrs
+            .iter_mut()
+            .flat_map(|op| instruction_regions_mut(op))
+        {
             self.break_returns(function, region);
         }
         self.rewrite(function, block);
@@ -664,7 +673,7 @@ fn record_lowered_callees(function: &mut MirFunction, callees: &Callees<'_>) {
 /// The callees the direct calls of `block` and their regions name.
 fn call_targets_in(block: &MirBlock, out: &mut Vec<String>) {
     for instruction in &block.instrs {
-        if let MirInstr::Call { func, .. } = instruction {
+        if let MirInstr::Call { func, .. } = &**instruction {
             out.push(func.0.to_string());
         }
         for region in instruction_regions(instruction) {
@@ -737,7 +746,7 @@ fn references_and_returns<'b>(
     returned: &mut Vec<Reg>,
 ) {
     for instruction in &block.instrs {
-        if let MirInstr::MakeRef { dest, place } = instruction {
+        if let MirInstr::MakeRef { dest, place } = &**instruction {
             made.insert(dest.0, place);
         }
         for region in instruction_regions(instruction) {
@@ -759,7 +768,7 @@ fn references_and_returns<'b>(
 fn carried_values(block: &mut MirBlock, returned: &mut Vec<Reg>) -> HashSet<u32> {
     let mut merged = HashSet::new();
     for instruction in &mut block.instrs {
-        match instruction {
+        match &mut **instruction {
             MirInstr::Loop {
                 label,
                 operands,
@@ -833,7 +842,7 @@ fn retype_reference_results(block: &mut MirBlock, returned: &[Reg], ty: &Ty) {
         return;
     };
     for instruction in &mut block.instrs {
-        match instruction {
+        match &mut **instruction {
             MirInstr::Index {
                 dest,
                 call: Some(call),
@@ -1220,7 +1229,7 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
                 func,
                 param_arg_regs,
                 ..
-            } = instruction
+            } = &mut **instruction
                 && let Some(declaration) = declarations.function(&func.0)
             {
                 mojito_mir::mir::witness_arguments(
@@ -1240,13 +1249,13 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
         // A witness call folds as the call of its requirement: one the
         // fold leaves naming the requirement stays the witness call.
         let witness_call = mojito_mir::mir::witness_method_call(instruction)
-            .map(|method_call| std::mem::replace(instruction, method_call));
+            .map(|method_call| std::mem::replace(&mut instruction.instr, method_call));
         fold_witness(instruction, &member, declaration);
         if let Some(witness_call) = witness_call
-            && matches!(instruction, MirInstr::MethodCall { resolved: Some(target), .. }
+            && matches!(&mut **instruction, MirInstr::MethodCall { resolved: Some(target), .. }
                 if mojito_symbol::symbol::is_trait_dispatch_symbol(target))
         {
-            *instruction = witness_call;
+            **instruction = witness_call;
         }
     }
 }
@@ -1423,7 +1432,7 @@ fn adopt_callee_binders(block: &mut MirBlock, function: &MirFunction) {
         for region in instruction_regions_mut(instruction) {
             adopt_callee_binders(region, function);
         }
-        let callee = match &*instruction {
+        let callee = match &**instruction {
             MirInstr::CallIndirect { callee, .. } => function
                 .reg_types
                 .get(&callee.0)
@@ -1454,7 +1463,7 @@ fn adopt_callee_binders(block: &mut MirBlock, function: &MirFunction) {
             param_decls,
             param_arg_regs,
             ..
-        }) = instruction
+        }) = &mut **instruction
         else {
             continue;
         };
@@ -1494,7 +1503,7 @@ fn record_selecting_bounds(
             resolved: Some(target),
             refined_bound: refined_bound @ None,
             ..
-        }) = instruction
+        }) = &mut **instruction
         else {
             continue;
         };
@@ -1537,7 +1546,7 @@ fn forget_spelled_bounds(
             resolved: Some(target),
             refined_bound: refined_bound @ Some(_),
             ..
-        }) = instruction
+        }) = &mut **instruction
         else {
             continue;
         };
@@ -2097,7 +2106,7 @@ fn read_members(
         for region in instruction_regions_mut(instruction) {
             read_members(region, members, reg_types);
         }
-        let MirInstr::LoadPlace { dest, place } = instruction else {
+        let MirInstr::LoadPlace { dest, place } = &mut **instruction else {
             continue;
         };
         if place.root != 0 || place.through.is_some() {
@@ -2119,7 +2128,7 @@ fn read_members(
                 .and_then(|value| Const::of_projected_parameter_value(value, projected, ty))
         };
         if let Some(k) = k {
-            *instruction = MirInstr::Const { dest: *dest, k };
+            **instruction = MirInstr::Const { dest: *dest, k };
         }
     }
 }
@@ -2207,13 +2216,13 @@ fn fold_parameter_constants(block: &mut MirBlock, reg_types: &std::collections::
         for region in instruction_regions_mut(instruction) {
             fold_parameter_constants(region, reg_types);
         }
-        if let MirInstr::Const { dest, k } = instruction
+        if let MirInstr::Const { dest, k } = &mut **instruction
             && let Const::Param(expr) = k
             && expr.as_constant().is_some()
         {
             *k = parameter_constant(expr, reg_types.get(&dest.0));
         }
-        let constants: Vec<&mut Const> = match instruction {
+        let constants: Vec<&mut Const> = match &mut **instruction {
             MirInstr::CallLlvmIntrinsic {
                 intrinsic,
                 has_side_effect,
@@ -2289,7 +2298,10 @@ mod tests {
     use super::*;
 
     fn one(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
-        MirBlock { instrs, term }
+        MirBlock {
+            instrs: mojito_mir::mir::unlocated(instrs),
+            term,
+        }
     }
 
     fn body(blocks: MirBlock) -> MirFunction {

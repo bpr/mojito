@@ -5614,10 +5614,26 @@ backend, as upstream has none above LLVM:
 
 ```rust
 pub struct MirBlock {
-    pub instrs: Vec<MirInstr>,
+    pub instrs: Vec<MirOp>,
     pub term: MirTerm,
 }
+
+pub struct MirOp {
+    pub instr: MirInstr,
+    pub loc: Option<SourceSpan>,
+}
 ```
+
+Each op carries its own location, as every MLIR op does, whether or not
+it defines a register. Lowering locates an op at the statement or
+expression it lowers (`Flatten`'s current location, which each HIR
+instruction and statement sets). A rewrite gives the ops it builds the
+location of the op they replace (`MirOp::replacing`, `MirBlock::splice_for`,
+`OpBuilder`), as an MLIR rewrite pattern does, and an inlined body's ops
+take the call's. `lower-memory` locates a slot's hoisted allocation at
+the first op that uses it, and a synthesized member's ops are at its
+struct's or closure's declaration. A drop at a terminator has none. `MirFunction::spans` still keys a
+register's span and origin variable beside the op that defines it.
 
 Besides the `hlcf` region terminators (below), the terminators are:
 

@@ -90,7 +90,7 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
         // `!kgen.struct`'s elements.
         let register_elements = match tables.reg_types.get(&pack.0).map(Ty::kind) {
             Some(TyKind::Tuple(elements))
-                if matches!(&block.instrs[index], MirInstr::CallLlvmIntrinsic { .. })
+                if matches!(&*block.instrs[index], MirInstr::CallLlvmIntrinsic { .. })
                     && read.is_none_or(|read| {
                         literal_tuple(&block.instrs[read], tables.reg_types).is_none()
                             && collector_read(&block.instrs[read], pack, tables.var_tys).is_none()
@@ -113,7 +113,7 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
         // An LLVM intrinsic call over the loaded elements a tuple holds
         // (`VariadicPack`'s expanded `kgen.struct.load_indirect`)
         // passes them.
-        if matches!(&block.instrs[index], MirInstr::CallLlvmIntrinsic { .. })
+        if matches!(&*block.instrs[index], MirInstr::CallLlvmIntrinsic { .. })
             && let Some(elems) = literal_tuple(&block.instrs[read], tables.reg_types)
         {
             let elems = elems.to_vec();
@@ -142,7 +142,7 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
         };
         // Any callee takes the caller's pack itself; an LLVM intrinsic call
         // passes the loaded pack's elements.
-        if !matches!(&block.instrs[index], MirInstr::CallLlvmIntrinsic { .. }) {
+        if !matches!(&*block.instrs[index], MirInstr::CallLlvmIntrinsic { .. }) {
             index += 1;
             continue;
         }
@@ -178,11 +178,12 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
         // first to last, as a `Tuple`'s destroys them.
         if collector.moved
             && let Some(drop) = block.instrs[index..].iter().position(
-                |instruction| matches!(instruction, MirInstr::Drop { reg, .. } if *reg == pack),
+                |instruction| matches!(&**instruction, MirInstr::Drop { reg, .. } if *reg == pack),
             )
         {
-            block.instrs.splice(
+            block.splice_for(
                 index + drop..=index + drop,
+                index + drop,
                 registers.into_iter().map(|reg| MirInstr::Drop {
                     reg,
                     destructor: None,
@@ -190,7 +191,7 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
             );
         }
         let inserted = loads.len();
-        block.instrs.splice(index..index, loads);
+        block.splice_for(index..index, index, loads);
         // The collector's whole read is dead once the elements are read.
         block.instrs.remove(read);
         index = index + inserted - 1;
@@ -235,7 +236,7 @@ fn spread_register_elements(
     call.args.splice(position..=position, values);
     *call.spread = None;
     let inserted = reads.len();
-    block.instrs.splice(index..index, reads);
+    block.splice_for(index..index, index, reads);
     inserted + 1
 }
 
@@ -268,7 +269,7 @@ fn expand_struct_concat(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
         for region in mojito_mir::mir::instruction_regions_mut(&mut block.instrs[index]) {
             expand_struct_concat(region, tables);
         }
-        let MirInstr::StructConcat { dest, structs } = &block.instrs[index] else {
+        let MirInstr::StructConcat { dest, structs } = &*block.instrs[index] else {
             index += 1;
             continue;
         };
@@ -317,7 +318,7 @@ fn expand_struct_concat(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
         }
         extracts.push(MirInstr::MakeStruct { dest, fields });
         let inserted = extracts.len();
-        block.instrs.splice(index..=index, extracts);
+        block.splice_for(index..=index, index, extracts);
         index += inserted;
     }
 }
@@ -332,7 +333,7 @@ fn expand_load_indirect(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
         for region in mojito_mir::mir::instruction_regions_mut(&mut block.instrs[index]) {
             expand_load_indirect(region, tables);
         }
-        let MirInstr::LoadIndirect { dest, pack } = block.instrs[index] else {
+        let MirInstr::LoadIndirect { dest, pack } = block.instrs[index].instr else {
             index += 1;
             continue;
         };
@@ -378,7 +379,7 @@ fn expand_load_indirect(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
             fields: values,
         });
         let inserted = reads.len();
-        block.instrs.splice(index..=index, reads);
+        block.splice_for(index..=index, index, reads);
         index += inserted;
     }
 }

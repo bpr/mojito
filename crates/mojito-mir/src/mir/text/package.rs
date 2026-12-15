@@ -51,7 +51,7 @@
 //! linker and the checker that read them sit above MIR. No part of a
 //! package is MIR.
 
-use crate::mir::{MirDeclarations, MirFunction, MirFunctionDeclaration, MirProgram};
+use crate::mir::{MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirProgram};
 pub use mojito_checked::package::{
     DeclarationRecords, LibraryRoot, PackageBytes, PackageDeclarations,
 };
@@ -844,7 +844,7 @@ impl std::error::Error for PackageError {}
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionIdentity {
     body: Vec<u8>,
-    locations: Vec<(u32, String)>,
+    locations: BodyLocations,
     declaration: Option<Vec<u8>>,
 }
 
@@ -1182,15 +1182,24 @@ fn from_bytecode<T: serde::de::DeserializeOwned>(
         .map_err(|error| PackageError(format!("the {label} record does not decode: {error}")))
 }
 
+/// Each register's source location, sorted by register, and each op's,
+/// in body order.
+type BodyLocations = (Vec<(u32, String)>, Vec<Option<String>>);
+
 /// What [`same_body`] compares of a body.
-fn body_key(function: &MirFunction) -> (Vec<u8>, Vec<(u32, String)>) {
+fn body_key(function: &MirFunction) -> (Vec<u8>, BodyLocations) {
     let encoded =
         mojito_types::origin::encoding_packaged_owners(|| bytecode(function)).unwrap_or_default();
     (encoded, body_locations(function))
 }
 
+/// The source locations of `function`'s registers and ops.
+fn body_locations(function: &MirFunction) -> BodyLocations {
+    (register_locations(function), op_locations(&function.body))
+}
+
 /// Each register's source location in `function`, sorted by register.
-fn body_locations(function: &MirFunction) -> Vec<(u32, String)> {
+fn register_locations(function: &MirFunction) -> Vec<(u32, String)> {
     let mut locations: Vec<(u32, String)> = function
         .spans
         .0
@@ -1205,4 +1214,23 @@ fn body_locations(function: &MirFunction) -> Vec<(u32, String)> {
         .collect();
     locations.sort();
     locations
+}
+
+/// Each op's source location in `block`, its regions' ops after it.
+fn op_locations(block: &MirBlock) -> Vec<Option<String>> {
+    block
+        .instrs
+        .iter()
+        .flat_map(|op| {
+            let own = op
+                .loc
+                .as_ref()
+                .map(|span| format!("{:?} {:?}", span.source, span.span));
+            std::iter::once(own).chain(
+                crate::mir::instruction_regions(op)
+                    .into_iter()
+                    .flat_map(op_locations),
+            )
+        })
+        .collect()
 }

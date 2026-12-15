@@ -278,12 +278,16 @@ fn write_artifact_head(
 }
 
 fn files(program: &MirProgram) -> BTreeMap<Option<String>, usize> {
-    program
+    let mut sources: BTreeSet<Option<String>> = program
         .functions
         .iter()
         .flat_map(|(_, function)| function.spans.0.values())
         .map(|(span, _)| span.source.clone())
-        .collect::<BTreeSet<_>>()
+        .collect();
+    for (_, function) in &program.functions {
+        op_sources(&function.body, &mut sources);
+    }
+    sources
         .into_iter()
         .enumerate()
         .map(|(id, path)| (path, id))
@@ -660,6 +664,7 @@ fn write_functions(
     files: &BTreeMap<Option<String>, usize>,
 ) {
     writeln!(output, "  functions: [").unwrap();
+    OP_FILES.with_borrow_mut(|op_files| op_files.clone_from(files));
     for (index, (name, function)) in program.functions.iter().enumerate() {
         write_function(output, name, function, files, 2);
         writeln!(
@@ -860,7 +865,7 @@ fn write_block(output: &mut String, block: &MirBlock, indent: usize) {
     writeln!(output, "{pad}bb0 {{").unwrap();
     writeln!(output, "{pad}  instructions: [").unwrap();
     for (index, instruction) in block.instrs.iter().enumerate() {
-        write!(output, "{pad}    {}", instruction_value(instruction)).unwrap();
+        write!(output, "{pad}    {}", op_value(instruction)).unwrap();
         writeln!(
             output,
             "{}",
@@ -876,6 +881,52 @@ fn write_block(output: &mut String, block: &MirBlock, indent: usize) {
     writeln!(output, "{pad}  terminator: {}", term_value(&block.term)).unwrap();
     write!(output, "{pad}}}").unwrap();
     writeln!(output).unwrap();
+}
+
+thread_local! {
+    /// The file table [`op_value`] numbers an op's location against: the
+    /// artifact's, which [`write_functions`] sets before it writes a body.
+    static OP_FILES: std::cell::RefCell<BTreeMap<Option<String>, usize>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// The file of every op location of `block` and its regions.
+fn op_sources(block: &MirBlock, sources: &mut BTreeSet<Option<String>>) {
+    for op in &block.instrs {
+        if let Some(loc) = &op.loc {
+            sources.insert(loc.source.clone());
+        }
+        for region in crate::mir::instruction_regions(op) {
+            op_sources(region, sources);
+        }
+    }
+}
+
+/// An op: its instruction's record, ending in its location when it has
+/// one, as MLIR prints an op's `loc(…)` after it.
+fn op_value(op: &MirOp) -> String {
+    let instruction = instruction_value(op);
+    let Some(loc) = &op.loc else {
+        return instruction;
+    };
+    let file = OP_FILES
+        .with_borrow(|files| files.get(&loc.source).copied())
+        .expect("source files were collected before writing");
+    let location = record(
+        "loc",
+        &[
+            ("file", format!("file{file}")),
+            ("start", loc.span.0.to_string()),
+            ("end", loc.span.1.to_string()),
+        ],
+    );
+    if let Some(tag) = instruction.strip_suffix(" {}") {
+        return format!("{tag} {{ loc: {location} }}");
+    }
+    let fields = instruction
+        .strip_suffix(" }")
+        .expect("an instruction is a record");
+    format!("{fields}, loc: {location} }}")
 }
 
 #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
@@ -2097,10 +2148,7 @@ fn region_value(block: &MirBlock) -> String {
     list(std::iter::once(record(
         "bb0",
         &[
-            (
-                "instructions",
-                list(block.instrs.iter().map(instruction_value)),
-            ),
+            ("instructions", list(block.instrs.iter().map(op_value))),
             ("terminator", term_value(&block.term)),
         ],
     )))

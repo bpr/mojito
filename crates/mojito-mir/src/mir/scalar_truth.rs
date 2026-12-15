@@ -44,7 +44,7 @@ fn lower_list(block: &mut MirBlock, function: &mut MirFunction) -> usize {
         match lowered_truth(&instruction, function) {
             Some(replacement) => {
                 lowered += 1;
-                block.instrs.extend(replacement);
+                block.instrs.extend(instruction.replacing(replacement));
             }
             None => block.instrs.push(instruction),
         }

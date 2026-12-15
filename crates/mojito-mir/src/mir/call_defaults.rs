@@ -26,6 +26,7 @@
 //! `_insert` per collected keyword, and the filled collector passed as the
 //! call's one `**` operand.
 
+use crate::mir::MirOp;
 use crate::mir::call_addresses::requirement_by_address_parameter;
 use crate::mir::type_construction::storage_construction;
 use crate::mir::variadics::{
@@ -300,20 +301,24 @@ fn fill_blocks(
     let mut filled = Vec::with_capacity(instructions.len());
     // What follows a call goes after the in-place binding of its result,
     // which must follow the call itself.
-    let mut deferred: Option<(Reg, Vec<MirInstr>)> = None;
-    for mut instruction in instructions {
+    let mut deferred: Option<(Reg, Vec<MirOp>)> = None;
+    for op in instructions {
         if let Some((result, mut postlude)) = deferred.take() {
-            if matches!(instruction, MirInstr::DefVar { src, in_place: true, .. } if src == result)
-            {
-                filled.push(instruction);
+            if matches!(op.instr, MirInstr::DefVar { src, in_place: true, .. } if src == result) {
+                filled.push(op);
                 filled.append(&mut postlude);
                 continue;
             }
             filled.append(&mut postlude);
         }
+        let MirOp {
+            instr: mut instruction,
+            loc,
+        } = op;
         for region in instruction_regions_mut(&mut instruction) {
             fill_blocks(region, function, caller, pending, invariant_errors);
         }
+        let mut prelude = Vec::new();
         let mut postlude = Vec::new();
         let record = match &instruction {
             // A store writes no register a record could name; it is filled
@@ -333,7 +338,7 @@ fn fill_blocks(
                 &record,
                 function,
                 caller,
-                (&mut filled, &mut postlude),
+                (&mut prelude, &mut postlude),
                 invariant_errors,
             );
         } else {
@@ -342,7 +347,7 @@ fn fill_blocks(
                 &[],
                 function,
                 caller.declarations,
-                &mut filled,
+                &mut prelude,
             );
         }
         if let Some(call) = crate::mir::instruction_subscript_call(&instruction)
@@ -355,7 +360,10 @@ fn fill_blocks(
             ));
         }
         let result = result_register(&instruction);
-        filled.push(instruction);
+        let op = MirOp::new(instruction, loc);
+        filled.extend(op.replacing(prelude));
+        let mut postlude: Vec<MirOp> = op.replacing(postlude).collect();
+        filled.push(op);
         match result {
             Some(result) if !postlude.is_empty() => deferred = Some((result, postlude)),
             _ => filled.append(&mut postlude),
@@ -3232,7 +3240,7 @@ fn collect_producers(
     bindings: &mut HashMap<VarId, Vec<u32>>,
 ) {
     for instruction in &block.instrs {
-        match instruction {
+        match &**instruction {
             MirInstr::Const {
                 dest,
                 k: Const::Param(application),
@@ -3412,17 +3420,20 @@ mod tests {
     fn recorded_call(callee: &str, args: Vec<Reg>, keywords: &[&str]) -> MirFunction {
         MirFunction {
             body: MirBlock {
-                instrs: vec![MirInstr::Call {
-                    dest: Reg(1),
-                    func: FuncRef::named(callee),
-                    raises: None,
-                    args,
-                    capture_accesses: Vec::new(),
-                    param_arg_regs: Vec::new(),
-                    receiver: None,
-                    instantiated_args: Vec::new(),
-                    spread: None,
-                }],
+                instrs: vec![
+                    MirInstr::Call {
+                        dest: Reg(1),
+                        func: FuncRef::named(callee),
+                        raises: None,
+                        args,
+                        capture_accesses: Vec::new(),
+                        param_arg_regs: Vec::new(),
+                        receiver: None,
+                        instantiated_args: Vec::new(),
+                        spread: None,
+                    }
+                    .into(),
+                ],
                 term: MirTerm::Return(None),
             },
             n_regs: 2,
@@ -3484,7 +3495,7 @@ mod tests {
         let (function, errors) = filled(recorded_call("S", vec![Reg(0)], &["copy"]), &declarations);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(function.lowered_calls.is_empty());
-        let [MirInstr::Call { args, .. }] = function.body.instrs.as_slice() else {
+        let [MirInstr::Call { args, .. }] = function.body.instructions().as_slice() else {
             panic!("one call");
         };
         assert_eq!(args, &[Reg(0)]);

@@ -299,7 +299,7 @@ fn concrete_block(
     for instruction in &block.instrs {
         let regions = crate::mir::instruction_regions(instruction);
         if !regions.is_empty() {
-            match instruction {
+            match &**instruction {
                 MirInstr::ComptimeIf { values, .. } => errors.push(format!(
                     "{head} keeps a compile-time branch on `{values:?}` in elaborated MIR"
                 )),
@@ -796,7 +796,7 @@ fn translation_blocks(
         for region in crate::mir::instruction_regions(instruction) {
             translation_blocks(function, region, constants, errors);
         }
-        if let MirInstr::SourceLoc { dest, .. } = instruction {
+        if let MirInstr::SourceLoc { dest, .. } = &**instruction {
             errors.push(format!(
                 "r{}: a `kgen.source_loc` the driver did not resolve",
                 dest.0
@@ -808,7 +808,7 @@ fn translation_blocks(
             intrinsic,
             args,
             ..
-        } = instruction
+        } = &**instruction
         else {
             continue;
         };
@@ -861,7 +861,7 @@ fn integer_constants(block: &MirBlock, constants: &mut HashMap<u32, i128>) {
         for region in crate::mir::instruction_regions(instruction) {
             integer_constants(region, constants);
         }
-        let MirInstr::Const { dest, k } = instruction else {
+        let MirInstr::Const { dest, k } = &**instruction else {
             continue;
         };
         let value = match k {
@@ -1083,7 +1083,7 @@ mod tests {
     fn function_with(instruction: MirInstr, dest_ty: Ty) -> MirFunction {
         MirFunction {
             body: MirBlock {
-                instrs: vec![instruction],
+                instrs: vec![instruction.into()],
                 term: MirTerm::TryYield(Vec::new()),
             },
             n_regs: 1,
@@ -1407,11 +1407,14 @@ mod tests {
             },
             literal,
         );
-        function.body.instrs.push(MirInstr::StructExtract {
-            dest: Reg(1),
-            base: Reg(0),
-            index: crate::mir::Const::Int(index),
-        });
+        function.body.instrs.push(
+            MirInstr::StructExtract {
+                dest: Reg(1),
+                base: Reg(0),
+                index: crate::mir::Const::Int(index),
+            }
+            .into(),
+        );
         function.reg_types.insert(1, element);
         for (field, ty) in fields.iter().zip(field_types) {
             function.reg_types.insert(field.0, ty.clone());

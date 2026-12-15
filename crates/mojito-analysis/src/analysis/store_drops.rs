@@ -22,7 +22,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_mir::mir::{
-    MirDeclarations, OperandAddresses, instruction_regions, instruction_regions_mut,
+    MirDeclarations, MirOp, OperandAddresses, instruction_regions, instruction_regions_mut,
     operand_addresses,
 };
 use mojito_types::types::{Ty, TyKind};
@@ -343,7 +343,7 @@ fn in_place_initializer<'a>(
     operands: &InitializerOperands<'_>,
 ) -> Option<&'a MirInstr> {
     let through = place.through.filter(|_| place.is_whole_root())?;
-    let (stored, handle) = match &block.instrs[index] {
+    let (stored, handle) = match &*block.instrs[index] {
         MirInstr::Store { src, .. } => (*src, None),
         MirInstr::WriteRef { reference, value } => (*value, Some(*reference)),
         _ => return None,
@@ -360,7 +360,7 @@ fn in_place_initializer<'a>(
             results.contains(&stored)
         })?;
     let initializes = matches!(
-        initializer,
+        &**initializer,
         MirInstr::Call { raises: None, .. }
             | MirInstr::CallIndirect { raises: None, .. }
             | MirInstr::MethodCall {
@@ -376,7 +376,8 @@ fn in_place_initializer<'a>(
             | MirInstr::UseVar { .. }
     );
     let between_clear = block.instrs[at + 1..index].iter().all(|instr| {
-        let own_handle = matches!(instr, MirInstr::MakeRef { dest, .. } if Some(*dest) == handle);
+        let own_handle =
+            matches!(&**instr, MirInstr::MakeRef { dest, .. } if Some(*dest) == handle);
         own_handle || (instruction_regions(instr).is_empty() && !operands.touches(instr, &storage))
     });
     (initializes
@@ -413,13 +414,14 @@ fn splice_blocks(block: &mut MirBlock, overwrites: &HashMap<*const MirInstr, Vec
         .into_iter()
         .zip(places)
         .flat_map(|(instr, places)| {
-            places
-                .into_iter()
-                .map(|place| MirInstr::DropPlace {
+            let mut ops: Vec<MirOp> = instr
+                .replacing(places.into_iter().map(|place| MirInstr::DropPlace {
                     place,
                     destructor: None,
-                })
-                .chain(std::iter::once(instr))
+                }))
+                .collect();
+            ops.push(instr);
+            ops
         })
         .collect();
 }

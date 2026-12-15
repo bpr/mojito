@@ -450,6 +450,7 @@ fn op_at<'p>(block: &'p MirBlock, level: &RegionLevel) -> Result<&'p MirInstr, R
     block
         .instrs
         .get(level.instruction)
+        .map(|op| &op.instr)
         .ok_or_else(lost_position)
 }
 

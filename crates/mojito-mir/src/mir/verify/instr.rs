@@ -2345,7 +2345,7 @@ mod tests {
         let op = crate::mir::text::instruction_mnemonic(&instruction);
         let function = MirFunction {
             body: MirBlock {
-                instrs: vec![instruction],
+                instrs: vec![instruction.into()],
                 term: MirTerm::Return(None),
             },
             n_regs: reg_types.len() as u32,
@@ -2501,13 +2501,16 @@ mod tests {
                         MirInstr::StackAllocation {
                             dest: Reg(0),
                             name: Some("x".into()),
-                        },
+                        }
+                        .into(),
                         MirInstr::StackAllocLifetimeStart {
                             values: values.iter().copied().map(Reg).collect(),
-                        },
+                        }
+                        .into(),
                         MirInstr::StackAllocLifetimeEnd {
                             values: values.into_iter().map(Reg).collect(),
-                        },
+                        }
+                        .into(),
                     ],
                     term: MirTerm::Return(None),
                 },

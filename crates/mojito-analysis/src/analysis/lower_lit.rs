@@ -202,7 +202,7 @@ fn named_drops(block: &MirBlock) -> usize {
         .iter()
         .map(|instruction| {
             usize::from(matches!(
-                instruction,
+                &**instruction,
                 MirInstr::DropVar {
                     destructor: Some(_),
                     ..
@@ -249,7 +249,7 @@ fn named_lifecycle_sites(block: &MirBlock) -> usize {
         .iter()
         .map(|instruction| {
             usize::from(matches!(
-                instruction,
+                &**instruction,
                 MirInstr::CopyValue {
                     constructor: Some(_),
                     ..
@@ -271,7 +271,7 @@ fn erase_markers(block: &mut MirBlock) -> usize {
     let before = block.instrs.len();
     block.instrs.retain(|instruction| {
         !matches!(
-            instruction,
+            &**instruction,
             MirInstr::KeepAlive { .. }
                 | MirInstr::MarkInitialized { .. }
                 | MirInstr::MarkDestroyed { .. }
@@ -283,7 +283,7 @@ fn erase_markers(block: &mut MirBlock) -> usize {
     let nested: usize = block
         .instrs
         .iter_mut()
-        .flat_map(instruction_regions_mut)
+        .flat_map(|op| instruction_regions_mut(op))
         .map(erase_markers)
         .sum();
     before - block.instrs.len() + nested
@@ -296,16 +296,16 @@ fn erase_markers(block: &mut MirBlock) -> usize {
 fn lower_ref_packs(block: &mut MirBlock) -> usize {
     let mut lowered = 0;
     for instruction in &mut block.instrs {
-        match instruction {
+        match &mut **instruction {
             MirInstr::MakeRefPack { dest, elems } => {
-                *instruction = MirInstr::MakeStruct {
+                **instruction = MirInstr::MakeStruct {
                     dest: *dest,
                     fields: std::mem::take(elems),
                 };
                 lowered += 1;
             }
             MirInstr::ConcatRefPack { dest, packs } => {
-                *instruction = MirInstr::StructConcat {
+                **instruction = MirInstr::StructConcat {
                     dest: *dest,
                     structs: std::mem::take(packs),
                 };

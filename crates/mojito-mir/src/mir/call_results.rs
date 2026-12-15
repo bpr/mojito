@@ -208,7 +208,7 @@ impl<'a> Flatten<'a> {
         if !e.indirect_result()
             || e.materialized_owner().is_some()
             || matches!(
-                self.f.body.instrs.last(),
+                self.last_instr(),
                 Some(MirInstr::UseVar { dest, mode: UseMode::Forward, .. }) if *dest == value
             )
         {
@@ -408,7 +408,7 @@ impl<'a> Flatten<'a> {
         if let Some(&slot) = self.call_result_slots.get(&value.0) {
             return CValue::Slot(slot);
         }
-        let last = self.f.body.instrs.last();
+        let last = self.last_instr();
         let forwarded = matches!(
             last,
             Some(MirInstr::UseVar { dest, mode: UseMode::Forward, .. }) if *dest == value

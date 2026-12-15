@@ -561,7 +561,7 @@ fn a_closure_over_places_is_refused_on_import() {
     let mut program = every_form();
     let function = &mut program.functions[0].1;
     for instruction in &mut function.body.instrs {
-        if let MirInstr::MakeClosure { captures, .. } = instruction {
+        if let MirInstr::MakeClosure { captures, .. } = &mut **instruction {
             captures.push(mojito_mir::mir::MirClosureCapture {
                 place: mojito_mir::mir::MirPlace::root(0, Some(Ty::int())),
             });

@@ -107,8 +107,8 @@ impl FnLowering<'_> {
         op.get_result(ctx)
     }
 
-    /// Append `op` to the current block, stamping the span of `span_reg`
-    /// (usually the instruction's dest) as its location when available.
+    /// Append `op` to the current block at the location of the MIR op
+    /// being lowered, or, outside one, at the span of `span_reg`.
     #[allow(
         clippy::needless_pass_by_ref_mut,
         reason = "Op construction mutates the context"
@@ -116,9 +116,11 @@ impl FnLowering<'_> {
     pub(super) fn append(&mut self, ctx: &Context, op: Ptr<Operation>, span_reg: Option<Reg>) {
         let block = self.current.expect("lowering is inside a block");
         op.insert_at_back(block, ctx);
-        if let Some(reg) = span_reg
-            && let Some((span, _)) = self.func.spans.0.get(&reg.0)
-            && let Some(location) = self.locator.locate(span)
+        if let Some(span) = self
+            .op_loc
+            .clone()
+            .or_else(|| span_reg.and_then(|reg| self.reg_span(reg)))
+            && let Some(location) = self.locator.locate(&span)
         {
             op.deref_mut(ctx).set_loc(location);
         }

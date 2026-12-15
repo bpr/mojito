@@ -959,7 +959,7 @@ fn visit_call_edges<'p>(
         for region in mojito_mir::mir::instruction_regions(instr) {
             visit_call_edges(region, function, functions, reachable, queue);
         }
-        if matches!(instr, MirInstr::Try { .. }) {
+        if matches!(&instr.instr, MirInstr::Try { .. }) {
             continue;
         }
         let mut edges = CallEdges {
@@ -1181,7 +1181,7 @@ mod tests {
             let n_params = param_types.len();
             MirFunction {
                 body: mojito_mir::mir::MirBlock {
-                    instrs,
+                    instrs: mojito_mir::mir::unlocated(instrs),
                     term: mojito_mir::mir::MirTerm::Return(None),
                 },
                 n_regs: 8,

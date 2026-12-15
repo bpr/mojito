@@ -18,7 +18,7 @@
 //! elaborator, which refines an instance's once its elements are concrete,
 //! after `lower-lit`, so its slot ends with no marker.
 
-use crate::mir::{MirBlock, MirFunction, MirInstr, MirPlace, Proj, instruction_regions_mut};
+use crate::mir::{MirBlock, MirFunction, MirInstr, MirOp, MirPlace, Proj, instruction_regions_mut};
 use mojito_hir::hir::VarId;
 use mojito_types::types::{Ty, TyKind};
 
@@ -59,11 +59,16 @@ impl Refine<'_> {
     fn block(&self, block: &mut MirBlock) {
         let instrs = std::mem::take(&mut block.instrs);
         let mut refined = Vec::with_capacity(instrs.len());
-        for mut instruction in instrs {
-            for region in instruction_regions_mut(&mut instruction) {
+        for MirOp { mut instr, loc } in instrs {
+            for region in instruction_regions_mut(&mut instr) {
                 self.block(region);
             }
-            self.instruction(instruction, &mut refined);
+            let mut ops = Vec::new();
+            self.instruction(instr, &mut ops);
+            refined.extend(
+                ops.into_iter()
+                    .map(|instr| MirOp::located(instr, loc.as_ref())),
+            );
         }
         block.instrs = refined;
     }
@@ -170,7 +175,7 @@ mod tests {
     fn function(var_ty: Ty, instrs: Vec<MirInstr>) -> MirFunction {
         MirFunction {
             body: MirBlock {
-                instrs,
+                instrs: crate::mir::unlocated(instrs),
                 term: MirTerm::Return(None),
             },
             n_vars: 1,
@@ -188,7 +193,7 @@ mod tests {
             .body
             .instrs
             .iter()
-            .map(|instruction| match instruction {
+            .map(|instruction| match &**instruction {
                 MirInstr::DropPlace { place, .. } => format!("drop {:?}", place.proj),
                 MirInstr::ConsumeVar { var } => format!("consume ${var}"),
                 MirInstr::DropVar { var, .. } => format!("drop ${var}"),

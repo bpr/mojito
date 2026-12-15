@@ -217,7 +217,7 @@ pub(super) fn upgrade_call_parameter_lists(
             for region in instruction_regions_mut(instruction) {
                 upgrade(region, function, declarations);
             }
-            match instruction {
+            match &mut **instruction {
                 MirInstr::MethodCall {
                     recv,
                     resolved: Some(callee),
@@ -279,7 +279,7 @@ pub(super) fn upgrade_instantiated_arguments(
             for region in instruction_regions_mut(instruction) {
                 upgrade(region, declarations);
             }
-            match instruction {
+            match &mut **instruction {
                 MirInstr::Call {
                     func,
                     instantiated_args,
@@ -473,7 +473,7 @@ fn follow_moved_contracts(
                 resolved: Some(callee),
                 param_decls,
                 ..
-            } = instruction
+            } = &mut **instruction
                 && moved.contains(callee.as_str())
                 && let Some(declaration) = declarations.function(callee)
             {
@@ -950,15 +950,24 @@ fn capture_referent(capture: &NestedCapture) -> Ty {
 /// capture writes its `self`: the struct lists it among the methods
 /// writing `self`, so a call on the storage's place leaves the call's
 /// `self` in it, as
-/// upstream's call by address writes it in place. Returns the scope of
-/// what it lowered, `None` for a closure without storage.
+/// upstream's call by address writes it in place. The members' ops are
+/// at the closure's declaration, as `checked` locates it. Returns the scope of what it
+/// lowered, `None` for a closure without storage.
 fn lower_closure_storage(
-    storage: Option<&ClosureStorage>,
+    (storage, checked): (
+        Option<&ClosureStorage>,
+        &mojito_checked::checked::CheckedProgram,
+    ),
     node: &NestedNode,
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
 ) -> Option<StorageScope> {
     let storage = storage?;
+    let location = checked
+        .tables()
+        .statement(node.node)
+        .map(|statement| statement.location().without_syntax());
+    let loc = location.as_ref();
     let captures = &node.captures;
     let from = LoweredFrom::at(functions, declarations);
     let copyable = storage.declared.copyable;
@@ -1001,7 +1010,7 @@ fn lower_closure_storage(
         })
         .collect();
     lower_fieldwise_members(
-        (name, &storage.param_decls),
+        (name, &storage.param_decls, loc),
         &parameters,
         param_writes,
         functions,
@@ -1012,7 +1021,7 @@ fn lower_closure_storage(
     // `__unsafe_is_trivially_deinitable`), as are its copy and move.
     if !storage.declared.trivially_register_passable() {
         lower_synthesized_member(
-            (name, &storage.param_decls),
+            (name, &storage.param_decls, loc),
             &storage.fields,
             SynthesizedMember::Destroy,
             functions,
@@ -1024,7 +1033,7 @@ fn lower_closure_storage(
     // the value itself.
     if !storage.declared.trivially_register_passable() {
         lower_synthesized_member(
-            (name, &storage.param_decls),
+            (name, &storage.param_decls, loc),
             &storage.fields,
             SynthesizedMember::Move,
             functions,
@@ -1032,7 +1041,7 @@ fn lower_closure_storage(
         );
         if copyable {
             lower_synthesized_member(
-                (name, &storage.param_decls),
+                (name, &storage.param_decls, loc),
                 &storage.fields,
                 SynthesizedMember::Copy,
                 functions,
@@ -1289,9 +1298,12 @@ fn lower_storage_call_witness(
             results: Vec::new(),
             cond: raises.flag,
             then: region(
-                vec![MirInstr::MarkInitialized {
-                    place: root(error_slot as usize, &error_ty),
-                }],
+                vec![
+                    MirInstr::MarkInitialized {
+                        place: root(error_slot as usize, &error_ty),
+                    }
+                    .into(),
+                ],
                 MirTerm::ErrorReturn,
             ),
             elifs: Vec::new(),
@@ -1331,7 +1343,7 @@ fn lower_storage_call_witness(
         symbol,
         MirFunction {
             body: MirBlock {
-                instrs,
+                instrs: unlocated(instrs),
                 term: MirTerm::Return(returned),
             },
             n_regs: reg_types.len() as u32,
@@ -1446,7 +1458,8 @@ fn lower_nested_node(
     let registry = scope_registry(&node.children, enclosing.registry, invariant_errors);
     let captures = &node.captures;
     let mangled = &symbol;
-    let storage_scope = lower_closure_storage(storage.as_ref(), &node, out, declarations);
+    let storage_scope =
+        lower_closure_storage((storage.as_ref(), checked), &node, out, declarations);
     let (capture_types, capture_writes) = capture_parameters(captures, enclosing.registry);
     let named_result = dparams
         .iter()
@@ -1861,26 +1874,29 @@ fn initialize_receiver_returns(function: &mut MirFunction) {
 
 fn initialize_receiver_exits(block: &mut MirBlock, receiver: VarId) {
     for instruction in &mut block.instrs {
-        if !matches!(instruction, MirInstr::Try { .. }) {
+        if !matches!(&mut **instruction, MirInstr::Try { .. }) {
             for region in instruction_regions_mut(instruction) {
                 initialize_receiver_exits(region, receiver);
             }
         }
     }
     if let MirTerm::Return(Some(value)) = block.term {
-        block.instrs.push(MirInstr::DefVar {
-            var: receiver,
-            src: value,
-            binding_ty: None,
-            in_place: false,
-        });
+        block.instrs.push(
+            MirInstr::DefVar {
+                var: receiver,
+                src: value,
+                binding_ty: None,
+                in_place: false,
+            }
+            .into(),
+        );
         block.term = MirTerm::Return(None);
     }
 }
 
 fn materialize_named_result_exits(block: &mut MirBlock, slot: VarId, n_regs: &mut u32) {
     for instruction in &mut block.instrs {
-        if !matches!(instruction, MirInstr::Try { .. }) {
+        if !matches!(&mut **instruction, MirInstr::Try { .. }) {
             for region in instruction_regions_mut(instruction) {
                 materialize_named_result_exits(region, slot, n_regs);
             }
@@ -1889,12 +1905,15 @@ fn materialize_named_result_exits(block: &mut MirBlock, slot: VarId, n_regs: &mu
     if matches!(block.term, MirTerm::Return(None) | MirTerm::TryYield(_)) {
         let register = Reg(*n_regs);
         *n_regs += 1;
-        block.instrs.push(MirInstr::UseVar {
-            dest: register,
-            var: slot,
-            mode: UseMode::Move,
-            constructor: None,
-        });
+        block.instrs.push(
+            MirInstr::UseVar {
+                dest: register,
+                var: slot,
+                mode: UseMode::Move,
+                constructor: None,
+            }
+            .into(),
+        );
         block.term = MirTerm::Return(Some(register));
     }
 }

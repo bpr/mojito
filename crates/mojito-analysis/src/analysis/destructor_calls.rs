@@ -51,7 +51,7 @@ fn name_in_blocks(
             .map(SymbolRef::new)
     };
     for instruction in &mut block.instrs {
-        match instruction {
+        match &mut **instruction {
             MirInstr::DropVar { var, destructor } => *destructor = named(var_tys.get(var)),
             MirInstr::DropPlace { place, destructor } => *destructor = named(place.ty.as_ref()),
             MirInstr::Drop { reg, destructor } => *destructor = named(reg_tys.get(&reg.0)),

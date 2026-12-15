@@ -142,7 +142,7 @@ pub(super) fn verify_regions(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &
             comptime_for_values(cx, operands, args, results, errors);
             let tests_has_next = matches!(body.term, MirTerm::Unreachable)
                 && matches!(
-                    body.instrs.first(),
+                    body.instrs.first().map(|op| &op.instr),
                     Some(MirInstr::ComptimeIf { values, .. })
                         if matches!(values.as_slice(), [Const::Param(test)] if *test == source.has_next)
                 );
@@ -547,7 +547,10 @@ mod tests {
     use mojito_types::param_expr::{ParamContext, ParamId, ParamRef};
 
     fn one(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
-        MirBlock { instrs, term }
+        MirBlock {
+            instrs: crate::mir::unlocated(instrs),
+            term,
+        }
     }
 
     /// A body of `instrs` over a `Bool` and two `Int` registers and one
@@ -1477,7 +1480,10 @@ mod tests {
     fn a_terminator_carrying_the_flag_out_is_the_error_region() {
         let mut function = raising_with(Vec::new());
         function.body = one(
-            std::mem::take(&mut function.body.instrs),
+            std::mem::take(&mut function.body.instrs)
+                .into_iter()
+                .map(|op| op.instr)
+                .collect(),
             MirTerm::Break {
                 label: None,
                 values: vec![Reg(3)],
@@ -1612,7 +1618,7 @@ mod tests {
     #[test]
     fn a_try_without_a_handler_is_a_finding() {
         let mut function = valued_try(Vec::new(), vec![Reg(2)], vec![Reg(5)]);
-        if let MirInstr::Try { handlers, .. } = &mut function.body.instrs[0] {
+        if let MirInstr::Try { handlers, .. } = &mut *function.body.instrs[0] {
             handlers.clear();
         }
         assert_finding(&try_value_findings(&function), "`try` has no handler");
@@ -1622,12 +1628,12 @@ mod tests {
     fn a_raise_naming_a_missing_handler_is_a_finding() {
         let mut function = valued_try(vec![Reg(1)], vec![Reg(2)], vec![Reg(5)]);
         let mut raised = 0;
-        if let MirInstr::Try { body, .. } = &mut function.body.instrs[0] {
+        if let MirInstr::Try { body, .. } = &mut *function.body.instrs[0] {
             crate::mir::try_raises_mut(body, crate::mir::TryLabel(0), &mut |handler, _| {
                 raised += 1;
                 assert_eq!(handler, 0);
             });
-            if let MirInstr::If { then, .. } = &mut body.instrs[0]
+            if let MirInstr::If { then, .. } = &mut *body.instrs[0]
                 && let MirTerm::TryRaise { handler, .. } = &mut then.term
             {
                 *handler = 1;

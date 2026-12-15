@@ -313,7 +313,7 @@ mod tests {
             .1
             .body
             .instrs
-            .push(mojito_mir::mir::MirInstr::Unsupported("probe".into()));
+            .push(mojito_mir::mir::MirInstr::Unsupported("probe".into()).into());
         let error = round_trip(&program, &unplaced, &|_| None).unwrap_err();
         assert!(
             matches!(
@@ -332,6 +332,36 @@ mod tests {
         assert_eq!(
             trip.ops, 5,
             "the module, three generators, and an unreachable"
+        );
+    }
+
+    /// A fence defines nothing, so its location is its own: the
+    /// round trip compares the text, which prints it.
+    #[test]
+    fn a_resultless_op_keeps_its_location() {
+        let mut program = program();
+        program.functions[0]
+            .1
+            .body
+            .instrs
+            .push(mojito_mir::mir::MirOp::new(
+                mojito_mir::mir::MirInstr::Atomic {
+                    dest: None,
+                    op: mojito_types::mlir::AtomicOp::Fence,
+                    reference: None,
+                    operands: Vec::new(),
+                    ordering: mojito_mir::mir::Const::Value(mojito_types::ct::CtValue::MlirAttr(
+                        "#pop.atomic_ordering<seq_cst>".into(),
+                    )),
+                    failure_ordering: None,
+                    syncscope: None,
+                },
+                Some(SourceSpan::new(Some("probe.mojo".into()), (7, 12))),
+            ));
+        let trip = round_trip(&program, &unplaced, &|_| None).unwrap();
+        assert_eq!(
+            trip.ops, 6,
+            "the module, three generators, a fence, and a return"
         );
     }
 

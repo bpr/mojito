@@ -148,7 +148,7 @@ impl Solver<'_> {
                 elifs,
                 else_args,
                 orelse,
-            } = instruction
+            } = &**instruction
             {
                 self.visit_if(results, *cond, then, elifs, (else_args, orelse));
                 continue;
@@ -158,7 +158,7 @@ impl Solver<'_> {
                 cases,
                 else_args,
                 orelse,
-            } = instruction
+            } = &**instruction
             {
                 self.visit_match(cases, (else_args, orelse));
                 for result in results {
@@ -172,7 +172,7 @@ impl Solver<'_> {
                 args,
                 results,
                 body,
-            } = instruction
+            } = &**instruction
             {
                 self.meet_values(args, operands);
                 self.loops.push(LoopFrame {

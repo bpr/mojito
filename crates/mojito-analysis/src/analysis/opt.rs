@@ -129,9 +129,9 @@ mod tests {
         let block = &mut function.body;
         block.instrs = std::mem::take(&mut block.instrs)
             .into_iter()
-            .flat_map(|instruction| match instruction {
+            .flat_map(|instruction| match &instruction.instr {
                 MirInstr::DropVar { .. } => vec![instruction.clone(), instruction],
-                other => vec![other],
+                _ => vec![instruction],
             })
             .collect();
         true

@@ -276,6 +276,7 @@ pub fn lower_body(
         propagate_block: None,
         error_addresses: error_addresses(func),
         open_edge: None,
+        op_loc: None,
         current: None,
     };
     lowering.run(ctx, func_op)
@@ -452,6 +453,10 @@ struct FnLowering<'a> {
     error_addresses: HashMap<u32, ErrorAddress>,
     /// The raise edge of the instruction being lowered ([`OpenEdge`]).
     open_edge: Option<OpenEdge>,
+    /// The location of the MIR op being lowered, which every op its
+    /// lowering appends takes, as a rewrite pattern's ops take the location
+    /// of the op they replace.
+    op_loc: Option<SourceSpan>,
     current: Option<Ptr<BasicBlock>>,
 }
 

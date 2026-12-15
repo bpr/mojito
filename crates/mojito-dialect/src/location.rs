@@ -13,6 +13,10 @@
 //! Pliron gives a block one location where MLIR gives each argument its
 //! own, so a block's location fuses one location per argument, without
 //! metadata, `?` for an argument without a span.
+//!
+//! An op's location is the op's own span, as every MLIR op carries one,
+//! fused, without metadata, ahead of one location per result: the
+//! register spans MIR keeps beside the op's. An op with neither is `?`.
 
 use pliron::attribute::AttrObj;
 use pliron::combine::stream::position::SourcePosition;
@@ -112,6 +116,57 @@ pub fn arguments_location(
             .iter()
             .map(|span| span.map_or(Location::Unknown, |span| span_location(ctx, locate, span)))
             .collect(),
+    }
+}
+
+/// The location of an op at `loc` whose results have `spans`: `?` for an
+/// op with neither, else its own location (`?` without one) and then one
+/// per result, fused.
+pub fn op_location(
+    ctx: &Context,
+    locate: Locate<'_>,
+    loc: Option<&SourceSpan>,
+    spans: &[Option<&RegSpan>],
+) -> Location {
+    if loc.is_none() && spans.is_empty() {
+        return Location::Unknown;
+    }
+    let own = loc.map_or(Location::Unknown, |loc| {
+        span_location(ctx, locate, &(loc.clone(), None))
+    });
+    Location::Fused {
+        metadata: None,
+        locations: std::iter::once(own)
+            .chain(spans.iter().map(|span| {
+                span.map_or(Location::Unknown, |span| span_location(ctx, locate, span))
+            }))
+            .collect(),
+    }
+}
+
+/// An op's own span and the spans of its `count` results, from its
+/// location ([`op_location`]).
+pub fn op_spans(
+    ctx: &Context,
+    location: &Location,
+    count: usize,
+) -> Result<(Option<SourceSpan>, Vec<Option<RegSpan>>)> {
+    match location {
+        Location::Unknown if count == 0 => Ok((None, Vec::new())),
+        Location::Fused {
+            metadata: None,
+            locations,
+        } if locations.len() == count + 1 => {
+            let own = location_span(ctx, &locations[0])?.map(|(span, _)| span);
+            let spans = locations[1..]
+                .iter()
+                .map(|location| location_span(ctx, location))
+                .collect::<Result<_>>()?;
+            Ok((own, spans))
+        }
+        _ => input_err_noloc!(
+            "an op's location fuses its own location and one per result, of {count}"
+        ),
     }
 }
 

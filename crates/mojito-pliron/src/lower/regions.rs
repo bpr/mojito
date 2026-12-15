@@ -498,9 +498,12 @@ impl FnLowering<'_> {
         // A block may run again after a call that freed what an earlier
         // guard checked, as a loop body does.
         self.checked_offsets.clear();
+        let enclosing = self.op_loc.clone();
         for instr in &block.instrs {
+            self.op_loc = instr.loc.clone().or_else(|| enclosing.clone());
             self.lower_instr(ctx, instr)?;
         }
+        self.op_loc = enclosing;
         self.lower_term(ctx, &block.term, end)
     }
 }
@@ -569,7 +572,7 @@ fn blocks_resume_loop(
                 && frame.names(RegionFrame::Loop(label)));
         resumes
             || block.instrs.iter().any(|instr| {
-                let nested = match instr {
+                let nested = match &instr.instr {
                     MirInstr::Loop { label, .. } => Some(*label),
                     _ => None,
                 };

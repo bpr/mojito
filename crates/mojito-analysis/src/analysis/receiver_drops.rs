@@ -85,7 +85,7 @@ fn rewrite_blocks(block: &mut MirBlock, ends: &HashMap<*const MirInstr, Vec<MirI
         .instrs
         .iter()
         .map(|instr| {
-            matches!(instr, MirInstr::DropVar { var: 0, .. }).then(|| {
+            matches!(&**instr, MirInstr::DropVar { var: 0, .. }).then(|| {
                 ends.get(&std::ptr::from_ref(instr))
                     .cloned()
                     .unwrap_or_default()
@@ -101,6 +101,9 @@ fn rewrite_blocks(block: &mut MirBlock, ends: &HashMap<*const MirInstr, Vec<MirI
     block.instrs = instrs
         .into_iter()
         .zip(replaced)
-        .flat_map(|(instr, end)| end.unwrap_or_else(|| vec![instr]))
+        .flat_map(|(instr, end)| match end {
+            Some(end) => instr.replacing(end).collect(),
+            None => vec![instr],
+        })
         .collect();
 }

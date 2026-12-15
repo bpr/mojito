@@ -398,12 +398,13 @@ impl<'a> Specializer<'a> {
     /// type. The register keeps the value; the storage, which only the copy
     /// reads, destroys nothing.
     fn address_copied_values(&self, function: &mut MirFunction, block: &mut MirBlock) {
-        let mut out = Vec::with_capacity(block.instrs.len());
+        let mut out = OpBuilder::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
+            out.at(&instruction);
             for region in mojito_mir::mir::instruction_regions_mut(&mut instruction) {
                 self.address_copied_values(function, region);
             }
-            if let MirInstr::Call { func, args, .. } = &mut instruction
+            if let MirInstr::Call { func, args, .. } = &mut *instruction
                 && let [operand] = args.as_mut_slice()
                 && self
                     .template_declaration(&func.0)
@@ -438,13 +439,13 @@ impl<'a> Specializer<'a> {
                     _ => None,
                 });
                 out.extend(spill);
-                out.push(instruction);
+                out.push_op(instruction);
                 out.extend(end);
                 continue;
             }
-            out.push(instruction);
+            out.push_op(instruction);
         }
-        block.instrs = out;
+        block.instrs = out.finish();
     }
 
     /// Spill the value `operand` holds, of type `ty`, to fresh storage of
@@ -1458,7 +1459,7 @@ impl<'a> Specializer<'a> {
             for region in mojito_mir::mir::instruction_regions_mut(instruction) {
                 self.erase_valueless_removed_arguments(region, bindings);
             }
-            let (target, decls, instantiated_args, receiver) = match instruction {
+            let (target, decls, instantiated_args, receiver) = match &mut **instruction {
                 MirInstr::Call {
                     func,
                     instantiated_args,
@@ -2618,14 +2619,15 @@ impl<'a> Specializer<'a> {
         frame: &mut FrameSlots<'_>,
         reached: bool,
     ) -> Result<(), MonoError> {
-        let mut instrs = Vec::with_capacity(block.instrs.len());
+        let mut instrs = OpBuilder::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
+            instrs.at(&instruction);
             let regions = mojito_mir::mir::instruction_regions_mut(&mut instruction);
             if !regions.is_empty() {
                 for region in regions {
                     self.answer_param_constants(template, region, bindings, frame, reached)?;
                 }
-                instrs.push(instruction);
+                instrs.push_op(instruction);
                 continue;
             }
             // A bracket argument read off a local `comptime` binding
@@ -2651,7 +2653,7 @@ impl<'a> Specializer<'a> {
             }
             // A parameter list's static address names the list the
             // instance binds.
-            if let MirInstr::ParamListAddress { dest, values } = &mut instruction
+            if let MirInstr::ParamListAddress { dest, values } = &mut *instruction
                 && let Const::Param(list) = values
             {
                 let list = self.applied(template, list, bindings)?;
@@ -2682,7 +2684,7 @@ impl<'a> Specializer<'a> {
             | MirInstr::SourceLoc {
                 inline_count: index,
                 ..
-            } = &mut instruction
+            } = &mut *instruction
                 && let Const::Param(value) = index
             {
                 let value = self.applied(template, value, bindings)?;
@@ -2697,10 +2699,10 @@ impl<'a> Specializer<'a> {
             if let Some(fastmath) = instruction.fastmath_mut() {
                 self.close_fastmath(template, fastmath, bindings, reached)?;
             }
-            if let MirInstr::Atomic { .. } = &instruction {
+            if let MirInstr::Atomic { .. } = &*instruction {
                 self.close_atomic(template, &mut instruction, bindings, reached)?;
             }
-            if let MirInstr::CallLlvmIntrinsic { .. } = &instruction {
+            if let MirInstr::CallLlvmIntrinsic { .. } = &*instruction {
                 self.close_llvm_intrinsic(
                     template,
                     &mut instruction,
@@ -2712,9 +2714,9 @@ impl<'a> Specializer<'a> {
             let MirInstr::Const {
                 dest,
                 k: Const::Param(value),
-            } = &instruction
+            } = &*instruction
             else {
-                instrs.push(instruction);
+                instrs.push_op(instruction);
                 continue;
             };
             let dest = *dest;
@@ -2755,10 +2757,10 @@ impl<'a> Specializer<'a> {
                     )?);
                 }
                 Some(k) => instrs.push(MirInstr::Const { dest, k }),
-                None => instrs.push(instruction),
+                None => instrs.push_op(instruction),
             }
         }
-        block.instrs = instrs;
+        block.instrs = instrs.finish();
 
         Ok(())
     }
@@ -3183,7 +3185,7 @@ impl<'a> Specializer<'a> {
         // nested bodies.
         let generator = mojito_symbol::symbol::removed_argument_generator(owner);
         for instruction in &mut block.instrs {
-            match instruction {
+            match &mut **instruction {
                 MirInstr::Const {
                     dest,
                     k:
@@ -3200,7 +3202,7 @@ impl<'a> Specializer<'a> {
                 {
                     let mut generator = target.clone();
                     self.apply_nested_generator(owner, &mut generator, arguments)?;
-                    *instruction = MirInstr::Const {
+                    **instruction = MirInstr::Const {
                         dest: *dest,
                         k: Const::Function(generator),
                     };
@@ -3317,7 +3319,7 @@ impl<'a> Specializer<'a> {
             for region in mojito_mir::mir::instruction_regions_mut(instruction) {
                 self.name_function_value_instances(owner, region)?;
             }
-            if let MirInstr::Const { k, .. } = instruction
+            if let MirInstr::Const { k, .. } = &mut **instruction
                 && let Const::FunctionInstance {
                     function,
                     arguments,
@@ -3717,7 +3719,7 @@ impl<'a> Specializer<'a> {
                     param_arg_regs,
                     instantiated_args,
                     ..
-                } = instruction
+                } = &mut **instruction
             {
                 if let Some(declaration) = self.declarations.get(func.0.as_str()) {
                     mojito_mir::mir::witness_arguments(
@@ -3740,7 +3742,7 @@ impl<'a> Specializer<'a> {
                 }
             }
             if let Some(folded) = folded_literal_operator(instruction, &function.reg_types) {
-                *instruction = folded;
+                **instruction = folded;
                 continue;
             }
             // A prefix `-`/`~` on a struct operand, a `SIMD` among them,
@@ -3754,7 +3756,7 @@ impl<'a> Specializer<'a> {
                 dest,
                 a,
                 raises,
-            } = instruction
+            } = &mut **instruction
                 && matches!(
                     op,
                     mojito_ast::ast::PrefixOp::Neg
@@ -3768,13 +3770,14 @@ impl<'a> Specializer<'a> {
                     .is_some_and(|ty| self.declares_prefix_dunder(ty, op.dunder()))
             {
                 let raises = raises.take();
-                *instruction = dunder_method_call(*dest, *a, op.dunder(), None, raises, Vec::new());
+                **instruction =
+                    dunder_method_call(*dest, *a, op.dunder(), None, raises, Vec::new());
             }
             // A comparison through a bound names its requirement, which a
             // struct instance (a `SIMD` among them) or a `Pointer` answers
             // with its witness dunder below; any other builtin answers it
             // itself.
-            if let MirInstr::BinOp { a, resolved, .. } = instruction
+            if let MirInstr::BinOp { a, resolved, .. } = &mut **instruction
                 && let Some(dispatch) = resolved
                     .as_deref()
                     .filter(|symbol| mojito_symbol::symbol::is_trait_dispatch_symbol(symbol))
@@ -3802,7 +3805,7 @@ impl<'a> Specializer<'a> {
                 resolved,
                 raises,
                 ..
-            } = instruction
+            } = &mut **instruction
                 && let Some(method) = mojito_mir::mir::operator_method(*op)
                 && function
                     .reg_types
@@ -3816,7 +3819,7 @@ impl<'a> Specializer<'a> {
                     })
             {
                 let (resolved, raises) = (resolved.take(), raises.take());
-                *instruction = dunder_method_call(*dest, *a, method, resolved, raises, vec![*b]);
+                **instruction = dunder_method_call(*dest, *a, method, resolved, raises, vec![*b]);
             }
             // A comparison requirement called on a builtin instance
             // (`a.__lt__(b)`, or `a < b` through a bound) is the
@@ -3830,7 +3833,7 @@ impl<'a> Specializer<'a> {
                 args,
                 raises,
                 ..
-            } = instruction
+            } = &mut **instruction
                 && resolved
                     .as_deref()
                     .is_some_and(mojito_symbol::symbol::is_trait_dispatch_symbol)
@@ -3844,7 +3847,7 @@ impl<'a> Specializer<'a> {
                             .is_some_and(|dispatch| self.declares_witness(ty, dispatch))
                 })
             {
-                *instruction = MirInstr::BinOp {
+                **instruction = MirInstr::BinOp {
                     op,
                     dest: *dest,
                     a: *recv,
@@ -3856,7 +3859,7 @@ impl<'a> Specializer<'a> {
                 };
             }
             let dispatch_by_address = self.builtin_dispatch_by_address(function, instruction);
-            match instruction {
+            match &mut **instruction {
                 MirInstr::Call {
                     dest,
                     func,
@@ -4173,7 +4176,7 @@ impl<'a> Specializer<'a> {
                         {
                             preludes.push((index, address));
                         }
-                        *instruction = MirInstr::Call {
+                        **instruction = MirInstr::Call {
                             dest: *dest,
                             func: mojito_mir::mir::FuncRef(SymbolRef::new(concrete)),
                             raises: raises.clone(),
@@ -4293,7 +4296,7 @@ impl<'a> Specializer<'a> {
                     else {
                         continue;
                     };
-                    *instruction = MirInstr::Const {
+                    **instruction = MirInstr::Const {
                         dest: *dest,
                         k: constant,
                     };
@@ -4336,7 +4339,7 @@ impl<'a> Specializer<'a> {
                         continue;
                     };
                     let dest = *dest;
-                    *instruction = MirInstr::Const { dest, k: constant };
+                    **instruction = MirInstr::Const { dest, k: constant };
                 }
                 // Checker-selected subscript invocations retarget to
                 // their concrete instances exactly like method calls;
@@ -4437,7 +4440,14 @@ impl<'a> Specializer<'a> {
                 _ => {}
             }
         }
-        block.instrs.iter_mut().for_each(drop_parameter_slots);
+        block
+            .instrs
+            .iter_mut()
+            .for_each(|op| drop_parameter_slots(op));
+        let mut preludes: Vec<(usize, Vec<MirOp>)> = preludes
+            .into_iter()
+            .map(|(index, prelude)| (index, block.instrs[index].replacing(prelude).collect()))
+            .collect();
         // A postlude follows its call's error region, which decides the
         // call's result defined, and precedes any prelude of the
         // instruction after it. A region that hands the result on, an
@@ -4448,17 +4458,19 @@ impl<'a> Specializer<'a> {
         // open, so the postlude takes one of its own after the call, as the
         // body of upstream's witness thunk decides its call's result before
         // reading it.
-        for (index, mut postlude) in postludes.into_iter().rev() {
+        for (index, postlude) in postludes.into_iter().rev() {
             let flag = block.instrs[index].raise_edge().map(|raises| raises.flag);
+            let result = postlude_result(&postlude);
+            let mut postlude: Vec<MirOp> = block.instrs[index].replacing(postlude).collect();
             let region = flag.and_then(|flag| {
                 block.instrs[index + 1..]
                     .iter()
-                    .position(|instruction| matches!(instruction, MirInstr::If { cond, .. } if *cond == flag))
+                    .position(|instruction| matches!(&**instruction, MirInstr::If { cond, .. } if *cond == flag))
                     .map(|region| index + 1 + region)
             });
             if let Some(region) = region
-                && let Some(result) = postlude_result(&postlude)
-                && let MirInstr::If { orelse, .. } = &mut block.instrs[region]
+                && let Some(result) = result
+                && let MirInstr::If { orelse, .. } = &mut *block.instrs[region]
                 && reads_register(orelse, result)
             {
                 orelse.instrs.splice(0..0, postlude);
@@ -4467,11 +4479,13 @@ impl<'a> Specializer<'a> {
             if region.is_none()
                 && let Some(flag) = flag
                 && mojito_mir::mir::terminator_regs(&block.term).contains(&flag)
-                && postlude_result(&postlude).is_none_or(|result| {
+                && result.is_none_or(|result| {
                     !mojito_mir::mir::terminator_regs(&block.term).contains(&result)
                 })
             {
-                postlude = vec![normal_arm(flag, postlude)];
+                postlude = block.instrs[index]
+                    .replacing([normal_arm(flag, postlude)])
+                    .collect();
             }
             let at = region.map_or(index + 1, |region| region + 1);
             let position = preludes.partition_point(|(prelude, _)| *prelude < at);
@@ -5490,7 +5504,7 @@ fn erase_unread_generic_allocations(function: &mut MirFunction) -> bool {
 /// included.
 fn erase_allocation_mentions(block: &mut MirBlock, allocations: &HashSet<u32>) {
     mojito_mir::mir::erase_lifetime_markers(block, &|value| allocations.contains(&value.0));
-    block.instrs.retain(|instruction| match instruction {
+    block.instrs.retain(|instruction| match &**instruction {
         MirInstr::StackAllocation { dest, .. }
         | MirInstr::Const {
             dest,
@@ -5569,7 +5583,7 @@ fn shed_dropped_operand_types(function: &mut MirFunction, operands: &[Reg]) {
 /// Remove each `Const` in `blocks`, their regions included, that defines
 /// one of `dead`, recording its register in `erased`.
 fn erase_constants(block: &mut MirBlock, dead: &HashSet<u32>, erased: &mut HashSet<u32>) {
-    block.instrs.retain(|instruction| match instruction {
+    block.instrs.retain(|instruction| match &**instruction {
         MirInstr::Const { dest, .. } if dead.contains(&dest.0) => {
             erased.insert(dest.0);
             false
@@ -5587,7 +5601,7 @@ fn erase_constants(block: &mut MirBlock, dead: &HashSet<u32>, erased: &mut HashS
 /// `dead`, a generic callee's constant, its capture-free closure, or a read
 /// of the whole slot or allocation holding it, recording its register in `erased`.
 fn erase_callee_definitions(block: &mut MirBlock, dead: &HashSet<u32>, erased: &mut HashSet<u32>) {
-    block.instrs.retain(|instruction| match instruction {
+    block.instrs.retain(|instruction| match &**instruction {
         MirInstr::Const { dest, .. }
         | MirInstr::UseVar { dest, .. }
         | MirInstr::PopLoad { dest, .. }
@@ -5653,9 +5667,9 @@ fn effectful_callee(
 /// The functions `instructions` name: a call's callee, a method call's or a
 /// subscript's resolved target, a callable struct's `__call__`, a closure's
 /// lifted body, and those of the regions they hold.
-fn collect_referenced_functions(instructions: &[MirInstr], referenced: &mut Vec<String>) {
+fn collect_referenced_functions(instructions: &[MirOp], referenced: &mut Vec<String>) {
     for instruction in instructions {
-        match instruction {
+        match &**instruction {
             MirInstr::Call { func, .. } => referenced.push(func.0.to_string()),
             MirInstr::MethodCall { resolved, .. } | MirInstr::CallIndirect { resolved, .. } => {
                 referenced.extend(resolved.iter().map(SymbolRef::to_string));
@@ -5761,7 +5775,7 @@ fn for_each_lifecycle_site_mut(
     name: &mut LifecycleNamer<'_>,
 ) -> Result<(), MonoError> {
     for instruction in &mut block.instrs {
-        let site = match instruction {
+        let site = match &mut **instruction {
             MirInstr::DropVar { var, destructor } => {
                 var_tys.get(var).map(|ty| (ty, "__deinit__", destructor))
             }
@@ -5925,7 +5939,7 @@ fn postlude_result(postlude: &[MirInstr]) -> Option<Reg> {
 
 /// An `if` on a raising call's `flag` whose normal arm runs `instrs`,
 /// the call's result decided defined there.
-fn normal_arm(flag: Reg, instrs: Vec<MirInstr>) -> MirInstr {
+fn normal_arm(flag: Reg, instrs: Vec<MirOp>) -> MirInstr {
     let arm = |instrs| {
         Box::new(MirBlock {
             instrs,

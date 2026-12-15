@@ -1691,7 +1691,7 @@ fn collect(
 ) {
     for instruction in &block.instrs {
         let places = cursor.visit(instruction);
-        match instruction {
+        match &**instruction {
             MirInstr::LoadPlace { dest, place } => {
                 definitions.insert(dest.0, Definition::Load(place.clone()));
             }
@@ -1800,17 +1800,17 @@ struct LegacyAddressed {
 
 fn rewrite_blocks(block: &mut MirBlock, rewrites: &HashMap<u32, Rewrite>, retired: &[u32]) {
     block.instrs.retain(|instruction| {
-        !matches!(instruction, MirInstr::MakeRef { dest, .. } if retired.contains(&dest.0))
+        !matches!(&**instruction, MirInstr::MakeRef { dest, .. } if retired.contains(&dest.0))
     });
     for instruction in &mut block.instrs {
-        let dest = match instruction {
+        let dest = match &mut **instruction {
             MirInstr::LoadPlace { dest, .. } | MirInstr::ReadRef { dest, .. } => Some(*dest),
             _ => None,
         };
         if let Some(dest) = dest
             && let Some(rewrite) = rewrites.get(&dest.0)
         {
-            *instruction = MirInstr::MakeRef {
+            **instruction = MirInstr::MakeRef {
                 dest,
                 place: rewrite.place.clone(),
             };
@@ -1927,7 +1927,7 @@ fn address_remaining_in(
             }
         }
         let inserted = addresses.len();
-        block.instrs.splice(index..index, addresses);
+        block.splice_for(index..index, index, addresses);
         index += inserted + 1;
     }
 }
@@ -2006,7 +2006,7 @@ fn forward_read_addresses(
 
 fn collect_definitions(block: &MirBlock, definitions: &mut HashMap<u32, Definition>) {
     for instruction in &block.instrs {
-        match instruction {
+        match &**instruction {
             MirInstr::LoadPlace { dest, place } => {
                 definitions.insert(dest.0, Definition::Load(place.clone()));
             }
@@ -2042,7 +2042,7 @@ fn retained_operands(
             MirInstr::Call { args, spread, .. }
             | MirInstr::MethodCall { args, spread, .. }
             | MirInstr::CallParam { args, spread, .. },
-        ) = (places, instruction)
+        ) = (places, &instruction.instr)
         else {
             continue;
         };
@@ -2062,10 +2062,10 @@ fn retained_operands(
 /// `ref.read` that defined it.
 fn forward_operands(block: &mut MirBlock, forwards: &HashMap<u32, Reg>) {
     block.instrs.retain(|instruction| {
-        !matches!(instruction, MirInstr::ReadRef { dest, .. } if forwards.contains_key(&dest.0))
+        !matches!(&**instruction, MirInstr::ReadRef { dest, .. } if forwards.contains_key(&dest.0))
     });
     for instruction in &mut block.instrs {
-        let operands: Vec<&mut Reg> = match instruction {
+        let operands: Vec<&mut Reg> = match &mut **instruction {
             MirInstr::Call { args, .. }
             | MirInstr::MethodCall { args, .. }
             | MirInstr::CallParam { args, .. } => args.iter_mut().collect(),
@@ -2161,7 +2161,7 @@ fn load_in_blocks(
         }
         let inserted = loads.len();
         changed |= inserted > 0;
-        block.instrs.splice(index..index, loads);
+        block.splice_for(index..index, index, loads);
         index += inserted + 1;
     }
     changed
@@ -2219,7 +2219,7 @@ fn store_in_blocks(
         }
         let inserted = stores.len();
         changed |= inserted > 0;
-        block.instrs.splice(index..index, stores);
+        block.splice_for(index..index, index, stores);
         index += inserted + 1;
         // The call consumes each temporary, whose value dies there.
         if !temporaries.is_empty() {
@@ -2227,7 +2227,8 @@ fn store_in_blocks(
                 index,
                 MirInstr::StackAllocLifetimeEnd {
                     values: temporaries,
-                },
+                }
+                .into(),
             );
             index += 1;
         }
@@ -2397,7 +2398,7 @@ fn read_operand(
 /// addresses.
 fn collect_made_places(block: &MirBlock, made: &mut HashMap<u32, MirPlace>) {
     for instruction in &block.instrs {
-        if let MirInstr::MakeRef { dest, place } = instruction {
+        if let MirInstr::MakeRef { dest, place } = &**instruction {
             made.insert(dest.0, place.clone());
         }
         for region in instruction_regions(instruction) {
@@ -2410,7 +2411,7 @@ fn collect_made_places(block: &MirBlock, made: &mut HashMap<u32, MirPlace>) {
 /// regions included.
 fn retire_made_references(block: &mut MirBlock, retired: &[u32]) {
     block.instrs.retain(
-        |instruction| !matches!(instruction, MirInstr::MakeRef { dest, .. } if retired.contains(&dest.0)),
+        |instruction| !matches!(&**instruction, MirInstr::MakeRef { dest, .. } if retired.contains(&dest.0)),
     );
     for instruction in &mut block.instrs {
         for region in instruction_regions_mut(instruction) {

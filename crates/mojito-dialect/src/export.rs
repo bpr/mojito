@@ -73,7 +73,7 @@ use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirProgram, MirTerm, MirWitness, Raises, Reg, SpanTable,
+    MirInstr, MirOp, MirProgram, MirTerm, MirWitness, Raises, Reg, SpanTable,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::{ParamContext, ParamId};
@@ -114,7 +114,7 @@ use crate::lit::ops::{
 use crate::lit::pointer::RefToPointerOp;
 use crate::lit::structs::{StructDeclOp, export_struct};
 use crate::lit::traits::{TraitDeclOp, export_trait};
-use crate::location::{RegSpan, argument_spans};
+use crate::location::{RegSpan, argument_spans, op_spans};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{CallMethodOp, export_param_args, name_of, spread_position};
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
@@ -391,6 +391,12 @@ impl BodyExport<'_> {
         location: &pliron::location::Location,
     ) -> Result<Vec<Reg>> {
         let spans: Vec<Option<RegSpan>> = argument_spans(self.ctx, location, values.len())?;
+        self.define_spans(values, spans)
+    }
+
+    /// The registers `values` define, recording each one's type and its
+    /// span from `spans`.
+    fn define_spans(&mut self, values: &[Value], spans: Vec<Option<RegSpan>>) -> Result<Vec<Reg>> {
         values
             .iter()
             .zip(spans)
@@ -463,15 +469,28 @@ impl BodyExport<'_> {
     }
 
     /// The region instruction `op` stands for.
-    fn instruction(&mut self, op: Ptr<Operation>) -> Result<MirInstr> {
+    fn instruction(&mut self, op: Ptr<Operation>) -> Result<MirOp> {
         let ctx = self.ctx;
-        let results: Vec<Value> = op.deref(ctx).results().collect();
-        // A named allocation's `NameLoc` wraps its results' location.
+        // A named allocation's `NameLoc` wraps its location.
         let location = match op.deref(ctx).loc().clone() {
             Location::Named { child_loc, .. } => *child_loc,
             location => location,
         };
-        let results = self.define(&results, &location)?;
+        let (loc, spans) = op_spans(ctx, &location, op.deref(ctx).get_num_results())?;
+        self.instruction_kind(op, spans)
+            .map(|instr| MirOp::new(instr, loc))
+    }
+
+    /// The region instruction `op` stands for, its results' spans
+    /// `spans`.
+    fn instruction_kind(
+        &mut self,
+        op: Ptr<Operation>,
+        spans: Vec<Option<RegSpan>>,
+    ) -> Result<MirInstr> {
+        let ctx = self.ctx;
+        let results: Vec<Value> = op.deref(ctx).results().collect();
+        let results = self.define_spans(&results, spans)?;
         if Operation::is_op::<IfOp>(op, ctx) {
             let [cond] = self.operands(op)?[..] else {
                 return input_err_noloc!("an `hlcf.if` takes one condition");

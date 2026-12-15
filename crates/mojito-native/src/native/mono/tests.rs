@@ -30,7 +30,7 @@ fn instructions(block: &MirBlock) -> Vec<&MirInstr> {
             handlers,
             orelse,
             ..
-        } = instruction
+        } = &**instruction
         {
             result.extend(instructions(body));
             for handler in handlers {
@@ -51,6 +51,7 @@ fn nested_instructions(block: &MirBlock) -> Vec<&MirInstr> {
     block
         .instrs
         .iter()
+        .map(|op| &op.instr)
         .flat_map(|instruction| {
             std::iter::once(instruction).chain(
                 mojito_mir::mir::instruction_regions(instruction)
@@ -1416,7 +1417,7 @@ fn comptime_for_unrolls_one_copy_per_iteration() {
     assert_eq!(additions(instance), 3, "one body copy per iteration");
     assert!(
         instance.body.instrs.iter().all(
-            |instruction| !matches!(instruction, MirInstr::UseVar { var, .. }
+            |instruction| !matches!(&**instruction, MirInstr::UseVar { var, .. }
                 if instance.var_names.get(*var as usize).is_some_and(|name| name == "i"))
         ),
         "every read of the index folds to its value"
@@ -1973,8 +1974,9 @@ fn method_call_spread_passes_the_bound_pack_itself() {
                 MirInstr::LoadPlace {
                     dest: Reg(0),
                     place: collector,
-                },
-                call,
+                }
+                .into(),
+                call.into(),
             ],
             term: MirTerm::Return(None),
         },
@@ -2025,18 +2027,21 @@ fn llvm_intrinsic_spread_passes_the_moved_pack_elements() {
                     var: 0,
                     mode: mojito_mir::mir::UseMode::Move,
                     constructor: None,
-                },
+                }
+                .into(),
                 MirInstr::CallLlvmIntrinsic {
                     dest: Some(Reg(1)),
                     intrinsic: Const::Value(CtValue::KgenString("llvm.ctlz".into())),
                     has_side_effect: Const::Value(CtValue::Bool(false)),
                     args: vec![Reg(0)],
                     spread: Some(0),
-                },
+                }
+                .into(),
                 MirInstr::Drop {
                     reg: Reg(0),
                     destructor: None,
-                },
+                }
+                .into(),
             ],
             term: MirTerm::Return(Some(Reg(1))),
         },
@@ -2066,7 +2071,7 @@ fn llvm_intrinsic_spread_passes_the_moved_pack_elements() {
         fresh_splices: Vec::new(),
     };
     expand_pack_spreads("llvm_intrinsic", &mut function).expect("expand the intrinsic's spread");
-    let instrs = &function.body.instrs;
+    let instrs = function.body.instructions();
     assert!(
         matches!(
             instrs.as_slice(),
@@ -2109,8 +2114,9 @@ fn spread_of_an_unbound_pack_is_the_instance_boundary() {
                 MirInstr::LoadPlace {
                     dest: Reg(0),
                     place: collector,
-                },
-                call,
+                }
+                .into(),
+                call.into(),
             ],
             term: MirTerm::Return(None),
         },

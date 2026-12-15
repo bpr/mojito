@@ -28,13 +28,13 @@ pub(super) struct CallSetup {
     depth: usize,
     /// Each deferred read sequence with the operand it reads: `None` for a
     /// receiver or an operator operand, which precede every argument.
-    reads: Vec<(Option<CheckedCallArgumentSource>, Vec<MirInstr>)>,
+    reads: Vec<(Option<CheckedCallArgumentSource>, Vec<MirOp>)>,
     /// Each owned operand's transfer (its `UseVar` forward) with the operand
     /// it transfers, emitted after every read: the call consumes its owned
     /// operands, so a raise in a later operand finds them still in their
     /// slots and an earlier operand may still read a value a later `^`
     /// transfers.
-    forwards: Vec<(Option<CheckedCallArgumentSource>, Vec<MirInstr>)>,
+    forwards: Vec<(Option<CheckedCallArgumentSource>, Vec<MirOp>)>,
 }
 
 /// A by-value operand whose reference result is read at its call's setup.
@@ -164,7 +164,7 @@ impl<'a> Flatten<'a> {
             var,
             mode: UseMode::Forward,
             ..
-        }) = self.f.body.instrs.last()
+        }) = self.last_instr()
         else {
             return value;
         };
@@ -332,7 +332,7 @@ impl<'a> Flatten<'a> {
             .chain(forwards)
             .flat_map(|(_, instrs)| instrs)
         {
-            self.emit(instr);
+            self.emit_op(instr);
         }
     }
 
@@ -415,7 +415,7 @@ impl<'a> Flatten<'a> {
             setup.reads.push((source, instrs));
         } else if self.f.body.instrs.len() > start
             && matches!(
-                self.f.body.instrs.last(),
+                self.last_instr(),
                 Some(MirInstr::UseVar {
                     mode: UseMode::Forward,
                     ..
@@ -623,7 +623,7 @@ impl<'a> Flatten<'a> {
     /// temporary, a function constant or closure among them. A value read
     /// through a reference stays a value.
     fn materialize_operand(&mut self, expression: Node<'a>, value: Reg) -> (Reg, Option<MirPlace>) {
-        match self.f.body.instrs.last() {
+        match self.last_instr() {
             Some(MirInstr::LoadPlace { dest, place }) if *dest == value => {
                 return (value, Some(place.clone()));
             }
@@ -672,7 +672,7 @@ impl<'a> Flatten<'a> {
             .instrs
             .iter()
             .rev()
-            .any(|instruction| match instruction {
+            .any(|instruction| match &**instruction {
                 MirInstr::Rebind {
                     dest,
                     value: source,
@@ -882,7 +882,7 @@ impl<'a> Flatten<'a> {
         let Some((instructions, index)) = found else {
             return false;
         };
-        instructions[index] = MirInstr::MakeRef {
+        *instructions[index] = MirInstr::MakeRef {
             dest: register,
             place: place.clone(),
         };
@@ -911,10 +911,10 @@ impl<'a> Flatten<'a> {
         let Some((instructions, index)) = found else {
             return false;
         };
-        if let MirInstr::ReadRef { reference, .. } = instructions[index] {
+        if let MirInstr::ReadRef { reference, .. } = instructions[index].instr {
             let reads_alias = instructions[..index].iter().rev().any(|instruction| {
                 matches!(
-                    instruction,
+                    &**instruction,
                     MirInstr::MakeRef { dest, place: read }
                         if *dest == reference
                             && crate::mir::call_addresses::same_storage(read, handle_place)
@@ -924,7 +924,7 @@ impl<'a> Flatten<'a> {
                 return false;
             }
         }
-        instructions[index] = MirInstr::MakeRef {
+        *instructions[index] = MirInstr::MakeRef {
             dest: register,
             place: handle_place.clone(),
         };
@@ -938,7 +938,7 @@ impl<'a> Flatten<'a> {
     fn operand_definition(
         &mut self,
         defines: impl Fn(&MirInstr) -> bool,
-    ) -> Option<(&mut Vec<MirInstr>, usize)> {
+    ) -> Option<(&mut Vec<MirOp>, usize)> {
         let setups = self.call_setups.iter_mut().flat_map(|setup| {
             setup
                 .reads
@@ -949,7 +949,7 @@ impl<'a> Flatten<'a> {
         std::iter::once(&mut self.f.body.instrs)
             .chain(setups)
             .find_map(|instructions| {
-                let index = instructions.iter().rposition(&defines)?;
+                let index = instructions.iter().rposition(|op| defines(op))?;
                 Some((instructions, index))
             })
     }
@@ -2219,7 +2219,7 @@ impl<'a> Flatten<'a> {
             // A copying slot read, or a compile-time parameter's value,
             // is already a fresh owned value the call may consume.
             let read_copied = matches!(
-                self.f.body.instrs.last(),
+                self.last_instr(),
                 Some(
                     MirInstr::UseVar { dest, mode: UseMode::Copy, .. }
                         | MirInstr::Const { dest, .. }
@@ -2327,7 +2327,7 @@ impl<'a> Flatten<'a> {
             )
         });
         if let Some((instructions, index)) = found {
-            instructions[index] = MirInstr::take_place(register, place);
+            *instructions[index] = MirInstr::take_place(register, place);
             return (register, None);
         }
         let ty = self.f.reg_types.get(&register.0).cloned();
@@ -2768,7 +2768,7 @@ impl<'a> Flatten<'a> {
     /// A prefix dunder's raising is not recorded, so its result is never
     /// bound in place.
     pub(super) fn produced_in_place(&self, value: Reg, operator_non_raising: bool) -> bool {
-        let Some(producer) = self.f.body.instrs.last() else {
+        let Some(producer) = self.last_instr() else {
             return false;
         };
         match producer {

@@ -30,7 +30,10 @@ use crate::round_trip::{RoundTripError, round_trip};
 const CONTRACT: &str = "$contract";
 
 fn block(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
-    MirBlock { instrs, term }
+    MirBlock {
+        instrs: mojito_mir::mir::unlocated(instrs),
+        term,
+    }
 }
 
 fn ret(reg: Option<u32>) -> MirTerm {

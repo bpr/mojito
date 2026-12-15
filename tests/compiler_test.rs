@@ -421,7 +421,7 @@ fn linked_std_utils_variant_constructs_tests_projects_and_sets() {
         .drop_elaborated_mir()
         .functions
         .iter()
-        .flat_map(|(_, function)| &function.body.instrs)
+        .flat_map(|(_, function)| function.body.instructions())
         .collect();
     assert!(instructions.iter().any(|instruction| matches!(
         instruction,
@@ -4411,7 +4411,7 @@ fn a_program_call_names_the_package_clone() {
 fn calls_in(block: &mojito::mir::MirBlock) -> Vec<(String, bool)> {
     let mut calls = Vec::new();
     for instruction in &block.instrs {
-        match instruction {
+        match &**instruction {
             mojito::mir::MirInstr::Call { func, receiver, .. } => {
                 calls.push((func.0.to_string(), receiver.is_some()));
             }
@@ -5260,7 +5260,7 @@ fn an_owned_argument_over_the_mem_to_reg_limit_stays_behind_its_address() {
     let f = function("f");
     assert!(
         !f.body.instrs.iter().any(|instruction| matches!(
-            instruction,
+            &**instruction,
             mojito::mir::MirInstr::StackAllocation { .. }
         )),
         "f stores its argument"
@@ -5270,7 +5270,7 @@ fn an_owned_argument_over_the_mem_to_reg_limit_stays_behind_its_address() {
         .body
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             mojito::mir::MirInstr::Call { func, args, .. } if func.0 == "f" => Some(args[0]),
             _ => None,
         })
@@ -5321,10 +5321,10 @@ fn an_owned_memory_only_argument_stays_behind_its_address() {
     let argument = g.entry_regs[0];
     assert!(
         !g.body.instrs.iter().any(|instruction| matches!(
-            instruction,
+            &**instruction,
             mojito::mir::MirInstr::StackAllocation { .. }
         ) || matches!(
-            instruction,
+            &**instruction,
             mojito::mir::MirInstr::GetField { base, .. } if *base == argument
         )),
         "g stores its argument or reads its whole value"
@@ -5335,7 +5335,7 @@ fn an_owned_memory_only_argument_stays_behind_its_address() {
             .body
             .instrs
             .iter()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &**instruction {
                 mojito::mir::MirInstr::Call { func, args, .. } if func.0 == callee => Some(args[0]),
                 _ => None,
             })

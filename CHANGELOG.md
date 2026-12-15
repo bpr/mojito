@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A MIR instruction's location was its result register's span, so an
+  instruction without a result (a `pop.store`, an atomic store or fence,
+  the lifetime markers, an `external_call` of `mjrt_free` or
+  `mjrt_abort`, an `llvm.trap` call) had none, in MIR and in the dialect,
+  and natively such a call got the line-0 location. Every MIR op now
+  carries its own location (`MirOp`), as an MLIR op does. Lowering
+  locates each op at the statement or expression it lowers, a rewrite's
+  ops take the replaced op's location, and an inlined body's ops take the
+  call's. MIR text 1.282 writes it, the dialect fuses it into each op's
+  location, and the native backend stamps it on every op an instruction
+  lowers to (R3145).
+
 - A MIR body kept the type and span of registers whose definitions a
   pass had erased, and a register count past its highest register, both
   of which the dialect carried in `mojito.body`, where upstream's values

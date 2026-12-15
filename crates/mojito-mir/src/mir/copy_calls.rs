@@ -33,8 +33,8 @@
 //! move insertion leaves a trivially copyable or movable value.
 
 use super::{
-    FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirPlace,
-    Reg, UseMode, VarId, addressed_operand, fresh_register, instruction_regions_mut,
+    FuncRef, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirOp,
+    MirPlace, Reg, UseMode, VarId, addressed_operand, fresh_register, instruction_regions_mut,
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
@@ -192,7 +192,7 @@ fn lower_blocks(
     let spread: HashSet<u32> = block
         .instrs
         .iter()
-        .filter_map(|instruction| match instruction {
+        .filter_map(|instruction| match &**instruction {
             MirInstr::Call {
                 args,
                 spread: Some(position),
@@ -218,7 +218,7 @@ fn lower_blocks(
         for region in instruction_regions_mut(&mut instruction) {
             lower_blocks(region, function, declarations, applied);
         }
-        let kept = matches!(&instruction,
+        let kept = matches!(&*instruction,
             MirInstr::UseVar { dest, .. } if spread.contains(&dest.0));
         let sources = Sources {
             read_through: &read_through,
@@ -228,7 +228,7 @@ fn lower_blocks(
         let call = (!kept)
             .then(|| call_of(&instruction, function, declarations, &sources))
             .flatten();
-        match &instruction {
+        match &*instruction {
             MirInstr::ReadRef { dest, reference }
             | MirInstr::PopLoad {
                 dest,
@@ -278,13 +278,11 @@ fn lower_blocks(
         }
         match call {
             Some(Lowered::Read(read, call)) => {
-                lowered.extend(read);
-                lowered.push(call);
+                lowered.extend(instruction.replacing(read.into_iter().chain([call])));
             }
             Some(Lowered::Loaded(load, binding, reference, call)) => {
                 let ended = end_after_call(&mut lowered, load, binding);
-                lowered.push(reference);
-                lowered.push(call);
+                lowered.extend(instruction.replacing([reference, call]));
                 lowered.extend(ended);
             }
             None => lowered.push(instruction),
@@ -604,9 +602,9 @@ struct ConstructorArgument {
 /// drop elaboration placed at the load as the slot's last use: the copy's
 /// reference to the place in or through it is now that use, so the slot
 /// ends after the call.
-fn end_after_call(lowered: &mut Vec<MirInstr>, load: usize, binding: VarId) -> Vec<MirInstr> {
+fn end_after_call(lowered: &mut Vec<MirOp>, load: usize, binding: VarId) -> Vec<MirOp> {
     let (ended, kept): (Vec<_>, Vec<_>) = lowered.split_off(load + 1).into_iter().partition(
-        |instruction| matches!(instruction, MirInstr::DropVar { var, .. } if *var == binding),
+        |instruction| matches!(&**instruction, MirInstr::DropVar { var, .. } if *var == binding),
     );
     lowered.extend(kept);
     ended
@@ -640,7 +638,7 @@ fn erase_forwarded(
 ) {
     block.instrs.retain_mut(|instruction| {
         if let MirInstr::CopyValue { dest, value, .. } | MirInstr::MoveValue { dest, value, .. } =
-            &*instruction
+            &**instruction
             && forwarded(instruction, reg_types)
         {
             moved.insert(dest.0, *value);

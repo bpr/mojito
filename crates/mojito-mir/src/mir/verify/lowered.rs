@@ -38,7 +38,7 @@ pub(super) fn verify_lifetime_markers(
         markers: &mut Vec<(&'static str, Vec<Reg>)>,
     ) {
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::StackAllocation { dest, .. } => {
                     allocations.insert(dest.0);
                 }
@@ -127,7 +127,7 @@ fn verify_lowered_block(cx: &InstrCx<'_>, block: &MirBlock, errors: &mut Vec<Str
                 cx.prefix
             ));
         }
-        match instruction {
+        match &**instruction {
             MirInstr::StackAllocation { .. }
             | MirInstr::GlobalConstant { .. }
             | MirInstr::StructGep { .. }

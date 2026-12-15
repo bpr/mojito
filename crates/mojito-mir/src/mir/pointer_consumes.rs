@@ -26,7 +26,7 @@
 //! elaborator checks the clause where it instantiates the callee.
 
 use super::{
-    Const, FuncRef, MirBlock, MirFunction, MirInstr, MirWitness, Reg, TraitDeclaration,
+    Const, FuncRef, MirBlock, MirFunction, MirInstr, MirOp, MirWitness, Reg, TraitDeclaration,
     fresh_register,
 };
 use mojito_ast::ast::ArgConvention;
@@ -140,7 +140,7 @@ fn lower_list(
         match lowered_consume(&instruction, judge, function, zero) {
             Some(replacement) => {
                 lowered += 1;
-                block.instrs.extend(replacement);
+                block.instrs.extend(instruction.replacing(replacement));
             }
             None => block.instrs.push(instruction),
         }
@@ -265,7 +265,8 @@ fn fold_witness_list(
         for region in super::instruction_regions_mut(&mut instruction) {
             folded += fold_witness_list(region, function, folds);
         }
-        match instruction {
+        let loc = instruction.loc.clone();
+        match instruction.instr {
             MirInstr::CallParam {
                 dest,
                 callee,
@@ -274,21 +275,24 @@ fn fold_witness_list(
             } if is_destroy_witness(&callee) && folds(&callee.ty) => {
                 folded += 1;
                 let index = fresh_register(function, Ty::int(), span(function, dest).as_ref());
-                block.instrs.extend([
-                    MirInstr::Const {
-                        dest: index,
-                        k: Const::Int(0),
-                    },
-                    MirInstr::PointerStorageDestroy {
-                        dest,
-                        pointer,
-                        index,
-                        element: callee.ty,
-                        destructor: None,
-                    },
-                ]);
+                block.instrs.extend(
+                    [
+                        MirInstr::Const {
+                            dest: index,
+                            k: Const::Int(0),
+                        },
+                        MirInstr::PointerStorageDestroy {
+                            dest,
+                            pointer,
+                            index,
+                            element: callee.ty,
+                            destructor: None,
+                        },
+                    ]
+                    .map(|instr| MirOp::located(instr, loc.as_ref())),
+                );
             }
-            instruction => block.instrs.push(instruction),
+            instruction => block.instrs.push(MirOp::new(instruction, loc)),
         }
     }
     folded
@@ -354,7 +358,7 @@ fn collect_zero_constants(block: &MirBlock, zero: &mut HashSet<u32>) {
         if let MirInstr::Const {
             dest,
             k: Const::Int(0),
-        } = instruction
+        } = &**instruction
         {
             zero.insert(dest.0);
         }

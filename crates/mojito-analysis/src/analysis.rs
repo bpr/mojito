@@ -518,7 +518,10 @@ mod interior_origin_tests {
     }
 
     fn block(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
-        MirBlock { instrs, term }
+        MirBlock {
+            instrs: mojito_mir::mir::unlocated(instrs),
+            term,
+        }
     }
 
     fn region(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
@@ -1069,7 +1072,10 @@ mod structured_move_tests {
     const S: VarId = 1;
 
     fn block(instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
-        MirBlock { instrs, term }
+        MirBlock {
+            instrs: mojito_mir::mir::unlocated(instrs),
+            term,
+        }
     }
 
     fn function(instrs: Vec<MirInstr>, term: MirTerm) -> MirFunction {

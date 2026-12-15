@@ -349,10 +349,9 @@ impl<'a> Walk<'a> {
             MirTerm::ErrorReturn => self.function.error_slot.and_then(ErrorSlot::var),
             _ => None,
         }?;
-        let stores = block
-            .instrs
-            .iter()
-            .any(|instruction| matches!(instruction, MirInstr::DefVar { var, .. } if *var == slot));
+        let stores = block.instrs.iter().any(
+            |instruction| matches!(&**instruction, MirInstr::DefVar { var, .. } if *var == slot),
+        );
         (!stores).then_some(slot)
     }
 
@@ -861,7 +860,7 @@ fn part_text(part: &[OwnedStep]) -> String {
 fn ends_slots(block: &MirBlock, addresses: &OperandAddresses) -> bool {
     block.instrs.iter().any(|instruction| {
         matches!(
-            instruction,
+            &**instruction,
             MirInstr::DropVar { .. } | MirInstr::ConsumeVar { .. } | MirInstr::DropPlace { .. }
         ) || instruction.consumed_receiver(addresses).is_some()
             || instruction_regions(instruction)
@@ -876,7 +875,7 @@ fn ends_slots(block: &MirBlock, addresses: &OperandAddresses) -> bool {
 fn marker_begun_slots(block: &MirBlock) -> HashSet<VarId> {
     fn walk(block: &MirBlock, begun: &mut HashSet<VarId>, named: &mut HashSet<VarId>) {
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::DefVar { var, .. } | MirInstr::DeclareVar { var } => {
                     begun.insert(*var);
                 }
@@ -906,7 +905,7 @@ fn marker_begun_slots(block: &MirBlock) -> HashSet<VarId> {
 /// from.
 fn collect_refills<'a>(block: &'a MirBlock, refills: &mut HashMap<u32, &'a MirPlace>) {
     for instruction in &block.instrs {
-        if let MirInstr::MakeRef { dest, place } = instruction {
+        if let MirInstr::MakeRef { dest, place } = &**instruction {
             refills.insert(dest.0, place);
         }
         for region in instruction_regions(instruction) {
@@ -931,7 +930,7 @@ impl RegisterDestroys<'_> {
             for region in instruction_regions(instruction) {
                 self.block(region, errors);
             }
-            let (reg, what) = match instruction {
+            let (reg, what) = match &**instruction {
                 MirInstr::Drop { reg, .. } => (*reg, "drop.reg"),
                 _ => match instruction.deinit_receiver_operand(self.declarations) {
                     Some(receiver) => (receiver, "deinit receiver"),

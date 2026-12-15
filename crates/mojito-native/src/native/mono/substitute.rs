@@ -137,7 +137,7 @@ pub(super) type ConformsAnswer<'a> = dyn Fn(&ParamExpr, &str) -> Option<bool> + 
 pub(super) fn copy_builtin_receivers(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) {
     let mut copied = HashSet::new();
     for instruction in &mut block.instrs {
-        match instruction {
+        match &mut **instruction {
             MirInstr::MethodCall {
                 dest,
                 recv,
@@ -160,12 +160,14 @@ pub(super) fn copy_builtin_receivers(block: &mut MirBlock, reg_types: &HashMap<u
                         dest: *dest,
                         pointer: *recv,
                     }
+                    .into()
                 } else {
                     MirInstr::CopyValue {
                         dest: *dest,
                         value: *recv,
                         constructor: None,
                     }
+                    .into()
                 };
             }
             MirInstr::DefVar { src, in_place, .. } if copied.contains(&src.0) => {

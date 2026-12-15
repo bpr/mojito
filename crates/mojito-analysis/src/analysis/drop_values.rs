@@ -451,7 +451,7 @@ fn rewritten_parameters(f: &MirFunction) -> (HashMap<VarId, MirPlace>, HashMap<u
     let mut operands = Vec::new();
     for_each_block_deep(&f.body, &mut |block| {
         for instr in &block.instrs {
-            if let MirInstr::WriteRef { reference, value } = instr {
+            if let MirInstr::WriteRef { reference, value } = &**instr {
                 written.insert(reference.0);
                 read.insert(value.0);
             } else {
@@ -866,9 +866,12 @@ mod tests {
     fn values(root: &Ty, paths: &[&[usize]]) -> DropValues {
         let instrs = paths
             .iter()
-            .map(|path| MirInstr::Store {
-                place: place(root, path),
-                src: Reg(0),
+            .map(|path| {
+                MirInstr::Store {
+                    place: place(root, path),
+                    src: Reg(0),
+                }
+                .into()
             })
             .collect();
         let function = MirFunction {

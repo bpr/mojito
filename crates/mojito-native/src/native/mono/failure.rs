@@ -39,7 +39,7 @@ pub(super) fn reached_failure(
     block
         .instrs
         .iter()
-        .try_for_each(|instruction| match instruction {
+        .try_for_each(|instruction| match &**instruction {
             MirInstr::Const {
                 dest,
                 k: Const::Param(_),
@@ -52,10 +52,10 @@ pub(super) fn reached_failure(
 
 /// The failure an assertion in `instructions`, or in a region below them,
 /// reports.
-fn reached_assert(instructions: &[MirInstr]) -> Option<String> {
+fn reached_assert(instructions: &[MirOp]) -> Option<String> {
     instructions
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::ComptimeAssert { message, .. } => Some(match message {
                 Some(Const::Str(message)) => format!("constraint failed: {message}"),
                 _ => "constraint failed: ".to_string(),
@@ -67,8 +67,8 @@ fn reached_assert(instructions: &[MirInstr]) -> Option<String> {
 }
 
 /// Remove every assertion from `instructions` and the regions below them.
-fn erase_asserts(instructions: &mut Vec<MirInstr>) {
-    instructions.retain(|instruction| !matches!(instruction, MirInstr::ComptimeAssert { .. }));
+fn erase_asserts(instructions: &mut Vec<MirOp>) {
+    instructions.retain(|instruction| !matches!(&**instruction, MirInstr::ComptimeAssert { .. }));
     for instruction in instructions {
         for region in mojito_mir::mir::instruction_regions_mut(instruction) {
             erase_asserts(&mut region.instrs);

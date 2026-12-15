@@ -207,15 +207,16 @@ fn judge_blocks(
     agree: &dyn Fn(&Ty, &Ty) -> bool,
     aliases: &mut HashMap<u32, Reg>,
 ) -> Result<(), Mismatch> {
-    let mut judged = Vec::with_capacity(block.instrs.len());
+    let mut judged = OpBuilder::with_capacity(block.instrs.len());
     for mut instruction in std::mem::take(&mut block.instrs) {
+        judged.at(&instruction);
         for region in instruction_regions_mut(&mut instruction) {
             judge_blocks(region, reg_types, shared, agree, aliases)?;
         }
         for place in instruction_places_mut(&mut instruction) {
             discharge_place(place, agree)?;
         }
-        if let MirInstr::Rebind { dest, value } = instruction {
+        if let MirInstr::Rebind { dest, value } = instruction.instr {
             if let (Some(input), Some(result)) = (reg_types.get(&value.0), reg_types.get(&dest.0))
                 && let (input, result) = rebound_types(input, result)
                 && !agree(input, result)
@@ -238,9 +239,9 @@ fn judge_blocks(
             }
             continue;
         }
-        judged.push(instruction);
+        judged.push_op(instruction);
     }
-    block.instrs = judged;
+    block.instrs = judged.finish();
     Ok(())
 }
 
@@ -249,12 +250,13 @@ fn judge_blocks(
 /// root's type is no longer its address's pointee as `LowerLIT` types it:
 /// the load reads the storage at the type the program reads it at.
 fn retype_loaded_roots(block: &mut MirBlock, function: &mut MirFunction, roots: &HashSet<u32>) {
-    let mut out = Vec::with_capacity(block.instrs.len());
+    let mut out = OpBuilder::with_capacity(block.instrs.len());
     for mut instruction in std::mem::take(&mut block.instrs) {
+        out.at(&instruction);
         for region in instruction_regions_mut(&mut instruction) {
             retype_loaded_roots(region, function, roots);
         }
-        if let MirInstr::PopLoad { dest, pointer } = &mut instruction
+        if let MirInstr::PopLoad { dest, pointer } = &mut *instruction
             && roots.contains(&dest.0)
             && let (Some(value_ty), Some(pointer_ty)) = (
                 function.reg_types.get(&dest.0).cloned(),
@@ -294,9 +296,9 @@ fn retype_loaded_roots(block: &mut MirBlock, function: &mut MirFunction, roots: 
             });
             *pointer = viewed;
         }
-        out.push(instruction);
+        out.push_op(instruction);
     }
-    block.instrs = out;
+    block.instrs = out.finish();
 }
 
 /// Make each judged rebind of `block` and its regions between two
@@ -306,13 +308,14 @@ fn retype_loaded_roots(block: &mut MirBlock, function: &mut MirFunction, roots: 
 /// reference converts to its address, the address is bitcast to the
 /// result's referent, and that address converts back to the result.
 fn bitcast_references(block: &mut MirBlock, function: &mut MirFunction) {
-    let mut out = Vec::with_capacity(block.instrs.len());
+    let mut out = OpBuilder::with_capacity(block.instrs.len());
     for mut instruction in std::mem::take(&mut block.instrs) {
+        out.at(&instruction);
         for region in instruction_regions_mut(&mut instruction) {
             bitcast_references(region, function);
         }
-        let MirInstr::Rebind { dest, value } = instruction else {
-            out.push(instruction);
+        let MirInstr::Rebind { dest, value } = instruction.instr else {
+            out.push_op(instruction);
             continue;
         };
         let address = |reg: Reg, function: &MirFunction| {
@@ -339,7 +342,7 @@ fn bitcast_references(block: &mut MirBlock, function: &mut MirFunction) {
             MirInstr::PointerConvert { dest, value: to },
         ]);
     }
-    block.instrs = out;
+    block.instrs = out.finish();
 }
 
 /// Whether the rebind of the reference `value` to `dest` retypes the
@@ -362,8 +365,9 @@ fn retypes_reference(reg_types: &HashMap<u32, Ty>, value: Reg, dest: Reg) -> boo
 /// pointer, as `LowerLIT` lowers a `lit.ref.pack.create` to the
 /// `kgen.struct.create` of its elements' addresses.
 fn retype_created_roots(block: &mut MirBlock, function: &mut MirFunction, roots: &HashSet<u32>) {
-    let mut out = Vec::with_capacity(block.instrs.len());
+    let mut out = OpBuilder::with_capacity(block.instrs.len());
     for mut instruction in std::mem::take(&mut block.instrs) {
+        out.at(&instruction);
         for region in instruction_regions_mut(&mut instruction) {
             retype_created_roots(region, function, roots);
         }
@@ -371,7 +375,7 @@ fn retype_created_roots(block: &mut MirBlock, function: &mut MirFunction, roots:
         | MirInstr::MakeRefPack {
             dest,
             elems: fields,
-        } = &mut instruction
+        } = &mut *instruction
             && roots.contains(&dest.0)
             && let Some(TyKind::Tuple(elements)) = function.reg_types.get(&dest.0).map(Ty::kind)
         {
@@ -395,14 +399,14 @@ fn retype_created_roots(block: &mut MirBlock, function: &mut MirFunction, roots:
                     converted.push(*field);
                 }
             }
-            instruction = MirInstr::MakeStruct {
+            *instruction = MirInstr::MakeStruct {
                 dest,
                 fields: converted,
             };
         }
-        out.push(instruction);
+        out.push_op(instruction);
     }
-    block.instrs = out;
+    block.instrs = out.finish();
 }
 
 /// Whether the rebinds `readers` alone read a chain's root, read `reads`
@@ -463,7 +467,7 @@ fn collect_constants(
         for reg in results {
             *definitions.entry(reg.0).or_default() += 1;
         }
-        if let MirInstr::Const { dest, k } = instruction {
+        if let MirInstr::Const { dest, k } = &**instruction {
             constants.insert(dest.0, k.clone());
         }
         for region in mojito_mir::mir::instruction_regions(instruction) {
@@ -477,7 +481,7 @@ fn collect_constants(
 /// register when only the copy reads it, since a copy has its value's type.
 fn collect_copies(block: &MirBlock, copies: &mut HashMap<u32, u32>) {
     for instruction in &block.instrs {
-        if let MirInstr::CopyValue { dest, value, .. } = instruction {
+        if let MirInstr::CopyValue { dest, value, .. } = &**instruction {
             copies.insert(dest.0, value.0);
         }
         for region in mojito_mir::mir::instruction_regions(instruction) {

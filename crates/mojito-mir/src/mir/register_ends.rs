@@ -329,7 +329,7 @@ impl<'f> RegisterEnds<'f> {
             | MirInstr::MakeStruct {
                 dest,
                 fields: elems,
-            } = instruction
+            } = &**instruction
                 && elems
                     .iter()
                     .any(|elem| self.owned_typed(*elem) && !self.owned(*elem))
@@ -972,7 +972,7 @@ mod tests {
     fn function_of(instrs: Vec<MirInstr>, reg_types: Vec<(u32, Ty)>) -> MirFunction {
         MirFunction {
             body: MirBlock {
-                instrs,
+                instrs: crate::mir::unlocated(instrs),
                 term: MirTerm::Return(None),
             },
             reg_types: reg_types.into_iter().collect(),

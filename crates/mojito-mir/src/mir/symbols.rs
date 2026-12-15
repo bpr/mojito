@@ -128,7 +128,7 @@ impl<'t> SymbolTable<'t> {
             if let MirInstr::ParamListAddress {
                 dest,
                 values: Const::Value(CtValue::Tuple(items)),
-            } = instruction
+            } = &**instruction
                 && reg_types.get(&dest.0).is_some_and(|ty| {
                     ty.pointer_layout().is_some_and(|(element, _)| {
                         matches!(element.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
@@ -145,7 +145,7 @@ impl<'t> SymbolTable<'t> {
             if let MirInstr::Const {
                 k: Const::Value(value),
                 ..
-            } = instruction
+            } = &**instruction
             {
                 uses.extend(
                     value
@@ -231,7 +231,7 @@ impl<'t> SymbolTable<'t> {
 /// reaches against [`SymbolTable::function_uses`].
 pub fn replace_symbol_uses(block: &mut MirBlock, replace: &mut dyn FnMut(&mut SymbolRef)) {
     for instruction in &mut block.instrs {
-        match instruction {
+        match &mut **instruction {
             MirInstr::Call { func, .. } => replace(&mut func.0),
             MirInstr::MakeClosure { function, .. } => replace(function),
             MirInstr::Const {
@@ -657,7 +657,7 @@ mod tests {
     fn body(instrs: Vec<MirInstr>) -> MirFunction {
         MirFunction {
             body: MirBlock {
-                instrs,
+                instrs: crate::mir::unlocated(instrs),
                 term: MirTerm::Return(None),
             },
             ..MirFunction::default()
@@ -737,26 +737,29 @@ mod tests {
                 error: None,
                 args: Vec::new(),
                 block: MirBlock {
-                    instrs: vec![MirInstr::CallParam {
-                        dest: Reg(0),
-                        callee: Box::new(crate::mir::MirWitness {
-                            ty: Ty::new(TyKind::Struct(SymbolRef::new("Box"), Vec::new())),
-                            trait_name: "Defaultable".to_string(),
-                            requirement: SymbolRef::new("__trait_dispatch.__init__$ov$"),
-                        }),
-                        recv: None,
-                        raises: None,
-                        reference_result: None,
-                        result_adapter: None,
-                        args: Vec::new(),
-                        recv_writes: false,
-                        receiver_convention: None,
-                        capture_accesses: Vec::new(),
-                        param_arg_regs: Vec::new(),
-                        param_decls: Vec::new(),
-                        instantiated_args: Vec::new(),
-                        spread: None,
-                    }],
+                    instrs: vec![
+                        MirInstr::CallParam {
+                            dest: Reg(0),
+                            callee: Box::new(crate::mir::MirWitness {
+                                ty: Ty::new(TyKind::Struct(SymbolRef::new("Box"), Vec::new())),
+                                trait_name: "Defaultable".to_string(),
+                                requirement: SymbolRef::new("__trait_dispatch.__init__$ov$"),
+                            }),
+                            recv: None,
+                            raises: None,
+                            reference_result: None,
+                            result_adapter: None,
+                            args: Vec::new(),
+                            recv_writes: false,
+                            receiver_convention: None,
+                            capture_accesses: Vec::new(),
+                            param_arg_regs: Vec::new(),
+                            param_decls: Vec::new(),
+                            instantiated_args: Vec::new(),
+                            spread: None,
+                        }
+                        .into(),
+                    ],
                     term: MirTerm::TryYield(Vec::new()),
                 },
             }],

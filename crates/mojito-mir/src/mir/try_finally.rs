@@ -105,6 +105,7 @@ impl Flatten<'_> {
             let outer = std::mem::take(&mut self.f.body.instrs);
             let converted = self.converted_error(error, &ty, conversion.clone(), site);
             let (raise, term) = self.raise_exit(converted, Some(&ty));
+            let raise = self.ops(raise);
             self.f.body.instrs.extend(raise);
             let instrs = std::mem::replace(&mut self.f.body.instrs, outer);
             return MirBlock { instrs, term };
@@ -123,14 +124,15 @@ impl Flatten<'_> {
             self.f.spans.0.insert(caught.0, (span, Some(error)));
         }
         let (raise, term) = self.raise_exit(caught, Some(&ty));
-        let instrs = std::iter::once(MirInstr::UseVar {
-            dest: caught,
-            var: error,
-            mode: UseMode::Move,
-            constructor: None,
-        })
-        .chain(raise)
-        .collect();
+        let instrs = self.ops(
+            std::iter::once(MirInstr::UseVar {
+                dest: caught,
+                var: error,
+                mode: UseMode::Move,
+                constructor: None,
+            })
+            .chain(raise),
+        );
         MirBlock { instrs, term }
     }
 
@@ -177,7 +179,7 @@ impl Flatten<'_> {
             block
                 .instrs
                 .iter()
-                .rposition(|instruction| !matches!(instruction, MirInstr::KeepAlive { .. }))
+                .rposition(|instruction| !matches!(&**instruction, MirInstr::KeepAlive { .. }))
                 .map_or(0, |last| last + 1)
         } else {
             block.instrs.len()
@@ -188,7 +190,8 @@ impl Flatten<'_> {
                 && !self.returns_reference
                 && let Some(ty) = self.f.reg_types.get(&value.0).cloned()
             {
-                pasted.extend(self.discard_binding(value, ty, false));
+                let discarded = self.discard_binding(value, ty, false);
+                pasted.extend(self.ops(discarded));
             }
             block.term = copy.term;
         }

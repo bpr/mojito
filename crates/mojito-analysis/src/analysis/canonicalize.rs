@@ -62,10 +62,11 @@ use super::fold;
 use super::pre_elaboration::BodyPass;
 use mojito_ast::ast::InfixOp;
 use mojito_common::timing;
+use mojito_common::token::SourceSpan;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     Const, FuncRef, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirPlace, MirTerm, Proj, Reg, count_register_reads,
+    MirFunctionDeclaration, MirInstr, MirOp, MirPlace, MirTerm, Proj, Reg, count_register_reads,
     fresh_register, function_register_reads, instruction_regions, instruction_regions_mut,
     instruction_regs_mut, terminator_regs_mut,
 };
@@ -181,7 +182,7 @@ fn erase_trivial_drops(
     visit_blocks(blocks, &mut |block| {
         let before = block.instrs.len();
         block.instrs.retain(|instruction| {
-            !matches!(instruction, MirInstr::Drop { reg, .. }
+            !matches!(&**instruction, MirInstr::Drop { reg, .. }
                 if reg_types
                     .get(&reg.0)
                     .is_some_and(|ty| !mojito_mir::mir::owned_register(ty, declarations)))
@@ -200,7 +201,7 @@ fn erase_true_asserts(blocks: &mut MirBlock) -> usize {
     visit_blocks(blocks, &mut |block| {
         let before = block.instrs.len();
         block.instrs.retain(|instruction| {
-            !matches!(instruction, MirInstr::ComptimeAssert { value, .. }
+            !matches!(&**instruction, MirInstr::ComptimeAssert { value, .. }
                 if matches!(value, Const::Bool(true))
                     || matches!(value, Const::Param(condition) if condition.as_bool() == Some(true)))
         });
@@ -222,7 +223,7 @@ fn erase_noop_stores(function: &mut MirFunction, declarations: &MirDeclarations)
             block
                 .instrs
                 .iter()
-                .filter_map(|instruction| match instruction {
+                .filter_map(|instruction| match &**instruction {
                     MirInstr::Const {
                         dest,
                         k: Const::UninitMem,
@@ -236,7 +237,7 @@ fn erase_noop_stores(function: &mut MirFunction, declarations: &MirDeclarations)
     visit_blocks(&mut function.body, &mut |block| {
         let before = block.instrs.len();
         block.instrs.retain(|instruction| {
-            !matches!(instruction, MirInstr::PopStore { value, .. }
+            !matches!(&**instruction, MirInstr::PopStore { value, .. }
                 if uninit.contains(&value.0)
                     || reg_types
                         .get(&value.0)
@@ -323,7 +324,7 @@ fn folded_constants(function: &mut MirFunction) -> HashMap<u32, Const> {
     let mut constants = HashMap::new();
     visit_blocks(&mut function.body, &mut |block| {
         for instruction in &block.instrs {
-            if let MirInstr::Const { dest, k } = instruction
+            if let MirInstr::Const { dest, k } = &**instruction
                 && k.is_folded()
                 && definitions.get(dest.0 as usize) == Some(&1)
             {
@@ -338,7 +339,11 @@ fn folded_constants(function: &mut MirFunction) -> HashMap<u32, Const> {
 /// regions each holds.
 fn visit_blocks(block: &mut MirBlock, visit: &mut impl FnMut(&mut MirBlock)) {
     visit(block);
-    for region in block.instrs.iter_mut().flat_map(instruction_regions_mut) {
+    for region in block
+        .instrs
+        .iter_mut()
+        .flat_map(|op| instruction_regions_mut(op))
+    {
         visit_blocks(region, visit);
     }
 }
@@ -362,7 +367,7 @@ fn carried_registers(block: &MirBlock) -> HashSet<u32> {
         {
             carried.extend(values.iter().map(|value| value.0));
         }
-        stack.extend(block.instrs.iter().flat_map(instruction_regions));
+        stack.extend(block.instrs.iter().flat_map(|op| instruction_regions(op)));
     }
     carried
 }
@@ -390,7 +395,7 @@ fn bound_handles(function: &mut MirFunction) -> HashSet<u32> {
             block
                 .instrs
                 .iter()
-                .filter_map(|instruction| match instruction {
+                .filter_map(|instruction| match &**instruction {
                     MirInstr::DefVar { var, src, .. } if ref_bindings.contains(var) => Some(src.0),
                     _ => None,
                 }),
@@ -435,7 +440,7 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
     let mut conversions = HashMap::new();
     visit_blocks(blocks, &mut |block| {
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::PointerConvert { dest, value } => {
                     conversions.insert(dest.0, *value);
                 }
@@ -573,7 +578,7 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
             // binding's slot holds, which is of the slot's type, though a
             // `Pointer` it converts is the same address. A conversion to
             // its operand's own type changes neither.
-            if matches!(instruction, MirInstr::PointerConvert { dest, value }
+            if matches!(&**instruction, MirInstr::PointerConvert { dest, value }
                 if (addressed.contains(&dest.0) || handles.contains(&dest.0))
                     && !mojito_mir::mir::identity_conversion(*dest, *value, reg_types))
             {
@@ -584,7 +589,7 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
             // holds: a `!lit.ref` an exit carries keeps its conversion
             // from an immutable reference (an inlined callee's returned
             // `ref[ImmOrigin]` the call's type makes mutable).
-            if matches!(instruction, MirInstr::PointerConvert { dest, value }
+            if matches!(&**instruction, MirInstr::PointerConvert { dest, value }
                 if carried.contains(&dest.0)
                     && reference_mutability(reg_types, *dest) == Some(&Mutability::Mutable)
                     && reference_mutability(reg_types, *value) == Some(&Mutability::Immutable))
@@ -601,7 +606,7 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
             ) {
                 folds.insert(dest.0, operand);
             }
-            if let MirInstr::MakeStruct { dest, fields } = instruction
+            if let MirInstr::MakeStruct { dest, fields } = &**instruction
                 && fields
                     .iter()
                     .all(|field| definitions.get(field.0 as usize) == Some(&1))
@@ -681,7 +686,7 @@ fn forward_stored_loads(function: &mut MirFunction) -> usize {
                     pointer: stored,
                 },
                 MirInstr::PopLoad { dest, pointer },
-            ] = pair
+            ] = [&pair[0].instr, &pair[1].instr]
                 && stored == pointer
                 && single(dest)
                 && single(value)
@@ -763,18 +768,23 @@ fn hoist_wrapper_fields(function: &mut MirFunction, declarations: &MirDeclaratio
         .values()
         .flat_map(|(_, dests)| dests.iter().map(|dest| dest.0))
         .collect();
+    let mut locations = HashMap::new();
+    read_locations(body, &moved, &mut locations);
     // The read of `value`'s field, then of that field's when it is such a
-    // value in turn.
+    // value in turn, each at the location of the read it keeps.
     let reads_after = |value: Reg| {
         let mut out = Vec::new();
         let mut next = Some(value);
         while let Some(base) = next.take() {
             if let Some((field, dests)) = hoisted.get(&base.0) {
-                out.push(MirInstr::GetField {
-                    dest: dests[0],
-                    base,
-                    field: field.clone(),
-                });
+                out.push(MirOp::new(
+                    MirInstr::GetField {
+                        dest: dests[0],
+                        base,
+                        field: field.clone(),
+                    },
+                    locations.get(&dests[0].0).cloned(),
+                ));
                 next = Some(dests[0]);
             }
         }
@@ -823,7 +833,8 @@ impl WrapperReads {
                 .map(|reg| (reg.0, id)),
         );
         for instruction in &block.instrs {
-            if instruction.raise_edge().is_none() && !matches!(instruction, MirInstr::Const { .. })
+            if instruction.raise_edge().is_none()
+                && !matches!(&**instruction, MirInstr::Const { .. })
             {
                 self.sites.extend(
                     defined_results(instruction)
@@ -856,12 +867,12 @@ fn place_wrapper_reads(
     block: &mut MirBlock,
     arguments: &[Reg],
     moved: &HashSet<u32>,
-    reads_after: &impl Fn(Reg) -> Vec<MirInstr>,
+    reads_after: &impl Fn(Reg) -> Vec<MirOp>,
 ) {
     let instructions = std::mem::take(&mut block.instrs);
     block.instrs = arguments.iter().copied().flat_map(reads_after).collect();
     for mut instruction in instructions {
-        if matches!(&instruction, MirInstr::GetField { dest, .. } if moved.contains(&dest.0)) {
+        if matches!(&*instruction, MirInstr::GetField { dest, .. } if moved.contains(&dest.0)) {
             continue;
         }
         let arguments: Vec<Vec<Reg>> = region_arguments(&instruction)
@@ -879,6 +890,21 @@ fn place_wrapper_reads(
         block
             .instrs
             .extend(results.into_iter().flat_map(reads_after));
+    }
+}
+
+/// The location of each field read of `block` and its regions that
+/// defines a register of `reads`, by register.
+fn read_locations(block: &MirBlock, reads: &HashSet<u32>, out: &mut HashMap<u32, SourceSpan>) {
+    for op in &block.instrs {
+        if let (MirInstr::GetField { dest, .. }, Some(loc)) = (&op.instr, &op.loc)
+            && reads.contains(&dest.0)
+        {
+            out.insert(dest.0, loc.clone());
+        }
+        for region in instruction_regions(op) {
+            read_locations(region, reads, out);
+        }
     }
 }
 
@@ -1038,7 +1064,7 @@ fn fold_known_callees(function: &mut MirFunction, declarations: &MirDeclarations
     let mut callees = HashMap::new();
     visit_blocks(&mut function.body, &mut |block| {
         for instruction in &block.instrs {
-            let (dest, callee) = match instruction {
+            let (dest, callee) = match &**instruction {
                 MirInstr::Const {
                     dest,
                     k: Const::Function(name),
@@ -1071,7 +1097,8 @@ fn fold_known_callees(function: &mut MirFunction, declarations: &MirDeclarations
             if let Some((callee, declaration)) =
                 folded_callee(&instruction, &callees, function, declarations)
             {
-                instructions.extend(direct_call(&mut instruction, callee, declaration, function));
+                let prelude = direct_call(&mut instruction, callee, declaration, function);
+                instructions.extend(instruction.replacing(prelude));
                 folded += 1;
             }
             instructions.push(instruction);

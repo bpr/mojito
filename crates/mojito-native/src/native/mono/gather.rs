@@ -45,7 +45,7 @@ impl Specializer<'_> {
 /// constraint a gather breaks is returned.
 fn close_blocks(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) -> Result<(), String> {
     for instruction in &mut block.instrs {
-        match instruction {
+        match &mut **instruction {
             MirInstr::SimdShuffle {
                 dest,
                 value,

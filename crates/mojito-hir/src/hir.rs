@@ -351,6 +351,9 @@ pub enum Terminator {
 #[derive(Debug, Default)]
 pub struct BasicBlock {
     pub instrs: Vec<HirInstr>,
+    /// The checked statement each of `instrs` lowers, at the same index,
+    /// whose location the ops MIR lowers it to take.
+    pub statements: Vec<Option<CheckedStmtId>>,
     pub term: Option<Terminator>,
 }
 
@@ -492,6 +495,7 @@ impl Cfg {
             slots: HashMap::new(),
             bindings: HashMap::new(),
             aliases: HashMap::new(),
+            statement: None,
         };
         let checked = Arc::clone(&lower.checked);
         let body = checked.live_statements(body);
@@ -608,6 +612,8 @@ struct Lower {
     /// The bindings a `match`'s emission named by another declaration's
     /// slot.
     aliases: HashMap<OwnerId, VarId>,
+    /// The statement being lowered, which each instruction pushed lowers.
+    statement: Option<CheckedStmtId>,
 }
 
 impl Lower {
@@ -706,8 +712,10 @@ impl Lower {
     /// they lower ([`CheckedTables::live_statements`]), and `push` still
     /// never appends to a sealed block: every region stays one block.
     fn push(&mut self, i: HirInstr) {
-        if self.g[self.cur].term.is_none() {
-            self.g[self.cur].instrs.push(i);
+        let block = &mut self.g[self.cur];
+        if block.term.is_none() {
+            block.instrs.push(i);
+            block.statements.push(self.statement);
         }
     }
 
@@ -926,6 +934,12 @@ impl Lower {
     }
 
     fn stmt(&mut self, id: CheckedStmtId) {
+        let enclosing = self.statement.replace(id);
+        self.stmt_op(id);
+        self.statement = enclosing;
+    }
+
+    fn stmt_op(&mut self, id: CheckedStmtId) {
         let checked = Arc::clone(&self.checked);
         let s = checked
             .statement(id)

@@ -14,9 +14,9 @@
 //!
 //! A region instruction is its `hlcf` or `lit` op, its regions imported in
 //! turn: a register its results or a region's arguments define is named
-//! `r<N>` too, and a terminator is its op. A region op's location fuses
-//! one span per result, and a region block's one per argument
-//! ([`arguments_location`]); a terminator's is unknown.
+//! `r<N>` too, and a terminator is its op. An op's location fuses its
+//! own span, then one per result ([`op_location`]), and a region block's
+//! one per argument ([`arguments_location`]); a terminator's is unknown.
 //!
 //! A constant is a `kgen.param_constant` typed by its register, and the
 //! rest of the constant family the `kgen` op of its name or its `mojito`
@@ -150,7 +150,7 @@ use crate::lit::ops::{
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::import_struct;
 use crate::lit::traits::{import_trait, requirement_declaration};
-use crate::location::{Locate, arguments_location};
+use crate::location::{Locate, arguments_location, op_location, span_location};
 use crate::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
@@ -567,11 +567,44 @@ fn import_block(
 ) -> Result<()> {
     for instruction in &block.instrs {
         let op = import_instruction(ctx, body, instruction)?;
+        locate_op(ctx, body, op, instruction.loc.as_ref());
         op.insert_at_back(into, ctx);
     }
     let terminator = import_terminator(ctx, body, &block.term)?;
     terminator.insert_at_back(into, ctx);
     Ok(())
+}
+
+/// Put `op`'s own location `loc` ahead of its results' spans, as
+/// [`op_location`] spells it, inside a named allocation's `NameLoc`.
+fn locate_op(
+    ctx: &Context,
+    body: &BodyImport<'_, '_>,
+    op: Ptr<Operation>,
+    loc: Option<&mojito_common::token::SourceSpan>,
+) {
+    let own = |results: Location| match results {
+        Location::Fused {
+            metadata: None,
+            locations,
+        } => Location::Fused {
+            metadata: None,
+            locations: std::iter::once(loc.map_or(Location::Unknown, |loc| {
+                span_location(ctx, body.locate, &(loc.clone(), None))
+            }))
+            .chain(locations)
+            .collect(),
+        },
+        _ => op_location(ctx, body.locate, loc, &[]),
+    };
+    let location = match op.deref(ctx).loc().clone() {
+        Location::Named { name, child_loc } => Location::Named {
+            name,
+            child_loc: Box::new(own(*child_loc)),
+        },
+        location => own(location),
+    };
+    op.deref_mut(ctx).set_loc(location);
 }
 
 /// The op standing for `instruction`, a region instruction or a call, its

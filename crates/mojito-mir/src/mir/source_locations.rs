@@ -88,7 +88,7 @@ fn resolve_blocks(
             dest,
             inline_count,
             location,
-        } = &block.instrs[index]
+        } = &*block.instrs[index]
         else {
             index += 1;
             continue;
@@ -98,7 +98,7 @@ fn resolve_blocks(
         let point = site.and_then(locate).unwrap_or_else(SourcePoint::unknown);
         let replacement = constant_tuple(function, dest, &point);
         let length = replacement.len();
-        block.instrs.splice(index..=index, replacement);
+        block.splice_for(index..=index, index, replacement);
         index += length;
         changed = true;
     }

@@ -249,7 +249,7 @@ struct Loads {
 impl Loads {
     fn collect(&mut self, block: &MirBlock) {
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::UseVar { dest, var, .. } => {
                     self.slots.insert(dest.0, *var);
                 }
@@ -275,7 +275,7 @@ fn whole_slot(place: &MirPlace) -> bool {
 
 fn collect(block: &MirBlock, addressed: &HashSet<u32>, addresses: &mut HashMap<u32, MirPlace>) {
     for instruction in &block.instrs {
-        if let MirInstr::MakeRef { dest, place } = instruction
+        if let MirInstr::MakeRef { dest, place } = &**instruction
             && addressed.contains(&dest.0)
         {
             addresses.insert(dest.0, place.clone());
@@ -292,7 +292,7 @@ fn collect_deinit_receivers(
     callees: &mut HashSet<String>,
 ) {
     for instruction in &block.instrs {
-        if let MirInstr::Call { func, .. } = instruction
+        if let MirInstr::Call { func, .. } = &**instruction
             && !callees.contains(func.0.as_str())
             && declarations.function(&func.0).is_some_and(|declaration| {
                 passes_receiver(declaration)
@@ -379,11 +379,13 @@ mod tests {
                 MirInstr::MakeRef {
                     dest: Reg(0),
                     place: MirPlace::root(0, Some(Ty::int())),
-                },
+                }
+                .into(),
                 MirInstr::MakeRef {
                     dest: Reg(1),
                     place: MirPlace::root(1, Some(Ty::int())),
-                },
+                }
+                .into(),
                 MirInstr::Call {
                     dest: Reg(2),
                     func: FuncRef(SymbolRef::new("take")),
@@ -394,7 +396,8 @@ mod tests {
                     receiver: None,
                     instantiated_args: Vec::new(),
                     spread: None,
-                },
+                }
+                .into(),
             ],
             term: MirTerm::Return(None),
         };
@@ -424,15 +427,18 @@ mod tests {
                     var: 2,
                     mode: UseMode::BorrowShared,
                     constructor: None,
-                },
+                }
+                .into(),
                 MirInstr::LoadPlace {
                     dest: Reg(1),
                     place: MirPlace::root(3, Some(Ty::int())),
-                },
+                }
+                .into(),
                 MirInstr::LoadPlace {
                     dest: Reg(2),
                     place: field,
-                },
+                }
+                .into(),
             ],
             term: MirTerm::TryYield(Vec::new()),
         };

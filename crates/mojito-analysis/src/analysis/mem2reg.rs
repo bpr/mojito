@@ -27,8 +27,8 @@ use super::pointer_uses::{Census, PointerUse, pointee, typed};
 use super::pre_elaboration::BodyPass;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    Const, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirInstr, MirTerm, Reg,
-    RegionFrame, erase_lifetime_markers, instruction_regions, instruction_regions_mut,
+    Const, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirInstr, MirTerm, OpBuilder,
+    Reg, RegionFrame, erase_lifetime_markers, instruction_regions, instruction_regions_mut,
     load_register_passable_operands, loop_continues_mut, match_nexts_mut, region_exit,
     replace_register_reads, resolve_replacements, store_owned_in_memory_operands, try_raises_mut,
 };
@@ -282,8 +282,9 @@ impl Promoter<'_> {
     }
 
     fn walk_block(&mut self, block: &mut MirBlock) {
-        let mut out = Vec::with_capacity(block.instrs.len());
+        let mut out = OpBuilder::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
+            out.at(&instruction);
             if let Some((var, mention)) = (self.mention)(&instruction)
                 && self.slots.contains(&var)
             {
@@ -321,16 +322,17 @@ impl Promoter<'_> {
             if !instruction_regions(&instruction).is_empty() {
                 self.walk_op(&mut instruction, &mut out);
             }
-            out.push(instruction);
+            out.push_op(instruction);
         }
+        out.at_loc(None);
         self.carry(&mut block.term, &mut out);
-        block.instrs = out;
+        block.instrs = out.finish();
     }
 
     /// Walk the regions of the region op `instruction`, giving each region
     /// a terminator enters one argument per variant slot, and the op one
     /// result per variant slot, which holds the slot after it.
-    fn walk_op(&mut self, instruction: &mut MirInstr, out: &mut Vec<MirInstr>) {
+    fn walk_op(&mut self, instruction: &mut MirInstr, out: &mut OpBuilder) {
         let op = self.next_op;
         self.next_op += 1;
         let variant: Rc<[Location]> = self.variants.remove(&op).unwrap_or_default().into();
@@ -498,7 +500,7 @@ impl Promoter<'_> {
         carried: bool,
         operands: &mut Vec<Reg>,
         args: &mut Vec<Reg>,
-        out: &mut Vec<MirInstr>,
+        out: &mut OpBuilder,
     ) -> Vec<Reg> {
         if carried {
             for &var in variant {
@@ -526,7 +528,7 @@ impl Promoter<'_> {
     /// Append the current value of each variant slot of the op a region
     /// terminator enters or leaves to its values (`insertVariants`): a
     /// `try.raise` enters the handler of the `try` it names.
-    fn carry(&mut self, term: &mut MirTerm, out: &mut Vec<MirInstr>) {
+    fn carry(&mut self, term: &mut MirTerm, out: &mut OpBuilder) {
         let target = match term {
             MirTerm::TryRaise { label, .. } => Some(RegionFrame::Try(*label)),
             _ => region_exit(term).map(|(target, _)| target),
@@ -571,7 +573,7 @@ impl Promoter<'_> {
     /// The current value of `var`, or an `uninitmem` constant pushed onto
     /// `out` and bound in the innermost scope when it holds nothing
     /// (`currValueOrUndef`).
-    fn current_or_undef(&mut self, var: Location, out: &mut Vec<MirInstr>) -> Reg {
+    fn current_or_undef(&mut self, var: Location, out: &mut OpBuilder) -> Reg {
         if let Some(value) = self
             .scopes
             .iter()

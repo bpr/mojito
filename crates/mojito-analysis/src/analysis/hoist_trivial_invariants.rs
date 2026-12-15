@@ -43,7 +43,7 @@ use super::pre_elaboration::BodyPass;
 use mojito_common::timing;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, instruction_regions_mut,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, MirOp, Reg, instruction_regions_mut,
     instruction_regs_mut,
 };
 use mojito_types::types::{Ty, TyKind};
@@ -101,7 +101,7 @@ struct Point {
 /// point it lands after.
 struct Hoisted {
     point: Point,
-    instruction: MirInstr,
+    instruction: MirOp,
 }
 
 /// The walk's state.
@@ -172,7 +172,7 @@ impl Walk<'_> {
             if let Some(raises) = instruction.raise_edge() {
                 undecided.insert(raises.flag.0, results);
                 results = Vec::new();
-            } else if let MirInstr::If { cond, .. } = instruction
+            } else if let MirInstr::If { cond, .. } = &**instruction
                 && let Some(decided) = undecided.remove(&cond.0)
             {
                 results.extend(decided);

@@ -4,7 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::{
-    ErrorSlot, LoopLabel, MirCase, MirElif, MirHandler, MirRefinedBound, MirResultAdapter,
+    ErrorSlot, LoopLabel, MirCase, MirElif, MirHandler, MirOp, MirRefinedBound, MirResultAdapter,
     MirWitness, TryLabel,
 };
 use mojito_hir::hir::VarId;
@@ -334,7 +334,34 @@ impl Decoder {
         }
     }
 
-    pub(super) fn instruction(&mut self, value: &Value) -> Option<MirInstr> {
+    pub(super) fn instruction(&mut self, value: &Value) -> Option<MirOp> {
+        let (value, loc) = match &value.kind {
+            ValueKind::Record(tag, fields) if fields.iter().any(|field| field.name == "loc") => {
+                let loc = fields
+                    .iter()
+                    .find(|field| field.name == "loc")
+                    .and_then(|field| self.loc(&field.value))
+                    .map(|(span, _)| span);
+                let fields = fields
+                    .iter()
+                    .filter(|field| field.name != "loc")
+                    .cloned()
+                    .collect();
+                let value = Value {
+                    kind: ValueKind::Record(tag.clone(), fields),
+                    span: value.span,
+                };
+                (std::borrow::Cow::Owned(value), loc)
+            }
+            _ => (std::borrow::Cow::Borrowed(value), None),
+        };
+        let value = value.as_ref();
+        let instruction = self.bare_instruction(value)?;
+        Some(MirOp::new(instruction, loc))
+    }
+
+    /// The instruction `value` spells, its location aside.
+    fn bare_instruction(&mut self, value: &Value) -> Option<MirInstr> {
         let mut instruction = self.decoded_instruction(value)?;
         if instruction.is_call_shaped() {
             let places = self.legacy_call_places(value, &instruction)?;
@@ -1614,9 +1641,9 @@ impl Decoder {
     /// The block `instrs` ended by `term`, a raise read from text older
     /// than MIR 1.108 first storing its error into the slot
     /// [`upgrade_error_slots`] names.
-    fn block_of(&mut self, mut instrs: Vec<MirInstr>, term: MirTerm) -> MirBlock {
+    fn block_of(&mut self, mut instrs: Vec<MirOp>, term: MirTerm) -> MirBlock {
         if let Some((slot, src)) = self.legacy_raise.take() {
-            instrs.push(legacy_error_store(slot, src));
+            instrs.push(legacy_error_store(slot, src).into());
         }
         MirBlock { instrs, term }
     }
@@ -1708,7 +1735,7 @@ fn infer_try_labels(block: &mut MirBlock, next: &mut u32, target: Option<TryLabe
             handlers,
             orelse,
             ..
-        } = instruction
+        } = &mut **instruction
         {
             *label = TryLabel(*next);
             *next += 1;
@@ -1732,7 +1759,7 @@ fn infer_try_labels(block: &mut MirBlock, next: &mut u32, target: Option<TryLabe
         }
     }
     if let (MirTerm::ErrorReturn, Some(label)) = (&block.term, target)
-        && let Some(MirInstr::DefVar { var, .. }) = block.instrs.last_mut()
+        && let Some(MirInstr::DefVar { var, .. }) = block.instrs.last_mut().map(|op| &mut op.instr)
         && *var == LEGACY_FUNCTION_ERROR_SLOT
     {
         *var = LEGACY_ERROR_SLOT;
@@ -1879,7 +1906,7 @@ fn none_results(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) {
         for region in crate::mir::instruction_regions_mut(&mut instruction) {
             none_results(region, reg_types);
         }
-        let yields_nothing = match &instruction {
+        let yields_nothing = match &*instruction {
             MirInstr::Atomic { op, .. } => matches!(op, AtomicOp::Store | AtomicOp::Fence),
             MirInstr::ExternalCall { symbol, .. } => mojito_types::ffi::callee(symbol)
                 .is_some_and(|row| row.ret == mojito_types::ffi::CType::Void),
@@ -1888,7 +1915,7 @@ fn none_results(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) {
                 .is_some_and(|ty| ty.kind().is_none_or_none_type()),
             _ => false,
         };
-        let taken = match &mut instruction {
+        let taken = match &mut *instruction {
             MirInstr::Atomic { dest, .. }
             | MirInstr::ExternalCall { dest, .. }
             | MirInstr::CallLlvmIntrinsic { dest, .. }
@@ -1900,10 +1927,13 @@ fn none_results(block: &mut MirBlock, reg_types: &HashMap<u32, Ty>) {
         };
         instrs.push(instruction);
         if let Some(dest) = taken {
-            instrs.push(MirInstr::Const {
-                dest,
-                k: Const::None,
-            });
+            instrs.push(
+                MirInstr::Const {
+                    dest,
+                    k: Const::None,
+                }
+                .into(),
+            );
         }
     }
     block.instrs = instrs;
@@ -1913,7 +1943,7 @@ fn literal_definition(block: &MirBlock, register: u32) -> Option<Ty> {
     block
         .instrs
         .iter()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::Const {
                 dest,
                 k: Const::IntLiteral(value),
@@ -1939,7 +1969,7 @@ fn name_function_error_slot(block: &mut MirBlock, slot: VarId, ty: &Ty) -> bool 
     for instruction in &mut block.instrs {
         if let MirInstr::DefVar {
             var, binding_ty, ..
-        } = instruction
+        } = &mut **instruction
             && *var == LEGACY_FUNCTION_ERROR_SLOT
         {
             *var = slot;
@@ -1959,7 +1989,7 @@ fn storage_literal_targets(block: &mut MirBlock, function: &mut MirFunction) {
         for region in crate::mir::instruction_regions_mut(&mut block.instrs[index]) {
             storage_literal_targets(region, function);
         }
-        if let MirInstr::MaterializeLiteral { dest, target, .. } = &mut block.instrs[index]
+        if let MirInstr::MaterializeLiteral { dest, target, .. } = &mut *block.instrs[index]
             && let Some(storage_ty) = mojito_types::types::simd_storage(target)
         {
             let storage = crate::mir::Reg(function.n_regs);
@@ -1975,7 +2005,8 @@ fn storage_literal_targets(block: &mut MirBlock, function: &mut MirFunction) {
                 MirInstr::MakeStruct {
                     dest: created,
                     fields: vec![storage],
-                },
+                }
+                .into(),
             );
             index += 1;
         }
@@ -1989,7 +2020,7 @@ fn load_indirect_operands(block: &mut MirBlock, function: &mut MirFunction) {
         for region in crate::mir::instruction_regions_mut(&mut block.instrs[index]) {
             load_indirect_operands(region, function);
         }
-        if let MirInstr::LoadIndirect { dest, pack } = &mut block.instrs[index]
+        if let MirInstr::LoadIndirect { dest, pack } = &mut *block.instrs[index]
             && let Some(pointers) = function
                 .reg_types
                 .get(&pack.0)
@@ -2007,7 +2038,8 @@ fn load_indirect_operands(block: &mut MirBlock, function: &mut MirFunction) {
                 MirInstr::Rebind {
                     dest: rebound,
                     value,
-                },
+                }
+                .into(),
             );
             index += 1;
         }
@@ -2024,7 +2056,7 @@ fn upgrade_blocks(block: &mut MirBlock, function: &mut MirFunction) {
             handlers,
             body,
             ..
-        } = &mut block.instrs[index]
+        } = &mut *block.instrs[index]
             && let Some(MirHandler { error, .. }) = handlers.first_mut()
         {
             let mut slot = error.and_then(ErrorSlot::var);
@@ -2052,7 +2084,9 @@ fn upgrade_blocks(block: &mut MirBlock, function: &mut MirFunction) {
             upgrade_blocks(region, function);
         }
         if let Some(var) = declare {
-            block.instrs.insert(index, MirInstr::DeclareVar { var });
+            block
+                .instrs
+                .insert(index, MirInstr::DeclareVar { var }.into());
             index += 1;
         }
         index += 1;
@@ -2068,7 +2102,7 @@ fn legacy_stores(
     visit: &mut impl FnMut(&mut VarId, &mut Option<Ty>, crate::mir::Reg),
 ) {
     for instruction in &mut block.instrs {
-        match instruction {
+        match &mut **instruction {
             MirInstr::Try {
                 label: inner,
                 handlers,
@@ -2096,7 +2130,7 @@ fn legacy_stores(
             src,
             binding_ty,
             ..
-        }) = block.instrs.last_mut()
+        }) = block.instrs.last_mut().map(|op| &mut op.instr)
         && *var == LEGACY_ERROR_SLOT
     {
         visit(var, binding_ty, *src);
@@ -2298,11 +2332,13 @@ fn edge_error_slots(block: &mut MirBlock, function: &mut MirFunction, errors: &[
             if let Some(raises) = block.instrs[index].raise_edge_mut() {
                 raises.error = ErrorSlot::Var(slot);
             }
-            if let Some(MirInstr::If { cond, then, .. }) = block.instrs.get_mut(index + 1)
+            if let Some(MirInstr::If { cond, then, .. }) =
+                block.instrs.get_mut(index + 1).map(|op| &mut op.instr)
                 && *cond == flag
             {
-                then.instrs.splice(
+                then.splice_for(
                     0..0,
+                    0,
                     [
                         MirInstr::MarkInitialized {
                             place: crate::mir::MirPlace::root(slot, Some(ty)),

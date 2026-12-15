@@ -30,7 +30,8 @@ use mojito_checked::checked::CheckedConst;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
     ConcreteMir, Const, LoweredMir, MirBlock, MirClosureCapture, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirPlace, MirProgram, MirStructDeclaration, Reg,
+    MirFunctionDeclaration, MirInstr, MirOp, MirPlace, MirProgram, MirStructDeclaration, OpBuilder,
+    Reg,
 };
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;

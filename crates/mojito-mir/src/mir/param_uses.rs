@@ -511,7 +511,7 @@ pub fn retire_unnamed_storage(function: &mut MirFunction) {
 fn erase_store_only_slots(function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
     fn census(block: &MirBlock, read: &mut HashSet<VarId>) {
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::DefVar { .. }
                 | MirInstr::DeclareVar { .. }
                 | MirInstr::DropVar { .. }
@@ -574,7 +574,7 @@ fn erase_store_only_allocations(function: &mut MirFunction, erased: &mut HashSet
     ) {
         for instruction in &block.instrs {
             operands.clear();
-            match instruction {
+            match &**instruction {
                 MirInstr::StackAllocation { dest, .. } => {
                     allocations.insert(dest.0);
                 }
@@ -596,7 +596,7 @@ fn erase_store_only_allocations(function: &mut MirFunction, erased: &mut HashSet
     }
     fn erase(block: &mut MirBlock, dead: &BTreeSet<u32>) {
         crate::mir::erase_lifetime_markers(block, &|value| dead.contains(&value.0));
-        block.instrs.retain(|instruction| match instruction {
+        block.instrs.retain(|instruction| match &**instruction {
             MirInstr::StackAllocation { dest, .. } => !dead.contains(&dest.0),
             MirInstr::PopStore { pointer, .. } => !dead.contains(&pointer.0),
             _ => true,
@@ -851,7 +851,7 @@ fn calls_with_removed<'a>(
     removed: &dyn Fn(&str) -> Option<&'a [ParamId]>,
 ) -> bool {
     block.instrs.iter().any(|instruction| {
-        let target = match instruction {
+        let target = match &**instruction {
             MirInstr::Call { func, .. } => Some(func.0.as_str()),
             MirInstr::MethodCall { resolved, .. } => resolved.as_deref(),
             _ => instruction_subscript_call(instruction).map(|call| call.target.as_str()),
@@ -882,7 +882,7 @@ fn drop_removed_arguments<'a>(
             discounted.insert(target);
             continue;
         }
-        let (target, decls, param_arg_regs, instantiated_args) = match instruction {
+        let (target, decls, param_arg_regs, instantiated_args) = match &mut **instruction {
             MirInstr::Call {
                 func,
                 param_arg_regs,
@@ -1310,7 +1310,7 @@ fn allocation_reads(
             dest,
             name: Some(name),
             ..
-        } = instruction
+        } = &**instruction
             && names.contains(name.as_str())
         {
             allocations.insert(dest.0, name.clone());
@@ -2707,7 +2707,10 @@ mod tests {
                     })
                     .collect(),
             ),
-            body: MirBlock { instrs, term },
+            body: MirBlock {
+                instrs: crate::mir::unlocated(instrs),
+                term,
+            },
             ..MirFunction::default()
         }
     }

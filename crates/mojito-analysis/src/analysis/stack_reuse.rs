@@ -57,8 +57,8 @@ use crate::analysis::canonicalize::definition_counts;
 use crate::analysis::pointer_uses::{Census, PointerUse};
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, erase_lifetime_markers,
-    instruction_regions, instruction_regions_mut,
+    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, OpBuilder, Reg,
+    erase_lifetime_markers, instruction_regions, instruction_regions_mut,
 };
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::PopOp;
@@ -349,10 +349,10 @@ impl Layout {
         for instruction in &block.instrs {
             let id = self.next;
             self.next += 1;
-            if let MirInstr::StackAllocation { dest, .. } = instruction {
+            if let MirInstr::StackAllocation { dest, .. } = &**instruction {
                 self.allocations.push((dest.0, Allocation { id, region }));
             } else if let Some((dest, base)) = view(instruction) {
-                self.views.insert(dest.0, (base, instruction.clone()));
+                self.views.insert(dest.0, (base, instruction.instr.clone()));
             }
             for held in instruction_regions(instruction) {
                 self.region(held, Some((region, id)));
@@ -505,7 +505,7 @@ impl Scan<'_> {
         for instruction in &block.instrs {
             let id = self.next;
             self.next += 1;
-            match instruction {
+            match &**instruction {
                 MirInstr::PopLoad { dest, pointer } => self.load((id, region), *dest, *pointer),
                 MirInstr::PopStore { value, pointer } => self.store(*value, *pointer),
                 MirInstr::StackAllocLifetimeEnd { values } => {
@@ -637,8 +637,9 @@ struct Rewrite<'a> {
 
 impl Rewrite<'_> {
     fn block(&mut self, block: &mut MirBlock) {
-        let mut out = Vec::with_capacity(block.instrs.len());
+        let mut out = OpBuilder::with_capacity(block.instrs.len());
         for mut instruction in std::mem::take(&mut block.instrs) {
+            out.at(&instruction);
             let id = self.next;
             self.next += 1;
             if self.erases(&instruction) {
@@ -649,16 +650,16 @@ impl Rewrite<'_> {
                 continue;
             }
             if let Some(&reuse) = self.outcome.reuses.get(&id)
-                && let MirInstr::PopLoad { pointer, .. } = &mut instruction
+                && let MirInstr::PopLoad { pointer, .. } = &mut *instruction
             {
                 *pointer = self.clone_chain(*pointer, reuse, &mut out);
             }
             for region in instruction_regions_mut(&mut instruction) {
                 self.block(region);
             }
-            out.push(instruction);
+            out.push_op(instruction);
         }
-        block.instrs = out;
+        block.instrs = out.finish();
     }
 
     /// Whether `instruction` goes: an elided allocation, a view of one, or
@@ -677,7 +678,7 @@ impl Rewrite<'_> {
 
     /// The pointer into `reuse` that `pointer` addresses in its own
     /// allocation, its view chain cloned onto `reuse` at the end of `out`.
-    fn clone_chain(&mut self, pointer: Reg, reuse: u32, out: &mut Vec<MirInstr>) -> Reg {
+    fn clone_chain(&mut self, pointer: Reg, reuse: u32, out: &mut OpBuilder) -> Reg {
         let Some((base, instruction)) = self.analysis.views.get(&pointer.0).cloned() else {
             return Reg(reuse);
         };
@@ -704,7 +705,7 @@ struct ReadOnly {
 impl ReadOnly {
     fn walk(&mut self, block: &MirBlock, analysis: &Analysis) {
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::Const {
                     dest,
                     k: k @ Const::Value(CtValue::PopArray { .. }),
@@ -778,10 +779,10 @@ fn supported_layout(ty: &Ty, declarations: &MirDeclarations) -> Option<(u64, u64
 fn promote(block: &mut MirBlock, promoted: &HashMap<u32, Const>) {
     erase_lifetime_markers(block, &|value| promoted.contains_key(&value.0));
     block.instrs.retain_mut(|instruction| {
-        match instruction {
+        match &mut **instruction {
             MirInstr::StackAllocation { dest, .. } => {
                 if let Some(value) = promoted.get(&dest.0) {
-                    *instruction = MirInstr::GlobalConstant {
+                    **instruction = MirInstr::GlobalConstant {
                         dest: *dest,
                         value: value.clone(),
                     };

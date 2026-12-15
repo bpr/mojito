@@ -142,7 +142,7 @@ struct Census {
 impl Census {
     fn walk(&mut self, block: &MirBlock) {
         for instruction in &block.instrs {
-            match instruction {
+            match &**instruction {
                 MirInstr::Loop { label, body, .. } => {
                     let id = self.jumps.len();
                     self.jumps.push(0);
@@ -249,7 +249,7 @@ impl Removal {
             {
                 self.remove_loops(region);
             }
-            match block.instrs[at] {
+            match block.instrs[at].instr {
                 MirInstr::Loop { .. } => {
                     self.next_loop -= 1;
                     self.try_removing_loop(block, at, after_tail..block_end);
@@ -264,7 +264,7 @@ impl Removal {
     /// the numbers of the `try`s after it in the block.
     fn try_removing_loop(&mut self, block: &mut MirBlock, at: usize, tail: Range<usize>) {
         let count = self.census.jumps[self.next_loop];
-        let (single_break, inlined) = match &block.instrs[at] {
+        let (single_break, inlined) = match &*block.instrs[at] {
             MirInstr::Loop { label, body, .. } => (
                 count == 1
                     && matches!(&body.term, MirTerm::Break { label: named, .. }
@@ -283,7 +283,7 @@ impl Removal {
             results,
             mut body,
             ..
-        } = instruction
+        } = instruction.instr
         else {
             block.instrs.insert(at, instruction);
             return;
@@ -322,7 +322,7 @@ impl Removal {
             {
                 self.remove_tries(region, survivors);
             }
-            if matches!(block.instrs[at], MirInstr::Try { .. })
+            if matches!(block.instrs[at].instr, MirInstr::Try { .. })
                 && let Some(id) = survivors.pop()
                 && self.census.elidable[id]
             {
@@ -343,7 +343,7 @@ impl Removal {
             else_args,
             orelse,
             ..
-        } = instruction
+        } = instruction.instr
         else {
             block.instrs.insert(at, instruction);
             return;
@@ -401,7 +401,7 @@ fn propagate_implied_conditions(function: &mut MirFunction) -> usize {
 /// Collect the registers of `block`, at any depth, a `const` defines.
 fn constant_registers(block: &MirBlock, constants: &mut HashSet<u32>) {
     for instruction in &block.instrs {
-        if let MirInstr::Const { dest, .. } = instruction {
+        if let MirInstr::Const { dest, .. } = &**instruction {
             constants.insert(dest.0);
         }
         for region in instruction_regions(instruction) {
@@ -492,7 +492,8 @@ impl Implication<'_> {
                 MirInstr::Const {
                     dest: constant,
                     k: Const::Bool(value),
-                },
+                }
+                .into(),
             );
             self.implied += 1;
         }

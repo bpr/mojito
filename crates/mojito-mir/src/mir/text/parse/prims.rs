@@ -33,34 +33,37 @@ impl Decoder {
             let Some(location) = self.option_value(self.field(fields, "location").ok()) else {
                 continue;
             };
-            let Ok(fields) = self.record(location, "loc") else {
+            let Some((span, origin)) = self.loc(location) else {
                 continue;
             };
-            let Some(file) = self.identity(self.field(fields, "file").ok(), "file") else {
-                continue;
-            };
-            let Some(start) = self.uint(self.field(fields, "start").ok().unwrap_or(location))
-            else {
-                continue;
-            };
-            let Some(end) = self.uint(self.field(fields, "end").ok().unwrap_or(location)) else {
-                continue;
-            };
-            if start > end {
-                self.error(location.span, "source span start exceeds end");
-                continue;
-            }
-            let origin = self
-                .option_identity(self.field(fields, "origin").ok(), "$v")
-                .map(|v| v as u32);
-            let source = self.files.get(&file).cloned().flatten();
-            if !self.files.contains_key(&file) {
-                self.error(location.span, format!("unknown file{file}"));
-                continue;
-            }
-            output.insert(reg as u32, (SourceSpan::new(source, (start, end)), origin));
+            output.insert(reg as u32, (span, origin));
         }
         SpanTable(output)
+    }
+
+    /// A `loc` record: a span of a file of the artifact's table, and the
+    /// variable a register's span originates in.
+    pub(super) fn loc(
+        &mut self,
+        location: &Value,
+    ) -> Option<(SourceSpan, Option<mojito_hir::hir::VarId>)> {
+        let fields = self.record(location, "loc").ok()?;
+        let file = self.identity(self.field(fields, "file").ok(), "file")?;
+        let start = self.uint(self.field(fields, "start").ok().unwrap_or(location))?;
+        let end = self.uint(self.field(fields, "end").ok().unwrap_or(location))?;
+        if start > end {
+            self.error(location.span, "source span start exceeds end");
+            return None;
+        }
+        let origin = self
+            .option_identity(self.field(fields, "origin").ok(), "$v")
+            .map(|v| v as u32);
+        if !self.files.contains_key(&file) {
+            self.error(location.span, format!("unknown file{file}"));
+            return None;
+        }
+        let source = self.files.get(&file).cloned().flatten();
+        Some((SourceSpan::new(source, (start, end)), origin))
     }
 
     /// A `kgen.source_loc`'s call-site chain, each site naming its file by
