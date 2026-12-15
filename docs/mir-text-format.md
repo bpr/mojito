@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.287
+# Mojito Textual MIR Format, Version 1.288
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.287 is implemented end to end for inspection and loading: canonical
+Version 1.288 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.287
+mojito-mir 1.288
 ```
 
-The writer emits 1.287. The reader accepts 1.0 through 1.287; *Schema 1.0*
+The writer emits 1.288. The reader accepts 1.0 through 1.288; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1677,6 +1677,22 @@ accessor once the argument fill has placed its operands
 `kgen.call`s of `__getitem__` and `__setitem__`, its compile-time index an
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
+
+Schema 1.288 adds a `call`'s `result: %rN`, written last and only when
+present: the address of the storage the call passes as its callee's
+`byref_result` argument, upstream's result slot (Signatures.cpp). From
+`lower-memory` on, a direct call of an initializer whose `out self` stays
+in memory passes one: its struct does not declare `RegisterPassable`, or
+it raises (`mir::passes_result_slot`). The call's `dest` is then its
+`None`, the callee's `out self` is bound to the slot, and the caller loads
+the value after the call, past its error region when it raises
+(`mir::pass_result_slots`); after elaboration, a slot whose instance
+returns its result as a value is promoted back, the value stored into it,
+as `LowerArgConventions` rewrites a call site. The verifier refuses a slot
+passed in an unlowered body or to a callee returning its result as a
+value, and a lowered call that passes none where its callee keeps its
+result in memory. An older artifact's calls pass none. The package format
+moves to `mojito-package 357` (R3084).
 
 Schema 1.287 removes a declaration's `kw_variadic_index`: the keyword
 collector binds the slot past the regular arguments and the positional
@@ -3678,7 +3694,7 @@ field (schema 1.282). This table is exhaustive and freezes the variant mapping:
 | `MovePlace` / `LoadPlace` | `place.move` / `place.load` |
 | `UnOp` / `BinOp` | `unary` / `binary` (schema 1.53: both add `raises: option<type>`, the error type of the operator method's call, as a call's `raises`; schema 1.91: `raises` is `option<raises { type, flag, error }>`, as a call's; schema 1.181: `binary` adds an optional `fastmath` constant, a `pop.add`/`sub`/`mul`'s `fastmathFlags`) |
 | `CallParam` | `call.param` (schema 1.277: `dest`, `callee: get_witness { type, trait: "<symbol>", requirement: "<symbol>" }`, `recv` (schema 1.278: `absent` for an initializer's witness, `present(%rN)` otherwise), then a `call.method`'s `raises`, `reference_result`, `result_adapter`, `args`, `recv_writes`, `receiver_convention`, `capture_accesses`, `param_arg_regs`, `param_decls`, `instantiated_args`, `spread`, and `adapter_constructor`) |
-| `Call` / `CallIndirect` / `MethodCall` | `call` / `call.indirect` / `call.method` (schema 1.196: `call` and `call.method` carry an optional `conventions` after their other fields, before `call.method`'s `refined_bound`, the effective convention each source argument is bound by; schema 1.100: `receiver_convention: option<convention>` after `recv_writes`, the callee's receiver convention: a `deinit` one consumes the storage its receiver's `ref.make` addresses, and a register-passable `var` or `deinit` one consumes `recv`; schema 1.98 spelled `deinit_receiver: bool`; schema 1.95: `spread` is the position of the collector operand the call passes, the `tuple.make` it builds or a caller's spread pack; schema 1.71: a `call.method` with a `result_adapter` carries `adapter_constructor: "<symbol>"` after its operands when the adapter's copy of the referent names the `__copyinit__` it runs, as `value.copy` does; schema 1.114: a `call.method` selected through a refined archetype bound carries `refined_bound: [<symbol>, …]` last; schema 1.91: `raises` is `absent` or `present(raises { type, flag: %rN, error: %rM })`, the error type and the instruction's error flag and error, which its error region tests and raises; schema 1.193: `error: $vM`, the error slot the instruction writes when it raises) |
+| `Call` / `CallIndirect` / `MethodCall` | `call` / `call.indirect` / `call.method` (schema 1.196: `call` and `call.method` carry an optional `conventions` after their other fields, before `call.method`'s `refined_bound`, the effective convention each source argument is bound by; schema 1.100: `receiver_convention: option<convention>` after `recv_writes`, the callee's receiver convention: a `deinit` one consumes the storage its receiver's `ref.make` addresses, and a register-passable `var` or `deinit` one consumes `recv`; schema 1.98 spelled `deinit_receiver: bool`; schema 1.95: `spread` is the position of the collector operand the call passes, the `tuple.make` it builds or a caller's spread pack; schema 1.71: a `call.method` with a `result_adapter` carries `adapter_constructor: "<symbol>"` after its operands when the adapter's copy of the referent names the `__copyinit__` it runs, as `value.copy` does; schema 1.114: a `call.method` selected through a refined archetype bound carries `refined_bound: [<symbol>, …]` last; schema 1.288: a `call` carries `result: %rN` last when it passes its callee's result slot; schema 1.91: `raises` is `absent` or `present(raises { type, flag: %rN, error: %rM })`, the error type and the instruction's error flag and error, which its error region tests and raises; schema 1.193: `error: $vM`, the error slot the instruction writes when it raises) |
 | `PointerStorageTake` / `PointerStorageDestroy` | `pointer.take` / `pointer.destroy` — a `pointer.destroy` carries `destructor: "<symbol>"` after `element` when it names the element's `__deinit__`, as `drop.var` does (schema 1.73); `lower-lit`, or the elaborator for a symbolic element, lowers both to a `ref.read` through an untracked `!lit.ref`, so concrete MIR holds none; through schema 1.254 also `UninitStorage` / `UninitStorageTake` / `UninitStorageDestroy`'s `uninit.make` / `uninit.take` / `uninit.destroy` (schema 1.73: an `uninit.destroy` carried `destructor: "<symbol>"` after `element`) |
 | `MarkInitialized` | `ownership.mark_initialized` (schema 1.28: `{ place }`, upstream's `lit.ownership.mark_initialized`; `lower-lit` erases it, so concrete MIR holds none) |
 | `MarkDestroyed` | `ownership.mark_destroyed` (schema 1.30: `{ place }`, upstream's `lit.ownership.mark_destroyed`: the place holds no value from here and no destructor runs on it; `lower-lit` erases it, so concrete MIR holds none) |

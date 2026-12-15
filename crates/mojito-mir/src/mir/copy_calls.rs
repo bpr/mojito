@@ -588,6 +588,7 @@ fn constructor_call(
         receiver: None,
         instantiated_args: argument.struct_arguments,
         spread: None,
+        result: None,
     }
 }
 

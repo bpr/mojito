@@ -633,16 +633,27 @@ impl BodyExport<'_> {
                 };
                 let operands = self.call_operands(call.call_operands(ctx))?;
                 let (dest, raises) = self.call_results(results, operands.error_slot)?;
+                let mut args = self.registers(operands.arguments.into_iter())?;
+                // An initializer's call returning `None` passes its `out
+                // self`'s result slot first, as its `!kgen.func` takes it.
+                let result = (mojito_mir::mir::names_initializer(&callee.symbol)
+                    && self
+                        .reg_types
+                        .get(&dest.0)
+                        .is_some_and(|ty| matches!(ty.kind(), TyKind::None))
+                    && !args.is_empty())
+                .then(|| args.remove(0));
                 MirInstr::Call {
                     dest,
                     func: FuncRef(SymbolRef::new(callee.symbol)),
                     raises,
-                    args: self.registers(operands.arguments.into_iter())?,
+                    args,
                     capture_accesses: Vec::new(),
                     param_arg_regs: self.param_args(&gap.param_args, operands.registers)?,
                     receiver: self.optional_type(&gap.receiver)?,
                     instantiated_args: export_ty_args(ctx, params, &callee.arguments)?,
                     spread: spread_position(&gap.spread),
+                    result,
                 }
             } else if let Some(call) = Operation::get_op::<CallIndirectOp>(op, ctx) {
                 let Some(gap) = call.gap(ctx) else {

@@ -157,6 +157,7 @@ pub fn direct_from_inflated_bound_call(
             .chain(std::mem::take(instantiated_args))
             .collect(),
         spread: spread.take(),
+        result: None,
     };
     Some(bound)
 }

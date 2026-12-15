@@ -475,6 +475,14 @@ lowered concrete MIR and nothing else, which holds no variable slot and no
 place (`verify::verify_lowered`), each parameter an entry register and
 every memory access a `pop.stack_allocation`, a GEP, a `pop.load`, or a
 `pop.store`, as upstream's IR after `LowerLIT`;
+a direct call of an initializer that keeps its result in memory passes
+the address of a caller-allocated result slot, upstream's `byref_result`
+operand (`MirInstr::Call::result`, `mir::passes_result_slot`), and loads
+the value after it (`mir::pass_result_slots`, which `lower-memory`, the
+`lower_copies_and_moves` callers, and the elaborator's emission run, the
+last promoting a slot back where an instance returns the value, as
+`LowerArgConventions` rewrites a call site), so the VM, Pliron, and the
+inliner bind the callee's `out self` to the caller's storage;
 and a parametric instruction, terminator, or constant reaching it is a
 compiler invariant error, since `verify_concrete` rejects each before a
 program runs. Compile-time evaluation runs concrete fragments the elaborator

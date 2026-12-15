@@ -393,5 +393,6 @@ fn initializer_call(
         receiver: None,
         instantiated_args,
         spread: None,
+        result: None,
     }
 }

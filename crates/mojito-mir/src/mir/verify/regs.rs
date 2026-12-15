@@ -226,8 +226,10 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         MirInstr::Call {
             args,
             param_arg_regs,
+            result,
             ..
         } => {
+            out.extend(result);
             out.extend(args.iter().copied());
             out.extend(param_arg_regs.iter().filter_map(|argument| argument.value));
         }

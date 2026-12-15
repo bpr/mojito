@@ -313,6 +313,7 @@ impl FnLowering<'_> {
                 receiver: _,
                 instantiated_args: _,
                 spread: _,
+                result,
             } => {
                 // The callee's compiled signature is authoritative for the
                 // raising ABI.
@@ -322,7 +323,7 @@ impl FnLowering<'_> {
                 // argument slots. A by-address operand is the reference the
                 // call passes.
                 let _ = capture_accesses;
-                self.lower_call(ctx, *dest, &func.0, args)
+                self.lower_call(ctx, *dest, &func.0, args, *result)
             }
             MirInstr::CopyValue {
                 dest,

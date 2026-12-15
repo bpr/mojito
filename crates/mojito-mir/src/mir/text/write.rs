@@ -1214,9 +1214,9 @@ fn instruction_value(instruction: &MirInstr) -> String {
             receiver,
             instantiated_args,
             spread,
-        } => record(
-            tag,
-            &[
+            result,
+        } => {
+            let mut fields = vec![
                 ("dest", reg_value(*dest)),
                 ("func", symbol(&func.0)),
                 ("raises", option(raises.as_ref().map(raises_value))),
@@ -1235,8 +1235,11 @@ fn instruction_value(instruction: &MirInstr) -> String {
                     "spread",
                     option(spread.map(|position| position.to_string())),
                 ),
-            ],
-        ),
+            ];
+            // The result slot's address, omitted while the call passes none.
+            fields.extend(result.map(|slot| ("result", reg_value(slot))));
+            record(tag, &fields)
+        }
         MirInstr::CallIndirect {
             dest,
             callee,

@@ -424,7 +424,7 @@ MIR form.
 | `mojito.try_error_slots` (`mojito_try_error_slots`) | the handler's `__try_error__` declaration | each `lit.try` handler: 791 in 325 | R3148 |
 | `mojito.call` (`mojito_call`) | `kgen.call` of a callee applied to its compile-time arguments, over a `VariadicPack` the call builds | every `call`: 91,055 in 2,094 | `param_args`, `receiver` R3085; each `param_args` entry's dead `value` flag R3100; `spread` R3151 |
 | `mojito.call_indirect` (`mojito_call_indirect`) | `lit.bind_params`, then `kgen.call_indirect` of a `!kgen.func` | every `call.indirect`: 207 in 58, 44 over a `GenericFunc` in 17. `std`: 10 | R3088; `spread` R3151 |
-| `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3084; `refresult`, `recv_writes`, `receiver_convention` R3170; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
+| `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3180; `refresult`, `recv_writes`, `receiver_convention` R3170; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
 | `mojito.const_form` (`mojito_const_form`) | the constant's attribute alone | a `Const` form the value does not say: 6,089 parameters of a constant node in 1,166, 14 function instances with a receiver in 3, 28 string lists read at an `Array` in 13 | R3093; the string lists R900 |
 | `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location; an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092 |
 | `mojito_spliced` | the op's `callsite` location | a `kgen.param_assert` a call graph pass spliced in: 15,427 of 15,501 | R3166 |
@@ -435,8 +435,8 @@ MIR form.
 | A numbered loop label | no label on a source loop | 555 loops, 574 `break`s, 565 `continue`s | R3080 |
 | `lit.error_return` without its flag | `lit.error_return %true` | 666 in 211 | R3081 |
 | A requirement's `lit.fn` without `throws` or `defaultedTraitFn` | both | 6 raising and about 48 defaulted requirements | R3083 |
-| A call one operand short (an `out` result) | a `byref_result` operand | 13,867 calls in 1,544 | R3084 |
-| A callee typed by its declaration | by its instantiation | 55,993 calls in 1,799 unlike it | R3085, after R3084 |
+| A call one operand short (a register-passable initializer's `out self`) | no input: the result returned | 117 calls in 32 | R3178 |
+| A callee typed by its declaration | by its instantiation | 69,757 calls in 1,860 unlike it | R3085, after R3178 |
 | Element types alike once origins erase | identity after `LowerLIT` | 26,041 `pop.store`s and 1,218 `pop.load`s | R3094 |
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
 | Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
@@ -548,8 +548,9 @@ generators hold more (§Module and functions):
   call of a declared method `kgen.call` of its symbol; `kgen.call_param`
   keeps the receiver's write and convention and the requirement's
   `__next__` adapter in `mojito_call_param`; `mojito.call`'s receiver type and
-  spread position; an `out` argument returned as the call's value, where upstream
-  passes its `byref_result` address (R3084); a `kgen.call` callee typed
+  spread position; a register-passable initializer's `out self` kept as
+  its leading input, where upstream returns the value (R3178); a
+  `kgen.call` callee typed
   by its declaration rather than its instantiation (R3085);
   `mojito.call_indirect`'s binding of a generic callable, which upstream
   does with `lit.bind_params` first (R3088); and the `Bool` raise flag
@@ -1469,6 +1470,14 @@ declared method as the `call` of its symbol, the same census counted no
 fixtures) resolve to a trait-dispatch symbol, except 2 that resolve to an
 undeclared one. All 19,251 bodies of the 2,088 counted fixtures
 round-tripped, with 66,954 `call`s.
+
+On 2026-12-14, after R3084 passed a memory-only or raising initializer's
+result slot as its call's `byref_result` operand, all 19,312 bodies of
+the 2,097 counted fixtures round-tripped, with 91,074 `call`s. Against the
+callee's declared signature, 117 `call`s in 32 fixtures were one operand
+short, each a register-passable initializer's (R3178); 69,757 passed
+other operands and 7,680 identical ones, and 10,703 results were unlike
+it (R3085).
 
 `tests/dialect_test.rs` round-trips two fixtures' calls through
 `Compiler`.

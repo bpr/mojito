@@ -1048,8 +1048,9 @@ impl Loader<'_> {
                 func,
                 raises,
                 args,
+                result,
                 ..
-            } => self.decode_call(&func.0, args, *dest, raises.as_ref(), loaded)?,
+            } => self.decode_call(&func.0, args, *result, *dest, raises.as_ref(), loaded)?,
             MirInstr::ExternalCall { dest, symbol, args } => {
                 match (symbol.as_str(), args.as_slice()) {
                     ("mjrt_alloc", [size, align]) => {
@@ -1716,13 +1717,15 @@ impl Loader<'_> {
     }
 
     /// A direct call, each operand bound as the callee binds its
-    /// parameter slot ([`Binding`]): an initializer's `out self` takes no
-    /// operand, and every other slot takes the next, a by-address slot's a
-    /// reference to the caller's storage.
+    /// parameter slot ([`Binding`]): an initializer's `out self` takes the
+    /// call's result slot, or fresh storage when it passes none, and every
+    /// other slot takes the next operand, a by-address slot's a reference
+    /// to the caller's storage.
     fn decode_call(
         &self,
         name: &str,
         args: &[Reg],
+        result: Option<Reg>,
         dest: Reg,
         raises: Option<&Raises>,
         loaded: &LoadedFunction,
@@ -1775,7 +1778,10 @@ impl Loader<'_> {
             .enumerate()
             .map(|(at, binding)| {
                 Ok(match binding {
-                    Binding::Out => Operand::Out,
+                    Binding::Out => match result {
+                        Some(slot_reg) => Operand::Address(slot(slot_reg)?),
+                        None => Operand::Out,
+                    },
                     Binding::Value => {
                         let arg = *args.next().unwrap_or(&dest);
                         let operand = slot(arg)?;

@@ -1360,6 +1360,7 @@ impl<'a> Flatten<'a> {
                         receiver: None,
                         instantiated_args: instantiated_args.clone(),
                         spread: None,
+                        result: None,
                     });
                     dest
                 }
@@ -1431,6 +1432,7 @@ impl<'a> Flatten<'a> {
             receiver: None,
             instantiated_args: materialization.instantiated_args.clone(),
             spread: None,
+            result: None,
         });
         if !materialization.reads || !owns_droppable_storage(&ty) {
             return (dest, None);

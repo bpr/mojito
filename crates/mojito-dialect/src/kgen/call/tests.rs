@@ -248,6 +248,7 @@ fn call(dest: u32, callee: &str, args: &[u32]) -> MirInstr {
         receiver: None,
         instantiated_args: Vec::new(),
         spread: None,
+        result: None,
     }
 }
 

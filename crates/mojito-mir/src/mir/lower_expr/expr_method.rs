@@ -157,6 +157,7 @@ impl<'a> Flatten<'a> {
             instantiated_args,
             spread: Self::spread_position(args)
                 .map(|position| position + usize::from(leading.is_some())),
+            result: None,
         });
         self.emit_nested_closure_argument_keepalives(args, kwargs);
         self.error_region(raises);

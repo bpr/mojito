@@ -146,6 +146,13 @@ impl<'a> Specializer<'a> {
             },
             invariant_errors: self.source.invariant_errors.clone(),
         };
+        // Each call of an instance passes its result slot by the instance's
+        // signature, as upstream's `LowerArgConventions` rewrites a call
+        // by its concrete callee.
+        let mut program = program;
+        for (_, function) in &mut program.functions {
+            mojito_mir::mir::pass_result_slots(function, &program.declarations);
+        }
         // Each instance keeps its runtime structured control flow, as
         // upstream's elaborator emits `hlcf`; the VM runs it, and Pliron
         // lowers it to LLVM blocks.
@@ -348,6 +355,7 @@ impl<'a> Specializer<'a> {
             receiver: None,
             instantiated_args: Vec::new(),
             spread: spread.map(|position| position + usize::from(receiver)),
+            result: None,
         };
         postlude
     }
@@ -2392,6 +2400,7 @@ impl<'a> Specializer<'a> {
         // callee, as the post-elaboration pipeline loads the program's.
         for (_, function) in &mut program.functions {
             mojito_mir::mir::load_register_passable_operands(function, &program.declarations);
+            mojito_mir::mir::pass_result_slots(function, &program.declarations);
         }
         let fragment = ConcreteMir::verified(program).map_err(|findings| {
             self.error(
@@ -3889,6 +3898,7 @@ impl<'a> Specializer<'a> {
                     receiver: static_receiver,
                     instantiated_args,
                     spread,
+                    result,
                     ..
                 } => {
                     // A generic nested body's value is named as its
@@ -3902,17 +3912,19 @@ impl<'a> Specializer<'a> {
                     if !self.functions.contains_key(func.0.as_str()) {
                         continue;
                     }
-                    // A direct constructor call's destination is its
-                    // `out self`, not the declared `None` return — bind
-                    // it as the receiver. A body nested in an initializer
-                    // shares its symbol's prefix but takes no receiver.
-                    // A call of a method passes its receiver as operand
-                    // 0, which binds the owner's parameters as a method
-                    // call's receiver does.
+                    // A direct constructor call's `out self` is its result
+                    // slot, or its destination when it passes none, not
+                    // the declared `None` return — bind it as the
+                    // receiver. A body nested in an initializer shares
+                    // its symbol's prefix but takes no receiver. A call
+                    // of a method passes its receiver as operand 0, which
+                    // binds the owner's parameters as a method call's
+                    // receiver does.
+                    let out = result.unwrap_or(*dest);
                     let receiver = (mojito_symbol::symbol::is_initializer_symbol(&func.0)
                         && !self.is_nested(&func.0)
-                        && function.reg_types.contains_key(&dest.0))
-                    .then_some(*dest)
+                        && function.reg_types.contains_key(&out.0))
+                    .then_some(out)
                     .or_else(|| {
                         self.declarations
                             .get(func.0.as_str())
@@ -3931,7 +3943,7 @@ impl<'a> Specializer<'a> {
                             function,
                             &func.0,
                             receiver,
-                            *dest,
+                            out,
                             param_arg_regs,
                             instantiated_args,
                             Some(
@@ -4207,6 +4219,7 @@ impl<'a> Specializer<'a> {
                             receiver: None,
                             instantiated_args: Vec::new(),
                             spread: spread.take(),
+                            result: None,
                         };
                         continue;
                     }

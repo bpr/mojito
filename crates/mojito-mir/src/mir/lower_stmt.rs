@@ -2558,6 +2558,7 @@ impl<'a> Flatten<'a> {
             receiver: None,
             instantiated_args: parameters.clone(),
             spread: None,
+            result: None,
         });
         dest
     }

@@ -281,8 +281,14 @@ impl Specializer<'_> {
                 .get(target)
                 .and_then(|function| mojito_mir::mir::body_slot_ty(function, 0))
         });
+        // An `out self` passed as a result slot is the slot's element.
         let actual_receiver = receiver
-            .map(|receiver| reg_ty(caller, receiver, owner).map(peel_refs))
+            .map(|receiver| {
+                reg_ty(caller, receiver, owner).map(|ty| match ty.kind() {
+                    TyKind::KgenPointer { element, .. } if receiver == dest => element,
+                    _ => peel_refs(ty),
+                })
+            })
             .transpose()?;
         // A trait member's receiver binds its trait's `_Self`, not an owner
         // instance: the receiver's struct is a conformer, never the member's

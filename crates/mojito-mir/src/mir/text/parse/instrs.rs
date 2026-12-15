@@ -695,6 +695,12 @@ impl Decoder {
                         .field(fields, "spread")
                         .ok()
                         .and_then(|found| self.option_uint(found)),
+                    // Schema 1.288 records the result slot a lowered call passes;
+                    // an older artifact's calls pass none.
+                    result: self
+                        .field(fields, "result")
+                        .ok()
+                        .and_then(|found| self.reg(found)),
                 };
                 // Before schema 1.252 the FFI call was a `call` of the name
                 // `external_call` carrying its callee as the first solved

@@ -3193,8 +3193,12 @@ fn count_call_facts(census: &mut Census, program: &MirProgram) {
                     args,
                     dest,
                     spread,
+                    result,
                     ..
                 } => {
+                    // A result slot is the operand the callee's `out self`
+                    // input takes, first.
+                    let args: Vec<Reg> = result.iter().chain(args).copied().collect();
                     let own = declarations
                         .functions
                         .iter()

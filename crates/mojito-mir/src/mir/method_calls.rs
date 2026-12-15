@@ -317,6 +317,7 @@ fn as_call(
         receiver: None,
         instantiated_args: std::mem::take(instantiated_args),
         spread: spread.map(|position| position + 1),
+        result: None,
     };
     postlude
 }

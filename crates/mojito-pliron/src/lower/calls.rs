@@ -9,13 +9,16 @@ use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
     /// Lower a direct call of a program function: its operands, passed in
-    /// the callee's layout, bind against the compiled signature.
+    /// the callee's layout, bind against the compiled signature, and an
+    /// initializer's `out self` the call's `result` slot, when it passes
+    /// one.
     pub(super) fn lower_call(
         &mut self,
         ctx: &mut Context,
         dest: Reg,
         name: &str,
         args: &[Reg],
+        result: Option<Reg>,
     ) -> Result<(), PlironError> {
         if !self.signatures.contains_key(name) {
             return Err(self.unsupported_reg(format!("call to unknown function `{name}`"), dest));
@@ -32,13 +35,23 @@ impl FnLowering<'_> {
         let owned = self.signatures[name].owned_params.clone();
         let by_reference = self.signatures[name].ref_params.clone();
         // A direct call to a compiled `__init__` (the checker's specialized
-        // constructor symbols and their mono instances) binds its destination
-        // as the `out self` receiver: allocate the result storage and bind
-        // the remaining arguments past the receiver — the struct-name
-        // constructor path's exact contract.
+        // constructor symbols and their mono instances) binds its `out
+        // self` receiver to the result slot the call passes, or else to
+        // result storage it allocates, whose value is the destination, and
+        // binds the remaining arguments past the receiver — the
+        // struct-name constructor path's exact contract.
+        let result_ty = |lowering: &Self| match result {
+            Some(slot) => lowering
+                .func
+                .reg_types
+                .get(&slot.0)
+                .and_then(|ty| ty.kind().address_parts())
+                .map(|(element, _)| element.clone()),
+            None => lowering.func.reg_types.get(&dest.0).cloned(),
+        };
         if mojito_mir::mir::is_initializer(name, self.mir_declarations)
             && !params.is_empty()
-            && let Some(struct_ty) = self.func.reg_types.get(&dest.0).cloned()
+            && let Some(struct_ty) = result_ty(self)
             && (struct_ty.kind().is_non_simd_struct()
                 || struct_ty.is_simd()
                 || matches!(struct_ty.kind(), TyKind::KgenSimd { .. }))
@@ -85,7 +98,10 @@ impl FnLowering<'_> {
                     );
                 }
             };
-            let storage = self.entry_alloca(ctx, layout.size, layout.align);
+            let storage = match result {
+                Some(slot) => self.reg_value(ctx, slot, ScalarTy::PTR)?,
+                None => self.entry_alloca(ctx, layout.size, layout.align),
+            };
             let rest = &params[1..];
             let rest_owned = if owned.len() > 1 { &owned[1..] } else { &[] };
             let rest_by_reference = if by_reference.len() > 1 {
@@ -124,6 +140,12 @@ impl FnLowering<'_> {
                 )?);
             }
             self.emit_bound_call(ctx, dest, name, lowered)?;
+            // A result slot the call passes holds the value, which the
+            // caller loads; the call's own result is its `None`.
+            if result.is_some() {
+                self.erased.insert(dest.0);
+                return Ok(());
+            }
             if let Some(scalar) = scalar {
                 let handle = scalar.handle(ctx);
                 let load = LoadOp::new(ctx, storage, handle);

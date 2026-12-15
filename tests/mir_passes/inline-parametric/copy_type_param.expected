@@ -70,19 +70,23 @@
       },
       fn {
         name: "Counter.copy",
-        registers: 3,
+        registers: 5,
         vars: 0,
         var_names: [],
         params: 1,
         entry_registers: [%r2],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 82, end: 244, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 82, end: 244, origin: absent }) }, reg_loc { reg: %r2, location: absent }],
+        register_types: [reg_type { reg: %r0, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r2, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r3, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r4, type: None }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 82, end: 244, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 82, end: 244, origin: absent }) }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 82, end: 244, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 82, end: 244, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
               pointer.convert { dest: %r0, value: %r2 },
-              call { dest: %r1, func: "Counter.__copyinit__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              pop.stack_allocation { dest: %r3 },
+              pop.stack_alloc.lifetime.start { values: [%r3] },
+              call { dest: %r4, func: "Counter.__copyinit__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r3 },
+              pop.load { dest: %r1, pointer: %r3 },
+              pop.stack_alloc.lifetime.end { values: [%r3] }
             ],
             terminator: return { value: present(%r1) }
           }
@@ -90,24 +94,32 @@
       },
       fn {
         name: main,
-        registers: 19,
+        registers: 23,
         vars: 0,
         var_names: [],
         params: 0,
         var_types: [],
-        register_types: [reg_type { reg: %r3, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r16, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r17, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r18, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }],
-        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 290, end: 299, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 316, end: 317, origin: absent }) }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r18, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }],
+        register_types: [reg_type { reg: %r3, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r4, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r9, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r12, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r13, type: None }, reg_type { reg: %r18, type: ref { referent: struct_type { name: Counter, arguments: [] }, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r19, type: struct_type { name: Counter, arguments: [] } }, reg_type { reg: %r20, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r21, type: kgen_pointer { element: struct_type { name: Counter, arguments: [] } } }, reg_type { reg: %r22, type: None }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 290, end: 299, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 316, end: 317, origin: absent }) }, reg_loc { reg: %r5, location: absent }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: present(loc { file: file0, start: 290, end: 299, origin: absent }) }, reg_loc { reg: %r13, location: present(loc { file: file0, start: 290, end: 299, origin: absent }) }, reg_loc { reg: %r14, location: absent }, reg_loc { reg: %r15, location: absent }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: absent }, reg_loc { reg: %r18, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r19, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r20, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r21, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }, reg_loc { reg: %r22, location: present(loc { file: file0, start: 312, end: 318, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
               pop.stack_allocation { dest: %r9, name: c },
-              call { dest: %r3, func: "Counter.__init__", raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_allocation { dest: %r12 },
+              pop.stack_alloc.lifetime.start { values: [%r12] },
+              call { dest: %r13, func: "Counter.__init__", raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r12 },
+              pop.load { dest: %r3, pointer: %r12 },
+              pop.stack_alloc.lifetime.end { values: [%r12] },
               pop.stack_alloc.lifetime.start { values: [%r9] },
               pop.store { value: %r3, pointer: %r9 },
               pointer.convert { dest: %r4, value: %r9 },
-              pointer.convert { dest: %r18, value: %r4 },
-              pointer.convert { dest: %r16, value: %r18 },
-              call { dest: %r17, func: "Counter.__copyinit__", raises: absent, args: [%r16], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pointer.convert { dest: %r20, value: %r4 },
+              pointer.convert { dest: %r18, value: %r20 },
+              pop.stack_allocation { dest: %r21 },
+              pop.stack_alloc.lifetime.start { values: [%r21] },
+              call { dest: %r22, func: "Counter.__copyinit__", raises: absent, args: [%r18], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r21 },
+              pop.load { dest: %r19, pointer: %r21 },
+              pop.stack_alloc.lifetime.end { values: [%r21] },
               pop.stack_alloc.lifetime.end { values: [%r9] }
             ],
             terminator: return { value: absent }

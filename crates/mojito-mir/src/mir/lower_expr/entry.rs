@@ -416,6 +416,7 @@ impl<'a> Flatten<'a> {
             receiver: None,
             instantiated_args: conversion.instantiated_args.clone(),
             spread: None,
+            result: None,
         });
         self.record_call(dest, Some(conversion.constructor.clone()), 0);
         if let Some(source_place) = source_place {
@@ -683,6 +684,7 @@ impl<'a> Flatten<'a> {
             receiver: None,
             instantiated_args,
             spread: None,
+            result: None,
         });
         nominal
     }

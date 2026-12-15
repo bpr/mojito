@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3178**.
+Next free ID: **R3181**.
 
 ## Ordered Work
 
@@ -13065,8 +13065,10 @@ follow-ups the landed producer stages filed come last.
     (`def f(mut a: List[Int], ref [a] b: Int)`) names that argument's
     implicit origin upstream. The check refuses it
     (`ref_argument_types`, `docs/non-goals.md`), which this lifts.
-  - Probe: `var`, `deinit`, and `out` stay by value until R3084 and R3174
-    type them `owned_in_mem`, `deinit_mem`, and `byref_result`.
+  - Probe: `var`, `deinit`, and `out` stay by value until R3174 types
+    them `owned_in_mem`, `deinit_mem`, and `byref_result`; a memory-only
+    initializer's result slot is a `!kgen.pointer` (R3084), and R3178 and
+    R3179 make `out` a result.
   - Probe: a storage-less nested function's leading capture argument is
     typed `!lit.ref<T, untracked>`, since the declaration has no binder for
     the enclosing place it names.
@@ -13388,29 +13390,70 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3084 A call returns its callee's `out` argument as a value, where
-  upstream passes the result slot's address**
+- [ ] **R3178 An initializer's `out self` is its leading argument, where
+  upstream's `out` argument is its result**
 
-  Upstream's `out` argument is a `byref_result` input, so its call passes
-  the address it initializes. MIR's call has no operand for it and
-  defines the value as its result, so a `kgen.call` is one operand short
-  of its callee's `!kgen.func`.
-  - Probe: 13,519 `call`s in 1,555 fixtures are one operand short of
-    their callee's inputs, nearly all initializers' `out self`
-    (`dialect_census --calls`).
-  - Lever: allocate the result slot at the call site, pass its address as
-    the `byref_result` operand, and read the value from it, as upstream's
-    call emission does.
-  - Probe: upstream's `byref_result` input is typed `!lit.ref<T, mut
-    *[0,k]>` over an implicit origin (R3168), and a raising function's
-    result passes this way too, as a trailing `__result__`
-    (`Signatures.cpp:2741-2790`).
-  - Found while landing R3052 (2026-12-11).
-  - Probe: `mojito.call_param`'s `receiver` flag says whether operand 0
-    is the receiver, since an initializer's witness takes its `out self`
-    as the result (`docs/notes/hlcf-dialect.md` §Gaps).
-  - Depends on R3147: the `byref_result` input is a signature fact, held
-    once.
+  Upstream's `out` argument is the function's result: returned as a
+  value when its type is register-passable and the function does not
+  raise, and otherwise a trailing `byref_result` input after `__error__`
+  (`Signatures.cpp:2685-2800`). MIR binds an initializer's `out self` as
+  its receiver, slot 0, so every initializer's `!kgen.func` leads with an
+  input upstream places last or does not have.
+  - Probe: a call of a register-passable initializer that survives
+    inlining (a `@no_inline` `R.__init__` of a `TrivialRegisterPassable`
+    struct) passes no result slot and returns the value, so its
+    `kgen.call` stays one operand short of its declaration: 117 `call`s in
+    32 fixtures (`dialect_census --calls`, 2026-12-14).
+  - Probe: a memory-only initializer's result slot is operand 0 of its
+    call (R3084), where upstream's is the last.
+  - Probe: `MirFunctionDeclaration::has_receiver` with
+    `receiver_convention: Out`, `ParameterBinding::Out`, and the VM's
+    `Operand::Out` are what the receiver form keeps.
+  - Lever: make `out` a result of the declaration: the result type when
+    register-passable, else a trailing `byref_result` input that
+    `mir::passes_result_slot` reads.
+  - Found landing R3084 (2026-12-14).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3179 A function's memory-only result returns as a value, where
+  upstream passes a result slot**
+
+  Upstream passes a memory-only result, and any raising function's
+  result, through a trailing `byref_result` input named `__result__` or
+  by the `out` argument (`Signatures.cpp:2741-2790`). MIR's `-> String`,
+  a named `out r`, and a raising `-> T` return the value, so only an
+  initializer's call passes a slot (R3084).
+  - Probe: a named `out r` of a function is a body-local slot returned
+    by value, and its declaration has no argument for it.
+  - Lever: widen `mir::passes_result_slot` to these declarations, and
+    have `lower-memory` lower the callee's `return v` into an
+    initialization of its result entry.
+  - Found landing R3084 (2026-12-14).
+  - Depends on R3178: the slot is the trailing input R3178 places.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3180 A witness or indirect call of an initializer returns its
+  result as a value, and the backends invent its storage**
+
+  R3084 passes a result slot on a direct `call` only. Every other way to
+  run an initializer still binds `out self` to storage the VM or Pliron
+  allocates itself, where upstream's call passes the caller's slot.
+  - Probe: `call.param` of an `__init__` witness (a type parameter's
+    construction, `T(...)`), with `mojito.call_param`'s `receiver` flag
+    saying whether operand 0 is the receiver
+    (`docs/notes/hlcf-dialect.md` §Gaps).
+  - Probe: `call.indirect` of an initializer value.
+  - Probe: `value.copy` and `variant.make` naming a constructor (the VM's
+    `constructor_call`, `crates/mojito-vm/src/machine/load.rs`), and
+    Pliron's converting-constructor default argument (`entry_alloca` in
+    `crates/mojito-pliron/src/lower/calls.rs`).
+  - Probe: compile-time evaluation refuses an argument bound to an
+    `out self` (`crates/mojito-vm/src/machine/comptime.rs`).
+  - Lever: give `call.param` and `call.indirect` the `result` operand,
+    and pass it from `mir::pass_result_slots` as a direct call's.
+  - Found landing R3084 (2026-12-14).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3085 A `kgen.call`'s operands are not checked against its callee's
@@ -13421,9 +13464,10 @@ follow-ups the landed producer stages filed come last.
   its callee by the declared generator, over unbound binders, so the
   dialect cannot compare by identity and leaves operand binding to
   `mir::verify`.
-  - Probe: 12,881 `call`s in 1,524 fixtures pass operands unlike their
-    callee's declared inputs, and 1,378 in 422 define a result unlike its
-    declared result; 5,179 match (`dialect_census --calls`).
+  - Probe: 69,757 `call`s in 1,860 fixtures pass operands unlike their
+    callee's declared inputs, and 10,703 in 1,433 define a result unlike
+    its declared result; 7,680 match (`dialect_census --calls`,
+    2026-12-14).
   - Lever: type `FuncSymbolAttr` by the generator applied to the call's
     compile-time arguments, then compare operands and results by identity
     in `CallOp`'s verifier (`crates/mojito-dialect/src/kgen/call.rs`).
@@ -13432,7 +13476,8 @@ follow-ups the landed producer stages filed come last.
     the declaration it binds) and `receiver` (the spelled receiver of a
     static call on a generic struct) are what such a typed callee holds
     (`docs/notes/hlcf-dialect.md` §Gaps).
-  - Depends on R3084.
+  - Depends on R3178: a register-passable initializer's call is one
+    operand short until then.
   - Model: Opus, Not Planned.
 
 - [ ] **R3088 An indirect call binds a generic callable's parameters

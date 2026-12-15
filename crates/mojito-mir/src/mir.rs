@@ -68,11 +68,11 @@ pub use call_addresses::{
     BoundOperand, ByAddressOperand, CallByAddress, MEM_TO_REG_SIZE_LIMIT, ParameterBinding,
     address_parameters, addressed_operand, addressed_receiver, addressed_registers,
     by_address_parameter, by_address_receiver, call_by_address_operands, call_operand_parameters,
-    is_initializer, load_register_passable_operands, method_operand_parameters, owned_in_memory,
-    owned_operands, parameter_bindings, passes_receiver, read_addressed_operands,
-    receiver_value_ty, requirement_by_address_parameter, requirement_by_address_receiver,
-    requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
-    store_owned_in_memory_operands, subscript_operand_parameters,
+    is_initializer, load_register_passable_operands, method_operand_parameters, names_initializer,
+    owned_in_memory, owned_operands, parameter_bindings, passes_receiver, passes_result_slot,
+    read_addressed_operands, receiver_value_ty, requirement_by_address_parameter,
+    requirement_by_address_receiver, requirement_operand_parameters, signature_by_address_operands,
+    signature_operand_parameters, store_owned_in_memory_operands, subscript_operand_parameters,
     subscript_requirement_operand_parameters,
 };
 mod call_operands;
@@ -119,7 +119,7 @@ mod lower_expr;
 mod lower_memory;
 pub use lower_memory::{
     lower_functions_memory, lower_memory, lower_parametric_function_memory,
-    lower_parametric_functions_memory, spill_to_allocation,
+    lower_parametric_functions_memory, pass_result_slots, spill_to_allocation,
 };
 mod lower_stmt;
 mod method_calls;
@@ -822,6 +822,21 @@ impl MirDeclarations {
             }
             _ => false,
         }
+    }
+
+    /// Whether the struct `name` declares itself register-passable for
+    /// every instance: a `RegisterPassable` or `TrivialRegisterPassable`
+    /// conformance, direct or through a refining trait, under no
+    /// condition. It is upstream's `getRegisterPassability` of the struct's
+    /// own `Self`, which judges a conditional conformance by its generic
+    /// default, `MemoryOnly`.
+    pub fn declares_register_passable(&self, name: &str) -> bool {
+        self.structure(name).is_some_and(|declaration| {
+            declaration.declared.iter().any(|row| {
+                self.refines_register_passable(&row.trait_name)
+                    && matches!(row.conditions.as_slice(), [GenericConstraint::Bool(true)])
+            })
+        })
     }
 
     /// Whether `ty` conforms to `trait_name` where the trait is one
@@ -4658,6 +4673,7 @@ impl<'a> Flatten<'a> {
             receiver: None,
             instantiated_args: conversion.instantiated_args,
             spread: None,
+            result: None,
         });
         self.record_call(error, Some(SymbolRef::new(conversion.constructor)), 0);
         error

@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call of an initializer returned its `out self` as a value, with each
+  backend and the inliner inventing the storage it initializes, so its
+  `kgen.call` was one operand short of its callee. From `lower-memory`
+  on, a direct call of an initializer whose struct is memory-only, or
+  that raises, now passes the address of a caller-allocated result slot,
+  as upstream's call passes its `byref_result` argument, and loads the
+  value after it; after elaboration a slot whose instance returns by
+  value is promoted back, as `LowerArgConventions` does. MIR text 1.288
+  adds the call's `result`. The register-passable initializers' leading
+  `out self` (R3178), other memory-only results (R3179), and witness and
+  indirect calls (R3180) are filed (R3084).
 - A call passing both a `*args` pack and an owned `var **kwargs`
   dictionary failed natively ("consuming argument passed by reference"):
   the native binder passed each collector by value, though the callee

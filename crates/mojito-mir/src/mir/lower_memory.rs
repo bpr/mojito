@@ -35,7 +35,7 @@ use crate::mir::{
     ConcreteMir, Const, ErrorSlot, FuncRef, LoweredMir, MirBlock, MirDeclarations, MirFunction,
     MirInstr, MirLoc, MirOp, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg,
     Signature, UseMode, instruction_regions, instruction_regions_mut, instruction_slots,
-    operand_addresses, parameter_bindings, place_holds_reference,
+    operand_addresses, parameter_bindings, passes_result_slot, place_holds_reference,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::mlir::PopOp;
@@ -83,7 +83,8 @@ pub fn lower_functions_memory(
                 return Some(at);
             }
             let own = bindings.get(name.as_str()).map_or(&[][..], Vec::as_slice);
-            rebind_entry_registers(function, declarations.signature(name), own).then_some(at)
+            let rebound = rebind_entry_registers(function, declarations.signature(name), own);
+            (pass_result_slots(function, declarations) || rebound).then_some(at)
         })
         .collect()
 }
@@ -136,6 +137,191 @@ pub fn lower_parametric_function_memory(
     let [(_, body)] = functions;
     *function = body;
     lowered
+}
+
+/// Give each call of `function`, a lowered body, the result slot its
+/// callee takes ([`passes_result_slot`]); returns whether any call changed.
+///
+/// It is upstream's call emission of a `byref_result` input: the caller
+/// allocates the slot, passes its address, and loads the initialized
+/// value after the call, on its normal path alone, past the region that
+/// decides a raising call's flag. The call's own result is then its
+/// `None`. A call passing a slot to a callee that returns the value, an
+/// instance its concrete type makes register-passable, stores the value
+/// into the slot instead, as `LowerArgConventions` rewrites a call site.
+/// A body still in slot form passes none.
+pub fn pass_result_slots(function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
+    if !function.is_lowered() {
+        return false;
+    }
+    let mut slots = ResultSlots {
+        declarations,
+        reg_types: &mut function.reg_types,
+        spans: &mut function.spans,
+        n_regs: &mut function.n_regs,
+        changed: false,
+    };
+    slots.block(&mut function.body);
+    slots.changed
+}
+
+/// [`pass_result_slots`]' walk.
+struct ResultSlots<'a> {
+    declarations: &'a MirDeclarations,
+    reg_types: &'a mut HashMap<u32, Ty>,
+    spans: &'a mut crate::mir::SpanTable,
+    n_regs: &'a mut u32,
+    changed: bool,
+}
+
+impl ResultSlots<'_> {
+    fn block(&mut self, block: &mut MirBlock) {
+        let mut at = 0;
+        while at < block.instrs.len() {
+            for region in instruction_regions_mut(&mut block.instrs[at].instr) {
+                self.block(region);
+            }
+            at = self.call(block, at).unwrap_or(at) + 1;
+        }
+    }
+
+    /// Rewrite the call at `at` of `block` when it passes a result slot
+    /// where its callee keeps its result in memory or the other way round;
+    /// returns the index of the last op the rewrite placed before the ops
+    /// that follow the call.
+    fn call(&mut self, block: &mut MirBlock, at: usize) -> Option<usize> {
+        let MirInstr::Call { func, result, .. } = &block.instrs[at].instr else {
+            return None;
+        };
+        let passes = self
+            .declarations
+            .function(&func.0)
+            .is_some_and(|declaration| passes_result_slot(declaration, self.declarations));
+        match (passes, *result) {
+            (true, None) => self.pass_slot(block, at),
+            (false, Some(slot)) => self.return_value(block, at, slot),
+            _ => None,
+        }
+    }
+
+    /// The call at `at` passing a fresh result slot, its value loaded
+    /// after it.
+    fn pass_slot(&mut self, block: &mut MirBlock, at: usize) -> Option<usize> {
+        let MirInstr::Call {
+            dest,
+            raises,
+            result,
+            ..
+        } = &mut block.instrs[at].instr
+        else {
+            return None;
+        };
+        let value = *dest;
+        let ty = self.reg_types.get(&value.0).cloned()?;
+        if ty.kind().is_none_or_none_type() {
+            return None;
+        }
+        let span = self.spans.0.get(&value.0).cloned();
+        let mut fresh = |ty: Ty| {
+            let reg = Reg(*self.n_regs);
+            *self.n_regs += 1;
+            self.reg_types.insert(reg.0, ty);
+            if let Some(span) = &span {
+                self.spans.0.insert(reg.0, span.clone());
+            }
+            reg
+        };
+        let slot = fresh(kgen_pointer(ty));
+        let none = fresh(Ty::none());
+        *dest = none;
+        *result = Some(slot);
+        let flag = raises.as_ref().map(|raises| raises.flag);
+        let loc = block.instrs[at].loc.clone();
+        let located = |instr| MirOp::located(instr, loc.as_ref());
+        block.instrs.splice(
+            at..at,
+            [
+                located(MirInstr::StackAllocation {
+                    dest: slot,
+                    name: None,
+                }),
+                located(MirInstr::StackAllocLifetimeStart { values: vec![slot] }),
+            ],
+        );
+        let call = at + 2;
+        let decided = flag
+            .and_then(|flag| {
+                block.instrs[call + 1..]
+                    .iter()
+                    .position(|op| matches!(&op.instr, MirInstr::If { cond, .. } if *cond == flag))
+            })
+            .map_or(call, |offset| call + 1 + offset);
+        let resumed = decided + 1;
+        block.instrs.splice(
+            resumed..resumed,
+            [
+                located(MirInstr::PopLoad {
+                    dest: value,
+                    pointer: slot,
+                }),
+                located(MirInstr::StackAllocLifetimeEnd { values: vec![slot] }),
+            ],
+        );
+        self.changed = true;
+        Some(if decided == call { call + 2 } else { call })
+    }
+
+    /// The call at `at`, which passes `slot` to a callee returning its
+    /// result as a value, defining the value and storing it into `slot`,
+    /// as upstream's `LowerArgConventions` promotes a result slot an
+    /// instance makes register-passable.
+    fn return_value(&mut self, block: &mut MirBlock, at: usize, slot: Reg) -> Option<usize> {
+        let element = self
+            .reg_types
+            .get(&slot.0)
+            .and_then(|ty| ty.kind().address_parts())
+            .map(|(element, _)| element.clone())?;
+        let MirInstr::Call {
+            dest,
+            raises,
+            result,
+            ..
+        } = &mut block.instrs[at].instr
+        else {
+            return None;
+        };
+        let none = *dest;
+        let value = Reg(*self.n_regs);
+        *self.n_regs += 1;
+        self.reg_types.remove(&none.0);
+        self.reg_types.insert(value.0, element);
+        if let Some(span) = self.spans.0.remove(&none.0) {
+            self.spans.0.insert(value.0, span);
+        }
+        *dest = value;
+        *result = None;
+        let flag = raises.as_ref().map(|raises| raises.flag);
+        let decided = flag
+            .and_then(|flag| {
+                block.instrs[at + 1..]
+                    .iter()
+                    .position(|op| matches!(&op.instr, MirInstr::If { cond, .. } if *cond == flag))
+            })
+            .map_or(at, |offset| at + 1 + offset);
+        let loc = block.instrs[at].loc.clone();
+        block.instrs.insert(
+            decided + 1,
+            MirOp::located(
+                MirInstr::PopStore {
+                    value,
+                    pointer: slot,
+                },
+                loc.as_ref(),
+            ),
+        );
+        self.changed = true;
+        Some(if decided == at { at + 1 } else { at })
+    }
 }
 
 /// The lowered ops that spill `value`, of type `ty`, to fresh storage of
@@ -311,6 +497,7 @@ fn lower_function(
     for (_, origin) in function.spans.0.values_mut() {
         *origin = None;
     }
+    pass_result_slots(function, declarations);
 }
 
 /// The lowering of one function.
@@ -780,6 +967,7 @@ impl Lowering<'_> {
                 receiver: None,
                 instantiated_args: Vec::new(),
                 spread: None,
+                result: None,
             });
             return Ok(());
         }

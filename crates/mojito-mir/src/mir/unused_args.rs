@@ -1205,6 +1205,7 @@ impl Retarget<'_> {
                     receiver: Some(ty),
                     instantiated_args: std::mem::take(instantiated_args),
                     spread: *spread,
+                    result: None,
                 };
                 true
             }
@@ -1587,6 +1588,7 @@ mod tests {
                         receiver: None,
                         instantiated_args: Vec::new(),
                         spread: None,
+                        result: None,
                     }
                     .into(),
                 ],

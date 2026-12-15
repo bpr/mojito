@@ -76,7 +76,7 @@ use mojito_mir::mir::{
     ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, forward_trivial_lifecycles,
     instruction_regions, instruction_regions_mut, lower_copies_and_moves, lower_drops,
     lower_functions_memory, lower_parametric_function_memory, lower_parametric_functions_memory,
-    lower_pointer_consumes, lower_scalar_truth, retire_unnamed_registers,
+    lower_pointer_consumes, lower_scalar_truth, pass_result_slots, retire_unnamed_registers,
 };
 
 /// The pass, under upstream's name: [`lower_lit`] over a program's bodies.
@@ -237,6 +237,7 @@ fn forward_trivial_copies_and_moves(
 ) -> bool {
     let named = named_lifecycle_sites(&function.body);
     lower_copies_and_moves(function, &|name| declarations.function(name), true);
+    pass_result_slots(function, declarations);
     let called = named != named_lifecycle_sites(&function.body);
     forward_trivial_lifecycles(function, declarations) > 0 || called
 }

@@ -26,20 +26,24 @@
       },
       fn {
         name: make,
-        registers: 4,
+        registers: 6,
         vars: 0,
         var_names: [],
         params: 0,
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(4))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: Res, arguments: [] } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 277, end: 278, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 277, end: 278, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 273, end: 279, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 277, end: 278, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: struct_type { name: IntLiteral, arguments: [value_arg(ct_pop_int_literal(4))] } }, reg_type { reg: %r1, type: Int }, reg_type { reg: %r2, type: struct_type { name: Res, arguments: [] } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r4, type: kgen_pointer { element: struct_type { name: Res, arguments: [] } } }, reg_type { reg: %r5, type: None }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 277, end: 278, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 277, end: 278, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 273, end: 279, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 277, end: 278, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 273, end: 279, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 273, end: 279, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
               const { dest: %r0, value: int_literal(4) },
               literal.materialize { dest: %r3, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r3] },
-              call { dest: %r2, func: "Res.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              pop.stack_allocation { dest: %r4 },
+              pop.stack_alloc.lifetime.start { values: [%r4] },
+              call { dest: %r5, func: "Res.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r4 },
+              pop.load { dest: %r2, pointer: %r4 },
+              pop.stack_alloc.lifetime.end { values: [%r4] }
             ],
             terminator: return { value: present(%r2) }
           }

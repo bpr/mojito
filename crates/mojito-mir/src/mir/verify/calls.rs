@@ -59,9 +59,11 @@ pub(super) fn verify_call_instruction(
             instantiated_args,
             receiver,
             spread,
+            result,
             ..
         } => {
             let declaration = declared(cx.declarations, callee);
+            verify_result_slot(cx, callee, declaration, *dest, *result, errors);
             // Every construction names the `__init__` its check selected,
             // as upstream's call names the constructor's symbol.
             if declaration.is_none() && cx.declarations.structure(callee).is_some() {
@@ -1749,6 +1751,56 @@ fn verify_in_place_binding(
             "MIR function '{name}': in-place binding of r{} does not follow the call producing it",
             src.0
         ));
+    }
+}
+
+/// A call passes the address of its result's storage exactly when its
+/// callee keeps the result in memory ([`crate::mir::passes_result_slot`])
+/// and the body is lowered, as upstream's call passes a `byref_result`
+/// operand: a `!kgen.pointer` to the value, the call's own result then
+/// its `None`. A body before `lower-memory` passes none.
+fn verify_result_slot(
+    cx: &InstrCx<'_>,
+    callee: &str,
+    declaration: Option<&crate::mir::MirFunctionDeclaration>,
+    dest: Reg,
+    result: Option<Reg>,
+    errors: &mut Vec<String>,
+) {
+    let prefix = cx.prefix;
+    let passes = declaration
+        .is_some_and(|declaration| crate::mir::passes_result_slot(declaration, cx.declarations));
+    let lowered = cx.function.is_lowered_only();
+    match result {
+        Some(_) if !passes => errors.push(format!(
+            "{prefix}: call of '{callee}' passes a result slot to a callee returning its result as a value"
+        )),
+        Some(_) if !lowered => errors.push(format!(
+            "{prefix}: call of '{callee}' passes a result slot in a body `lower-memory` has not lowered"
+        )),
+        Some(slot) => {
+            if !cx
+                .reg_ty(slot)
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::KgenPointer { .. }))
+            {
+                errors.push(format!(
+                    "{prefix}: call of '{callee}' passes r{} as its result slot, which is no `!kgen.pointer`",
+                    slot.0
+                ));
+            }
+            if !cx.reg_ty(dest).is_none_or(|ty| ty.kind().is_none_or_none_type()) {
+                errors.push(format!(
+                    "{prefix}: call of '{callee}' passing a result slot defines r{} as more than its `None`",
+                    dest.0
+                ));
+            }
+        }
+        None if passes && lowered && !cx.reg_ty(dest).is_none_or(|ty| ty.kind().is_none_or_none_type()) => {
+            errors.push(format!(
+                "{prefix}: call of '{callee}' passes no result slot, where its callee keeps its result in memory"
+            ));
+        }
+        None => {}
     }
 }
 

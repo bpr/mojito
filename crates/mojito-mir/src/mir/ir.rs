@@ -707,6 +707,7 @@ pub fn receiverless_subscript_call(
         receiver: None,
         instantiated_args: call.instantiated_args,
         spread,
+        result: None,
     };
     true
 }
@@ -940,10 +941,12 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             raises,
             args,
             param_arg_regs,
+            result,
             ..
         } => {
             out.push(dest);
             raise_edge_regs_mut(raises, &mut out);
+            out.extend(result.iter_mut());
             out.extend(args.iter_mut());
             param_arg_regs_mut(param_arg_regs, &mut out);
         }
@@ -2607,6 +2610,15 @@ pub enum MirInstr {
         /// that operand and builds the call's pack of them; a call of the
         /// builtin `print` takes the elements as its arguments instead.
         spread: Option<usize>,
+        /// The `byref_result` operand: the address of the storage the
+        /// callee's `out self` initializes, which the caller allocates and
+        /// loads the value from after the call, as upstream's call passes
+        /// a result its callee keeps in memory
+        /// ([`crate::mir::passes_result_slot`]). `dest` is then the call's
+        /// `None`. A lowered body passes it to every callee that keeps its
+        /// result in memory; any other body passes none, its call
+        /// defining the value as `dest`.
+        result: Option<Reg>,
     },
     /// A call through a runtime function value. Callable parameters use this
     /// instruction instead of treating the parameter name as a global symbol.

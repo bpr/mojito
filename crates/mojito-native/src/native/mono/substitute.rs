@@ -1563,6 +1563,7 @@ fn array_literal_construction(
             receiver: None,
             instantiated_args: Vec::new(),
             spread: None,
+            result: None,
         },
         MirInstr::Const {
             dest: length_reg,
@@ -1590,6 +1591,7 @@ fn array_literal_construction(
             receiver: None,
             instantiated_args: Vec::new(),
             spread: Some(0),
+            result: None,
         },
     ]);
     instrs

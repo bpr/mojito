@@ -1246,6 +1246,7 @@ fn direct_call(
         receiver: None,
         instantiated_args: Vec::new(),
         spread: None,
+        result: None,
     };
     addresses
 }

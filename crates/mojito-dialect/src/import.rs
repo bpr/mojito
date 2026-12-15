@@ -1747,6 +1747,7 @@ fn import_call(
             receiver,
             instantiated_args,
             spread,
+            result,
         } => {
             body.refuse_captures(capture_accesses)?;
             let callee = FuncSymbolAttr {
@@ -1760,8 +1761,14 @@ fn import_call(
                 spread: import_spread(*spread)?,
                 param_args,
             };
-            let (operands, types, results) =
-                body.call_values(ctx, &[], args, raises.as_ref(), &registers, Some(*dest))?;
+            let (operands, types, results) = body.call_values(
+                ctx,
+                result.as_slice(),
+                args,
+                raises.as_ref(),
+                &registers,
+                Some(*dest),
+            )?;
             let op = CallOp::new(ctx, callee, gap, operands, types).get_operation();
             (op, results)
         }

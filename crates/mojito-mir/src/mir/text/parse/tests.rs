@@ -1384,6 +1384,7 @@ fn instruction_families_reprint_byte_identically() {
             receiver: None,
             instantiated_args: Vec::new(),
             spread: Some(1),
+            result: None,
         },
         MirInstr::CallIndirect {
             dest: Reg(11),
@@ -3073,6 +3074,7 @@ fn binder_operands_read_from_older_artifacts() {
         receiver: None,
         instantiated_args: Vec::new(),
         spread: None,
+        result: None,
     }];
     let program = program_with(vec![(
         "main".into(),
@@ -4350,6 +4352,7 @@ fn value_argument_expressions_round_trip_and_read_from_older_artifacts() {
                     receiver: None,
                     instantiated_args: Vec::new(),
                     spread: None,
+                    result: None,
                 }],
             ),
         )])
@@ -4395,6 +4398,7 @@ fn static_call_receivers_round_trip_and_read_from_older_artifacts() {
                     receiver,
                     instantiated_args: Vec::new(),
                     spread: None,
+                    result: None,
                 }],
             ),
         )])
@@ -6023,6 +6027,7 @@ fn older_raise_edge_writes_a_slot_of_its_own() {
                 receiver: None,
                 instantiated_args: Vec::new(),
                 spread: None,
+                result: None,
             },
             MirInstr::If {
                 results: Vec::new(),
@@ -6113,6 +6118,7 @@ fn older_mut_argument_loads_as_its_address() {
                 receiver: None,
                 instantiated_args: Vec::new(),
                 spread: None,
+                result: None,
             },
         ],
     );
@@ -6279,6 +6285,7 @@ fn a_current_artifact_naming_an_operand_place_is_rejected() {
             receiver: None,
             instantiated_args: Vec::new(),
             spread: None,
+            result: None,
         }],
     );
     let program = program_with(vec![("f".into(), calling)]);
@@ -6379,6 +6386,7 @@ fn older_call_places_pair_with_their_calls_in_every_region() {
                 receiver: None,
                 instantiated_args: Vec::new(),
                 spread: None,
+                result: None,
             },
         ]
     };
@@ -6508,6 +6516,7 @@ fn unpaired_legacy_operand_places_are_rejected() {
             receiver: None,
             instantiated_args: Vec::new(),
             spread: None,
+            result: None,
         }],
     );
     main.n_vars = 1;
@@ -6712,6 +6721,7 @@ fn call_with_conventions_text(minor: Option<u16>) -> String {
                 receiver: None,
                 instantiated_args: Vec::new(),
                 spread: None,
+                result: None,
             }],
         ),
     )]);
@@ -6766,6 +6776,7 @@ fn call_with_kwargs_text(minor: Option<u16>, kwargs: &str) -> String {
                 receiver: None,
                 instantiated_args: Vec::new(),
                 spread: None,
+                result: None,
             }],
         ),
     )]);

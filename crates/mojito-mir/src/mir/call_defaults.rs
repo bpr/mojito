@@ -987,6 +987,7 @@ fn build_keyword_collector(
             declarations,
         ),
         spread: None,
+        result: None,
     });
     let variable = place.root;
     function.n_vars += 1;
@@ -3072,6 +3073,7 @@ fn evaluate_constant(
                 receiver: None,
                 instantiated_args,
                 spread: None,
+                result: None,
             });
             value
         }
@@ -3429,6 +3431,7 @@ mod tests {
                         receiver: None,
                         instantiated_args: Vec::new(),
                         spread: None,
+                        result: None,
                     }
                     .into(),
                 ],

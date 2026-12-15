@@ -832,6 +832,7 @@ mod interior_origin_tests {
             receiver: None,
             instantiated_args: Vec::new(),
             spread: None,
+            result: None,
         };
         let address = MirInstr::MakeRef {
             dest: Reg(2),

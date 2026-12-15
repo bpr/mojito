@@ -248,6 +248,7 @@ fn inline_direct_call(
         receiver,
         instantiated_args,
         spread: _,
+        result,
     } = &*block.instrs[index]
     else {
         return None;
@@ -276,14 +277,29 @@ fn inline_direct_call(
     if !admission.admits(declaration, generator, declarations) {
         return None;
     }
+    // The value an initializer's `out self` initializes: the result slot's
+    // referent when the call passes one, else the call's own value.
+    let result_ty = match result {
+        Some(slot) => function
+            .reg_types
+            .get(&slot.0)
+            .and_then(|ty| ty.kind().address_parts())
+            .map(|(element, _)| element.clone()),
+        None => function.reg_types.get(&dest.0).cloned(),
+    };
     let (callee, instance_declaration) = instance(
         function,
         (name, generator, declaration, full_declaration),
-        (*dest, args, instantiated_args, receiver.as_ref()),
+        (
+            result_ty.as_ref(),
+            args,
+            instantiated_args,
+            receiver.as_ref(),
+        ),
         (declarations, admission, caller),
     )?;
     let dropped = removed_call_operands(full_declaration, removed, args.len());
-    let (dest, raises) = (*dest, raises.clone());
+    let (dest, raises, result) = (*dest, raises.clone(), *result);
     let removed_addresses: Vec<Reg> = dropped
         .iter()
         .filter_map(|&at| args.get(at).copied())
@@ -320,8 +336,21 @@ fn inline_direct_call(
     };
     // The call passes its operands as the generator takes them, which an
     // instance may take otherwise (an `Int` for a `T` read by address).
-    let bindings = parameter_bindings(name, generator, declarations);
-    let result_ty = function.reg_types.get(&dest.0).cloned();
+    // A result slot the call passes binds the `out self` as the caller's
+    // storage, as any by-address operand binds its parameter.
+    let mut bindings = parameter_bindings(name, generator, declarations);
+    let args: Vec<Reg> = match result {
+        Some(slot) if bindings.first() == Some(&ParameterBinding::Out) => {
+            bindings[0] = ParameterBinding::Address;
+            std::iter::once(slot).chain(args).collect()
+        }
+        Some(_) => return None,
+        None => args,
+    };
+    let result_ty = result
+        .is_none()
+        .then(|| function.reg_types.get(&dest.0).cloned())
+        .flatten();
     let callee = caller_instances(
         function,
         (callee, signature),
@@ -398,8 +427,12 @@ fn inline_direct_call(
             }
         }
     }
+    // A call passing its result slot defines no value: the callee
+    // initializes the slot, and the call's register is its `None`.
     let result = if out.is_some() {
         Returned::Out
+    } else if result.is_some() {
+        Returned::None
     } else {
         result_of(signature)
     };
@@ -934,7 +967,7 @@ fn instance<'c, 'd>(
         &'d MirFunctionDeclaration,
         &MirFunctionDeclaration,
     ),
-    (dest, args, compile_time, receiver): (Reg, &[Reg], &[TyArg], Option<&Ty>),
+    (result_ty, args, compile_time, receiver): (Option<&Ty>, &[Reg], &[TyArg], Option<&Ty>),
     (declarations, admission, caller): (&MirDeclarations, Admission, &str),
 ) -> Option<(Cow<'c, MirFunction>, Cow<'d, MirFunctionDeclaration>)> {
     let spelled = receiver.map(|ty| (peel_refs(ty), nominal_parts(peel_refs(ty))));
@@ -949,7 +982,7 @@ fn instance<'c, 'd>(
     } else if mojito_symbol::symbol::is_initializer_symbol(name) {
         Some(
             (declaration.receiver_convention == Some(ArgConvention::Out))
-                .then(|| function.reg_types.get(&dest.0))
+                .then_some(result_ty)
                 .flatten()?,
         )
     } else {
@@ -1047,6 +1080,7 @@ fn direct_call(
                 receiver: None,
                 instantiated_args: instantiated_args.clone(),
                 spread: *spread,
+                result: None,
             });
         }
         _ => return None,
@@ -1077,6 +1111,7 @@ fn direct_call(
         receiver: None,
         instantiated_args,
         spread: spread.map(|position| position + 1),
+        result: None,
     })
 }
 
@@ -1428,6 +1463,16 @@ fn block_cost(
                 {
                     0
                 }
+                MirInstr::StackAllocation { dest, .. }
+                    if facts.result_slots.contains_key(&dest.0) =>
+                {
+                    0
+                }
+                MirInstr::PopLoad { pointer, .. }
+                    if facts.result_slots.contains_key(&pointer.0) =>
+                {
+                    0
+                }
                 MirInstr::StackAllocation { dest, .. } if facts.untouched.contains(&dest.0) => 0,
                 MirInstr::StackAllocation { dest, .. } if facts.allocations.contains(&dest.0) => 1,
                 MirInstr::StackAllocLifetimeStart { values } => {
@@ -1521,7 +1566,7 @@ fn block_cost(
                     .map(|region| block_cost(region, callee, facts, constants))
                     .sum(),
             };
-            own + raise_edge_cost(instruction, &facts.reads)
+            own + raise_edge_cost(instruction, facts)
                 + owned_temporaries_cost(instruction, callee, facts)
                 + regions
         })
@@ -1539,16 +1584,23 @@ const fn arm_exit_cost(arm: &MirBlock) -> usize {
 
 /// What `instruction` costs for its raise edge, beyond its call and the
 /// `if` on its flag ([`inline_cost`]): [`RAISING_CALL_COST`], and one more
-/// when `reads`, the registers the body reads, holds its result.
-fn raise_edge_cost(instruction: &MirInstr, reads: &BTreeSet<u32>) -> usize {
+/// when the body reads its result, the value its result slot holds for a
+/// call passing one.
+fn raise_edge_cost(instruction: &MirInstr, facts: &BodyFacts) -> usize {
     instruction.raise_edge().map_or(0, |raises| {
         let mut results = Vec::new();
         instruction_result_regs(instruction, &mut results);
+        if let MirInstr::Call {
+            result: Some(slot), ..
+        } = instruction
+        {
+            results.extend(facts.result_value(*slot));
+        }
         RAISING_CALL_COST
             + usize::from(
                 results
                     .iter()
-                    .any(|result| *result != raises.flag && reads.contains(&result.0)),
+                    .any(|result| *result != raises.flag && facts.reads.contains(&result.0)),
             )
     })
 }
@@ -1603,21 +1655,31 @@ fn error_returns(block: &MirBlock) -> usize {
 /// raising instruction's error region: upstream's call takes such a
 /// result's storage as its `ByRefResult` argument, so a `raise` of it
 /// stores into the error slot in place, while the conversion of an error
-/// a call raises builds the converted error first and then stores it.
+/// a call raises builds the converted error first and then stores it. A
+/// call passing its result slot ([`result_slot_values`]) has the value
+/// the slot holds as its result.
 fn in_place_results(
     block: &MirBlock,
     (callee, declarations): (&MirFunction, &MirDeclarations),
+    result_slots: &HashMap<u32, Option<Reg>>,
     out: &mut BTreeSet<u32>,
 ) {
     let mut flags = BTreeSet::new();
     for instruction in &block.instrs {
-        if let MirInstr::Call { dest, .. } = &**instruction
-            && callee
-                .reg_types
-                .get(&dest.0)
-                .is_some_and(|ty| !declarations.register_passable(ty))
-        {
-            out.insert(dest.0);
+        if let MirInstr::Call { dest, result, .. } = &**instruction {
+            let value = result.map_or(Some(*dest), |slot| {
+                result_slots.get(&slot.0).copied().flatten()
+            });
+            out.extend(
+                value
+                    .filter(|value| {
+                        callee
+                            .reg_types
+                            .get(&value.0)
+                            .is_some_and(|ty| !declarations.register_passable(ty))
+                    })
+                    .map(|value| value.0),
+            );
         }
         if matches!(&**instruction, MirInstr::If { cond, .. } if flags.contains(&cond.0)) {
             continue;
@@ -1626,7 +1688,7 @@ fn in_place_results(
             flags.insert(raises.flag.0);
         }
         for region in instruction_regions(instruction) {
-            in_place_results(region, (callee, declarations), out);
+            in_place_results(region, (callee, declarations), result_slots, out);
         }
     }
 }
@@ -1736,6 +1798,9 @@ struct BodyFacts {
     error_slots: BTreeSet<u32>,
     /// The results a call returns in memory ([`in_place_results`]).
     in_place: BTreeSet<u32>,
+    /// Each result slot a call passes, by the value loaded from it
+    /// ([`result_slot_values`]).
+    result_slots: HashMap<u32, Option<Reg>>,
     /// The temporaries `lower-arg-conventions` stores an owned operand
     /// into, whose address the call passes ([`owned_temporaries`]).
     owned_temporaries: BTreeSet<u32>,
@@ -1764,6 +1829,12 @@ impl BodyFacts {
         self.allocations.contains(&value.0)
             && !self.untouched.contains(&value.0)
             && !self.register_results.contains(&value.0)
+            && !self.result_slots.contains_key(&value.0)
+    }
+
+    /// The value the result slot `slot` holds once its call returns.
+    fn result_value(&self, slot: Reg) -> Option<Reg> {
+        self.result_slots.get(&slot.0).copied().flatten()
     }
 }
 
@@ -1792,7 +1863,13 @@ fn body_facts(
     handler_error_slots(&callee.body, &mut error_slots);
     allocation_addresses(&callee.body, callee, &error_slots, &mut facts);
     facts.error_slots = error_slots.iter().map(|slot| slot.0).collect();
-    in_place_results(&callee.body, (callee, declarations), &mut facts.in_place);
+    result_slot_values(&callee.body, &mut facts.result_slots);
+    in_place_results(
+        &callee.body,
+        (callee, declarations),
+        &facts.result_slots,
+        &mut facts.in_place,
+    );
     owned_temporaries(callee, declarations, &mut facts.owned_temporaries);
     if facts.fresh {
         untouched_slots(callee, &mut facts);
@@ -1834,6 +1911,32 @@ fn allocation_addresses(
         }
         for region in instruction_regions(instruction) {
             allocation_addresses(region, callee, error_slots, facts);
+        }
+    }
+}
+
+/// Add to `out` each result slot a call of `block` and its regions passes,
+/// by the value loaded from it: the storage upstream's caller passes as
+/// the `byref_result` operand, which holds the result in place, so the
+/// slot, its lifetime, and the load cost nothing beyond the call, as a
+/// call returning the value costs.
+fn result_slot_values(block: &MirBlock, out: &mut HashMap<u32, Option<Reg>>) {
+    for instruction in &block.instrs {
+        match &**instruction {
+            MirInstr::Call {
+                result: Some(slot), ..
+            } => {
+                out.entry(slot.0).or_insert(None);
+            }
+            MirInstr::PopLoad { dest, pointer } => {
+                if let Some(value) = out.get_mut(&pointer.0) {
+                    value.get_or_insert(*dest);
+                }
+            }
+            _ => {}
+        }
+        for region in instruction_regions(instruction) {
+            result_slot_values(region, out);
         }
     }
 }

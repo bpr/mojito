@@ -248,6 +248,7 @@ pub fn build_variadic_list(
             ],
         ),
         spread: None,
+        result: None,
     });
     let ended = ended
         .into_iter()

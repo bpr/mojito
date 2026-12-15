@@ -91,7 +91,7 @@ use mojito_mir::mir::{
     forward_trivial_lifecycles, fresh_register, instruction_regions, instruction_regions_mut,
     instruction_subscript_call, instruction_subscript_call_mut, loop_breaks_mut,
     loop_continues_mut, lower_copies_and_moves, lower_pointer_consumes, member_receiver_ty,
-    name_constructors, operator_method, receiver_value_ty, region_exit,
+    name_constructors, operator_method, pass_result_slots, receiver_value_ty, region_exit,
     with_removed_argument_forwards_erased, without_removed_arguments,
 };
 use mojito_types::ct::CtValue;
@@ -319,6 +319,7 @@ fn name_spliced_lifecycles(function: &mut MirFunction, declarations: &MirDeclara
         },
     );
     lower_copies_and_moves(function, &|name| declarations.function(name), true);
+    pass_result_slots(function, declarations);
     _ = forward_trivial_lifecycles(function, declarations);
 }
 

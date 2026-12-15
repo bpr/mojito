@@ -70,14 +70,14 @@
       },
       fn {
         name: two,
-        registers: 21,
+        registers: 25,
         vars: 0,
         var_names: [],
         params: 2,
         entry_registers: [%r8, %r10],
         var_types: [],
-        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Token, arguments: [] } }, reg_type { reg: %r2, type: struct_type { name: Token, arguments: [] } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: struct_type { name: Token, arguments: [] } }, reg_type { reg: %r5, type: struct_type { name: Token, arguments: [] } }, reg_type { reg: %r7, type: variadic_pack(struct_type { name: Token, arguments: [] }) }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: kgen_pointer { element: Int } }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: kgen_pointer { element: Int } }, reg_type { reg: %r12, type: kgen_pointer { element: struct_type { name: Token, arguments: [] } } }, reg_type { reg: %r13, type: kgen_pointer { element: struct_type { name: Token, arguments: [] } } }, reg_type { reg: %r14, type: variadic_pack(struct_type { name: Token, arguments: [] }) }, reg_type { reg: %r15, type: Int }, reg_type { reg: %r17, type: kgen_pointer { element: variadic_pack(struct_type { name: Token, arguments: [] }) } }, reg_type { reg: %r18, type: ref { referent: variadic_pack(struct_type { name: Token, arguments: [] }), origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r20, type: None }],
-        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 272, end: 273, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 266, end: 274, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 266, end: 274, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 282, end: 283, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 276, end: 284, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 276, end: 284, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }, reg_loc { reg: %r15, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }, reg_loc { reg: %r16, location: absent }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }, reg_loc { reg: %r18, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }, reg_loc { reg: %r19, location: absent }, reg_loc { reg: %r20, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }],
+        register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: struct_type { name: Token, arguments: [] } }, reg_type { reg: %r2, type: struct_type { name: Token, arguments: [] } }, reg_type { reg: %r3, type: Int }, reg_type { reg: %r4, type: struct_type { name: Token, arguments: [] } }, reg_type { reg: %r5, type: struct_type { name: Token, arguments: [] } }, reg_type { reg: %r7, type: variadic_pack(struct_type { name: Token, arguments: [] }) }, reg_type { reg: %r8, type: Int }, reg_type { reg: %r9, type: kgen_pointer { element: Int } }, reg_type { reg: %r10, type: Int }, reg_type { reg: %r11, type: kgen_pointer { element: Int } }, reg_type { reg: %r12, type: kgen_pointer { element: struct_type { name: Token, arguments: [] } } }, reg_type { reg: %r13, type: kgen_pointer { element: struct_type { name: Token, arguments: [] } } }, reg_type { reg: %r14, type: kgen_pointer { element: struct_type { name: Token, arguments: [] } } }, reg_type { reg: %r15, type: None }, reg_type { reg: %r16, type: kgen_pointer { element: struct_type { name: Token, arguments: [] } } }, reg_type { reg: %r17, type: None }, reg_type { reg: %r18, type: variadic_pack(struct_type { name: Token, arguments: [] }) }, reg_type { reg: %r19, type: Int }, reg_type { reg: %r21, type: kgen_pointer { element: variadic_pack(struct_type { name: Token, arguments: [] }) } }, reg_type { reg: %r22, type: ref { referent: variadic_pack(struct_type { name: Token, arguments: [] }), origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r24, type: None }],
+        locations: [reg_loc { reg: %r0, location: present(loc { file: file0, start: 272, end: 273, origin: absent }) }, reg_loc { reg: %r1, location: present(loc { file: file0, start: 266, end: 274, origin: absent }) }, reg_loc { reg: %r2, location: present(loc { file: file0, start: 266, end: 274, origin: absent }) }, reg_loc { reg: %r3, location: present(loc { file: file0, start: 282, end: 283, origin: absent }) }, reg_loc { reg: %r4, location: present(loc { file: file0, start: 276, end: 284, origin: absent }) }, reg_loc { reg: %r5, location: present(loc { file: file0, start: 276, end: 284, origin: absent }) }, reg_loc { reg: %r6, location: absent }, reg_loc { reg: %r7, location: absent }, reg_loc { reg: %r8, location: absent }, reg_loc { reg: %r9, location: absent }, reg_loc { reg: %r10, location: absent }, reg_loc { reg: %r11, location: absent }, reg_loc { reg: %r12, location: absent }, reg_loc { reg: %r13, location: absent }, reg_loc { reg: %r14, location: present(loc { file: file0, start: 266, end: 274, origin: absent }) }, reg_loc { reg: %r15, location: present(loc { file: file0, start: 266, end: 274, origin: absent }) }, reg_loc { reg: %r16, location: present(loc { file: file0, start: 276, end: 284, origin: absent }) }, reg_loc { reg: %r17, location: present(loc { file: file0, start: 276, end: 284, origin: absent }) }, reg_loc { reg: %r18, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }, reg_loc { reg: %r19, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }, reg_loc { reg: %r20, location: absent }, reg_loc { reg: %r21, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }, reg_loc { reg: %r22, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }, reg_loc { reg: %r23, location: absent }, reg_loc { reg: %r24, location: present(loc { file: file0, start: 260, end: 285, origin: absent }) }],
         blocks: [
           bb0 {
             instructions: [
@@ -90,11 +90,19 @@
               pop.stack_allocation { dest: %r12 },
               pop.stack_allocation { dest: %r13 },
               pop.load { dest: %r0, pointer: %r9 },
-              call { dest: %r1, func: "Token.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_allocation { dest: %r14 },
+              pop.stack_alloc.lifetime.start { values: [%r14] },
+              call { dest: %r15, func: "Token.__init__", raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r14 },
+              pop.load { dest: %r1, pointer: %r14 },
+              pop.stack_alloc.lifetime.end { values: [%r14] },
               pop.stack_alloc.lifetime.start { values: [%r12] },
               pop.store { value: %r1, pointer: %r12 },
               pop.load { dest: %r3, pointer: %r11 },
-              call { dest: %r4, func: "Token.__init__", raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pop.stack_allocation { dest: %r16 },
+              pop.stack_alloc.lifetime.start { values: [%r16] },
+              call { dest: %r17, func: "Token.__init__", raises: absent, args: [%r3], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent, result: %r16 },
+              pop.load { dest: %r4, pointer: %r16 },
+              pop.stack_alloc.lifetime.end { values: [%r16] },
               pop.stack_alloc.lifetime.start { values: [%r13] },
               pop.store { value: %r4, pointer: %r13 },
               pop.load { dest: %r2, pointer: %r12 },
@@ -102,16 +110,16 @@
               pop.load { dest: %r5, pointer: %r13 },
               pop.stack_alloc.lifetime.end { values: [%r13] },
               tuple.make { dest: %r7, elems: [%r2, %r5], element_types: present([struct_type { name: Token, arguments: [] }, struct_type { name: Token, arguments: [] }]) },
-              pop.stack_allocation { dest: %r17, name: xs },
-              pop.stack_alloc.lifetime.start { values: [%r17] },
-              pop.store { value: %r7, pointer: %r17 },
-              pop.load { dest: %r14, pointer: %r17 },
-              call { dest: %r15, func: len, raises: absent, args: [%r14], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              pointer.convert { dest: %r18, value: %r17 },
-              call.param { dest: %r20, callee: get_witness { type: variadic_pack(struct_type { name: Token, arguments: [] }), trait: Deinitable, requirement: "__trait_dispatch.__deinit__$ov$" }, recv: present(%r18), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
-              pop.stack_alloc.lifetime.end { values: [%r17] }
+              pop.stack_allocation { dest: %r21, name: xs },
+              pop.stack_alloc.lifetime.start { values: [%r21] },
+              pop.store { value: %r7, pointer: %r21 },
+              pop.load { dest: %r18, pointer: %r21 },
+              call { dest: %r19, func: len, raises: absent, args: [%r18], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              pointer.convert { dest: %r22, value: %r21 },
+              call.param { dest: %r24, callee: get_witness { type: variadic_pack(struct_type { name: Token, arguments: [] }), trait: Deinitable, requirement: "__trait_dispatch.__deinit__$ov$" }, recv: present(%r22), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              pop.stack_alloc.lifetime.end { values: [%r21] }
             ],
-            terminator: return { value: present(%r15) }
+            terminator: return { value: present(%r19) }
           }
         ]
       }

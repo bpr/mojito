@@ -63,6 +63,38 @@ pub fn passes_receiver(declaration: &MirFunctionDeclaration) -> bool {
         && !initializer
 }
 
+/// Whether a call of `declaration` in a lowered body passes the address of
+/// the storage its result initializes ([`MirInstr::Call`]'s `result`).
+///
+/// Upstream's signature makes an `out` result a trailing `byref_result`
+/// input, whose address the call passes, unless the result's type is
+/// register-passable and the function does not raise
+/// (`Signatures.cpp`, `TypeConvention::MemoryOnly`). MIR holds an
+/// initializer's `out self` as its body's slot 0, which the call binds
+/// ([`ParameterBinding::Out`]), and so passes the address for an
+/// initializer of a struct that does not declare itself register-passable
+/// for every instance ([`MirDeclarations::declares_register_passable`]),
+/// or of any struct when it raises. Every other function returns its
+/// result as the call's value.
+#[must_use]
+pub fn passes_result_slot(
+    declaration: &MirFunctionDeclaration,
+    declarations: &MirDeclarations,
+) -> bool {
+    declaration.has_receiver
+        && declaration.receiver_convention == Some(ArgConvention::Out)
+        && (declaration.raises
+            || mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
+                .is_some_and(|(owner, _)| !declarations.declares_register_passable(owner)))
+}
+
+/// Whether `symbol` names an initializer, the only callee a call may pass
+/// a result slot ([`passes_result_slot`]).
+#[must_use]
+pub fn names_initializer(symbol: &str) -> bool {
+    mojito_symbol::symbol::is_initializer_symbol(symbol)
+}
+
 /// The regular parameter each operand of a direct call of `declaration`
 /// binds, its receiver operand excluded.
 ///
