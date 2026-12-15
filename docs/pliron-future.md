@@ -140,16 +140,14 @@ The remaining work, in order:
    Fixed upstream by the maintainer as pliron#332 (2026-12-12), not yet in a
    release.
 3. **Conversion legality:** a legality check after conversion, and an
-   `unrealized_conversion_cast`. The owner's branch `conversion-target`
-   (`2dc13f5`, not pushed) ports MLIR's `ConversionTarget` with full and
-   partial conversion. The maintainer answered (2026-12-14) with
-   pliron#337, open: a legality checker apart from the conversion driver.
+   `unrealized_conversion_cast`. The legality check is the maintainer's
+   pliron#337, merged 2026-12-14, not yet in a release: a checker apart
+   from the conversion driver, in place of the owner's dropped branch
+   `conversion-target`, which ported MLIR's `ConversionTarget`.
    A `DialectLegality` names the ops, types, and attributes that may
    remain, and `check_dialect_legality` (or `LegalityCheckPass`) walks an
    op and its nested IR, the root included, failing at the first illegal
-   one with `InvalidInput`. `apply_dialect_conversion` is unchanged, and
-   the branch is dropped (`.mojito/conversion-target-discord.md` in the
-   checkout). Casts were
+   one with `InvalidInput`. `apply_dialect_conversion` is unchanged. Casts were
    declined before (pliron#147) for want of a use case that operand type
    history does not cover; the case for them, a value converted in one
    per-dialect pass whose user a later pass converts, is drafted in

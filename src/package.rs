@@ -703,7 +703,14 @@ mod tests {
         let (from_source, from_package) = (compile(false), compile(true));
         let whole = from_source.checked().overloads();
         let imported = from_package.checked().overloads();
-        for (name, arity) in [("range", 1), ("range", 2), ("reversed", 1), ("hash", 1)] {
+        // A library function links under its module's name.
+        let range = "__module$std$range$range";
+        for (name, arity) in [
+            (range, 1),
+            (range, 2),
+            ("__module$std$builtin$reversed$reversed", 1),
+            ("__module$std$hash$hash$hash", 1),
+        ] {
             assert_eq!(
                 imported.function_is_overloaded(name, arity),
                 whole.function_is_overloaded(name, arity),
@@ -750,7 +757,7 @@ mod tests {
             imported_constants.get(constant),
             whole_constants.get(constant)
         );
-        assert!(imported.function_is_overloaded("range", 2));
+        assert!(imported.function_is_overloaded(range, 2));
         assert_eq!(
             imported_constants.get(constant),
             Some(crate::IntLiteral::from(0x40_i64))
@@ -852,12 +859,18 @@ mod tests {
 
     #[test]
     fn a_package_body_reads_at_its_first_inline_parametric_run_as_that_run_left_it() {
-        fn allocates(block: &crate::mir::MirBlock) -> bool {
+        fn reads_a_made_struct(block: &crate::mir::MirBlock) -> bool {
+            use crate::mir::MirInstr;
+            let made: Vec<_> = block
+                .instrs
+                .iter()
+                .filter_map(|instruction| match &**instruction {
+                    MirInstr::MakeStruct { dest, .. } => Some(*dest),
+                    _ => None,
+                })
+                .collect();
             block.instrs.iter().any(|instruction| {
-                matches!(&**instruction, crate::mir::MirInstr::StackAllocation { .. })
-                    || crate::mir::instruction_regions(instruction)
-                        .into_iter()
-                        .any(allocates)
+                matches!(&**instruction, MirInstr::GetField { base, .. } if made.contains(base))
             })
         }
         let bodies = bundled_bodies().finishing(
@@ -872,14 +885,15 @@ mod tests {
             .functions_prefixed("SIMD.__eq__")
             .next()
             .expect("the package defines `SIMD.__eq__`");
-        // Its first run splices `Bool.__init__`, whose `out` allocation the
-        // next round's cleanup erases.
+        // Its first run splices `Bool.__init__`, whose made struct the
+        // caller reads straight back out; the next round's cleanup folds
+        // the read.
         let first = bodies.staged(name, stage).expect("the body finishes");
         assert!(!first.fresh_splices.is_empty(), "{name}");
-        assert!(allocates(&first.body), "{name}");
+        assert!(reads_a_made_struct(&first.body), "{name}");
         let finished = bodies.get(name).expect("the body finishes");
         assert!(finished.fresh_splices.is_empty(), "{name}");
-        assert!(!allocates(&finished.body), "{name}");
+        assert!(!reads_a_made_struct(&finished.body), "{name}");
     }
 
     #[test]

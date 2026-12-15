@@ -1012,7 +1012,7 @@ never this one, unless the round trip cannot pass without it.
 
 Step 2's exit criterion 1 is met: every `assets/ok` fixture
 round-trips (R3111). Step 3 starts in Pliron. Its conversion legality check
-is the maintainer's `check_dialect_legality` (pliron#337, open), a
+is the maintainer's `check_dialect_legality` (pliron#337, merged 2026-12-14), a
 `DialectLegality` walk of ops, types, and attributes run after a
 conversion or as a `LegalityCheckPass`. It replaces the owner's branch
 `conversion-target`.
