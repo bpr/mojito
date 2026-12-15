@@ -4679,6 +4679,12 @@ impl OpBuilder {
         self.ops.push(op);
     }
 
+    /// Insert `instr` at `index`, at the builder's location.
+    pub fn insert(&mut self, index: usize, instr: MirInstr) {
+        self.ops
+            .insert(index, MirOp::located(instr, self.loc.as_ref()));
+    }
+
     /// The ops built so far.
     pub fn ops(&self) -> &[MirOp] {
         &self.ops
@@ -4687,6 +4693,21 @@ impl OpBuilder {
     /// The ops built.
     pub fn finish(self) -> Vec<MirOp> {
         self.ops
+    }
+}
+
+/// The ops built so far, which a rewrite may search and edit in place.
+impl std::ops::Deref for OpBuilder {
+    type Target = Vec<MirOp>;
+
+    fn deref(&self) -> &Vec<MirOp> {
+        &self.ops
+    }
+}
+
+impl std::ops::DerefMut for OpBuilder {
+    fn deref_mut(&mut self) -> &mut Vec<MirOp> {
+        &mut self.ops
     }
 }
 

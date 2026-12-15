@@ -108,25 +108,25 @@ fn fib_lowers_verifies_and_prints_canonically() {
                 llvm.br ^block3v1()
 
               ^block3v1():
-                v2 = llvm.constant <builtin.integer <2: i64>> : builtin.integer i64;
-                v3 = llvm.constant <builtin.integer <1: i64>> : builtin.integer i64;
-                v4 = llvm.sub v0, v3 <{nsw=false,nuw=false}>: builtin.integer i64 !0;
-                v5 = llvm.sub v0, v2 <{nsw=false,nuw=false}>: builtin.integer i64 !1;
-                v6 = llvm.icmp v0 <SLT> v2 : builtin.integer i1 !2;
-                llvm.cond_br if v6 ^block5v1() else ^block6v1() !3
+                v2 = llvm.constant <builtin.integer <2: i64>> : builtin.integer i64 !0;
+                v3 = llvm.constant <builtin.integer <1: i64>> : builtin.integer i64 !1;
+                v4 = llvm.sub v0, v3 <{nsw=false,nuw=false}>: builtin.integer i64 !2;
+                v5 = llvm.sub v0, v2 <{nsw=false,nuw=false}>: builtin.integer i64 !3;
+                v6 = llvm.icmp v0 <SLT> v2 : builtin.integer i1 !4;
+                llvm.cond_br if v6 ^block5v1() else ^block6v1() !5
 
               ^block4v1(v1: builtin.integer i64):
-                llvm.return v1 !4
+                llvm.return v1 !6
 
               ^block5v1():
-                llvm.br ^block4v1(v0)
+                llvm.br ^block4v1(v0) !7
 
               ^block6v1():
-                v7 = llvm.call @mj_fib (v4) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !5;
-                v8 = llvm.call @mj_fib (v5) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !6;
-                v9 = llvm.add v7, v8 <{nsw=false,nuw=false}>: builtin.integer i64 !7;
-                llvm.br ^block4v1(v9)
-            } !8;
+                v7 = llvm.call @mj_fib (v4) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !8;
+                v8 = llvm.call @mj_fib (v5) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !9;
+                v9 = llvm.add v7, v8 <{nsw=false,nuw=false}>: builtin.integer i64 !10;
+                llvm.br ^block4v1(v9) !11
+            } !12;
             llvm.func @mj_compute: llvm.func <builtin.integer i64() variadic = false>
               [] 
             {
@@ -134,30 +134,36 @@ fn fib_lowers_verifies_and_prints_canonically() {
                 llvm.br ^block8v1()
 
               ^block8v1():
-                v10 = llvm.constant <builtin.integer <9: i64>> : builtin.integer i64;
-                v11 = llvm.constant <builtin.integer <8: i64>> : builtin.integer i64;
-                v12 = llvm.call @mj_fib (v10) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !9;
-                v13 = llvm.call @mj_fib (v11) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !10;
-                v14 = llvm.add v12, v13 <{nsw=false,nuw=false}>: builtin.integer i64 !11;
-                llvm.return v14 !12
-            } !13
+                v10 = llvm.constant <builtin.integer <9: i64>> : builtin.integer i64 !13;
+                v11 = llvm.constant <builtin.integer <8: i64>> : builtin.integer i64 !14;
+                v12 = llvm.call @mj_fib (v10) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !15;
+                v13 = llvm.call @mj_fib (v11) : llvm.func <builtin.integer i64(builtin.integer i64) variadic = false> !16;
+                v14 = llvm.add v12, v13 <{nsw=false,nuw=false}>: builtin.integer i64 !17;
+                llvm.return v14 !18
+            } !19
         }
 
         outlined_attributes:
-        !0 = @["pliron_fixture.mojo": line: 4, column: 16], []
-        !1 = @["pliron_fixture.mojo": line: 4, column: 29], []
-        !2 = @["pliron_fixture.mojo": line: 2, column: 8], []
-        !3 = @["pliron_fixture.mojo": line: 2, column: 8], []
-        !4 = @["pliron_fixture.mojo": line: 3, column: 16], []
-        !5 = @["pliron_fixture.mojo": line: 4, column: 12], []
-        !6 = @["pliron_fixture.mojo": line: 4, column: 25], []
-        !7 = @["pliron_fixture.mojo": line: 4, column: 12], []
-        !8 = [llvm_func_attrs = llvm.attributes ["target-cpu" = "x86-64", "target-features" = "+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"]]
-        !9 = @["pliron_fixture.mojo": line: 7, column: 12], []
-        !10 = @["pliron_fixture.mojo": line: 7, column: 12], []
-        !11 = @["pliron_fixture.mojo": line: 7, column: 12], []
-        !12 = @["pliron_fixture.mojo": line: 7, column: 12], []
-        !13 = [llvm_func_attrs = llvm.attributes ["target-cpu" = "x86-64", "target-features" = "+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"]]
+        !0 = @["pliron_fixture.mojo": line: 2, column: 8], []
+        !1 = @["pliron_fixture.mojo": line: 4, column: 16], []
+        !2 = @["pliron_fixture.mojo": line: 4, column: 16], []
+        !3 = @["pliron_fixture.mojo": line: 4, column: 29], []
+        !4 = @["pliron_fixture.mojo": line: 2, column: 8], []
+        !5 = @["pliron_fixture.mojo": line: 2, column: 8], []
+        !6 = @["pliron_fixture.mojo": line: 3, column: 16], []
+        !7 = @["pliron_fixture.mojo": line: 2, column: 8], []
+        !8 = @["pliron_fixture.mojo": line: 4, column: 12], []
+        !9 = @["pliron_fixture.mojo": line: 4, column: 25], []
+        !10 = @["pliron_fixture.mojo": line: 4, column: 12], []
+        !11 = @["pliron_fixture.mojo": line: 2, column: 8], []
+        !12 = [llvm_func_attrs = llvm.attributes ["target-cpu" = "x86-64", "target-features" = "+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"]]
+        !13 = @["pliron_fixture.mojo": line: 7, column: 12], []
+        !14 = @["pliron_fixture.mojo": line: 7, column: 12], []
+        !15 = @["pliron_fixture.mojo": line: 7, column: 12], []
+        !16 = @["pliron_fixture.mojo": line: 7, column: 12], []
+        !17 = @["pliron_fixture.mojo": line: 7, column: 12], []
+        !18 = @["pliron_fixture.mojo": line: 7, column: 12], []
+        !19 = [llvm_func_attrs = llvm.attributes ["target-cpu" = "x86-64", "target-features" = "+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"]]
     "#]].assert_eq(&canonical(&module));
 }
 

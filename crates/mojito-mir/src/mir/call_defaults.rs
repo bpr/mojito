@@ -26,7 +26,6 @@
 //! `_insert` per collected keyword, and the filled collector passed as the
 //! call's one `**` operand.
 
-use crate::mir::MirOp;
 use crate::mir::call_addresses::requirement_by_address_parameter;
 use crate::mir::type_construction::storage_construction;
 use crate::mir::variadics::{
@@ -41,6 +40,7 @@ use crate::mir::{
     instruction_regions, instruction_regions_mut, instruction_slots, mir_place_handle_ty,
     nested_instructions, terminator_regs_mut,
 };
+use crate::mir::{MirOp, OpBuilder};
 use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
 use mojito_ast::call::{
     ArgSlot, CallLayout, CallVariadics, LayoutSlot, bind_spread, match_call_slots,
@@ -298,19 +298,22 @@ fn fill_blocks(
     invariant_errors: &mut Vec<String>,
 ) {
     let instructions = std::mem::take(&mut block.instrs);
-    let mut filled = Vec::with_capacity(instructions.len());
+    let mut filled = OpBuilder::with_capacity(instructions.len());
     // What follows a call goes after the in-place binding of its result,
     // which must follow the call itself.
     let mut deferred: Option<(Reg, Vec<MirOp>)> = None;
     for op in instructions {
         if let Some((result, mut postlude)) = deferred.take() {
             if matches!(op.instr, MirInstr::DefVar { src, in_place: true, .. } if src == result) {
-                filled.push(op);
+                filled.push_op(op);
                 filled.append(&mut postlude);
                 continue;
             }
             filled.append(&mut postlude);
         }
+        // What a call's filling builds before it takes its location, and
+        // may rewrite what came before it.
+        filled.at(&op);
         let MirOp {
             instr: mut instruction,
             loc,
@@ -318,7 +321,6 @@ fn fill_blocks(
         for region in instruction_regions_mut(&mut instruction) {
             fill_blocks(region, function, caller, pending, invariant_errors);
         }
-        let mut prelude = Vec::new();
         let mut postlude = Vec::new();
         let record = match &instruction {
             // A store writes no register a record could name; it is filled
@@ -338,7 +340,7 @@ fn fill_blocks(
                 &record,
                 function,
                 caller,
-                (&mut prelude, &mut postlude),
+                (&mut filled, &mut postlude),
                 invariant_errors,
             );
         } else {
@@ -347,7 +349,7 @@ fn fill_blocks(
                 &[],
                 function,
                 caller.declarations,
-                &mut prelude,
+                &mut filled,
             );
         }
         if let Some(call) = crate::mir::instruction_subscript_call(&instruction)
@@ -361,9 +363,8 @@ fn fill_blocks(
         }
         let result = result_register(&instruction);
         let op = MirOp::new(instruction, loc);
-        filled.extend(op.replacing(prelude));
         let mut postlude: Vec<MirOp> = op.replacing(postlude).collect();
-        filled.push(op);
+        filled.push_op(op);
         match result {
             Some(result) if !postlude.is_empty() => deferred = Some((result, postlude)),
             _ => filled.append(&mut postlude),
@@ -372,7 +373,7 @@ fn fill_blocks(
     if let Some((_, mut postlude)) = deferred {
         filled.append(&mut postlude);
     }
-    block.instrs = filled;
+    block.instrs = filled.finish();
 }
 
 /// The register `instruction` writes, for the instruction kinds a checked
@@ -398,7 +399,7 @@ fn fill_call(
     record: &LoweredCall,
     function: &mut MirFunction,
     caller: &Caller<'_>,
-    (prelude, postlude): (&mut Vec<MirInstr>, &mut Vec<MirInstr>),
+    (prelude, postlude): (&mut OpBuilder, &mut Vec<MirInstr>),
     invariant_errors: &mut Vec<String>,
 ) -> MirInstr {
     if let MirInstr::Index { base, call, .. } = &instruction {
@@ -786,7 +787,7 @@ fn collect_through_contract(
     keywords: &[String],
     function: &mut MirFunction,
     declarations: &MirDeclarations,
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
 ) -> bool {
     let MirInstr::CallIndirect {
         dest,
@@ -937,7 +938,7 @@ fn build_keyword_collector(
     function: &mut MirFunction,
     declarations: &MirDeclarations,
     location: Option<&SourceSpan>,
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
 ) -> Result<bool, String> {
     let Some(element) = shape.kw_variadic else {
         return Ok(false);
@@ -1129,7 +1130,7 @@ fn build_collector(
     declarations: &MirDeclarations,
     function: &mut MirFunction,
     location: Option<&SourceSpan>,
-    (prelude, postlude): (&mut Vec<MirInstr>, &mut Vec<MirInstr>),
+    (prelude, postlude): (&mut OpBuilder, &mut Vec<MirInstr>),
 ) {
     let Some(element) = shape.variadic else {
         return;
@@ -1379,7 +1380,7 @@ fn concatenated_collector(
     operands: &[(Reg, bool)],
     declarations: &MirDeclarations,
     frame: &mut CallFrame<'_, '_>,
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
 ) -> Option<crate::mir::variadics::VariadicListConstruction> {
     let TyKind::Param { binder, .. } = element.kind() else {
         return None;
@@ -1484,7 +1485,7 @@ fn concatenated_collector(
 /// reads it, typed with the callee's mutability over the pack's own
 /// element list and origin.
 fn unpacked_pack_value(
-    prelude: &mut [MirInstr],
+    prelude: &mut [MirOp],
     register: Reg,
     mutable: bool,
     function: &mut MirFunction,
@@ -1492,7 +1493,7 @@ fn unpacked_pack_value(
     let place = prelude
         .iter_mut()
         .rev()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &mut **instruction {
             MirInstr::LoadPlace { dest, place } if *dest == register => Some(place),
             _ => None,
         })?;
@@ -1530,14 +1531,14 @@ fn convert_forwarded_pack(
     element: &Ty,
     declarations: &MirDeclarations,
     frame: &mut CallFrame<'_, '_>,
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
 ) {
     let moved = *forwarded;
     let found = frame.function.reg_types.get(&moved.0).cloned().or_else(|| {
         prelude
             .iter()
             .rev()
-            .find_map(|instruction| match instruction {
+            .find_map(|instruction| match &**instruction {
                 MirInstr::UseVar { dest, var, .. } if *dest == moved => {
                     frame.function.var_tys.get(var).cloned()
                 }
@@ -1621,7 +1622,7 @@ fn convert_forwarded_pack(
 /// a `BValue`, rather than at the parameter's address, which would keep
 /// the parameter in storage through the rest of the body.
 fn reads_value_parameter(
-    prelude: &[MirInstr],
+    prelude: &[MirOp],
     register: Reg,
     function: &MirFunction,
     declarations: &MirDeclarations,
@@ -1629,7 +1630,7 @@ fn reads_value_parameter(
     let read = prelude
         .iter()
         .rev()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::UseVar { dest, var, .. } if *dest == register => Some(*var),
             MirInstr::LoadPlace { dest, place }
                 if *dest == register && place.proj.is_empty() && place.through.is_none() =>
@@ -1654,7 +1655,7 @@ fn reads_value_parameter(
 /// Whether `register` holds a value of its own: the last instruction of
 /// `prelude` defining it gives an owned result
 /// ([`crate::mir::owned_result_regs`]), or none there defines it.
-fn owned_in(prelude: &[MirInstr], register: Reg) -> bool {
+fn owned_in(prelude: &[MirOp], register: Reg) -> bool {
     prelude
         .iter()
         .rev()
@@ -1676,11 +1677,7 @@ fn owned_in(prelude: &[MirInstr], register: Reg) -> bool {
 /// returning a reference, seen through a copy, a field read, or a read
 /// through a reference. A place reached through a `ref` slot names no
 /// owner.
-fn element_owners(
-    prelude: &[MirInstr],
-    register: Reg,
-    var_tys: &HashMap<VarId, Ty>,
-) -> Vec<MirPlace> {
+fn element_owners(prelude: &[MirOp], register: Reg, var_tys: &HashMap<VarId, Ty>) -> Vec<MirPlace> {
     let Some(at) = prelude.iter().rposition(|instruction| {
         let mut results = Vec::new();
         instruction_result_regs(instruction, &mut results);
@@ -1693,7 +1690,7 @@ fn element_owners(
     let released = |var: VarId| {
         prelude[at + 1..]
             .iter()
-            .any(|instruction| match instruction {
+            .any(|instruction| match &**instruction {
                 MirInstr::DropVar { var: dropped, .. } | MirInstr::ConsumeVar { var: dropped } => {
                     *dropped == var
                 }
@@ -1712,7 +1709,7 @@ fn element_owners(
             var_tys.get(&place.root).cloned(),
         )]
     };
-    match &prelude[at] {
+    match &*prelude[at] {
         MirInstr::LoadPlace { place, .. } | MirInstr::MakeRef { place, .. } => owned(place),
         MirInstr::UseVar { var, mode, .. } if *mode != UseMode::Move && !released(*var) => {
             vec![MirPlace::root(*var, var_tys.get(var).cloned())]
@@ -1735,11 +1732,11 @@ fn element_owners(
 /// The place the `ref.make` in `prelude` defining `pointer` addresses,
 /// unless it goes through a `ref` slot, whose loan on its origin a later
 /// read of that origin would conflict with.
-fn referenced_place(prelude: &[MirInstr], pointer: Reg) -> Option<MirPlace> {
+fn referenced_place(prelude: &[MirOp], pointer: Reg) -> Option<MirPlace> {
     prelude
         .iter()
         .rev()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::MakeRef { dest, place } if *dest == pointer && place.through.is_none() => {
                 Some(place.clone())
             }
@@ -1755,7 +1752,7 @@ fn referenced_place(prelude: &[MirInstr], pointer: Reg) -> Option<MirPlace> {
 /// a copy copies ([`copied_variable`], [`copied_read`]). `None` for a value
 /// with no place, which the pack binds to a slot of its own.
 fn pack_reference(
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
     register: Reg,
     element: &Ty,
     mutable: bool,
@@ -1777,7 +1774,7 @@ fn pack_reference(
 /// address, retyped as its element reference, rather than binding the
 /// address itself to a slot.
 fn addressed_element(
-    prelude: &mut [MirInstr],
+    prelude: &mut [MirOp],
     register: Reg,
     element: &Ty,
     mutable: bool,
@@ -1795,7 +1792,7 @@ fn addressed_element(
         return None;
     }
     let at = prelude.iter().rposition(
-        |instruction| matches!(instruction, MirInstr::MakeRef { dest, .. } if *dest == register),
+        |instruction| matches!(&**instruction, MirInstr::MakeRef { dest, .. } if *dest == register),
     )?;
     let roots = std::iter::once(place.root).chain(place.through).collect();
     let pointer = element_pointer(
@@ -1804,7 +1801,7 @@ fn addressed_element(
         element_lit_ref_type(element, mutable),
         location,
     );
-    prelude[at] = MirInstr::MakeRef {
+    *prelude[at] = MirInstr::MakeRef {
         dest: pointer,
         place,
     };
@@ -1814,11 +1811,11 @@ fn addressed_element(
 
 /// The place `register` is the address of, where `prelude` makes it
 /// (`ref.make`).
-fn addressed_place(prelude: &[MirInstr], register: Reg) -> Option<&MirPlace> {
+fn addressed_place(prelude: &[MirOp], register: Reg) -> Option<&MirPlace> {
     prelude
         .iter()
         .rev()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::MakeRef { dest, place } if *dest == register => Some(place),
             _ => None,
         })
@@ -1826,17 +1823,17 @@ fn addressed_place(prelude: &[MirInstr], register: Reg) -> Option<&MirPlace> {
 
 /// An element `register` reads through a reference (`ref.read`, a `ref`
 /// binding's referent), held by that reference.
-fn read_reference(prelude: &[MirInstr], register: Reg) -> Option<ListElement> {
+fn read_reference(prelude: &[MirOp], register: Reg) -> Option<ListElement> {
     let at = prelude.iter().rposition(
-        |instruction| matches!(instruction, MirInstr::ReadRef { dest, .. } if *dest == register),
+        |instruction| matches!(&**instruction, MirInstr::ReadRef { dest, .. } if *dest == register),
     )?;
-    let MirInstr::ReadRef { reference, .. } = prelude[at] else {
+    let MirInstr::ReadRef { reference, .. } = prelude[at].instr else {
         return None;
     };
     let roots = prelude[..at]
         .iter()
         .rev()
-        .find_map(|instruction| match instruction {
+        .find_map(|instruction| match &**instruction {
             MirInstr::MakeRef { dest, place } if *dest == reference => {
                 Some(std::iter::once(place.root).chain(place.through).collect())
             }
@@ -1853,7 +1850,7 @@ fn read_reference(prelude: &[MirInstr], register: Reg) -> Option<ListElement> {
 /// nothing else in `prelude` reads: the variable is addressed instead,
 /// as upstream's call addresses a borrowed argument rather than copying it.
 fn copied_variable(
-    prelude: &mut [MirInstr],
+    prelude: &mut [MirOp],
     register: Reg,
     element: &Ty,
     mutable: bool,
@@ -1861,9 +1858,9 @@ fn copied_variable(
     location: Option<&SourceSpan>,
 ) -> Option<ListElement> {
     let at = prelude.iter().rposition(|instruction| {
-        matches!(instruction, MirInstr::UseVar { dest, mode: UseMode::Copy, .. } if *dest == register)
+        matches!(&**instruction, MirInstr::UseVar { dest, mode: UseMode::Copy, .. } if *dest == register)
     })?;
-    let MirInstr::UseVar { var, .. } = prelude[at] else {
+    let MirInstr::UseVar { var, .. } = prelude[at].instr else {
         return None;
     };
     let ty = function
@@ -1884,7 +1881,7 @@ fn copied_variable(
         element_lit_ref_type(element, mutable),
         location,
     );
-    prelude[at] = MirInstr::MakeRef {
+    *prelude[at] = MirInstr::MakeRef {
         dest: pointer,
         place: MirPlace::root(var, Some(ty)),
     };
@@ -1900,7 +1897,7 @@ fn copied_variable(
 /// the copy goes and the read value is addressed instead, as upstream's
 /// call passes the reference rather than a copy.
 fn copied_read(
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
     register: Reg,
     element: &Ty,
     mutable: bool,
@@ -1908,13 +1905,13 @@ fn copied_read(
     location: Option<&SourceSpan>,
 ) -> Option<ListElement> {
     let at = prelude.iter().rposition(
-        |instruction| matches!(instruction, MirInstr::CopyValue { dest, .. } if *dest == register),
+        |instruction| matches!(&**instruction, MirInstr::CopyValue { dest, .. } if *dest == register),
     )?;
     let mut operands = Vec::new();
     for instruction in prelude.iter() {
         crate::mir::verify::instruction_operand_regs(instruction, &mut operands);
     }
-    let MirInstr::CopyValue { value, .. } = prelude[at] else {
+    let MirInstr::CopyValue { value, .. } = prelude[at].instr else {
         return None;
     };
     if operands.contains(&register) || owned_in(prelude, value) {
@@ -1925,7 +1922,7 @@ fn copied_read(
     if addressed.is_some() {
         orphan(function, register);
     } else {
-        prelude.insert(at, copy);
+        Vec::insert(prelude, at, copy);
     }
     addressed
 }
@@ -1933,7 +1930,7 @@ fn copied_read(
 /// An element `register` loads shallowly from a place something else in
 /// `prelude` reads it from too: the place is addressed beside the load.
 fn shared_load(
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
     register: Reg,
     element: &Ty,
     mutable: bool,
@@ -1941,10 +1938,10 @@ fn shared_load(
     location: Option<&SourceSpan>,
 ) -> Option<ListElement> {
     let at = prelude.iter().rposition(|instruction| {
-        matches!(instruction, MirInstr::LoadPlace { dest, place }
+        matches!(&**instruction, MirInstr::LoadPlace { dest, place }
             if *dest == register && place.ty.as_ref() == Some(element))
     })?;
-    let MirInstr::LoadPlace { place, .. } = &prelude[at] else {
+    let MirInstr::LoadPlace { place, .. } = &*prelude[at] else {
         return None;
     };
     let place = place.clone();
@@ -1971,7 +1968,7 @@ fn shared_load(
 /// goes, as upstream's call addresses the field it passes. Each load and
 /// read in the chain must be read by nothing else in `prelude`.
 fn borrowed_field(
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
     register: Reg,
     element: &Ty,
     mutable: bool,
@@ -1991,11 +1988,11 @@ fn borrowed_field(
     let mut current = register;
     let load = loop {
         let at = prelude.iter().rposition(|instruction| {
-            matches!(instruction,
+            matches!(&**instruction,
                 MirInstr::GetField { dest, .. } | MirInstr::LoadPlace { dest, .. }
                     if *dest == current)
         })?;
-        match &prelude[at] {
+        match &*prelude[at] {
             MirInstr::GetField { base, field, .. } if reads(*base) == 1 => {
                 fields.push((field.clone(), function.reg_types.get(&current.0)?.clone()));
                 extracts.push(at);
@@ -2005,7 +2002,7 @@ fn borrowed_field(
             _ => return None,
         }
     };
-    let MirInstr::LoadPlace { place, .. } = &prelude[load] else {
+    let MirInstr::LoadPlace { place, .. } = &*prelude[load] else {
         return None;
     };
     let mut place = place.clone();
@@ -2023,7 +2020,7 @@ fn borrowed_field(
         location,
     );
     let loaded = std::mem::replace(
-        &mut prelude[load],
+        &mut prelude[load].instr,
         MirInstr::MakeRef {
             dest: pointer,
             place,
@@ -2034,7 +2031,7 @@ fn borrowed_field(
     }
     extracts.sort_unstable_by(|left, right| right.cmp(left));
     for at in extracts {
-        if let MirInstr::GetField { dest, .. } = prelude.remove(at) {
+        if let MirInstr::GetField { dest, .. } = prelude.remove(at).instr {
             orphan(function, dest);
         }
     }
@@ -2048,14 +2045,14 @@ fn borrowed_field(
 /// reading it. `None` for a register no such load of an `element`-typed
 /// place defines.
 fn borrowed_element(
-    prelude: &mut [MirInstr],
+    prelude: &mut [MirOp],
     register: Reg,
     element: &Ty,
     function: &mut MirFunction,
     location: Option<&SourceSpan>,
 ) -> Option<ListElement> {
     let at = prelude.iter().rposition(|instruction| {
-        matches!(instruction, MirInstr::LoadPlace { dest, place }
+        matches!(&**instruction, MirInstr::LoadPlace { dest, place }
             if *dest == register && place.ty.as_ref() == Some(element))
     })?;
     let mut operands = Vec::new();
@@ -2065,7 +2062,7 @@ fn borrowed_element(
     if operands.contains(&register) {
         return None;
     }
-    let MirInstr::LoadPlace { place, .. } = &prelude[at] else {
+    let MirInstr::LoadPlace { place, .. } = &*prelude[at] else {
         return None;
     };
     let place = place.clone();
@@ -2076,7 +2073,7 @@ fn borrowed_element(
         element_lit_ref_type(element, false),
         location,
     );
-    prelude[at] = MirInstr::MakeRef {
+    *prelude[at] = MirInstr::MakeRef {
         dest: pointer,
         place,
     };
@@ -2143,7 +2140,7 @@ impl FrameTables for CallFrame<'_, '_> {
 fn collector_type(
     param_decls: &[ParamDecl],
     element: &Ty,
-    (elements, prelude): (&[Reg], &[MirInstr]),
+    (elements, prelude): (&[Reg], &[MirOp]),
     site: &Site,
     function: &MirFunction,
 ) -> Option<Ty> {
@@ -3013,7 +3010,7 @@ fn evaluate_default(
     default: &Omitted,
     location: Option<&SourceSpan>,
     declarations: &MirDeclarations,
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
 ) -> Reg {
     match &default.default {
         OmittedDefault::Applied(application) => {
@@ -3043,7 +3040,7 @@ fn evaluate_constant(
     ty: &Ty,
     location: Option<&SourceSpan>,
     declarations: &MirDeclarations,
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
 ) -> Reg {
     match default {
         CheckedConst::Construct {
@@ -3144,7 +3141,7 @@ fn materialize(
     found: &Ty,
     target: &Ty,
     location: Option<&SourceSpan>,
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
 ) -> Reg {
     if !literal_materializes_to(found, target) {
         return value;
@@ -3172,7 +3169,7 @@ fn bind_temporary(
     value: Reg,
     default: &Omitted,
     location: Option<&SourceSpan>,
-    prelude: &mut Vec<MirInstr>,
+    prelude: &mut OpBuilder,
 ) -> Reg {
     let variable = u32::try_from(function.n_vars).expect("variable count fits a VarId");
     function.n_vars += 1;
