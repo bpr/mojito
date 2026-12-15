@@ -72,11 +72,7 @@ fn function(entry: &[(u32, Ty)], defined: &[(u32, Ty)], body: MirBlock) -> MirFu
 }
 
 fn program(function: MirFunction) -> MirProgram {
-    MirProgram {
-        functions: vec![("f".into(), function)],
-        declarations: mojito_mir::mir::MirDeclarations::default(),
-        invariant_errors: Vec::new(),
-    }
+    crate::kgen::call::tests::program(function, Vec::new())
 }
 
 fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {

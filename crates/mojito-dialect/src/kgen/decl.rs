@@ -214,6 +214,24 @@ pub fn import_declaration(
     Ok((signature, extra))
 }
 
+/// The raising contract of an undeclared body's `funcTypeGenerator`
+/// (the module initializer's), whose `!kgen.func` signs no parameters:
+/// whether it raises, and its error type.
+pub fn export_undeclared_contract(
+    ctx: &Context,
+    params: &ParamContext,
+    signature: &Signature,
+) -> Result<(bool, Option<Ty>)> {
+    let Some(generator) = read::<GeneratorType>(ctx, signature.func_type_generator) else {
+        return input_err_noloc!("a body's `funcTypeGenerator` is a `!kgen.generator`");
+    };
+    let Some(body) = read::<FuncType>(ctx, generator.body) else {
+        return input_err_noloc!("a body's generator is over a `!kgen.func`");
+    };
+    let func = export_func(ctx, params, &body)?;
+    Ok((func.raises, func.error))
+}
+
 /// The declaration `signature` and `extra` stand for, its expressions into
 /// `params`.
 pub fn export_declaration(

@@ -3926,7 +3926,12 @@ impl<'a> Flatten<'a> {
         self.flush_argument_anchors();
         let writes_through_reference =
             self.aliases.contains_key(&dest) || self.runtime_aliases.contains(&dest);
+        // An argument's type is its signature's: a whole assignment
+        // stores into it at that type rather than re-typing it.
+        let typed_argument =
+            (dest as usize) < self.f.n_params && self.var_types.contains_key(&dest);
         if !writes_through_reference
+            && !typed_argument
             && let Some(ty) = self
                 .f
                 .reg_types

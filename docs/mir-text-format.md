@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.283
+# Mojito Textual MIR Format, Version 1.284
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.283 is implemented end to end for inspection and loading: canonical
+Version 1.284 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.283
+mojito-mir 1.284
 ```
 
-The writer emits 1.283. The reader accepts 1.0 through 1.283; *Schema 1.0*
+The writer emits 1.284. The reader accepts 1.0 through 1.284; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1677,6 +1677,17 @@ accessor once the argument fill has placed its operands
 `kgen.call`s of `__getitem__` and `__setitem__`, its compile-time index an
 instantiated argument alone. The text and the reader are unchanged, and
 no package holds MIR, so neither format moves (R3116).
+
+Schema 1.284 requires a declared body's copy of its signature (`param_types`,
+`owned_params`, `deinit_params`, `ref_params`, `return_type`,
+`returns_reference`, `raises`, and the error type) to be its declaration's,
+as upstream's body reads its signature from its generator: a regular
+parameter is typed by the declaration, and the receiver and collectors by
+their entry registers (a `!kgen.pointer` entry's pointee) or, in slot
+form, their slots (`mir::SignatureCopy`, `verify/signature.rs`). The
+syntax is unchanged; `load_artifact` gives each declared body of an older
+artifact its declaration's copy before it verifies, which fills a
+`return_type: absent` the declaration types (R3146).
 
 Schema 1.283 gives an inlined op's location MLIR's call-site chain,
 `callsite(callee at caller)`: a splice of a plain `@always_inline` or

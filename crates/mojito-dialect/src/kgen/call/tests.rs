@@ -131,8 +131,12 @@ pub fn body(
     function
 }
 
-/// `function` as the program's body `f`, beside `callees`.
-pub fn program(function: MirFunction, callees: Vec<FunctionDeclaration>) -> MirProgram {
+/// `function` as the program's body `f`, beside `callees`, which declare
+/// `f` as the body signs it ([`declared_body`]) unless they declare it.
+pub fn program(function: MirFunction, mut callees: Vec<FunctionDeclaration>) -> MirProgram {
+    if !callees.iter().any(|callee| callee.lowered_name == "f") {
+        callees.push(declared_body("f", &function));
+    }
     let mut program = MirProgram {
         functions: vec![("f".into(), function)],
         declarations: mojito_mir::mir::MirDeclarations::default(),
@@ -140,6 +144,33 @@ pub fn program(function: MirFunction, callees: Vec<FunctionDeclaration>) -> MirP
     };
     program.declarations.functions = callees;
     program
+}
+
+/// The declaration `name` of a hand-built body `function`, whose copy of
+/// its signature it gives: each parameter at its copied type, a consuming
+/// one `var`, a `deinit` one `deinit`, and a reference one `mut`.
+pub fn declared_body(name: &str, function: &MirFunction) -> FunctionDeclaration {
+    let mut declaration = declaration(
+        name,
+        &function.param_types,
+        function.ret_ty.clone().unwrap_or_else(Ty::none),
+    );
+    declaration.param_conventions = (0..function.param_types.len())
+        .map(|slot| {
+            if function.owned_params[slot] {
+                Some(mojito_ast::ast::ArgConvention::Var)
+            } else if function.deinit_params[slot] {
+                Some(mojito_ast::ast::ArgConvention::Deinit)
+            } else {
+                function.ref_params[slot].then_some(mojito_ast::ast::ArgConvention::Mut)
+            }
+        })
+        .collect();
+    declaration.ref_params.clone_from(&function.ref_params);
+    declaration.returns_reference = function.returns_reference;
+    declaration.raises = function.raises;
+    declaration.error_ty.clone_from(&function.error_ty);
+    declaration
 }
 
 pub fn unplaced(_: &mojito_common::token::SourceSpan) -> Option<mojito_mir::mir::SourcePoint> {

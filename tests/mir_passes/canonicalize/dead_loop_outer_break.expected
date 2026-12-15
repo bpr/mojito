@@ -12,7 +12,7 @@
         ref_params: [false],
         returns_reference: false,
         var_types: [],
-        return_type: absent,
+        return_type: present(None),
         raises: false,
         error_type: absent,
         register_types: [reg_type { reg: %r0, type: Int }, reg_type { reg: %r1, type: None }, reg_type { reg: %r4, type: Int }, reg_type { reg: %r5, type: kgen_pointer { element: Int } }],

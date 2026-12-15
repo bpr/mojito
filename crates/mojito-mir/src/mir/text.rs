@@ -81,7 +81,10 @@ pub fn parse_artifact(
 ///
 /// An artifact older than MIR 1.281 may keep the type or span of a
 /// register its body no longer names, which the verifier now refuses; it
-/// loses them first ([`crate::mir::retire_unnamed_registers`]).
+/// loses them first ([`crate::mir::retire_unnamed_registers`]). One older
+/// than 1.284 may keep a signature copy its declaration does not give, such
+/// as no result; each declared body takes its declaration's copy first
+/// ([`crate::mir::SignatureCopy::declared`]).
 pub fn load_artifact(
     input: &[u8],
     source_name: impl Into<String>,
@@ -91,6 +94,18 @@ pub fn load_artifact(
     if parsed.minor < 281 {
         for (_, function) in &mut parsed.program.functions {
             crate::mir::retire_unnamed_registers(function);
+        }
+    }
+    if parsed.minor < 284 {
+        let program = &mut parsed.program;
+        for (name, function) in &mut program.functions {
+            if let Some(copy) = program.declarations.function(name).and_then(|declaration| {
+                crate::mir::SignatureCopy::declared(declaration, |slot| {
+                    crate::mir::body_slot_ty(function, slot)
+                })
+            }) {
+                copy.apply(function);
+            }
         }
     }
     verify_artifact(&parsed, source_name)?;
@@ -182,7 +197,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 283;
+pub const VERSION_MINOR: u16 = 284;
 
 /// Every mnemonic [`instruction_mnemonic`] returns, in `MirInstr` order.
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[

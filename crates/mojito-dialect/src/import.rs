@@ -282,6 +282,7 @@ fn import_function(
     declaration: Option<&FunctionDeclaration>,
 ) -> Result<GeneratorOp> {
     refuse_unlowered(name, function)?;
+    refuse_signature_copy(name, function, declaration)?;
     let error_slot = match function.error_slot {
         None => OptionalNumber::Absent,
         Some(ErrorSlot::Address(reg)) => OptionalNumber::Some(reg.0),
@@ -325,17 +326,6 @@ fn import_function(
     import_block(ctx, &mut body, &function.body, block)?;
     refuse_unnamed_registers(name, function, &body.values)?;
     let body = BodyAttr {
-        param_types: function
-            .param_types
-            .iter()
-            .map(|ty| import_type(ctx, ty))
-            .collect::<Result<_>>()?,
-        owned_params: function.owned_params.clone(),
-        deinit_params: function.deinit_params.clone(),
-        ref_params: function.ref_params.clone(),
-        returns_reference: function.returns_reference,
-        raises: function.raises,
-        error_type: optional_type(ctx, function.error_ty.as_ref())?,
         error_slot,
         removed_params: function.removed_params.iter().map(param_id).collect(),
         callee_removed_params: function
@@ -390,6 +380,38 @@ fn refuse_unlowered(name: &str, function: &MirFunction) -> Result<()> {
         return input_err_noloc!(
             "`{name}` counts {} registers where it names {bound}",
             function.n_regs
+        );
+    }
+    Ok(())
+}
+
+/// Refuse a body whose copy of its signature its generator would not give
+/// back: a declared body's must be its declaration's
+/// ([`mojito_mir::mir::signature_copy_findings`]), and an undeclared one,
+/// whose generator signs only its result and raising contract, takes no
+/// parameters and returns no reference.
+fn refuse_signature_copy(
+    name: &str,
+    function: &MirFunction,
+    declaration: Option<&FunctionDeclaration>,
+) -> Result<()> {
+    if let Some(declaration) = declaration {
+        return match mojito_mir::mir::signature_copy_findings(name, function, declaration).first() {
+            Some(finding) => input_err_noloc!("`{name}`: {finding}"),
+            None => Ok(()),
+        };
+    }
+    let takes_parameters = function.n_params != 0
+        || !function.param_types.is_empty()
+        || !function.owned_params.is_empty()
+        || !function.deinit_params.is_empty()
+        || !function.ref_params.is_empty();
+    if takes_parameters {
+        return input_err_noloc!("`{name}` takes parameters no declaration declares");
+    }
+    if function.returns_reference || (function.error_ty.is_some() && !function.raises) {
+        return input_err_noloc!(
+            "`{name}` keeps a reference result or an error type no declaration declares"
         );
     }
     Ok(())
@@ -2030,23 +2052,23 @@ fn register_type(
 }
 
 /// The signature of a body MIR declares no function for (the module
-/// initializer): its own parameters, unnamed, over its own result.
+/// initializer): no parameters ([`refuse_signature_copy`]) over its own
+/// result and raising contract.
 fn undeclared_signature(ctx: &Context, name: &str, function: &MirFunction) -> Result<Signature> {
-    let count = function.param_types.len();
     let func = FuncTy {
         environment: CallableEnvironment::default(),
-        params: function.param_types.clone(),
-        names: vec![String::new(); count],
+        params: Vec::new(),
+        names: Vec::new(),
         ret: function.ret_ty.clone().unwrap_or_else(Ty::none_type),
-        required: vec![true; count],
+        required: Vec::new(),
         variadic: None,
         kw_variadic: None,
         positional_only: None,
         keyword_only: None,
         raises: function.raises,
-        error: function.error_ty.clone().filter(|_| function.raises),
-        conventions: vec![None; count],
-        ref_params: vec![None; count],
+        error: function.error_ty.clone(),
+        conventions: Vec::new(),
+        ref_params: Vec::new(),
         ref_return: None,
         transfers: TransferSet::default(),
     };

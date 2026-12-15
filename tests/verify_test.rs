@@ -4253,3 +4253,57 @@ fn verifier_checks_a_generic_def_bound_requirement_call() {
             .any(|error| error.contains("is its `__call__` requirement call"))
     );
 }
+
+/// The elaborated body `name` of a register-passable struct whose `bump`
+/// takes its receiver by address and whose `get` takes it by value, with
+/// the program's declarations.
+fn signature_copy_body(name: &str) -> (MirFunction, MirDeclarations) {
+    let source = "struct S(TrivialRegisterPassable):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def bump(mut self):\n        self.v += 1\n    def get(self) -> Int:\n        return self.v\n\ndef main():\n    var s = S(1)\n    s.bump()\n    print(s.get())\n";
+    let compiled = mojito::Compiler::default()
+        .compile_source(source, Path::new("verify_test.mojo"))
+        .expect("compile");
+    let program = compiled.elaborated_mir();
+    let function = program
+        .functions
+        .iter()
+        .find(|(candidate, _)| candidate == name)
+        .map(|(_, function)| function.clone())
+        .expect("body");
+    (function, program.declarations.clone())
+}
+
+#[test]
+fn verifier_types_a_receiver_copy_by_its_entry_register() {
+    for (name, by_address) in [("S.bump", true), ("S.get", false)] {
+        let (function, declarations) = signature_copy_body(name);
+        let entry = &function.reg_types[&function.entry_regs[0].0];
+        assert_eq!(
+            matches!(entry.kind(), TyKind::KgenPointer { .. }),
+            by_address,
+            "{name}'s receiver entry is `{entry}`"
+        );
+        assert_eq!(
+            verify_function_in(name, &function, &declarations),
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[test]
+fn verifier_rejects_a_signature_copy_its_declaration_does_not_give() {
+    let (mut function, declarations) = signature_copy_body("S.bump");
+    function.owned_params[0] = true;
+    function.param_types[0] = Ty::int();
+    function.ret_ty = None;
+    let findings = verify_function_in("S.bump", &function, &declarations);
+    for needle in [
+        "keeps parameter 0's owned flag true, where its declaration gives false",
+        "keeps parameter 0's type `Int`, where its declaration gives `S`",
+        "keeps the result absent, where its declaration gives `None`",
+    ] {
+        assert!(
+            findings.iter().any(|finding| finding.contains(needle)),
+            "expected a finding containing '{needle}', got {findings:?}"
+        );
+    }
+}

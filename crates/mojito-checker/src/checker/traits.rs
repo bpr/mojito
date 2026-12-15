@@ -1765,7 +1765,9 @@ impl Checker {
             method: method_index,
         };
         types.insert(result.clone(), sig.ret.clone());
-        if let Some(receiver) = &sig.custom_self {
+        // A custom receiver and a refined `out self` are exclusive: only an
+        // `out self` refines, and only a non-`out` one is custom.
+        if let Some(receiver) = sig.custom_self.as_ref().or(sig.refined_self.as_ref()) {
             types.insert(
                 AnnotationSite::MethodReceiver {
                     module: module.cloned(),

@@ -144,6 +144,10 @@ pub use register_ends::{
     ArgumentBinding, BoundArgument, CallArguments, CallReceiver, Callee, ParameterContract,
     RegisterEnds, owned_register, owned_result_regs, receiver_ty, region_argument_regs,
 };
+mod signature_copy;
+pub use signature_copy::{
+    SignatureCopy, body_slot_ty, entry_parameter_ty, signature_copy_findings,
+};
 mod struct_reads;
 pub use struct_reads::{
     LIFECYCLE_MEMBERS, LayoutReads, StructReads, struct_layout_reads, table_member,

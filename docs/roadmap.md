@@ -9022,6 +9022,12 @@ Track: `divergences`.
     `inf`, `3`, and `True` on both backends, as at the pin. Both reject
     `!kgen.scalar<f32>` into `Float64`.
   - Pinned by `conformance/probes/rebind_layout_identical_struct.mojo`.
+  - Probe: `discharge_rebinds` re-types an entry register that roots a
+    rebind chain, and `retype_entry_copies` re-types the instance's
+    receiver copy with it (`View.as_imm$mono` in
+    `assets/ok/rebind_across_origin_arguments.mojo`), where upstream's
+    argument keeps its type; judging on lowered types leaves the root
+    alone.
   - Ledger name: `rebind-layout-identical-struct`.
   - Found while landing R314 (2026-10-08).
   - Depends on nothing.
@@ -13695,29 +13701,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3146 A generator's `mojito.body` keeps its own copy of its
-  signature**
-
-  `BodyAttr`'s `param_types`, `owned_params`, `deinit_params`,
-  `ref_params`, `returns_reference`, `raises`, and `error_type` repeat what
-  the generator's `funcTypeGenerator` and `functionType` hold, where
-  upstream's body reads its signature from the generator.
-  - Probe: over every 8th `assets/ok` fixture and the bundled package, the
-    copy equals the declaration everywhere except the receiver and the
-    collectors, which it types as the entry register (or that register's
-    `!kgen.pointer` pointee).
-  - Probe: the 11 refined `out self` receivers of
-    `SIMD.__init__$ov$T$Intable` type the body's slot by the generic self
-    type, where the entry register and upstream name the declared one
-    (`self_receiver_ty` in `crates/mojito-mir/src/mir.rs`).
-  - Lever: type that receiver by its declared type, add a verifier rule
-    that a declared body's copy is its declaration's, and let export
-    derive the copy while import refuses one that disagrees.
-  - Found landing R3121 (2026-12-14).
-  - Depends on nothing.
-  - Plan: `R3121-a-mir-body-keeps-facts-upstream-plan.md` §F1.
-  - Model: Opus, Planned.
-
 - [ ] **R3147 `MirFunction` keeps its own copy of its signature, which
   upstream's body reads from its generator**
 
@@ -13729,6 +13712,9 @@ follow-ups the landed producer stages filed come last.
   - Lever: read each fact from `MirDeclarations::function`, an undeclared
     `__toplevel__` having no parameters, and delete the fields with their
     text fields (a MIR schema bump).
+  - Every fact is derivable: the verifier holds each declared body's copy
+    to `mir::SignatureCopy::declared`, its receiver and collectors typed by
+    their entry registers, and the dialect already derives it (R3146).
   - This needs its own plan, which splits it into one entry per reader
     family (passes, VM, Pliron, text).
   - Found landing R3121 (2026-12-14).

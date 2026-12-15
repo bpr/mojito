@@ -210,6 +210,7 @@ mod places;
 mod registers;
 mod regs;
 mod scope;
+mod signature;
 mod structure;
 mod subscripts;
 mod types;
@@ -231,6 +232,7 @@ pub use places::{instruction_places, instruction_places_mut, place_base_ty};
 use registers::verify_register_tables;
 pub use regs::*;
 use scope::verify_scope;
+use signature::verify_signature_copy;
 use structure::{verify_region_terminator, verify_regions};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use subscripts::*;

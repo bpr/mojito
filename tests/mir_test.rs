@@ -159,6 +159,29 @@ fn transfer_into_owned_parameter_forwards_and_binding_moves() {
 }
 
 #[test]
+fn a_refined_out_self_is_typed_by_its_declaration() {
+    // `out self: W[2]` types the body's receiver `W[2]`, as upstream's
+    // argument is; an unrefined `out self` keeps the generic `W[n]`.
+    let source = "struct W[n: Int](Movable):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def __init__(out self: W[2], *, whole: Int):\n        self = W[2](whole + 500)\n\ndef main():\n    print(W(whole=1).v)\n";
+    let compiled = Compiler::default()
+        .compile_source(source, Path::new("mir_test.mojo"))
+        .expect("compile");
+    let receiver = |parameter: &str| {
+        compiled
+            .mir()
+            .functions
+            .iter()
+            .find(|(name, function)| {
+                name.starts_with("W.__init__") && function.var_names.iter().any(|v| v == parameter)
+            })
+            .map(|(_, function)| function.param_types[0].to_string())
+            .expect("initializer body")
+    };
+    assert_eq!(receiver("whole"), "W[2]");
+    assert_eq!(receiver("v"), "W[n]");
+}
+
+#[test]
 fn dying_copy_at_read_parameter_lends_its_source() {
     // `show(M(copy=a))` at `a`'s last use binds no read temporary and runs
     // no copy: the call reads `a` where it lies, and `a` dies after it.

@@ -73,7 +73,8 @@ use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::variadics::CollectorParams;
 use mojito_mir::mir::{
     ErrorSlot, FuncRef, MirBlock, MirCase, MirDeclarations, MirElif, MirFunction, MirHandler,
-    MirInstr, MirOp, MirProgram, MirTerm, MirWitness, Raises, Reg, SpanTable,
+    MirInstr, MirOp, MirProgram, MirTerm, MirWitness, Raises, Reg, SignatureCopy, SpanTable,
+    entry_parameter_ty,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::param_expr::{ParamContext, ParamId};
@@ -99,7 +100,7 @@ use crate::kgen::comptime::{ParamAssertOp, RebindOp};
 use crate::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, export_const, export_constant,
 };
-use crate::kgen::decl::export_declaration;
+use crate::kgen::decl::{export_declaration, export_undeclared_contract};
 use crate::kgen::func::export_generator;
 use crate::kgen::memory::StructGepOp;
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
@@ -324,21 +325,27 @@ fn export_function(
     let BodyExport {
         reg_types, spans, ..
     } = export;
+    let copy = if let Some(declaration) = &declaration {
+        SignatureCopy::declared(declaration, |slot| {
+            let entry = entry_regs.get(slot)?;
+            reg_types
+                .get(&entry.0)
+                .map(|ty| entry_parameter_ty(ty).clone())
+        })
+        .map_or_else(
+            || input_err_noloc!("generator `{name}` has an argument per parameter slot"),
+            Ok,
+        )?
+    } else if entry_regs.is_empty() {
+        let (raises, error_ty) = export_undeclared_contract(ctx, params, &signature)?;
+        SignatureCopy::undeclared(raises, error_ty)
+    } else {
+        return input_err_noloc!("generator `{name}` takes arguments no declaration declares");
+    };
     let mut function = MirFunction {
         body: function_body,
         n_params: entry_regs.len(),
         entry_regs,
-        param_types: export_types(ctx, params, &body.param_types)?,
-        owned_params: body.owned_params,
-        deinit_params: body.deinit_params,
-        ref_params: body.ref_params,
-        returns_reference: body.returns_reference,
-        ret_ty,
-        raises: body.raises,
-        error_ty: match body.error_type {
-            OptionalType::Some(ty) => Some(export_type(ctx, params, ty)?),
-            OptionalType::Absent => None,
-        },
         error_slot: match body.error_slot {
             OptionalNumber::Some(reg) => Some(ErrorSlot::Address(Reg(reg))),
             OptionalNumber::Absent => None,
@@ -364,6 +371,9 @@ fn export_function(
             .collect(),
         ..MirFunction::default()
     };
+    copy.apply(&mut function);
+    // The result is `functionType`'s, which import keeps the declaration's.
+    function.ret_ty = ret_ty;
     function.n_regs = mojito_mir::mir::register_bound(&function);
     Ok((name, function, declaration))
 }
@@ -1670,13 +1680,6 @@ fn function_results(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Resul
         || input_err_noloc!("a generator's `functionType` is a `builtin.function`"),
         Ok,
     )
-}
-
-fn export_types(ctx: &Context, params: &ParamContext, types: &[TypeHandle]) -> Result<Vec<Ty>> {
-    types
-        .iter()
-        .map(|ty| export_type(ctx, params, *ty))
-        .collect()
 }
 
 fn param_id(id: &PayloadParamId) -> ParamId {

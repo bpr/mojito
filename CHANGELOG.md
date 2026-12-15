@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A generator's `mojito.body` kept its own copy of its signature, and a
+  refined `out self` (`out self: W[2]`) or a whole assignment to `self`
+  typed the body's receiver apart from its declaration and entry. The
+  copy is now its declaration's, as upstream's body reads its signature
+  from its generator: the verifier refuses one that differs
+  (`mir::SignatureCopy`), the dialect derives it on export and refuses a
+  disagreeing one on import, and MIR text 1.284 fills an older
+  artifact's copy from its declaration (R3146).
 - An inlined plain `@always_inline` or automatically inlined callee's code
   was located at the call, as a `nodebug` callee's is, and natively only
   calls carried a line. A MIR op's location is now MLIR's call-site chain

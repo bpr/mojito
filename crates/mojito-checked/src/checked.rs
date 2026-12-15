@@ -3730,9 +3730,10 @@ pub struct CheckedSignature {
     pub defaults: Vec<Option<Ty>>,
     pub result: Option<Ty>,
     pub effect: Option<DeclarationEffect>,
-    /// A method's custom receiver type (argument 0's declared type under
-    /// `@__allow_legacy_custom_self_type`); `None` for `Self` and for a
-    /// free function.
+    /// A method's receiver type where argument 0 declares one other than
+    /// `Self`: a custom receiver's (`@__allow_legacy_custom_self_type`) or
+    /// a refined `out self`'s (`out self: Scalar[target_dtype]`); `None`
+    /// for `Self` and for a free function.
     pub receiver: Option<Ty>,
 }
 
@@ -5781,9 +5782,11 @@ pub enum AnnotationSite {
         declaration: String,
         method: usize,
     },
-    /// The declared receiver type of a struct method under
-    /// `@__allow_legacy_custom_self_type` (`self: Pointer[U, _]`); absent
-    /// for a `Self` receiver.
+    /// The declared receiver type of a struct method whose argument 0 is
+    /// not `Self`: a custom receiver's under
+    /// `@__allow_legacy_custom_self_type` (`self: Pointer[U, _]`) or a
+    /// refined `out self`'s (`out self: Scalar[target_dtype]`); absent for
+    /// a `Self` receiver.
     MethodReceiver {
         #[serde(with = "mojito_ast::ast::statement_module")]
         module: Option<String>,

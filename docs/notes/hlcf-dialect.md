@@ -416,7 +416,7 @@ MIR form.
 | `mojito.meta_tuple`, `meta_list`, `meta_set`, `meta_dict` | the `Tuple`, `List`, `Set`, or `Dict` struct | a compile-time aggregate's meta-type, one per element (`ParamContext::value_list`) | R3074 |
 | `#mojito.span` | a `FileLineColLoc` | every location: a span's byte offsets and origin variable | R3152 |
 | `mojito_symbol`; a block's fused argument locations | a string `sym_name`; one location per block argument | every generator; every block with arguments | R3158 (a Pliron release) |
-| `mojito.body` (`mojito_body`) | the generator's own signature, the `byref_error` argument, `RemoveUnusedParams`' clone | every body: 19,307, of which 2,096 module initializers. `std`: 2,450 | signature copy R3146 then R3147; `error_slot` R3148; `removed_args` R3149; `callee_removed_args` R3103; `removed_params`, `callee_removed_params` R912 |
+| `mojito.body` (`mojito_body`) | the `byref_error` argument, `RemoveUnusedParams`' clone | every body: 19,307, of which 2,096 module initializers. `std`: 2,450 | `error_slot` R3148; `removed_args` R3149; `callee_removed_args` R3103; `removed_params`, `callee_removed_params` R912 |
 | `mojito.fn_decl` (`mojito_fn_decl`) | the `lit.fn`'s nesting and `synthetic`, `!lit.ref` arguments, the pog list | every declared function: 17,211 | `method` R2451; `enclosing`, `region_binders`, `synthesized` R3153; `kw_variadic_index` R3070; `param_writes`, `reference_binders` R3069 |
 | `mojito.struct_decl` (`mojito_struct_decl`) | the nesting of `lit.file_module` and `lit.struct_decl`, which `lower-lit` erases | 1,390 struct declarations in 881 | `module`, `members`, `provided_defaults`, the explicit-destroy facts R3153; `declared` R3072; parameterized associated members R759 |
 | `mojito.trait_fn` (`mojito_trait_fn`) | the `lit.fn`'s input count | each requirement of 174 traits in 132 | R3083; the declarations themselves R3153 |
@@ -477,12 +477,15 @@ generators hold more (§Module and functions):
   `sym_name` is a legalised identifier and the MIR symbol the
   `mojito_symbol` string beside it. A Pliron-side item
   ([`pliron-future.md`](../pliron-future.md), "Pliron-side work").
-- **`mojito.body`.** The body's own copy of its signature
-  (`param_types`, the `owned`/`deinit`/`ref` flags, `returns_reference`,
-  `raises`, the error type), which upstream reads from the generator's;
-  the error slot's register, which upstream passes as the `byref_error`
-  argument; and the removed parameters and arguments, upstream's
-  `RemoveUnusedParams` result, which upstream applies rather than keeps.
+- **`mojito.body`.** The error slot's register, which upstream passes
+  as the `byref_error` argument, and the removed parameters and
+  arguments, upstream's `RemoveUnusedParams` result, which upstream
+  applies rather than keeps. The body reads its signature from the
+  generator, as upstream's does (R3146): export derives MIR's copy of it
+  from the declaration and the entry arguments
+  (`mir::SignatureCopy::declared`), and import refuses a copy its
+  declaration does not give (`mir::signature_copy_findings`) and an
+  undeclared body (the module initializer) that takes parameters.
   It carries no register count and no register no value defines (R3121):
   export counts one past the highest register the body names
   (`mir::register_bound`), and import refuses a body whose count is
