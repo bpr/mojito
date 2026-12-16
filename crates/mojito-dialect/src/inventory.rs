@@ -25,586 +25,947 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         name: "builtin.module",
         form: "a program (`MirProgram`)",
         entry: "R3048",
+        malformed_tests: &[],
     },
     DialectOp {
         name: "kgen.generator",
         form: "a function body and its declaration",
         entry: "R3048",
+        malformed_tests: &[
+            "kgen::ops::tests::a_generator_block_disagreeing_with_its_function_type_is_refused",
+            "kgen::ops::tests::a_generator_with_two_blocks_is_refused",
+            "kgen::ops::tests::a_generator_without_a_signature_or_a_level_is_refused",
+            "kgen::ops::tests::a_generator_outside_a_module_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.extern_generator",
         form: "a function declaration without a body",
         entry: "R3048",
+        malformed_tests: &["kgen::ops::tests::an_extern_generator_takes_its_signature_values"],
     },
     DialectOp {
         name: "hlcf.return",
         form: "`return`",
         entry: "R3048",
+        malformed_tests: &["kgen::ops::tests::returns_are_checked"],
     },
     DialectOp {
         name: "lit.trait_decl",
         form: "a trait declaration",
         entry: "R3078",
+        malformed_tests: &[
+            "lit::traits::tests::a_trait_outside_a_module_is_refused",
+            "lit::traits::tests::a_trait_without_its_slots_is_refused",
+            "lit::traits::tests::a_trait_holding_another_op_is_refused",
+        ],
     },
     DialectOp {
         name: "lit.fn",
         form: "a trait declaration's requirement",
         entry: "R3078",
+        malformed_tests: &[
+            "lit::traits::tests::a_requirement_needs_a_trait_and_its_slots",
+            "lit::traits::tests::a_requirement_with_a_body_is_refused",
+        ],
     },
     DialectOp {
         name: "lit.struct_decl",
         form: "a struct declaration",
         entry: "R3077",
+        malformed_tests: &[
+            "lit::structs::tests::a_struct_outside_a_module_is_refused",
+            "lit::structs::tests::a_struct_without_its_slots_is_refused",
+            "lit::structs::tests::a_struct_holding_another_op_is_refused",
+        ],
     },
     DialectOp {
         name: "lit.struct_field",
         form: "a struct declaration's field",
         entry: "R3077",
+        malformed_tests: &["lit::structs::tests::a_field_needs_a_struct_and_a_type"],
     },
     DialectOp {
         name: "lit.alias_decl",
         form: "a struct declaration's associated type or value",
         entry: "R3077",
+        malformed_tests: &["lit::structs::tests::an_alias_value_of_another_type_is_refused"],
     },
     DialectOp {
         name: "kgen.conformance",
         form: "a struct's synthesized conformance answer and witness table for one trait",
         entry: "R3077",
+        malformed_tests: &[
+            "lit::structs::tests::a_table_holding_another_op_or_no_trait_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.witness",
         form: "one witness table entry",
         entry: "R3077",
+        malformed_tests: &["lit::structs::tests::a_witness_needs_a_table_and_its_entry"],
     },
     DialectOp {
         name: "hlcf.if",
         form: "`if`",
         entry: "R3049",
+        malformed_tests: &[
+            "hlcf::tests::an_if_on_an_int_is_refused",
+            "hlcf::tests::malformed_region_shapes_are_refused",
+        ],
     },
     DialectOp {
         name: "hlcf.if_elifcond_yield",
         form: "`if.elifcond.yield`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::an_elifcond_outside_a_condition_region_is_refused"],
     },
     DialectOp {
         name: "hlcf.yield",
         form: "`yield`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_yield_of_the_wrong_count_or_type_is_refused"],
     },
     DialectOp {
         name: "hlcf.loop",
         form: "`loop`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_loop_entered_with_the_wrong_values_is_refused"],
     },
     DialectOp {
         name: "hlcf.break",
         form: "`break`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_break_or_continue_without_its_loop_is_refused"],
     },
     DialectOp {
         name: "hlcf.continue",
         form: "`continue`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_break_or_continue_without_its_loop_is_refused"],
     },
     DialectOp {
         name: "hlcf.match",
         form: "`match`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_match_without_a_case_or_with_a_stray_next_is_refused"],
     },
     DialectOp {
         name: "hlcf.match_next",
         form: "`match.next`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_match_without_a_case_or_with_a_stray_next_is_refused"],
     },
     DialectOp {
         name: "hlcf.match_complete",
         form: "`match.complete`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_match_without_a_case_or_with_a_stray_next_is_refused"],
     },
     DialectOp {
         name: "hlcf.comptime_if",
         form: "`comptime.if`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_comptime_if_on_an_int_or_with_a_stray_yield_is_refused"],
     },
     DialectOp {
         name: "hlcf.comptime_yield",
         form: "`comptime.yield`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_comptime_if_on_an_int_or_with_a_stray_yield_is_refused"],
     },
     DialectOp {
         name: "hlcf.comptime_for",
         form: "`comptime.for`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_malformed_comptime_for_is_refused"],
     },
     DialectOp {
         name: "hlcf.comptime_for_break",
         form: "`comptime.for.break`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_malformed_comptime_for_is_refused"],
     },
     DialectOp {
         name: "hlcf.comptime_for_continue",
         form: "`comptime.for.continue`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_malformed_comptime_for_is_refused"],
     },
     DialectOp {
         name: "hlcf.unreachable",
         form: "`unreachable`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::an_unreachable_outside_a_region_is_refused"],
     },
     DialectOp {
         name: "lit.try",
         form: "`try`",
         entry: "R3049",
+        malformed_tests: &[
+            "hlcf::tests::a_malformed_try_is_refused",
+            "hlcf::tests::malformed_region_shapes_are_refused",
+        ],
     },
     DialectOp {
         name: "lit.try_yield",
         form: "`try.yield`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_malformed_try_is_refused"],
     },
     DialectOp {
         name: "lit.try_raise",
         form: "`try.raise`",
         entry: "R3049",
+        malformed_tests: &["hlcf::tests::a_malformed_try_is_refused"],
     },
     DialectOp {
         name: "lit.error_return",
         form: "`error_return`",
         entry: "R3049",
+        malformed_tests: &[
+            "hlcf::tests::a_malformed_try_is_refused",
+            "hlcf::tests::malformed_region_shapes_are_refused",
+        ],
     },
     DialectOp {
         name: "kgen.call",
         form: "`call`",
         entry: "R3052",
+        malformed_tests: &[
+            "kgen::call::tests::a_call_without_a_function_symbol_callee_is_refused",
+            "kgen::call::tests::a_call_short_of_its_compile_time_arguments_is_refused",
+            "kgen::call::tests::a_call_with_an_unbound_origin_argument_is_refused",
+            "kgen::call::tests::a_call_with_two_results_and_no_slot_is_refused",
+            "kgen::call::tests::a_spread_past_the_arguments_is_refused",
+            "kgen::call::tests::a_compile_time_register_on_a_call_is_refused",
+            "kgen::call::tests::a_raise_flag_of_int_type_is_refused",
+            "kgen::call::tests::a_raising_call_without_its_error_region_is_refused",
+            "kgen::call::tests::a_result_read_before_the_error_region_is_refused",
+            "kgen::call::tests::a_callee_unlike_its_generator_is_refused",
+            "kgen::call::tests::a_callee_the_module_neither_defines_nor_links_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.call_indirect",
         form: "`call.indirect`",
         entry: "R3052",
+        malformed_tests: &[
+            "kgen::call::tests::an_indirect_call_of_an_int_is_refused",
+            "kgen::call::tests::a_generic_indirect_call_without_its_contract_is_refused",
+            "kgen::call::tests::indirect_parameter_metadata_unlike_the_callee_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.call_param",
         form: "`call.param`",
         entry: "R3087",
+        malformed_tests: &[
+            "kgen::call::tests::a_witness_call_of_a_function_symbol_is_refused",
+            "kgen::call::tests::a_witness_typed_by_no_generator_is_refused",
+            "kgen::call::tests::a_witness_call_reference_result_of_a_value_type_is_refused",
+            "kgen::call::tests::a_witness_call_copy_adapter_off_next_is_refused",
+            "kgen::call::tests::a_receiverless_witness_call_of_a_method_is_refused",
+            "kgen::call::tests::a_witness_call_spread_past_the_arguments_is_refused",
+        ],
     },
     DialectOp {
         name: "mojito.call_method",
         form: "`call.method`",
         entry: "R3052",
+        malformed_tests: &[
+            "kgen::call::tests::a_reference_result_of_a_value_type_is_refused",
+            "kgen::call::tests::a_copy_adapter_off_next_is_refused",
+            "kgen::call::tests::an_unresolved_spread_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.param_constant",
         form: "`const`",
         entry: "R3053",
+        malformed_tests: &[
+            "kgen::constant::tests::a_constant_without_a_value_is_refused",
+            "kgen::constant::tests::a_constant_typed_apart_from_its_value_is_refused",
+            "kgen::constant::tests::a_kgen_string_or_an_index_read_at_another_type_is_refused",
+            "kgen::constant::tests::a_name_list_gap_off_a_string_list_is_refused",
+        ],
     },
     DialectOp {
         name: "mojito.literal_materialize",
         form: "`literal.materialize`",
         entry: "R3053",
+        malformed_tests: &[
+            "kgen::constant::tests::a_literal_materialized_outside_a_simd_storage_is_refused",
+            "kgen::constant::tests::a_materialization_of_no_literal_is_refused",
+        ],
     },
     DialectOp {
         name: "mojito.store_to_mem",
         form: "`store_to_mem`",
         entry: "R3053",
+        malformed_tests: &[
+            "kgen::constant::tests::a_store_to_memory_not_yielding_a_reference_is_refused",
+            "kgen::constant::tests::a_store_to_memory_of_another_referent_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.is_run_in_comptime_interpreter",
         form: "`is_run_in_comptime_interpreter`",
         entry: "R3053",
+        malformed_tests: &[
+            "kgen::constant::tests::an_interpreter_test_not_typed_as_a_condition_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.source_loc",
         form: "`kgen.source_loc`",
         entry: "R3053",
+        malformed_tests: &[
+            "kgen::constant::tests::a_source_location_without_an_inline_count_is_refused",
+            "kgen::constant::tests::a_source_location_counting_in_another_type_is_refused",
+            "kgen::constant::tests::a_source_location_without_its_sites_is_refused",
+            "kgen::constant::tests::a_source_location_not_yielding_its_tuple_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.stack_allocation",
         form: "`pop.stack_allocation`",
         entry: "R3054",
+        malformed_tests: &[
+            "pop::memory::tests::an_allocation_of_two_values_is_refused",
+            "pop::memory::tests::an_allocation_yielding_no_pointer_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.stack_alloc_lifetime_start",
         form: "`pop.stack_alloc.lifetime.start`",
         entry: "R3119",
+        malformed_tests: &[
+            "pop::memory::tests::a_marker_of_no_allocation_is_refused",
+            "pop::memory::tests::a_marker_of_an_unmarked_allocation_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.stack_alloc_lifetime_end",
         form: "`pop.stack_alloc.lifetime.end`",
         entry: "R3119",
+        malformed_tests: &["pop::memory::tests::a_marker_naming_an_allocation_twice_is_refused"],
     },
     DialectOp {
         name: "pop.load",
         form: "`pop.load`",
         entry: "R3054",
+        malformed_tests: &[
+            "pop::memory::tests::a_load_through_no_address_is_refused",
+            "pop::memory::tests::a_load_of_another_type_is_refused",
+            "pop::atomic::tests::a_load_at_a_release_ordering_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.store",
         form: "`pop.store`",
         entry: "R3054",
+        malformed_tests: &[
+            "pop::memory::tests::a_store_of_another_type_is_refused",
+            "pop::atomic::tests::a_store_scoped_at_no_atomic_ordering_is_refused",
+            "pop::atomic::tests::a_plain_store_of_a_scalars_storage_through_the_scalar_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.struct_gep",
         form: "`kgen.struct.gep`",
         entry: "R3054",
+        malformed_tests: &[
+            "pop::memory::tests::a_field_address_through_no_pointer_is_refused",
+            "pop::memory::tests::a_field_address_yielding_no_pointer_is_refused",
+            "pop::memory::tests::a_field_address_without_its_index_is_refused",
+            "pop::memory::tests::a_field_address_into_no_struct_is_refused",
+            "pop::memory::tests::a_field_address_out_of_bounds_is_refused",
+            "pop::memory::tests::a_field_address_of_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.array_gep",
         form: "`array.gep`",
         entry: "R3054",
+        malformed_tests: &[
+            "pop::memory::tests::an_element_address_into_no_array_is_refused",
+            "pop::memory::tests::an_element_address_at_an_int_is_refused",
+            "pop::memory::tests::an_element_address_of_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.pointer_bitcast",
         form: "`pointer.bitcast`",
         entry: "R3054",
+        malformed_tests: &[
+            "pop::memory::tests::a_bitcast_between_kinds_is_refused",
+            "pop::memory::tests::a_bitcast_changing_mutability_is_refused",
+        ],
     },
     DialectOp {
         name: "lit.ref_to_pointer",
         form: "`pointer.convert` from a reference to its pointer",
         entry: "R3054",
+        malformed_tests: &[
+            "pop::memory::tests::a_pointer_of_no_reference_is_refused",
+            "pop::memory::tests::a_reference_to_another_pointer_is_refused",
+        ],
     },
     DialectOp {
         name: "mojito.pointer_convert",
         form: "any other `pointer.convert`",
         entry: "R3054",
+        malformed_tests: &[
+            "pop::memory::tests::a_conversion_of_no_address_is_refused",
+            "pop::memory::tests::a_gap_conversion_lit_ref_to_pointer_holds_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.struct_create",
         form: "`struct.create`",
         entry: "R3055",
+        malformed_tests: &[
+            "kgen::aggregate::tests::a_create_of_no_struct_is_refused",
+            "kgen::aggregate::tests::a_create_of_too_few_operands_is_refused",
+            "kgen::aggregate::tests::a_create_of_another_type_is_refused",
+            "kgen::aggregate::tests::a_nominal_create_of_too_few_operands_is_refused",
+            "kgen::aggregate::tests::a_nominal_create_of_another_type_is_refused",
+            "kgen::aggregate::tests::a_template_create_checks_its_count_alone",
+            "kgen::aggregate::tests::a_create_of_an_undeclared_struct_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.struct_extract",
         form: "`struct.extract`",
         entry: "R3055",
+        malformed_tests: &[
+            "kgen::aggregate::tests::an_extract_of_no_literal_struct_is_refused",
+            "kgen::aggregate::tests::an_extract_without_its_index_is_refused",
+            "kgen::aggregate::tests::an_extract_at_a_bool_is_refused",
+            "kgen::aggregate::tests::an_extract_out_of_bounds_is_refused",
+            "kgen::aggregate::tests::an_extract_of_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.struct_concat",
         form: "`kgen.struct.concat`",
         entry: "R3055",
+        malformed_tests: &[
+            "kgen::aggregate::tests::a_concat_of_nothing_is_refused",
+            "kgen::aggregate::tests::a_concat_of_no_literal_struct_is_refused",
+            "kgen::aggregate::tests::a_concat_into_another_struct_is_refused",
+            "kgen::aggregate::tests::a_concat_into_no_literal_struct_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.struct_load_indirect",
         form: "`kgen.struct.load_indirect`",
         entry: "R3055",
+        malformed_tests: &[
+            "kgen::aggregate::tests::a_load_indirect_of_no_struct_is_refused",
+            "kgen::aggregate::tests::a_load_indirect_of_no_pointers_is_refused",
+            "kgen::aggregate::tests::a_load_indirect_of_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "mojito.field_get",
         form: "`field.get`",
         entry: "R3055",
+        malformed_tests: &[
+            "kgen::aggregate::tests::a_field_read_without_its_name_is_refused",
+            "kgen::aggregate::tests::a_field_read_of_no_struct_is_refused",
+        ],
     },
     DialectOp {
         name: "mojito.closure_make",
         form: "`closure.make`",
         entry: "R3055",
+        malformed_tests: &[
+            "kgen::aggregate::tests::a_closure_without_its_callee_is_refused",
+            "kgen::aggregate::tests::a_closure_yielding_no_callable_is_refused",
+            "kgen::aggregate::tests::a_closure_capturing_a_value_is_refused",
+            "kgen::aggregate::tests::a_closure_of_an_unknown_function_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.add",
         form: "`binary +` over lanes",
         entry: "R3056",
+        malformed_tests: &[
+            "pop::scalar::tests::a_lane_op_over_no_lanes_is_refused",
+            "pop::scalar::tests::a_lane_op_over_mixed_types_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.sub",
         form: "`binary -` over lanes",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.mul",
         form: "`binary *` over lanes",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.div",
         form: "`binary /` over lanes",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.floordiv",
         form: "`binary //` over lanes",
         entry: "R3056",
+        malformed_tests: &[
+            "pop::scalar::tests::a_lane_op_over_no_lanes_is_refused",
+            "pop::scalar::tests::fast_math_flags_on_a_floor_division_are_refused",
+        ],
     },
     DialectOp {
         name: "pop.shl",
         form: "`binary <<` over lanes",
         entry: "R3056",
+        malformed_tests: &[
+            "pop::scalar::tests::a_lane_op_over_no_lanes_is_refused",
+            "pop::scalar::tests::a_shift_of_float_lanes_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.shr",
         form: "`binary >>` over lanes",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.simd_and",
         form: "`binary &` over lanes",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.simd_or",
         form: "`binary |` over lanes",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.simd_xor",
         form: "`binary ^` over lanes",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.cmp",
         form: "a compare `binary` over lanes",
         entry: "R3056",
+        malformed_tests: &[
+            "pop::scalar::tests::a_compare_without_its_predicate_is_refused",
+            "pop::scalar::tests::a_compare_of_no_lanes_is_refused",
+            "pop::scalar::tests::a_compare_into_no_bool_lanes_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.neg",
         form: "`unary -` over lanes",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.rem",
         form: "`pop rem`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.abs",
         form: "`pop abs`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.round",
         form: "`pop round`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.floor",
         form: "`pop floor`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.ceil",
         form: "`pop ceil`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.trunc",
         form: "`pop trunc`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.fma",
         form: "`pop fma`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.max",
         form: "`pop max`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.min",
         form: "`pop min`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_lane_op_over_no_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.string_size",
         form: "`pop string.size`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_string_size_of_another_type_is_refused"],
     },
     DialectOp {
         name: "pop.string_address",
         form: "`pop string.address`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_string_address_of_no_byte_is_refused"],
     },
     DialectOp {
         name: "pop.dtype_to_ui8",
         form: "`pop dtype.to_ui8`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_dtype_code_of_no_dtype_is_refused"],
     },
     DialectOp {
         name: "pop.dtype_from_ui8",
         form: "`pop dtype.from_ui8`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_dtype_of_a_code_into_another_type_is_refused"],
     },
     DialectOp {
         name: "pop.pointer_to_index",
         form: "`pop pointer_to_index`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_pointer_index_of_no_pointer_is_refused"],
     },
     DialectOp {
         name: "pop.offset",
         form: "`pop offset`",
         entry: "R3056",
+        malformed_tests: &[
+            "pop::scalar::tests::an_offset_of_no_pointer_is_refused",
+            "pop::scalar::tests::an_offset_by_no_index_scalar_is_refused",
+            "pop::scalar::tests::an_offset_into_another_pointer_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.cast_to_builtin",
         form: "`builtin.cast` to a builtin type",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_cast_to_another_builtin_is_refused"],
     },
     DialectOp {
         name: "pop.cast_from_builtin",
         form: "`builtin.cast` from a builtin type",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_cast_from_another_builtin_is_refused"],
     },
     DialectOp {
         name: "pop.select",
         form: "`select`",
         entry: "R3056",
+        malformed_tests: &[
+            "pop::scalar::tests::a_select_on_no_bool_is_refused",
+            "pop::scalar::tests::a_select_between_types_is_refused",
+        ],
     },
     DialectOp {
         name: "index.add",
         form: "`binary +` over `index`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::an_index_op_over_no_index_is_refused"],
     },
     DialectOp {
         name: "index.sub",
         form: "`binary -` over `index`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::an_index_op_over_no_index_is_refused"],
     },
     DialectOp {
         name: "index.mul",
         form: "`binary *` over `index`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::an_index_op_over_no_index_is_refused"],
     },
     DialectOp {
         name: "index.divs",
         form: "`binary /` over `index`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::an_index_op_over_no_index_is_refused"],
     },
     DialectOp {
         name: "index.and",
         form: "`binary &` over `index`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::an_index_op_over_no_index_is_refused"],
     },
     DialectOp {
         name: "index.shrs",
         form: "`binary >>` over `index`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::an_index_op_over_no_index_is_refused"],
     },
     DialectOp {
         name: "index.cmp",
         form: "a compare `binary` over `index`, or an unsigned `pop` compare",
         entry: "R3056",
+        malformed_tests: &[
+            "pop::scalar::tests::an_index_compare_without_its_predicate_is_refused",
+            "pop::scalar::tests::an_index_compare_of_no_index_is_refused",
+            "pop::scalar::tests::an_index_compare_into_no_i1_is_refused",
+        ],
     },
     DialectOp {
         name: "mojito.not",
         form: "`unary not`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::a_not_of_no_condition_is_refused"],
     },
     DialectOp {
         name: "mojito.operator_call",
         form: "a resolved `binary`",
         entry: "R3056",
+        malformed_tests: &["pop::scalar::tests::an_operator_call_without_its_operator_is_refused"],
     },
     DialectOp {
         name: "mojito.value_copy",
         form: "`value.copy`",
         entry: "R3057",
+        malformed_tests: &[
+            "mojito::lifecycle::tests::a_named_lifecycle_op_is_refused",
+            "mojito::lifecycle::tests::a_copy_at_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "mojito.value_move",
         form: "`value.move`",
         entry: "R3057",
+        malformed_tests: &[
+            "mojito::lifecycle::tests::a_named_lifecycle_op_is_refused",
+            "mojito::lifecycle::tests::a_move_at_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "mojito.drop_reg",
         form: "`drop.reg`",
         entry: "R3057",
+        malformed_tests: &["mojito::lifecycle::tests::a_named_lifecycle_op_is_refused"],
     },
     DialectOp {
         name: "pop.array_create",
         form: "`array.create`",
         entry: "R3059",
+        malformed_tests: &[
+            "pop::array::tests::a_create_of_no_array_is_refused",
+            "pop::array::tests::a_create_of_an_open_size_is_refused",
+            "pop::array::tests::a_create_of_too_few_operands_is_refused",
+            "pop::array::tests::a_create_of_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.array_repeat",
         form: "`array.repeat`",
         entry: "R3059",
+        malformed_tests: &[
+            "pop::array::tests::a_repeat_into_no_array_is_refused",
+            "pop::array::tests::a_repeat_of_nothing_is_refused",
+            "pop::array::tests::a_repeat_of_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.array_get",
         form: "`array.get`",
         entry: "R3059",
+        malformed_tests: &[
+            "pop::array::tests::a_get_of_no_array_is_refused",
+            "pop::array::tests::a_get_without_its_index_is_refused",
+            "pop::array::tests::a_get_at_a_bool_is_refused",
+            "pop::array::tests::a_get_out_of_bounds_is_refused",
+            "pop::array::tests::a_get_at_a_negative_index_is_refused",
+            "pop::array::tests::a_get_of_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.array_replace",
         form: "`array.replace`",
         entry: "R3059",
+        malformed_tests: &[
+            "pop::array::tests::a_replace_of_no_array_is_refused",
+            "pop::array::tests::a_replace_into_another_type_is_refused",
+            "pop::array::tests::a_replace_without_its_index_is_refused",
+            "pop::array::tests::a_replace_out_of_bounds_is_refused",
+            "pop::array::tests::a_replace_with_another_type_is_refused",
+        ],
     },
     DialectOp {
         name: "kgen.rebind",
         form: "`value.rebind`",
         entry: "R3060",
+        malformed_tests: &["kgen::comptime::tests::a_rebind_of_two_operands_is_refused"],
     },
     DialectOp {
         name: "kgen.param_assert",
         form: "`comptime.assert`",
         entry: "R3060",
+        malformed_tests: &[
+            "kgen::comptime::tests::an_assertion_of_no_expression_is_refused",
+            "kgen::comptime::tests::an_assertion_of_an_int_is_refused",
+            "kgen::comptime::tests::a_message_of_another_attribute_is_refused",
+            "kgen::comptime::tests::a_message_of_an_int_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.simd_splat",
         form: "`simd.make` of one element",
         entry: "R3061",
+        malformed_tests: &[
+            "pop::simd::tests::a_splat_into_a_negative_size_is_refused",
+            "pop::simd::tests::a_splat_of_another_dtype_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.cast",
         form: "`simd.cast`",
         entry: "R3061",
+        malformed_tests: &[
+            "pop::simd::tests::a_cast_of_no_vector_is_refused",
+            "pop::simd::tests::a_cast_to_another_width_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.bitcast",
         form: "`simd.bitcast`",
         entry: "R3061",
+        malformed_tests: &[
+            "pop::simd::tests::a_bitcast_of_index_lanes_is_refused",
+            "pop::simd::tests::a_bitcast_to_another_size_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.simd_shuffle",
         form: "`simd.shuffle` of two operands",
         entry: "R3061",
+        malformed_tests: &[
+            "pop::simd::tests::a_shuffle_of_two_types_is_refused",
+            "pop::simd::tests::a_shuffle_without_its_mask_is_refused",
+            "pop::simd::tests::a_shuffle_into_another_dtype_is_refused",
+            "pop::simd::tests::a_shuffle_into_another_width_is_refused",
+            "pop::simd::tests::a_shuffle_out_of_bounds_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.simd_select",
         form: "`simd.select`",
         entry: "R3061",
+        malformed_tests: &[
+            "pop::simd::tests::a_select_of_another_case_type_is_refused",
+            "pop::simd::tests::a_select_of_another_width_mask_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.simd_extractelement",
         form: "`simd.extract`",
         entry: "R3061",
+        malformed_tests: &[
+            "pop::simd::tests::an_extract_of_no_vector_is_refused",
+            "pop::simd::tests::an_extract_at_another_position_is_refused",
+            "pop::simd::tests::an_extract_of_another_lane_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.simd_insertelement",
         form: "`simd.insert`",
         entry: "R3061",
+        malformed_tests: &[
+            "pop::simd::tests::an_insert_into_another_type_is_refused",
+            "pop::simd::tests::an_insert_of_another_lane_is_refused",
+            "pop::simd::tests::an_insert_at_another_position_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.simd_reduce_and",
         form: "`simd.reduce and`",
         entry: "R3061",
+        malformed_tests: &["pop::simd::tests::a_reduction_of_float_lanes_is_refused"],
     },
     DialectOp {
         name: "pop.simd_reduce_or",
         form: "`simd.reduce or`",
         entry: "R3061",
+        malformed_tests: &["pop::simd::tests::a_reduction_into_another_lane_is_refused"],
     },
     DialectOp {
         name: "pop.atomic_rmw",
         form: "`atomic rmw.*`",
         entry: "R3062",
+        malformed_tests: &[
+            "pop::atomic::tests::an_rmw_without_its_combination_is_refused",
+            "pop::atomic::tests::an_rmw_of_another_element_is_refused",
+            "pop::atomic::tests::an_rmw_into_another_type_is_refused",
+            "pop::atomic::tests::an_rmw_of_bool_lanes_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.atomic_cmpxchg",
         form: "`atomic cmpxchg` and `atomic cmpxchg.weak`",
         entry: "R3062",
+        malformed_tests: &[
+            "pop::atomic::tests::a_cmpxchg_without_its_failure_ordering_is_refused",
+            "pop::atomic::tests::a_cmpxchg_of_another_element_is_refused",
+            "pop::atomic::tests::a_cmpxchg_of_two_types_is_refused",
+            "pop::atomic::tests::a_cmpxchg_of_float_lanes_is_refused",
+            "pop::atomic::tests::a_cmpxchg_into_another_pair_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.fence",
         form: "`atomic fence`",
         entry: "R3062",
+        malformed_tests: &[
+            "pop::atomic::tests::a_fence_without_its_ordering_is_refused",
+            "pop::atomic::tests::a_fence_at_a_monotonic_ordering_is_refused",
+            "pop::atomic::tests::a_scope_of_no_string_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.external_call",
         form: "`external_call`",
         entry: "R3062",
+        malformed_tests: &[
+            "pop::call::tests::an_external_call_without_its_callee_is_refused",
+            "pop::call::tests::an_external_call_of_two_results_is_refused",
+        ],
     },
     DialectOp {
         name: "pop.call_llvm_intrinsic",
         form: "`llvm.intrinsic`",
         entry: "R3062",
+        malformed_tests: &[
+            "pop::call::tests::an_intrinsic_call_without_its_name_is_refused",
+            "pop::call::tests::an_intrinsic_call_without_its_flag_is_refused",
+            "pop::call::tests::an_intrinsic_call_spreading_past_its_operands_is_refused",
+            "pop::call::tests::an_intrinsic_call_spreading_no_struct_is_refused",
+            "pop::call::tests::an_intrinsic_call_of_two_results_is_refused",
+        ],
     },
 ];
 
@@ -617,6 +978,11 @@ pub struct DialectOp {
     pub form: &'static str,
     /// The roadmap entry that added it.
     pub entry: &'static str,
+    /// The tests that refuse its malformed shapes, each by its path from
+    /// the crate root (`pop::memory::tests::a_load_of_another_type_is_refused`).
+    /// Only an op no Mojito dialect declares, which carries no Mojito
+    /// rule, names none.
+    pub malformed_tests: &'static [&'static str],
 }
 
 /// Whether an op stands for a MIR form, or the form is one
@@ -952,6 +1318,29 @@ mod tests {
         );
     }
 
+    /// Each op of a Mojito dialect names a malformed-op test, and each
+    /// test an op names is a `#[test] fn` of the module its path names.
+    #[test]
+    fn every_op_names_its_malformed_op_tests() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for op in DIALECT_OPS {
+            assert_eq!(
+                op.malformed_tests.is_empty(),
+                !in_mojito_dialect(op.name),
+                "{} names {:?}",
+                op.name,
+                op.malformed_tests
+            );
+            for path in op.malformed_tests {
+                assert!(
+                    is_test_fn(&src, path),
+                    "{} names `{path}`, no `#[test] fn` of the crate",
+                    op.name
+                );
+            }
+        }
+    }
+
     /// Each terminator mnemonic has exactly one family, and every one is
     /// registered.
     #[test]
@@ -1036,6 +1425,31 @@ mod tests {
                 && mnemonic
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        })
+    }
+
+    /// Whether `path`, `module::…::name` from the crate root under `src`,
+    /// is a `#[test] fn name` of that module: its own file, or a `mod`
+    /// written inline in an ancestor's file.
+    fn is_test_fn(src: &std::path::Path, path: &str) -> bool {
+        let Some((module, name)) = path.rsplit_once("::") else {
+            return false;
+        };
+        let segments: Vec<_> = module.split("::").collect();
+        let source = (1..=segments.len()).rev().find_map(|depth| {
+            let (file, inline) = segments.split_at(depth);
+            let stem = src.join(file.join("/"));
+            let text = std::fs::read_to_string(stem.with_extension("rs"))
+                .or_else(|_| std::fs::read_to_string(stem.join("mod.rs")))
+                .ok()?;
+            inline
+                .iter()
+                .all(|module| text.contains(&format!("mod {module} {{")))
+                .then_some(text)
+        });
+        source.is_some_and(|text| {
+            text.match_indices(&format!("fn {name}()"))
+                .any(|(at, _)| text[..at].trim_end().ends_with("#[test]"))
         })
     }
 

@@ -7,6 +7,8 @@ use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
+use pliron::r#type::{TypeHandle, Typed};
+use pliron::value::Value;
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_mir::mir::core::Effects;
@@ -19,10 +21,15 @@ use mojito_types::types::{
 };
 
 use super::{
-    ATTR_KEY_PRED, AddOp, CmpOp, DivOp, FloorDivOp, RemOp, ScalarEffects, SelectOp, fastmath,
-    set_fastmath,
+    ATTR_KEY_PRED, AbsOp, AddOp, CeilOp, CmpOp, DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp,
+    MulOp, NegOp, RemOp, RoundOp, ScalarEffects, SelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp,
+    SimdXorOp, SubOp, TruncOp, fastmath, set_fastmath,
 };
-use crate::index::{AddOp as IndexAddOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp};
+use crate::hlcf::interfaces::op_name;
+use crate::index::{
+    AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
+    MulOp as IndexMulOp, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
+};
 use crate::kgen::call::tests::{body, crosses, first, invalid, module, program, refused};
 use crate::mojito::call::OptionalBound;
 use crate::mojito::scalar::{
@@ -157,6 +164,28 @@ fn scalars(defined: &[(u32, Ty)], instrs: Vec<MirInstr>) -> MirProgram {
         ),
         Vec::new(),
     )
+}
+
+/// Build an op over operands and a result type, as each lane or `index`
+/// op's constructor does.
+type Build = fn(&mut Context, Vec<Value>, TypeHandle) -> Ptr<Operation>;
+
+/// The [`Build`] of the lane op `$op`.
+macro_rules! lane_build {
+    ($op:ident) => {
+        |ctx: &mut Context, operands: Vec<Value>, ty: TypeHandle| {
+            $op::new(ctx, operands, ty).get_operation()
+        }
+    };
+}
+
+/// The [`Build`] of the binary `index` op `$op`.
+macro_rules! index_build {
+    ($op:ident) => {
+        |ctx: &mut Context, operands: Vec<Value>, ty: TypeHandle| {
+            $op::new(ctx, operands[0], operands[1], ty).get_operation()
+        }
+    };
 }
 
 /// One malformed `instruction` defining `%r20` of `ty`.
@@ -340,11 +369,48 @@ fn a_lane_op_over_mixed_types_is_refused() {
     invalid(&ctx, imported, "different");
 }
 
-/// N2.
+/// N2, for each lane op: one over `Bool` operands, placed before the
+/// `pop.add` the import builds, is refused naming itself.
 #[test]
 fn a_lane_op_over_no_lanes_is_refused() {
-    let (ctx, imported) = module(&one(Ty::bool(), binary(InfixOp::Add, 20, 5, 5)));
-    invalid(&ctx, imported, "`pop.add` computes `!kgen.simd` lanes, not");
+    let lane_ops: [(usize, Build); 20] = [
+        (2, lane_build!(AddOp)),
+        (2, lane_build!(SubOp)),
+        (2, lane_build!(MulOp)),
+        (2, lane_build!(DivOp)),
+        (2, lane_build!(FloorDivOp)),
+        (2, lane_build!(RemOp)),
+        (2, lane_build!(MaxOp)),
+        (2, lane_build!(MinOp)),
+        (2, lane_build!(ShlOp)),
+        (2, lane_build!(ShrOp)),
+        (2, lane_build!(SimdAndOp)),
+        (2, lane_build!(SimdOrOp)),
+        (2, lane_build!(SimdXorOp)),
+        (3, lane_build!(FmaOp)),
+        (1, lane_build!(NegOp)),
+        (1, lane_build!(AbsOp)),
+        (1, lane_build!(RoundOp)),
+        (1, lane_build!(FloorOp)),
+        (1, lane_build!(CeilOp)),
+        (1, lane_build!(TruncOp)),
+    ];
+    for (arity, build) in lane_ops {
+        let (mut ctx, imported) = module(&one(Ty::bool(), binary(InfixOp::Add, 20, 5, 5)));
+        let add = first::<AddOp>(&ctx, imported.get_operation()).unwrap();
+        let (operand, ty) = {
+            let add = add.deref(&ctx);
+            (add.get_operand(0), add.get_result(0).get_type(&ctx))
+        };
+        let op = build(&mut ctx, vec![operand; arity], ty);
+        op.insert_before(&ctx, add);
+        let name = op_name(&ctx, op);
+        invalid(
+            &ctx,
+            imported,
+            &format!("`{name}` computes `!kgen.simd` lanes, not"),
+        );
+    }
 }
 
 /// N3: upstream's type constraint on the lanes.
@@ -522,24 +588,38 @@ fn an_offset_into_another_pointer_is_refused() {
     invalid(&ctx, imported, "`pop.offset` yields its pointer's type");
 }
 
-/// IX1.
+/// IX1, for each `index` op: one over the lanes of the first `pop.add`,
+/// placed after it, is refused naming itself.
 #[test]
 fn an_index_op_over_no_index_is_refused() {
-    let (mut ctx, imported) = module(&every_form());
-    let root = imported.get_operation();
-    let add = first::<AddOp>(&ctx, root).unwrap();
-    let (lhs, rhs, ty) = {
-        let add = add.deref(&ctx);
-        (
-            add.get_operand(0),
-            add.get_operand(1),
-            pliron::r#type::Typed::get_type(&add.get_result(0), &ctx),
-        )
-    };
-    IndexAddOp::new(&mut ctx, lhs, rhs, ty)
-        .get_operation()
-        .insert_after(&ctx, add);
-    invalid(&ctx, imported, "`index.add` computes an `index`, not");
+    let index_ops: [Build; 6] = [
+        index_build!(IndexAddOp),
+        index_build!(IndexSubOp),
+        index_build!(IndexMulOp),
+        index_build!(IndexDivSOp),
+        index_build!(IndexAndOp),
+        index_build!(IndexShrSOp),
+    ];
+    for build in index_ops {
+        let (mut ctx, imported) = module(&every_form());
+        let add = first::<AddOp>(&ctx, imported.get_operation()).unwrap();
+        let (lhs, rhs, ty) = {
+            let add = add.deref(&ctx);
+            (
+                add.get_operand(0),
+                add.get_operand(1),
+                add.get_result(0).get_type(&ctx),
+            )
+        };
+        let op = build(&mut ctx, vec![lhs, rhs], ty);
+        op.insert_after(&ctx, add);
+        let name = op_name(&ctx, op);
+        invalid(
+            &ctx,
+            imported,
+            &format!("`{name}` computes an `index`, not"),
+        );
+    }
 }
 
 /// IC1.

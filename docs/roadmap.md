@@ -1010,28 +1010,13 @@ difference as a `mojito` op, type, or attribute and lists it in the note's
 §Gaps. A MIR change that would close a gap goes on the `mojo-shape` track,
 never this one, unless the round trip cannot pass without it.
 
-Step 2's exit criterion 1 is met: every `assets/ok` fixture
-round-trips (R3111). Step 3 starts in Pliron. Its conversion legality check
-is the maintainer's `check_dialect_legality` (pliron#337, merged 2026-12-14), a
+Step 2's exit criteria 1 and 2 are met: every `assets/ok` fixture
+round-trips (R3111), and every op names a malformed-op test (R3183).
+Step 3 starts in Pliron. Its conversion legality check is the
+maintainer's `check_dialect_legality` (pliron#337, merged 2026-12-14), a
 `DialectLegality` walk of ops, types, and attributes run after a
 conversion or as a `LegalityCheckPass`. It replaces the owner's branch
 `conversion-target`.
-
-- [ ] **R3183 Step 2's exit criterion 2, a malformed-op test per op, is
-  claimed per family and checked nowhere**
-
-  Each op family's note in `docs/notes/hlcf-dialect.md` says its rules have
-  malformed-op tests, but nothing ties a test to the op it refuses, so an
-  op added without one passes.
-  - `DIALECT_OPS` (`crates/mojito-dialect/src/inventory.rs`) is now held to
-    the registered ops both ways, so it is the list to check against.
-  - The lever: each `DialectOp` names the tests that refuse its malformed
-    shapes, and a test holds every named test to a `#[test] fn` in the
-    crate.
-  - An op with no such test gets one. Pliron's own `builtin.module` is the
-    one entry with no Mojito rule to refuse.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3182 The inventory's reverse check reads op names from source,
   since Pliron 0.20.0 lists no dialect's ops**

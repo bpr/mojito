@@ -676,6 +676,20 @@ fn a_malformed_comptime_for_is_refused() {
         ),
         "`hlcf.comptime_for_break` is not nested",
     );
+    let stray = if_op(
+        &[],
+        1,
+        block(Vec::new(), MirTerm::ComptimeContinue(Vec::new())),
+        block(Vec::new(), MirTerm::Yield(Vec::new())),
+    );
+    refused(
+        function(
+            &[(0, Ty::int()), (1, Ty::bool())],
+            &[],
+            block(vec![stray], ret(Some(0))),
+        ),
+        "`hlcf.comptime_for_continue` is not nested",
+    );
 }
 
 #[test]
@@ -861,6 +875,30 @@ fn malformed_region_shapes_are_refused() {
         .get_operation()
         .insert_at_back(finally, &ctx);
     assert!(message(&ctx, module).contains("finally region is one `hlcf.unreachable` block"));
+}
+
+/// An `hlcf.unreachable` ends a region of a control-flow op or a
+/// generator's body, never a module's.
+#[test]
+fn an_unreachable_outside_a_region_is_refused() {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).unwrap();
+    let body = function(&[(0, Ty::int())], &[], block(Vec::new(), ret(Some(0))));
+    let module = import_program(&mut ctx, &program(body), &unplaced).unwrap();
+    verify_operation(module.get_operation(), &ctx).unwrap();
+    new_op::<UnreachableOp>(&mut ctx, Vec::new(), Vec::new(), 0)
+        .get_operation()
+        .insert_at_back(module.get_body(&ctx, 0), &ctx);
+    let message = verify_operation(module.get_operation(), &ctx)
+        .unwrap_err()
+        .err
+        .to_string();
+    assert!(
+        message.contains(
+            "`hlcf.unreachable` expected parent operation to be a control-flow operation but got `builtin.module`"
+        ),
+        "{message}"
+    );
 }
 
 #[test]

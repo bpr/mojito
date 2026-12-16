@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Step 2's exit criterion 2, a malformed-op test for every dialect op,
+  was claimed family by family and checked nowhere, and 24 ops had none:
+  17 of the 20 `pop` lane ops, five of the six binary `index` ops,
+  `hlcf.comptime_for_continue`, and `hlcf.unreachable`.
+  Each `DIALECT_OPS` entry now names the tests that refuse its malformed
+  shapes, a test holds every named test to a `#[test] fn` of the crate,
+  and the missing ops have tests (R3183).
 - Nothing held the dialects' op inventory, `DIALECT_OPS`, to the ops a
   context registers. A test now parses each entry's name in a context
   after `register`, so an entry left after its op is gone, or entered
