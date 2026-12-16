@@ -1318,12 +1318,13 @@ pub enum MlirOpKind {
     /// closed libc table (`mojito_types::ffi`); the result is the declared
     /// return type. MIR keeps it as `MirInstr::ExternalCall`.
     ExternalCall { symbol: String },
-    /// `__param_list_address[*values]()` in the bundled `ParameterList`:
-    /// the static address of the parameter list `values`' elements, which
-    /// MIR keeps as `MirInstr::ParamListAddress` for the elaborator to
-    /// close.
-    ParamListAddress {
-        values: mojito_types::param_expr::ParamExpr,
+    /// ``__mlir_op.`pop.global_constant`[value=v]()``: the static,
+    /// read-only address of the compile-time value `v`, a
+    /// `!kgen.pointer` to its type, laid out once per program (upstream's
+    /// `global_constant` body). MIR keeps it as `MirInstr::GlobalConstant`
+    /// over `v`, which an instance closes.
+    GlobalConstant {
+        value: mojito_types::param_expr::ParamExpr,
     },
     /// `DType.<name>` read as a runtime value, or the `dtype` of a `SIMD`
     /// type or value (`Int32.dtype`, `v.dtype`): upstream's
@@ -1381,7 +1382,7 @@ impl MlirOpKind {
             | Self::ArrayGet { index }
             | Self::ArrayReplace { index } => vec![index],
             Self::SourceLoc { inline_count } => vec![inline_count],
-            Self::ParamListAddress { values } => vec![values],
+            Self::GlobalConstant { value } => vec![value],
             Self::ParamMember { value } => vec![value],
             Self::SimdShuffle {
                 mask: mojito_types::types::LaneMask::Attribute(mask),

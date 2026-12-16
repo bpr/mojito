@@ -616,16 +616,6 @@ pub(super) fn is_bundled_ownership_marker_source(source: Option<&str>) -> bool {
             })
 }
 
-/// The bundled `std/builtin/variadics.mojo`, whose `ParameterList` and
-/// `TypeList` alone read a raw parameter list's size and elements, and whose
-/// `ParameterList` alone addresses its static elements.
-pub(super) fn is_bundled_variadics_source(source: Option<&str>) -> bool {
-    let (Some(root), Some(source)) = (mojito_module::module::bundled_root(), source) else {
-        return false;
-    };
-    Path::new(stamped_source_module(source)) == root.join("stdlib/std/builtin/variadics.mojo")
-}
-
 /// The bundled `std/builtin/string_literal.mojo` and `std/string.mojo`,
 /// whose `StringLiteral.ptr` and `StaticString(_kgen)` alone read a
 /// `!kgen.string`'s address as a `Pointer` (upstream's `pop.string.address`

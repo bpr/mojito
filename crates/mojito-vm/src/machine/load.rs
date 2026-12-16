@@ -258,8 +258,8 @@ pub(super) enum Op {
     /// their init mask, each relocation resolved over the address space
     /// when it runs (interned text, a function's code, fresh memory).
     Materialize { dest: Slot, image: Box<Image> },
-    /// `param_list.address`: the address of a read-only constant
-    /// allocation of `align` holding the elements' image, written the first
+    /// `pop.global_constant`: the address of a read-only constant
+    /// allocation of `align` holding the value's image, written the first
     /// time the op runs and reused after.
     ConstantAddress {
         dest: Slot,
@@ -923,9 +923,6 @@ impl Loader<'_> {
                     dest: slot(*dest)?,
                     image: Box::new(image),
                 }
-            }
-            MirInstr::ParamListAddress { dest, values } => {
-                self.decode_param_list_address(*dest, values, slot(*dest)?)?
             }
             MirInstr::GlobalConstant { dest, value } => {
                 self.decode_global_constant(*dest, value, slot(*dest)?)?

@@ -3,7 +3,7 @@
 use super::module_env::StaticImage;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_native_core::materialize::{Image, Relocation, Target, materialize, materialize_array};
+use mojito_native_core::materialize::{Image, Relocation, Target, materialize};
 use mojito_types::types::TyKind;
 use mojito_types::types::storage_simd;
 
@@ -119,48 +119,6 @@ impl FnLowering<'_> {
                 self.erased.insert(dest.0);
             }
         }
-        Ok(())
-    }
-
-    /// The static address of a closed parameter list's elements: a private
-    /// constant global holding the elements' image at their native layout
-    /// ([`materialize_array`]).
-    pub(super) fn lower_param_list_address(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        values: &MirConst,
-    ) -> Result<(), PlironError> {
-        use mojito_types::ct::CtValue;
-        let MirConst::Value(CtValue::Tuple(elements)) = values else {
-            return Err(self.unsupported_reg(
-                format!("parameter list `{values:?}` reached native lowering unclosed"),
-                dest,
-            ));
-        };
-        let register_ty = self.func.reg_types.get(&dest.0).cloned();
-        let Some(element) = register_ty.as_ref().and_then(Ty::pointer_element) else {
-            return Err(self.unsupported_reg(
-                "a parameter list's address needs a pointer register".to_string(),
-                dest,
-            ));
-        };
-        let unsupported = |error: String| {
-            self.unsupported_reg(
-                format!("a static parameter list of `{element}` elements ({error})"),
-                dest,
-            )
-        };
-        let image = materialize_array(self.layout, elements, element)
-            .map_err(|error| unsupported(error.to_string()))?;
-        let align = self
-            .layout
-            .layout_of(element)
-            .map_err(|error| unsupported(error.to_string()))?
-            .align;
-        let global = self.image_symbol(ctx, &image, align, true, dest)?;
-        let address = self.global_address(ctx, &global, dest);
-        self.reg_values.insert(dest.0, address);
         Ok(())
     }
 

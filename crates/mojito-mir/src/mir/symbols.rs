@@ -19,9 +19,8 @@ use crate::mir::{
 };
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::member_table_name;
-use mojito_types::ct::CtValue;
 use mojito_types::symbol_ref::{SYMBOL_REF, SymbolRef};
-use mojito_types::types::{Ty, TyKind, mentions};
+use mojito_types::types::{Ty, mentions};
 use serde::Serialize;
 use serde::ser;
 use std::cell::RefCell;
@@ -92,44 +91,30 @@ impl<'t> SymbolTable<'t> {
             fresh_splices: _,
         } = function;
         let mut uses = self.uses(blocks);
-        self.function_list_uses(blocks, reg_types, &mut uses);
+        self.function_list_uses(blocks, &mut uses);
         for ty in var_tys.values().chain(reg_types.values()) {
             uses.extend(self.type_uses(ty));
         }
         uses
     }
 
-    /// The functions the static lists and closed constants of `block`, its
-    /// regions included, hold: a list of a function type (a pack of
-    /// callables' values) holds each function's symbol, upstream's
-    /// `#kgen.symbol.constant` element, which a closed compile-time value
-    /// spells as its name, and so does a constant aggregate's leaf.
-    fn function_list_uses(
-        &self,
-        block: &MirBlock,
-        reg_types: &HashMap<u32, Ty>,
-        uses: &mut Vec<&'t str>,
-    ) {
+    /// The functions the closed constants of `block`, its regions
+    /// included, hold: a constant aggregate's leaf, and a static array of a
+    /// function type (a pack of callables' values, a `pop.global_constant`
+    /// over its `#pop.variadic_to_array`), holds each function's symbol,
+    /// upstream's `#kgen.symbol.constant` element, which a closed
+    /// compile-time value spells as its name.
+    fn function_list_uses(&self, block: &MirBlock, uses: &mut Vec<&'t str>) {
         for instruction in &block.instrs {
-            if let MirInstr::ParamListAddress {
-                dest,
-                values: Const::Value(CtValue::Tuple(items)),
-            } = &**instruction
-                && reg_types.get(&dest.0).is_some_and(|ty| {
-                    ty.pointer_layout().is_some_and(|(element, _)| {
-                        matches!(element.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
-                    })
-                })
-            {
-                uses.extend(items.iter().filter_map(|item| match item {
-                    CtValue::FuncSymbol(function) => self.lookup(&function.symbol),
-                    _ => None,
-                }));
-            }
             // A closed constant holding a function (a frozen
-            // `OptionalReg` of one) names it as its symbol constant.
+            // `OptionalReg` of one, a static array of them) names it as its
+            // symbol constant.
             if let MirInstr::Const {
                 k: Const::Value(value),
+                ..
+            }
+            | MirInstr::GlobalConstant {
+                value: Const::Value(value),
                 ..
             } = &**instruction
             {
@@ -141,7 +126,7 @@ impl<'t> SymbolTable<'t> {
                 );
             }
             for region in crate::mir::instruction_regions(instruction) {
-                self.function_list_uses(region, reg_types, uses);
+                self.function_list_uses(region, uses);
             }
         }
     }
@@ -222,10 +207,6 @@ pub fn replace_symbol_uses(block: &mut MirBlock, replace: &mut dyn FnMut(&mut Sy
             MirInstr::MakeClosure { function, .. } => replace(function),
             MirInstr::Const {
                 k: Const::Function(function) | Const::FunctionInstance { function, .. },
-                ..
-            }
-            | MirInstr::ParamListAddress {
-                values: Const::Function(function),
                 ..
             } => replace(function),
             MirInstr::BinOp {

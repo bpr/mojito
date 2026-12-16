@@ -1768,9 +1768,10 @@ binder binds each bound function's symbol, typed at the element by
 `ParamContext::constant_as`, a body reads an element through the
 `ParameterList`'s `__getitem__` like any pack's, and a call through one
 (`fs[i]()`) is spelled as the invocation of that subscript
-(`Checker::infer_pack_element_call`). The static list
-(`MirInstr::ParamListAddress`) lays the functions out as function values
-on both backends, and `SymbolTable::function_uses` counts each as a use of
+(`Checker::infer_pack_element_call`). The static list (the
+`pop.global_constant` of the list's `#pop.variadic_to_array` that
+`ParameterList.get_span` reads, `MirInstr::GlobalConstant`) lays the
+functions out as function values on both backends, and `SymbolTable::function_uses` counts each as a use of
 its function, as upstream's `#kgen.symbol.constant` elements are.
 
 **One check.** `prepare` normalizes declarations
@@ -3428,7 +3429,7 @@ op (`NodeFacts::operation`, a `DecidedOp`, over the syntax op's operands:
 a builtin MLIR op, `CheckedOp::Mlir { op: MlirOpKind, operands, result }`,
 recorded by `Checker::record_mlir_op` for an `__mlir_op` call, a
 `pop.array` or `kgen.struct` builtin, an LLVM intrinsic call,
-`__param_list_address`, or a SIMD type's `dtype` or `length` read, as
+or a SIMD type's `dtype` or `length` read, as
 upstream's `__mlir_op.X(…)` emits op `X`, or an address builtin,
 `CheckedOp::Address { op: AddressOp, operands, result }`, recorded by
 `Checker::record_address_op` for `__get_mvalue_as_litref`,
@@ -6183,7 +6184,7 @@ Representative instructions:
 
 ```rust
 Const
-ParamListAddress
+GlobalConstant
 Rebind
 UseVar
 MovePlace
@@ -6212,12 +6213,19 @@ DropVar
 Unsupported
 ```
 
-`ParamListAddress` is the static address of a parameter list's elements,
-the bundled `ParameterList.get_span`'s stand-in for upstream's
-`global_constant`: a template names the list as a parameter constant, the
-elaborator closes it to a tuple, and each backend lays the list out once per
-program (a never-freed VM allocation, a private constant global natively).
-A value pack read at run time reaches it as the
+`GlobalConstant` (`pop.global_constant`, MIR text 1.269) is upstream's
+`GlobalConstantOp`: the `!kgen.pointer` to a read-only copy of a
+constant laid out once for the program, at the element type of its
+register's pointer. It has two producers. The bundled `global_constant`'s
+body spells the op over its `value` parameter, which a template holds as
+the `Const::Param` it denotes and the elaborator closes; the bundled
+`ParameterList.get_span` calls it over the list's `#pop.variadic_to_array`
+(`ParamOp::VariadicToArray`), a `!pop.array` of the elements. And
+`stack-reuse` makes one of an allocation that only ever holds a large
+array constant. Each backend lays the image out once per program (a
+never-freed VM allocation, a private constant global natively), and
+writing through it is undefined.
+A value pack read at run time reaches `get_span` as the
 `ParameterList[values.values]()` construction the checker spells in the
 read's place, over the pack's raw list `KGENParamList[T]`, a compile-time-only
 type no elaborated register, slot, or signature may hold: a runtime subscript
@@ -6225,13 +6233,6 @@ calls `__getitem__` and a runtime length `__len__`, even at a compile-time
 index. A compile-time length is the struct's `size` member, read through
 the value (`values.size`), whose body the bundled struct alone spells over
 its raw list.
-
-`GlobalConstant` (`pop.global_constant`, MIR text 1.269) is upstream's
-`GlobalConstantOp`: the `!kgen.pointer` to a read-only copy of a closed
-constant laid out once for the program, at the element type of its
-register's pointer. Only `stack-reuse` makes one, of an allocation that
-only ever holds a large array constant; both backends lay its image out
-as they lay out a parameter list's, and writing through it is undefined.
 
 Public collection displays and comprehensions use ordinary `Call` and
 `MethodCall` instructions. `MakeTuple` is reserved for the compiler-private
@@ -10471,7 +10472,7 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
   `pop.call_llvm_intrinsic`).
 - **Structured control flow:** `if`, `loop`, `match` (HLCF), `try`
   (`lit.try`).
-- **Values:** `const`, `literal.materialize`, `param_list.address`,
+- **Values:** `const`, `literal.materialize`, `pop.global_constant`,
   `kgen.source_loc`, `is_run_in_comptime_interpreter`, `store_to_mem`.
 - **Lanes:** `binary`, `unary`, `pop`, `select`, `builtin.cast`, and the
   `simd.*` ops (`make`, `cast`, `bitcast`, `shuffle`, `select`,

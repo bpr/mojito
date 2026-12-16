@@ -740,31 +740,40 @@ impl Checker {
     /// The application the generic alias `name` names under `param_args`
     /// when they leave one of its parameters unbound (none spelled, or a
     /// `_`): the alias's own application with each parameter it applies
-    /// bare spelled as its argument, or as a `_` where the list leaves it
-    /// open. `None` when the list binds every parameter, or the alias
-    /// applies a parameter other than bare.
+    /// bare spelled as its argument, its default as written where the list
+    /// leaves a defaulted one unbound, or a `_` where the list leaves it
+    /// open. An infer-only binder (`$_mlir_origin_o` ahead of `o:
+    /// ImmOrigin`) has no slot of its own: its sibling's argument
+    /// determines it. `None` when the list binds every parameter, or the
+    /// alias applies a parameter other than bare.
     fn unbound_alias_application(
         &self,
         name: &str,
         param_args: &[mojito_ast::ast::ParamArg],
     ) -> Option<(String, Vec<mojito_ast::ast::ParamArg>)> {
         use mojito_ast::ast::ParamArg;
+        use mojito_ast::call::CompileTimeParam;
         let alias = self.comptime_aliases.get(name)?;
         let (callee, applied) = alias.value.bracket_application()?;
         let unbound = mojito_ast::call::bracket_unbound_slots(&alias.decls, param_args).ok()?;
         let keywords = mojito_ast::call::bracket_keywords(&param_args[..unbound.listed]);
         let slots = mojito_ast::call::match_parameter_slots(&alias.decls, &keywords).ok()?;
-        let mut bound: Vec<Option<&ParamArg>> = vec![None; alias.decls.len()];
+        let mut fills: Vec<Option<ParamArg>> = vec![None; alias.decls.len()];
         for (position, (argument, slot)) in param_args.iter().zip(slots).enumerate() {
             if unbound.kept.contains(&position) {
-                bound[slot] = Some(match argument {
-                    ParamArg::Named { value, .. } => &**value,
-                    positional @ ParamArg::Value(_) => positional,
+                fills[slot] = Some(match argument {
+                    ParamArg::Named { value, .. } => (**value).clone(),
+                    positional @ ParamArg::Value(_) => positional.clone(),
                 });
             }
         }
-        let defaulted = |decl: &ParamDecl| {
-            matches!(
+        let span = alias.value.span;
+        let mut open = false;
+        for (fill, decl) in fills.iter_mut().zip(&alias.decls) {
+            if fill.is_some() || decl.infer_only() {
+                continue;
+            }
+            let default = matches!(
                 decl,
                 ParamDecl::Value {
                     default: Some(_),
@@ -774,29 +783,34 @@ impl Checker {
                     ..
                 }
             )
-        };
-        let open = |index: usize| bound[index].is_none() && !defaulted(&alias.decls[index]);
-        if !(0..alias.decls.len()).any(open)
-            || (0..alias.decls.len()).any(|index| bound[index].is_none() && !open(index))
-        {
+            .then(|| {
+                alias
+                    .source_defaults
+                    .iter()
+                    .find(|(binder, _)| binder == decl.name())
+                    .map(|(_, default)| default.clone())
+            });
+            let spelled = if let Some(default) = default {
+                default?
+            } else {
+                open = true;
+                Expr::new(ExprKind::Identifier("_".to_string()), span)
+            };
+            *fill = Some(ParamArg::Value(spelled));
+        }
+        if !open {
             return None;
         }
-        let binder = |argument: &ParamArg| match argument {
+        let spelled = |argument: &ParamArg| match argument {
             ParamArg::Value(Expr {
                 kind: ExprKind::Identifier(binder),
                 ..
-            }) => alias.decls.iter().position(|decl| decl.name() == binder),
+            }) => alias
+                .decls
+                .iter()
+                .position(|decl| decl.name() == binder)
+                .and_then(|index| fills[index].clone()),
             _ => None,
-        };
-        let spelled = |argument: &ParamArg| {
-            binder(argument).map(|index| {
-                bound[index].cloned().unwrap_or_else(|| {
-                    ParamArg::Value(Expr::new(
-                        ExprKind::Identifier("_".to_string()),
-                        alias.value.span,
-                    ))
-                })
-            })
         };
         let mut applied_binders = 0;
         let param_args = applied
@@ -821,7 +835,8 @@ impl Checker {
                 ),
             })
             .collect();
-        (applied_binders == alias.decls.len()).then(|| (callee.to_string(), param_args))
+        let slotted = alias.decls.iter().filter(|decl| !decl.infer_only()).count();
+        (applied_binders == slotted).then(|| (callee.to_string(), param_args))
     }
 
     /// The spelling of the type `object` names when it applies a generic

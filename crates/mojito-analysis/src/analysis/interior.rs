@@ -495,7 +495,6 @@ pub(super) fn interior_reference_uses(
         | MirInstr::ComptimeAssert { .. }
         | MirInstr::Match { .. }
         | MirInstr::Const { .. }
-        | MirInstr::ParamListAddress { .. }
         | MirInstr::GlobalConstant { .. }
         | MirInstr::StoreToMem { .. }
         | MirInstr::IsRunInComptimeInterpreter { .. }

@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `ParameterList.get_span` addressed its elements through a
+  compiler-private stand-in, `__param_list_address[values]()`
+  (`param_list.address`). It is now upstream's body: the list's
+  `#pop.variadic_to_array` mapped into static memory by the new
+  `std.builtin.globals.global_constant`, whose
+  ``__mlir_op.`pop.global_constant`[value=v]()`` the checker admits for
+  any program and MIR keeps as `pop.global_constant` until the elaborator
+  closes its value. A construction through a generic alias that leaves a
+  parameter unbound now infers it from the arguments
+  (`ImmPointer[origin=ImmStaticOrigin](_mlir_value=p)`), as upstream's
+  `global_constant` body needs. MIR text schema 1.290 removes
+  `param_list.address`; the package format is `mojito-package 359`
+  (R492).
+
 - Nothing swept the corpus's concrete programs through the dialects: the
   heavy lane round-tripped each fixture's `elaborated_mir` only. The
   same sweep (`tests/heavy/round_trip.rs`) now round-trips each

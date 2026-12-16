@@ -584,3 +584,16 @@ implicit origin for a by-address one to name.
   List[Int], ref [origin_of(a)] b: List[Int]`), or bind an origin
   parameter both arguments name.
 - R3168 lifts it, typing by-address arguments over `Origin::Implicit`.
+
+### `pop.global_constant`'s `alignment` attribute is rejected
+
+``__mlir_op.`pop.global_constant`[value=v, alignment=…]()`` is rejected
+with "the 'alignment' attribute of 'pop.global_constant' is not
+supported; omit it". Upstream's op takes an optional `alignment`
+(`POPOps.td`), which raises the global's alignment above its type's.
+
+- No corpus fixture or bundled library function spells one (2026-12-16):
+  upstream's `global_constant` omits it.
+- Spelling that runs: omit `alignment`; the global takes its type's
+  alignment.
+- Revisit when a library body spells one.

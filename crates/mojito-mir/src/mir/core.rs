@@ -271,12 +271,6 @@ pub static CORE_OPS: &[CoreOp] = &[
         Typing::Structural,
     ),
     core(
-        "param_list.address",
-        "pop.global_constant of #pop.variadic_to_array",
-        pure(),
-        Typing::Structural,
-    ),
-    core(
         "place.load",
         "pop.load of a kgen.struct.gep",
         fixed(Effects::READS),

@@ -2476,3 +2476,46 @@ fn rebind_folds_to_its_operand_once_the_types_agree() {
     ));
     assert_eq!(mismatch.meta(), &MetaTy::int());
 }
+
+#[test]
+fn variadic_to_array_folds_a_closed_list_and_sizes_an_open_one() {
+    let context = ParamContext::new();
+    let closed = context
+        .constant(CtValue::Tuple(vec![
+            CtValue::Int(4),
+            CtValue::Int(5),
+            CtValue::Int(6),
+        ]))
+        .expect("closed list");
+    let array = context
+        .variadic_to_array(&Ty::int(), &closed)
+        .expect("closed array");
+    assert_eq!(
+        array.as_constant(),
+        Some(&CtValue::PopArray {
+            element: Ty::int(),
+            elements: vec![CtValue::Int(4), CtValue::Int(5), CtValue::Int(6)],
+        })
+    );
+    let open = context.decl_ref(
+        ParamId::new("f", 0),
+        "values",
+        MetaTy::ParamList(Box::new(MetaTy::int())),
+    );
+    let array = context
+        .variadic_to_array(&Ty::int(), &open)
+        .expect("open array");
+    assert!(array.as_constant().is_none());
+    let Some(TyKind::PopArray { size, element }) = array.meta().as_value().map(Ty::kind) else {
+        panic!("a `!pop.array` meta-type, got {}", array.meta());
+    };
+    assert_eq!(*element, Ty::int());
+    assert!(size.known().is_none(), "{}", array.meta());
+    let mut bindings = ParamBindings::new();
+    bindings.bind_name("values", closed);
+    let replaced = context.replace(&array, &bindings).expect("replacement");
+    assert!(matches!(
+        replaced.as_constant(),
+        Some(CtValue::PopArray { elements, .. }) if elements.len() == 3
+    ));
+}

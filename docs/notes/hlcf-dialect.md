@@ -353,7 +353,7 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
   `consume.var`, `drop.place`, `drop.var`, `interiors.invalidate`,
   `lifetime.keep_alive`, `lit.ref.pack.concat`, `lit.ref.pack.create`,
   `loans.establish`, `ownership.mark_destroyed`,
-  `ownership.mark_initialized`, `param_list.address`, `place.load`,
+  `ownership.mark_initialized`, `place.load`,
   `place.move`, `place.store`, `place.store_ref`, `pointer.take`,
   `pop.global_constant`, `pop.variant.bitcast`, `pop.variant.discr_gep`,
   `ref.make`, `ref.read`, `ref.write`, `scalar.cast`, `tuple.make`,

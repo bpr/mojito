@@ -395,6 +395,19 @@ impl ParamContext {
         self.op(ParamOp::CastToBuiltin, std::slice::from_ref(operand))
     }
 
+    /// `#pop.variadic_to_array<:!kgen.param_list<element> list>`: the
+    /// `!pop.array` of `list`'s values; see [`ParamOp::VariadicToArray`].
+    pub fn variadic_to_array(
+        &self,
+        element: &Ty,
+        list: &ParamExpr,
+    ) -> Result<ParamExpr, ParamError> {
+        self.op(
+            ParamOp::VariadicToArray,
+            &[self.type_expr(element), list.clone()],
+        )
+    }
+
     /// `pop.cast_from_builtin[_type=!kgen.scalar<index>](operand)`: an
     /// `index` as the `Int` storage it is, or an `i1` as the `Bool`
     /// storage; see [`ParamOp::CastFromBuiltin`].
@@ -573,6 +586,7 @@ impl ParamContext {
                 self.build_simd_reduce(op, &operands[0])
             }
             ParamOp::Rebind => self.build_rebind(operands),
+            ParamOp::VariadicToArray => self.build_variadic_to_array(operands),
             ParamOp::Sub => self.build_difference(operands),
             ParamOp::Neg
             | ParamOp::Div
@@ -3231,6 +3245,41 @@ impl ParamContext {
         ))
     }
 
+    /// `#pop.variadic_to_array` of the list its second operand holds, at
+    /// the element type its first names ([`ParamOp::VariadicToArray`]):
+    /// the closed `!pop.array` once both are closed, and otherwise the
+    /// node, a `!pop.array` as long as the list.
+    fn build_variadic_to_array(&self, operands: Vec<ParamExpr>) -> Result<ParamExpr, ParamError> {
+        let element = match operands[0].kind() {
+            ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => ty.clone(),
+            _ => {
+                return Err(ParamError::TypeMismatch {
+                    operation: ParamOp::VariadicToArray.name().to_string(),
+                    expected: "a type".to_string(),
+                    found: operands[0].meta().to_string(),
+                });
+            }
+        };
+        if let [Some(ty), Some(list)] = [operands[0].as_constant(), operands[1].as_constant()]
+            && let Ok(value) = fold_primitive(ParamOp::VariadicToArray, &[ty, list])
+        {
+            self.count_fold();
+            return self.constant(value);
+        }
+        let size = self.cast_to_builtin(&self.list_length(&operands[1])?)?;
+        let array = TyKind::PopArray {
+            size: crate::types::ArraySize::of(size)?,
+            element,
+        };
+        Ok(self.make(
+            MetaTy::value(array.into()),
+            ParamKind::Op {
+                op: ParamOp::VariadicToArray,
+                operands,
+            },
+        ))
+    }
+
     /// A `#pop<int_literal_bin>`, `#pop<float_literal_bin>`, or `…_cmp`
     /// attribute: an arithmetic operator or a comparison over two
     /// `!pop.int_literal` or two `!pop.float_literal` operands, folded
@@ -5281,6 +5330,11 @@ pub enum ParamOp {
     /// `x` itself once it is a value at `T`, and otherwise a node at `T`,
     /// which the instance that closes it judges as a `rebind` it inlines.
     Rebind,
+    /// `#pop.variadic_to_array<:!kgen.param_list<T> list>`, over the
+    /// element type `T` and `list`: the `!pop.array<n, T>` of the list's
+    /// `n` values, in order (upstream's `POP_VariadicToArrayAttr`, which
+    /// `ParameterList.get_span` maps into a `global_constant`).
+    VariadicToArray,
 }
 
 impl ParamOp {
@@ -5336,6 +5390,7 @@ impl ParamOp {
             Self::SimdReduceAnd => "simd_reduce_and",
             Self::SimdReduceOr => "simd_reduce_or",
             Self::Rebind => "rebind",
+            Self::VariadicToArray => "variadic_to_array",
         }
     }
 
@@ -5403,7 +5458,7 @@ impl ParamOp {
         )
     }
 
-    const ALL: [Self; 49] = [
+    const ALL: [Self; 50] = [
         Self::Add,
         Self::Mul,
         Self::Neg,
@@ -5453,6 +5508,7 @@ impl ParamOp {
         Self::SimdReduceAnd,
         Self::SimdReduceOr,
         Self::Rebind,
+        Self::VariadicToArray,
     ];
 
     const fn accepts_arity(self, arity: usize) -> bool {
@@ -5534,7 +5590,8 @@ impl ParamOp {
             | Self::SimdCmpLe
             | Self::SimdReduceAnd
             | Self::SimdReduceOr
-            | Self::Rebind => return None,
+            | Self::Rebind
+            | Self::VariadicToArray => return None,
         })
     }
 
@@ -7146,6 +7203,17 @@ fn fold_primitive(op: ParamOp, operands: &[&CtValue]) -> Result<CtValue, ParamEr
         (ParamOp::CastFromBuiltin, [operand]) => fold::fold_cast_from_builtin(operand),
         (ParamOp::DataToStr, [string, rest]) => fold::fold_data_to_str(string, rest),
         (ParamOp::StringConcat, [left, right]) => fold::fold_string_concat(left, right),
+        (ParamOp::VariadicToArray, [CtValue::Type(element), list]) => list
+            .comptime_iteration_elements()
+            .map(|elements| CtValue::PopArray {
+                element: element.clone(),
+                elements,
+            })
+            .ok_or_else(|| ParamError::TypeMismatch {
+                operation: ParamOp::VariadicToArray.name().to_string(),
+                expected: "a parameter list".to_string(),
+                found: (*list).to_string(),
+            }),
         (ParamOp::StringSize, [string]) => fold::fold_string_size(string),
         (ParamOp::StringAddress, [string]) => fold::fold_string_address(string),
         (ParamOp::TargetGetField, [target, name]) => fold::fold_target_get_field(target, name),
@@ -7343,7 +7411,8 @@ const fn precedence(op: ParamOp) -> u8 {
         | ParamOp::SimdCmpLe
         | ParamOp::SimdReduceAnd
         | ParamOp::SimdReduceOr
-        | ParamOp::Rebind => 14,
+        | ParamOp::Rebind
+        | ParamOp::VariadicToArray => 14,
     }
 }
 
@@ -7397,6 +7466,7 @@ const fn source_operator(op: ParamOp) -> &'static str {
         ParamOp::SimdReduceAnd => "reduce_and",
         ParamOp::SimdReduceOr => "reduce_or",
         ParamOp::Rebind => "rebind",
+        ParamOp::VariadicToArray => "pop.variadic_to_array",
     }
 }
 

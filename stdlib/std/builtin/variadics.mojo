@@ -32,11 +32,8 @@
 # - `consume_elements` takes an explicit `F` binder where upstream's
 #   parameter is `Some[def(...)]` (R813), and spells its `where ... else`
 #   message in the tuple form (R1115).
-# `get_span` addresses the elements through the compiler-private
-# `__param_list_address[values]()`, which stands for upstream's
-# `global_constant` over `#pop.variadic_to_array`. `ParameterList`'s and
-# `VariadicList`'s `write_repr_to` write the text upstream's `FormatStruct`
-# builder writes, directly.
+# `ParameterList`'s and `VariadicList`'s `write_repr_to` write the text
+# upstream's `FormatStruct` builder writes, directly.
 #
 # `VariadicPack`, the heterogeneous collector a `read` `*args: *Ts` is in
 # its body, is upstream's declaration over its `!lit.ref.pack` field, which
@@ -48,6 +45,7 @@
 #   form (R1115);
 # - `__init__` keeps `@__unsafe_nested_origins_read_only` where upstream's
 #   declares `__accesses(none Self.origin)` (R2959).
+from std.builtin.globals import global_constant
 from std.builtin.rebind import rebind
 from std.builtin.constrained import _constrained_conforms_to
 from std.builtin.reversed import reversed
@@ -252,7 +250,19 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         Returns:
             A span of the elements on the variadic list.
         """
-        var first_elt = __param_list_address[Self.values]()
+
+        # Convert 'values' to use a flat array representation.
+        comptime array = __mlir_attr[
+            `#pop.variadic_to_array<:`,
+            Self._mlir_type,
+            ` `,
+            +Self.values,
+            `>`,
+        ]
+        # Map it into a runtime constant.
+        ref static_array = global_constant[array]()
+        # Get a pointer to the first element, not the whole array.
+        var first_elt = Pointer(to=static_array).unsafe_bitcast[Self.T]()
         return Span(unsafe_ptr=first_elt, length=Self.length)
 
     @inline(.always)

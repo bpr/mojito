@@ -136,11 +136,6 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "Int/Float/Bool/Str/DType/None (a numeric literal is zero-sized) and function references as two-word callable values",
     ),
     (
-        "param_list.address",
-        CapabilityStatus::Supported,
-        "the address of the interned constant element image (`mjconst_<n>`)",
-    ),
-    (
         "store_to_mem",
         CapabilityStatus::Unsupported,
         "compile-time memory has no run-time form; only a lifted compile-time evaluation holds one",

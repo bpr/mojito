@@ -1136,33 +1136,39 @@ Pliron's `llvm` dialect, beside the MIR-to-LLVM lowering in
 exit criteria, and slices are in `docs/notes/dialect-lowering.md`. The
 MIR-to-LLVM lowering stays the production path; retiring it is step 5's.
 
+Where concrete MIR's shape differs from upstream's, a `lowering` session
+carries the difference as a `mojito` op, type, or attribute and lists it in
+`docs/notes/hlcf-dialect.md` §Gaps, as the `dialect` track does. A MIR
+change that would close a gap goes on the `mojo-shape` track and is never a
+Depends of an entry here, unless the round trip or the lowering cannot
+pass without it.
+
 Its legality check stands in for the maintainer's `check_dialect_legality`
 (pliron#337, merged 2026-12-14), a `DialectLegality` walk of ops, types,
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
 - [ ] **R3200 The dialects have no `pop.global_constant`, so a concrete
-  body's static parameter-list address does not cross**
+  body's static constant address does not cross**
 
-  Concrete MIR takes a `ParameterList`'s element address with the
-  compiler-private `param_list.address` (R492), and the concrete import
-  refuses it as `` `param_list.address` has no dialect op in a concrete
-  body ``.
-  - Upstream's `ParameterList` reads `pop.global_constant` over
-    `#pop.variadic_to_array` (`POPOps.td:1966`), the form R492 makes MIR
-    spell.
+  Concrete MIR addresses a `ParameterList`'s elements with upstream's
+  `pop.global_constant` (the bundled `global_constant`'s body over a
+  `#pop.variadic_to_array`), and the concrete import refuses it as
+  `` `pop.global_constant` has no dialect op in a concrete body ``.
+  - Upstream's op is `POP_GlobalConstantOp` (`POPOps.td:1966`): no
+    operands, a `value` attribute, and a `!kgen.pointer` result.
   - Add `pop.global_constant` with its attribute, an inventory row, and
     malformed-op tests, and register `global_constant` in
     `inventory::instruction_family`.
-  - Probe: 21 fixtures, 73 sites (`dialect_census --concrete`,
-    2026-12-16). `assets/ok/static_tuple.mojo` round-trips with
+  - Probe: 22 fixtures (`dialect_census --concrete`, 2026-12-16).
+    `assets/ok/static_tuple.mojo` and
+    `assets/ok/global_constant_variadic_to_array.mojo` round-trip with
     `round_trip_concrete`.
-  - Sweep: 21 `NOT_CONCRETE_ROUND_TRIPPED` rows of
+  - Sweep: 22 `NOT_CONCRETE_ROUND_TRIPPED` rows of
     `tests/heavy/round_trip.rs` name this entry. Delete them and
     bump `CONCRETE_ROUND_TRIPS` when they round-trip.
-  - Depends on R492: no op stands for the stand-in itself.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
-
 - [ ] **R3201 The dialects have no `pop` variant ops, so a concrete body's
   lowered `Variant` accesses do not cross**
 
@@ -1264,7 +1270,7 @@ release carries it.
   - A `CompileOptions` field makes `mojito_pliron::compile` import the
     concrete program, run the pipeline, and emit from its `llvm` module, in
     place of `lower/`. A program the pipeline refuses fails with the op's
-    name (decision 7).
+    name (decision 8).
   - A CLI flag sets it for `run`, `build`, and `emit-llvm` under
     `--backend pliron`.
   - A heavy-lane sweep runs every fixture with a parity row through the
@@ -11208,8 +11214,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     2026-12-07).
   - The lever: declare each in the bundled library and bind its
     application through `resolve_use_params`, deleting its table.
-  - Done when only compiler-private names (`__param_list_address`, the
-    storages) key by a table.
+  - Done when only compiler-private names (the storages) key by a
+    table.
   - Found while landing R2125 (2026-11-12).
   - Depends on R2129.
   - Model: Opus, Not Planned.
@@ -11624,29 +11630,14 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `std.memory.pointer`, which upstream's reads from the prelude: the
     module is on the `std._plugin` import cycle. Drop the imports when
     this lands.
+  - Probe: `std/builtin/globals.mojo` imports `ImmPointer` from
+    `std.memory.pointer`, which upstream's reads from the prelude:
+    `std/builtin/variadics.mojo` imports it while the prelude bootstraps,
+    and without the import `ImmPointer[origin=...](...)` is no alias
+    ("keyword arguments are not supported here"). Drop the import when
+    this lands.
   - Depends on nothing.
   - Model: Fable, Not Planned.
-
-- [ ] **R492 `ParameterList.get_span` addresses its elements through a
-  compiler-private stand-in**
-
-  Problem: the bundled `ParameterList` takes its elements' static address
-  from `__param_list_address[*Self.values]()` (`MirInstr::ParamListAddress`),
-  where upstream's body is `global_constant` over the list's
-  `#pop.variadic_to_array` and an `unsafe_bitcast` of the array's address.
-  - Porting upstream's body needs `std.builtin.globals` and an inline,
-    trivially copyable `Array`; the bundled `Array` keeps its elements
-    behind a `Pointer`.
-  - The stand-in is admitted only in `std/builtin/variadics.mojo`.
-  - MIR has upstream's op since R2073: `pop.global_constant`
-    (`MirInstr::GlobalConstant`) over a closed constant, which
-    `ParamListAddress` would become over the list's array.
-  - Found while landing R325 (2026-10-08).
-  - Probe: the concrete dialect import refuses `param_list.address` in 21
-    fixtures (`assets/ok/static_tuple.mojo`), and R3200 adds the
-    `pop.global_constant` it becomes.
-  - Depends on nothing.
-  - Model: Fable, Planned.
 
 - [ ] **R800 A compile-time subscript of a value pack is a checker rule, not
   `ParameterList.__getitem_param__`**
@@ -14748,10 +14739,9 @@ residue found inside a task moves to the task that owns its fix.
 
   Problem: the pin's `ParameterList` declares these reductions, and the
   bundled one does not.
-  - Upstream's `reduce` is `#kgen.param_list.reduce`. Port it through a
-    compiler-private stand-in admitted only in `variadics.mojo`, as
-    `__param_list_address` is, and record the stand-in in the module
-    header.
+  - Upstream's `reduce` is `#kgen.param_list.reduce`. Port it as a
+    parameter-expression operator, as `#pop.variadic_to_array` is
+    (`ParamOp::VariadicToArray`).
   - `contains` also reads `downcast`/`rebind` over `Equatable`.
   - Found while planning R493 (2026-10-13).
   - Depends on R808 (generator parameters), R800 (`__getitem_param__`),

@@ -184,7 +184,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 289;
+pub const VERSION_MINOR: u16 = 290;
 
 /// Every mnemonic [`instruction_mnemonic`] returns, in `MirInstr` order.
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[
@@ -199,7 +199,6 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "closure.make",
     "lifetime.keep_alive",
     "const",
-    "param_list.address",
     "store_to_mem",
     "literal.materialize",
     "scalar.cast",
@@ -377,7 +376,6 @@ pub const fn instruction_mnemonic(instruction: &MirInstr) -> &'static str {
         MirInstr::MakeClosure { .. } => "closure.make",
         MirInstr::KeepAlive { .. } => "lifetime.keep_alive",
         MirInstr::Const { .. } => "const",
-        MirInstr::ParamListAddress { .. } => "param_list.address",
         MirInstr::StoreToMem { .. } => "store_to_mem",
         MirInstr::MaterializeLiteral { .. } => "literal.materialize",
         MirInstr::ScalarCast { .. } => "scalar.cast",

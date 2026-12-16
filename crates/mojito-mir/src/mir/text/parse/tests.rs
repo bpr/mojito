@@ -4002,48 +4002,44 @@ fn store_value_slot_round_trips() {
     }
 }
 
-/// Schema 1.34 carries the static address of a parameter list's elements,
-/// the list a template's parameter or an instance's closed tuple.
+/// A template's `pop.global_constant` holds its value as the parameter
+/// expression an instance closes (`ParameterList.get_span`'s
+/// `#pop.variadic_to_array` of a pack's list), and round-trips as one.
 #[test]
-fn param_list_addresses_round_trip() {
-    let list = ParamContext::detached().decl_ref(
+fn global_constant_of_a_parameter_round_trips() {
+    let context = ParamContext::detached();
+    let list = context.decl_ref(
         ParamId::new("f", 0),
         "values",
         MetaTy::ParamList(Box::new(MetaTy::int())),
     );
-    let pointer = Ty::pointer(
-        Ty::int(),
-        Origin::Static,
-        &Mutability::Immutable,
+    let array = context
+        .variadic_to_array(&Ty::int(), &list)
+        .expect("a list of values makes an array");
+    let pointer = Ty::kgen_pointer(
+        array.meta().as_value().cloned().expect("an array value"),
         mojito_types::types::AddressSpaceSlot::GENERIC,
     );
-    for values in [
-        Const::Param(list),
-        Const::Value(mojito_types::ct::CtValue::Tuple(vec![
-            mojito_types::ct::CtValue::Int(4),
-            mojito_types::ct::CtValue::Int(5),
-        ])),
-    ] {
-        let program = program_with(vec![(
-            "main".into(),
-            function_with(
-                vec![pointer.clone()],
-                vec![MirInstr::ParamListAddress {
-                    dest: Reg(0),
-                    values: values.clone(),
-                }],
-            ),
-        )]);
-        assert_reprints(&program);
-        let text = write::program(&program);
-        assert!(text.contains("param_list.address { dest: %r0, values: "));
-        let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-        assert!(matches!(
-            &*parsed.program.functions[0].1.body.instrs[0],
-            MirInstr::ParamListAddress { dest: Reg(0), values: read }
-                if format!("{read:?}") == format!("{values:?}")
-        ));
-    }
+    let value = Const::Param(array);
+    let program = program_with(vec![(
+        "main".into(),
+        function_with(
+            vec![pointer],
+            vec![MirInstr::GlobalConstant {
+                dest: Reg(0),
+                value: value.clone(),
+            }],
+        ),
+    )]);
+    assert_reprints(&program);
+    let text = write::program(&program);
+    assert!(text.contains("variadic_to_array"), "{text}");
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    assert!(matches!(
+        &*parsed.program.functions[0].1.body.instrs[0],
+        MirInstr::GlobalConstant { dest: Reg(0), value: read }
+            if format!("{read:?}") == format!("{value:?}")
+    ));
 }
 
 /// Schema 1.56 carries upstream's `store_to_mem`, and a frozen reference

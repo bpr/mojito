@@ -31,12 +31,12 @@ const NOT_ROUND_TRIPPED: &[(&str, &str)] = &[];
 
 /// The `assets/ok` fixtures whose `elaborated_mir` round-trips: the folder
 /// less [`NOT_ROUND_TRIPPED`]. A new fixture bumps it.
-const ROUND_TRIPS: usize = 2087;
+const ROUND_TRIPS: usize = 2089;
 
 /// The `assets/ok` fixtures whose lowered concrete program round-trips:
 /// the folder less [`NOT_CONCRETE_ROUND_TRIPPED`]. A new fixture bumps it,
 /// or lists itself there with its owner.
-const CONCRETE_ROUND_TRIPS: usize = 2041;
+const CONCRETE_ROUND_TRIPS: usize = 2042;
 
 /// The `assets/ok` fixtures whose lowered concrete program does not
 /// round-trip, or that do not elaborate, by file stem, each with the open
@@ -47,6 +47,7 @@ const NOT_CONCRETE_ROUND_TRIPPED: &[(&str, &str)] = &[
     ("callable_pack_cases", "R3200"),
     ("callable_param_specialized_function", "R3200"),
     ("container_hashable", "R3202"),
+    ("global_constant_variadic_to_array", "R3200"),
     ("implicit_conversion_own_parameters", "R3201"),
     ("initializer_list_symbolic_type", "R3200"),
     ("initializer_value", "R3180"),

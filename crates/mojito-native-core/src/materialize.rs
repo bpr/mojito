@@ -408,21 +408,6 @@ pub fn materialize(cx: LayoutCx<'_>, value: &CtValue, ty: &Ty) -> Result<Image, 
     Ok(image)
 }
 
-/// The image of `elements` laid out end to end, each at `element`'s
-/// stride: a parameter list's constant array (`param_list.address`).
-pub fn materialize_array(
-    cx: LayoutCx<'_>,
-    elements: &[CtValue],
-    element: &Ty,
-) -> Result<Image, MaterializeError> {
-    let stride = cx.layout_of(element)?.size;
-    let mut image = Image::sized(stride * elements.len() as u64);
-    for (index, value) in elements.iter().enumerate() {
-        image.write(cx, value, element, stride * index as u64)?;
-    }
-    Ok(image)
-}
-
 /// The bytes of `lane` as a lane of `dtype`, little-endian at the lane's
 /// width: an integer wrapped to it, a float in its IEEE format. A `bool`
 /// lane is its low bit.

@@ -109,7 +109,13 @@ production path. Retiring that lowering is step 5's decision.
      `check_dialect_legality` (pliron#337).
    - Each pass's illegal ops are named, so a refusal says which op no pass
      converted, as upstream's does.
-7. **A program takes the dialect path whole or not at all.** A program
+7. **MIR's own shapes cross as `mojito` gaps.** Where concrete MIR
+   differs from upstream, the import carries the difference as a `mojito`
+   op, type, or attribute listed in `hlcf-dialect.md` §Gaps, as step 2
+   does. A MIR change that would close a gap is filed on the `mojo-shape`
+   track and is never a prerequisite of a `lowering` entry, unless the
+   round trip or the lowering cannot pass without it.
+8. **A program takes the dialect path whole or not at all.** A program
    with an op no conversion handles yet is refused by name, and the
    differential sweep lists it under the entry that owns that op. No
    function mixes the two lowerings.

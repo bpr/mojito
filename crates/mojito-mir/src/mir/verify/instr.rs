@@ -135,7 +135,6 @@ pub(super) fn verify_instruction(
         MirInstr::ExternalCall { .. } => verify_external_call(&cx, instruction, errors),
         MirInstr::Atomic { .. } => verify_atomic(&cx, instruction, errors),
         MirInstr::MaterializeLiteral { .. }
-        | MirInstr::ParamListAddress { .. }
         | MirInstr::StoreToMem { .. }
         | MirInstr::CopyValue { .. }
         | MirInstr::Rebind { .. }
@@ -680,29 +679,6 @@ fn verify_value_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &m
             }
             Some(_) => errors.push(format!("{prefix}: store_to_mem must yield a reference")),
         },
-        MirInstr::ParamListAddress { dest, values } => {
-            if !cx.reg_ty(*dest).is_none_or(|ty| {
-                ty.pointer_lit_ref().is_some_and(|reference| {
-                    matches!(
-                        reference.origin.uncast(),
-                        mojito_types::origin::Origin::Static
-                    ) && reference.mutability == mojito_types::origin::Mutability::Immutable
-                })
-            }) {
-                errors.push(format!(
-                    "{prefix}: a parameter list's address must be a static pointer"
-                ));
-            }
-            if !matches!(
-                values,
-                crate::mir::Const::Param(_)
-                    | crate::mir::Const::Value(mojito_types::ct::CtValue::Tuple(_))
-            ) {
-                errors.push(format!(
-                    "{prefix}: a parameter list's address names no parameter list"
-                ));
-            }
-        }
         MirInstr::CopyValue {
             dest,
             value,

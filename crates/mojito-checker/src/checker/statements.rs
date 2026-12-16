@@ -5037,6 +5037,15 @@ impl Checker {
                 decls,
                 body,
                 value: value.clone(),
+                source_defaults: type_params
+                    .iter()
+                    .filter_map(|param| {
+                        param
+                            .default
+                            .clone()
+                            .map(|default| (param.name.clone(), default))
+                    })
+                    .collect(),
                 predicate_value,
                 generator: generator_struct,
             },

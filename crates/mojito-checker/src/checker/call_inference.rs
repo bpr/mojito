@@ -117,14 +117,6 @@ impl Checker {
             // table (`mojito_types::ffi`): the op `pop.external_call` its
             // body emits.
             "external_call" => self.infer_external_call(&span, param_args, args),
-            // The static address of a parameter list's elements, spelled
-            // only by the bundled `ParameterList` (upstream's
-            // `global_constant` over `#pop.variadic_to_array`).
-            PARAM_LIST_ADDRESS
-                if super::overload_support::is_bundled_variadics_source(span.source.as_deref()) =>
-            {
-                self.infer_param_list_address(span, param_args, args)
-            }
             // `_unqualified_type_name[T]()` (upstream `std.reflection`):
             // the `StaticString` of one checked type's unqualified
             // spelling, answered per instance over a symbolic type.
@@ -3034,53 +3026,6 @@ impl Checker {
         )
     }
 
-    /// `__param_list_address[*values]()`: a `Pointer[E, ImmStaticOrigin]` to
-    /// the first of the value pack's elements, laid out once per program.
-    fn infer_param_list_address(
-        &self,
-        span: SourceSpan,
-        param_args: &[mojito_ast::ast::ParamArg],
-        args: &[Expr],
-    ) -> Result<Ty, TypeError> {
-        let (argument, values) = match param_args {
-            [argument] if args.is_empty() => self
-                .raw_list_argument(argument)
-                .map(|values| (argument, values)),
-            _ => None,
-        }
-        .ok_or_else(|| {
-            TypeError::Unsupported(format!(
-                "'{PARAM_LIST_ADDRESS}' takes one raw parameter list and no arguments"
-            ))
-        })?;
-        let attributes = DeclaredAttributes::of_builtin(
-            PARAM_LIST_ADDRESS,
-            VALUE_PACK_PARAMS,
-            param_args,
-            vec![bracket_attribute(argument, &TyArg::expr(values.clone()))],
-        )?;
-        self.record_declared_attributes(span.clone(), &attributes);
-        let element = match values.meta() {
-            mojito_types::param_expr::MetaTy::ParamList(element) => element.as_value().cloned(),
-            _ => None,
-        }
-        .ok_or_else(|| {
-            TypeError::InvariantViolation(format!(
-                "the value pack `{values}` is not a parameter list of values"
-            ))
-        })?;
-        self.record_mlir_op(
-            span,
-            mojito_checked::checked::MlirOpKind::ParamListAddress { values },
-        );
-        Ok(Ty::pointer(
-            element,
-            mojito_types::origin::Origin::Static,
-            &mojito_types::origin::Mutability::Immutable,
-            mojito_types::types::AddressSpaceSlot::GENERIC,
-        ))
-    }
-
     /// Upstream's rejection of an argument the element bound of `name`'s
     /// pack collector refuses (`*values: *Ts` over `*Ts: Writable`): the
     /// call names the collector and the element's type, where any other
@@ -3720,8 +3665,6 @@ enum CandidateOutcome {
     Argument(TypeError),
     Rejected,
 }
-
-const PARAM_LIST_ADDRESS: &str = "__param_list_address";
 
 /// The `ref` type over `referent` at `(origin, mutability)` in
 /// `address_space`.

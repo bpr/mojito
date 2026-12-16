@@ -1087,7 +1087,6 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::ReadRef { .. }
         | MirInstr::WriteRef { .. }
         | MirInstr::KeepAlive { .. }
-        | MirInstr::ParamListAddress { .. }
         | MirInstr::ScalarCast { .. }
         | MirInstr::UseVar { .. }
         | MirInstr::MovePlace { .. }

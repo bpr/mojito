@@ -19,7 +19,6 @@ instruction	ref.write	unsupported	`lower-memory`, which runs first, lowers it to
 instruction	closure.make	partial	two-word `{invoke, env}` values over per-target thunks with frame-local records of the captured addresses
 instruction	lifetime.keep_alive	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
 instruction	const	partial	Int/Float/Bool/Str/DType/None (a numeric literal is zero-sized) and function references as two-word callable values
-instruction	param_list.address	supported	the address of the interned constant element image (`mjconst_<n>`)
 instruction	store_to_mem	unsupported	compile-time memory has no run-time form; only a lifted compile-time evaluation holds one
 instruction	literal.materialize	partial	`!kgen.simd` storage targets of any width (wrapping, VM-exact; a vector splats the converted lane); a run-time literal value converts from its i64/f64 storage; a constant exceeding that storage rejects
 instruction	scalar.cast	unsupported	`lower-lit` and the elaborator write it as the `__bool__` body it stands for; one that survives rejects

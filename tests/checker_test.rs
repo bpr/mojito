@@ -10369,15 +10369,34 @@ fn lit_mojo_version_ops_are_zero_operand_index_constants() {
 }
 
 #[test]
-fn param_list_address_outside_the_bundled_variadics_is_rejected() {
-    // The static address of a parameter list's elements is the bundled
-    // `ParameterList.get_span`'s private stand-in for upstream's
-    // `global_constant`; no user spelling reaches it.
+fn alias_construction_needs_arguments_that_bind_its_open_slot() {
+    // `Al[origin=O]()` is `Pointer[_, O]()`: no constructor binds `T` from
+    // no arguments, the pin's "no matching function in initialization".
     let error = err_std(
-        "def f[*values: Int]() -> Int:\n    var p = __param_list_address[*values]()\n    return p[0]\n\n\ndef main():\n    print(f[1, 2]())\n",
+        "comptime Al[T: AnyType, origin: ImmOrigin] = Pointer[T, origin]\n\n\ndef main():\n    var q = Al[origin=ImmStaticOrigin]()\n",
     );
     assert!(
-        error.to_string().contains("'__param_list_address'"),
+        error
+            .to_string()
+            .contains("no constructor overload matches"),
+        "{error}"
+    );
+}
+
+#[test]
+fn global_constant_op_takes_no_operands() {
+    // The pin's `pop.global_constant` "requires zero operands": its value
+    // is the `value` attribute, never an operand.
+    let error = err_std(
+        "def main():\n    comptime v = 3\n    _ = __mlir_op.`pop.global_constant`[value=v](Int(1).__mlir_index__())\n",
+    );
+    assert!(
+        error.to_string().contains("op requires zero operands"),
+        "{error}"
+    );
+    let error = err_std("def main():\n    _ = __mlir_op.`pop.global_constant`()\n");
+    assert!(
+        error.to_string().contains("op requires attribute 'value'"),
         "{error}"
     );
 }

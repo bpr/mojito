@@ -5898,19 +5898,6 @@ impl Checker {
         }))
     }
 
-    /// The raw parameter list a bracket argument names: any compile-time
-    /// value that is one (`Self.values`, `vs.values`, a `raw:
-    /// KGENParamList[T]` parameter).
-    pub(super) fn raw_list_argument(&self, argument: &ParamArg) -> Option<ParamExpr> {
-        match argument {
-            ParamArg::Value(expr) => self.compile_dependent_ct_expr(expr).ok().filter(|raw| {
-                raw.as_decl_ref().is_some()
-                    && matches!(raw.meta(), mojito_types::param_expr::MetaTy::ParamList(_))
-            }),
-            ParamArg::Named { .. } => None,
-        }
-    }
-
     /// The element type and raw list of a `ParameterList` construction a
     /// bracket argument spreads (`*ParameterList[Self.values]()`), which
     /// binds a variadic value parameter to that list whole, as upstream's

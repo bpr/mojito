@@ -4197,8 +4197,9 @@ impl Checker {
     /// operand it is the attribute the dotted form spells
     /// ([`super::comptime_validation::mlir_attribute`]). With operands, a
     /// `#kgen.param_list.size` of a raw list is its length as an `index`,
-    /// and a `#kgen.param_list.get` the list's element at an `index`; any
-    /// other attribute with operands is outside the subset.
+    /// a `#kgen.param_list.get` the list's element at an `index`, and a
+    /// `#pop.variadic_to_array` its values as a `!pop.array`; any other
+    /// attribute with operands is outside the subset.
     fn mlir_bracket_attribute(
         &self,
         args: &[ParamArg],
@@ -4217,6 +4218,23 @@ impl Checker {
                 context
                     .list_length(&list)
                     .and_then(|length| context.cast_to_builtin(&length))
+                    .map_err(param_error)
+            }
+            // A raw list of values as the `!pop.array` of them
+            // (`ParameterList.get_span`'s constant).
+            ("#pop.variadic_to_array<:{}{}>", [list_type, list]) => {
+                let list = self.bracket_raw_list(list_type, list, recording)?;
+                let element = match list.meta() {
+                    MetaTy::ParamList(element) => element.as_value().cloned(),
+                    _ => None,
+                }
+                .ok_or_else(|| TypeError::TypeMismatch {
+                    expected: "a parameter list of values".to_string(),
+                    found: list.meta().to_string(),
+                    context: "the list operand of '#pop.variadic_to_array'".to_string(),
+                })?;
+                context
+                    .variadic_to_array(&element, &list)
                     .map_err(param_error)
             }
             ("#kgen.param_list.get<:{}{},{}>:{}", [list_type, list, index, element]) => {
@@ -4466,7 +4484,7 @@ impl Checker {
                  space 0, '#kgen.param.expr<variadic_ptrremove_map>', \
                  '#kgen.param.expr<get_sizeof>', \
                  '#kgen.param.expr<get_alignof>', '#kgen.param.identical', \
-                 '#pop.string_concat', '#pop.int_literal_convert' and \
+                 '#pop.string_concat', '#pop.variadic_to_array', '#pop.int_literal_convert' and \
                  '#pop<float_literal_convert>' at a '!kgen.simd' type, \
                  '#pop<int_to_float_literal>', '#pop<float_to_int_literal>', \
                  '#pop<float_literal_isa>', '#pop<int_literal_bin>', \

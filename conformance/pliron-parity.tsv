@@ -15,6 +15,7 @@ assets/ok/abstract_dispatch_effect_free_conformers.mojo	main	exe-differential	sa
 assets/ok/access_beside_live_ref_binding.mojo	main	exe-differential	sanitized
 assets/ok/add.mojo	main	exe-differential	sanitized
 assets/ok/address_space_constants.mojo	main	exe-differential	sanitized
+assets/ok/alias_partial_construction_infers_type.mojo	main	exe-differential	sanitized
 assets/ok/allocation_tracked_unsafe_ptr.mojo	main	exe-differential	sanitized
 assets/ok/always_inline_any_origin_ref_initializer.mojo	main	exe-differential	sanitized
 assets/ok/always_inline_builtin_alias_conversion_fold.mojo	main	exe-differential	sanitized
@@ -605,6 +606,7 @@ assets/ok/generic_struct_string_field_copy.mojo	main	exe-differential	sanitized
 assets/ok/generic_struct_template_reach.mojo	main	exe-differential	sanitized
 assets/ok/generic_struct_tuple_field.mojo	main	exe-differential	sanitized
 assets/ok/getattr_param_member.mojo	main	exe-differential	sanitized
+assets/ok/global_constant_variadic_to_array.mojo	main	exe-differential	sanitized
 assets/ok/guard_statement.mojo	main	exe-differential	sanitized
 assets/ok/hash_traits_library.mojo	main	exe-differential	sanitized
 assets/ok/hashable_bucketing.mojo	main	exe-differential	sanitized

@@ -8,6 +8,7 @@
 //! addresses,
 //! `kgen.source_loc` of the call site an inline chain was entered from,
 //! `lit.mojo.version.major`, `.minor`, and `.patch` of the language version,
+//! `pop.global_constant` of a compile-time value's static address,
 //! `lit.ref.pack.extract` of an element reference of a reference pack,
 //! `pop.string.size` and `pop.string.address` over a `!kgen.string`, the
 //! `pop.array` ops of `pop_array_ops.rs`, the pointer ops of
@@ -34,7 +35,8 @@ impl Checker {
     /// a type rebind ([`Self::infer_kgen_rebind_op`]),
     /// a struct element read ([`Self::infer_kgen_struct_extract_op`]), an
     /// indirect struct load ([`Self::infer_kgen_load_indirect_op`]), a
-    /// source location ([`Self::infer_kgen_source_loc_op`]), a language
+    /// source location ([`Self::infer_kgen_source_loc_op`]), a global
+    /// constant's address ([`Self::infer_global_constant_op`]), a language
     /// version component ([`Self::infer_mojo_version_op`]), a
     /// KGEN string read ([`Self::infer_string_op`]), a pointer op
     /// ([`Self::infer_pointer_op`]), an atomic op
@@ -61,6 +63,7 @@ impl Checker {
         const SOURCE_LOC: &str = "kgen.source_loc";
         const REBIND: &str = "kgen.rebind";
         const LLVM_TRAP: &str = "llvm.intr.trap";
+        const GLOBAL_CONSTANT: &str = "pop.global_constant";
         if method == LLVM_INTRINSIC {
             return self.infer_llvm_intrinsic_op(span, method, call);
         }
@@ -81,6 +84,9 @@ impl Checker {
         }
         if method == SOURCE_LOC {
             return self.infer_kgen_source_loc_op(span, method, call);
+        }
+        if method == GLOBAL_CONSTANT {
+            return self.infer_global_constant_op(span, method, call);
         }
         if matches!(
             method,
@@ -547,6 +553,79 @@ impl Checker {
     /// operands, and an `index` result the op folds to, the component of
     /// [`mojito_types::mlir::MOJO_VERSION`]. It records that constant as
     /// the parameter value MIR lowers.
+    /// Type ``__mlir_op.`pop.global_constant`[value=v]()``: the static,
+    /// read-only address of the compile-time value `v`, a `!kgen.pointer`
+    /// to `v`'s type, as upstream's op infers it. `v` is built as a
+    /// dependent expression, so a template's instance closes it. The op's
+    /// optional `alignment` attribute is outside the subset.
+    fn infer_global_constant_op(
+        &self,
+        span: &SourceSpan,
+        name: &str,
+        call: MethodCallArguments<'_>,
+    ) -> Result<Ty, TypeError> {
+        let MethodCallArguments {
+            param_args,
+            args,
+            kwargs,
+            ..
+        } = call;
+        let invalid = |reason: String| TypeError::BadCall {
+            func: name.to_string(),
+            reason,
+        };
+        if !args.is_empty() || !kwargs.is_empty() {
+            return Err(invalid("op requires zero operands".to_string()));
+        }
+        let mut value = None;
+        for argument in param_args {
+            match argument {
+                mojito_ast::ast::ParamArg::Named {
+                    name: attribute,
+                    value: argument,
+                } if attribute == "value" => value = Some(argument.as_ref()),
+                mojito_ast::ast::ParamArg::Named {
+                    name: attribute, ..
+                } if attribute == "alignment" => {
+                    return Err(TypeError::Unsupported(format!(
+                        "the 'alignment' attribute of '{name}' is not supported; omit it"
+                    )));
+                }
+                mojito_ast::ast::ParamArg::Named {
+                    name: attribute, ..
+                } => {
+                    return Err(invalid(format!(
+                        "attribute '{attribute}' is not an inherent attribute of '{name}'"
+                    )));
+                }
+                mojito_ast::ast::ParamArg::Value(_) => {
+                    return Err(invalid("op attributes are named".to_string()));
+                }
+            }
+        }
+        let Some(mojito_ast::ast::ParamArg::Value(value)) = value else {
+            return Err(invalid("op requires attribute 'value'".to_string()));
+        };
+        let value = {
+            let _lifting = self.lifting_position();
+            self.compile_dependent_ct_expr(value)?
+        };
+        let element = value.meta().as_value().cloned().ok_or_else(|| {
+            invalid(format!(
+                "attribute 'value' must be a compile-time value, but got '{}'",
+                value.meta()
+            ))
+        })?;
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::GlobalConstant { value },
+        );
+        Ok(Ty::kgen_pointer(
+            element,
+            mojito_types::types::AddressSpaceSlot::GENERIC,
+        ))
+    }
+
     fn infer_mojo_version_op(
         &self,
         span: &SourceSpan,

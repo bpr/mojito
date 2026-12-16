@@ -508,10 +508,6 @@ impl Decoder {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 k: self.req(value, fields, "value", Self::constant)?,
             }),
-            "param_list.address" => Some(MirInstr::ParamListAddress {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                values: self.req(value, fields, "values", Self::constant)?,
-            }),
             "store_to_mem" => Some(MirInstr::StoreToMem {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 src: self.req(value, fields, "src", Self::reg)?,

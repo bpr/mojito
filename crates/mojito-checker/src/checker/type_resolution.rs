@@ -503,8 +503,6 @@ pub(super) struct PointerBracket {
 /// `_unqualified_type_name[T: AnyType]`, `TypeList.contains[T: AnyType]`,
 /// and a one-type-argument trait test (`IsTriviallyMovable[T: AnyType]`).
 pub(super) const T_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("T")];
-/// A value pack: the compiler-private `__param_list_address[*values]`.
-pub(super) const VALUE_PACK_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("*values")];
 
 /// One origin argument a bracket binds: its origin binder's declared slot
 /// and the [`Origin::Param`](mojito_types::origin::Origin::Param) id a

@@ -139,7 +139,6 @@ const FAMILIES: &[(&str, &[&str])] = &[
         &[
             "const",
             "literal.materialize",
-            "param_list.address",
             "pop.global_constant",
             "kgen.source_loc",
             "is_run_in_comptime_interpreter",

@@ -231,7 +231,7 @@ fn vm_runs_simd_ops() {
 /// `stdout` constant and its `write` to the captured standard output,
 /// string literals' interned text, a thin function value and a closure
 /// called through `call.indirect`, an enum's case names through
-/// `param_list.address`, and the libc environment calls each run, and an
+/// `pop.global_constant`, and the libc environment calls each run, and an
 /// artifact of the program prints what the direct run prints.
 #[test]
 fn vm_runs_constants_and_function_values() {

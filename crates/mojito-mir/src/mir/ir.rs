@@ -912,7 +912,6 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         | MirInstr::Loop { .. }
         | MirInstr::ComptimeFor { .. } => out.extend(region_op_regs_mut(instruction)),
         MirInstr::Const { dest, .. }
-        | MirInstr::ParamListAddress { dest, .. }
         | MirInstr::GlobalConstant { dest, .. }
         | MirInstr::IsRunInComptimeInterpreter { dest }
         | MirInstr::SourceLoc { dest, .. } => out.push(dest),
@@ -2327,16 +2326,6 @@ pub enum MirInstr {
         dest: Reg,
         k: Const,
     },
-    /// The static address of a parameter list's elements, laid out once for
-    /// the whole program as a constant array (upstream's `global_constant`
-    /// over `#pop.variadic_to_array`): `dest` is a `Pointer[E,
-    /// ImmStaticOrigin]` to the first element. A template holds the list as
-    /// the `Const::Param` it denotes; the elaborator closes it to the
-    /// `Const::Value` tuple of its elements.
-    ParamListAddress {
-        dest: Reg,
-        values: Const,
-    },
     /// Move `src` into compile-time memory and set `dest`, a reference
     /// typed by `dest`'s register, to it: upstream's `#lit.store_to_mem`,
     /// the `ref[ComptimeOrigin]` a parameter-domain value is borrowed
@@ -3008,9 +2997,13 @@ pub enum MirInstr {
     },
     /// The `!kgen.pointer` to a read-only copy of `value`, laid out once for
     /// the whole program at the element type of `dest`'s pointer:
-    /// upstream's `pop.global_constant`, which `stack-reuse` makes of an
-    /// allocation that only ever holds a large array constant
-    /// (`optimizeReadOnlyMemory`). Writing through it is undefined.
+    /// upstream's `pop.global_constant`, which the bundled
+    /// `global_constant` spells (`ParameterList.get_span` over a
+    /// `#pop.variadic_to_array`), and `stack-reuse` makes of an allocation
+    /// that only ever holds a large array constant
+    /// (`optimizeReadOnlyMemory`). A template holds `value` as the
+    /// `Const::Param` it denotes, which the elaborator closes. Writing
+    /// through it is undefined.
     GlobalConstant {
         dest: Reg,
         value: Const,
@@ -3671,7 +3664,6 @@ impl MirInstr {
             | Self::PointerBitcast { .. }
             | Self::IsRunInComptimeInterpreter { .. }
             | Self::SourceLoc { .. }
-            | Self::ParamListAddress { .. }
             | Self::GlobalConstant { .. }
             | Self::GetField { .. }
             | Self::ReadRef { .. }

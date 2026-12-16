@@ -2676,40 +2676,17 @@ impl<'a> Specializer<'a> {
                     });
                 }
             }
-            // A parameter list's static address names the list the
-            // instance binds.
-            if let MirInstr::ParamListAddress { dest, values } = &mut *instruction
-                && let Const::Param(list) = values
-            {
-                let list = self.applied(template, list, bindings)?;
-                match symbolic::eval_reached_ct(&list, bindings) {
-                    Ok(closed @ CtValue::Tuple(_)) => *values = Const::Value(closed),
-                    Ok(other) => {
-                        return Err(self.error(
-                            Some(template),
-                            format!(
-                                "r{}: the parameter list `{list}` closes to `{other}`, not \
-                                 a list",
-                                dest.0
-                            ),
-                        ));
-                    }
-                    Err(error) if error.kind == MonoErrorKind::Instantiation => {
-                        return Err(error);
-                    }
-                    Err(_) => {}
-                }
-            }
             // A `pop.array` op's or `kgen.struct.extract`'s index attribute
-            // is the instance's, and so is a `kgen.source_loc`'s inline
-            // count.
+            // is the instance's, and so are a `kgen.source_loc`'s inline
+            // count and a `pop.global_constant`'s value.
             if let MirInstr::ArrayGet { index, .. }
             | MirInstr::ArrayReplace { index, .. }
             | MirInstr::StructExtract { index, .. }
             | MirInstr::SourceLoc {
                 inline_count: index,
                 ..
-            } = &mut *instruction
+            }
+            | MirInstr::GlobalConstant { value: index, .. } = &mut *instruction
                 && let Const::Param(value) = index
             {
                 let value = self.applied(template, value, bindings)?;
@@ -4258,41 +4235,16 @@ impl<'a> Specializer<'a> {
                         *target = SymbolRef::new(instance);
                     }
                 }
-                // A pack of callables' static list holds the functions
-                // it binds, each a function value the instance reaches.
-                MirInstr::ParamListAddress {
-                    dest,
-                    values: Const::Value(CtValue::Tuple(items)),
-                } if function.reg_types.get(&dest.0).is_some_and(|ty| {
-                    ty.pointer_layout().is_some_and(|(element, _)| {
-                        matches!(element.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
-                    })
-                }) =>
-                {
-                    for item in items {
-                        let CtValue::FuncSymbol(target) = item else {
-                            continue;
-                        };
-                        if target.is_bare() && !self.is_nested(&target.symbol) {
-                            if let Some(instance) = self.enqueue_function_value(&target.symbol)? {
-                                target.symbol = SymbolRef::new(instance);
-                            }
-                        } else {
-                            let instance = self.function_value_instance(
-                                owner,
-                                &target.symbol,
-                                &target.arguments,
-                                None,
-                            )?;
-                            *target = FuncSymbolRef::bare(instance);
-                        }
-                    }
-                }
                 // A closed constant's function symbols (an `OptionalReg`
-                // of a function, frozen) are function values the instance
-                // reaches, each named at its instance.
+                // of a function, frozen, or a pack of callables' static
+                // array) are function values the instance reaches, each
+                // named at its instance.
                 MirInstr::Const {
                     k: Const::Value(value),
+                    ..
+                }
+                | MirInstr::GlobalConstant {
+                    value: Const::Value(value),
                     ..
                 } => value.visit_func_symbols_mut(&mut |target| {
                     if target.is_bare() && !self.is_nested(&target.symbol) {

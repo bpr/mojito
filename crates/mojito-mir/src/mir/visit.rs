@@ -423,9 +423,6 @@ macro_rules! type_visitor {
                 } => slice_iter!($($m)? types)
                     .try_for_each(|ty| visitor.visit_ty(ty, TySite::TupleElement)),
                 I::Const { k: constant, .. }
-                | I::ParamListAddress {
-                    values: constant, ..
-                }
                 | I::GlobalConstant {
                     value: constant, ..
                 } => visitor.visit_constant(constant),

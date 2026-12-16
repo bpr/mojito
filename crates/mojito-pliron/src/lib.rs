@@ -890,13 +890,7 @@ fn reachable_set<'p>(
                 }
             }
         }
-        visit_call_edges(
-            &function.body,
-            function,
-            &functions,
-            &mut reachable,
-            &mut queue,
-        );
+        visit_call_edges(&function.body, &functions, &mut reachable, &mut queue);
     }
     Ok(reachable)
 }
@@ -906,20 +900,18 @@ fn reachable_set<'p>(
 /// `try` part execute like any other).
 fn visit_call_edges<'p>(
     block: &'p mojito_mir::mir::MirBlock,
-    function: &'p MirFunction,
     functions: &HashMap<&'p str, &'p MirFunction>,
     reachable: &mut HashSet<&'p str>,
     queue: &mut VecDeque<&'p str>,
 ) {
     for instr in &block.instrs {
         for region in mojito_mir::mir::instruction_regions(instr) {
-            visit_call_edges(region, function, functions, reachable, queue);
+            visit_call_edges(region, functions, reachable, queue);
         }
         if matches!(&instr.instr, MirInstr::Try { .. }) {
             continue;
         }
         let mut edges = CallEdges {
-            function,
             functions,
             targets: Vec::new(),
         };
@@ -933,10 +925,8 @@ fn visit_call_edges<'p>(
     }
 }
 
-/// The callees one instruction of `function` reaches, gathered by
-/// [`visit_call_edges`].
+/// The callees one instruction reaches, gathered by [`visit_call_edges`].
 struct CallEdges<'p, 'a> {
-    function: &'p MirFunction,
     functions: &'a HashMap<&'p str, &'p MirFunction>,
     targets: Vec<&'p str>,
 }
@@ -977,29 +967,17 @@ impl<'p> CallEdges<'p, '_> {
                 self.push_named(function);
             }
             // A closed constant holding a function (a frozen `OptionalReg`
-            // of one) stores its thunk.
+            // of one, a static array of callables) stores its thunk.
             MirInstr::Const {
                 k: mojito_mir::mir::Const::Value(value),
+                ..
+            }
+            | MirInstr::GlobalConstant {
+                value: mojito_mir::mir::Const::Value(value),
                 ..
             } => {
                 for function in value.func_symbols() {
                     self.push_named(&function.symbol);
-                }
-            }
-            // A static list of callables holds each function's thunk.
-            MirInstr::ParamListAddress {
-                dest,
-                values: mojito_mir::mir::Const::Value(mojito_types::ct::CtValue::Tuple(items)),
-            } if self.function.reg_types.get(&dest.0).is_some_and(|ty| {
-                ty.pointer_layout()
-                    .map(|(element, _)| element)
-                    .is_some_and(|element| matches!(element.kind(), TyKind::Func(_)))
-            }) =>
-            {
-                for item in items {
-                    if let mojito_types::ct::CtValue::FuncSymbol(function) = item {
-                        self.push_named(&function.symbol);
-                    }
                 }
             }
             // A copy or a `^` transfer runs the constructor it names, and

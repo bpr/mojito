@@ -193,11 +193,16 @@ point, as upstream's toolchain does.
   raw-list alias, `ParameterList[T: AnyType, //, values:
   _MLIR.KGENParamListType[T]]`, the zero-sized value a homogeneous value
   pack is when read at run time (`ParameterList[vs.values]()`), and its
-  `_ParameterListIter`. Its elements live in a constant array laid out once
-  per program; `get_span` addresses it through the compiler-private
-  `__param_list_address[values]()`, admitted only in this module, where
-  upstream calls `global_constant`. It is `Writable` where its element type
-  is; `write_repr_to` writes upstream's `FormatStruct` text directly.
+  `_ParameterListIter`. `get_span` is upstream's body: the list's
+  `#pop.variadic_to_array` mapped into static memory by `global_constant`,
+  laid out once per program. It is `Writable` where its element type is;
+  `write_repr_to` writes upstream's `FormatStruct` text directly.
+- `std/builtin/globals.mojo` — upstream's `global_constant[value]()`, a
+  `ref[ImmStaticOrigin]` to a read-only copy of a compile-time value of a
+  trivially copyable and destructible type, through
+  ``__mlir_op.`pop.global_constant` ``. It imports `ImmPointer`
+  explicitly, as the modules loaded while the prelude bootstraps do
+  (R894).
 - `std/collections/optional.mojo` — a generic `Optional[T]` using zero-or-one value storage,
   including an empty constructor for generic absent values.
 - `std/iter.mojo` — minimal self-hosted `Iterator`, `Iterable`, and

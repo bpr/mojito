@@ -15,10 +15,11 @@
 //! `pop.cast_from_builtin` and `pop.cast_to_builtin` casts between `index`
 //! and `Int`, lowered to `builtin.cast`, the pointer ops over a
 //! `!kgen.pointer` or a `!lit.ref`, lowered onto the address instructions,
-//! the atomic ops, lowered to `atomic` through the address, a parameter
-//! list's address, kept as `param_list.address`, and a SIMD type's `dtype`
-//! and a parameter member read through a value (`v.length`, `make().n`),
-//! lowered to their parameter values after the receiver.
+//! the atomic ops, lowered to `atomic` through the address,
+//! `pop.global_constant`, kept as `pop.global_constant` over its value, and
+//! a SIMD type's `dtype` and a parameter member read through a value
+//! (`v.length`, `make().n`), lowered to their parameter values after the
+//! receiver.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -73,9 +74,7 @@ impl<'a> Flatten<'a> {
             | MlirOpKind::ArrayGet { .. }
             | MlirOpKind::ArrayReplace { .. }
             | MlirOpKind::ArrayGep => self.lower_pop_array_op(node, op, args),
-            MlirOpKind::ParamListAddress { values } => {
-                self.param_list_address(node.location(), values.clone())
-            }
+            MlirOpKind::GlobalConstant { value } => self.lower_global_constant(node, value),
             MlirOpKind::DtypeConstant { dtype } => self.lower_dtype_constant(node, dtype, args),
             MlirOpKind::ParamMember { value } => {
                 self.lower_parameter_receiver(args);
@@ -201,42 +200,16 @@ impl<'a> Flatten<'a> {
         }
     }
 
-    /// `__param_list_address[*values]()`: the static address of the
-    /// parameter list `values`' elements, a `Pointer[E, ImmStaticOrigin]`.
-    fn param_list_address(
-        &mut self,
-        location: SourceSpan,
-        values: mojito_types::param_expr::ParamExpr,
-    ) -> Reg {
-        let element = match values.meta() {
-            mojito_types::param_expr::MetaTy::ParamList(element) => element.as_value().cloned(),
-            _ => None,
-        };
-        let Some(element) = element else {
-            let dest = self.fresh(location, None);
-            self.emit(MirInstr::Unsupported(format!(
-                "the parameter list `{values}` is no list of values"
-            )));
-            self.emit(MirInstr::Const {
-                dest,
-                k: Const::None,
-            });
-            return dest;
-        };
-        let dest = self.fresh_typed(
-            location,
-            None,
-            Ty::pointer(
-                element,
-                mojito_types::origin::Origin::Static,
-                &mojito_types::origin::Mutability::Immutable,
-                mojito_types::types::AddressSpaceSlot::GENERIC,
-            ),
+    /// ``__mlir_op.`pop.global_constant`[value=v]()`` at `node`: the
+    /// static address of `v`, closed here or by the instance that binds it.
+    fn lower_global_constant(&mut self, node: Node<'a>, value: &ParamExpr) -> Reg {
+        let ty = node.ty().expect("a checked `__mlir_op` has a type");
+        let dest = self.fresh_typed(node.location(), None, ty);
+        let value = value.as_constant().map_or_else(
+            || Const::Param(value.clone()),
+            |closed| Const::Value(closed.clone()),
         );
-        self.emit(MirInstr::ParamListAddress {
-            dest,
-            values: Const::Param(values),
-        });
+        self.emit(MirInstr::GlobalConstant { dest, value });
         dest
     }
 

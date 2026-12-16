@@ -14,6 +14,7 @@ assets/ok/abstract_dispatch_effect_free_conformers.mojo	-	ineligible	no-scalar-e
 assets/ok/access_beside_live_ref_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/add.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/address_space_constants.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/alias_partial_construction_infers_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/allocation_tracked_unsafe_ptr.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_any_origin_ref_initializer.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/always_inline_builtin_alias_conversion_fold.mojo	-	ineligible	no-scalar-entry-shape
@@ -604,6 +605,7 @@ assets/ok/generic_struct_string_field_copy.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/generic_struct_template_reach.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generic_struct_tuple_field.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/getattr_param_member.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/global_constant_variadic_to_array.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/guard_statement.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/hash_traits_library.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/hashable_bucketing.mojo	-	ineligible	no-scalar-entry-shape

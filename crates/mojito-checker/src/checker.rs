@@ -4188,6 +4188,11 @@ struct ComptimeAlias {
     /// through a zero-parameter type alias is spelled over
     /// ([`Checker::infer_type_alias_read`]).
     value: Expr,
+    /// Each defaulted parameter's default as written, by name: the
+    /// argument a construction through the alias spells for a defaulted
+    /// parameter its bracket leaves unbound
+    /// ([`Checker::unbound_alias_application`]).
+    source_defaults: Vec<(String, Expr)>,
     /// A predicate alias's body as the `Bool` value over its own binders:
     /// the body of the generator the alias read unapplied is
     /// ([`Checker::alias_generator`]). `None` for any other alias.
@@ -5006,8 +5011,8 @@ mod iteration;
 mod type_resolution;
 use type_resolution::{
     BoundMutability, BoundOrigin, BoundParameters, BracketOrigins, BracketUse, DeclaredAttributes,
-    DependentValues, ExplicitTypes, T_PARAMS, VALUE_PACK_PARAMS, bracket_attribute,
-    tyarg_is_symbolic, types_attributes,
+    DependentValues, ExplicitTypes, T_PARAMS, bracket_attribute, tyarg_is_symbolic,
+    types_attributes,
 };
 
 mod constraints;

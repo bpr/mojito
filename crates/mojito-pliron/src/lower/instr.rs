@@ -180,9 +180,6 @@ impl FnLowering<'_> {
     fn lower_instr_body(&mut self, ctx: &mut Context, instr: &MirInstr) -> Result<(), PlironError> {
         match instr {
             MirInstr::Const { dest, k } => self.lower_const(ctx, *dest, k),
-            MirInstr::ParamListAddress { dest, values } => {
-                self.lower_param_list_address(ctx, *dest, values)
-            }
             MirInstr::GlobalConstant { dest, value } => {
                 self.lower_global_constant(ctx, *dest, value)
             }

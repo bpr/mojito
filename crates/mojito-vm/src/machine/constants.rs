@@ -1,7 +1,7 @@
 //! Constants and function values on the VM, decoded when a
 //! function loads: a `const` the lane encoder does not cover, through the
 //! shared materializer (`mojito_native_core::materialize`); the
-//! `!kgen.string` reads; `param_list.address` and `pop.global_constant`;
+//! `!kgen.string` reads; `pop.global_constant`;
 //! and `closure.make`.
 //!
 //! A string literal's text is interned once into a read-only constant
@@ -12,11 +12,11 @@
 
 use super::load::{LoadedFunction, Loader, Op, Slot, register};
 use mojito_mir::mir::{Const, Reg};
-use mojito_native_core::materialize::{Image, Relocation, Target, materialize, materialize_array};
+use mojito_native_core::materialize::{Image, Relocation, Target, materialize};
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::mlir::PopOp;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::TyKind;
 use std::cell::Cell;
 
 impl Loader<'_> {
@@ -40,40 +40,6 @@ impl Loader<'_> {
             .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
         self.defined_functions(&image)?;
         Ok(image)
-    }
-
-    /// `param_list.address`: a constant allocation of the closed list's
-    /// elements, each at the pointer's element type.
-    pub(super) fn decode_param_list_address(
-        &self,
-        dest: Reg,
-        values: &Const,
-        slot: Slot,
-    ) -> Result<Op, String> {
-        let Const::Value(CtValue::Tuple(elements)) = values else {
-            return Err(" of an unclosed parameter list".to_string());
-        };
-        let element = self
-            .reg_type(dest)
-            .and_then(Ty::pointer_element)
-            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let image = materialize_array(self.layout, elements, element)
-            .map_err(|error| format!(" of `{element}` elements ({error})"))?;
-        self.defined_functions(&image)?;
-        let align = self
-            .layout
-            .layout_of(element)
-            .map_err(|error| format!(" of `{element}` elements ({error})"))?
-            .align;
-        if slot.size != 8 {
-            return Err(format!(" into {}", self.described(dest)));
-        }
-        Ok(Op::ConstantAddress {
-            dest: slot,
-            image: Box::new(image),
-            align,
-            address: Cell::new(0),
-        })
     }
 
     /// `pop.global_constant`: a constant allocation of the closed value,
