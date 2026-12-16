@@ -161,7 +161,7 @@ The remaining work, in order:
    `mojito.index` (R3109).
 5. **String symbol names.** MLIR's `sym_name` is any string; Pliron's
    `Identifier` is not, so a MIR symbol (`S.__init__`, `f[Int]`) is
-   legalised for `sym_name` and kept whole beside it (`mojito_symbol`).
+   legalized for `sym_name` and kept whole beside it (`mojito_symbol`).
    Not taken up.
 6. **Per-argument block locations.** MLIR gives each block argument a
    location; Pliron gives the block one, so the dialect fuses one span
@@ -313,9 +313,9 @@ is the current design, and it works.
 
 The three layers needed are the ones the pivot plan already names:
 `mojito.semantic` (declarations, calls, places, origins, argument conventions,
-the `lit` analogue), a parametric layer (`kgen`'s analogue: parametric
+the `lit` analog), a parametric layer (`kgen`'s analog: parametric
 `if`/`for`/`call` plus parameter-expression attributes, which the pivot plan
-does not yet model), and `mojito.core` (base operations, the `pop` analogue).
+does not yet model), and `mojito.core` (base operations, the `pop` analog).
 The parametric layer is the piece that is genuinely missing from both the
 current compiler and the existing plan, and it is exactly what the front-end
 work below produces.
@@ -553,7 +553,7 @@ Three facts bear on Mojito's planned dialects:
 - **Compile-time and run-time control flow are one dialect.**
   - `hlcf.comptime.if` and `hlcf.comptime.for` are the compile-time branch
     and loop. The elaborator keeps the taken arm and unrolls the loop into
-    labelled `hlcf.loop`s.
+    labeled `hlcf.loop`s.
   - Run-time branches and loops stay structured in `hlcf` until
     `LowerControlFlow`, after elaboration.
   - `#hlcf.unroll_level` steers a separate loop-unrolling transform on
@@ -561,7 +561,7 @@ Three facts bear on Mojito's planned dialects:
   - Mojito's HIR builds a CFG for both kinds, with `comptime if`/`for` as
     MIR terminators the elaborator interprets. Upstream's `CheckLifetimes`,
     `Canonicalizer`, and elaborator all want the structure before any CFG
-    exists, so the `hlcf` analogue is needed above the waist, not only for
+    exists, so the `hlcf` analog is needed above the waist, not only for
     lowering: `docs/structured-control-flow-plan.md` stages it.
 
 ### What Pliron already provides

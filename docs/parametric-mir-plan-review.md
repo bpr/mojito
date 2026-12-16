@@ -78,7 +78,7 @@ the architectural resemblance worth preserving.
 
    “Ownership analyses every arm” does not specify the join rule, last-use
    placement, branch-local assumptions, or cleanup on return and raise.
-   “Analyse the loop body once” similarly leaves loop-carried ownership,
+   “Analyze the loop body once” similarly leaves loop-carried ownership,
    zero iterations, heterogeneous pack elements, and compile-time exits open.
    Reusing the shape of `Try` can help representation, but does not supply
    those semantics.

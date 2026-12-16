@@ -177,7 +177,7 @@ simplifies, so it folds over constant operands (`ParamContext::rebuild`). A type
 dependent index, the MIR verifier's dependent instantiation, and native
 monomorphization evaluate (`replace`, then `fold`).
 `assets/type_error/param_expr_{unfolded_atom,where_unfolded_atom}.mojo` and
-`assets/ok/param_expr_fold_routes.mojo` pin the three behaviours.
+`assets/ok/param_expr_fold_routes.mojo` pin the three behaviors.
 
 Replacement is simultaneous and capture-avoiding. A nested generic callable's
 own binders mask same-spelled name bindings and sit one signature level

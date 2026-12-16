@@ -473,7 +473,7 @@ upstream's slots (§Callable types, R3071, R3072, R3171, R3174, R3176, R3177). T
 generators hold more (§Module and functions):
 
 - **Symbol names.** Pliron's are identifiers and MLIR's strings, so
-  `sym_name` is a legalised identifier and the MIR symbol the
+  `sym_name` is a legalized identifier and the MIR symbol the
   `mojito_symbol` string beside it. A Pliron-side item
   ([`pliron-future.md`](../pliron-future.md), "Pliron-side work").
 - **`mojito.body`.** The error slot's register, which upstream passes
@@ -519,7 +519,7 @@ generators hold more (§Module and functions):
   them beside its declared form.
 - **Region ops** (§Region ops). Conditions typed `Bool` or `i1`, where
   upstream's are `!kgen.scalar<bool>` (R3079); `loop<N>` labels on source
-  loops, which upstream leaves unlabelled (R3080); `lit.error_return`
+  loops, which upstream leaves unlabeled (R3080); `lit.error_return`
   without its raise flag (R3081); `hlcf.comptime_for`'s
   `mojito_next_value`, the loop variable's value over its binder, which
   no upstream slot holds, and its `initial`, `hasNext`, and `getNextIter`
@@ -1219,7 +1219,7 @@ generators.
 
 | Op | Upstream | Holds |
 |---|---|---|
-| `lit.struct_decl` | `LIT_StructDeclOp` | `sym_name` (legalised) and `mojito_symbol`; `params`, the parameter declarations as a `!kgen.generator` over `kgen.none`; `canonicalTrait`, the `!lit.trait` of the declared conformances in order; `convention` (`lit.type_convention<RegisterPassable>` or `<MemoryOnly>`); `transparentWrapper`; `linearTypeErrorMsg`, the explicit-destroy message; `mojito_struct_decl` |
+| `lit.struct_decl` | `LIT_StructDeclOp` | `sym_name` (legalized) and `mojito_symbol`; `params`, the parameter declarations as a `!kgen.generator` over `kgen.none`; `canonicalTrait`, the `!lit.trait` of the declared conformances in order; `convention` (`lit.type_convention<RegisterPassable>` or `<MemoryOnly>`); `transparentWrapper`; `linearTypeErrorMsg`, the explicit-destroy message; `mojito_struct_decl` |
 | `lit.struct_field` | `LIT_StructFieldOp` | `name`, `type` |
 | `lit.alias_decl` | `LIT_AliasDeclOp` | `paramDecl` (`#kgen.param_decl`, the member's spelling and meta-type) and `value`: a type for an associated type, a `kgen.param_expr` for an associated value |
 | `kgen.conformance` | `KGEN_ConformanceOp` | `traitSymbol`, and `constraint` when MIR synthesized an answer for the trait; its body the witnesses |
@@ -1251,8 +1251,8 @@ declaration, in `traits` order, before the struct declarations.
 
 | Op | Upstream | Holds |
 |---|---|---|
-| `lit.trait_decl` | `LIT_TraitDeclOp` | `sym_name` (legalised) and `mojito_symbol`; `params`, the one `_Self` binder as a `!kgen.generator` over `kgen.none`; `immediateParents`, the `#kgen.trait_symbols` of `refines`; its body the requirements |
-| `lit.fn` | `LIT_FnOp` | `sym_name` (legalised) and `mojito_symbol`, the dispatch symbol; `sourceName`, the requirement's name; `funcTypeGenerator`, `functionType`, and `inlineLevel` as a generator's; `mojito_trait_fn`, the arity; its body one block taking the `functionType`'s inputs and ending in `hlcf.unreachable` |
+| `lit.trait_decl` | `LIT_TraitDeclOp` | `sym_name` (legalized) and `mojito_symbol`; `params`, the one `_Self` binder as a `!kgen.generator` over `kgen.none`; `immediateParents`, the `#kgen.trait_symbols` of `refines`; its body the requirements |
+| `lit.fn` | `LIT_FnOp` | `sym_name` (legalized) and `mojito_symbol`, the dispatch symbol; `sourceName`, the requirement's name; `funcTypeGenerator`, `functionType`, and `inlineLevel` as a generator's; `mojito_trait_fn`, the arity; its body one block taking the `functionType`'s inputs and ending in `hlcf.unreachable` |
 
 A requirement's signature is the one `kgen::decl` builds for a method
 declaration with the requirement's parameters, conventions, defaults,

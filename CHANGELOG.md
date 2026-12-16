@@ -3302,7 +3302,7 @@ to evolve under the `0.x` compatibility rules.
   `std.math` operation traits, `Equatable`, `Comparable`, `Hashable`,
   `Writable`, `Writer`, and the `std.iter` traits) and `StopIteration` are
   lang-item rows the link checks, and `len`, subscripts, `abs`, `for`, the
-  modelled conformances, and the enum parser name them through those rows.
+  modeled conformances, and the enum parser name them through those rows.
   A generic `for` bound is or refines `Iterable`/`IterableOwned` by row
   rather than by a name suffix. The checker's dead conversion- and
   math-dunder rules for the numeric literals are gone, and `Writer` and the
@@ -3325,7 +3325,7 @@ to evolve under the `0.x` compatibility rules.
   (R2688).
 - `RegisterPassable` and `TrivialRegisterPassable` are lang-item trait rows
   over `std.builtin.value` that the link checks. The checker, MIR, SROA,
-  the closure storage, the inflated function types, the modelled
+  the closure storage, the inflated function types, the modeled
   conformances, and the enum parser name them through those rows, and ask
   whether a declared trait is or refines one through a single
   `is_or_refines` predicate keyed by the row rather than by spelling
@@ -4962,7 +4962,7 @@ to evolve under the `0.x` compatibility rules.
   through a bound, a subscript, and an implicit conversion do not bind it
   yet (R2514, R394, R2449, R2515).
 
-- `@__allow_legacy_custom_self_type` is modelled: a struct method's `self`
+- `@__allow_legacy_custom_self_type` is modeled: a struct method's `self`
   may take any application of its struct (`self: Box[Int]`,
   `self: Pointer[U, _]`), argument 0 at that type, its own binders deduced
   from the receiver and the receiver required to match exactly, as at the
@@ -5321,7 +5321,7 @@ to evolve under the `0.x` compatibility rules.
 - Roadmap: R2422 (`Self.mut` over a struct's origin binder) is planned and
   now depends on R2423, the elaborator keeping a closed `mut=` argument
   in a struct instance; the duplicate R2373 is folded into R2422. No
-  compiler behaviour changes.
+  compiler behavior changes.
 
 - The bundled `std/memory/pointer.mojo` declares upstream's `struct
   Pointer` (R2414), exported from `std.memory` and the prelude, so `from
@@ -5339,7 +5339,7 @@ to evolve under the `0.x` compatibility rules.
   struct (R2413): `Ty::new` folds an application `Pointer[mut, T,
   origin, address_space]` into it, a symbolic `mut` taking the origin
   binder's mutability, and `nominal_parts` answers a pointer as that
-  application. No program changes behaviour until the bundled library
+  application. No program changes behavior until the bundled library
   declares the struct (R2414).
 - The bundled `std/memory/pointer.mojo` declares upstream's `Pointer`
   aliases (R2205): `MutPointer`, `ImmPointer`, `OpaquePointer`,
@@ -8254,7 +8254,7 @@ to evolve under the `0.x` compatibility rules.
   type through accessors (`Ty::pointer`, `TyKind::{as_pointer,
   pointer_element, pointer_origin, pointer_or_lit_ref, is_pointer}`)
   instead of matching `TyKind::Pointer`. This is the first step of the
-  port to upstream's declared `struct Pointer`. Behaviour, MIR text, and
+  port to upstream's declared `struct Pointer`. Behavior, MIR text, and
   symbols are unchanged. The rest of the port is filed as R2203–R2211,
   and the origin-bearing arithmetic rejection it removes as R2212 (R1681).
 
@@ -8443,7 +8443,7 @@ to evolve under the `0.x` compatibility rules.
   subscript op whose key is the attribute the check bound as its
   accessor's compile-time argument, as upstream's
   `v.__getitem_param__[Int]()` carries it, rather than an index node MIR
-  recognised by its missing type; MIR lowers it by the op, with
+  recognized by its missing type; MIR lowers it by the op, with
   unchanged output (R754).
 - `inline-parametric`'s second run prices a program callee it splices
   after the earlier round cleaned it as that cleaned body, as the pin's
@@ -12254,7 +12254,7 @@ to evolve under the `0.x` compatibility rules.
   Methods stay R1162's. The package format is 79.
 
 - `match` emits its cases as upstream's `emitCases` / `emitCaseCluster`
-  do: neighbouring cases whose first command tests a spelled literal or an
+  do: neighboring cases whose first command tests a spelled literal or an
   enum case on one path form a cluster that reads the leading value and
   the discriminant once and tests each distinct key once, in key order (a
   literal's spelling, so `match 4` over `case 4` / `case 0x4` runs `0x4`,
@@ -13068,7 +13068,7 @@ to evolve under the `0.x` compatibility rules.
   `3 3` as at the pin, where Mojito rejected it with "'v' is uninitialized
   at return from this function". The checked node's `Move` adjustment is now
   `Transfer(TransferVerdict)` (`mojito-package 111`). `Pointer` and
-  `StringLiteral` are not yet modelled as trivial, which is filed as R1502.
+  `StringLiteral` are not yet modeled as trivial, which is filed as R1502.
 - A `^` source is judged by upstream's one ordered rule
   (`UnaryOpNode::emitTransfer`), in the checker's `transfer_verdict`, in
   place of per-shape tests (R1366, R31, R116, R120): an owned rvalue passes
@@ -14511,7 +14511,7 @@ to evolve under the `0.x` compatibility rules.
   part and declared outside it, as upstream's `Mem2Reg` carries it through
   `lit.try`'s region values (R1264). A `try` has results and handler and
   `else` arguments, a `try.yield` carries the values entering the `else`
-  or leaving the `try`, and a labelled `raise` carries the values entering
+  or leaving the `try`, and a labeled `raise` carries the values entering
   its handler, as `lit.try.raise`'s operands do; the VM binds them on each
   edge, Pliron lowers the `try`'s exit, landing block, and `else` as block
   carriers, and `simplify-cf` forwards a removed `try`'s values. A local
@@ -14786,8 +14786,8 @@ to evolve under the `0.x` compatibility rules.
 - The elaborator instantiates each body with its structured control flow,
   as upstream's elaborator receives `hlcf`: a `comptime if` is decided on
   its region op, its taken arm spliced where it stood, and a `comptime
-  for` becomes what `processComptimeForOp` makes, a loop labelled
-  `param_for_outer` holding one unlabelled loop per iterator, each a clone
+  for` becomes what `processComptimeForOp` makes, a loop labeled
+  `param_for_outer` holding one unlabeled loop per iterator, each a clone
   of the body that renumbers only the registers it defines, with
   `simplifyParamForLoop`'s folds. `lower-control-flow` runs on each
   instance at the end of elaboration and on each clone a compile-time
@@ -14875,7 +14875,7 @@ to evolve under the `0.x` compatibility rules.
 - `inline-parametric` inlines a callee whose body holds an `if`, a loop,
   a `comptime if`, a `comptime for`, or a `match`, as upstream's
   `inlineGeneratorCall` does: on a structured body each inlined body goes
-  in a loop labelled `inlined_cf_scope`, its returns breaks of that loop
+  in a loop labeled `inlined_cf_scope`, its returns breaks of that loop
   storing the call's result slot, and its size is priced exactly as its
   lowered form is. A returned reference stored to that slot takes the
   call's reference type, as a spliced body's lone returned register does.
@@ -16100,12 +16100,12 @@ to evolve under the `0.x` compatibility rules.
   changes.
 - HIR builds run-time statement control flow as upstream's `hlcf` region
   ops (R872): `if`/`elif`/`else` is an `if` with elif condition regions,
-  `while` and `for` a uniquely labelled `loop` whose body opens with an
+  `while` and `for` a uniquely labeled `loop` whose body opens with an
   `if` on the condition or has-next flag, its else arm holding the loop's
   `else` and a `break`, and `comptime for` a `comptime.for` op;
   `break`/`continue` name their loop, so one leaving a `try` part needs no
   outer block map, and `lower-control-flow` makes its escape. Comprehension
-  loops are labelled too. No program's output changes.
+  loops are labeled too. No program's output changes.
 - MIR lowering builds `and`/`or`, conditional expressions, comparison
   chains, and comprehensions as upstream's `hlcf.if`/`loop` region ops
   (R871), each region one block, and ends every body with
@@ -18956,7 +18956,7 @@ to evolve under the `0.x` compatibility rules.
 - `repr` of a sized scalar names its type as upstream's
   `SIMD.write_repr_to` does: `repr(Int8(3))` and `repr(Float32(0.5))` print
   `Int8(3)` and `Float32(0.5)` on the VM and natively, where the VM printed
-  the bare lane and native code labelled every float `Float64(`, and the VM
+  the bare lane and native code labeled every float `Float64(`, and the VM
   writes a wider vector as `SIMD[DType.int32, 2](1, 2)` instead of
   `[1, 2]` (`Dtype::repr_alias`; `assets/ok/repr_sized_scalars.mojo`).
   Native `repr` of a wider vector remains unsupported (roadmap R275).
@@ -19468,7 +19468,7 @@ to evolve under the `0.x` compatibility rules.
   per-position `Tuple` accessor recipes (a template's `Tuple.__getitem_param__`
   pack accessor is now refused at the instance outright), and the per-call
   constructor provenance that let a clone named `__init__` displace its
-  template. Behaviour is unchanged.
+  template. Behavior is unchanged.
 
 - `Tuple` and `TString` members and conformances now come only from their
   bundled declarations (`std/builtin/tuple.mojo`, `std/format/tstring.mojo`),
@@ -19945,7 +19945,7 @@ to evolve under the `0.x` compatibility rules.
   builtin string writer. `tuple`, `tstring`, and `stdlib_heavy` used to
   fail there with "struct `String` has no copy constructor".
 - The Pliron A1 parameter payload now exports a closed atom kept unfolded
-  (`8 // 2` after substitution) and a cancelled term holding a partial atom,
+  (`8 // 2` after substitution) and a canceled term holding a partial atom,
   through the new non-folding `ParamContext::rebuild`, instead of refusing
   both. A stored operator that is not canonical is still refused.
 - A `Pointer` type argument over an interior-projected or subtree place
@@ -21487,7 +21487,7 @@ to evolve under the `0.x` compatibility rules.
   function is rejected with upstream's sentence
   (`assets/parse_error/comptime_if_module_level.mojo`), which withdraws
   module-level conditional declaration generation; and the Mojito-only
-  `is_same_type[T, U]()` predicate is gone in favour of upstream's `T == U`
+  `is_same_type[T, U]()` predicate is gone in favor of upstream's `T == U`
   type comparison (`assets/type_error/is_same_type_removed.mojo`).
 - Three implementations Mojito carried in Rust or hand-written LLVM are now
   bundled Mojo, called by both runtimes: integer `**` (a wrapping
@@ -21912,7 +21912,7 @@ to evolve under the `0.x` compatibility rules.
 - String result APIs, batch 1 (upstream signatures, pure library code):
   `find`/`rfind(substr, start=0)`, `count`, `startswith`/`endswith(affix,
   start=0, end=-1)`, `replace`, `join[T: Copyable & Writable](elems: Span[T,
-  _])` (a `List[T]` argument now solves `T` — the checked analogue of Span's
+  _])` (a `List[T]` argument now solves `T` — the checked analog of Span's
   implicit List constructor), `split(sep, maxsplit=-1)` (the empty separator
   yields upstream's `['', <codepoints>..., '']` instead of raising),
   whitespace `split(maxsplit=-1)`, `splitlines(keepends)`, `Boolable`,
@@ -23718,7 +23718,7 @@ to evolve under the `0.x` compatibility rules.
 - Self-origin resolution for a parameterized associated type. A trait method's
   abstract `Self.IteratorType[origin_of(self)]` has no bound `self` place; its
   receiver origin now lowers to the symbolic `Origin::SelfParam` (the
-  `Origin`-level analogue of the signature contract's `SigOrigin::Self_`), so the
+  `Origin`-level analog of the signature contract's `SigOrigin::Self_`), so the
   application carries its origin argument instead of collapsing to zero args. A
   conforming struct then resolves the origin-parameterized member concretely (the
   origin erasing from the runtime ABI like a pointer origin), so a requirement

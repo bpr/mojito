@@ -493,7 +493,7 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
   `parameter_value_consuming_receiver.mojo` prints `EBOGUS.` as the pin
   does, where the VM prints `EBOG` and three NULs; and
   `assets/runtime_error/pointer_to_place_offset_traps.mojo` reads the
-  neighbouring stack slot, as the pin does, where the VM traps (R2212,
+  neighboring stack slot, as the pin does, where the VM traps (R2212,
   re-probed by F9).
 - Over every runnable fixture, no op loads as a refusal. The sweep at
   landing, over 2118 runnable fixtures: 1947 match; 148 refuse at a raising function's `lit.error_return` (F6);
@@ -553,7 +553,7 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
   - `simd_element_list_too_few.mojo` reads `elems[2]` of a two-element
     array. The engine reads the eight bytes after the array, in its
     frame's next slot, which holds no value yet, and traps as an
-    uninitialized read. Natively the read takes the neighbouring stack
+    uninitialized read. Natively the read takes the neighboring stack
     slot (the pin hangs). The VM reports a dangling pointer because its
     element slots end. The engine is right, and the fixture's `# expect:`
     changes at the cut-over (R2862).

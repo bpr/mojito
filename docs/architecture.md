@@ -718,7 +718,7 @@ names (`mir::region_exit`, `RegionFrame::names`), a `try` part's exit
 too, and a raise to the landing block of the handler it indexes of the
 `try` its label names, or to the function's propagate block. A `try`'s
 exit, landing blocks (one per handler), and `else` each take its values
-as an `if`'s exit does: a labelled raise carries its handler's
+as an `if`'s exit does: a labeled raise carries its handler's
 arguments, the body's `try.yield` the `else`'s (the results without
 one), and the handlers' and `else`'s the results; a landing block binds
 them before it binds the staged error.
@@ -1614,8 +1614,8 @@ and its arguments the previous iteration's results, the binder's reads
 folded and its types substituted, the compile-time ops nested in the clone
 elaborated in order under its binding first, its `comptime if`s decided and
 its loops unrolled. Each clone
-sits in an unlabelled loop that its `comptime.for.continue` breaks, inside a
-loop labelled `param_for_outer` that its `comptime.for.break` breaks, and
+sits in an unlabeled loop that its `comptime.for.continue` breaks, inside a
+loop labeled `param_for_outer` that its `comptime.for.break` breaks, and
 `simplifyParamForLoop`'s folds splice the loops a clone leaves trivial
 (`simplify_param_for_loop`). An alias of a local display binding (`comptime A = L`) is
 another name of it: the check binds the alias to the display's owner and
@@ -1648,7 +1648,7 @@ dependent `Ts[i]` (`ParamKind::ListGet`; the nominal pack's
 `VariadicPack`'s `__len__()` is that query wherever it is spelled, as the
 pin resolves the register-passable receiver's call in a parameter context
 to its static overload (`Checker::collector_pack`); the general rule for
-any register-passable struct is not modelled.
+any register-passable struct is not modeled.
 A type pack is the bundled `TypeList` the pin's pack is: `Ts.length` and
 `Ts[i]` are its `length` and `__getitem_param__` members applied at the
 pack, which the check folds to that query and element;
@@ -3170,7 +3170,7 @@ by the call's recorded `receiver_convention`, as upstream's call of a
 requirement reads the requirement's signature, and a memory-only
 temporary a `read` receiver takes retains its call-result slot as its
 place (`Flatten::lower_method_receiver`). Where an instance's receiver is
-a compiler-modelled type the elaborator answers itself, the elaborator
+a compiler-modeled type the elaborator answers itself, the elaborator
 reads each reference operand through ahead of the call
 (`mir::read_addressed_operands`): the receiver when it is passed as a
 reference, and each operand the check's recorded by-address verdict
@@ -3840,7 +3840,7 @@ It is responsible for:
   phase's `prepare_builtin_folds` rejects builtin receivers, scans the
   bodies no fold scanned, and marks the asserting builtins, and its fold
   loop folds what no call demanded and retries a body waiting on a
-  cycle. A fold, its signature and body judgement, and its scan bind the
+  cycle. A fold, its signature and body judgment, and its scan bind the
   body over the callee's registered signature (`registered_slots`), which
   each demands (`Demand::Methods`, `Demand::Function`), as upstream's
   `foldInlineBuiltinFunction` reads the resolved callee's own signature.
@@ -4293,7 +4293,7 @@ canonicalizers, and every `TyRewrite` that does not opt in through
 
 An `origin_of(self)` argument on a trait method's *abstract* signature has no
 bound `self` place, so it lowers to the symbolic `Origin::SelfParam` — the
-`Origin`-level analogue of the signature contract's `SigOrigin::Self_` — which
+`Origin`-level analog of the signature contract's `SigOrigin::Self_` — which
 carries the receiver origin through the associated-type application and, like
 every non-`Place` origin, erases from the runtime ABI (collapsing to the single
 mangling marker). A conforming struct then resolves the origin-parameterized
@@ -4998,7 +4998,7 @@ Statement control flow is structured, as upstream's parser and
 blocks, entry first. A run-time `if` is an `HirInstr::If` (`hlcf.if`) whose
 first condition is its operand and each `elif` a condition region ended by
 `Terminator::ElifCond`; every arm that completes ends in `Terminator::Yield`.
-A `while` or `for` is an `HirInstr::Loop` (`hlcf.loop`) labelled uniquely in
+A `while` or `for` is an `HirInstr::Loop` (`hlcf.loop`) labeled uniquely in
 its function, as `LowerSemanticCF` numbers loops: its body opens with an
 `If` on the condition, or on the `Bool` slot the iterator protocol wrote
 (`HirCond::Slot`), whose else arm holds the loop's `else` body and then
@@ -5019,7 +5019,7 @@ A `match` is emitted as upstream's `emitCases` emits it, from the
 decision needs coverage, so the checker plans it, as upstream's
 `PatternMatchBuilder` owns the residual coverage, and HIR, whose region ops
 are `hlcf`, emits it). The cases' runs are cut by `findClusterSize`: a run
-of neighbouring cases whose first command tests a spelled literal or an enum
+of neighboring cases whose first command tests a spelled literal or an enum
 case on one path is a cluster, an `HirInstr::If` that reads the leading
 value once (an `EnumTag` command declares the discriminant `$tag<id>` so a
 cluster reads it once), then tests it against each distinct key in key
@@ -5934,8 +5934,8 @@ The slot-ends check walks the structured body as upstream's
 its arms, a loop iterates its body to a fixpoint and leaves in the join of
 its `break`s, a `break`, `continue`, or `match` exit resolves through
 `RegionFrame` and `region_exit`, and a `try`'s handler enters as the raises
-naming it join. A labelled raise must name an enclosing `try` body with a
-handler, and an unlabelled one sit in a raising function
+naming it join. A labeled raise must name an enclosing `try` body with a
+handler, and an unlabeled one sit in a raising function
 (`verify/places.rs`). A body that ends no slot (no `drop.var` or
 `var.consume`), as every pre-drop body is but for explicit destroys, has no
 finding without one. Upstream's structured shape is the data model's:
@@ -5970,7 +5970,7 @@ it, under an instance's bindings (`mono/availability.rs`), by the rule the
 checker shares (`mojito_types::conformance::struct_trait_rule`): a declared
 trait from the declared conformances that are `X` or refine it, a lifecycle
 trait from its row, an operation trait never, and any other compiler-known
-trait always. A compiler-modelled type that is not a struct (a `SIMD`
+trait always. A compiler-modeled type that is not a struct (a `SIMD`
 scalar, a tuple, a pack) conforms to a library-declared trait only as the
 upstream struct it stands in for lists it
 (`mojito_types::conformance::modelled_declares`): all of them `Sized`. It ranks and re-derives nothing. A member its instance disproves is skipped when struct
@@ -9308,7 +9308,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   resolved `call.method`, a checked subscript read or store, and a call
   through a capture-free closure the caller makes are spliced as the
   direct `call` each is, the receiver operand 0 (`splice::direct_call`).
-  The body sits in a loop labelled `INLINED_CF_SCOPE`, whose returns, and
+  The body sits in a loop labeled `INLINED_CF_SCOPE`, whose returns, and
   raises when the call has an error edge, break it; the callee's error
   allocation becomes the call's raise-edge storage or the caller's own.
   When the call's error region (the `if` on its flag) directly follows it,
@@ -9995,7 +9995,7 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   pipeline runs, and `ALWAYS_INLINE` (`always-inline`), the mandatory
   inliner. `elaborate-drops` output is structured, as
   every pipeline pass reads it. `analysis::opt`,
-  the `mlir-opt` analogue behind `mojito opt [--pass NAME]… [FILE]`, loads a
+  the `mlir-opt` analog behind `mojito opt [--pass NAME]… [FILE]`, loads a
   MIR artifact, runs the named passes in order (a program pass over the
   program, a body pass over every body but `__toplevel__`, a call-graph pass
   over the same bodies callees first, with no package), and verifies the
@@ -10235,7 +10235,7 @@ of it names, stored from one read of the parameter at the entry (a
 `var.use` copy of a type whose copy is the value itself, else a whole-root
 `place.load`, which runs no copy constructor), so the call ABI's slot is
 read once and the local is split or promoted; which parameters qualify is
-the region promotion's own judgement (`variance`) and `sroa`'s census
+the region promotion's own judgment (`variance`) and `sroa`'s census
 (`splittable_parameters`), the parameter counted as stored at the entry.
 So a `read q: Q` of a `TrivialRegisterPassable` struct read as `q.a` and
 `q.b` becomes two `field.get`s of the argument's value, where a memory-only
@@ -10431,7 +10431,7 @@ concrete verifier rejects a reference slot read as its handle.
   instance proves register-passable is loaded at the call at every
   optimization level (`assets/ok/read_argument_convention_at_compile_time.mojo`
   prints the same with the switch off). And upstream's `@always_inline`
-  holds at every optimization level, so every always-inline callee, of any flavour or
+  holds at every optimization level, so every always-inline callee, of any flavor or
   size, is inlined, callees first, with `automatic-inline`'s splice and
   cycle rule (`Admission::Mandatory`). Its callees are instances, as
   `Admission::Automatic`'s are, so a concrete method of a parametric struct

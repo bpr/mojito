@@ -38,9 +38,18 @@ fn run_cases() -> Vec<(String, PathBuf)> {
             let name = fields.next()?;
             let mode = fields.next()?;
             let fixture = fields.next()?;
-            (mode == "run").then(|| (name.to_string(), root.join(fixture)))
+            (mode == "run" && !reads_stdin(fixture)).then(|| (name.to_string(), root.join(fixture)))
         })
         .collect()
+}
+
+/// `input()` fixtures read the test process's stdin, which `cargo test`
+/// leaves on the terminal, so they wait for typing; the Pliron parity
+/// harness runs them instead, piping fixed bytes to both backends.
+fn reads_stdin(fixture: &str) -> bool {
+    Path::new(fixture)
+        .file_name()
+        .is_some_and(|name| name == "input.mojo" || name == "pliron_input_echo.mojo")
 }
 
 fn artifact_contract(path: &Path) -> Result<(), Failed> {

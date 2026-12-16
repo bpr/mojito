@@ -1076,7 +1076,7 @@ conversion or as a `LegalityCheckPass`. It replaces the owner's branch
 
   MLIR's `sym_name` is any string, and each block argument has its own
   location. Pliron 0.20.0 has neither, so a generator's MIR symbol rides
-  beside its legalised `sym_name` as `mojito_symbol`, and a block's one
+  beside its legalized `sym_name` as `mojito_symbol`, and a block's one
   location fuses one span per argument
   (`crates/mojito-dialect/src/location.rs`).
   - Upstream has no fix proposed for either (`docs/pliron-future.md`,
@@ -3720,7 +3720,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Pinned by `conformance/probes/overload_var_trivial_rvalue.mojo`.
   - The plan must find the rule with more probes, or move the entry to
     `docs/non-goals.md` as a kept divergence.
-  - Depends on R37, where the `undecided` rule is modelled: this one reuses
+  - Depends on R37, where the `undecided` rule is modeled: this one reuses
     the rule that entry recovers, or is withdrawn with it.
   - Model: Opus, Planned.
 
@@ -12254,7 +12254,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   differently**
 
   Problem: the port of upstream's `collections/string/format.mojo` in
-  `stdlib/std/string.mojo` matches the pin's behaviour but not its text,
+  `stdlib/std/string.mojo` matches the pin's behavior but not its text,
   because Mojito rejects several of upstream's spellings.
   - `_FieldVariantType = Variant[StringSlice, Int, NoneType, Bool]` is an
     `Int` kind tag plus an `Int` value, the kinds module-level `comptime`
@@ -12444,7 +12444,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Problem: `explicit_destroy.rs` walks the checked AST and models raise
   edges, operand consumption, and `try` joins by hand, where upstream
   reports abandonment from its lifetime pass over the lowered CFG.
-  - Every edge the CFG has must be re-modelled in the walk: R749 added raise
+  - Every edge the CFG has must be re-modeled in the walk: R749 added raise
     points, in-flight operands, and handler joins this way.
   - MIR already carries those edges, but moving the check below the
     `CheckedProgram` handoff is a waist decision (AGENTS invariant 5).
@@ -13326,7 +13326,7 @@ follow-ups the landed producer stages filed come last.
   - Model: Fable, Not Planned.
 
 - [ ] **R3080 MIR labels every source loop, where upstream's are
-  unlabelled**
+  unlabeled**
 
   Upstream labels only the loops `inline-parametric` and the elaborator
   make (`inlined_cf_scope`, `param_for_outer`). MIR labels each source
@@ -13566,7 +13566,7 @@ follow-ups the landed producer stages filed come last.
     from `nodebug` `std` callees.
   - First learn how the pin tells a spliced assertion apart. Its LLVM
     output cannot show a `nodebug` frame and it has no MLIR emission
-    mode, so probe the behaviour the mark decides instead.
+    mode, so probe the behavior the mark decides instead.
   - Found while landing R1074 (2026-12-14).
   - Depends on nothing.
   - Model: Fable, Planned.

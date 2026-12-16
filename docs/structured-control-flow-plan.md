@@ -36,7 +36,7 @@ Checked in `~/src/mojo/repos/modular/Mojo`.
 - **`LowerSemanticCF`** (`lib/LowerLIT/LowerSemanticCF.cpp`) runs before
   `CheckLifetimes`, and its output is still structured.
   - `lit.loop` becomes `hlcf.loop` with a unique label, and `lit.break`/
-    `lit.continue` become labelled `hlcf.break`/`hlcf.continue`.
+    `lit.continue` become labeled `hlcf.break`/`hlcf.continue`.
   - A loop's `else` goes on the loop's normal exit inside its region,
     followed by a `break` (`lowerLITLoop`).
   - `lowerTryFinally` copies a `finally` body before each terminator that
@@ -56,13 +56,13 @@ Checked in `~/src/mojo/repos/modular/Mojo`.
     interpreter runs structured control flow directly.
 - **`CheckLifetimes` walks the structure** (`lib/LowerLIT/CheckLifetimes.cpp`).
   `checkIfOp`/`checkMatchOp` join arms, `checkLoopOp` iterates a loop (and a
-  `ComptimeForOp`) to a fixpoint, and a labelled `break`/`continue` is
+  `ComptimeForOp`) to a fixpoint, and a labeled `break`/`continue` is
   resolved through its enclosing op. `DestructorInsertion` works the same
   way.
 - **The elaborator works on regions** (`lib/Elaborator/Elaborator.cpp`).
   `processComptimeIfOp` elaborates only the arm taken and splices it where
   the op stood. `processComptimeForOp` makes one outer `hlcf.loop`
-  labelled `param_for_outer` holding one unlabelled `hlcf.loop` per
+  labeled `param_for_outer` holding one unlabeled `hlcf.loop` per
   iterator, N+1 of them, since the final, exhausted iterator runs the
   body's stop arm. Each holds a clone of the body (`cloneInto` through an
   `IRMapping`, so only what the region defines is renumbered), whose
@@ -96,7 +96,7 @@ Checked in `~/src/mojo/repos/modular/Mojo`.
   statements (`CheckedStmtOp`) and, since stage 3, lowers them into a
   region tree: `if`/`while`/`for`/`comptime if`/`comptime for` are
   `HirInstr::If`/`Loop`/`ComptimeIf`/`ComptimeFor` region ops and
-  `break`/`continue` labelled region terminators, and, since stage 5, a
+  `break`/`continue` labeled region terminators, and, since stage 5, a
   `try` is `HirInstr::Try` whose parts are regions of the same walk. No
   terminator jumps between blocks, and dead code after a sealed block is
   erased, so every region is one block.
@@ -110,7 +110,7 @@ Checked in `~/src/mojo/repos/modular/Mojo`.
     registers and slots, walked by
     `instruction_regions`/`instruction_regions_mut`. A structured `try`
     part completes by `TryYield` (`lit.try.yield`) and leaves to a loop by
-    a labelled `Break`/`Continue`.
+    a labeled `Break`/`Continue`.
   - `lower_expr/ctrl.rs` builds `short_circuit`, `ternary`, `compare_chain`,
     and `comprehension_clauses` as `If`/`Loop` region ops (stage 2), and MIR
     lowering builds HIR's region ops as the same ops (stage 3,
@@ -142,7 +142,7 @@ Checked in `~/src/mojo/repos/modular/Mojo`.
 - **The elaborator works on regions** (stage 11). `mono/select.rs`
   decides a `comptime if` and splices its taken arm, and `mono/unroll.rs`
   makes `processComptimeForOp`'s loops (`LoopLabel::PARAM_FOR_OUTER`
-  outside, one unlabelled loop per iterator) and folds them by
+  outside, one unlabeled loop per iterator) and folds them by
   `simplifyParamForLoop`'s two cases.
 - **Versions.** MIR text `1.54`, `PACKAGE_FORMAT` `"mojito-package 55"`
   since stage 1. A package holds checked units, never MIR, so moving the
@@ -179,11 +179,11 @@ Checked in `~/src/mojo/repos/modular/Mojo`.
   `ComptimeYield(regs)` (`hlcf.comptime.yield`, which ends a
   `ComptimeIf` arm, where `hlcf.yield` may not), `ComptimeBreak`,
   `ComptimeContinue`, and `Unreachable`. A label is optional and need not
-  be unique: a labelled `break`/`continue` names the nearest enclosing
+  be unique: a labeled `break`/`continue` names the nearest enclosing
   loop carrying it. `comptime.for.break`/`continue` carry no label and
   name the nearest `comptime for`. `Return`/`ReturnWithCleanup` stay and may end any region,
   as `hlcf.return` is `ReturnLike`. A `break` or `continue` crossing a
-  `try` is a labelled `Break`/`Continue` naming its loop, replacing
+  `try` is a labeled `Break`/`Continue` naming its loop, replacing
   `EscapeJump`. A `try` part completes by `TryYield`, upstream's
   `lit.try.yield` (`LIT_TryYieldOp`, `HasParent<"TryOp">`), which stays,
   since `lit.try` stays a region op through the waist.
@@ -205,8 +205,8 @@ Checked in `~/src/mojo/repos/modular/Mojo`.
   trivial-loop removal joins the post-elaboration pipeline, where upstream
   runs it.
 - **The elaborator works on regions.** A `ComptimeIf` is replaced by its
-  taken arm. A `ComptimeFor` unrolls into an outer `Loop` labelled
-  `param_for_outer` holding one unlabelled `Loop` per iterator, N+1 of
+  taken arm. A `ComptimeFor` unrolls into an outer `Loop` labeled
+  `param_for_outer` holding one unlabeled `Loop` per iterator, N+1 of
   them, each deciding its leading `has_next` test before its arms, with
   `ComptimeContinue` breaking its iteration loop and `ComptimeBreak` the
   outer one, and the trivial loops are folded away. The dominator
@@ -259,13 +259,13 @@ last producer. Every stage keeps program output unchanged; the
      form for phase tests.
 3. **Statements.** *Landed (R872).* HIR's `Cfg` is a region tree
    (`Cfg::root`, `HirRegion`): `if`/`elif` are `If`, each `elif` a
-   condition region; `while`/`for` are a `Loop`, labelled uniquely per
+   condition region; `while`/`for` are a `Loop`, labeled uniquely per
    function, whose body opens with an `If` on the condition or has-next
    flag, its else arm holding the loop `else` (lowered outside the loop's
    frame) and then `Break` (`lowerLITLoop`); `break`/`continue` are
-   labelled. `Flatten::hir_region` lowers each region to a block list,
+   labeled. `Flatten::hir_region` lowers each region to a block list,
    and a comprehension loop takes its label from the same counter
-   (`Flatten::loop_label`), so every loop of a function is labelled.
+   (`Flatten::loop_label`), so every loop of a function is labeled.
    - `comptime for` moved here from stage 4: a `comptime for` body's
      `break` inside a run-time `if` region cannot jump to a block outside
      that region, so it is `ComptimeBreak`, which only a `ComptimeFor`
@@ -298,7 +298,7 @@ last producer. Every stage keeps program output unchanged; the
    (`CheckedTables::live_statements`, R889), and covers the statements
    after a `raise` too. A part
    completes by `TryYield` (`try.yield {}`, MIR text 1.59), the renamed
-   `FallOff`; a `break`/`continue` in a part was already a labelled
+   `FallOff`; a `break`/`continue` in a part was already a labeled
    `Break`/`Continue` (stage 3). The single-block rule runs in production:
    `lower_cfg_nested` records `verify_structured_shape`'s findings as
    invariant errors before `lower-control-flow`.
@@ -420,7 +420,7 @@ last producer. Every stage keeps program output unchanged; the
       `checkTrivialBlocks`; `mem-2-reg` promotes by structured dominance.
       R836's CFG rewrites stay for lowered bodies until stage 12.
     - **10b (R1253, landed).** `inline-parametric` inlines structured
-      callees, wrapping every inlined body in one loop labelled
+      callees, wrapping every inlined body in one loop labeled
       `inlined_cf_scope`.
     - **10c (R1254, landed).** The seams stop lowering, and the elaborator
       lowers each template where it first fetches it (`Bodies::get`). An

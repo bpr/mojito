@@ -162,7 +162,7 @@ Status 2026-11-01: DONE — the bundled `ParameterList` declares `length`
 `String` and `StringSpan` declare `is_ascii_whitespace`, keeping `isspace` as
 upstream's deprecated forward. `Powable` and `CeilDivableRaising` are gone
 from `std.math`, the prelude, `SIMD`'s conformance list, and the checker's
-modelled conformances: `**` on a type parameter reaches a user trait's
+modeled conformances: `**` on a type parameter reaches a user trait's
 `__pow__`. `exp[T: _Expable]` is gone, as upstream replaced it with a
 `ComplexSIMD` overload Mojito does not bundle. Fixtures and probes followed.
 
