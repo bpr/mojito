@@ -1148,24 +1148,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3186 The dialects have no `unrealized_conversion_cast`, which
-  upstream's split lowering passes need**
-
-  Between upstream's `lower-kgen-to-llvm` and `lower-pop-to-llvm`, a body's
-  block arguments are LLVM types while its `pop` ops still take `pop`
-  types. MLIR bridges them with `unrealized_conversion_cast`, and
-  `reconcile-unrealized-casts` removes each cast pair at the end. Pliron
-  0.20.0 has neither.
-  - Add `mojito.unrealized_conversion_cast` (any operands to any results,
-    no folding) and a `reconcile-unrealized-casts` pass, shaped like MLIR's,
-    in `crates/mojito-dialect`.
-  - The pass removes each cast chain whose ends agree, and refuses a
-    surviving cast by name.
-  - List the op as a gap in `docs/notes/hlcf-dialect.md`'s §Gaps, closed if
-    Pliron gains a builtin cast (`docs/pliron-future.md`, item 3).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3187 No pass lowers a `kgen.func` to an `llvm.func`**
 
   Upstream's `lower-kgen-to-llvm` is the pipeline's first pass. This slice

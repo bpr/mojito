@@ -12,8 +12,9 @@
 //! its own ([`crate::lit::traits`]). The calls' gaps are in [`call`], and
 //! the constants' in [`constant`], the memory ops' in [`memory`], the
 //! aggregate ops' in [`aggregate`], the scalar ops' in [`scalar`], the
-//! lifecycle ops' in [`lifecycle`], the variant reads' in [`variant`], and
-//! the atomic, external-call, and LLVM-intrinsic ops' in [`foreign`].
+//! lifecycle ops' in [`lifecycle`], the variant reads' in [`variant`], the
+//! atomic, external-call, and LLVM-intrinsic ops' in [`foreign`], and the
+//! lowering passes' conversion cast in [`cast`].
 
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
@@ -26,6 +27,7 @@ use crate::kgen::pog::{ConstraintKey, OptionalNumber};
 
 pub mod aggregate;
 pub mod call;
+pub mod cast;
 pub mod constant;
 pub mod foreign;
 pub mod lifecycle;

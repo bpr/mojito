@@ -161,7 +161,8 @@ The remaining work, in order:
    `mojito` dialect cast as the fallback. Step 3's lowering hits the case:
    upstream's `LowerToLLVMPipeline` splits `lower-kgen-to-llvm` from
    `lower-pop-to-llvm` and ends with `reconcile-unrealized-casts`, so
-   Mojito carries `mojito.unrealized_conversion_cast` (R3186,
+   Mojito carries `mojito.unrealized_conversion_cast` and its
+   `reconcile-unrealized-casts` pass (R3186, landed 2026-12-16,
    [`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md),
    decision 5).
 4. **MLIR's builtin `index` type** (R3066), which the `dialect` track's

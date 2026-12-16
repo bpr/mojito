@@ -2942,6 +2942,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   RoundTrip, RoundTripError}` is decision 6's driver, and `print::module_text`
   prints a program's verified module, its given names erased, behind
   `mojito emit-dialect` (`src/main.rs` `stage_emit_dialect`).
+  `mojito::cast::UnrealizedConversionCastOp`
+  (`mojito.unrealized_conversion_cast`) is MLIR's builtin cast, the gap
+  step 3's split lowering passes need, and
+  `reconcile_unrealized_casts::{ReconcileUnrealizedCastsPass,
+  reconcile_unrealized_casts, PASS_NAME}` is MLIR's
+  `reconcile-unrealized-casts`, a Pliron `Pass` that refuses a surviving
+  cast by name (`docs/notes/dialect-lowering.md`, decision 5).
   `measure::{shadow, ShadowRun, summarize, summary_tsv, Sample, Spread,
   Row, Verdict, TIME_LIMIT, MEMORY_LIMIT}` times what the shadow adds per
   compile (import, verify, `operation_hash`, and `export::export_items`,

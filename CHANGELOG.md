@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The dialects had no `unrealized_conversion_cast`, which upstream's
+  split lowering passes need where a value one pass converted meets a
+  user a later pass converts. `mojito.unrealized_conversion_cast` now
+  stands in for MLIR's builtin cast, which Pliron 0.20.0 lacks, and
+  `ReconcileUnrealizedCastsPass` is MLIR's `reconcile-unrealized-casts`:
+  it removes each cast chain whose ends agree and refuses a surviving
+  cast by name (R3186).
+
 - The dialects had no `kgen` variant ops, so a concrete body's
   tagged-union values did not cross. A `Variant` register's construction,
   test, and checked read are now upstream's `kgen.variant.create`,

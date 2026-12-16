@@ -33,6 +33,10 @@
 //! by name, [`round_trip`] checks a program by decision 6, and [`print`]
 //! prints a program's module for `mojito emit-dialect`. [`measure`]
 //! times the shadow a compile would add, for exit criterion 3.
+//! [`mojito::cast`] and [`reconcile_unrealized_casts`] are MLIR's
+//! `unrealized_conversion_cast` and the pass that removes it, which the
+//! lowering through the dialects (`docs/notes/dialect-lowering.md`) needs
+//! between its passes.
 //!
 //! The crate never depends on LLVM; the root reaches it only through the
 //! `pliron-dialect` feature.
@@ -51,6 +55,7 @@ pub mod measure;
 pub mod mojito;
 pub mod pop;
 pub mod print;
+pub mod reconcile_unrealized_casts;
 pub mod round_trip;
 pub mod types;
 

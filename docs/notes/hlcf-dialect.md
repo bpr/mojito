@@ -419,6 +419,7 @@ MIR form.
 | `mojito.drop_reg` | a call of `__deinit__` through the witness | `drop.reg` naming no member (`drop_calls.rs`, `lower_memory.rs::lower_drop`, `by_type_drops.rs`). 5 in 4. `std`: 13 | R3123; R3142 adds the consuming loads |
 | `mojito.infer` | the constant's own type | a constant `MetaTy::of_value` cannot type: a frozen pointer (4,966 `Const::Value(Pointer)`s in 1,030), a stored reference, a function symbol, a removed argument | R3073 |
 | `mojito.index` | MLIR's `builtin.index` | `TyKind::Index`: 11,363 in 1,437. `std`: 1,279 registers | R3109 (a Pliron release) |
+| `mojito.unrealized_conversion_cast` | MLIR's `builtin.unrealized_conversion_cast` | no MIR form: no import builds one; a lowering pass bridges a value it converted to a user a later pass converts, and `reconcile-unrealized-casts` (`reconcile_unrealized_casts.rs`) removes it. 0 until a conversion pass lands (R3187) | none: closed if a Pliron release carries a builtin cast ([`pliron-future.md`](../pliron-future.md), item 3) |
 | `mojito.runtime_pack`, `mojito.variadic_pack` | a `VariadicPack` of references, a `VariadicList` | `TyKind::RuntimePack` 10 in 8, `TyKind::VariadicPack` 0, built for a collector's storage (`call_defaults.rs`). `std`: 0 registers | R3151 |
 | `mojito.comptime_list` | the `List` struct | `TyKind::ComptimeList`: 0. `std`: 0 registers | R3074 |
 | `mojito.meta_tuple`, `meta_list`, `meta_set`, `meta_dict` | the `Tuple`, `List`, `Set`, or `Dict` struct | a compile-time aggregate's meta-type, one per element (`ParamContext::value_list`) | R3074 |
@@ -474,7 +475,8 @@ aggregate meta-types (§Parameter attribute): `mojito.meta_tuple`,
 meta-type per element where upstream types the `Tuple`, `List`, `Dict`, or
 `Set` struct (R3074). `mojito.index` stands in for MLIR's builtin `index`
 until a Pliron release carries `builtin.index` (R3109). Its gap is in
-Pliron, not in MIR.
+Pliron, not in MIR, and so is `mojito.unrealized_conversion_cast`'s,
+MLIR's builtin cast, which step 3's lowering passes need (R3186).
 
 The callable types hold Mojito halves where MIR keeps more than
 upstream's slots (§Callable types, R3071, R3072, R3171, R3174, R3176, R3177). The module and its

@@ -1066,6 +1066,12 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "pop::call::tests::an_intrinsic_call_of_two_results_is_refused",
         ],
     },
+    DialectOp {
+        name: "mojito.unrealized_conversion_cast",
+        form: "no MIR form: a value one lowering pass converted, read by an op a later pass converts",
+        entry: "R3186",
+        malformed_tests: &["reconcile_unrealized_casts::tests::a_cast_of_no_result_is_refused"],
+    },
 ];
 
 /// One registered op.

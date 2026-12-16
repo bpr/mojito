@@ -115,6 +115,11 @@ production path. Retiring that lowering is step 5's decision.
      passes.
    - This is the real lowering the held proposal in `docs/pliron-future.md`
      item 3 waited for.
+   - Landed 2026-12-16 (R3186). The pass reconciles as MLIR's
+     `reconcileUnrealizedCasts` does: bottom to top, a dead cast is erased
+     and a live one replaced by the inputs of the nearest cast up its chain
+     whose input types are its output types. Where MLIR leaves a survivor
+     for LLVM translation to reject, the pass refuses it by name.
 6. **Legality is checked after the pipeline.**
    - Only `llvm` and `builtin` ops, types, and attributes may remain. A
      Mojito walker does it until a Pliron release carries
@@ -155,7 +160,7 @@ Depends.
 |---|---|---|
 | Concrete shadow | R3184 (landed 2026-12-16) | The `kgen.func` op; `concrete_mir` crosses and round-trips; a census of the concrete forms import refuses, filed one entry per cause (R3200, R3201, R3202, and probes on R2895 and R3094). |
 | Concrete corpus sweep | R3185 (landed 2026-12-16) | `tests/heavy/round_trip.rs` round-trips each `assets/ok` fixture's lowered concrete program beside its `elaborated_mir`, under its own ratchet `CONCRETE_ROUND_TRIPS` (2,041 of 2,087) and `NOT_CONCRETE_ROUND_TRIPPED` list naming each failure's owner (R3200, R3201, R3202, R2895, R3094, and R3180, R3204, and R3205 for the four that do not elaborate); `scripts/check-parity-manifest` checks each list and its ratchet sum to the folder. |
-| Cast | R3186 | `mojito.unrealized_conversion_cast` and `reconcile-unrealized-casts`. |
+| Cast | R3186 (landed 2026-12-16) | `mojito.unrealized_conversion_cast` (`mojito/cast.rs`) and `reconcile-unrealized-casts` (`reconcile_unrealized_casts.rs`), MLIR's algorithm, refusing a surviving cast by name. |
 | Scaffold | R3187 | The crate edge and feature; the pass pipeline; `lower-kgen-to-llvm` for functions, signatures, and returns; the legality walker. |
 | Calls | R3188 | `kgen.call` and `kgen.call_indirect` in `lower-kgen-to-llvm`. |
 | Differential path | R3189 | The option that lowers through the dialects, its CLI flag, and the heavy-lane sweep against the parity manifest. |
