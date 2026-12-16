@@ -1063,21 +1063,6 @@ conversion or as a `LegalityCheckPass`. It replaces the owner's branch
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3159 The census's body-header round trip refuses every declared
-  body since R3121**
-
-  `dialect_census --decls` empties each body to a bare `return` and
-  round-trips the header (`round_trip_headers` in
-  `examples/dialect_census.rs`). It keeps the body's register types and
-  spans, which import refuses since R3121 ("keeps the type or span of
-  %rN, which no value defines").
-  - Probe: on 2026-12-14, 16,636 declared body headers in 2,094 fixtures
-    are refused and 575 pass.
-  - Lever: drop the emptied header's register types and spans, as the
-    pipeline drops them with their definitions.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Catch Up To Current Mojo: Ownership, Origins, And Destruction
 
 Track: `ownership`.

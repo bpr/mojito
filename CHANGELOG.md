@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The dialect census's body-header round trip (`dialect_census --decls`)
+  refused nearly every declared body: the header emptied the body to a
+  bare `return` but kept the register types and spans its block
+  defined, which import refuses. The header now retires them as the
+  pipeline does, and all 19,318 body headers of the 2,098 counted
+  fixtures round-trip (R3159).
 - Step 2's exit criterion 2, a malformed-op test for every dialect op,
   was claimed family by family and checked nowhere, and 24 ops had none:
   17 of the 20 `pop` lane ops, five of the six binary `index` ops,

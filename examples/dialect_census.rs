@@ -36,7 +36,8 @@
 //! (`mojito_dialect::kgen::decl`) and exports it back, compared by its
 //! `Debug` text, counting `ok`, `refused`, or `mismatch` per declaration
 //! kind. It does the same for every body's header (the body with its
-//! block emptied to a bare `return`), as a one-generator module with its
+//! block emptied to a bare `return`, and the register types and spans
+//! that block defined retired), as a one-generator module with its
 //! declaration, compared field by field, and for every struct and trait
 //! declaration the program itself declares, as a one-declaration module
 //! compared by its disassembled text.
@@ -1631,13 +1632,14 @@ fn round_trip_alone(
 }
 
 /// Import each body's header (the body with its block emptied to a bare
-/// `return`) with its declaration as a one-generator module and export it
+/// `return`, losing each register type and span its block defined, as
+/// the pipeline drops them with their definitions) with its declaration as a one-generator module and export it
 /// back, compared field by field, maps sorted.
 #[cfg(feature = "pliron-dialect")]
 fn round_trip_headers(census: &mut Census, compiled: &mojito::CompiledProgram) {
     use mojito::dialect::export::export_program;
     use mojito::dialect::import::import_program;
-    use mojito::mir::{MirDeclarations, MirTerm};
+    use mojito::mir::{MirDeclarations, MirTerm, retire_unnamed_registers, trim_registers};
     use mojito::param_expr::ParamContext;
 
     if !PROBE_DECLS.load(Ordering::Relaxed) {
@@ -1651,6 +1653,8 @@ fn round_trip_headers(census: &mut Census, compiled: &mojito::CompiledProgram) {
             instrs: Vec::new(),
             term: MirTerm::Return(None),
         };
+        retire_unnamed_registers(&mut header);
+        trim_registers(&mut header);
         let declared = program.declarations.function(name).cloned();
         let kind = if declared.is_some() {
             "declared body"
