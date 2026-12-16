@@ -136,7 +136,7 @@ Depends.
 | Slice | Entry | Content |
 |---|---|---|
 | Concrete shadow | R3184 (landed 2026-12-16) | The `kgen.func` op; `concrete_mir` crosses and round-trips; a census of the concrete forms import refuses, filed one entry per cause (R3200, R3201, R3202, and probes on R2895 and R3094). |
-| Concrete corpus sweep | R3185 | The heavy-lane sweep and ratchet for the concrete round trip. |
+| Concrete corpus sweep | R3185 (landed 2026-12-16) | `tests/heavy/round_trip.rs` round-trips each `assets/ok` fixture's lowered concrete program beside its `elaborated_mir`, under its own ratchet `CONCRETE_ROUND_TRIPS` (2,041 of 2,087) and `NOT_CONCRETE_ROUND_TRIPPED` list naming each failure's owner (R3200, R3201, R3202, R2895, R3094, and R3180, R3204, and R3205 for the four that do not elaborate); `scripts/check-parity-manifest` checks each list and its ratchet sum to the folder. |
 | Cast | R3186 | `mojito.unrealized_conversion_cast` and `reconcile-unrealized-casts`. |
 | Scaffold | R3187 | The crate edge and feature; the pass pipeline; `lower-kgen-to-llvm` for functions, signatures, and returns; the legality walker. |
 | Calls | R3188 | `kgen.call` and `kgen.call_indirect` in `lower-kgen-to-llvm`. |

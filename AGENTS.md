@@ -244,9 +244,10 @@ verification happens. In-session verification must take seconds, not hours:
   `exe-differential`/`sanitized` when the native run matches; scalar:
   `ineligible`/`no-scalar-entry-shape` unless the fixture has a scalar
   `compute` entry), bump the exe ratchet in `tests/heavy/main.rs`
-  (`differential == N`) by the row count, and bump the dialect round-trip
-  ratchet in `tests/heavy/round_trip.rs` (`round_trips == N`) by the
-  fixture count; do not run the regeneration. A row
+  (`differential == N`) by the row count, and bump both dialect round-trip
+  ratchets in `tests/heavy/round_trip.rs` (`ROUND_TRIPS` and
+  `CONCRETE_ROUND_TRIPS`) by the fixture count; do not run the
+  regeneration. A row
   goes in its folder's sorted position, since the sweep sorts. Both mistakes
   — a misplaced row and an under-bumped ratchet — used to surface only in the
   heavy lane, days later; `scripts/check-parity-manifest` now catches them in

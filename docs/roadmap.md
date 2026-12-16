@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3204**.
+Next free ID: **R3206**.
 
 ## Ordered Work
 
@@ -111,6 +111,62 @@ the `pmir` track, staged in
     `string_format_declared.mojo`, `string_literal_construction_copy.mojo`,
     and `writable_trait_library.mojo` (`dialect_census --concrete`,
     2026-12-16).
+  - Sweep: 3 `NOT_CONCRETE_ROUND_TRIPPED` rows of
+    `tests/heavy/round_trip.rs` name this entry. Delete them and
+    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3204 An erased instance of a conditionally conforming struct
+  loses the conformance, so `cargo run -- run` refuses its witness**
+
+  `_DictEntryIter` conforms to `Iterator where conforms_to(K, Copyable)
+  and conforms_to(V, Copyable)`. Its erased instance
+  `_DictEntryIter[_REMOVED_ARG, …]` names its `bounds` override as a
+  member, and the concrete verifier refuses it: "declaration names
+  `…bounds$ov$$mono` as its member `bounds$ov$`, which no backend reaches
+  from its type".
+  - Cause: `instance_conformances` (`native/mono/availability.rs`) drops
+    a conformance row whose condition it cannot decide, and a condition
+    over an erased parameter is undecidable. `Iterator` leaves the
+    instance's `declared` list, so `reached_from_type` finds no trait
+    requiring `bounds`.
+  - At the pin a conformance condition reads the parameter it names, so
+    erasure keeps that parameter, or the instance keeps the row.
+  - Lever: erase no parameter a conformance condition reads, or keep an
+    undecided row on an erased instance as its template declares it.
+  - Probe: `cargo run -- run assets/ok/iterator_bounds.mojo` and
+    `assets/ok/list_from_iterable.mojo` fail at elaboration (2026-12-16),
+    and so never reach the concrete dialect round trip.
+  - Sweep: 2 `NOT_CONCRETE_ROUND_TRIPPED` rows of
+    `tests/heavy/round_trip.rs` name this entry. Delete them and
+    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3205 A pre-elaboration pass passes a mutable `Span` where its
+  callee takes the immutable view it converts to**
+
+  `Span`'s implicit view constructor converts a `Span[mut=True]` argument
+  to the `Span[mut=False]` an `ImmOrigin`-bound parameter takes. After the
+  pre-elaboration passes, the call passes the unconverted span, and the
+  concrete verifier refuses it: "argument 0 of 'first' has type
+  Span$mono$Vtrue$TInt[true, Int], declared
+  Span$mono$Vfalse$TInt[false, Int]".
+  - At the pin the call passes the constructor's result, whatever the
+    passes fold.
+  - Probe: `cargo run -- run
+    assets/ok/span_mutable_converts_to_immutable_view.mojo` fails at
+    elaboration for `first(m)` and `V(Span(xs))`, and runs with
+    `MOJITO_PRE_ELABORATION=0` (2026-12-16), so it never reaches the
+    concrete dialect round trip. The `var s: Span[...ImmOrigin...] = m`
+    conversion survives.
+  - Lever: find the pass (likely an inline or `canonicalize` fold that
+    forwards the constructor's operand) that treats two `Span` instances
+    differing in `mut` as one type, and keep the converted value.
+  - Sweep: 1 `NOT_CONCRETE_ROUND_TRIPPED` row of
+    `tests/heavy/round_trip.rs` name this entry. Delete them and
+    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1085,26 +1141,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3185 Nothing sweeps the corpus's concrete programs through the
-  dialects**
-
-  `tests/heavy/round_trip.rs` round-trips each fixture's `elaborated_mir`
-  only.
-  - Add the concrete round trip to the sweep, with its own ratchet and
-    `NOT_ROUND_TRIPPED` list naming each refusal's owning entry.
-  - `scripts/check-parity-manifest` checks the ratchet and the list sum to
-    the folder, as it does for the elaborated sweep.
-  - Probe: `dialect_census --concrete` (2026-12-16) round-trips 2,052 of
-    the 2,098 inputs. The list's owners: R3200 (21), R3201 and R3202
-    (16), R2895 (3), and R3094 (2).
-  - Probe: 4 fixtures do not elaborate, so they never reach the
-    dialects: `initializer_value.mojo` (R3180), and `iterator_bounds.mojo`,
-    `list_from_iterable.mojo`, and
-    `span_mutable_converts_to_immutable_view.mojo`, which `cargo run -- run`
-    refuses at elaboration with no owning entry yet.
-  - Depends on R3184.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3200 The dialects have no `pop.global_constant`, so a concrete
   body's static parameter-list address does not cross**
 
@@ -1121,6 +1157,9 @@ release carries it.
   - Probe: 21 fixtures, 73 sites (`dialect_census --concrete`,
     2026-12-16). `assets/ok/static_tuple.mojo` round-trips with
     `round_trip_concrete`.
+  - Sweep: 21 `NOT_CONCRETE_ROUND_TRIPPED` rows of
+    `tests/heavy/round_trip.rs` name this entry. Delete them and
+    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
   - Depends on R492: no op stands for the stand-in itself.
   - Model: Opus, Not Planned.
 
@@ -1141,6 +1180,9 @@ release carries it.
     `assets/ok/io_error_kind.mojo`.
   - Both probes also hold R3202's forms, so neither round-trips whole
     until it lands.
+  - Sweep: 8 `NOT_CONCRETE_ROUND_TRIPPED` rows of
+    `tests/heavy/round_trip.rs` name this entry. Delete them and
+    bump `CONCRETE_ROUND_TRIPS` when they round-trip. Each also holds R3202's forms.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1160,6 +1202,9 @@ release carries it.
     98, `variant.get` 3 and 14, `variant.take` 2 and 5, `variant.copy` 1
     and 2. `assets/ok/variant_owning_api.mojo` round-trips with
     `round_trip_concrete`.
+  - Sweep: 8 `NOT_CONCRETE_ROUND_TRIPPED` rows of
+    `tests/heavy/round_trip.rs` name this entry. Delete them and
+    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13669,6 +13714,9 @@ follow-ups the landed producer stages filed come last.
   - Lever: give `call.param` and `call.indirect` the `result` operand,
     and pass it from `mir::pass_result_slots` as a direct call's.
   - Found landing R3084 (2026-12-14).
+  - Sweep: 1 `NOT_CONCRETE_ROUND_TRIPPED` row of
+    `tests/heavy/round_trip.rs` name this entry. Delete them and
+    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13879,6 +13927,9 @@ follow-ups the landed producer stages filed come last.
     identity: `os_path_functions.mojo` and
     `match_sequence_star_sequence_pattern.mojo` (`"element"` there). The
     double projection is absent from `elaborated_mir` (2026-12-16).
+  - Sweep: 2 `NOT_CONCRETE_ROUND_TRIPPED` rows of
+    `tests/heavy/round_trip.rs` name this entry. Delete them and
+    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

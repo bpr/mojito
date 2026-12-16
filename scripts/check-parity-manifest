@@ -354,18 +354,30 @@ for pair in "exe-differential:differential" "error-differential:errors"; do
     fi
 done
 
-# 5. The dialect round-trip sweep (tests/heavy/round_trip.rs) names the
-#    assets/ok fixtures that do not round-trip, and its ratchet counts the
-#    rest, so the two sum to the folder's fixtures: a new fixture bumps the
-#    ratchet, or the sweep fails on the next heavy run.
+# 5. The dialect round-trip sweeps (tests/heavy/round_trip.rs) each name the
+#    assets/ok fixtures that do not round-trip, and each ratchet counts the
+#    rest, so a list and its ratchet sum to the folder's fixtures: a new
+#    fixture bumps both ratchets (or lists itself with its owner), or the
+#    sweep fails on the next heavy run.
 round_trip="$root/tests/heavy/round_trip.rs"
-# `grep -c` exits 1 when it counts nothing, as an empty list does.
-listed="$(grep -cE '^    \("[A-Za-z0-9_]+", "R[0-9]+"\),$' "$round_trip" || true)"
-ratchet="$(grep -oE "round_trips == [0-9]+" "$round_trip" | head -1 | grep -oE '[0-9]+')"
 fixtures="$(find "$root/assets/ok" -name '*.mojo' | wc -l)"
-if (( listed + ratchet != fixtures )); then
-    echo "tests/heavy/round_trip.rs: 'round_trips == ${ratchet}' plus ${listed} NOT_ROUND_TRIPPED rows is not the ${fixtures} assets/ok fixtures" >&2
-    exit 1
-fi
+for pair in "NOT_ROUND_TRIPPED:ROUND_TRIPS" "NOT_CONCRETE_ROUND_TRIPPED:CONCRETE_ROUND_TRIPS"; do
+    list="${pair%%:*}"
+    ratchet_name="${pair##*:}"
+    # The list's rows, from its `const` line to the first `];`, which an
+    # empty list's `const` line holds itself. `grep -c`
+    # exits 1 when it counts nothing, as an empty list does.
+    listed="$(awk -v head="const ${list}: " 'index($0, head) == 1 { on = 1 } on { print } on && /\];$/ { exit }' "$round_trip" \
+        | grep -cE '^    \("[A-Za-z0-9_]+", "R[0-9]+"\),$' || true)"
+    ratchet="$(grep -oE "^const ${ratchet_name}: usize = [0-9]+;" "$round_trip" | grep -oE '[0-9]+')"
+    if [[ -z "$ratchet" ]]; then
+        echo "tests/heavy/round_trip.rs: no 'const ${ratchet_name}: usize' ratchet" >&2
+        exit 1
+    fi
+    if (( listed + ratchet != fixtures )); then
+        echo "tests/heavy/round_trip.rs: ${ratchet_name} = ${ratchet} plus ${listed} ${list} rows is not the ${fixtures} assets/ok fixtures" >&2
+        exit 1
+    fi
+done
 
 echo "parity manifest: ok"

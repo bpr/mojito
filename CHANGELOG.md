@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Nothing swept the corpus's concrete programs through the dialects: the
+  heavy lane round-tripped each fixture's `elaborated_mir` only. The
+  same sweep (`tests/heavy/round_trip.rs`) now round-trips each
+  `assets/ok` fixture's lowered concrete program too, 2,041 of 2,087
+  under its own ratchet, the other 46 named with their owning entries,
+  and `scripts/check-parity-manifest` checks each list and its ratchet
+  sum to the folder (R3185). Three fixtures that `cargo run -- run`
+  refuses at elaboration are filed (R3204, R3205).
+
 - The concrete program a native compile lowers had no dialect form: the
   dialects shadowed `elaborated_mir` only, before the elaborator. It now
   crosses with each body upstream's `kgen.func`, its signature the entry
