@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The dialect's lifecycle round-trip test again covers a register drop
+  naming no destructor: none of its fixtures' own bodies held one any
+  more, so it failed. It now also round-trips
+  `assets/ok/mlir_pop_array_generic_element.mojo`, whose generic
+  initializer drops the `T` it copies into its array.
 - Returning a named `out` result, or an initializer's `out self` returned
   as a value, ran the type's move initializer, which the pin does not: the
   result is now forwarded. A register-passable `__moveinit__` returning its

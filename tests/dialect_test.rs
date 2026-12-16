@@ -337,7 +337,8 @@ fn a_programs_scalar_ops_round_trip() {
 /// A program's copies, moves, and drops round-trip through the `mojito`
 /// lifecycle gaps, each a site whose member only an instance decides, as
 /// drop elaboration leaves no named one, and the program holds no named
-/// one.
+/// one. The unnamed drop is the `T` an array initializer copies into
+/// `pop.array.repeat` (`mlir_pop_array_generic_element`).
 #[test]
 fn a_programs_lifecycle_ops_round_trip() {
     use mojito::dialect::inventory::registered_part;
@@ -346,6 +347,7 @@ fn a_programs_lifecycle_ops_round_trip() {
     let mut forms = std::collections::BTreeSet::new();
     for path in [
         "assets/ok/explicit_transfer_convention.mojo",
+        "assets/ok/mlir_pop_array_generic_element.mojo",
         "assets/ok/pointer_to_tuple_element.mojo",
         "assets/ok/tstring_template_served.mojo",
     ] {

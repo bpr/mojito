@@ -1017,21 +1017,6 @@ is the maintainer's `check_dialect_legality` (pliron#337, merged 2026-12-14), a
 conversion or as a `LegalityCheckPass`. It replaces the owner's branch
 `conversion-target`.
 
-- [ ] **R3167 `a_programs_lifecycle_ops_round_trip` expects an unnamed
-  `drop.reg` that none of its fixtures' elaborated bodies hold**
-
-  The test (`tests/dialect_test.rs`) fails at 8f22ecd46 on
-  `("drop.reg", false)`. The elaborated MIR of
-  `explicit_transfer_convention`, `pointer_to_tuple_element`, and
-  `tstring_template_served` holds no `drop.reg` at all, so the round trip
-  no longer covers an unnamed one.
-  - Lever: find which fixture still elaborates an unnamed `drop.reg` and
-    name it in the test, or drop that form from the assertion if no
-    elaborated body can hold one any more.
-  - Found landing R3147 (2026-12-14); it fails the same way without R3147.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3122 The dialect verifier resolves no symbol a linked package
   defines**
 
@@ -13746,6 +13731,10 @@ follow-ups the landed producer stages filed come last.
     18 drops.
   - Lever: emit the witness call, as R3087 does for a method call through
     a bound, and delete the three gap ops.
+  - Probe: `a_programs_lifecycle_ops_round_trip` (`tests/dialect_test.rs`)
+    asserts each unnamed form round-trips; the unnamed `drop.reg` is
+    `A.__init__`'s `T` in `assets/ok/mlir_pop_array_generic_element.mojo`.
+    Deleting the gap ops rewrites that test.
   - Lever: `Deinitable.__deinit__`'s requirement
     (`TraitDeclaration::deinitializer`), its witness call
     (`mir::destroy_witness_call`), and its fold
