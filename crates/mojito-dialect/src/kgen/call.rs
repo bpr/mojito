@@ -32,6 +32,7 @@
 //! package declares for it, as MLIR's symbol-use verification does.
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
+use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::common_traits::Verify;
@@ -51,7 +52,7 @@ use pliron::verify_err;
 
 use super::decl::import_declaration;
 use super::module::linked_package;
-use super::ops::{ExternGeneratorOp, GeneratorOp, Signature};
+use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use super::pog::OptionalType;
 use super::types::{FuncType, GeneratorType, NoneType, PointerType};
 use crate::export::Packages;
@@ -59,6 +60,7 @@ use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
 use crate::lit::origin::OriginPayload;
 use crate::lit::types::RefType;
+use crate::mojito::ATTR_KEY_MOJITO_DECLARATION;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{
     ATTR_KEY_MOJITO_CALL, ATTR_KEY_MOJITO_CALL_INDIRECT, ATTR_KEY_MOJITO_CALL_PARAM, CallAttr,
@@ -608,7 +610,9 @@ impl Verify for CallParamOp {
 /// verification resolves a symbol through the table that defines it.
 ///
 /// A callee the module defines (a generator or extern generator whose MIR
-/// symbol it is) has that op's `funcTypeGenerator` as its type. A callee
+/// symbol it is) has that op's `funcTypeGenerator` as its type, and a
+/// `kgen.func` its `mojito_declaration`, the declaration a call is typed
+/// by, or its own signature when undeclared. A callee
 /// it does not define is looked up in the package its link dependencies
 /// name, resolved through `packages`, and has the generator type that
 /// package's declaration signs ([`crate::kgen::decl::import_declaration`]),
@@ -625,6 +629,17 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
         {
             let signature = Signature::of(ctx, op)?;
             defined.insert(signature.symbol, signature.func_type_generator);
+        } else if Operation::is_op::<FuncOp>(op, ctx) {
+            let signature = Signature::of(ctx, op)?;
+            let declared = op
+                .deref(ctx)
+                .attributes
+                .get::<TypeAttr>(&ATTR_KEY_MOJITO_DECLARATION)
+                .map(|declared| Typed::get_type(declared, ctx));
+            defined.insert(
+                signature.symbol,
+                declared.unwrap_or(signature.func_type_generator),
+            );
         }
     }
     let package = linked_package(ctx, module, packages)?;

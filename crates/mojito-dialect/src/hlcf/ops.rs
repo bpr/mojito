@@ -40,7 +40,7 @@ use super::interfaces::{
     parent_node, region_index_holding,
 };
 use crate::kgen::constant::constant_bool;
-use crate::kgen::ops::{FunctionLikeInterface, GeneratorOp};
+use crate::kgen::ops::{FuncOp, FunctionLikeInterface, GeneratorOp};
 use crate::kgen::param::{ParamAttr, ParamDeclAttr};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::types::{PayloadDtype, import_type, read};
@@ -844,10 +844,10 @@ impl Verify for ReturnOp {
         if self.get_operation().deref(ctx).get_num_operands() > 1 {
             return verify_err!(self.loc(ctx), "`hlcf.return` returns at most one value");
         }
-        if enclosing_generator(ctx, self.get_operation()).is_none() {
+        if enclosing_function(ctx, self.get_operation()).is_none() {
             return verify_err!(
                 self.loc(ctx),
-                "`hlcf.return` sits beneath a `kgen.generator`"
+                "`hlcf.return` sits beneath a `kgen.generator` or a `kgen.func`"
             );
         }
         Ok(())
@@ -876,12 +876,14 @@ impl ControlFlowTerminator for UnreachableOp {
     }
 }
 
-/// The nearest `kgen.generator` holding `op`.
-pub fn enclosing_generator(ctx: &Context, op: Ptr<Operation>) -> Option<GeneratorOp> {
+/// The nearest `kgen.generator` or `kgen.func` holding `op`.
+pub fn enclosing_function(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation>> {
     let mut parent = op.deref(ctx).get_parent_op(ctx);
     while let Some(ancestor) = parent {
-        if let Some(generator) = Operation::get_op::<GeneratorOp>(ancestor, ctx) {
-            return Some(generator);
+        if Operation::is_op::<GeneratorOp>(ancestor, ctx)
+            || Operation::is_op::<FuncOp>(ancestor, ctx)
+        {
+            return Some(ancestor);
         }
         parent = ancestor.deref(ctx).get_parent_op(ctx);
     }

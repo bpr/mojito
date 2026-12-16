@@ -32,14 +32,14 @@ pub mod memory;
 pub mod scalar;
 
 pliron::dict_key!(
-    /// The key of a `kgen.generator`'s or `kgen.extern.generator`'s MIR
-    /// symbol ([`pliron::builtin::attributes::StringAttr`]): Pliron's symbol
+    /// The key of a `kgen.generator`'s, `kgen.extern_generator`'s, or
+    /// `kgen.func`'s MIR symbol ([`pliron::builtin::attributes::StringAttr`]): Pliron's symbol
     /// names are identifiers, MLIR's and MIR's are strings.
     ATTR_KEY_MOJITO_SYMBOL,
     "mojito_symbol"
 );
 pliron::dict_key!(
-    /// The key of a `kgen.generator`'s [`BodyAttr`].
+    /// The key of a `kgen.generator`'s or `kgen.func`'s [`BodyAttr`].
     ATTR_KEY_MOJITO_BODY,
     "mojito_body"
 );
@@ -50,6 +50,15 @@ pliron::dict_key!(
     "mojito_fn_decl"
 );
 
+pliron::dict_key!(
+    /// The key of a declared `kgen.func`'s source declaration signature
+    /// ([`pliron::builtin::attributes::TypeAttr`] of the `!kgen.generator`
+    /// a `kgen.generator` would carry as its `funcTypeGenerator`), which
+    /// upstream's concrete function does not keep: its own
+    /// `funcTypeGenerator` is the concrete signature at its entry.
+    ATTR_KEY_MOJITO_DECLARATION,
+    "mojito_declaration"
+);
 pliron::dict_key!(
     /// The key of a `lit.struct_decl`'s [`StructDeclAttr`].
     ATTR_KEY_MOJITO_STRUCT_DECL,

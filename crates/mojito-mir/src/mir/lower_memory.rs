@@ -36,6 +36,7 @@ use crate::mir::{
     MirInstr, MirLoc, MirOp, MirPlace, MirProgram, OperandAddresses, ParameterBinding, Proj, Reg,
     Signature, UseMode, instruction_regions, instruction_regions_mut, instruction_slots,
     operand_addresses, parameter_bindings, passes_result_slot, place_holds_reference,
+    trim_registers,
 };
 use mojito_hir::hir::VarId;
 use mojito_types::mlir::PopOp;
@@ -43,7 +44,8 @@ use mojito_types::types::{AddressSpaceSlot, FieldIndex, Ty, TyKind, lit_lowered_
 use std::collections::{HashMap, HashSet};
 
 /// Lower every function of the concrete `program` and admit the result as
-/// lowered MIR, or return the lowered verifier's findings.
+/// lowered MIR, or return the lowered verifier's findings. Each body then
+/// counts the registers it names and no more ([`trim_registers`]).
 ///
 /// # Errors
 ///
@@ -56,6 +58,9 @@ pub fn lower_memory(program: ConcreteMir) -> Result<LoweredMir, Vec<String>> {
         ..
     } = &mut program;
     lower_functions_memory(functions, declarations);
+    for (_, function) in functions.iter_mut() {
+        trim_registers(function);
+    }
     LoweredMir::verified(program)
 }
 
@@ -2075,4 +2080,32 @@ fn allocation_ops(instrs: Vec<MirInstr>, block: &MirBlock) -> Vec<MirOp> {
             MirOp::new(instr, loc)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::{MirTerm, register_bound};
+
+    #[test]
+    fn lowered_bodies_count_the_registers_they_name() {
+        let function = MirFunction {
+            body: MirBlock {
+                instrs: Vec::new(),
+                term: MirTerm::Return(None),
+            },
+            n_regs: 7,
+            ..MirFunction::default()
+        };
+        let program = MirProgram {
+            functions: vec![("__init__".into(), function)],
+            declarations: MirDeclarations::default(),
+            invariant_errors: Vec::new(),
+        };
+        let concrete = ConcreteMir::verified(program).unwrap();
+        let lowered = lower_memory(concrete).unwrap();
+        let (_, function) = &lowered.functions[0];
+        assert_eq!(function.n_regs, register_bound(function));
+        assert_eq!(function.n_regs, 0);
+    }
 }

@@ -33,7 +33,7 @@ use crate::hlcf::interfaces::{
     ControlFlowNode, ControlFlowTarget, ControlFlowTerminator, ReturnLikeInterface,
     region_arguments, region_index_holding,
 };
-use crate::hlcf::ops::{enclosing_generator, is_unreachable_block, label, new_op, set_label};
+use crate::hlcf::ops::{enclosing_function, is_unreachable_block, label, new_op, set_label};
 use crate::kgen::ops::{FunctionLikeInterface, Signature, signature_func};
 use crate::mojito::{ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, TryErrorSlotsAttr};
 
@@ -331,13 +331,13 @@ impl Verify for ErrorReturnOp {
         if self.get_operation().deref(ctx).get_num_operands() != 0 {
             return verify_err!(self.loc(ctx), "`lit.error_return` takes no operand");
         }
-        let Some(generator) = enclosing_generator(ctx, self.get_operation()) else {
+        let Some(function) = enclosing_function(ctx, self.get_operation()) else {
             return verify_err!(
                 self.loc(ctx),
-                "`lit.error_return` sits beneath a `kgen.generator`"
+                "`lit.error_return` sits beneath a `kgen.generator` or a `kgen.func`"
             );
         };
-        let signature = Signature::of(ctx, generator.get_operation())?;
+        let signature = Signature::of(ctx, function)?;
         if !signature_func(ctx, signature.func_type_generator)?
             .metadata
             .effects
@@ -345,7 +345,7 @@ impl Verify for ErrorReturnOp {
         {
             return verify_err!(
                 self.loc(ctx),
-                "`lit.error_return` sits in a `kgen.generator` whose signature throws"
+                "`lit.error_return` sits in a `kgen.generator` or `kgen.func` whose signature throws"
             );
         }
         Ok(())

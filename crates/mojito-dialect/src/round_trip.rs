@@ -3,7 +3,9 @@
 //! A MIR program goes into a fresh context, is verified (each op, then
 //! each call's callee against the module's symbols), exported, and
 //! compared by its canonical text, with the module's hash compared across
-//! a clone into a second fresh context.
+//! a clone into a second fresh context. `elaborated_mir` crosses with each
+//! body a `kgen.generator` ([`round_trip`]), and the lowered concrete
+//! program with each body a `kgen.func` ([`round_trip_concrete`]).
 
 use std::fmt;
 
@@ -18,13 +20,13 @@ use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
 use pliron::printable::Printable;
 
-use mojito_mir::mir::MirProgram;
 use mojito_mir::mir::link::ImportedDeclarations;
 use mojito_mir::mir::text::disassemble;
+use mojito_mir::mir::{LoweredMir, MirProgram};
 use mojito_types::param_expr::ParamContext;
 
 use crate::export::{Packages, export_program};
-use crate::import::{STD_PACKAGE, import_program};
+use crate::import::{STD_PACKAGE, import_concrete_program, import_program};
 use crate::kgen::call::verify_symbol_uses;
 use crate::location::Locate;
 
@@ -87,54 +89,18 @@ pub fn round_trip(
     locate: Locate<'_>,
     packages: Packages<'_>,
 ) -> Result<RoundTrip, RoundTripError> {
-    let mut ctx = context()?;
-    let module = import(&mut ctx, program, locate)?;
-    let operation = module.get_operation();
-    verify(&ctx, module, packages)?;
-    let exported = export(&ctx, module, packages)?;
-    let input = disassemble(program).map_err(|error| RoundTripError::Input(error.to_string()))?;
-    let output =
-        disassemble(&exported).map_err(|error| RoundTripError::Refused(error.to_string()))?;
-    if let Some((line, (input, export))) = input
-        .lines()
-        .zip(output.lines())
-        .enumerate()
-        .find(|(_, (input, export))| input != export)
-    {
-        return Err(RoundTripError::TextMismatch {
-            line: line + 1,
-            input: input.to_string(),
-            export: export.to_string(),
-        });
-    }
-    if input.lines().count() != output.lines().count() {
-        let line = input.lines().count().min(output.lines().count()) + 1;
-        return Err(RoundTripError::TextMismatch {
-            line,
-            input: input.lines().nth(line - 1).unwrap_or_default().to_string(),
-            export: output.lines().nth(line - 1).unwrap_or_default().to_string(),
-        });
-    }
-    let hash = hash(&ctx, operation);
-    let mut other = context()?;
-    let clone = clone_operation_into_context(
-        operation,
-        &ctx,
-        &mut other,
-        &mut IRRewriter::<DummyListener>::default(),
-        &mut IrMapping::new(),
-    )
-    .map_err(|error| RoundTripError::Invalid(error.disp(&other).to_string()))?;
-    let after = self::hash(&other, clone);
-    if after != hash {
-        return Err(RoundTripError::HashMismatch {
-            before: hash,
-            after,
-        });
-    }
-    Ok(RoundTrip {
-        ops: count_ops(&ctx, operation),
-        hash,
+    drive(program, packages, |ctx| import(ctx, program, locate))
+}
+
+/// Round-trip the lowered concrete `program`, each body a `kgen.func`
+/// ([`import_concrete_program`]), its locations placed by `locate`. It
+/// links no package.
+pub fn round_trip_concrete(
+    program: &LoweredMir,
+    locate: Locate<'_>,
+) -> Result<RoundTrip, RoundTripError> {
+    drive(program, &|_| None, |ctx| {
+        import_concrete_program(ctx, program, locate).map_err(|error| refused(&error))
     })
 }
 
@@ -196,6 +162,64 @@ pub(crate) fn hash(ctx: &Context, op: Ptr<Operation>) -> u64 {
 /// A refusal's message.
 pub(crate) fn refused(error: &pliron::result::Error) -> RoundTripError {
     RoundTripError::Refused(error.err.to_string())
+}
+
+/// Decision 6 over `program`, which `import` brings into a fresh context
+/// and whose module's package resolves through `packages`.
+fn drive(
+    program: &MirProgram,
+    packages: Packages<'_>,
+    import: impl FnOnce(&mut Context) -> Result<ModuleOp, RoundTripError>,
+) -> Result<RoundTrip, RoundTripError> {
+    let mut ctx = context()?;
+    let module = import(&mut ctx)?;
+    let operation = module.get_operation();
+    verify(&ctx, module, packages)?;
+    let exported = export(&ctx, module, packages)?;
+    let input = disassemble(program).map_err(|error| RoundTripError::Input(error.to_string()))?;
+    let output =
+        disassemble(&exported).map_err(|error| RoundTripError::Refused(error.to_string()))?;
+    if let Some((line, (input, export))) = input
+        .lines()
+        .zip(output.lines())
+        .enumerate()
+        .find(|(_, (input, export))| input != export)
+    {
+        return Err(RoundTripError::TextMismatch {
+            line: line + 1,
+            input: input.to_string(),
+            export: export.to_string(),
+        });
+    }
+    if input.lines().count() != output.lines().count() {
+        let line = input.lines().count().min(output.lines().count()) + 1;
+        return Err(RoundTripError::TextMismatch {
+            line,
+            input: input.lines().nth(line - 1).unwrap_or_default().to_string(),
+            export: output.lines().nth(line - 1).unwrap_or_default().to_string(),
+        });
+    }
+    let hash = hash(&ctx, operation);
+    let mut other = context()?;
+    let clone = clone_operation_into_context(
+        operation,
+        &ctx,
+        &mut other,
+        &mut IRRewriter::<DummyListener>::default(),
+        &mut IrMapping::new(),
+    )
+    .map_err(|error| RoundTripError::Invalid(error.disp(&other).to_string()))?;
+    let after = self::hash(&other, clone);
+    if after != hash {
+        return Err(RoundTripError::HashMismatch {
+            before: hash,
+            after,
+        });
+    }
+    Ok(RoundTrip {
+        ops: count_ops(&ctx, operation),
+        hash,
+    })
 }
 
 /// The ops `op` holds, itself included.
@@ -440,6 +464,81 @@ mod tests {
         let error = round_trip(&program, &unplaced, &|_| None).unwrap_err();
         assert!(
             matches!(error, RoundTripError::Input(_) | RoundTripError::Refused(_)),
+            "{error}"
+        );
+    }
+
+    /// `f(x: Int) -> Int` returning its argument, as the lowered concrete
+    /// program: declared, with a body.
+    fn concrete() -> MirProgram {
+        let mut program = program();
+        program.declarations.functions.truncate(1);
+        program
+    }
+
+    fn lowered(program: MirProgram) -> mojito_mir::mir::LoweredMir {
+        mojito_mir::mir::LoweredMir::verified(program).unwrap()
+    }
+
+    #[test]
+    fn a_concrete_return_only_func_round_trips() {
+        let trip = round_trip_concrete(&lowered(concrete()), &unplaced).unwrap();
+        assert_eq!(trip.ops, 3, "the module, a `kgen.func`, and a return");
+    }
+
+    /// A raising body holds its own error slot, so its `kgen.func` takes
+    /// no `__error__` input.
+    #[test]
+    fn a_raising_concrete_func_drops_its_error_input() {
+        let mut program = concrete();
+        let declaration = &mut program.declarations.functions[0];
+        declaration.raises = true;
+        declaration.error_ty = Some(Ty::int());
+        let function = &mut program.functions[0].1;
+        function.body.instrs.push(
+            mojito_mir::mir::MirInstr::StackAllocation {
+                dest: Reg(1),
+                name: None,
+            }
+            .into(),
+        );
+        function.reg_types.insert(
+            1,
+            Ty::kgen_pointer(Ty::int(), mojito_types::types::AddressSpaceSlot::Known(0)),
+        );
+        function.error_slot = Some(ErrorSlot::Address(Reg(1)));
+        function.n_regs = 2;
+        let trip = round_trip_concrete(&lowered(program), &unplaced).unwrap();
+        assert_eq!(
+            trip.ops, 4,
+            "the module, a `kgen.func`, an allocation, and a return"
+        );
+    }
+
+    #[test]
+    fn a_concrete_bodiless_declaration_is_refused() {
+        let error = round_trip_concrete(&lowered(program()), &unplaced).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("a concrete program declares `S.g` without a body"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_concrete_form_without_an_op_is_refused_by_its_concrete_wording() {
+        let mut program = concrete();
+        program.functions[0]
+            .1
+            .body
+            .instrs
+            .push(mojito_mir::mir::MirInstr::Unsupported("probe".into()).into());
+        let error = round_trip_concrete(&lowered(program), &unplaced).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("`unsupported` has no dialect op in a concrete body"),
             "{error}"
         );
     }

@@ -1,15 +1,21 @@
-//! Upstream KGEN's generator ops (`KGENOps.td`): `kgen.generator`, a
-//! function body with its signature, and `kgen.extern_generator`, a
-//! signature whose body is elsewhere.
+//! Upstream KGEN's function ops (`KGENOps.td`).
 //!
-//! Both carry upstream's `funcTypeGenerator` (the `!kgen.generator` over a
-//! `!kgen.func` the signature is outside the body), `functionType` (the
-//! `builtin.function` the body's entry block has), and `inlineLevel` (an
-//! `i32` holding upstream's `InlineLevel`). Pliron's symbol names are
+//! `kgen.generator` is a function body with its signature,
+//! `kgen.extern_generator` a signature whose body is elsewhere, and
+//! `kgen.func` a concrete body the elaborator leaves.
+//!
+//! A generator and an extern generator carry upstream's
+//! `funcTypeGenerator` (the `!kgen.generator` over a `!kgen.func` the
+//! signature is outside the body), `functionType` (the `builtin.function`
+//! the body's entry block has), and `inlineLevel` (an `i32` holding
+//! upstream's `InlineLevel`). A `kgen.func` carries no `functionType`: its
+//! `funcTypeGenerator` is a `!kgen.generator` of no input parameters over
+//! the `!kgen.func` of its entry block's form, as upstream's elaborator
+//! builds it ([`concrete_signature`]). Pliron's symbol names are
 //! identifiers, so `sym_name` is a legalized one and the MIR symbol is the
 //! `mojito_symbol` string beside it.
 //!
-//! A generator is upstream's `KGEN::FunctionLike`
+//! A generator and a `kgen.func` are upstream's `KGEN::FunctionLike`
 //! ([`FunctionLikeInterface`]), whose verifier checks every control-flow
 //! edge of its body ([`crate::hlcf::interfaces::verify_control_flow`]).
 
@@ -29,6 +35,7 @@ use pliron::identifier::Identifier;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::apint::APInt;
@@ -36,7 +43,13 @@ use pliron::verify_err;
 
 use mojito_checked::declaration::InlineLevel;
 
+use mojito_types::origin::CallableEnvironment;
+use mojito_types::types::TransferSet;
+
+use super::func::{FnEffects, FnMetadata, PayloadConvention};
+use super::pog::PogList;
 use super::types::{FuncType, GeneratorType};
+use crate::lit::signature::FnOriginMetadata;
 use crate::mojito::ATTR_KEY_MOJITO_SYMBOL;
 
 pliron::dict_key!(
@@ -185,8 +198,137 @@ impl Verify for ExternGeneratorOp {
     }
 }
 
-/// What a generator and an extern generator both carry: the MIR symbol,
-/// the `!kgen.generator` signature, and the inline level.
+/// `kgen.func`: a concrete function body, which upstream's elaborator
+/// leaves of a `kgen.generator`. Its entry block takes its
+/// `funcTypeGenerator`'s values inputs, and it has no parameter list.
+#[pliron_op(
+    name = "kgen.func",
+    format,
+    interfaces = [
+        OneRegionInterface,
+        SingleBlockRegionInterface,
+        SymbolOpInterface,
+        IsolatedFromAboveInterface,
+        NOpdsInterface<0>,
+        NResultsInterface<0>
+    ],
+)]
+pub struct FuncOp;
+
+impl FuncOp {
+    /// A concrete function named `name` with `signature`, whose
+    /// `funcTypeGenerator` is a [`concrete_signature`]: its one block takes
+    /// the signature's values inputs.
+    pub fn new(ctx: &mut Context, name: Identifier, signature: &Signature) -> Result<Self> {
+        let values = signature_func(ctx, signature.func_type_generator)?.values;
+        let op = crate::hlcf::ops::new_op::<Self>(ctx, vec![], vec![], 1);
+        op.set_symbol_name(ctx, name);
+        signature.set_slots(ctx, op.get_operation());
+        let inputs = function_inputs(ctx, values).unwrap_or_default();
+        let block = BasicBlock::new(ctx, None, inputs);
+        block.insert_at_front(op.get_region(ctx), ctx);
+        Ok(op)
+    }
+
+    /// The body's one block.
+    pub fn body(&self, ctx: &Context) -> Ptr<BasicBlock> {
+        self.get_body(ctx, 0)
+    }
+}
+
+#[op_interface_impl]
+impl FunctionLikeInterface for FuncOp {
+    fn result_types(&self, ctx: &Context) -> Vec<TypeHandle> {
+        body_function_type(ctx, self.get_operation())
+            .and_then(|ty| {
+                ty.deref(ctx)
+                    .downcast_ref::<FunctionType>()
+                    .map(FunctionType::res_types)
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Upstream's `FuncOp::verify`, over its `FuncTypeGeneratorType` slot.
+impl Verify for FuncOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let operation = self.get_operation();
+        let parent = operation.deref(ctx).get_parent_op(ctx);
+        if !parent.is_some_and(|parent| Operation::is_op::<ModuleOp>(parent, ctx)) {
+            return verify_err!(self.loc(ctx), "a `kgen.func` sits in a `builtin.module`");
+        }
+        let signature = Signature::of(ctx, operation)?;
+        let generator = signature
+            .func_type_generator
+            .deref(ctx)
+            .downcast_ref::<GeneratorType>()
+            .cloned();
+        let concrete = generator.filter(|generator| {
+            generator.inputs.is_empty()
+                && generator.decls.is_empty()
+                && generator.params.pogs.is_empty()
+                && generator.params.body_constraints.is_empty()
+        });
+        let func = concrete.and_then(|generator| {
+            generator
+                .body
+                .deref(ctx)
+                .downcast_ref::<FuncType>()
+                .cloned()
+        });
+        let Some(func) = func else {
+            return verify_err!(
+                self.loc(ctx),
+                "a `kgen.func`'s `funcTypeGenerator` is a `!kgen.generator` of no input parameters over a `!kgen.func`"
+            );
+        };
+        let Some(inputs) = function_inputs(ctx, func.values) else {
+            return verify_err!(
+                self.loc(ctx),
+                "a `kgen.func`'s signature values are a `builtin.function`"
+            );
+        };
+        if func.metadata.conventions.len() != inputs.len() {
+            return verify_err!(
+                self.loc(ctx),
+                "a `kgen.func`'s signature holds {} conventions for {} inputs",
+                func.metadata.conventions.len(),
+                inputs.len()
+            );
+        }
+        let block = self.body(ctx);
+        let arguments: Vec<TypeHandle> = block
+            .deref(ctx)
+            .arguments()
+            .map(|argument| argument.get_type(ctx))
+            .collect();
+        if arguments.len() != inputs.len() {
+            return verify_err!(
+                self.loc(ctx),
+                "'kgen.func' op function type expected {} arguments but region has {}",
+                inputs.len(),
+                arguments.len()
+            );
+        }
+        if let Some((index, (argument, input))) = arguments
+            .iter()
+            .zip(&inputs)
+            .enumerate()
+            .find(|(_, (argument, input))| argument != input)
+        {
+            return verify_err!(
+                self.loc(ctx),
+                "'kgen.func' op argument #{index} type is {} but function type expected {}",
+                argument.disp(ctx),
+                input.disp(ctx)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// What a generator, an extern generator, and a `kgen.func` carry: the
+/// MIR symbol, the `!kgen.generator` signature, and the inline level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     pub symbol: String,
@@ -222,6 +364,15 @@ impl Signature {
 
     /// Set the slots of `op` to the signature, with `function_type`.
     pub(crate) fn set(&self, ctx: &Context, op: Ptr<Operation>, function_type: TypeHandle) {
+        self.set_slots(ctx, op);
+        op.deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_FUNCTION_TYPE.clone(), TypeAttr::new(function_type));
+    }
+
+    /// Set the slots every function op shares to the signature: the MIR
+    /// symbol, `funcTypeGenerator`, and `inlineLevel`.
+    pub(crate) fn set_slots(&self, ctx: &Context, op: Ptr<Operation>) {
         let level = IntegerAttr::new(
             IntegerType::get(ctx, 32, Signedness::Signless),
             APInt::from_u64(
@@ -238,7 +389,6 @@ impl Signature {
             ATTR_KEY_FUNC_TYPE_GENERATOR.clone(),
             TypeAttr::new(self.func_type_generator),
         );
-        attributes.set(ATTR_KEY_FUNCTION_TYPE.clone(), TypeAttr::new(function_type));
         attributes.set(ATTR_KEY_INLINE_LEVEL.clone(), level);
     }
 }
@@ -249,6 +399,88 @@ pub fn function_type(ctx: &Context, op: Ptr<Operation>) -> Option<TypeHandle> {
         .attributes
         .get::<TypeAttr>(&ATTR_KEY_FUNCTION_TYPE)
         .map(|attr| attr.get_type(ctx))
+}
+
+/// The `builtin.function` a function op's body takes and returns: a
+/// generator's `functionType`, or a `kgen.func`'s signature values.
+pub fn body_function_type(ctx: &Context, op: Ptr<Operation>) -> Option<TypeHandle> {
+    if !Operation::is_op::<FuncOp>(op, ctx) {
+        return function_type(ctx, op);
+    }
+    let signature = Signature::of(ctx, op).ok()?;
+    signature_func(ctx, signature.func_type_generator)
+        .ok()
+        .map(|func| func.values)
+}
+
+/// The `funcTypeGenerator` of the `kgen.func` `name` whose entry block's
+/// form is `values`, as upstream's elaborator builds an instance's.
+///
+/// It is `FuncType::get(values, conventions, effects)` under a generator of
+/// no input parameters, its argument list and origin metadata empty. The
+/// conventions and effects are those of the `!kgen.generator` `declared`,
+/// the body's declaration, or none for an undeclared body. A body holding
+/// its own error slot drops its declaration's `byref_error` input, which
+/// upstream's caller passes (R3148). A declaration whose remaining
+/// conventions do not number `values`' inputs is refused by name.
+pub fn concrete_signature(
+    ctx: &Context,
+    name: &str,
+    declared: Option<TypeHandle>,
+    values: TypeHandle,
+    error_slot: bool,
+) -> Result<TypeHandle> {
+    let (mut conventions, effects) = match declared {
+        Some(declared) => {
+            let func = signature_func(ctx, declared)?;
+            (func.metadata.conventions, func.metadata.effects)
+        }
+        None => (
+            Vec::new(),
+            FnEffects {
+                throws: false,
+                refresult: false,
+            },
+        ),
+    };
+    if error_slot {
+        let Some(at) = conventions
+            .iter()
+            .position(|convention| *convention == PayloadConvention::ByrefError)
+        else {
+            return verify_err!(
+                Location::Unknown,
+                "`{name}` holds an error slot, but its declaration has no `byref_error` input"
+            );
+        };
+        conventions.remove(at);
+    }
+    let inputs = function_inputs(ctx, values).unwrap_or_default().len();
+    if conventions.len() != inputs {
+        return verify_err!(
+            Location::Unknown,
+            "`{name}` binds {inputs} entry registers, where its declaration less `__error__` has {} inputs",
+            conventions.len()
+        );
+    }
+    let origins = FnOriginMetadata::import(
+        ctx,
+        &CallableEnvironment::default(),
+        &[],
+        None,
+        &TransferSet::default(),
+    )?;
+    let metadata = FnMetadata {
+        conventions,
+        effects,
+        origins,
+    };
+    let empty = || PogList {
+        pogs: Vec::new(),
+        body_constraints: Vec::new(),
+    };
+    let func = FuncType::get(ctx, values, metadata, empty()).into();
+    Ok(GeneratorType::get(ctx, Vec::new(), func, empty(), Vec::new()).into())
 }
 
 /// The `!kgen.func` body of the `!kgen.generator` `signature`.
@@ -384,6 +616,43 @@ mod tests {
         (module, generator)
     }
 
+    /// A module holding one `kgen.func` `(x: Int) -> Int` returning `x`,
+    /// elaborated from `Foo.bar$ov`, and the function.
+    fn one_func(ctx: &mut Context) -> (ModuleOp, FuncOp) {
+        crate::register(ctx).unwrap();
+        let int = crate::types::import_type(ctx, &Ty::int()).unwrap();
+        let module = ModuleOp::new(ctx, Identifier::try_from("main").unwrap());
+        let declared = signature(ctx, vec![Ty::int()]);
+        let values = FunctionType::get(ctx, vec![int], vec![int]).into();
+        let concrete = Signature {
+            func_type_generator: concrete_signature(
+                ctx,
+                "Foo.bar$ov",
+                Some(declared.func_type_generator),
+                values,
+                false,
+            )
+            .unwrap(),
+            ..declared
+        };
+        let func =
+            FuncOp::new(ctx, Identifier::try_from("Foo_bar_ov").unwrap(), &concrete).unwrap();
+        let argument = func.body(ctx).deref(ctx).get_argument(0);
+        ReturnOp::new(ctx, Some(argument))
+            .get_operation()
+            .insert_at_back(func.body(ctx), ctx);
+        func.get_operation()
+            .insert_at_back(module.get_body(ctx, 0), ctx);
+        (module, func)
+    }
+
+    fn set_signature(ctx: &Context, func: FuncOp, signature: TypeHandle) {
+        func.get_operation().deref_mut(ctx).attributes.set(
+            ATTR_KEY_FUNC_TYPE_GENERATOR.clone(),
+            TypeAttr::new(signature),
+        );
+    }
+
     fn message(ctx: &Context, op: Ptr<Operation>) -> String {
         verify_operation(op, ctx).unwrap_err().err.to_string()
     }
@@ -508,5 +777,171 @@ mod tests {
             "{}",
             message(&ctx, module.get_operation())
         );
+    }
+
+    /// The op `kgen.func` and the `!kgen.func` type its signature holds
+    /// share a name, and both print and parse.
+    #[test]
+    fn a_func_verifies_prints_and_parses() {
+        let mut ctx = Context::new();
+        let (module, func) = one_func(&mut ctx);
+        verify_operation(module.get_operation(), &ctx).unwrap();
+        assert_eq!(
+            Signature::of(&ctx, func.get_operation()).unwrap().symbol,
+            "Foo.bar$ov"
+        );
+        assert_eq!(func.result_types(&ctx).len(), 1);
+        let printed = module.get_operation().disp(&ctx).to_string();
+        assert!(printed.contains("kgen.func <"), "{printed}");
+        let mut other = Context::new();
+        crate::register(&mut other).unwrap();
+        let parsed =
+            parse_from_str(spaced(Operation::top_level_parser()), &mut other, &printed).unwrap();
+        verify_operation(parsed, &other).unwrap();
+        assert_eq!(
+            operation_hash(&other, parsed, &IGNORE_LOC_NAMES),
+            operation_hash(&ctx, module.get_operation(), &IGNORE_LOC_NAMES)
+        );
+    }
+
+    #[test]
+    fn a_func_block_disagreeing_with_its_signature_is_refused() {
+        let mut ctx = Context::new();
+        let (module, func) = one_func(&mut ctx);
+        let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
+        let none = crate::types::import_type(&ctx, &Ty::none_type()).unwrap();
+        let declared = signature(&ctx, vec![Ty::int(), Ty::int()]).func_type_generator;
+        let two = FunctionType::get(&ctx, vec![int, int], vec![int]).into();
+        let wider = concrete_signature(&ctx, "f", Some(declared), two, false).unwrap();
+        set_signature(&ctx, func, wider);
+        assert!(
+            message(&ctx, module.get_operation())
+                .contains("function type expected 2 arguments but region has 1"),
+            "{}",
+            message(&ctx, module.get_operation())
+        );
+        let declared = signature(&ctx, vec![Ty::none_type()]).func_type_generator;
+        let other = FunctionType::get(&ctx, vec![none], vec![int]).into();
+        let retyped = concrete_signature(&ctx, "f", Some(declared), other, false).unwrap();
+        set_signature(&ctx, func, retyped);
+        assert!(
+            message(&ctx, module.get_operation()).contains("argument #0 type is"),
+            "{}",
+            message(&ctx, module.get_operation())
+        );
+    }
+
+    /// A `kgen.func` has no input parameters: a source signature is no
+    /// concrete one.
+    #[test]
+    fn a_func_with_a_parameter_list_is_refused() {
+        let mut ctx = Context::new();
+        let (module, func) = one_func(&mut ctx);
+        let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
+        let current = Signature::of(&ctx, func.get_operation()).unwrap();
+        let mut generator = current
+            .func_type_generator
+            .deref(&ctx)
+            .downcast_ref::<GeneratorType>()
+            .cloned()
+            .unwrap();
+        generator.inputs.push(int);
+        let generic = GeneratorType::get(
+            &ctx,
+            generator.inputs,
+            generator.body,
+            generator.params,
+            generator.decls,
+        )
+        .into();
+        set_signature(&ctx, func, generic);
+        assert!(
+            message(&ctx, module.get_operation()).contains("of no input parameters"),
+            "{}",
+            message(&ctx, module.get_operation())
+        );
+    }
+
+    #[test]
+    fn a_func_with_two_blocks_is_refused() {
+        let mut ctx = Context::new();
+        let (module, func) = one_func(&mut ctx);
+        let block = BasicBlock::new(&mut ctx, None, Vec::new());
+        block.insert_at_back(func.get_region(&ctx), &ctx);
+        assert!(verify_operation(module.get_operation(), &ctx).is_err());
+    }
+
+    #[test]
+    fn a_func_without_a_signature_or_a_level_is_refused() {
+        let mut ctx = Context::new();
+        let (module, func) = one_func(&mut ctx);
+        func.get_operation()
+            .deref_mut(&ctx)
+            .attributes
+            .0
+            .remove(&ATTR_KEY_INLINE_LEVEL);
+        assert!(message(&ctx, module.get_operation()).contains("inlineLevel"));
+        let mut ctx = Context::new();
+        let (module, func) = one_func(&mut ctx);
+        func.get_operation()
+            .deref_mut(&ctx)
+            .attributes
+            .0
+            .remove(&ATTR_KEY_FUNC_TYPE_GENERATOR);
+        assert!(message(&ctx, module.get_operation()).contains("funcTypeGenerator"));
+    }
+
+    #[test]
+    fn a_func_outside_a_module_is_refused() {
+        let mut ctx = Context::new();
+        let (_, func) = one_func(&mut ctx);
+        func.get_operation().unlink(&ctx);
+        assert!(message(&ctx, func.get_operation()).contains("`builtin.module`"));
+    }
+
+    #[test]
+    fn a_return_beneath_a_func_verifies() {
+        let mut ctx = Context::new();
+        let (module, func) = one_func(&mut ctx);
+        let block = func.body(&ctx);
+        let ret = block.deref(&ctx).iter(&ctx).next().unwrap();
+        assert!(Operation::is_op::<ReturnOp>(ret, &ctx));
+        verify_operation(module.get_operation(), &ctx).unwrap();
+        ret.unlink(&ctx);
+        let stray = ReturnOp::new(&mut ctx, None);
+        stray.get_operation().insert_at_back(block, &ctx);
+        assert!(verify_operation(module.get_operation(), &ctx).is_err());
+    }
+
+    /// A body holding its own error slot drops its declaration's
+    /// `byref_error` input; one whose declaration has none is refused.
+    #[test]
+    fn a_concrete_signature_drops_the_error_input() {
+        let mut ctx = Context::new();
+        crate::register(&mut ctx).unwrap();
+        let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
+        let values = FunctionType::get(&ctx, vec![int], vec![int]).into();
+        let mut raising = signature(&ctx, vec![Ty::int()]);
+        let func = mojito_types::types::FuncTy {
+            raises: true,
+            error: Some(Ty::int()),
+            ..export_func_ty(&ctx, raising.func_type_generator)
+        };
+        raising.func_type_generator =
+            import_generator(&ctx, &[], import_func(&ctx, &func).unwrap()).unwrap();
+        let concrete =
+            concrete_signature(&ctx, "f", Some(raising.func_type_generator), values, true).unwrap();
+        let concrete = signature_func(&ctx, concrete).unwrap();
+        assert_eq!(concrete.metadata.conventions.len(), 1);
+        assert!(concrete.metadata.effects.throws);
+        let plain = signature(&ctx, vec![Ty::int()]).func_type_generator;
+        let error = concrete_signature(&ctx, "f", Some(plain), values, true).unwrap_err();
+        assert!(error.err.to_string().contains("no `byref_error` input"));
+    }
+
+    fn export_func_ty(ctx: &Context, generator: TypeHandle) -> mojito_types::types::FuncTy {
+        let func = signature_func(ctx, generator).unwrap();
+        crate::kgen::func::export_func(ctx, &mojito_types::param_expr::ParamContext::new(), &func)
+            .unwrap()
     }
 }

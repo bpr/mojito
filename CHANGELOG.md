@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The concrete program a native compile lowers had no dialect form: the
+  dialects shadowed `elaborated_mir` only, before the elaborator. It now
+  crosses with each body upstream's `kgen.func`, its signature the entry
+  block's form as upstream's elaborator builds it, and round-trips on
+  2,052 of the 2,098 counted fixtures (`dialect_census --concrete`); the
+  rest are filed by cause (R3184). `lower_memory` now trims each body's
+  register count, and `pop.bitcast` admits `index` lanes, as upstream's
+  verifier does.
+
 - The dialect census's body-header round trip (`dialect_census --decls`)
   refused nearly every declared body: the header emptied the body to a
   bare `return` but kept the register types and spans its block

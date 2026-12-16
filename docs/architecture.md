@@ -765,8 +765,10 @@ calls, checked traps, explicit error propagation, target-independent
 aggregate constants, or lifecycle normalization. Do not reproduce the MIR
 schema as a second operation set, except as a migration bridge. The
 `hlcf`/`kgen`/`lit`/`pop` dialects of `crates/mojito-dialect` are that
-bridge: a shadow of `CompiledProgram::elaborated_mir` that is imported,
-verified, and exported back to byte-equal MIR text, which no phase consumes
+bridge: a shadow of `CompiledProgram::elaborated_mir`, and of the lowered
+concrete program `mojito_pliron::compile` lowers (each body upstream's
+`kgen.func`), that is imported, verified, and exported back to byte-equal
+MIR text, which no phase consumes
 and which replaces nothing until a migration stage lands
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). That policy governs
 the backend as it exists. The `mojito.semantic`/`mojito.core`/`mojito.abi` dialects in

@@ -12,6 +12,12 @@
 //! package crosses by reference: the module names it
 //! ([`LinkDependenciesAttr`]), and export reattaches it.
 //!
+//! The lowered concrete program crosses the same way, each body a
+//! `kgen.func` ([`import_concrete_program`]) whose signature is its entry
+//! block's form ([`concrete_signature`]), its declaration's signature
+//! beside it as `mojito_declaration`. It imports no package and declares
+//! no bodiless function.
+//!
 //! A region instruction is its `hlcf` or `lit` op, its regions imported in
 //! turn: a register its results or a region's arguments define is named
 //! `r<N>` too, and a terminator is its op. An op's location fuses its
@@ -86,11 +92,13 @@
 //! ([`crate::kgen::comptime`]).
 //!
 //! The registry ([`crate::inventory`]) refuses, by name, every form no op
-//! holds yet, and import refuses every shape export would not give back.
+//! holds yet, worded for the shadow it is in ([`Shadow`]), and import
+//! refuses every shape export would not give back.
 
 use std::collections::{HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
+use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::FunctionType;
@@ -110,8 +118,8 @@ use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::{FunctionDeclaration, InlineLevel};
 use mojito_mir::mir::text::instruction_mnemonic;
 use mojito_mir::mir::{
-    Const, ErrorSlot, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction, MirInstr,
-    MirProgram, MirTerm, MirWitness, Raises, Reg,
+    Const, ErrorSlot, LoweredMir, MirBlock, MirCaptureAccess, MirDeclarations, MirFunction,
+    MirInstr, MirProgram, MirTerm, MirWitness, Raises, Reg,
 };
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp, SimdReduction};
 use mojito_types::origin::CallableEnvironment;
@@ -126,7 +134,7 @@ use crate::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
     MulOp as IndexMulOp, PayloadIndexPred, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
-use crate::inventory::instruction_refusal;
+use crate::inventory::{Shadow, shadow_refusal};
 use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
 };
@@ -139,7 +147,7 @@ use crate::kgen::decl::import_declaration;
 use crate::kgen::func::{import_func, import_generator};
 use crate::kgen::memory::{GepIndex, StructGepOp};
 use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr};
-use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
+use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature};
 use crate::kgen::param::{ParamDeclAttr, import_param};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{DeferredType, NoneType, PointerType};
@@ -161,8 +169,8 @@ use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::{
-    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams,
-    PayloadParamId, TryErrorSlotsAttr,
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
+    CalleeArgs, CalleeParams, PayloadParamId, TryErrorSlotsAttr,
 };
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::pop::atomic::{
@@ -201,6 +209,57 @@ pub fn import_program(
     program: &MirProgram,
     locate: Locate<'_>,
 ) -> Result<ModuleOp> {
+    import_module(ctx, program, locate, Shadow::Elaborated)
+}
+
+/// The module standing for the lowered concrete `program`, its locations
+/// placed by `locate`.
+///
+/// Each body is a `kgen.func` ([`concrete_signature`]) carrying its source
+/// declaration's signature as `mojito_declaration` beside its
+/// `mojito.fn_decl`. A program importing a package or
+/// declaring a function without a body, which the elaborator never
+/// leaves, is refused, as is every form no op holds yet, by name.
+pub fn import_concrete_program(
+    ctx: &mut Context,
+    program: &LoweredMir,
+    locate: Locate<'_>,
+) -> Result<ModuleOp> {
+    if program.declarations.imported.is_some() {
+        return input_err_noloc!("a concrete program imports no package");
+    }
+    let bodies: HashSet<&str> = program
+        .functions
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if let Some(declaration) = program
+        .declarations
+        .functions
+        .iter()
+        .find(|declaration| !bodies.contains(declaration.lowered_name.as_str()))
+    {
+        return input_err_noloc!(
+            "a concrete program declares `{}` without a body",
+            declaration.lowered_name
+        );
+    }
+    import_module(ctx, program, locate, Shadow::Concrete)
+}
+
+/// The given name of register `reg`'s value, `r<N>`, which is already an
+/// identifier, so the legalizer keeps it.
+pub fn register_name(reg: u32) -> Identifier {
+    Legaliser::default().legalise(&format!("r{reg}"))
+}
+
+/// The module standing for `program`, the program `shadow` names.
+fn import_module(
+    ctx: &mut Context,
+    program: &MirProgram,
+    locate: Locate<'_>,
+    shadow: Shadow,
+) -> Result<ModuleOp> {
     if let Some(finding) = program.invariant_errors.first() {
         return input_err_noloc!("a program with an invariant error does not cross: {finding}");
     }
@@ -236,17 +295,17 @@ pub fn import_program(
         declarations,
         signatures: HashMap::new(),
     };
-    for (name, function) in &program.functions {
-        let generator = import_function(
+    for body in &program.functions {
+        let op = import_function(
             ctx,
             locate,
+            shadow,
             &mut legalizer,
             &mut callees,
-            name,
-            function,
-            declared.get(name.as_str()).copied(),
+            body,
+            declared.get(body.0.as_str()).copied(),
         )?;
-        generator.get_operation().insert_at_back(block, ctx);
+        op.insert_at_back(block, ctx);
     }
     for declaration in &declarations.functions {
         if bodies.contains(declaration.lowered_name.as_str()) {
@@ -264,23 +323,19 @@ pub fn import_program(
     Ok(module)
 }
 
-/// The given name of register `reg`'s value, `r<N>`, which is already an
-/// identifier, so the legalizer keeps it.
-pub fn register_name(reg: u32) -> Identifier {
-    Legaliser::default().legalise(&format!("r{reg}"))
-}
-
-/// The generator standing for the body `function` named `name`, carrying
-/// `declaration` when MIR declares it.
+/// The function op standing for the body `function` named `name`,
+/// carrying `declaration` when MIR declares it: a `kgen.generator` in
+/// `elaborated_mir`'s shadow, a `kgen.func` in the concrete one.
 fn import_function(
     ctx: &mut Context,
     locate: Locate<'_>,
+    shadow: Shadow,
     legalizer: &mut Legaliser,
     callees: &mut Callees<'_>,
-    name: &str,
-    function: &MirFunction,
+    (name, function): &(String, MirFunction),
     declaration: Option<&FunctionDeclaration>,
-) -> Result<GeneratorOp> {
+) -> Result<Ptr<Operation>> {
+    let name = name.as_str();
     refuse_unlowered(name, function)?;
     let body_signature = mojito_mir::mir::Signature::of(declaration);
     refuse_unsigned_slots(name, function, body_signature)?;
@@ -305,12 +360,39 @@ fn import_function(
         .collect::<Result<Vec<_>>>()?;
     let results = vec![import_type(ctx, &body_signature.ret_ty())?];
     let function_type = FunctionType::get(ctx, entry_types, results).into();
-    let generator = GeneratorOp::new(ctx, legalizer.legalise(name), &signature, function_type);
-    let block = generator.body(ctx);
+    let symbol = legalizer.legalise(name);
+    let (op, block) = match shadow {
+        Shadow::Elaborated => {
+            let generator = GeneratorOp::new(ctx, symbol, &signature, function_type);
+            (generator.get_operation(), generator.body(ctx))
+        }
+        Shadow::Concrete => {
+            let declared = extra.is_some().then_some(signature.func_type_generator);
+            let concrete = Signature {
+                func_type_generator: concrete_signature(
+                    ctx,
+                    name,
+                    declared,
+                    function_type,
+                    error_slot != OptionalNumber::Absent,
+                )?,
+                ..signature.clone()
+            };
+            let func = FuncOp::new(ctx, symbol, &concrete)?;
+            if let Some(declared) = declared {
+                func.get_operation()
+                    .deref_mut(ctx)
+                    .attributes
+                    .set(ATTR_KEY_MOJITO_DECLARATION.clone(), TypeAttr::new(declared));
+            }
+            (func.get_operation(), func.body(ctx))
+        }
+    };
     let mut body = BodyImport {
         name,
         function,
         locate,
+        shadow,
         callees,
         values: HashMap::new(),
     };
@@ -343,12 +425,12 @@ fn import_function(
             })
             .collect(),
     };
-    let attributes = &mut generator.get_operation().deref_mut(ctx).attributes;
+    let attributes = &mut op.deref_mut(ctx).attributes;
     attributes.set(ATTR_KEY_MOJITO_BODY.clone(), body);
     if let Some(extra) = extra {
         attributes.set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
     }
-    Ok(generator)
+    Ok(op)
 }
 
 /// Refuse a body still holding what `lower-memory` and lowering remove.
@@ -452,11 +534,17 @@ struct BodyImport<'a, 'c> {
     name: &'a str,
     function: &'a MirFunction,
     locate: Locate<'a>,
+    shadow: Shadow,
     callees: &'a mut Callees<'c>,
     values: HashMap<u32, Value>,
 }
 
 impl BodyImport<'_, '_> {
+    /// Why `instruction` has no op in this body's shadow.
+    fn refusal(&self, instruction: &MirInstr) -> String {
+        shadow_refusal(instruction, self.shadow)
+    }
+
     /// Name `value` after `reg`, which no other value defines.
     fn define(&mut self, ctx: &Context, reg: Reg, value: Value) -> Result<()> {
         value.set_name(ctx, Some(register_name(reg.0)));
@@ -538,14 +626,14 @@ impl BodyImport<'_, '_> {
         Ok(value)
     }
 
-    /// Refuse a call recording captured-owner accesses, which
-    /// `elaborated_mir`'s own bodies never hold.
+    /// Refuse a call recording captured-owner accesses, which neither
+    /// `elaborated_mir`'s own bodies nor the concrete program's hold.
     fn refuse_captures(&self, accesses: &[MirCaptureAccess]) -> Result<()> {
         if accesses.is_empty() {
             return Ok(());
         }
         input_err_noloc!(
-            "`{}` holds a call recording captured-owner accesses, which `elaborated_mir`'s own bodies never hold",
+            "`{}` holds a call recording captured-owner accesses, which no finished body holds",
             self.name
         )
     }
@@ -832,7 +920,7 @@ fn import_instruction(
         MirInstr::ExternalCall { .. } | MirInstr::CallLlvmIntrinsic { .. } => {
             return import_foreign_call(ctx, body, instruction);
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, results)
 }
@@ -858,7 +946,7 @@ fn import_atomic(
         syncscope,
     } = instruction
     else {
-        return input_err_noloc!("{}", instruction_refusal(instruction));
+        return input_err_noloc!("{}", body.refusal(instruction));
     };
     let name = body.name;
     let mnemonic = op.mnemonic();
@@ -932,7 +1020,7 @@ fn import_foreign_call(
     let (dest, args) = match instruction {
         MirInstr::ExternalCall { dest, args, .. }
         | MirInstr::CallLlvmIntrinsic { dest, args, .. } => (*dest, body.operands(args)?),
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     let results = dest
         .map(|dest| register_type(ctx, body.name, body.function, dest))
@@ -949,7 +1037,7 @@ fn import_foreign_call(
             ..
         } => CallLlvmIntrinsicOp::new(ctx, (intrinsic, has_side_effect), args, results, *spread)?
             .get_operation(),
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, operation, dest.as_slice())
 }
@@ -1088,7 +1176,7 @@ fn import_simd_instruction(
             };
             (op, dest)
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, std::slice::from_ref(dest))
 }
@@ -1120,7 +1208,7 @@ fn import_comptime_instruction(
                 None,
             )
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, dest.map_or(&[], std::slice::from_ref))
 }
@@ -1168,7 +1256,7 @@ fn import_lifecycle_instruction(
             let value = body.operand(*reg)?;
             (DropRegOp::new(ctx, value).get_operation(), &[][..])
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, dest)
 }
@@ -1241,7 +1329,7 @@ fn import_aggregate_instruction(
                 dest,
             )
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, std::slice::from_ref(dest))
 }
@@ -1290,7 +1378,7 @@ fn import_array_instruction(
                 dest,
             )
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, std::slice::from_ref(dest))
 }
@@ -1479,7 +1567,7 @@ fn import_scalar_instruction(
             let values = body.operands(&[*condition, *on_true, *on_false])?;
             (SelectOp::new(ctx, values, ty).get_operation(), dest)
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, std::slice::from_ref(dest))
 }
@@ -1645,7 +1733,7 @@ fn import_memory_instruction(
             };
             (op, dest)
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, std::slice::from_ref(dest))
 }
@@ -1709,7 +1797,7 @@ fn import_constant_instruction(
                 dest,
             )
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, std::slice::from_ref(dest))
 }
@@ -1917,7 +2005,7 @@ fn import_call(
             let op = CallMethodOp::new(ctx, gap, operands, types).get_operation();
             (op, results)
         }
-        other => return input_err_noloc!("{}", instruction_refusal(other)),
+        other => return input_err_noloc!("{}", body.refusal(other)),
     };
     define_results(ctx, body, op, &results)
 }

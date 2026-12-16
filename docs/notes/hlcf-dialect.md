@@ -418,7 +418,8 @@ MIR form.
 | `mojito.meta_tuple`, `meta_list`, `meta_set`, `meta_dict` | the `Tuple`, `List`, `Set`, or `Dict` struct | a compile-time aggregate's meta-type, one per element (`ParamContext::value_list`) | R3074 |
 | `#mojito.span` | a `FileLineColLoc` | every location: a span's byte offsets and origin variable | R3152 |
 | `mojito_symbol`; a block's fused argument locations | a string `sym_name`; one location per block argument | every generator; every block with arguments | R3158 (a Pliron release) |
-| `mojito.body` (`mojito_body`) | the `byref_error` argument, `RemoveUnusedParams`' clone | every body: 19,307, of which 2,096 module initializers. `std`: 2,450 | `error_slot` R3148; `removed_args` R3149; `callee_removed_args` R3103; `removed_params`, `callee_removed_params` R912 |
+| `mojito.body` (`mojito_body`) | the `byref_error` argument (and the `byref_error` input a concrete `kgen.func` drops), `RemoveUnusedParams`' clone | every body: 19,307, of which 2,096 module initializers. `std`: 2,450 | `error_slot` R3148; `removed_args` R3149; `callee_removed_args` R3103; `removed_params`, `callee_removed_params` R912 |
+| `mojito_declaration` | nothing: upstream's `kgen.func` keeps its concrete signature alone | every declared concrete body | R3203 |
 | `mojito.fn_decl` (`mojito_fn_decl`) | the `lit.fn`'s nesting and `synthetic`, `!lit.ref` arguments, the pog list | every declared function: 17,211 | `method` R2451; `enclosing`, `region_binders`, `synthesized` R3153; the argument defaults (`ArgDefaultPayload`) R3176 |
 | `mojito.struct_decl` (`mojito_struct_decl`) | the nesting of `lit.file_module` and `lit.struct_decl`, which `lower-lit` erases | 1,390 struct declarations in 881 | `module`, `members`, `provided_defaults`, the explicit-destroy facts R3153; `declared` R3072; parameterized associated members R759 |
 | `mojito.trait_fn` (`mojito_trait_fn`) | the `lit.fn`'s input count | each requirement of 174 traits in 132 | R3083; the declarations themselves R3153 |
@@ -437,7 +438,7 @@ MIR form.
 | A numbered loop label | no label on a source loop | 555 loops, 574 `break`s, 565 `continue`s | R3080 |
 | `lit.error_return` without its flag | `lit.error_return %true` | 666 in 211 | R3081 |
 | A requirement's `lit.fn` without `throws` or `defaultedTraitFn` | both | 6 raising and about 48 defaulted requirements | R3083 |
-| A callee typed by its declaration | by its instantiation | 69,757 calls in 1,860 unlike it | R3085 |
+| A callee typed by its declaration | by its instantiation | 69,757 calls in 1,860 unlike it; every `kgen.call` of a concrete body, checked against its callee's `mojito_declaration` | R3085 |
 | Element types alike once origins erase | identity after `LowerLIT` | 26,041 `pop.store`s and 1,218 `pop.load`s | R3094 |
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
 | Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
@@ -1171,8 +1172,34 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   `keyword_only` a positional collector always sets, the parameter count
   when it trails every parameter); import refuses a declaration breaking
   any of them.
+- **A concrete body is a `kgen.func`** (R3184), upstream's op for what
+  `ElaborateGenerators` leaves, in the shadow of the program
+  `mojito_pliron::compile` lowers: `concrete_mir` after `lower_memory`
+  (`import::import_concrete_program`, `round_trip::round_trip_concrete`).
+  It carries `sym_name`, `mojito_symbol`, `inlineLevel`, and a
+  `funcTypeGenerator` built as upstream's elaborator builds an
+  instance's (`Elaborator.cpp`, `FuncType::get(generatorOp
+  .getFunctionType(), conventions, effects)`): a `!kgen.generator` of no
+  input parameters over a `!kgen.func` whose values are the entry
+  block's form (the entry registers' lowered types to the result), whose
+  conventions and effects are the declaration's, and whose argument list
+  and origin metadata are empty (`kgen::ops::concrete_signature`). A
+  concrete body's entry types are not its declaration's (a receiver is
+  `kgen.param<Self>` there and a `!kgen.pointer` at the entry), so the
+  source signature rides beside it as the `mojito_declaration` gap. A
+  body holding its own error slot drops the declared `byref_error`
+  convention, R3148's gap. Its verifier is upstream's `FuncOp::verify`:
+  the block's arguments are the values' inputs, one by one, and the
+  conventions number them. The concrete program imports no package and
+  declares no bodiless function, so import refuses either by name, and a
+  form no op holds is refused as `` `variant.make` has no dialect op in
+  a concrete body``. Export recomputes the signature from the exported
+  declaration and the entry and refuses a `kgen.func` whose signature
+  differs. A module holds generators or `kgen.func`s, never both;
+  no generator outliving elaboration is the lowering pipeline's legality
+  rule (`docs/notes/dialect-lowering.md`, decision 2).
 - **`hlcf.return`** takes MIR's one optional value and sits beneath a
-  generator. Its operand's type is not compared with the generator's
+  generator or a `kgen.func`. Its operand's type is not compared with the generator's
   result, as MIR compares the two by `types_compatible`.
 - **Locations.** A span is `fused<#mojito.span<start, end,
   origin>>["path": line L, column C]`, the line and byte column placed by
@@ -1337,7 +1364,7 @@ identifier after the dialect, so an upstream mnemonic's inner `.` is `_`.
   and ending in `hlcf.unreachable`, and its `else` one `hlcf.unreachable`;
   `try_raise` names an enclosing `try` (`getMatchingTry`) and a handler in
   range; `try_yield` sits directly in a `lit.try`; `error_return` takes
-  no operand and sits in a generator whose signature throws.
+  no operand and sits in a generator or `kgen.func` whose signature throws.
 - **Where MIR's checks differ.** Edges compare types by identity, where
   `verify/structure.rs` uses `types_compatible`. A compile-time loop exit
   may cross an `hlcf.loop`, as upstream's `isParentNode` lets it.
@@ -2183,7 +2210,7 @@ test in `pop/simd/tests.rs`:
 | SP2 | `pop.simd_splat` | the scalar is a lane of the result's dtype (`SIMDSizeOneOfSameDType`) |
 | CA1 | `pop.cast` | both sides are `!kgen.simd` of bool, index, integral, or float lanes (`UnboundOrBoolOrIndexOrArithmeticSIMD`) |
 | CA2 | `pop.cast` | both widths are one slot (`CastOpInterface`) |
-| BC1 | `pop.bitcast` | both sides are `!kgen.simd` of bool, integral, or float lanes (`UnboundOrBoolOrArithmeticSIMD`) |
+| BC1 | `pop.bitcast` | both sides are `!kgen.simd` of bool, index, uindex, integral, or float lanes (`UnboundOrBoolOrArithmeticSIMD`, whose `KGENDType::isArithmetic` admits index) |
 | BC2 | `pop.bitcast` | closed sides hold as many bits |
 | SH1 | `pop.simd_shuffle` | both operands are one `!kgen.simd` type (`AllTypesMatch`) |
 | SH2 | `pop.simd_shuffle` | it carries a `!pop.array` `mask` (`AttrOfType<POP_ArrayType>`) |

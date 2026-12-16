@@ -39,6 +39,18 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         ],
     },
     DialectOp {
+        name: "kgen.func",
+        form: "a concrete function body",
+        entry: "R3184",
+        malformed_tests: &[
+            "kgen::ops::tests::a_func_block_disagreeing_with_its_signature_is_refused",
+            "kgen::ops::tests::a_func_with_a_parameter_list_is_refused",
+            "kgen::ops::tests::a_func_with_two_blocks_is_refused",
+            "kgen::ops::tests::a_func_without_a_signature_or_a_level_is_refused",
+            "kgen::ops::tests::a_func_outside_a_module_is_refused",
+        ],
+    },
+    DialectOp {
         name: "kgen.extern_generator",
         form: "a function declaration without a body",
         entry: "R3048",
@@ -856,7 +868,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         form: "`simd.bitcast`",
         entry: "R3061",
         malformed_tests: &[
-            "pop::simd::tests::a_bitcast_of_index_lanes_is_refused",
+            "pop::simd::tests::a_bitcast_of_address_lanes_is_refused",
             "pop::simd::tests::a_bitcast_to_another_size_is_refused",
         ],
     },
@@ -994,6 +1006,15 @@ pub enum Family {
     /// A form `lower-memory` or the pipeline before it removes, which
     /// `elaborated_mir`'s own bodies never hold (the note's §Census).
     Absent,
+}
+
+/// The program a module shadows: `elaborated_mir`, each body a
+/// `kgen.generator`, or the lowered concrete program, each body a
+/// `kgen.func`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shadow {
+    Elaborated,
+    Concrete,
 }
 
 /// The family of `instruction`.
@@ -1135,6 +1156,21 @@ pub fn terminator_refusal(terminator: &MirTerm) -> String {
         terminator_mnemonic(terminator),
         terminator_family(terminator),
     )
+}
+
+/// Why `instruction` has no op in a body of the program `shadow` names.
+///
+/// It is [`instruction_refusal`] for `elaborated_mir`. The lowered concrete
+/// program's bodies hold forms the elaborator and `lower-memory` leave, so
+/// there an absent form is one no op holds in a concrete body.
+pub fn shadow_refusal(instruction: &MirInstr, shadow: Shadow) -> String {
+    let mnemonic = instruction_mnemonic(instruction);
+    match (shadow, instruction_family(instruction)) {
+        (Shadow::Concrete, Family::Absent) => {
+            format!("`{mnemonic}` has no dialect op in a concrete body")
+        }
+        (_, family) => refusal(mnemonic, family),
+    }
 }
 
 /// The named refusal of the MIR form `mnemonic` of `family`.
@@ -1397,6 +1433,14 @@ mod tests {
         );
         let unsupported = MirInstr::Unsupported("probe".into());
         assert_eq!(instruction_family(&unsupported), Family::Absent);
+        assert_eq!(
+            shadow_refusal(&unsupported, Shadow::Concrete),
+            "`unsupported` has no dialect op in a concrete body"
+        );
+        assert_eq!(
+            shadow_refusal(&unsupported, Shadow::Elaborated),
+            instruction_refusal(&unsupported)
+        );
     }
 
     fn registered_context() -> pliron::context::Context {

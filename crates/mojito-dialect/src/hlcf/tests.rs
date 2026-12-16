@@ -738,7 +738,7 @@ fn a_malformed_try_is_refused() {
     let quiet = function(&entry, &[], block(Vec::new(), MirTerm::ErrorReturn));
     refused(
         quiet,
-        "`lit.error_return` sits in a `kgen.generator` whose signature throws",
+        "`lit.error_return` sits in a `kgen.generator` or `kgen.func` whose signature throws",
     );
 }
 

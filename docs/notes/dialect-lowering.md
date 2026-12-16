@@ -71,6 +71,22 @@ production path. Retiring that lowering is step 5's decision.
      with no parameters, so "no generators after elaboration" is a legality
      rule like upstream's.
    - The concrete import is checked by round trip, as step 2's is.
+   - A `kgen.func`'s signature is built as upstream's elaborator builds an
+     instance's (`Elaborator.cpp:1880`): a `!kgen.generator` of no input
+     parameters over `FuncType::get(values, conventions, effects)`, its
+     values the entry block's form, not the declaration's (a receiver is
+     `kgen.param<Self>` declared and a `!kgen.pointer` at the entry), and
+     its argument list and origin metadata empty.
+   - The declared inputs are the entry registers plus `__error__`, which
+     a raising body allocates itself (R3148's gap), so the concrete
+     signature drops the `byref_error` convention. The source declaration
+     rides beside it as the `mojito_declaration` gap (R3203).
+   - `lower_memory` trims each body's register count
+     (`mir::trim_registers`), which the importer requires and which the
+     elaborator's output did not keep.
+   - Landed 2026-12-16 (R3184): `dialect_census --concrete` round-trips
+     2,052 of the 2,098 inputs. The rest are 4 programs that do not
+     elaborate and the causes R3200, R3201, R3202, R2895, and R3094 own.
 3. **Passes and pass names follow upstream's pipeline**, one Pliron
    `DialectConversion` per upstream pass, in upstream's order. A pass
    Mojito does not need yet (`legalize-pop-operations`, say) is left out
@@ -119,7 +135,7 @@ Depends.
 
 | Slice | Entry | Content |
 |---|---|---|
-| Concrete shadow | R3184 | The `kgen.func` op; `concrete_mir` crosses and round-trips; a census of the concrete forms import refuses, filed one entry per cause. |
+| Concrete shadow | R3184 (landed 2026-12-16) | The `kgen.func` op; `concrete_mir` crosses and round-trips; a census of the concrete forms import refuses, filed one entry per cause (R3200, R3201, R3202, and probes on R2895 and R3094). |
 | Concrete corpus sweep | R3185 | The heavy-lane sweep and ratchet for the concrete round trip. |
 | Cast | R3186 | `mojito.unrealized_conversion_cast` and `reconcile-unrealized-casts`. |
 | Scaffold | R3187 | The crate edge and feature; the pass pipeline; `lower-kgen-to-llvm` for functions, signatures, and returns; the legality walker. |

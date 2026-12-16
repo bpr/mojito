@@ -167,25 +167,19 @@ impl BitcastOp {
     }
 }
 
-/// Upstream's `UnboundOrBoolOrArithmeticSIMD` on both sides (BC1), and its
-/// verifier: closed types hold as many bits (BC2).
+/// Upstream's `UnboundOrBoolOrArithmeticSIMD` on both sides (BC1), whose
+/// `KGENDType::isArithmetic` admits `index` and `uindex` lanes too, and
+/// its verifier: closed types hold as many bits (BC2).
 impl Verify for BitcastOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let (input, output) = (self.get_operand(ctx).get_type(ctx), self.result_type(ctx));
         let from = vector(self, ctx, input, "input")?;
         let to = vector(self, ctx, output, "result")?;
         for (simd, ty) in [(&from, input), (&to, output)] {
-            let admitted = match &simd.dtype {
-                SimdDtypeSlot::Known(PayloadDtype(dtype)) => {
-                    !matches!(dtype, Dtype::Int | Dtype::UInt)
-                }
-                SimdDtypeSlot::Address => false,
-                SimdDtypeSlot::Expr(_) => true,
-            };
-            if !admitted {
+            if simd.dtype == SimdDtypeSlot::Address {
                 return verify_err!(
                     self.loc(ctx),
-                    "`pop.bitcast` reads bool, integral, or float lanes, not {}",
+                    "`pop.bitcast` reads bool, index, integral, or float lanes, not {}",
                     ty.disp(ctx)
                 );
             }

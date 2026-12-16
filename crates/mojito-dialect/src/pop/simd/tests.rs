@@ -338,18 +338,32 @@ fn a_cast_to_another_width_is_refused() {
     invalid(&ctx, module, "are cast incompatible");
 }
 
-/// BC1: upstream's `UnboundOrBoolOrArithmeticSIMD`, which no `index`
-/// lane is.
+/// BC1: upstream's `UnboundOrBoolOrArithmeticSIMD`, whose
+/// `KGENDType::isArithmetic` admits `index` lanes.
 #[test]
-fn a_bitcast_of_index_lanes_is_refused() {
+fn a_bitcast_of_index_lanes_verifies() {
     let (ctx, module) = edited::<BitcastOp>(&every_form(), |ctx, op| {
         let ty = handle(ctx, &lanes(Dtype::Int, 2));
+        retype_result(ctx, op, ty);
+    });
+    pliron::operation::verify_operation(module.get_operation(), &ctx).unwrap();
+}
+
+/// BC1: no address lane is arithmetic.
+#[test]
+fn a_bitcast_of_address_lanes_is_refused() {
+    let (ctx, module) = edited::<BitcastOp>(&every_form(), |ctx, op| {
+        let addresses: Ty = TyKind::KgenAddressSimd {
+            width: SimdWidth::Known(2),
+        }
+        .into();
+        let ty = handle(ctx, &addresses);
         retype_result(ctx, op, ty);
     });
     invalid(
         &ctx,
         module,
-        "`pop.bitcast` reads bool, integral, or float lanes",
+        "`pop.bitcast` reads bool, index, integral, or float lanes",
     );
 }
 

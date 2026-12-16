@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3200**.
+Next free ID: **R3204**.
 
 ## Ordered Work
 
@@ -104,6 +104,13 @@ the `pmir` track, staged in
     `canonicalize`'s round-trip fold take an erased instance and one it
     agrees with (`mir::verify::erased_instance_of`) as one type.
   - Found while landing R2893 (2026-12-06).
+  - Probe: in the concrete dialect round trip, an `hlcf.yield` passes the
+    erased `StringSpan[_REMOVED_ARG]`'s field type, `Pointer[mut =
+    StringSpan's mut binder]`, where its region yields the concrete
+    `Pointer[mut = False]`, which the edge refuses by identity:
+    `string_format_declared.mojo`, `string_literal_construction_copy.mojo`,
+    and `writable_trait_library.mojo` (`dialect_census --concrete`,
+    2026-12-16).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1078,25 +1085,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3184 Concrete MIR has no dialect form: elaborated bodies cross
-  nowhere as upstream's `kgen.func` ops**
-
-  Step 2's shadow stops at `elaborated_mir`, before the elaborator.
-  Upstream's `ElaborateGenerators` leaves every body a concrete `kgen.func`
-  op, which `LowerToLLVMPipeline` lowers.
-  - Add the `kgen.func` op: a symbol, a `!kgen.func` type, one body region,
-    and no parameter list.
-  - Import and export the MIR `mojito_pliron::compile` lowers
-    (`concrete_mir` after its `lower_memory`), each body a `kgen.func`, and
-    round-trip it by step 2's decision 6
-    (`docs/notes/hlcf-dialect.md`).
-  - Census the concrete forms import refuses over the corpus, and file one
-    entry per cause in this track, each a Depends of R3185.
-  - Probe: `benchmarks/compile/empty.mojo` and `assets/ok/hello_world.mojo`
-    round-trip.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3185 Nothing sweeps the corpus's concrete programs through the
   dialects**
 
@@ -1106,7 +1094,73 @@ release carries it.
     `NOT_ROUND_TRIPPED` list naming each refusal's owning entry.
   - `scripts/check-parity-manifest` checks the ratchet and the list sum to
     the folder, as it does for the elaborated sweep.
+  - Probe: `dialect_census --concrete` (2026-12-16) round-trips 2,052 of
+    the 2,098 inputs. The list's owners: R3200 (21), R3201 and R3202
+    (16), R2895 (3), and R3094 (2).
+  - Probe: 4 fixtures do not elaborate, so they never reach the
+    dialects: `initializer_value.mojo` (R3180), and `iterator_bounds.mojo`,
+    `list_from_iterable.mojo`, and
+    `span_mutable_converts_to_immutable_view.mojo`, which `cargo run -- run`
+    refuses at elaboration with no owning entry yet.
   - Depends on R3184.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3200 The dialects have no `pop.global_constant`, so a concrete
+  body's static parameter-list address does not cross**
+
+  Concrete MIR takes a `ParameterList`'s element address with the
+  compiler-private `param_list.address` (R492), and the concrete import
+  refuses it as `` `param_list.address` has no dialect op in a concrete
+  body ``.
+  - Upstream's `ParameterList` reads `pop.global_constant` over
+    `#pop.variadic_to_array` (`POPOps.td:1966`), the form R492 makes MIR
+    spell.
+  - Add `pop.global_constant` with its attribute, an inventory row, and
+    malformed-op tests, and register `global_constant` in
+    `inventory::instruction_family`.
+  - Probe: 21 fixtures, 73 sites (`dialect_census --concrete`,
+    2026-12-16). `assets/ok/static_tuple.mojo` round-trips with
+    `round_trip_concrete`.
+  - Depends on R492: no op stands for the stand-in itself.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3201 The dialects have no `pop` variant ops, so a concrete body's
+  lowered `Variant` accesses do not cross**
+
+  `lower-memory` addresses a `Variant`'s payload with
+  `pop.variant.bitcast` and reads its tag with `variant.tag`. The concrete
+  import refuses both as having no dialect op in a concrete body.
+  - Upstream's forms are `pop.variant.bitcast` (`POPOps.td:2478`) and
+    `pop.variant.discr_gep` (`POPOps.td:2515`) followed by a `pop.load`.
+  - Add both ops with inventory rows and malformed-op tests. Make
+    `variant.tag` the discriminant GEP and load, or list it as a `mojito`
+    gap in `docs/notes/hlcf-dialect.md` §Gaps.
+  - Probe: `pop.variant.bitcast`, 15 fixtures and 71 sites;
+    `assets/ok/variant_payload_moved_in.mojo`.
+  - Probe: `variant.tag`, 1 fixture and 21 sites;
+    `assets/ok/io_error_kind.mojo`.
+  - Both probes also hold R3202's forms, so neither round-trips whole
+    until it lands.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3202 The dialects have no `kgen` variant ops, so a concrete
+  body's tagged-union values do not cross**
+
+  The concrete import refuses `variant.make`, `variant.is`,
+  `variant.get`, `variant.take`, and `variant.copy` as having no dialect
+  op in a concrete body.
+  - Upstream's forms are `kgen.variant.create`, `kgen.variant.is`, and
+    `kgen.variant.get` (`KGENOps.td:1433-1497`).
+  - `variant.take` is upstream's `pop.variant.bitcast` and `pop.load`, and
+    `variant.copy` the discriminant store and `__copyinit__`. Each becomes
+    those ops or a `mojito` gap listed in `docs/notes/hlcf-dialect.md`
+    §Gaps.
+  - Probe: `variant.make` 16 fixtures and 46 sites, `variant.is` 16 and
+    98, `variant.get` 3 and 14, `variant.take` 2 and 5, `variant.copy` 1
+    and 2. `assets/ok/variant_owning_api.mojo` round-trips with
+    `round_trip_concrete`.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3186 The dialects have no `unrealized_conversion_cast`, which
@@ -11543,6 +11597,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`MirInstr::GlobalConstant`) over a closed constant, which
     `ParamListAddress` would become over the list's array.
   - Found while landing R325 (2026-10-08).
+  - Probe: the concrete dialect import refuses `param_list.address` in 21
+    fixtures (`assets/ok/static_tuple.mojo`), and R3200 adds the
+    `pop.global_constant` it becomes.
   - Depends on nothing.
   - Model: Fable, Planned.
 
@@ -13635,6 +13692,9 @@ follow-ups the landed producer stages filed come last.
     the declaration it binds) and `receiver` (the spelled receiver of a
     static call on a generic struct) are what such a typed callee holds
     (`docs/notes/hlcf-dialect.md` §Gaps).
+  - Probe: a concrete `kgen.call` is typed by its callee's source
+    declaration too, so `verify_symbol_uses` checks it against the callee
+    `kgen.func`'s `mojito_declaration`, not its concrete signature (R3203).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13812,6 +13872,13 @@ follow-ups the landed producer stages filed come last.
     `inline_parametric/splice.rs`, or a temporary it synthesizes), and
     substitute the call's origin arguments into their types.
   - Found while landing R3054 (2026-12-11).
+  - Probe: in the concrete dialect round trip, an `hlcf.yield` or
+    `hlcf.match_complete` passes a `Pointer` whose origin is projected
+    twice (`Interior<Interior<Binder(1), "bytes">, "bytes">`) where its
+    region yields `Interior<Binder(2), "bytes">`, which the edge refuses by
+    identity: `os_path_functions.mojo` and
+    `match_sequence_star_sequence_pattern.mojo` (`"element"` there). The
+    double projection is absent from `elaborated_mir` (2026-12-16).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -14105,9 +14172,34 @@ follow-ups the landed producer stages filed come last.
   - Probe: the `__error__` input is typed by the error itself
     (`lit.struct<"Error">`), where upstream's is `!lit.ref<E, mut *[0,k]>`
     over an implicit origin (R3168).
+  - Probe: a concrete `kgen.func`'s signature drops its declaration's
+    `byref_error` convention, since the body keeps its own slot
+    (`kgen::ops::concrete_signature`).
   - Depends on R3147: the `byref_error` input is a signature fact, held
     once.
   - Model: Fable, Not Planned.
+
+- [ ] **R3203 A concrete body keeps its source declaration, where
+  upstream's `kgen.func` keeps only its concrete signature**
+
+  MIR's concrete declarations stay source-level: a receiver is
+  `kgen.param<Self>`, a by-address argument its value type, and a
+  collector `mojito.runtime_pack`. So a `kgen.func` carries the source
+  signature beside its own as the `mojito_declaration` gap
+  (`docs/notes/hlcf-dialect.md` §Gaps).
+  - Upstream's elaborator builds the instance's `!kgen.func` from the
+    generator's body view, and nothing keeps the source declaration
+    (`Elaborator.cpp:1880`).
+  - Lever: make the VM's call binding and `mojito-pliron`'s
+    `declare_function` read a concrete body's own signature (entry types,
+    conventions, effects), so concrete `declarations.functions` holds only
+    debug names, and type a concrete `kgen.call` by its callee's
+    `kgen.func`.
+  - Probe: over 7 fixtures (418 bodies), 28 of 411 declared bodies have
+    declared inputs equal to their entry types (planning R3184,
+    2026-12-16).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3149 A generator keeps the arguments its `_REMOVED_ARG` clone
   dropped**

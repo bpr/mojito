@@ -46,6 +46,14 @@
 //! (`mojito_dialect::round_trip`) per fixture and counts each outcome: a
 //! round trip, or the refusal, with symbols elided.
 //!
+//! `--concrete`, in the same build, runs the concrete round trip
+//! (`mojito_dialect::round_trip::round_trip_concrete`) per fixture: its
+//! `concrete_mir` after `lower_memory`, as `mojito_pliron::compile` lowers
+//! it, each body a `kgen.func`. It counts each outcome: a round trip, a
+//! program that does not elaborate or lower (`concrete-error`,
+//! `lower-error`), a refusal of a form no op holds by its form, any other
+//! refusal and a verifier finding by its reason, symbols elided.
+//!
 //! `--regions`, in the same build, walks every region edge of every body
 //! as `verify/structure.rs` resolves it and compares each value's type with
 //! the type it defines by imported Pliron handle, upstream's
@@ -290,6 +298,9 @@ static PROBE_DECLS: AtomicBool = AtomicBool::new(false);
 /// Whether `--round-trip` asked for the whole-program round trip.
 static PROBE_PROGRAMS: AtomicBool = AtomicBool::new(false);
 
+/// Whether `--concrete` asked for the concrete round trip.
+static PROBE_CONCRETE: AtomicBool = AtomicBool::new(false);
+
 /// Whether `--regions` asked for the region-edge census.
 static PROBE_REGIONS: AtomicBool = AtomicBool::new(false);
 
@@ -326,6 +337,8 @@ struct Census {
     decl_failures: Vec<String>,
     /// The first failures of the `--round-trip` round trip.
     program_failures: Vec<String>,
+    /// The first failures of the `--concrete` round trip.
+    concrete_failures: Vec<String>,
     /// The first region flows whose types differ by identity.
     region_failures: Vec<String>,
     /// The first failures of the `--calls` round trip.
@@ -390,6 +403,10 @@ fn run() -> Result<(), String> {
             "--round-trip" => {
                 return Err("--round-trip needs the `pliron-dialect` feature".into());
             }
+            "--concrete" if cfg!(feature = "pliron-dialect") => {
+                PROBE_CONCRETE.store(true, Ordering::Relaxed);
+            }
+            "--concrete" => return Err("--concrete needs the `pliron-dialect` feature".into()),
             "--regions" if cfg!(feature = "pliron-dialect") => {
                 PROBE_REGIONS.store(true, Ordering::Relaxed);
             }
@@ -476,6 +493,7 @@ fn census_path(path: &Path) -> Outcome {
                 round_trip_decls(&mut census, compiled.elaborated_mir());
                 round_trip_headers(&mut census, &compiled);
                 round_trip_program(&mut census, &compiled);
+                round_trip_concrete_program(&mut census, &compiled);
                 census_regions(&mut census, path, compiled.elaborated_mir());
                 round_trip_calls(&mut census, &compiled);
                 census
@@ -1061,6 +1079,15 @@ fn report(paths: &[PathBuf], outcomes: &[Outcome]) -> String {
             "program_round_trip",
             "Program round trip",
             |census| &census.program_failures,
+        );
+    }
+    if PROBE_CONCRETE.load(Ordering::Relaxed) {
+        round_trip_table(
+            &mut text,
+            &counted,
+            "concrete_round_trip",
+            "Concrete round trip",
+            |census| &census.concrete_failures,
         );
     }
     if PROBE_REGIONS.load(Ordering::Relaxed) {
@@ -1765,6 +1792,51 @@ fn round_trip_program(census: &mut Census, compiled: &mojito::CompiledProgram) {
 
 #[cfg(not(feature = "pliron-dialect"))]
 fn round_trip_program(_: &mut Census, _: &mojito::CompiledProgram) {}
+
+/// Run the concrete round trip over the program `mojito_pliron::compile`
+/// lowers and count its outcome: a refusal of a form no op holds by its
+/// form, any other refusal and a verifier finding by its reason, symbols
+/// elided.
+#[cfg(feature = "pliron-dialect")]
+fn round_trip_concrete_program(census: &mut Census, compiled: &mojito::CompiledProgram) {
+    use mojito::dialect::round_trip::{RoundTripError, round_trip_concrete};
+
+    if !PROBE_CONCRETE.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(concrete) = compiled.concrete_mir() else {
+        census.add("concrete_round_trip", "concrete-error".to_string());
+        return;
+    };
+    let Ok(lowered) = mojito::mir::lower_memory(concrete.program.clone()) else {
+        census.add("concrete_round_trip", "lower-error".to_string());
+        return;
+    };
+    let outcome = round_trip_concrete(&lowered, &|span| compiled.source_point(span));
+    let label = match &outcome {
+        Ok(_) => "ok".to_string(),
+        Err(RoundTripError::Refused(message)) if is_registry_refusal(message) => {
+            format!("refused: {message}")
+        }
+        Err(RoundTripError::Refused(message)) => format!("refused: {}", elide_symbols(message)),
+        Err(RoundTripError::Invalid(message)) => {
+            format!("invalid: {}", elide_symbols(verifier_reason(message)))
+        }
+        Err(RoundTripError::Input(_)) => "input".to_string(),
+        Err(RoundTripError::TextMismatch { .. }) => "text mismatch".to_string(),
+        Err(RoundTripError::HashMismatch { .. }) => "hash mismatch".to_string(),
+    };
+    census.add("concrete_round_trip", label);
+    if let Err(error) = outcome
+        && !matches!(&error, RoundTripError::Refused(message) if is_registry_refusal(message))
+        && census.concrete_failures.len() < 3
+    {
+        census.concrete_failures.push(error.to_string());
+    }
+}
+
+#[cfg(not(feature = "pliron-dialect"))]
+fn round_trip_concrete_program(_: &mut Census, _: &mojito::CompiledProgram) {}
 
 /// Walk every region edge of `program`'s bodies for `--regions`.
 #[cfg(feature = "pliron-dialect")]
@@ -3421,11 +3493,13 @@ fn count_constant_facts(census: &mut Census, program: &MirProgram) {
     }
 }
 
-/// Whether `message` is the registry's refusal of a MIR form, which names
-/// the form's mnemonic and no symbol.
+/// Whether `message` is the registry's refusal of a MIR form, in either
+/// shadow's wording, which names the form's mnemonic and no symbol.
 #[cfg(feature = "pliron-dialect")]
 fn is_registry_refusal(message: &str) -> bool {
-    message.starts_with('`') && message.contains("` is never in `elaborated_mir`'s own bodies")
+    message.starts_with('`')
+        && (message.contains("` is never in `elaborated_mir`'s own bodies")
+            || message.contains("` has no dialect op in a concrete body"))
 }
 
 /// The reason a verifier finding gives: the line after its location and

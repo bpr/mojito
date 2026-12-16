@@ -1,13 +1,14 @@
 //! The dialect round trip (`docs/notes/hlcf-dialect.md`, decision 6) on
 //! whole programs compiled through `Compiler`: each program's
 //! `elaborated_mir` imports into the dialects, verifies, exports, and
-//! disassembles to the same text, its hash kept across a clone.
+//! disassembles to the same text, its hash kept across a clone. The
+//! lowered concrete program crosses the same way, each body a `kgen.func`.
 
 use std::path::Path;
 
 use mojito::Compiler;
 use mojito::dialect::import::STD_PACKAGE;
-use mojito::dialect::round_trip::{RoundTrip, RoundTripError, round_trip};
+use mojito::dialect::round_trip::{RoundTrip, RoundTripError, round_trip, round_trip_concrete};
 
 fn round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
     let compiled = Compiler::default()
@@ -18,6 +19,38 @@ fn round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
     round_trip(program, &|span| compiled.source_point(span), &|name| {
         imported.clone().filter(|_| name == STD_PACKAGE)
     })
+}
+
+/// The concrete program `mojito_pliron::compile` lowers: `concrete_mir`
+/// after `lower_memory`.
+fn concrete_round_trip_path(path: &str) -> Result<RoundTrip, RoundTripError> {
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+    let concrete = compiled
+        .concrete_mir()
+        .unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
+    let lowered = mojito::mir::lower_memory(concrete.program.clone())
+        .unwrap_or_else(|findings| panic!("{path} lowers: {findings:?}"));
+    round_trip_concrete(&lowered, &|span| compiled.source_point(span))
+}
+
+#[test]
+fn the_empty_program_round_trips_concrete() {
+    let trip = concrete_round_trip_path("benchmarks/compile/empty.mojo").unwrap();
+    assert_eq!(trip.ops, 5, "the module, two `kgen.func`s, and two returns");
+}
+
+#[test]
+fn a_program_that_prints_round_trips_concrete() {
+    concrete_round_trip_path("assets/ok/hello_world.mojo").unwrap();
+}
+
+/// A concrete body bitcasts `index` lanes (`SIMD.to_bits` over
+/// `DType.int`), which upstream's `pop.bitcast` admits.
+#[test]
+fn a_concrete_index_bitcast_round_trips() {
+    concrete_round_trip_path("assets/ok/comptime_hash.mojo").unwrap();
 }
 
 #[test]

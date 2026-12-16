@@ -2,7 +2,8 @@
 //! and `interp`, with MLIR's `index`, plus a `mojito` dialect for the MIR
 //! forms no upstream op names.
 //! They are step 2 of `docs/pliron-future.md`: a shadow beside
-//! `CompiledProgram::elaborated_mir`, checked by round trip, and the one
+//! `CompiledProgram::elaborated_mir`, and beside the lowered concrete
+//! program step 3 lowers, checked by round trip, and the one
 //! migration bridge `docs/architecture.md` admits as a second MIR operation
 //! set. Decisions and exit criteria: `docs/notes/hlcf-dialect.md`.
 //!
@@ -13,7 +14,8 @@
 //! callable type is a `kgen.func` or a `kgen.generator` ([`kgen::func`]).
 //!
 //! A program crosses as a `builtin.module` ([`import`], [`export`]): each
-//! body a `kgen.generator` carrying its declaration ([`kgen::decl`]), its
+//! body a `kgen.generator` carrying its declaration ([`kgen::decl`]), or
+//! in the concrete program a `kgen.func` ([`kgen::ops`]), its
 //! structured regions `hlcf` and `lit` region ops ([`hlcf`],
 //! [`lit::ops`]), its constants `kgen.param_constant` and its kin
 //! ([`kgen::constant`], [`mojito::constant`]), and its memory instructions

@@ -51,6 +51,7 @@
 use std::collections::HashMap;
 
 use pliron::basic_block::BasicBlock;
+use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
@@ -103,7 +104,9 @@ use crate::kgen::decl::{export_declaration, export_undeclared_contract};
 use crate::kgen::func::export_generator;
 use crate::kgen::memory::StructGepOp;
 use crate::kgen::module::linked_package;
-use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature, function_type};
+use crate::kgen::ops::{
+    ExternGeneratorOp, FuncOp, GeneratorOp, Signature, body_function_type, concrete_signature,
+};
 use crate::kgen::param::export_param;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{GeneratorType, PointerType};
@@ -122,7 +125,8 @@ use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
 use crate::mojito::{
-    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadParamId,
+    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
+    FnDeclAttr, PayloadParamId,
 };
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use crate::pop::atomic::{
@@ -189,8 +193,8 @@ pub fn export_program(
 
 /// One item of a program's module, exported.
 pub enum ExportedItem {
-    /// A `kgen.generator`: a body, its symbol, and its declaration when MIR
-    /// declares it.
+    /// A `kgen.generator` or a `kgen.func`: a body, its symbol, and its
+    /// declaration when MIR declares it.
     Body {
         name: String,
         function: Box<MirFunction>,
@@ -213,8 +217,11 @@ pub fn export_items(
 ) -> Result<()> {
     let block = module.get_body(ctx, 0);
     for op in block.deref(ctx).iter(ctx) {
-        let item = if let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) {
-            let (name, function, declaration) = export_function(ctx, params, generator)?;
+        let body = Operation::get_op::<GeneratorOp>(op, ctx)
+            .map(|generator| generator.body(ctx))
+            .or_else(|| Operation::get_op::<FuncOp>(op, ctx).map(|func| func.body(ctx)));
+        let item = if let Some(block) = body {
+            let (name, function, declaration) = export_function(ctx, params, op, block)?;
             ExportedItem::Body {
                 name,
                 function: Box::new(function),
@@ -235,7 +242,7 @@ pub fn export_items(
             ExportedItem::Declaration(export_declaration(ctx, params, &signature, &extra)?)
         } else {
             return input_err_noloc!(
-                "a program's module holds generators, traits, and structs alone"
+                "a program's module holds generators, concrete functions, traits, and structs alone"
             );
         };
         each(item);
@@ -263,17 +270,42 @@ fn declaration_extra(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Opti
         .cloned()
 }
 
-/// The body `generator` stands for, with its name and declaration.
+/// The body the function op `op`, whose one block is `block`, stands for,
+/// with its name and declaration. A `kgen.func`'s declaration is its
+/// `mojito_declaration` signature, and its own signature must be the one
+/// import builds from that and its entry ([`concrete_signature`]).
 fn export_function(
     ctx: &Context,
     params: &ParamContext,
-    generator: GeneratorOp,
+    op: Ptr<Operation>,
+    block: Ptr<BasicBlock>,
 ) -> Result<(String, MirFunction, Option<FunctionDeclaration>)> {
-    let op = generator.get_operation();
     let signature = Signature::of(ctx, op)?;
     let name = signature.symbol.clone();
-    let declaration = declaration_extra(ctx, op)
-        .map(|extra| export_declaration(ctx, params, &signature, &extra))
+    let concrete = Operation::is_op::<FuncOp>(op, ctx);
+    let declared = if concrete {
+        op.deref(ctx)
+            .attributes
+            .get::<TypeAttr>(&ATTR_KEY_MOJITO_DECLARATION)
+            .map(|declared| declared.get_type(ctx))
+    } else {
+        Some(signature.func_type_generator)
+    };
+    let extra = declaration_extra(ctx, op);
+    if concrete && declared.is_some() != extra.is_some() {
+        return input_err_noloc!(
+            "`kgen.func` `{name}` carries a `mojito_declaration` exactly when it carries a `mojito.fn_decl`"
+        );
+    }
+    let declaration = extra
+        .zip(declared)
+        .map(|(extra, declared)| {
+            let source = Signature {
+                func_type_generator: declared,
+                ..signature.clone()
+            };
+            export_declaration(ctx, params, &source, &extra)
+        })
         .transpose()?;
     let Some(body) = op
         .deref(ctx)
@@ -288,7 +320,6 @@ fn export_function(
         [ret] => Some(export_type(ctx, params, *ret)?),
         _ => return input_err_noloc!("generator `{name}` returns at most one value"),
     };
-    let block = generator.body(ctx);
     let mut export = BodyExport {
         ctx,
         params,
@@ -342,6 +373,19 @@ fn export_function(
     function.n_regs = mojito_mir::mir::register_bound(&function);
     if let Some(finding) = signature_findings(&name, &function, body_signature).first() {
         return input_err_noloc!("generator `{name}`: {finding}");
+    }
+    if concrete {
+        let values = body_function_type(ctx, op);
+        let rebuilt = values
+            .map(|values| {
+                concrete_signature(ctx, &name, declared, values, function.error_slot.is_some())
+            })
+            .transpose()?;
+        if rebuilt != Some(signature.func_type_generator) {
+            return input_err_noloc!(
+                "`kgen.func` `{name}`'s signature is not its declaration's at its entry"
+            );
+        }
     }
     Ok((name, function, declaration))
 }
@@ -1644,14 +1688,14 @@ fn is_stub_else(ctx: &Context, op: Ptr<Operation>) -> bool {
 
 /// The results of a generator's `functionType`.
 fn function_results(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Result<Vec<TypeHandle>> {
-    let ty = function_type(ctx, op);
+    let ty = body_function_type(ctx, op);
     let results = ty.and_then(|ty| {
         ty.deref(ctx)
             .downcast_ref::<FunctionType>()
             .map(FunctionType::res_types)
     });
     results.map_or_else(
-        || input_err_noloc!("a generator's `functionType` is a `builtin.function`"),
+        || input_err_noloc!("a function op's body type is a `builtin.function`"),
         Ok,
     )
 }

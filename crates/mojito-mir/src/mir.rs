@@ -316,7 +316,8 @@ impl ConcreteMir {
 /// It holds no variable slot and no place, each parameter is an entry
 /// register, and every
 /// access to memory is a `pop.stack_allocation`, a GEP, a `pop.load`, or
-/// a `pop.store`, as upstream's IR after `LowerLIT`. It passed
+/// a `pop.store`, as upstream's IR after `LowerLIT`. Each body counts the
+/// registers it names and no more ([`trim_registers`]). It passed
 /// [`verify::verify_lowered`]; the VM runs nothing else.
 #[derive(Debug, Clone)]
 pub struct LoweredMir(MirProgram);

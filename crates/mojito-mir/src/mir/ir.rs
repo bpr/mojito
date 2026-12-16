@@ -1351,34 +1351,15 @@ pub fn retire_unnamed_registers(function: &mut MirFunction) {
 /// instruction or terminator names at any depth, a fresh splice's
 /// register, and a key of its type or span table.
 pub fn register_bound(function: &MirFunction) -> u32 {
-    let mut body = function.body.clone();
-    let mut highest: Option<u32> = None;
-    let mut note = |reg: u32| highest = Some(highest.map_or(reg, |high| high.max(reg)));
-    for_each_register(&mut body, &mut |reg| note(reg.0));
-    function
-        .entry_regs
-        .iter()
-        .chain(function.error_slot.and_then(ErrorSlot::address).as_ref())
-        .chain(function.fresh_splices.iter().flat_map(|splice| {
-            splice
-                .register_results
-                .iter()
-                .chain(&splice.touched)
-                .chain(&splice.dropped)
-        }))
-        .for_each(|reg| note(reg.0));
-    function
-        .reg_types
-        .keys()
-        .chain(function.spans.0.keys())
-        .for_each(|reg| note(*reg));
-    highest.map_or(0, |high| high + 1)
+    bound_beside(&mut function.body.clone(), function)
 }
 
 /// Set `function`'s register count to [`register_bound`], so a finished
 /// body counts the registers it names and no more.
 pub fn trim_registers(function: &mut MirFunction) {
-    function.n_regs = register_bound(function);
+    let mut body = std::mem::take(&mut function.body);
+    function.n_regs = bound_beside(&mut body, function);
+    function.body = body;
 }
 
 /// Remove the parameter slots `retired`, none still addressed, from
@@ -1427,6 +1408,32 @@ pub fn addressed_slots(block: &MirBlock) -> BTreeSet<VarId> {
     let mut addressed = BTreeSet::new();
     collect_block_slots(block, &mut addressed);
     addressed
+}
+
+/// [`register_bound`] of `function` with `body` standing for its body,
+/// which the caller holds apart.
+fn bound_beside(body: &mut MirBlock, function: &MirFunction) -> u32 {
+    let mut highest: Option<u32> = None;
+    let mut note = |reg: u32| highest = Some(highest.map_or(reg, |high| high.max(reg)));
+    for_each_register(body, &mut |reg| note(reg.0));
+    function
+        .entry_regs
+        .iter()
+        .chain(function.error_slot.and_then(ErrorSlot::address).as_ref())
+        .chain(function.fresh_splices.iter().flat_map(|splice| {
+            splice
+                .register_results
+                .iter()
+                .chain(&splice.touched)
+                .chain(&splice.dropped)
+        }))
+        .for_each(|reg| note(reg.0));
+    function
+        .reg_types
+        .keys()
+        .chain(function.spans.0.keys())
+        .for_each(|reg| note(*reg));
+    highest.map_or(0, |high| high + 1)
 }
 
 /// The operands of the call a subscript passing `operands` to a function
