@@ -65,7 +65,12 @@ starts there, in this order:
    every `assets/ok` fixture round-trips, so step 3 may start.
 3. Declarative legality (a conversion target and an
    `unrealized_conversion_cast`) and the build-time definition generator
-   described under "Defining the dialects".
+   described under "Defining the dialects", built around a first real
+   conversion: upstream's `LowerToLLVMPipeline` from concrete `kgen.func`
+   ops to Pliron's `llvm` dialect, beside the MIR-to-LLVM lowering and
+   checked against it. Its decisions, exit criteria, and slices are in
+   [`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md), its
+   slices in the roadmap's `lowering` track.
 4. A Pliron bytecode, so packages can hold dialect IR.
 5. Moving the waist, in the stages of
    [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md),
@@ -153,8 +158,12 @@ The remaining work, in order:
    history does not cover; the case for them, a value converted in one
    per-dialect pass whose user a later pass converts, is drafted in
    `.mojito/unrealized-conversion-cast-discord.md`, with Mojito's own
-   `mojito` dialect cast as the fallback. It is held until a Mojito
-   lowering hits the case, since the per-dialect passes are not written.
+   `mojito` dialect cast as the fallback. Step 3's lowering hits the case:
+   upstream's `LowerToLLVMPipeline` splits `lower-kgen-to-llvm` from
+   `lower-pop-to-llvm` and ends with `reconcile-unrealized-casts`, so
+   Mojito carries `mojito.unrealized_conversion_cast` (R3186,
+   [`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md),
+   decision 5).
 4. **MLIR's builtin `index` type** (R3066), which the `dialect` track's
    `TyKind::Index` maps to. Not proposed upstream: a branch adding
    `IndexType` (`builtin.index`) beside the other fieldless builtin types

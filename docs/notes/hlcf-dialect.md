@@ -48,7 +48,8 @@ migration stage lands (step 5 of `docs/pliron-future.md`).
    - Optional: the root reaches it only through the `pliron-dialect`
      feature, so `tests/backend_isolation_test.rs` keeps `pliron` out of the
      default graph.
-   - `mojito-pliron` may depend on it later; nothing here plans that.
+   - `mojito-pliron` comes to depend on it in step 3
+     ([`dialect-lowering.md`](dialect-lowering.md), decision 1).
 2. **The shadow point is `CompiledProgram::elaborated_mir()`.**
    - That is generic, structured, drop-elaborated MIR after `lower-lit` and
      the pre-elaboration pipeline: where upstream holds `hlcf`/`kgen`/`lit`/

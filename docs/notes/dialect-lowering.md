@@ -1,0 +1,153 @@
+# Lowering the dialects to LLVM through Pliron conversions (step 3)
+
+Step 3 of [`docs/pliron-future.md`](../pliron-future.md) is declarative
+legality, `unrealized_conversion_cast`, and the decision on a definition
+generator. Neither legality nor the cast has anything to act on until
+something converts one dialect into another, so this step is built around
+a first real conversion: upstream's `LowerToLLVMPipeline`, run as Pliron
+dialect conversions from the concrete program, as `kgen.func` ops, to
+Pliron's `llvm` dialect. This note holds the decisions, the exit criteria,
+and the slices. The roadmap's `lowering` track schedules the slices.
+
+## Why this conversion first
+
+- **It is upstream's.** After `ElaborateGenerators` every body is a
+  concrete `kgen.func` holding `kgen`, `pop`, and `hlcf` ops.
+  `Mojo/lib/Compiler/ObjectCompiler/KGENToLLVMPipeline.cpp` then runs, in
+  order:
+  1. `lower-kgen-to-llvm`: `kgen.func` to `llvm.func`, `kgen` types to
+     LLVM types, exported functions to external linkage with C wrappers;
+  2. `legalize-pop-operations`: `pop` ops LLVM cannot run on their type
+     are rewritten through a type it can;
+  3. `lower-global-pop-to-llvm`;
+  4. `lower-pop-to-llvm`;
+  5. `lower-control-flow`: structured `hlcf` ops to LLVM CFGs, after
+     `kgen.func` is an `llvm.func`;
+  6. `reconcile-unrealized-casts`.
+
+  Its legality is explicit: a `kgen.func` or `pop` op left behind is
+  "failed to legalize operation ... that was explicitly marked illegal"
+  (`Mojo/proposals/fixing-simple-literals.md`).
+- **It has an oracle.** `crates/mojito-pliron/src/lower` already lowers
+  concrete MIR to Pliron's `llvm` dialect, and the parity manifest
+  (`conformance/pliron-parity.tsv`) pins each fixture's native run against
+  the VM. A program lowered through the dialects must run the same.
+- **It is where the cast is real.** Between `lower-kgen-to-llvm` and
+  `lower-pop-to-llvm` a body's block arguments are LLVM types while its
+  `pop` ops still take `!pop.scalar` operands. Upstream bridges them with
+  `unrealized_conversion_cast` and removes the casts in step 6.
+- **`LowerLIT` comes later.** It is upstream's first conversion, but the
+  dialects begin after Mojito's `lower-lit` (step 2's shadow point is
+  `elaborated_mir`). Converting `lit` needs a shadow of the drop-elaborated
+  program, whose places, slots, and ownership markers no op holds yet. It
+  belongs to step 5, with the passes above the elaborator.
+
+## Where this stands against the architecture
+
+The lowering through the dialects is a second path beside
+`crates/mojito-pliron/src/lower`, chosen by an option and checked against
+it. It is still step 2's migration bridge, not a new waist: MIR stays the
+handoff, the VM stays the oracle, and the MIR-to-LLVM lowering stays the
+production path. Retiring that lowering is step 5's decision.
+
+## Decisions
+
+1. **`mojito-pliron` depends on `mojito-dialect`.**
+   - The conversions produce `pliron-llvm` ops, which only `mojito-pliron`
+     may build, and they read the dialects' ops, so the edge runs from the
+     backend to the dialect crate. `mojito-dialect` sits above
+     `mojito-pliron` in the crate order, so the edge keeps the DAG.
+   - The owner approved the edge on 2026-12-16, as `AGENTS.md` requires
+     of a new one.
+   - It is optional, behind a `mojito-pliron` feature the root's
+     `pliron-dialect` and `backend-pliron` features enable together, so
+     neither the default build nor a backend-only build changes.
+   - `mojito-dialect` stays LLVM-free: the cast and its reconciliation live
+     there, every conversion to `llvm` lives in `mojito-pliron`.
+2. **The concrete program crosses as `kgen.func` ops.**
+   - The input is the MIR `mojito_pliron::compile` lowers: `concrete_mir`
+     after its `lower_memory`.
+   - A concrete body is upstream's `kgen.func` op, not a `kgen.generator`
+     with no parameters, so "no generators after elaboration" is a legality
+     rule like upstream's.
+   - The concrete import is checked by round trip, as step 2's is.
+3. **Passes and pass names follow upstream's pipeline**, one Pliron
+   `DialectConversion` per upstream pass, in upstream's order. A pass
+   Mojito does not need yet (`legalize-pop-operations`, say) is left out
+   until a fixture needs it, and the note says so.
+4. **Types lower by the native ABI.** `lower-kgen-to-llvm` reuses the
+   layout `crates/mojito-pliron/src/lower/types.rs` and `abi.rs` compute
+   from `mojito-native-core`, so both paths give every function the same
+   signature and every value the same layout (`docs/native-abi.md`).
+5. **The cast is a `mojito` gap until Pliron has one.**
+   - `mojito.unrealized_conversion_cast` and a `reconcile-unrealized-casts`
+     pass, shaped like MLIR's. Pliron's driver converts definitions before
+     uses and records each value's type history (`OperandsInfo`). That is
+     enough inside one conversion, but not across upstream's separate
+     passes.
+   - This is the real lowering the held proposal in `docs/pliron-future.md`
+     item 3 waited for.
+6. **Legality is checked after the pipeline.**
+   - Only `llvm` and `builtin` ops, types, and attributes may remain. A
+     Mojito walker does it until a Pliron release carries
+     `check_dialect_legality` (pliron#337).
+   - Each pass's illegal ops are named, so a refusal says which op no pass
+     converted, as upstream's does.
+7. **A program takes the dialect path whole or not at all.** A program
+   with an op no conversion handles yet is refused by name, and the
+   differential sweep lists it under the entry that owns that op. No
+   function mixes the two lowerings.
+
+## Exit criteria
+
+Step 3 is done, and step 4 may start once Pliron's bytecode question is
+settled, when:
+
+1. every `assets/ok` fixture with a parity row lowers through the dialect
+   pipeline with no named refusal and passes the legality check;
+2. each one's native run through the dialect path matches its parity row;
+3. lowering through the dialects stays below 1.20 time and 1.30 peak
+   memory of the MIR-to-LLVM lowering, on the focused lane and on the
+   corpus aggregate;
+4. the default build is unchanged;
+5. the definition-generator decision is recorded below.
+
+## Slices
+
+Each slice is one roadmap entry in the `lowering` track, chained by
+Depends.
+
+| Slice | Entry | Content |
+|---|---|---|
+| Concrete shadow | R3184 | The `kgen.func` op; `concrete_mir` crosses and round-trips; a census of the concrete forms import refuses, filed one entry per cause. |
+| Concrete corpus sweep | R3185 | The heavy-lane sweep and ratchet for the concrete round trip. |
+| Cast | R3186 | `mojito.unrealized_conversion_cast` and `reconcile-unrealized-casts`. |
+| Scaffold | R3187 | The crate edge and feature; the pass pipeline; `lower-kgen-to-llvm` for functions, signatures, and returns; the legality walker. |
+| Calls | R3188 | `kgen.call` and `kgen.call_indirect` in `lower-kgen-to-llvm`. |
+| Differential path | R3189 | The option that lowers through the dialects, its CLI flag, and the heavy-lane sweep against the parity manifest. |
+| Control flow | R3190 | `lower-control-flow`: the `hlcf` region ops and `lit.try` to LLVM CFGs. |
+| Scalars | R3191 | `lower-pop-to-llvm` for the `pop` lane, compare, select, cast, and string ops, and the `index` ops. |
+| Constants | R3192 | `kgen.param_constant` and its kin, and `lower-global-pop-to-llvm` for global data. |
+| Memory and aggregates | R3193 | The `pop` and `kgen` memory ops, `kgen.struct` ops, and `pop.array` ops. |
+| SIMD | R3194 | The `pop.simd` ops. |
+| Foreign | R3195 | Atomics, fences, `pop.external_call`, and `pop.call_llvm_intrinsic`. |
+| Debug info | R3196 | Locations and subprograms through the dialect path as the MIR path emits them. |
+| Measurement | R3197 | Exit criterion 3. |
+| Definition generator | R3198 | Measure how uniform the hand-written definitions are; decide. |
+| Upstream legality | R3199 | Replace the walker with `check_dialect_legality` once a release carries it. |
+
+## Definition generator
+
+Not yet measured (R3198).
+
+## Verification per slice
+
+- `cargo build`, `cargo build --features pliron-dialect`, and
+  `cargo build --features backend-pliron,pliron-dialect` (through
+  `scripts/llvm-prefix`).
+- The AGENTS.md Clippy command.
+- The slice's named tests, the isolation test
+  (`cargo nextest run --test backend_isolation_test`), and `cargo run`
+  with the dialect-path flag on the fixtures the slice converts, once
+  R3189 has landed.
+- The heavy sweeps and the full suites are the nightly gate's.
