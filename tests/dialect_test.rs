@@ -53,6 +53,18 @@ fn a_concrete_index_bitcast_round_trips() {
     concrete_round_trip_path("assets/ok/comptime_hash.mojo").unwrap();
 }
 
+/// A concrete body addresses a `ParameterList`'s elements and a static
+/// tuple through upstream's `pop.global_constant`.
+#[test]
+fn a_concrete_global_constant_round_trips() {
+    for path in [
+        "assets/ok/static_tuple.mojo",
+        "assets/ok/global_constant_variadic_to_array.mojo",
+    ] {
+        concrete_round_trip_path(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+}
+
 #[test]
 fn the_empty_program_round_trips() {
     let trip = round_trip_path("benchmarks/compile/empty.mojo").unwrap();

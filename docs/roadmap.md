@@ -1148,27 +1148,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3200 The dialects have no `pop.global_constant`, so a concrete
-  body's static constant address does not cross**
-
-  Concrete MIR addresses a `ParameterList`'s elements with upstream's
-  `pop.global_constant` (the bundled `global_constant`'s body over a
-  `#pop.variadic_to_array`), and the concrete import refuses it as
-  `` `pop.global_constant` has no dialect op in a concrete body ``.
-  - Upstream's op is `POP_GlobalConstantOp` (`POPOps.td:1966`): no
-    operands, a `value` attribute, and a `!kgen.pointer` result.
-  - Add `pop.global_constant` with its attribute, an inventory row, and
-    malformed-op tests, and register `global_constant` in
-    `inventory::instruction_family`.
-  - Probe: 22 fixtures (`dialect_census --concrete`, 2026-12-16).
-    `assets/ok/static_tuple.mojo` and
-    `assets/ok/global_constant_variadic_to_array.mojo` round-trip with
-    `round_trip_concrete`.
-  - Sweep: 22 `NOT_CONCRETE_ROUND_TRIPPED` rows of
-    `tests/heavy/round_trip.rs` name this entry. Delete them and
-    bump `CONCRETE_ROUND_TRIPS` when they round-trip.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 - [ ] **R3201 The dialects have no `pop` variant ops, so a concrete body's
   lowered `Variant` accesses do not cross**
 

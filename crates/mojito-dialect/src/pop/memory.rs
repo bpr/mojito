@@ -2,7 +2,8 @@
 //!
 //! They are `pop.stack_allocation`, its lifetime markers
 //! `pop.stack_alloc.lifetime.start` and `.end`, `pop.load`, `pop.store`,
-//! `pop.array.gep`, and `pop.pointer.bitcast`, spelled
+//! `pop.array.gep`, `pop.pointer.bitcast`, and `pop.global_constant`,
+//! spelled
 //! `pop.stack_alloc_lifetime_start`, `pop.stack_alloc_lifetime_end`,
 //! `pop.array_gep`, and `pop.pointer_bitcast` as Pliron's op names are
 //! identifiers.
@@ -44,8 +45,11 @@ use super::atomic::{is_atomic_access, verify_access_ordering};
 use super::types::ArrayType;
 use crate::effects::{MemoryEffectsInterface, core_effects, side_effects};
 use crate::hlcf::ops::new_op;
+use crate::kgen::conformance::ATTR_KEY_VALUE;
+use crate::kgen::constant::{Constant, constant_of, set_constant};
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefType, StructType};
+use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
 use crate::types::{PayloadTyArg, export_type, import_type, read};
 
 pliron::dict_key!(
@@ -453,6 +457,93 @@ impl Verify for PointerBitcastOp {
                 "`pop.pointer_bitcast` from {} to {} changes the origin's mutability",
                 input.disp(ctx),
                 output.disp(ctx)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `pop.global_constant`: the `!kgen.pointer` to a read-only,
+/// program-wide copy of its typed `value`, which is the result's element,
+/// as upstream's `PointerElementType<"result", "value">` requires. Its
+/// `value` is a constant op's ([`Constant`]), the `mojito.const_form` gap
+/// included. MIR keeps no `alignment`, upstream's optional attribute.
+#[pliron_op(
+    name = "pop.global_constant",
+    format,
+    interfaces = [
+        NRegionsInterface<0>,
+        NOpdsInterface<0>,
+        NResultsInterface<1>,
+        OneResultInterface
+    ]
+)]
+pub struct GlobalConstantOp;
+
+impl GlobalConstantOp {
+    /// The address of `constant`, typed `result`.
+    pub fn new(ctx: &mut Context, constant: Constant, result: TypeHandle) -> Self {
+        let op: Self = new_op(ctx, vec![result], Vec::new(), 0);
+        set_constant(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_VALUE,
+            &ATTR_KEY_MOJITO_CONST_FORM,
+            constant,
+        );
+        op
+    }
+
+    /// The value and its form gap; `None` without a value.
+    pub fn constant(&self, ctx: &Context) -> Option<Constant> {
+        constant_of(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_VALUE,
+            &ATTR_KEY_MOJITO_CONST_FORM,
+        )
+    }
+}
+
+#[op_interface_impl]
+impl MemoryEffectsInterface for GlobalConstantOp {
+    fn core_mnemonic(&self) -> &'static str {
+        "pop.global_constant"
+    }
+}
+
+/// Upstream's op is `Pure`.
+#[op_interface_impl]
+impl SideEffects for GlobalConstantOp {
+    fn has_side_effects(&self, _ctx: &Context) -> bool {
+        side_effects(self.effects())
+    }
+}
+
+/// C1 to C3.
+impl Verify for GlobalConstantOp {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let Some(constant) = self.constant(ctx) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.global_constant` requires a `kgen.param_expr` or `interp.uninitmem` value"
+            );
+        };
+        let result = self.result_type(ctx);
+        let Some(pointer) = read::<PointerType>(ctx, result) else {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.global_constant` yields a `!kgen.pointer`, not {}",
+                result.disp(ctx)
+            );
+        };
+        let value = constant.value.ty(ctx);
+        if value != pointer.element {
+            return verify_err!(
+                self.loc(ctx),
+                "`pop.global_constant`'s value is a {}, not the element type {}",
+                value.disp(ctx),
+                pointer.element.disp(ctx)
             );
         }
         Ok(())

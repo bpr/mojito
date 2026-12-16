@@ -10,21 +10,25 @@ use pliron::r#type::Typed;
 
 use mojito_ast::ast::Dtype;
 use mojito_mir::mir::core::Effects;
-use mojito_mir::mir::{MirInstr, MirProgram, MirTerm, Reg};
+use mojito_mir::mir::{Const, MirInstr, MirProgram, MirTerm, Reg};
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{
     AddressSpaceSlot, ArraySize, FieldIndex, Ty, TyKind, kgen_simd_ty, storage_ty,
 };
 
 use super::{
-    ATTR_KEY_COUNT, ATTR_KEY_MARKED_LIFETIMES, ArrayGepOp, LoadOp, PointerBitcastOp,
-    StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp, index_attr,
+    ATTR_KEY_COUNT, ATTR_KEY_MARKED_LIFETIMES, ArrayGepOp, GlobalConstantOp, LoadOp,
+    PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp,
+    StoreOp, index_attr,
 };
 use crate::effects::MemoryEffectsInterface;
 use crate::kgen::call::tests::{body, crosses, first, invalid, module, program};
+use crate::kgen::conformance::ATTR_KEY_VALUE;
+use crate::kgen::constant::{ConstantAttr, import_constant};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::lit::pointer::RefToPointerOp;
 use crate::mojito::memory::PointerConvertOp;
+use crate::types::import_type;
 
 fn space() -> AddressSpaceSlot {
     AddressSpaceSlot::Known(0)
@@ -102,6 +106,13 @@ fn convert(dest: u32, value: u32) -> MirInstr {
     }
 }
 
+fn global(dest: u32) -> MirInstr {
+    MirInstr::GlobalConstant {
+        dest: Reg(dest),
+        value: Const::Int(7),
+    }
+}
+
 fn bitcast(dest: u32, value: u32) -> MirInstr {
     MirInstr::PointerBitcast {
         dest: Reg(dest),
@@ -133,8 +144,8 @@ fn memory(defined: &[(u32, Ty)], instrs: Vec<MirInstr>) -> MirProgram {
 
 /// Every memory form: a named allocation whose value's lifetime starts,
 /// is stored and loaded, and ends with another's, a field and an element
-/// addressed, a bitcast of each kind, a conversion of each kind, and
-/// loads through a reference and a `Pointer`.
+/// addressed, a bitcast of each kind, a conversion of each kind, loads
+/// through a reference and a `Pointer`, and a global constant's address.
 fn every_form() -> MirProgram {
     let immutable = Mutability::Immutable;
     memory(
@@ -153,6 +164,7 @@ fn every_form() -> MirProgram {
             (14, Ty::int()),
             (15, Ty::int()),
             (16, address(Ty::int())),
+            (17, address(Ty::int())),
         ],
         vec![
             allocation(3, true),
@@ -179,6 +191,7 @@ fn every_form() -> MirProgram {
             load(14, 2),
             load(15, 12),
             convert(16, 12),
+            global(17),
         ],
     )
 }
@@ -266,6 +279,7 @@ fn each_op_declares_its_core_rows_effects() {
         (first::<PointerBitcastOp>(&ctx, root), Effects::PURE, false),
         (first::<RefToPointerOp>(&ctx, root), Effects::PURE, false),
         (first::<PointerConvertOp>(&ctx, root), Effects::PURE, false),
+        (first::<GlobalConstantOp>(&ctx, root), Effects::PURE, false),
     ];
     for (op, declared, side) in expected {
         assert_eq!(effects(op.unwrap()), (declared, side));
@@ -312,6 +326,45 @@ fn a_named_allocation_is_located_at_its_name() {
         .and_then(|gep| gep.deref(&ctx).get_operand(0).defining_op())
         .expect("the unnamed allocation");
     assert_eq!(named(unnamed), None);
+}
+
+/// C1.
+#[test]
+fn a_global_constant_without_its_value_is_refused() {
+    let (ctx, module) = edited::<GlobalConstantOp>(&every_form(), |ctx, op| {
+        op.deref_mut(ctx).attributes.0.remove(&ATTR_KEY_VALUE);
+    });
+    invalid(&ctx, module, "`pop.global_constant` requires a");
+}
+
+/// C2.
+#[test]
+fn a_global_constant_yielding_no_pointer_is_refused() {
+    let program = memory(&[(3, Ty::int())], vec![global(3)]);
+    let (ctx, module) = module(&program);
+    invalid(
+        &ctx,
+        module,
+        "`pop.global_constant` yields a `!kgen.pointer`",
+    );
+}
+
+/// C3: upstream's `PointerElementType<"result", "value">`.
+#[test]
+fn a_global_constant_of_another_type_is_refused() {
+    let (ctx, module) = edited::<GlobalConstantOp>(&every_form(), |ctx, op| {
+        let bool_ty = import_type(ctx, &Ty::bool()).unwrap();
+        let ConstantAttr::Param(value) = import_constant(ctx, &Const::Bool(true), bool_ty)
+            .unwrap()
+            .value
+        else {
+            unreachable!("a closed constant is a parameter attribute")
+        };
+        op.deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_VALUE.clone(), value);
+    });
+    invalid(&ctx, module, "`pop.global_constant`'s value is a");
 }
 
 /// M1: upstream's `verifyLifetimeMarker`.

@@ -179,8 +179,8 @@ use crate::pop::atomic::{
 };
 use crate::pop::call::{CallLlvmIntrinsicOp, ExternalCallOp};
 use crate::pop::memory::{
-    ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
-    StackAllocationOp, StoreOp,
+    ArrayGepOp, GlobalConstantOp, LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp,
+    StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
@@ -880,7 +880,8 @@ fn import_instruction(
         | MirInstr::StructGep { .. }
         | MirInstr::ArrayGep { .. }
         | MirInstr::PointerBitcast { .. }
-        | MirInstr::PointerConvert { .. } => {
+        | MirInstr::PointerConvert { .. }
+        | MirInstr::GlobalConstant { .. } => {
             return import_memory_instruction(ctx, body, instruction);
         }
         MirInstr::MakeStruct { .. }
@@ -1651,7 +1652,8 @@ const fn infix_predicate(op: InfixOp) -> Option<CmpPredicate> {
 /// The op standing for the memory-family `instruction`, its result typed
 /// by its register. A `pointer.convert` from a reference to the
 /// `!kgen.pointer` it is is `lit.ref_to_pointer`, and any other the
-/// `mojito.pointer_convert` gap.
+/// `mojito.pointer_convert` gap; a `pop.global_constant`'s value is typed
+/// as its result's element.
 fn import_memory_instruction(
     ctx: &mut Context,
     body: &mut BodyImport<'_, '_>,
@@ -1692,6 +1694,16 @@ fn import_memory_instruction(
             let ty = typed(ctx, dest)?;
             let address = body.operand(*pointer)?;
             (LoadOp::new(ctx, address, ty).get_operation(), dest)
+        }
+        // The value is typed as the element its result addresses.
+        MirInstr::GlobalConstant { dest, value } => {
+            let ty = typed(ctx, dest)?;
+            let element = read::<PointerType>(ctx, ty).map_or(ty, |pointer| pointer.element);
+            let constant = import_constant(ctx, value, element)?;
+            (
+                GlobalConstantOp::new(ctx, constant, ty).get_operation(),
+                dest,
+            )
         }
         MirInstr::PopStore { value, pointer } => {
             let value = body.operand(*value)?;

@@ -36,46 +36,24 @@ const ROUND_TRIPS: usize = 2089;
 /// The `assets/ok` fixtures whose lowered concrete program round-trips:
 /// the folder less [`NOT_CONCRETE_ROUND_TRIPPED`]. A new fixture bumps it,
 /// or lists itself there with its owner.
-const CONCRETE_ROUND_TRIPS: usize = 2042;
+const CONCRETE_ROUND_TRIPS: usize = 2064;
 
 /// The `assets/ok` fixtures whose lowered concrete program does not
 /// round-trip, or that do not elaborate, by file stem, each with the open
 /// roadmap entry that owns its cause, as [`NOT_ROUND_TRIPPED`] lists them.
 const NOT_CONCRETE_ROUND_TRIPPED: &[(&str, &str)] = &[
-    ("always_inline_nodebug_binders", "R3200"),
-    ("always_inline_nodebug_generic_calls", "R3200"),
-    ("callable_pack_cases", "R3200"),
-    ("callable_param_specialized_function", "R3200"),
     ("container_hashable", "R3202"),
-    ("global_constant_variadic_to_array", "R3200"),
     ("implicit_conversion_own_parameters", "R3201"),
-    ("initializer_list_symbolic_type", "R3200"),
     ("initializer_value", "R3180"),
     ("io_error_kind", "R3202"),
     ("iterator_bounds", "R3204"),
-    ("kgen_string_runtime", "R3200"),
     ("list_from_iterable", "R3204"),
     ("match_sequence_star_sequence_pattern", "R3094"),
-    ("method_overload_parameter_pack", "R3200"),
-    ("nested_callable_symbol_enclosing_binders", "R3200"),
     ("os_path_functions", "R3094"),
-    ("parameter_list_of_alias", "R3200"),
-    ("parameter_list_raw_parameter", "R3200"),
-    ("parameter_list_raw_values", "R3200"),
     ("pin_window_library_members", "R3201"),
     ("span_mutable_converts_to_immutable_view", "R3205"),
-    ("static_tuple", "R3200"),
     ("string_format_declared", "R2895"),
     ("string_literal_construction_copy", "R2895"),
-    ("struct_value_pack_method_read", "R3200"),
-    ("typed_raise_converts_to_context_error", "R3200"),
-    ("value_pack_bracket_spread", "R3200"),
-    ("value_pack_callable_before_parameter", "R3200"),
-    ("value_pack_parameter_list_members", "R3200"),
-    ("value_pack_parameter_list_writable", "R3200"),
-    ("value_pack_runtime_read", "R3200"),
-    ("value_pack_template_served", "R3200"),
-    ("value_pack_typed_by_type_param", "R3200"),
     ("variadic_pack_forwarding_generic_def", "R3201"),
     ("variadic_struct_over_variant_method", "R3201"),
     ("variant_deinit_with_linear_payload", "R3202"),

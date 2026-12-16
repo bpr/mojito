@@ -135,8 +135,8 @@ use crate::pop::atomic::{
 };
 use crate::pop::call::{CallLlvmIntrinsicOp, ExternalCallOp};
 use crate::pop::memory::{
-    ArrayGepOp, LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
-    StackAllocationOp, StoreOp,
+    ArrayGepOp, GlobalConstantOp, LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp,
+    StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
@@ -882,6 +882,7 @@ impl BodyExport<'_> {
             }));
         }
         let memory = Operation::is_op::<StackAllocationOp>(op, ctx)
+            || Operation::is_op::<GlobalConstantOp>(op, ctx)
             || Operation::is_op::<LoadOp>(op, ctx)
             || Operation::is_op::<StructGepOp>(op, ctx)
             || Operation::is_op::<ArrayGepOp>(op, ctx)
@@ -909,6 +910,16 @@ impl BodyExport<'_> {
                     Location::Named { name, .. } => Some(name.clone()),
                     _ => None,
                 },
+            }
+        } else if let Some(global) = Operation::get_op::<GlobalConstantOp>(op, ctx) {
+            let (Some(k), []) = (global.constant(ctx), operands.as_slice()) else {
+                return input_err_noloc!(
+                    "a `pop.global_constant` carries its value and takes no operand"
+                );
+            };
+            MirInstr::GlobalConstant {
+                dest,
+                value: export_constant(ctx, self.params, &k)?,
             }
         } else if Operation::is_op::<LoadOp>(op, ctx) {
             MirInstr::PopLoad {

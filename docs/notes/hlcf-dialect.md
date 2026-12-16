@@ -355,7 +355,7 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
   `loans.establish`, `ownership.mark_destroyed`,
   `ownership.mark_initialized`, `place.load`,
   `place.move`, `place.store`, `place.store_ref`, `pointer.take`,
-  `pop.global_constant`, `pop.variant.bitcast`, `pop.variant.discr_gep`,
+  `pop.variant.bitcast`, `pop.variant.discr_gep`,
   `ref.make`, `ref.read`, `ref.write`, `scalar.cast`, `tuple.make`,
   `unsupported`, `var.declare`, `var.store`, `var.use`, and the six
   `variant.*` ops.
@@ -1642,6 +1642,7 @@ identifier, so an upstream mnemonic's inner `.` is `_`.
 | `kgen.struct_gep` | `KGEN_StructGEPOp` | `kgen.struct.gep` | `index`: an integer, or a `kgen.param_expr` a template's instance closes |
 | `pop.array_gep` | `POP_ArrayGEPOp` | `array.gep` | — |
 | `pop.pointer_bitcast` | `POP_PointerBitcastOp` | `pointer.bitcast` | — |
+| `pop.global_constant` | `POP_GlobalConstantOp` | `pop.global_constant` | `value`: a constant op's typed attribute at the result's element, its `Const` form in the `mojito.const_form` gap; no `alignment`, which MIR never sets (R3200) |
 | `lit.ref_to_pointer` | `LIT_RefToPointerOp` | `pointer.convert` from a `!lit.ref` to the `!kgen.pointer` it is | — |
 | `mojito.pointer_convert` | none: upstream's `Pointer` is a one-field struct, and `LowerLIT` makes a reference its pointer | every other `pointer.convert` | — |
 
@@ -1691,6 +1692,9 @@ has a malformed-op test in `pop/memory/tests.rs`:
 | G3 | `pop.array_gep` | the result is a `!kgen.pointer` to the array's element |
 | B1 | `pop.pointer_bitcast` | both types are `!kgen.pointer`s, or both `Pointer`s |
 | B2 | `pop.pointer_bitcast` | a `Pointer` keeps its origin's mutability |
+| C1 | `pop.global_constant` | the op carries its `value` |
+| C2 | `pop.global_constant` | the result is a `!kgen.pointer` |
+| C3 | `pop.global_constant` | the `value` is typed as the result's element (upstream's `PointerElementType`) |
 | T1 | `kgen.struct_gep` | the operand is a `!kgen.pointer` |
 | T2 | `kgen.struct_gep` | the result is a `!kgen.pointer` |
 | T3 | `kgen.struct_gep` | the op carries its `index` |

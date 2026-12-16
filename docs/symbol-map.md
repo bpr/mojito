@@ -2840,10 +2840,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   keeps beyond upstream's slots.
   A body's memory ops are `pop::memory::{StackAllocationOp,
   StackAllocLifetimeStartOp, StackAllocLifetimeEndOp, LoadOp, StoreOp,
-  ArrayGepOp, PointerBitcastOp}` (`pop.stack_allocation`, whose variable
-  name rides a `Location::Named`, `pop.stack_alloc_lifetime_start`,
-  `pop.stack_alloc_lifetime_end`, `pop.load`, `pop.store`,
-  `pop.array_gep`, `pop.pointer_bitcast`, with the address helpers
+  ArrayGepOp, PointerBitcastOp, GlobalConstantOp}` (`pop.stack_allocation`,
+  whose variable name rides a `Location::Named`,
+  `pop.stack_alloc_lifetime_start`, `pop.stack_alloc_lifetime_end`,
+  `pop.load`, `pop.store`, `pop.array_gep`, `pop.pointer_bitcast`,
+  `pop.global_constant`, its `value` a `kgen::constant::Constant` at the
+  result's element, with the address helpers
   `address_element`, `pointer_struct`, and `accessible_as`),
   `kgen::memory::{StructGepOp, GepIndex}` (`kgen.struct_gep`, its index
   known or a `kgen.param_expr`), `lit::pointer::{RefToPointerOp,

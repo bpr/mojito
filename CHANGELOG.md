@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The dialects had no `pop.global_constant`, so a concrete body that
+  addresses a static constant (`ParameterList.get_span`'s
+  `#pop.variadic_to_array`, a static tuple) did not cross. It is now
+  upstream's `pop.global_constant`, its `value` typed as its result's
+  element, and the 22 fixtures that hold one round-trip concrete
+  (R3200).
+
 - `ParameterList.get_span` addressed its elements through a
   compiler-private stand-in, `__param_list_address[values]()`
   (`param_list.address`). It is now upstream's body: the list's

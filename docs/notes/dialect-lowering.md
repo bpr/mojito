@@ -87,6 +87,8 @@ production path. Retiring that lowering is step 5's decision.
    - Landed 2026-12-16 (R3184): `dialect_census --concrete` round-trips
      2,052 of the 2,098 inputs. The rest are 4 programs that do not
      elaborate and the causes R3200, R3201, R3202, R2895, and R3094 own.
+   - R3200 (landed 2026-12-16) registers `pop.global_constant`, and its
+     22 fixtures now round-trip: 2,074 of the 2,098 inputs.
 3. **Passes and pass names follow upstream's pipeline**, one Pliron
    `DialectConversion` per upstream pass, in upstream's order. A pass
    Mojito does not need yet (`legalize-pop-operations`, say) is left out

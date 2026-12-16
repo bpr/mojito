@@ -416,6 +416,16 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         ],
     },
     DialectOp {
+        name: "pop.global_constant",
+        form: "`pop.global_constant`",
+        entry: "R3200",
+        malformed_tests: &[
+            "pop::memory::tests::a_global_constant_without_its_value_is_refused",
+            "pop::memory::tests::a_global_constant_yielding_no_pointer_is_refused",
+            "pop::memory::tests::a_global_constant_of_another_type_is_refused",
+        ],
+    },
+    DialectOp {
         name: "lit.ref_to_pointer",
         form: "`pointer.convert` from a reference to its pointer",
         entry: "R3054",
@@ -1050,6 +1060,7 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::ArrayGep { .. }
         | MirInstr::PointerBitcast { .. }
         | MirInstr::PointerConvert { .. }
+        | MirInstr::GlobalConstant { .. }
         | MirInstr::MakeStruct { .. }
         | MirInstr::StructExtract { .. }
         | MirInstr::GetField { .. }
@@ -1100,7 +1111,6 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::MakeTuple { .. }
         | MirInstr::MakeRefPack { .. }
         | MirInstr::ConcatRefPack { .. }
-        | MirInstr::GlobalConstant { .. }
         | MirInstr::VariantBitcast { .. }
         | MirInstr::VariantDiscrGep { .. }
         | MirInstr::MakeVariant { .. }
