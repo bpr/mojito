@@ -243,10 +243,24 @@ pub fn parameter_bindings(
     function: &MirFunction,
     declarations: &MirDeclarations,
 ) -> Vec<ParameterBinding> {
-    let signature = declarations.signature(name);
-    let by_address = address_parameters(function, signature, declarations);
+    parameter_bindings_of(
+        declarations.signature(name),
+        &body_slot_tys(function, declarations.signature(name)),
+        declarations,
+    )
+}
+
+/// How a call binds each parameter slot of a function of `signature`
+/// whose slots `slot_tys` types, as [`parameter_bindings`] gives it.
+#[must_use]
+pub fn parameter_bindings_of(
+    signature: Signature,
+    slot_tys: &[Option<Ty>],
+    declarations: &MirDeclarations,
+) -> Vec<ParameterBinding> {
+    let by_address = address_parameters_of(signature, slot_tys, declarations);
     let result = signature.result_slot();
-    (0..function.n_params)
+    (0..slot_tys.len())
         .map(|slot| {
             if Some(slot) == result {
                 ParameterBinding::Out
@@ -276,12 +290,25 @@ pub fn address_parameters(
     signature: Signature,
     declarations: &MirDeclarations,
 ) -> Vec<bool> {
-    (0..function.n_params)
-        .map(|parameter| {
-            let Some(ty) = signature.param_ty(parameter, function) else {
+    address_parameters_of(signature, &body_slot_tys(function, signature), declarations)
+}
+
+/// Whether each parameter slot of a function of `signature` whose slots
+/// `slot_tys` types holds its caller's address, as [`address_parameters`]
+/// gives it. A slot typed by nothing does not.
+#[must_use]
+pub fn address_parameters_of(
+    signature: Signature,
+    slot_tys: &[Option<Ty>],
+    declarations: &MirDeclarations,
+) -> Vec<bool> {
+    slot_tys
+        .iter()
+        .enumerate()
+        .map(|(parameter, ty)| {
+            let Some(ty) = ty else {
                 return false;
             };
-            let ty = &ty;
             let reference = signature.is_ref(parameter);
             let owned = signature.is_owned(parameter);
             let convention = Some(if owned {
@@ -2456,6 +2483,14 @@ fn reference_depth(ty: &Ty) -> usize {
         current = &reference.referent;
     }
     depth
+}
+
+/// The type of each of `function`'s parameter slots, as `signature`
+/// gives it ([`Signature::param_ty`]).
+fn body_slot_tys(function: &MirFunction, signature: Signature) -> Vec<Option<Ty>> {
+    (0..function.n_params)
+        .map(|slot| signature.param_ty(slot, function))
+        .collect()
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ use super::DebugInfo;
 
 /// The conversion's debug data options at `level`: none, or the line
 /// tables of a DWARF 5 compile unit, the pinned toolchain's default.
-pub(crate) fn debug_options(level: DebugInfo) -> Option<DebugInfoOptions<'static>> {
+pub fn debug_options(level: DebugInfo) -> Option<DebugInfoOptions<'static>> {
     match level {
         DebugInfo::None => None,
         DebugInfo::Lines => Some(DebugInfoOptions {
@@ -31,7 +31,7 @@ pub(crate) fn debug_options(level: DebugInfo) -> Option<DebugInfoOptions<'static
             optimized: false,
             directory: String::new(),
             dwarf_version: 5,
-            source_text: Default::default(),
+            source_text: pliron::utils::table::HMap::default(),
         }),
     }
 }
@@ -41,7 +41,7 @@ pub(crate) fn debug_options(level: DebugInfo) -> Option<DebugInfoOptions<'static
 /// stay byte-identical across build directories (the reproducibility
 /// contract), and an absolute path baked into DWARF would break that.
 /// Debuggers resolve the file through their source search paths instead.
-pub(crate) fn dwarf_file_label(label: &str) -> &str {
+pub fn dwarf_file_label(label: &str) -> &str {
     let path = Path::new(label);
     if !path.is_absolute() {
         return label;

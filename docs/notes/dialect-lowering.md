@@ -103,10 +103,35 @@ production path. Retiring that lowering is step 5's decision.
    `DialectConversion` per upstream pass, in upstream's order. A pass
    Mojito does not need yet (`legalize-pop-operations`, say) is left out
    until a fixture needs it, and the note says so.
+   - After R3187 the pipeline runs `lower-kgen-to-llvm` and
+     `reconcile-unrealized-casts`. `legalize-pop-operations` (R3191,
+     R3194), `lower-global-pop-to-llvm` (R3192), `lower-pop-to-llvm`
+     (R3191), and `lower-control-flow` (R3190) are left out, and the module
+     doc of `kgen_to_llvm.rs` names the entry that adds each.
 4. **Types lower by the native ABI.** `lower-kgen-to-llvm` reuses the
    layout `crates/mojito-pliron/src/lower/types.rs` and `abi.rs` compute
    from `mojito-native-core`, so both paths give every function the same
    signature and every value the same layout (`docs/native-abi.md`).
+   - Landed 2026-12-16 (R3187): both paths call one
+     `lower::native_signature`. The MIR path feeds it a body's
+     declaration and slot types. The dialect path feeds it the declaration
+     the `kgen.func`'s `mojito_declaration` rebuilds (R3203's gap) and the
+     receiver's and collectors' types from its entry block's arguments
+     (`Signature::param_ty_with`, `parameter_bindings_of`).
+   - The type converter (`kgen_to_llvm/type_converter.rs`, upstream's
+     `POPToLLVMTypeConverter`) exports a type to MIR and lowers it by
+     `lower_ty`, over the declarations `export::export_declarations` reads
+     from the module's `lit.struct_decl` and `lit.trait_decl` ops before
+     `lower-kgen-to-llvm` erases them. A zero-sized type converts to the
+     empty struct, which the signature drops, as upstream's
+     `dropEmptyStructArguments` does.
+   - At the function boundary the pass casts as MLIR's materializations
+     do: each physical argument to its entry argument's `kgen` type
+     (a zero-sized one from an `llvm.undef` empty struct), and each
+     returned value to the result's LLVM type.
+   - Linkage follows upstream's `getLinkageKind`: internal unless the
+     compile exports the function. The MIR path still gives every
+     function external linkage.
 5. **The cast is a `mojito` gap until Pliron has one.**
    - `mojito.unrealized_conversion_cast` and a `reconcile-unrealized-casts`
      pass, shaped like MLIR's. Pliron's driver converts definitions before
@@ -121,11 +146,21 @@ production path. Retiring that lowering is step 5's decision.
      whose input types are its output types. Where MLIR leaves a survivor
      for LLVM translation to reject, the pass refuses it by name.
 6. **Legality is checked after the pipeline.**
-   - Only `llvm` and `builtin` ops, types, and attributes may remain. A
-     Mojito walker does it until a Pliron release carries
-     `check_dialect_legality` (pliron#337).
+   - Only `llvm` and `builtin` ops, types, and attributes may remain.
+     `mojito_dialect::dialect_legality`, a port of pliron#337 with its
+     names and messages, checks it until a Pliron release carries
+     `check_dialect_legality` (R3199).
    - Each pass's illegal ops are named, so a refusal says which op no pass
      converted, as upstream's does.
+   - The ops are checked where the passes left out would run, before
+     `reconcile-unrealized-casts`, with the cast legal as MLIR's builtin
+     cast is to a partial conversion. A program holding an op no pass
+     converts is refused naming that op, never the cast at the function's
+     entry its operand still passes through. The whole module, types and
+     attributes included, is checked after the reconciliation.
+   - Landed 2026-12-16 (R3187): `benchmarks/compile/empty.mojo` lowers to
+     two `llvm.func`s and passes; `assets/ok/hello_world.mojo` is refused
+     naming `kgen.param_constant` (`tests/dialect_lowering_test.rs`).
 7. **MIR's own shapes cross as `mojito` gaps.** Where concrete MIR
    differs from upstream, the import carries the difference as a `mojito`
    op, type, or attribute listed in `hlcf-dialect.md` §Gaps, as step 2
@@ -161,7 +196,7 @@ Depends.
 | Concrete shadow | R3184 (landed 2026-12-16) | The `kgen.func` op; `concrete_mir` crosses and round-trips; a census of the concrete forms import refuses, filed one entry per cause (R3200, R3201, R3202, and probes on R2895 and R3094). |
 | Concrete corpus sweep | R3185 (landed 2026-12-16) | `tests/heavy/round_trip.rs` round-trips each `assets/ok` fixture's lowered concrete program beside its `elaborated_mir`, under its own ratchet `CONCRETE_ROUND_TRIPS` (2,041 of 2,087) and `NOT_CONCRETE_ROUND_TRIPPED` list naming each failure's owner (R3200, R3201, R3202, R2895, R3094, and R3180, R3204, and R3205 for the four that do not elaborate); `scripts/check-parity-manifest` checks each list and its ratchet sum to the folder. |
 | Cast | R3186 (landed 2026-12-16) | `mojito.unrealized_conversion_cast` (`mojito/cast.rs`) and `reconcile-unrealized-casts` (`reconcile_unrealized_casts.rs`), MLIR's algorithm, refusing a surviving cast by name. |
-| Scaffold | R3187 | The crate edge and feature; the pass pipeline; `lower-kgen-to-llvm` for functions, signatures, and returns; the legality walker. |
+| Scaffold | R3187 (landed 2026-12-16) | The crate edge and feature (`mojito-pliron`'s `dialect`); the pass pipeline (`kgen_to_llvm.rs`); `lower-kgen-to-llvm` for functions, signatures, and returns, refusing a return through an out-pointer (R3207); the legality check, a port of pliron#337 (`mojito_dialect::dialect_legality`). |
 | Calls | R3188 | `kgen.call` and `kgen.call_indirect` in `lower-kgen-to-llvm`. |
 | Differential path | R3189 | The option that lowers through the dialects, its CLI flag, and the heavy-lane sweep against the parity manifest. |
 | Control flow | R3190 | `lower-control-flow`: the `hlcf` region ops and `lit.try` to LLVM CFGs. |

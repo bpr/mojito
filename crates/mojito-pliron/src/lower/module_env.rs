@@ -236,6 +236,32 @@ pub fn declare_function(
     declarations: &MirDeclarations,
 ) -> Result<(FuncOp, FnSignature), PlironError> {
     let signature = mojito_mir::mir::Signature::of(declaration);
+    let slot_tys: Vec<Option<Ty>> = (0..signature.slot_count())
+        .map(|slot| signature.param_ty(slot, func))
+        .collect();
+    let native = native_signature(ctx, name, signature, &slot_tys, layout, declarations)?;
+    let identifier: Identifier = native
+        .mangled
+        .as_str()
+        .try_into()
+        .expect("mangled names are identifier-safe");
+    let func_op = FuncOp::new(ctx, identifier, native.func_ty);
+    module.append_operation(ctx, func_op.get_operation(), 0);
+    Ok((func_op, native))
+}
+
+/// The native signature of the function `name` of `signature`, its slots
+/// typed by `slot_tys`: the one classification both lowerings give every
+/// function (`docs/notes/dialect-lowering.md`, decision 4). A slot its
+/// entry types by nothing is refused.
+pub fn native_signature(
+    ctx: &Context,
+    name: &str,
+    signature: mojito_mir::mir::Signature<'_>,
+    slot_tys: &[Option<Ty>],
+    layout: &LayoutCx<'_>,
+    declarations: &MirDeclarations,
+) -> Result<FnSignature, PlironError> {
     let ret_ty = &signature.ret_ty();
     let (result, returns_value, ret, sret, outcome) = if signature.returns_reference() {
         if signature.can_raise() {
@@ -315,9 +341,11 @@ pub fn declare_function(
             ),
         }
     };
-    let param_types = (0..signature.slot_count())
-        .map(|slot| {
-            signature.param_ty(slot, func).ok_or_else(|| PlironError {
+    let param_types = slot_tys
+        .iter()
+        .enumerate()
+        .map(|(slot, ty)| {
+            ty.clone().ok_or_else(|| PlironError {
                 function: Some(name.to_string()),
                 kind: PlironErrorKind::Unsupported {
                     construct: format!("parameter {slot}, which its entry types by nothing"),
@@ -334,7 +362,7 @@ pub fn declare_function(
     // An owned parameter `lower-arg-conventions` keeps in memory passes as
     // the pointer to its caller's temporary, as a `mut` one passes its
     // caller's storage.
-    let bindings = mojito_mir::mir::parameter_bindings(name, func, declarations);
+    let bindings = mojito_mir::mir::parameter_bindings_of(signature, slot_tys, declarations);
     let mut ref_params: Vec<bool> = (0..param_types.len())
         .map(|slot| {
             signature.is_ref(slot)
@@ -369,39 +397,29 @@ pub fn declare_function(
         params.push(lowered);
     }
     let func_ty = FuncType::get(ctx, result, param_handles, false);
-    let mangled = mangle::mangle(name);
-    let identifier: Identifier = mangled
-        .as_str()
-        .try_into()
-        .expect("mangled names are identifier-safe");
-    let func_op = FuncOp::new(ctx, identifier, func_ty);
-    module.append_operation(ctx, func_op.get_operation(), 0);
-    Ok((
-        func_op,
-        FnSignature {
-            mangled,
-            func_ty,
-            returns_value,
-            params,
-            ret,
-            sret,
-            outcome,
-            // A `deinit` parameter consumes its argument as a `var` one does:
-            // the callee ends the value, so the register passed to it
-            // transfers.
-            owned_params: (0..param_types.len())
-                .map(|slot| signature.is_owned(slot) || signature.is_deinit(slot))
-                .collect(),
-            ref_params,
-            deinit_receiver: signature.is_deinit(0),
-            byref_result: result_slot.is_some(),
-            result_form: if signature.returns_reference() {
-                ResultForm::Reference
-            } else {
-                ResultForm::Value
-            },
+    Ok(FnSignature {
+        mangled: mangle::mangle(name),
+        func_ty,
+        returns_value,
+        params,
+        ret,
+        sret,
+        outcome,
+        // A `deinit` parameter consumes its argument as a `var` one does:
+        // the callee ends the value, so the register passed to it
+        // transfers.
+        owned_params: (0..param_types.len())
+            .map(|slot| signature.is_owned(slot) || signature.is_deinit(slot))
+            .collect(),
+        ref_params,
+        deinit_receiver: signature.is_deinit(0),
+        byref_result: result_slot.is_some(),
+        result_form: if signature.returns_reference() {
+            ResultForm::Reference
+        } else {
+            ResultForm::Value
         },
-    ))
+    })
 }
 
 /// Synthesize the executable's C `main`: reference the linked runtime's

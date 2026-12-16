@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3207**.
+Next free ID: **R3209**.
 
 ## Ordered Work
 
@@ -1148,25 +1148,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3187 No pass lowers a `kgen.func` to an `llvm.func`**
-
-  Upstream's `lower-kgen-to-llvm` is the pipeline's first pass. This slice
-  builds the path's scaffold around it.
-  - `mojito-pliron` gains an optional dependency on `mojito-dialect`, behind
-    a feature the root enables when both `backend-pliron` and
-    `pliron-dialect` are on (`docs/notes/dialect-lowering.md`, decision 1,
-    approved by the owner on 2026-12-16).
-  - A pipeline runs the conversions in upstream's order, then the legality
-    walker: only `llvm` and `builtin` ops, types, and attributes may
-    remain, and each other op is refused by name (decision 6).
-  - `lower-kgen-to-llvm` converts a `kgen.func` to an `llvm.func` with the
-    native ABI's signature and linkage (`lower/types.rs`, `lower/abi.rs`),
-    and `hlcf.return` to `llvm.return`, casting where an unconverted op
-    meets a converted value.
-  - Probe: `benchmarks/compile/empty.mojo` lowers and passes the walker.
-  - Depends on R3184 and R3186.
-  - Model: Opus, Planned.
-
 - [ ] **R3188 `lower-kgen-to-llvm` converts no call**
 
   `kgen.call` and `kgen.call_indirect` stay in the body, so the walker
@@ -1179,14 +1160,40 @@ release carries it.
   - Depends on R3187.
   - Model: Opus, Not Planned.
 
+- [ ] **R3207 `lower-kgen-to-llvm` returns through no out-pointer**
+
+  A return of an aggregate result, a raising function's return, and
+  `lit.error_return` are refused by name, so every program that returns a
+  `String` or raises is refused.
+  - Copy an aggregate result into the prepended sret pointer, as
+    `FnLowering::lower_return` (`lower/term.rs`) does.
+  - Write a raising function's ok payload and its ok tag into the
+    outcome, as `lower_raising_return` does.
+  - Copy the error slot into the outcome under the error tag for
+    `lit.error_return`, as `lower_error_return` does. The error slot is the
+    `mojito.body` `error_slot` register, which the `kgen.func` conversion
+    must record before it erases the attribute with the op.
+  - Probe: `kgen_to_llvm::tests::a_raising_return_is_refused_by_its_owner`.
+  - Probe: `lit.error_return` is in 132 of 2,073 concrete programs (census
+    planning R3187).
+  - Depends on R3187.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3189 No native compile can take the dialect path, so nothing
   checks it against the parity manifest**
 
-  The pipeline (R3187) runs only in unit tests.
+  The pipeline (`kgen_to_llvm::lower_program_to_llvm`) runs only in
+  tests (`tests/dialect_lowering_test.rs` and the crate's `kgen_to_llvm`
+  unit tests).
   - A `CompileOptions` field makes `mojito_pliron::compile` import the
     concrete program, run the pipeline, and emit from its `llvm` module, in
     place of `lower/`. A program the pipeline refuses fails with the op's
     name (decision 8).
+  - `lower-kgen-to-llvm` gives every function internal linkage unless the
+    compile exports it, as upstream's does. Pass each entry the JIT looks
+    up by name as `exported`, as upstream's `KGENCompiler` exports the
+    function it compiles. The executable wrapper calls `main` and
+    `__toplevel__` from the same module, so they need no export.
   - A CLI flag sets it for `run`, `build`, and `emit-llvm` under
     `--backend pliron`.
   - A heavy-lane sweep runs every fixture with a parity row through the
@@ -1224,11 +1231,16 @@ release carries it.
 - [ ] **R3192 No pass lowers a constant or global data**
 
   `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`,
-  `kgen.source_loc`, `mojito.store_to_mem`, and
+  `pop.global_constant`, `kgen.source_loc`, `mojito.store_to_mem`, and
   `mojito.literal_materialize` stay in the body.
   - Lower scalar constants in `lower-pop-to-llvm`, and string and
     aggregate data in `lower-global-pop-to-llvm` as `llvm` globals, as
     `lower/consts.rs` does.
+  - The census planning R3187 found `kgen.source_loc`,
+    `mojito.store_to_mem`, and `mojito.literal_materialize` in no concrete
+    program, so leave them to the legality check's refusal by name.
+  - Probe: `assets/ok/hello_world.mojo` is refused naming
+    `kgen.param_constant` (`tests/dialect_lowering_test.rs`).
   - Depends on R3187.
   - Model: Opus, Not Planned.
 
@@ -1236,7 +1248,8 @@ release carries it.
 
   `pop.stack_allocation` and its lifetime markers, `pop.load`,
   `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`,
-  `lit.ref.to_pointer`, the `kgen.struct` ops, the `pop.array` ops, and the
+  `lit.ref.to_pointer`, `pop.offset`, `pop.pointer_to_index`, the
+  `kgen.struct` ops, the `pop.array` ops, and the
   `mojito.pointer_convert`, `mojito.field_get`, and `mojito.closure_make`
   gaps stay in the body.
   - Convert each to `llvm.alloca`, `llvm.load`, `llvm.store`,
@@ -1262,6 +1275,22 @@ release carries it.
   - Convert each as `lower/atomics.rs` and `lower/externs.rs` do, declaring
     each external symbol once in the module.
   - Depends on R3187.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3208 No lowering pass converts a `Variant` op**
+
+  `kgen.variant_create`, `kgen.variant_get`, `kgen.variant_is`,
+  `pop.variant_bitcast`, `pop.variant_discr_gep`, and the
+  `mojito.variant_tag`, `mojito.variant_take`, and `mojito.variant_copy`
+  gaps stay in the body.
+  - Lower each as `crates/mojito-pliron/src/lower/variants.rs` lowers its
+    MIR form: the `kgen` ops in `lower-kgen-to-llvm`, the `pop` ones in
+    `lower-pop-to-llvm`.
+  - `pop.variant_discr_gep` is in no concrete program, so leave it to the
+    legality check's refusal by name.
+  - Probe: 16 of 2,073 concrete programs hold them (census planning
+    R3187).
+  - Depends on R3193.
   - Model: Opus, Not Planned.
 
 - [ ] **R3196 The dialect path emits no debug info**
@@ -1310,8 +1339,10 @@ release carries it.
 
   pliron#337 adds `DialectLegality` and `check_dialect_legality`, merged on
   master after 0.20.0.
-  - Replace the walker R3187 adds with a `DialectLegality` that marks
-    `llvm` and `builtin` legal, run after the pipeline.
+  - Replace `mojito_dialect::dialect_legality`, a port of #337 that R3187
+    added with its names, signatures, and messages, by Pliron's module:
+    the change is the import in `mojito-pliron`'s `kgen_to_llvm` and its
+    `legality.rs`.
   - Waits on a Pliron release carrying #337.
   - Depends on R3187.
   - Model: Opus, Not Planned.

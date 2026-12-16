@@ -109,12 +109,23 @@ impl<'d> Signature<'d> {
     /// the receiver's or a collector's as `function` types its entry
     /// ([`body_slot_ty`]).
     pub fn param_ty(&self, slot: usize, function: &MirFunction) -> Option<Ty> {
+        self.param_ty_with(slot, |slot| body_slot_ty(function, slot))
+    }
+
+    /// The type slot `slot` binds, as [`Self::param_ty`] gives it, with
+    /// `entry` typing the receiver and collectors in place of a body: a
+    /// function op whose entry block's arguments type them.
+    pub fn param_ty_with(
+        &self,
+        slot: usize,
+        entry: impl FnOnce(usize) -> Option<Ty>,
+    ) -> Option<Ty> {
         let declaration = self.declaration.filter(|_| slot < self.slot_count())?;
         match declaration.slot_parameter(slot) {
             SlotParameter::Position(index) => declaration.value_ty(index).cloned(),
             SlotParameter::Result => Some(declaration.ret_ty.clone()),
             SlotParameter::Receiver | SlotParameter::Variadic | SlotParameter::KwVariadic => {
-                body_slot_ty(function, slot)
+                entry(slot)
             }
         }
     }

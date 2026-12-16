@@ -101,7 +101,7 @@ impl ScalarTy {
         }
     }
 
-    pub(super) fn handle(self, ctx: &Context) -> TypeHandle {
+    pub(crate) fn handle(self, ctx: &Context) -> TypeHandle {
         match self {
             Self::Int | Self::UInt => IntegerType::get(ctx, 64, Signedness::Signless).into(),
             Self::Float64 => FP64Type::get(ctx).into(),

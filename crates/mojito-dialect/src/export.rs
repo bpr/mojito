@@ -171,29 +171,40 @@ pub fn export_program(
         ..MirDeclarations::default()
     };
     let mut functions = Vec::new();
-    export_items(ctx, params, module, |item| match item {
-        ExportedItem::Body {
-            name,
-            function,
-            declaration,
-        } => {
-            functions.push((name, *function));
-            declarations.functions.extend(declaration);
-        }
-        ExportedItem::Declaration(declaration) => declarations.functions.push(declaration),
-        ExportedItem::Trait(declaration) => declarations.traits.push(declaration),
-        ExportedItem::Struct(declaration) => declarations.structs.push(declaration),
+    export_items(ctx, params, module, |item| {
+        functions.extend(declare_item(&mut declarations, item));
     })?;
-    declarations.collectors = CollectorParams::of(|name| {
-        declarations
-            .structure(name)
-            .map(|declaration| declaration.param_decls.as_slice())
-    });
+    declarations.collectors = collector_params(&declarations);
     Ok(MirProgram {
         functions,
         declarations,
         invariant_errors: Vec::new(),
     })
+}
+
+/// The declarations of the program `module` stands for, without its
+/// bodies.
+///
+/// Each struct, trait, and function declaration exports, its expressions
+/// into `params`, and its imported package resolves through `packages`.
+pub fn export_declarations(
+    ctx: &Context,
+    params: &ParamContext,
+    module: ModuleOp,
+    packages: Packages<'_>,
+) -> Result<MirDeclarations> {
+    let mut declarations = MirDeclarations {
+        imported: linked_package(ctx, module, packages)?,
+        ..MirDeclarations::default()
+    };
+    let block = module.get_body(ctx, 0);
+    for op in block.deref(ctx).iter(ctx) {
+        if let Some(item) = export_item(ctx, params, op, Bodies::Declarations)? {
+            declare_item(&mut declarations, item);
+        }
+    }
+    declarations.collectors = collector_params(&declarations);
+    Ok(declarations)
 }
 
 /// One item of a program's module, exported.
@@ -222,35 +233,9 @@ pub fn export_items(
 ) -> Result<()> {
     let block = module.get_body(ctx, 0);
     for op in block.deref(ctx).iter(ctx) {
-        let body = Operation::get_op::<GeneratorOp>(op, ctx)
-            .map(|generator| generator.body(ctx))
-            .or_else(|| Operation::get_op::<FuncOp>(op, ctx).map(|func| func.body(ctx)));
-        let item = if let Some(block) = body {
-            let (name, function, declaration) = export_function(ctx, params, op, block)?;
-            ExportedItem::Body {
-                name,
-                function: Box::new(function),
-                declaration,
-            }
-        } else if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
-            ExportedItem::Trait(export_trait(ctx, params, declaration)?)
-        } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
-            ExportedItem::Struct(export_struct(ctx, params, structure)?)
-        } else if let Some(extern_generator) = Operation::get_op::<ExternGeneratorOp>(op, ctx) {
-            let signature = Signature::of(ctx, op)?;
-            let Some(extra) = declaration_extra(ctx, extern_generator.get_operation()) else {
-                return input_err_noloc!(
-                    "extern generator `{}` carries its declaration",
-                    signature.symbol
-                );
-            };
-            ExportedItem::Declaration(export_declaration(ctx, params, &signature, &extra)?)
-        } else {
-            return input_err_noloc!(
-                "a program's module holds generators, concrete functions, traits, and structs alone"
-            );
-        };
-        each(item);
+        if let Some(item) = export_item(ctx, params, op, Bodies::Export)? {
+            each(item);
+        }
     }
     Ok(())
 }
@@ -275,6 +260,130 @@ fn declaration_extra(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Opti
         .cloned()
 }
 
+/// Which part of a function op an export reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bodies {
+    /// The body, with its declaration.
+    Export,
+    /// The declaration alone.
+    Declarations,
+}
+
+/// The item the module-level op `op` stands for, its expressions into
+/// `params`. A function op is its body under [`Bodies::Export`] and its
+/// declaration, when MIR declares it, under [`Bodies::Declarations`].
+fn export_item(
+    ctx: &Context,
+    params: &ParamContext,
+    op: Ptr<Operation>,
+    bodies: Bodies,
+) -> Result<Option<ExportedItem>> {
+    let body = Operation::get_op::<GeneratorOp>(op, ctx)
+        .map(|generator| generator.body(ctx))
+        .or_else(|| Operation::get_op::<FuncOp>(op, ctx).map(|func| func.body(ctx)));
+    Ok(Some(if let Some(block) = body {
+        if bodies == Bodies::Declarations {
+            let signature = Signature::of(ctx, op)?;
+            return Ok(function_declaration(ctx, params, op, &signature)?
+                .1
+                .map(ExportedItem::Declaration));
+        }
+        let (name, function, declaration) = export_function(ctx, params, op, block)?;
+        ExportedItem::Body {
+            name,
+            function: Box::new(function),
+            declaration,
+        }
+    } else if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
+        ExportedItem::Trait(export_trait(ctx, params, declaration)?)
+    } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
+        ExportedItem::Struct(export_struct(ctx, params, structure)?)
+    } else if let Some(extern_generator) = Operation::get_op::<ExternGeneratorOp>(op, ctx) {
+        let signature = Signature::of(ctx, op)?;
+        let Some(extra) = declaration_extra(ctx, extern_generator.get_operation()) else {
+            return input_err_noloc!(
+                "extern generator `{}` carries its declaration",
+                signature.symbol
+            );
+        };
+        ExportedItem::Declaration(export_declaration(ctx, params, &signature, &extra)?)
+    } else {
+        return input_err_noloc!(
+            "a program's module holds generators, concrete functions, traits, and structs alone"
+        );
+    }))
+}
+
+/// Add `item`'s declaration to `declarations`, and return its body, if it
+/// has one.
+fn declare_item(
+    declarations: &mut MirDeclarations,
+    item: ExportedItem,
+) -> Option<(String, MirFunction)> {
+    match item {
+        ExportedItem::Body {
+            name,
+            function,
+            declaration,
+        } => {
+            declarations.functions.extend(declaration);
+            return Some((name, *function));
+        }
+        ExportedItem::Declaration(declaration) => declarations.functions.push(declaration),
+        ExportedItem::Trait(declaration) => declarations.traits.push(declaration),
+        ExportedItem::Struct(declaration) => declarations.structs.push(declaration),
+    }
+    None
+}
+
+/// The collector lists `declarations` spell, as linking builds them.
+fn collector_params(declarations: &MirDeclarations) -> CollectorParams {
+    CollectorParams::of(|name| {
+        declarations
+            .structure(name)
+            .map(|declaration| declaration.param_decls.as_slice())
+    })
+}
+
+/// The source declaration the function op `op`, carrying `signature`,
+/// stands for, and the `!kgen.generator` it is read from. A generator's
+/// is its own signature; a `kgen.func`'s is its `mojito_declaration`,
+/// which it carries exactly when it carries a `mojito.fn_decl`.
+fn function_declaration(
+    ctx: &Context,
+    params: &ParamContext,
+    op: Ptr<Operation>,
+    signature: &Signature,
+) -> Result<(Option<TypeHandle>, Option<FunctionDeclaration>)> {
+    let concrete = Operation::is_op::<FuncOp>(op, ctx);
+    let declared = if concrete {
+        op.deref(ctx)
+            .attributes
+            .get::<TypeAttr>(&ATTR_KEY_MOJITO_DECLARATION)
+            .map(|declared| declared.get_type(ctx))
+    } else {
+        Some(signature.func_type_generator)
+    };
+    let extra = declaration_extra(ctx, op);
+    if concrete && declared.is_some() != extra.is_some() {
+        return input_err_noloc!(
+            "`kgen.func` `{}` carries a `mojito_declaration` exactly when it carries a `mojito.fn_decl`",
+            signature.symbol
+        );
+    }
+    let declaration = extra
+        .zip(declared)
+        .map(|(extra, declared)| {
+            let source = Signature {
+                func_type_generator: declared,
+                ..signature.clone()
+            };
+            export_declaration(ctx, params, &source, &extra)
+        })
+        .transpose()?;
+    Ok((declared, declaration))
+}
+
 /// The body the function op `op`, whose one block is `block`, stands for,
 /// with its name and declaration. A `kgen.func`'s declaration is its
 /// `mojito_declaration` signature, and its own signature must be the one
@@ -288,30 +397,7 @@ fn export_function(
     let signature = Signature::of(ctx, op)?;
     let name = signature.symbol.clone();
     let concrete = Operation::is_op::<FuncOp>(op, ctx);
-    let declared = if concrete {
-        op.deref(ctx)
-            .attributes
-            .get::<TypeAttr>(&ATTR_KEY_MOJITO_DECLARATION)
-            .map(|declared| declared.get_type(ctx))
-    } else {
-        Some(signature.func_type_generator)
-    };
-    let extra = declaration_extra(ctx, op);
-    if concrete && declared.is_some() != extra.is_some() {
-        return input_err_noloc!(
-            "`kgen.func` `{name}` carries a `mojito_declaration` exactly when it carries a `mojito.fn_decl`"
-        );
-    }
-    let declaration = extra
-        .zip(declared)
-        .map(|(extra, declared)| {
-            let source = Signature {
-                func_type_generator: declared,
-                ..signature.clone()
-            };
-            export_declaration(ctx, params, &source, &extra)
-        })
-        .transpose()?;
+    let (declared, declaration) = function_declaration(ctx, params, op, &signature)?;
     let Some(body) = op
         .deref(ctx)
         .attributes

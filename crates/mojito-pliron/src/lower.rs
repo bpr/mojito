@@ -73,7 +73,7 @@ use super::{PlironError, PlironErrorKind, RetKind, TrapCategory};
 
 /// The callable identity of one reachable function: its mangled symbol,
 /// LLVM-dialect function type, and lowered parameter/result kinds. Built by
-/// [`declare_function`], consumed by call lowering. An aggregate-returning
+/// [`native_signature`], consumed by call lowering. An aggregate-returning
 /// function takes a prepended sret out-pointer and returns `void`; aggregate
 /// parameters pass by pointer (the shared ABI's by-reference rule).
 pub struct FnSignature {

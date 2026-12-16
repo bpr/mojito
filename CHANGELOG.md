@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- No pass lowered a `kgen.func` to an `llvm.func`, so the dialects had no
+  path to LLVM. With both `backend-pliron` and `pliron-dialect` on,
+  `mojito_pliron::kgen_to_llvm` now runs upstream's `lower-kgen-to-llvm`,
+  converting each function to an `llvm.func` of the signature the MIR
+  lowering gives it and its returns and `unreachable`s to their `llvm`
+  forms, then `reconcile-unrealized-casts` and a legality check ported
+  from pliron#337 that refuses the first op no pass converts by name.
+  `benchmarks/compile/empty.mojo` lowers; no compile takes the path yet
+  (R3187).
+
 - The dialects had no `unrealized_conversion_cast`, which upstream's
   split lowering passes need where a value one pass converted meets a
   user a later pass converts. `mojito.unrealized_conversion_cast` now

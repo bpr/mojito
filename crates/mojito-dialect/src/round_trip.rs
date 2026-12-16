@@ -515,6 +515,30 @@ mod tests {
         );
     }
 
+    /// The declarations export without the bodies, in either shadow.
+    #[test]
+    fn a_module_s_declarations_export_without_its_bodies() {
+        let params = ParamContext::detached();
+        let ctx = &mut Context::new();
+        crate::register(ctx).unwrap();
+        let elaborated = program();
+        let module = import_program(ctx, &elaborated, &unplaced).unwrap();
+        let declarations =
+            crate::export::export_declarations(ctx, &params, module, &|_| None).unwrap();
+        assert_eq!(
+            format!("{:?}", declarations.functions),
+            format!("{:?}", elaborated.declarations.functions)
+        );
+        let lowered = lowered(concrete());
+        let module = import_concrete_program(ctx, &lowered, &unplaced).unwrap();
+        let declarations =
+            crate::export::export_declarations(ctx, &params, module, &|_| None).unwrap();
+        assert_eq!(
+            format!("{:?}", declarations.functions),
+            format!("{:?}", lowered.declarations.functions)
+        );
+    }
+
     #[test]
     fn a_concrete_bodiless_declaration_is_refused() {
         let error = round_trip_concrete(&lowered(program()), &unplaced).unwrap_err();

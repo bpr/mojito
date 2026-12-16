@@ -40,6 +40,8 @@ pub use toolchain::{check_toolchain, set_runtime_override, toolchain_report};
 
 pub mod capability;
 pub mod inspect;
+#[cfg(feature = "dialect")]
+pub mod kgen_to_llvm;
 
 mod artifact;
 mod debug;
