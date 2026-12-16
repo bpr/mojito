@@ -10,7 +10,10 @@ use std::path::Path;
 
 use mojito::backend::pliron::kgen_to_llvm::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_program_to_llvm;
-use mojito::backend::pliron::{NativeTarget, PlironError, PlironErrorKind};
+use mojito::backend::pliron::{
+    CompileOptions, NativeLowering, NativeModule, NativeTarget, OptLevel, PlironError,
+    PlironErrorKind, compile_mir,
+};
 use mojito::dialect::import::import_concrete_program;
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use mojito::dialect::pliron::context::Context;
@@ -105,6 +108,76 @@ fn a_program_that_calls_a_function_lowers_to_llvm() {
     );
     assert!(!module.contains("kgen.call"), "{module}");
     assert!(!module.contains("unrealized_conversion_cast"), "{module}");
+}
+
+/// Compile the program `source` under [`NativeLowering::Dialects`] from
+/// `entries`, as `mojito compile --native-lowering dialects` does.
+fn compile_through_dialects(source: &str, entries: &[&str]) -> Result<NativeModule, PlironError> {
+    let compiled = Compiler::default()
+        .with_exports(entries.iter().copied())
+        .compile_source(source, Path::new("probe.mojo"))
+        .expect("the program compiles");
+    let options = CompileOptions {
+        entries: entries.iter().map(ToString::to_string).collect(),
+        sources: vec![("probe.mojo".to_string(), source.to_string())],
+        target: NativeTarget::host().expect("the host is a native target"),
+        trace_lifecycle: false,
+        lowering: NativeLowering::Dialects,
+    };
+    compile_mir(compiled.drop_elaborated_mir(), &options)
+}
+
+/// `R3189`'s probe: a native compile takes the dialect path, and its
+/// executable wrapper calls `main` and `__toplevel__`, which keep internal
+/// linkage, from the same module.
+#[test]
+fn a_native_compile_lowers_through_the_dialects() {
+    let mut module = compile_through_dialects("def main():\n    pass\n", &["main"]).unwrap();
+    module.ensure_exe_wrapper().unwrap();
+    let ir = module.llvm_ir(OptLevel::O0).unwrap();
+    let symbol = mojito::native::mangle::mangle("main");
+    assert!(
+        ir.contains(&format!("define internal void @{symbol}()")),
+        "{ir}"
+    );
+    assert!(ir.contains(&format!("call void @{symbol}()")), "{ir}");
+    assert!(ir.contains("define i32 @main()"), "{ir}");
+}
+
+/// `R3189`'s probe: an entry the JIT looks up by name is exported, as
+/// upstream's `KGENCompiler` exports the function it compiles, and a
+/// function it calls is not.
+#[test]
+fn a_jit_entry_is_exported_through_the_dialects() {
+    let module = compile_through_dialects(
+        "@no_inline\ndef g():\n    pass\n\ndef compute():\n    g()\n",
+        &["compute"],
+    )
+    .unwrap();
+    let ir = module.llvm_ir(OptLevel::O0).unwrap();
+    let compute = module.mangled_name("compute").expect("the entry compiles");
+    let callee = mojito::native::mangle::mangle("g");
+    assert!(ir.contains(&format!("define void @{compute}()")), "{ir}");
+    assert!(
+        ir.contains(&format!("define internal void @{callee}()")),
+        "{ir}"
+    );
+}
+
+/// A native compile through the dialects refuses a program it cannot lower
+/// whole, naming the op, and never falls back to the MIR-to-LLVM lowering
+/// (decision 8).
+#[test]
+fn a_native_compile_through_the_dialects_refuses_by_name() {
+    let Err(error) = compile_through_dialects("def main():\n    print(1)\n", &["main"]) else {
+        panic!("a program that prints lowers through the dialects");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("which no pass of the lowering to LLVM converts"),
+        "{error}"
+    );
 }
 
 /// Run `lower-kgen-to-llvm` alone on the program at `path`, and print the

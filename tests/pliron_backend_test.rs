@@ -51,6 +51,7 @@ fn native_compile(src: &str, entries: &[&str]) -> NativeModule {
         sources: vec![(FIXTURE_NAME.to_string(), src.to_string())],
         target: host_target(),
         trace_lifecycle: false,
+        lowering: native::NativeLowering::Mir,
     };
     native::compile_mir(compiled.drop_elaborated_mir(), &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)))
@@ -618,6 +619,7 @@ def main():
         sources: vec![(FIXTURE_NAME.to_string(), src.to_string())],
         target: host_target(),
         trace_lifecycle: false,
+        lowering: native::NativeLowering::Mir,
     };
     let concrete = compiled.concrete_mir().expect("elaborate");
     let module = native::compile(concrete, &options)
@@ -663,6 +665,7 @@ def main():
         sources: vec![(FIXTURE_NAME.to_string(), src.to_string())],
         target: host_target(),
         trace_lifecycle: false,
+        lowering: native::NativeLowering::Mir,
     };
     let concrete = compiled.concrete_mir().expect("elaborate");
     let module = native::compile(concrete, &options)
@@ -807,6 +810,7 @@ fn executable_and_object_emission() {
         sources: vec![(FIXTURE_NAME.to_string(), EXE_MAIN.to_string())],
         target: host_target(),
         trace_lifecycle: false,
+        lowering: native::NativeLowering::Mir,
     };
     let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
@@ -862,6 +866,7 @@ fn print_fixture_exes_match_vm_output() {
             sources: vec![(fixture.to_string(), src.clone())],
             target: host_target(),
             trace_lifecycle: false,
+            lowering: native::NativeLowering::Mir,
         };
         let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
@@ -1107,6 +1112,7 @@ fn native_error(src: &str, entries: &[&str]) -> String {
         sources: vec![(FIXTURE_NAME.to_string(), src.to_string())],
         target: host_target(),
         trace_lifecycle: false,
+        lowering: native::NativeLowering::Mir,
     };
     let error = native::compile_mir(compiled.drop_elaborated_mir(), &options)
         .err()
@@ -1193,6 +1199,7 @@ fn lifecycle_event_traces_match_the_vm() {
             sources: vec![(fixture.to_string(), src.clone())],
             target: host_target(),
             trace_lifecycle: true,
+            lowering: native::NativeLowering::Mir,
         };
         let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
@@ -1699,6 +1706,7 @@ def main():
                 sources: vec![(FIXTURE_NAME.to_string(), source.to_string())],
                 target: host_target(),
                 trace_lifecycle: false,
+                lowering: super::native::NativeLowering::Mir,
             };
             let mut module =
                 mojito::backend::pliron::compile_mir(compiled.drop_elaborated_mir(), &options)
@@ -1781,6 +1789,7 @@ fn lowered_memory_ops_run_natively() {
         sources: vec![(FIXTURE_NAME.to_string(), lowered_memory::SOURCE.to_string())],
         target: host_target(),
         trace_lifecycle: false,
+        lowering: native::NativeLowering::Mir,
     };
     let mut module = native::compile_mir(&program, &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));

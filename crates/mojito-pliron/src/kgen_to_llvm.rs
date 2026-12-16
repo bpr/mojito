@@ -3,7 +3,9 @@
 //! `Mojo/lib/Compiler/ObjectCompiler/KGENToLLVMPipeline.cpp` runs as Pliron
 //! passes from the concrete program's `kgen.func` ops to Pliron's `llvm`
 //! dialect, a second lowering below the MIR waist beside [`crate::lower`]
-//! (`docs/notes/dialect-lowering.md`).
+//! (`docs/notes/dialect-lowering.md`). [`crate::compile`] takes it in
+//! place of [`crate::lower`] under [`crate::NativeLowering::Dialects`]
+//! ([`compile_native`]).
 //!
 //! Upstream runs six passes, in order; the pipeline runs those that have
 //! content, and leaves each other out until the entry that gives it some:
@@ -28,20 +30,29 @@ pub mod legality;
 pub mod lower_kgen_to_llvm;
 pub mod type_converter;
 
+use std::collections::HashMap;
+
+use pliron::builtin::op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
+use pliron::linked_list::ContainsLinkedList;
 use pliron::location::Location;
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, Passes};
+use pliron_llvm::ops::FuncOp;
 
+use mojito_common::token::{SourceSpan, line_column};
 use mojito_dialect::dialect_legality::{DialectLegalityErr, LegalityCheckPass};
 use mojito_dialect::import::import_concrete_program;
 use mojito_dialect::location::{Locate, location_span};
 use mojito_dialect::reconcile_unrealized_casts::ReconcileUnrealizedCastsPass;
-use mojito_mir::mir::LoweredMir;
+use mojito_mir::mir::{LoweredMir, MirProgram, Signature, SourcePoint, struct_field_index};
+use mojito_native::native::layout::LayoutCx;
+use mojito_native::native::mono::SpecializedProgram;
 use mojito_native::native::target::NativeTarget;
 
-use crate::{PlironError, PlironErrorKind, verify_module};
+use crate::{CompileOptions, FnMeta, NativeModule, PlironError, PlironErrorKind, verify_module};
 use legality::{LlvmLegality, LlvmOps};
 use lower_kgen_to_llvm::LowerKgenToLlvmPass;
 
@@ -98,6 +109,72 @@ pub fn lower_program_to_llvm(
     Ok((ctx, module))
 }
 
+/// Compile `lowered`, the lowered concrete program of `specialized`,
+/// through the dialects, as [`crate::compile`] does under
+/// [`crate::NativeLowering::Dialects`].
+///
+/// The whole program imports and lowers ([`lower_program_to_llvm`]), its
+/// spans placed against `options.sources`, and the module then takes the
+/// cleanup stage and the target attributes the MIR-to-LLVM lowering's
+/// module takes. Every entry of `concrete_entries` is exported, as
+/// upstream's `KGENCompiler` exports the function it compiles, but `main`
+/// and `__toplevel__`, which the executable wrapper calls from the same
+/// module.
+///
+/// # Errors
+///
+/// Every refusal of [`lower_program_to_llvm`], and an entry whose native
+/// signature the MIR-to-LLVM lowering refuses.
+pub(crate) fn compile_native(
+    specialized: &SpecializedProgram,
+    lowered: &LoweredMir,
+    concrete_entries: &[String],
+    options: &CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    let wrapped: Vec<&str> = WRAPPED_ENTRIES
+        .iter()
+        .filter_map(|entry| specialized.entries.get(*entry).map(String::as_str))
+        .collect();
+    let exported: Vec<&str> = concrete_entries
+        .iter()
+        .map(String::as_str)
+        .filter(|entry| !wrapped.contains(entry))
+        .collect();
+    let locate = |span: &SourceSpan| {
+        let label = span.source.as_deref()?;
+        let (_, text) = options.sources.iter().find(|(name, _)| name == label)?;
+        let (line, column) = line_column(text, span.span.0)?;
+        Some(SourcePoint {
+            line: i64::try_from(line).ok()?,
+            column: i64::try_from(column).ok()?,
+            file: label.to_string(),
+        })
+    };
+    let (mut context, module) =
+        lower_program_to_llvm(lowered, &locate, &options.target, &exported)?;
+    let functions = entry_facts(&context, lowered, concrete_entries, &options.target)?;
+    crate::pipeline::timing("pliron-passes", || {
+        crate::pipeline::Pipeline::run_pliron_passes(&mut context, module)
+    })?;
+    crate::lower::stamp_target_attributes(&context, module, &options.target);
+    verify_module(&context, module)?;
+    pliron::builtin::given_names::erase_given_names(&context, module.get_operation());
+    let unhandled_error_declared = declares(&context, module, "mjrt_unhandled_error");
+    Ok(NativeModule {
+        context,
+        module,
+        functions,
+        entries: specialized.entries.clone(),
+        target: options.target.clone(),
+        exe_wrapper_added: false,
+        unhandled_error_declared,
+    })
+}
+
+/// The entries the executable wrapper calls, in its module, so the
+/// compile need not export them.
+const WRAPPED_ENTRIES: [&str; 2] = ["main", "__toplevel__"];
+
 /// A [`PlironError`] carried through a Pliron pass at `loc`, which
 /// [`refusal`] takes back out.
 fn carried(loc: Location, error: PlironError) -> pliron::result::Error {
@@ -138,6 +215,57 @@ fn refusal(ctx: &Context, error: pliron::result::Error) -> PlironError {
         kind: PlironErrorKind::Unsupported { construct },
         location,
     }
+}
+
+/// The facts [`NativeModule`] keeps of each of `entries`, the functions
+/// the JIT and the executable wrapper reach by name, by the native
+/// signature both lowerings give a function
+/// (`docs/notes/dialect-lowering.md`, decision 4).
+fn entry_facts(
+    ctx: &Context,
+    program: &MirProgram,
+    entries: &[String],
+    target: &NativeTarget,
+) -> Result<HashMap<String, FnMeta>, PlironError> {
+    let structs = struct_field_index(&program.declarations);
+    let layout = LayoutCx {
+        target,
+        structs: &structs,
+    };
+    entries
+        .iter()
+        .filter_map(|entry| program.functions.iter().find(|(name, _)| name == entry))
+        .map(|(name, function)| {
+            let declaration = program
+                .declarations
+                .functions
+                .iter()
+                .find(|declaration| declaration.lowered_name == *name);
+            let signature = Signature::of(declaration);
+            let slot_tys: Vec<_> = (0..signature.slot_count())
+                .map(|slot| signature.param_ty(slot, function))
+                .collect();
+            let native = crate::lower::native_signature(
+                ctx,
+                name,
+                signature,
+                &slot_tys,
+                &layout,
+                &program.declarations,
+            )?;
+            Ok((name.clone(), FnMeta::of(&native, function)))
+        })
+        .collect()
+}
+
+/// Whether `module` holds a function named `symbol`.
+fn declares(ctx: &Context, module: ModuleOp, symbol: &str) -> bool {
+    module
+        .get_body(ctx, 0)
+        .deref(ctx)
+        .iter(ctx)
+        .filter_map(|op| Operation::get_op::<FuncOp>(op, ctx))
+        .any(|func| func.get_symbol_name(ctx).to_string() == symbol)
 }
 
 #[cfg(test)]

@@ -41,6 +41,7 @@ fn assert_vm_o0_release_agree(name: &str, src: &str) {
         sources: vec![(FIXTURE_NAME.to_string(), src.to_string())],
         target: host_target(),
         trace_lifecycle: false,
+        lowering: native::NativeLowering::Mir,
     };
     let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
@@ -84,6 +85,7 @@ fn assert_trap_parity(name: &str, src: &str) -> i32 {
         sources: vec![(FIXTURE_NAME.to_string(), src.to_string())],
         target: host_target(),
         trace_lifecycle: false,
+        lowering: native::NativeLowering::Mir,
     };
     let mut module = native::compile_mir(compiled.drop_elaborated_mir(), &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));

@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- No native compile could take the lowering through the dialects, so
+  nothing checked it against the parity manifest. `--native-lowering
+  dialects` (`CompileOptions::lowering`) on `compile` and `run --backend
+  pliron` now lowers the whole program through the dialects and emits
+  from the `llvm` module, or refuses it naming the first op no pass
+  converts, never falling back to the MIR-to-LLVM lowering. Each entry
+  but the `main` and `__toplevel__` the executable wrapper calls is
+  exported. The heavy sweep `tests/heavy/dialect_path.rs` runs every
+  parity fixture through the path against its row and names each
+  refusal's owning entry (R3189).
+
 - `lower-kgen-to-llvm` took each entry argument at the physical type its
   slot passes, so a parameter bound at an address its signature passes
   nothing for, or passes by value, was refused (`Tuple.__moveinit__`'s

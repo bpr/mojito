@@ -188,6 +188,25 @@ production path. Retiring that lowering is step 5's decision.
    with an op no conversion handles yet is refused by name, and the
    differential sweep lists it under the entry that owns that op. No
    function mixes the two lowerings.
+   - Landed 2026-12-16 (R3189): `CompileOptions::lowering`
+     (`NativeLowering::Dialects`, the CLI's `--native-lowering dialects`
+     on `compile` and `run --backend pliron`) makes
+     `mojito_pliron::compile` import the whole lowered concrete program,
+     run the pipeline, and take the module through the cleanup stage and
+     target attributes `lower/`'s module takes
+     (`kgen_to_llvm::compile_native`). A refusal fails the compile naming
+     the op; nothing falls back to `lower/`. Every entry is exported but
+     the `main` and `__toplevel__` the executable wrapper calls in the
+     same module, so a JIT entry keeps external linkage.
+   - The heavy sweep (`tests/heavy/dialect_path.rs`) runs each fixture
+     with an `exe-differential` or `error-differential` parity row
+     through the path. On landing, 1 of the 2,178 runs as its row pins
+     (`assets/ok/origin_delegated_call_with_arguments.mojo`, `DIALECT_RUNS`).
+     The rest are refused naming `kgen.param_constant` (2,155, R3192),
+     `mojito.field_get`, `kgen.struct_gep`, or `mojito.pointer_convert`
+     (18, R3193), or do not elaborate on either path (4: R3180, R3204,
+     R3205). `REFUSALS` names each cause with its owner; a cause no
+     fixture is refused for fails the sweep until its row goes.
 
 ## Exit criteria
 
@@ -217,7 +236,7 @@ Depends.
 | Out-pointer returns | R3207 (landed 2026-12-16) | An aggregate result copied into the sret pointer, a raising function's ok payload and ok tag written into its outcome, and `lit.error_return` copying the error slot `mojito.body` names into the outcome under the error tag; an error return from a typed error's slot refused naming R3209, until it landed. Run alone over 2,083 of the 2,085 `assets/ok` fixtures that elaborate (two nesting stress fixtures, too slow in a debug build, left out), the pass converted all but 11 fixtures' typed-error returns and raise edges (R3209) and one zero-sized parameter bound at an address (R3210). |
 | Typed error slots | R3209 (landed 2026-12-16) | A raise edge into a fieldless typed error's slot (`StopIteration`) releases the outcome's `MjError` on the raise path by type-directed drop glue (`lower_kgen_to_llvm/drops.rs`), and a `lit.error_return` from one writes the `MjError` of its static message `Name()` over a `mjstr_<n>` global, as the MIR lowering's `land_edge_error` and `store_raised` do; a typed error with fields stays refused, naming R2093. Run alone over the 11 fixtures R3207's sweep refused for them, the pass converted every one. |
 | Calls | R3188 (landed 2026-12-16) | `kgen.call` and `kgen.call_indirect` in `lower-kgen-to-llvm` (`lower_kgen_to_llvm/calls.rs`), by the callee's native signature or the value's contract (`lower::contract_abi`), with the raise edge; a `kgen.call_param` or `mojito.call_method` left in a concrete body refused as an elaboration bug, and a raise edge into a typed error's slot naming R3209, until it landed. Run alone over 396 fixtures (the focused list and every eighth `assets/ok` one, out-pointer returns stubbed), it converted every call but the three fixtures' raise edges into a `StopIteration` slot. |
-| Differential path | R3189 | The option that lowers through the dialects, its CLI flag, and the heavy-lane sweep against the parity manifest. |
+| Differential path | R3189 (landed 2026-12-16) | `CompileOptions::lowering` and `--native-lowering dialects`, which compile through the dialects whole or refuse by name; the heavy sweep `tests/heavy/dialect_path.rs` against the parity manifest, under `DIALECT_RUNS` (1 of 2,178) and `REFUSALS` (R3192, R3193, and the three entries whose fixtures do not elaborate). |
 | Control flow | R3190 | `lower-control-flow`: the `hlcf` region ops and `lit.try` to LLVM CFGs. |
 | Scalars | R3191 | `lower-pop-to-llvm` for the `pop` lane, compare, select, cast, and string ops, and the `index` ops. |
 | Constants | R3192 | `kgen.param_constant` and its kin, and `lower-global-pop-to-llvm` for global data. |
@@ -240,7 +259,13 @@ Not yet measured (R3198).
   `scripts/llvm-prefix`).
 - The AGENTS.md Clippy command.
 - The slice's named tests, the isolation test
-  (`cargo nextest run --test backend_isolation_test`), and `cargo run`
-  with the dialect-path flag on the fixtures the slice converts, once
-  R3189 has landed.
+  (`cargo nextest run --test backend_isolation_test`), and
+  `target/debug/mojito run --backend pliron --native-lowering dialects`
+  on the fixtures the slice converts, built with
+  `--features backend-pliron,pliron-dialect`.
+- `MOJITO_PARITY_ONLY=<fixtures> cargo nextest run --features
+  backend-pliron,pliron-dialect --test heavy
+  the_parity_manifest_runs_through_the_dialects` checks chosen fixtures
+  through the path in seconds; it skips the ratchet and the stale-cause
+  check.
 - The heavy sweeps and the full suites are the nightly gate's.

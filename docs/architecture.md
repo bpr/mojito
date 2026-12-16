@@ -51,8 +51,10 @@ but never LLVM, so nothing in the pipeline reaches it
 depends on it optionally, behind its `dialect` feature, which the root's
 `pliron-dialect` enables beside `backend-pliron`: `kgen_to_llvm` there
 lowers the concrete program's `kgen.func` ops to the `llvm` dialect, a
-second lowering below the MIR waist beside `lower/` that no compile takes
-yet ([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)). `crates/mojito-runtime` remains the
+second lowering below the MIR waist beside `lower/`, which a native compile
+takes under `CompileOptions::lowering` (`--native-lowering dialects`) and
+which never mixes with `lower/` in one program
+([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)). `crates/mojito-runtime` remains the
 independently versioned native C-ABI runtime, depending on nothing above.
 `mojito-checked` also owns the checked declaration metadata MIR carries
 (`declaration`: `StructDeclaration` and `FunctionDeclaration`, which `mir`

@@ -141,6 +141,9 @@ the `pmir` track, staged in
   - Sweep: 2 `NOT_CONCRETE_ROUND_TRIPPED` rows of
     `tests/heavy/round_trip.rs` name this entry. Delete them and
     bump `CONCRETE_ROUND_TRIPS` when they round-trip.
+  - Sweep: 1 `REFUSALS` row of `tests/heavy/dialect_path.rs` names this
+    entry. Delete it when its fixtures elaborate, and file the op the
+    dialect path then refuses them for, if any.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -167,6 +170,9 @@ the `pmir` track, staged in
   - Sweep: 1 `NOT_CONCRETE_ROUND_TRIPPED` row of
     `tests/heavy/round_trip.rs` name this entry. Delete them and
     bump `CONCRETE_ROUND_TRIPS` when they round-trip.
+  - Sweep: 1 `REFUSALS` row of `tests/heavy/dialect_path.rs` names this
+    entry. Delete it when its fixture elaborates, and file the op the
+    dialect path then refuses it for, if any.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1152,30 +1158,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3189 No native compile can take the dialect path, so nothing
-  checks it against the parity manifest**
-
-  The pipeline (`kgen_to_llvm::lower_program_to_llvm`) runs only in
-  tests (`tests/dialect_lowering_test.rs` and the crate's `kgen_to_llvm`
-  unit tests).
-  - A `CompileOptions` field makes `mojito_pliron::compile` import the
-    concrete program, run the pipeline, and emit from its `llvm` module, in
-    place of `lower/`. A program the pipeline refuses fails with the op's
-    name (decision 8).
-  - `lower-kgen-to-llvm` gives every function internal linkage unless the
-    compile exports it, as upstream's does. Pass each entry the JIT looks
-    up by name as `exported`, as upstream's `KGENCompiler` exports the
-    function it compiles. The executable wrapper calls `main` and
-    `__toplevel__` from the same module, so they need no export.
-  - A CLI flag sets it for `run`, `build`, and `emit-llvm` under
-    `--backend pliron`.
-  - A heavy-lane sweep runs every fixture with a parity row through the
-    path and compares the run with the row, under a ratchet of fixtures
-    that pass and a list naming each refusal's owning entry. Step 3's
-    exit criteria 1 and 2 are met when the list is empty.
-  - Depends on R3185 and R3188.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3190 `lower-control-flow` is missing: no structured `hlcf` op
   lowers to an LLVM CFG**
 
@@ -1214,6 +1196,14 @@ release carries it.
     program, so leave them to the legality check's refusal by name.
   - Probe: `assets/ok/hello_world.mojo` is refused naming
     `kgen.param_constant` (`tests/dialect_lowering_test.rs`).
+  - Probe: `cargo run --features backend-pliron,pliron-dialect -- run
+    --backend pliron --native-lowering dialects assets/ok/hello_world.mojo`
+    is refused naming `kgen.param_constant`, the first refusal of 2,155
+    of the 2,178 parity fixtures (2026-12-16).
+  - Sweep: the `kgen.param_constant` row of `REFUSALS` in
+    `tests/heavy/dialect_path.rs` names this entry. Delete it, and bump
+    `DIALECT_RUNS` by the fixtures that then run, when no fixture is
+    refused for it.
   - Depends on R3187.
   - Model: Opus, Not Planned.
 
@@ -1228,6 +1218,14 @@ release carries it.
   - Convert each to `llvm.alloca`, `llvm.load`, `llvm.store`,
     `llvm.getelementptr`, and the `llvm` aggregate ops, laid out by the
     native ABI, as `lower/places.rs` and `lower/ctors.rs` do.
+  - Probe: `--native-lowering dialects` refuses 18 parity fixtures naming
+    `mojito.field_get`, `kgen.struct_gep` (upstream's `kgen.struct.gep`),
+    or `mojito.pointer_convert` before any constant (2026-12-16), among
+    them `assets/ok/mlir_fastmath_flags.mojo` and
+    `assets/runtime_error/int_truediv_zero_divisor.mojo`.
+  - Sweep: three `REFUSALS` rows of `tests/heavy/dialect_path.rs` name
+    this entry. Delete each, and bump `DIALECT_RUNS`, when no fixture is
+    refused for it.
   - Depends on R3187.
   - Model: Opus, Not Planned.
 
@@ -13670,6 +13668,9 @@ follow-ups the landed producer stages filed come last.
   - Sweep: 1 `NOT_CONCRETE_ROUND_TRIPPED` row of
     `tests/heavy/round_trip.rs` name this entry. Delete them and
     bump `CONCRETE_ROUND_TRIPS` when they round-trip.
+  - Sweep: 1 `REFUSALS` row of `tests/heavy/dialect_path.rs` names this
+    entry. Delete it when its fixture elaborates, and file the op the
+    dialect path then refuses it for, if any.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

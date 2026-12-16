@@ -166,7 +166,13 @@ default: the host CPU, as at the pin), `--target-features LIST` edits over that 
 (`+avx2,-fma`; merged as the pin merges them, see `docs/native-abi.md`),
 and `--native-opt 0|release` (with `1` as a permanent alias of `release`)
 the optimization profile; all of them also apply to
-`run --backend pliron`, and the three target flags to `run` on the VM. `--timings` works with every command (the
+`run --backend pliron`, and the three target flags to `run` on the VM.
+`--native-lowering dialects` (default `mir`) lowers the program to LLVM
+through the dialects instead of the MIR-to-LLVM lowering, for `compile`
+and `run --backend pliron`, in a build with both `backend-pliron` and
+`pliron-dialect`; a program it cannot lower whole is refused, naming the
+first op no pass converts
+([`docs/notes/dialect-lowering.md`](notes/dialect-lowering.md)). `--timings` works with every command (the
 `elaborate` counters appear only for commands that elaborate, `run` and
 `compile`): it prints one
 `timing\t<phase path>\t<inclusive µs>\t<self µs>\t<count>` record per

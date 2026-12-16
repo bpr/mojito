@@ -2958,7 +2958,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `pliron-dialect` beside `backend-pliron`) is the lowering through the
   dialects (`docs/notes/dialect-lowering.md`): `lower_to_llvm` runs the
   pipeline over an imported concrete module and `lower_program_to_llvm`
-  imports one first; `lower_kgen_to_llvm::{LowerKgenToLlvmPass,
+  imports one first; `compile_native` is what `mojito_pliron::compile`
+  runs in place of `lower/` under `NativeLowering::Dialects`
+  (`CompileOptions::lowering`, the CLI's `--native-lowering`), exporting
+  every entry but the `main` and `__toplevel__` the executable wrapper
+  calls, and `tests/heavy/dialect_path.rs` runs the parity manifest's
+  fixtures through it, under the `DIALECT_RUNS` ratchet and the
+  `REFUSALS` causes, each owned by an open entry; `lower_kgen_to_llvm::{LowerKgenToLlvmPass,
   PASS_NAME}` is upstream's `lower-kgen-to-llvm`, over
   `type_converter::{TypeConverter, is_empty}`, and
   `legality::{LlvmOps, LlvmLegality}` are the checks before and after the

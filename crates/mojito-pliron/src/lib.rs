@@ -62,7 +62,9 @@ mod toolchain;
 /// elaborates again; every entry in `options.entries` must be one of its
 /// entry roots. The supported-subset contract applies to the reachable set;
 /// the first construct outside it fails compilation with a contextual
-/// diagnostic.
+/// diagnostic. Under [`NativeLowering::Dialects`] the whole lowered program
+/// takes the lowering through the dialects instead, or is refused naming
+/// the first op no pass converts.
 ///
 /// # Panics
 ///
@@ -106,6 +108,9 @@ pub fn compile(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if options.lowering == NativeLowering::Dialects {
+        return compile_through_dialects(specialized, &lowered, &concrete_entries, options);
+    }
     let reachable = reachable_set(program, &concrete_entries)?;
 
     let mut context = Context::new();
@@ -151,19 +156,7 @@ pub fn compile(
             &layout,
             &program.declarations,
         )?;
-        functions.insert(
-            name.to_string(),
-            FnMeta {
-                mangled: signature.mangled.clone(),
-                returns_value: signature.returns_value,
-                n_params: function.n_params,
-                ret: signature.ret,
-                outcome: signature
-                    .outcome
-                    .as_ref()
-                    .map(|outcome| (outcome.layout, outcome.err_offset)),
-            },
-        );
+        functions.insert(name.to_string(), FnMeta::of(&signature, function));
         signatures.insert(name.to_string(), signature);
         declared.push((name, function, func_op));
     }
@@ -523,6 +516,22 @@ struct FnMeta {
     outcome: Option<(mojito_native::native::layout::Layout, u64)>,
 }
 
+impl FnMeta {
+    /// The facts of `function`, compiled to `signature`.
+    fn of(signature: &lower::FnSignature, function: &MirFunction) -> Self {
+        Self {
+            mangled: signature.mangled.clone(),
+            returns_value: signature.returns_value,
+            n_params: function.n_params,
+            ret: signature.ret,
+            outcome: signature
+                .outcome
+                .as_ref()
+                .map(|outcome| (outcome.layout, outcome.err_offset)),
+        }
+    }
+}
+
 /// A typed result of a JIT-executed entry, tagged by the entry's [`RetKind`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JitValue {
@@ -711,6 +720,39 @@ pub struct CompileOptions {
     /// emission never traces, and the trace writes to stderr so stdout byte
     /// parity is untouched.
     pub trace_lifecycle: bool,
+    /// The lowering that takes the concrete program to the `llvm` dialect.
+    pub lowering: NativeLowering,
+}
+
+/// The two lowerings from concrete MIR to the `llvm` dialect
+/// (`docs/notes/dialect-lowering.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeLowering {
+    /// The MIR-to-LLVM lowering (`lower/`), the production path.
+    #[default]
+    Mir,
+    /// The lowering through the dialects: the program imported as
+    /// `kgen.func` ops and lowered by upstream's `LowerToLLVMPipeline`
+    /// (`kgen_to_llvm`), whole or refused naming the first op no pass
+    /// converts. It needs the `dialect` feature.
+    Dialects,
+}
+
+impl NativeLowering {
+    /// The lowering `name` spells: `mir` or `dialects`.
+    ///
+    /// # Errors
+    ///
+    /// Any other name.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "mir" => Ok(Self::Mir),
+            "dialects" => Ok(Self::Dialects),
+            other => Err(format!(
+                "unknown native lowering '{other}' (expected mir or dialects)"
+            )),
+        }
+    }
 }
 
 /// A native-compilation failure with enough context to act on: the MIR
@@ -1072,6 +1114,38 @@ fn check_invariants(program: &MirProgram) -> Result<(), PlironError> {
     })
 }
 
+/// Compile `lowered`, the concrete program of `specialized`, through the
+/// dialects ([`NativeLowering::Dialects`]).
+#[cfg(feature = "dialect")]
+fn compile_through_dialects(
+    specialized: &SpecializedProgram,
+    lowered: &mojito_mir::mir::LoweredMir,
+    concrete_entries: &[String],
+    options: &CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    kgen_to_llvm::compile_native(specialized, lowered, concrete_entries, options)
+}
+
+/// A build without the `dialect` feature has no lowering through the
+/// dialects, so it refuses one by name.
+#[cfg(not(feature = "dialect"))]
+fn compile_through_dialects(
+    _specialized: &SpecializedProgram,
+    _lowered: &mojito_mir::mir::LoweredMir,
+    _concrete_entries: &[String],
+    _options: &CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    Err(PlironError {
+        function: None,
+        kind: PlironErrorKind::Unsupported {
+            construct: "lowering through the dialects in a build without the `pliron-dialect` \
+                        feature"
+                .to_string(),
+        },
+        location: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,6 +1322,7 @@ mod tests {
             sources: Vec::new(),
             target: NativeTarget::host().expect("supported host"),
             trace_lifecycle: false,
+            lowering: NativeLowering::Mir,
         };
         let Err(error) = compile_mir(&program, &options) else {
             panic!("a program with invariant errors must be refused");

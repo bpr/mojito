@@ -52,6 +52,7 @@ fn native_compile_labeled(src: &str, label: &str) -> NativeModule {
         sources: vec![(label.to_string(), src.to_string())],
         target: host_target(),
         trace_lifecycle: false,
+        lowering: native::NativeLowering::Mir,
     };
     native::compile_mir(compiled.drop_elaborated_mir(), &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)))

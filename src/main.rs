@@ -50,11 +50,14 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if !matches!(command, Some("compile" | "run"))
-        && (cli.native_opt.is_some() || cli.native_debug.is_some() || cli.has_target_flags())
+        && (cli.native_opt.is_some()
+            || cli.native_debug.is_some()
+            || cli.native_lowering.is_some()
+            || cli.has_target_flags())
     {
         eprintln!(
-            "--native-opt, --target, --target-cpu, --target-features, and --native-debug are \
-             only valid with the compile and run commands"
+            "--native-opt, --target, --target-cpu, --target-features, --native-debug, and \
+             --native-lowering are only valid with the compile and run commands"
         );
         return ExitCode::FAILURE;
     }
@@ -147,6 +150,10 @@ struct CliArgs {
     /// by the backend; raw here so the default build carries no backend
     /// types).
     native_debug: Option<String>,
+    /// `--native-lowering NAME` for `compile`/`run --backend pliron`: the
+    /// lowering from concrete MIR to the `llvm` dialect, `mir` or
+    /// `dialects` (parsed by the backend; raw here for the same reason).
+    native_lowering: Option<String>,
     /// `--runtime-lib PATH` for `compile`/`run`/`link`: explicit runtime
     /// archive, first in the backend's ordered discovery contract.
     runtime_lib: Option<String>,
@@ -186,6 +193,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
     let mut print_toolchain = false;
     let mut timings = false;
     let mut native_debug = None;
+    let mut native_lowering = None;
     let mut runtime_lib = None;
     let mut passes = Vec::new();
     let mut defines = Vec::new();
@@ -252,6 +260,10 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
             native_debug = Some(level.to_string());
         } else if arg == "--native-debug" {
             native_debug = Some(iter.next().ok_or("--native-debug requires a level")?);
+        } else if let Some(name) = arg.strip_prefix("--native-lowering=") {
+            native_lowering = Some(name.to_string());
+        } else if arg == "--native-lowering" {
+            native_lowering = Some(iter.next().ok_or("--native-lowering requires a name")?);
         } else if let Some(path) = arg.strip_prefix("--runtime-lib=") {
             runtime_lib = Some(path.to_string());
         } else if arg == "--runtime-lib" {
@@ -292,6 +304,7 @@ fn parse_cli_args(raw: Vec<String>) -> Result<CliArgs, String> {
         print_toolchain,
         timings,
         native_debug,
+        native_lowering,
         runtime_lib,
         passes,
         defines,
@@ -688,6 +701,7 @@ fn compile_native_module(
         sources: vec![(label, source)],
         target: native_target(cli)?,
         trace_lifecycle: false,
+        lowering: native_lowering(cli)?,
     };
     cli_timing("pliron-compile", || pliron::compile(concrete, &options))
         .map_err(|error| error.display_with_sources(&options.sources))
@@ -709,6 +723,16 @@ fn native_debug_level(cli: &CliArgs) -> Result<mojito::backend::pliron::DebugInf
         Some(level) => mojito::backend::pliron::DebugInfo::parse(level),
         None => Ok(mojito::backend::pliron::DebugInfo::Lines),
     }
+}
+
+/// The `--native-lowering` lowering (default `mir`).
+#[cfg(feature = "backend-pliron")]
+fn native_lowering(cli: &CliArgs) -> Result<mojito::backend::pliron::NativeLowering, String> {
+    cli.native_lowering
+        .as_deref()
+        .map_or(Ok(mojito::backend::pliron::NativeLowering::Mir), |name| {
+            mojito::backend::pliron::NativeLowering::parse(name)
+        })
 }
 
 /// The `--native-opt` level (default `O0`).
@@ -995,6 +1019,7 @@ fn print_usage() {
          \x20 --target-cpu CPU       native target CPU (default: the host CPU)\n\
          \x20 --target-features LIST native target feature edits, e.g. +avx2,-fma (default: the CPU's)\n\
          \x20 --native-debug LEVEL   native debug info: none|lines (default lines)\n\
+         \x20 --native-lowering NAME native lowering to LLVM: mir|dialects (default mir)\n\
          \x20 --runtime-lib PATH     explicit runtime archive (first in discovery order)\n\
          \x20 --print-toolchain      report the resolved native toolchain (compile only)\n\
          \x20 --timings              print per-phase timings and counters to stderr\n\

@@ -29,9 +29,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use mojito::backend::pliron as native;
-use mojito::{Compiler, CompilerError, RuntimeError};
+use mojito::{CompiledProgram, Compiler, CompilerError, RuntimeError};
 use native::{CompileOptions, DebugInfo, OptLevel, TrapCategory};
 
+#[cfg(feature = "pliron-dialect")]
+mod dialect_path;
 #[cfg(feature = "pliron-dialect")]
 mod round_trip;
 #[path = "../pliron_support/mod.rs"]
@@ -105,6 +107,7 @@ fn scalar_capability_manifest_and_differential() {
             sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
+            lowering: native::NativeLowering::Mir,
         };
         match native::compile_mir(compiled.drop_elaborated_mir(), &options) {
             Err(error) => {
@@ -167,6 +170,7 @@ fn scalar_capability_manifest_and_differential() {
             sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
+            lowering: native::NativeLowering::Mir,
         };
         let concrete = compiled
             .concrete_mir()
@@ -306,6 +310,7 @@ fn parity_exe_manifest_and_differential() {
             sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
+            lowering: native::NativeLowering::Mir,
         };
         // The driver's concrete graph, its source locations resolved, as
         // `mojito compile` hands it to the backend.
@@ -319,25 +324,7 @@ fn parity_exe_manifest_and_differential() {
             }
             Ok(mut module) => {
                 let stdin = fixture_stdin(&rel);
-                // `input()` fixtures run on a VM with the same bytes the
-                // executables get piped, prompts captured in the output.
-                let (vm_output, vm_stderr) = if let Some(bytes) = stdin {
-                    let mut vm = mojito::backend::VmBackend::new();
-                    vm.set_input_override(bytes.to_vec());
-                    let lowered = mojito::mir::lower_memory(concrete.program.clone())
-                        .unwrap_or_else(|findings| {
-                            panic!("{rel}: fixture must lower: {findings:?}")
-                        });
-                    vm.run_lowered(lowered).unwrap_or_else(|error| {
-                        panic!("{rel}: fixture must run on the VM: {error}")
-                    });
-                    (vm.output(), vm.stderr())
-                } else {
-                    let execution = compiler.execute(&compiled).unwrap_or_else(|error| {
-                        panic!("{rel}: fixture must run on the VM: {error}")
-                    });
-                    (execution.output, execution.stderr)
-                };
+                let (vm_output, vm_stderr) = vm_run(&rel, &compiler, &compiled);
                 let dir = tempfile::tempdir().expect("tempdir");
                 let asan_exe = dir.path().join("parity-asan");
                 module
@@ -400,22 +387,7 @@ fn parity_exe_manifest_and_differential() {
                 "non-conforming-snippet".into(),
             );
         };
-        let failure = compiler
-            .execute_keeping_output(&compiled)
-            .expect_err("runtime-error fixture must fail on the VM");
-        let vm_stderr = failure.stderr;
-        let vm_error = match failure.error {
-            CompilerError::Runtime(error) => error,
-            error => panic!("{rel}: expected a runtime error, got {error}"),
-        };
-        let category = match &vm_error {
-            RuntimeError::Raised(_) => TrapCategory::UnhandledError,
-            RuntimeError::Abort(_) => TrapCategory::Abort,
-            RuntimeError::TypeError(message) => TrapCategory::from_vm_message(message)
-                .unwrap_or_else(|| panic!("{rel}: unmapped VM runtime error: {vm_error}")),
-            _ => panic!("{rel}: unmapped VM runtime error: {vm_error}"),
-        };
-        let vm_error = vm_error.to_string();
+        let (category, expected_stderr) = vm_trap(&rel, &compiler, &compiled);
         let mut entries = Vec::new();
         if compiled
             .drop_elaborated_mir()
@@ -439,6 +411,7 @@ fn parity_exe_manifest_and_differential() {
             sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
+            lowering: native::NativeLowering::Mir,
         };
         let concrete = compiled
             .concrete_mir()
@@ -468,15 +441,6 @@ fn parity_exe_manifest_and_differential() {
                 Some(i32::from(category.exit_code())),
                 "{rel}: runtime-error category diverges at {level}"
             );
-            let expected_stderr = match category {
-                TrapCategory::UnhandledError | TrapCategory::Abort => {
-                    format!("{vm_stderr}{vm_error}\n")
-                }
-                _ => format!(
-                    "{vm_stderr}mojito runtime trap: {}\n",
-                    category.runtime_message()
-                ),
-            };
             assert_eq!(
                 String::from_utf8_lossy(&run.stderr),
                 expected_stderr,
@@ -567,6 +531,57 @@ fn parity_exe_manifest_and_differential() {
     }
 }
 
+/// The stdout and stderr of the `assets/ok` fixture `rel`'s VM run. An
+/// `input()` fixture runs on a VM fed the bytes its executables get piped,
+/// prompts captured in the output.
+fn vm_run(rel: &str, compiler: &Compiler, compiled: &CompiledProgram) -> (String, String) {
+    let Some(bytes) = fixture_stdin(rel) else {
+        let execution = compiler
+            .execute(compiled)
+            .unwrap_or_else(|error| panic!("{rel}: fixture must run on the VM: {error}"));
+        return (execution.output, execution.stderr);
+    };
+    let concrete = compiled
+        .concrete_mir()
+        .unwrap_or_else(|error| panic!("{rel}: must elaborate: {error}"));
+    let mut vm = mojito::backend::VmBackend::new();
+    vm.set_input_override(bytes.to_vec());
+    let lowered = mojito::mir::lower_memory(concrete.program.clone())
+        .unwrap_or_else(|findings| panic!("{rel}: fixture must lower: {findings:?}"));
+    vm.run_lowered(lowered)
+        .unwrap_or_else(|error| panic!("{rel}: fixture must run on the VM: {error}"));
+    (vm.output(), vm.stderr())
+}
+
+/// The trap category of the runtime-error fixture `rel`'s VM run, and the
+/// stderr its native executable must write: what the program wrote, then
+/// the error the wrapper or the runtime reports.
+fn vm_trap(rel: &str, compiler: &Compiler, compiled: &CompiledProgram) -> (TrapCategory, String) {
+    let failure = compiler
+        .execute_keeping_output(compiled)
+        .expect_err("runtime-error fixture must fail on the VM");
+    let vm_stderr = failure.stderr;
+    let vm_error = match failure.error {
+        CompilerError::Runtime(error) => error,
+        error => panic!("{rel}: expected a runtime error, got {error}"),
+    };
+    let category = match &vm_error {
+        RuntimeError::Raised(_) => TrapCategory::UnhandledError,
+        RuntimeError::Abort(_) => TrapCategory::Abort,
+        RuntimeError::TypeError(message) => TrapCategory::from_vm_message(message)
+            .unwrap_or_else(|| panic!("{rel}: unmapped VM runtime error: {vm_error}")),
+        _ => panic!("{rel}: unmapped VM runtime error: {vm_error}"),
+    };
+    let stderr = match category {
+        TrapCategory::UnhandledError | TrapCategory::Abort => format!("{vm_stderr}{vm_error}\n"),
+        _ => format!(
+            "{vm_stderr}mojito runtime trap: {}\n",
+            category.runtime_message()
+        ),
+    };
+    (category, stderr)
+}
+
 /// Negative ownership cases fail in the front end, before any backend runs:
 /// the production pipeline rejects them during ownership analysis, so
 /// `run --backend pliron` (which compiles through the same pipeline) can
@@ -610,6 +625,7 @@ fn pliron_debug_info_verifies_across_the_corpus() {
             sources: vec![(rel.clone(), src)],
             target: host_target(),
             trace_lifecycle: false,
+            lowering: native::NativeLowering::Mir,
         };
         // Ineligible for native compilation (no main); the parity manifest
         // pins which ones.
