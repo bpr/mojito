@@ -168,6 +168,7 @@ use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
+use crate::mojito::variant::VariantTagOp;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
     CalleeArgs, CalleeParams, PayloadParamId, TryErrorSlotsAttr,
@@ -192,6 +193,7 @@ use crate::pop::simd::{
     BitcastOp, CastOp as SimdCastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp,
     ShuffleOp, SimdSelectOp, SplatOp, import_mask,
 };
+use crate::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use crate::types::{import_ty_args, import_type, read};
 
 /// The symbol of a program's module.
@@ -883,6 +885,11 @@ fn import_instruction(
         | MirInstr::PointerConvert { .. }
         | MirInstr::GlobalConstant { .. } => {
             return import_memory_instruction(ctx, body, instruction);
+        }
+        MirInstr::VariantBitcast { .. }
+        | MirInstr::VariantDiscrGep { .. }
+        | MirInstr::VariantTag { .. } => {
+            return import_variant_instruction(ctx, body, instruction);
         }
         MirInstr::MakeStruct { .. }
         | MirInstr::StructExtract { .. }
@@ -1744,6 +1751,47 @@ fn import_memory_instruction(
                 PointerConvertOp::new(ctx, value, ty).get_operation()
             };
             (op, dest)
+        }
+        other => return input_err_noloc!("{}", body.refusal(other)),
+    };
+    define_results(ctx, body, op, std::slice::from_ref(dest))
+}
+
+/// The op standing for the variant-family `instruction`, its one result
+/// typed by its register: upstream's `pop.variant.bitcast` and
+/// `pop.variant.discr_gep`, and the `mojito.variant_tag` gap.
+fn import_variant_instruction(
+    ctx: &mut Context,
+    body: &mut BodyImport<'_, '_>,
+    instruction: &MirInstr,
+) -> Result<Ptr<Operation>> {
+    let typed = |ctx: &Context, dest: &Reg| register_type(ctx, body.name, body.function, *dest);
+    let (op, dest) = match instruction {
+        MirInstr::VariantBitcast {
+            dest,
+            variant,
+            index,
+        } => {
+            let ty = typed(ctx, dest)?;
+            let variant = body.operand(*variant)?;
+            let index = GepIndex::import(ctx, index)?;
+            (
+                VariantBitcastOp::new(ctx, variant, index, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::VariantDiscrGep { dest, variant } => {
+            let ty = typed(ctx, dest)?;
+            let variant = body.operand(*variant)?;
+            (
+                VariantDiscrGepOp::new(ctx, variant, ty).get_operation(),
+                dest,
+            )
+        }
+        MirInstr::VariantTag { dest, variant } => {
+            let ty = typed(ctx, dest)?;
+            let variant = body.operand(*variant)?;
+            (VariantTagOp::new(ctx, variant, ty).get_operation(), dest)
         }
         other => return input_err_noloc!("{}", body.refusal(other)),
     };

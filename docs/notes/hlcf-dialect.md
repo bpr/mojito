@@ -124,7 +124,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Edge types | R3082 (landed 2026-12-11) | The one `if` whose result type its arms did not yield (`sliced`): the checker now types a compile-time position's borrow of a compile-time binding as compile-time memory, the origin its application carries, so every region edge meets the identity check. |
 | Calls | R3052 (landed 2026-12-11), R3087 (landed 2026-12-14), R3117 (landed 2026-12-14) | `kgen.call`, `kgen.call_indirect`, `kgen.call_param` over a `#kgen.get_witness` (an initializer's with no receiver), and the `mojito.call_method` gap, with the raise edge upstream's call emission builds and a module-level callee check (§Calls). |
 | Constants | R3053 (landed 2026-12-11) | `kgen.param_constant`, `kgen.is_run_in_comptime_interpreter`, `kgen.source_loc`, and the `mojito.store_to_mem` and `mojito.literal_materialize` gaps, with `#interp.uninitmem` and the constant-form gap (§Constants). |
-| Memory | R3054 (landed 2026-12-11), R3119 (landed 2026-12-14) | `pop.stack_allocation`, its `pop.stack_alloc.lifetime.start` and `.end` markers, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` gap, each declaring its core row's effects (§Memory). |
+| Memory | R3054 (landed 2026-12-11), R3119 (landed 2026-12-14), R3200 (landed 2026-12-16), R3201 (landed 2026-12-16) | `pop.stack_allocation`, its `pop.stack_alloc.lifetime.start` and `.end` markers, `pop.load`, `pop.store`, `kgen.struct.gep`, `pop.array.gep`, `pop.pointer.bitcast`, `pop.global_constant`, `pop.variant.bitcast`, `pop.variant.discr_gep`, `lit.ref.to_pointer`, and the `mojito.pointer_convert` and `mojito.variant_tag` gaps, each declaring its core row's effects (§Memory). |
 | Aggregates | R3055 (landed 2026-12-11) | `kgen.struct.create`, `kgen.struct.extract`, `kgen.struct.concat`, `kgen.struct.load_indirect`, and the `mojito.field_get` and `mojito.closure_make` gaps (§Aggregates). |
 | Scalars | R3056 (landed 2026-12-12) | The `pop` lane, compare, select, cast, string, dtype, and pointer ops, MLIR's `index` ops over `index`, and the `mojito.not` and `mojito.operator_call` gaps (§Scalars). |
 | Lifecycle | R3057 (landed 2026-12-12), R3115 (landed 2026-12-13) | The `mojito.value_copy`, `mojito.value_move`, and `mojito.drop_reg` gaps, each a site whose member only an instance decides, naming none (§Lifecycle). |
@@ -355,10 +355,9 @@ fixture. The run took 12 seconds on 10 threads. The numbers are from
   `loans.establish`, `ownership.mark_destroyed`,
   `ownership.mark_initialized`, `place.load`,
   `place.move`, `place.store`, `place.store_ref`, `pointer.take`,
-  `pop.variant.bitcast`, `pop.variant.discr_gep`,
   `ref.make`, `ref.read`, `ref.write`, `scalar.cast`, `tuple.make`,
-  `unsupported`, `var.declare`, `var.store`, `var.use`, and the six
-  `variant.*` ops.
+  `unsupported`, `var.declare`, `var.store`, `var.use`, and the five
+  `variant.*` ops other than `variant.tag`.
 
 ### SSA precondition
 
@@ -406,6 +405,7 @@ MIR form.
 | `mojito.pointer_convert` | `kgen.struct.create` or `kgen.struct.extract` of `Pointer`'s one field; after `LowerLIT` a reference is its pointer | `pointer.convert` other than a reference to its own pointer: `lower_expr/expr_call.rs::pointer_convert`, `address_op.rs::address_expr`, `mlir_op.rs`, `lower_stmt.rs`, `lower-memory` (`spill_to_allocation`, `untracked_reference`, `pointer_in`, `retype`), and the elaborator's `mono/rebind.rs`. `Pointer` to `!kgen.pointer` 21,076 in 1,531, back 19,695 in 1,477, `Pointer` to `!lit.ref` 27 in 15; `!kgen.pointer` to `!lit.ref` 116,793 in 2,094, a reference to another pointer 45 in 25. `std`: 1,822, 1,404, 16; 7,984, 42 | R3095 (the `Pointer` forms), R3096 (the `!lit.ref` forms) |
 | `mojito.field_get` | `kgen.struct.extract` of the lowered `!kgen.struct` at the field's index | `field.get` by name: `lower_expr/expr_access.rs::member_expr`, `expr_call.rs::field_invocation`, `scalar_truth.rs`, `by_type_drops.rs`, `lower_memory.rs`, `canonicalize.rs::hoist_wrapper_fields`. 141,803 in 2,093. `std`: 13,058 | R3096 |
 | `mojito.closure_make` | `kgen.param_constant` of the function's symbol | `closure.make`: `lower_expr/calls.rs::emit_nested_closure`, the elaborator's `specializer.rs::instantiate_nested_bodies`. 19 in 8, none capturing. `std`: 0 | R1947, after R1946 |
+| `mojito.variant_tag` | `kgen.struct.gep` of the storage's `tag` field and `pop.load`: upstream's `enum` storage is `__UnionStorage` beside an explicit `__EnumTag[n]` | `variant.tag`, an `enum` storage's `get_discriminant()`: `lower_expr/variant_op.rs`. 0 in own bodies; in concrete bodies, 21 in 1 (`io_error_kind.mojo`, `std.io`'s `IOErrorKind`) | R1408 |
 | `mojito.not` | `Bool.__invert__`, `pop.simd.xor` with `true` | `unary not` of a `Bool`: `lower_expr/expr.rs::prefix_op`. 7,092 in 1,044. `std`: 726 | R3097, after R3079 |
 | `mojito.operator_call`, its `mojito_operator_call` | `kgen.call_param` of the requirement's witness | a resolved `binary`: `lower_expr/expr.rs::emit_comparison`. 9 in 5. `std`: 0 | R3140 |
 | `mojito.value_copy` | the value, or a call of `__copyinit__` through the bound's witness | `value.copy` naming no member, left by drop elaboration (`copy_calls.rs`) and named per instance (`by_type_copies.rs`). 298 in 168. `std`: 21 | R3123; tuple and `Variant` storage R3124 |
@@ -1643,8 +1643,11 @@ identifier, so an upstream mnemonic's inner `.` is `_`.
 | `pop.array_gep` | `POP_ArrayGEPOp` | `array.gep` | — |
 | `pop.pointer_bitcast` | `POP_PointerBitcastOp` | `pointer.bitcast` | — |
 | `pop.global_constant` | `POP_GlobalConstantOp` | `pop.global_constant` | `value`: a constant op's typed attribute at the result's element, its `Const` form in the `mojito.const_form` gap; no `alignment`, which MIR never sets (R3200) |
+| `pop.variant_bitcast` | `POP_VariantBitcastOp` | `pop.variant.bitcast` | `index`: an integer, or a `kgen.param_expr` a template's instance closes, as `kgen.struct_gep`'s (R3201) |
+| `pop.variant_discr_gep` | `POP_VariantDiscrGEPOp` | `pop.variant.discr_gep` | — (R3201) |
 | `lit.ref_to_pointer` | `LIT_RefToPointerOp` | `pointer.convert` from a `!lit.ref` to the `!kgen.pointer` it is | — |
 | `mojito.pointer_convert` | none: upstream's `Pointer` is a one-field struct, and `LowerLIT` makes a reference its pointer | every other `pointer.convert` | — |
+| `mojito.variant_tag` | none: upstream's `enum` storage keeps its tag in a field of a library struct (R1408) | `variant.tag`, a `!kgen.variant` value's case index as an `Int` | — (R3201) |
 
 - **Effects.** Each op names the MIR core row it stands for
   (`effects::MemoryEffectsInterface`, `crates/mojito-mir/src/mir/core.rs`)
@@ -1675,7 +1678,8 @@ identifier, so an upstream mnemonic's inner `.` is `_`.
 Each op verifies upstream's rule where upstream has one, and MIR's
 (`verify/instr.rs`: `verify_lowered_memory`, `verify_array_gep`,
 `verify_pointer_bitcast`, `verify_pointer_convert`) otherwise. Each rule
-has a malformed-op test in `pop/memory/tests.rs`:
+has a malformed-op test in `pop/memory/tests.rs`, or for the variant ops
+in `pop/variant/tests.rs`:
 
 | Rule | Op | Check |
 |---|---|---|
@@ -1695,6 +1699,15 @@ has a malformed-op test in `pop/memory/tests.rs`:
 | C1 | `pop.global_constant` | the op carries its `value` |
 | C2 | `pop.global_constant` | the result is a `!kgen.pointer` |
 | C3 | `pop.global_constant` | the `value` is typed as the result's element (upstream's `PointerElementType`) |
+| V1 | `pop.variant_bitcast` | the operand is a `!kgen.pointer` to a `!kgen.variant` (upstream's `PointerOf<KGEN_VariantType>`) |
+| V2 | `pop.variant_bitcast` | the result is a `!kgen.pointer` |
+| V3 | `pop.variant_bitcast` | the op carries its `index` |
+| V4 | `pop.variant_bitcast` | a known index is in bounds of the alternatives |
+| V5 | `pop.variant_bitcast` | and yields that alternative's pointer, unless the alternative is parametric |
+| D1 | `pop.variant_discr_gep` | the operand is a `!kgen.pointer` to a `!kgen.variant` |
+| D2 | `pop.variant_discr_gep` | the result is a `!kgen.pointer` to an unsigned integer `!kgen.scalar`, or one of a parameter's dtype (upstream's `ScalarOfDType<UnboundOr<UIntDType>>`) |
+| VT1 | `mojito.variant_tag` | the operand is a `!kgen.variant` |
+| VT2 | `mojito.variant_tag` | the result is an `Int` |
 | T1 | `kgen.struct_gep` | the operand is a `!kgen.pointer` |
 | T2 | `kgen.struct_gep` | the result is a `!kgen.pointer` |
 | T3 | `kgen.struct_gep` | the op carries its `index` |

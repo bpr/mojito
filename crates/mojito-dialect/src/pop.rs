@@ -5,7 +5,7 @@
 //! - [`array`]: an array's creation, repetition, element read, and element
 //!   replacement.
 //! - [`memory`]: the stack allocation, the load and store, the array
-//!   element's address, and the pointer bitcast.
+//!   element's address, the pointer bitcast, and the global constant.
 //! - [`scalar`]: the lane arithmetic, the compare, the select, the builtin
 //!   casts, and the string, dtype, and pointer reads.
 //! - [`simd`]: the splat, the lane casts, the shuffle, the lane select,
@@ -13,6 +13,7 @@
 //! - [`atomic`]: the atomic read-modify-write, the compare-exchange, the
 //!   fence, and the orderings an atomic load or store carries.
 //! - [`call`]: the external call and the LLVM intrinsic call.
+//! - [`variant`]: a variant's payload address and discriminant address.
 
 pub mod array;
 pub mod atomic;
@@ -21,3 +22,4 @@ pub mod memory;
 pub mod scalar;
 pub mod simd;
 pub mod types;
+pub mod variant;

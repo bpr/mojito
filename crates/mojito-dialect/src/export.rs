@@ -124,6 +124,7 @@ use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
+use crate::mojito::variant::VariantTagOp;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
     FnDeclAttr, PayloadParamId,
@@ -148,6 +149,7 @@ use crate::pop::simd::{
     BitcastOp, CastOp as SimdCastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp,
     ShuffleOp, SimdSelectOp, SplatOp, export_mask,
 };
+use crate::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use crate::types::{export_ty_args, export_type, read};
 
 /// The packages a module's link dependencies name, by symbol.
@@ -612,11 +614,12 @@ impl BodyExport<'_> {
         if let Some(try_op) = Operation::get_op::<TryOp>(op, ctx) {
             return self.try_instruction(try_op, results);
         }
-        let families: [FamilyExport<'_>; 10] = [
+        let families: [FamilyExport<'_>; 11] = [
             Self::foreign_instruction,
             Self::call_instruction,
             Self::constant_instruction,
             Self::memory_instruction,
+            Self::variant_instruction,
             Self::aggregate_instruction,
             Self::array_instruction,
             Self::scalar_instruction,
@@ -954,6 +957,41 @@ impl BodyExport<'_> {
                 dest,
                 value: one()?,
             }
+        }))
+    }
+
+    /// The variant-family instruction `op` stands for, with `results`;
+    /// `None` when `op` is no variant op.
+    fn variant_instruction(&self, op: Ptr<Operation>, results: &[Reg]) -> Result<Option<MirInstr>> {
+        let ctx = self.ctx;
+        let bitcast = Operation::get_op::<VariantBitcastOp>(op, ctx);
+        let discr = Operation::is_op::<VariantDiscrGepOp>(op, ctx);
+        let tag = Operation::is_op::<VariantTagOp>(op, ctx);
+        if bitcast.is_none() && !discr && !tag {
+            return Ok(None);
+        }
+        let operands = self.operands(op)?;
+        let ([variant], [dest]) = (operands.as_slice(), results) else {
+            return input_err_noloc!(
+                "a `{}` of `{}` holds the operands and results its op names",
+                Operation::get_opid(op, ctx),
+                self.name
+            );
+        };
+        let (dest, variant) = (*dest, *variant);
+        Ok(Some(match bitcast {
+            Some(bitcast) => {
+                let Some(index) = bitcast.index(ctx) else {
+                    return input_err_noloc!("a `pop.variant_bitcast` carries its `index`");
+                };
+                MirInstr::VariantBitcast {
+                    dest,
+                    variant,
+                    index: index.export(ctx, self.params)?,
+                }
+            }
+            None if discr => MirInstr::VariantDiscrGep { dest, variant },
+            None => MirInstr::VariantTag { dest, variant },
         }))
     }
 

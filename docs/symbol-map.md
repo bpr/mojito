@@ -2848,10 +2848,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   result's element, with the address helpers
   `address_element`, `pointer_struct`, and `accessible_as`),
   `kgen::memory::{StructGepOp, GepIndex}` (`kgen.struct_gep`, its index
-  known or a `kgen.param_expr`), `lit::pointer::{RefToPointerOp,
+  known or a `kgen.param_expr`, set and read through `set_gep_index` and
+  `gep_index`), `lit::pointer::{RefToPointerOp,
   is_reference_pointer}` (`lit.ref_to_pointer`), and the
   `mojito::memory::PointerConvertOp` gap; each names its MIR core row and declares
   that row's effects through `effects::MemoryEffectsInterface`.
+  A body's variant ops are `pop::variant::{VariantBitcastOp,
+  VariantDiscrGepOp}` (`pop.variant_bitcast`, its index a `GepIndex`, and
+  `pop.variant_discr_gep`) and the `mojito::variant::VariantTagOp` gap
+  (`variant.tag`, R1408), each declaring its core row's effects, crossing
+  through `import_variant_instruction` and `BodyExport::variant_instruction`.
   A body's array ops are `pop::array::{ArrayCreateOp, ArrayRepeatOp,
   ArrayGetOp, ArrayReplaceOp}` (`pop.array_create`, `pop.array_repeat`,
   `pop.array_get`, `pop.array_replace`), each declaring its core row's

@@ -426,6 +426,36 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         ],
     },
     DialectOp {
+        name: "pop.variant_bitcast",
+        form: "`pop.variant.bitcast`",
+        entry: "R3201",
+        malformed_tests: &[
+            "pop::variant::tests::a_bitcast_of_no_variant_address_is_refused",
+            "pop::variant::tests::a_bitcast_yielding_no_pointer_is_refused",
+            "pop::variant::tests::a_bitcast_without_its_index_is_refused",
+            "pop::variant::tests::a_bitcast_past_the_alternatives_is_refused",
+            "pop::variant::tests::a_bitcast_to_another_payload_is_refused",
+        ],
+    },
+    DialectOp {
+        name: "pop.variant_discr_gep",
+        form: "`pop.variant.discr_gep`",
+        entry: "R3201",
+        malformed_tests: &[
+            "pop::variant::tests::a_discriminant_of_no_variant_address_is_refused",
+            "pop::variant::tests::a_discriminant_of_no_unsigned_scalar_is_refused",
+        ],
+    },
+    DialectOp {
+        name: "mojito.variant_tag",
+        form: "`variant.tag`",
+        entry: "R3201",
+        malformed_tests: &[
+            "pop::variant::tests::a_tag_of_no_variant_is_refused",
+            "pop::variant::tests::a_tag_yielding_no_int_is_refused",
+        ],
+    },
+    DialectOp {
         name: "lit.ref_to_pointer",
         form: "`pointer.convert` from a reference to its pointer",
         entry: "R3054",
@@ -1061,6 +1091,9 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::PointerBitcast { .. }
         | MirInstr::PointerConvert { .. }
         | MirInstr::GlobalConstant { .. }
+        | MirInstr::VariantBitcast { .. }
+        | MirInstr::VariantDiscrGep { .. }
+        | MirInstr::VariantTag { .. }
         | MirInstr::MakeStruct { .. }
         | MirInstr::StructExtract { .. }
         | MirInstr::GetField { .. }
@@ -1111,11 +1144,8 @@ pub const fn instruction_family(instruction: &MirInstr) -> Family {
         | MirInstr::MakeTuple { .. }
         | MirInstr::MakeRefPack { .. }
         | MirInstr::ConcatRefPack { .. }
-        | MirInstr::VariantBitcast { .. }
-        | MirInstr::VariantDiscrGep { .. }
         | MirInstr::MakeVariant { .. }
         | MirInstr::VariantIs { .. }
-        | MirInstr::VariantTag { .. }
         | MirInstr::VariantGet { .. }
         | MirInstr::VariantTake { .. }
         | MirInstr::VariantCopy { .. }

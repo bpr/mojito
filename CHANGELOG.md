@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The dialects had no `pop` variant ops, so a concrete body's lowered
+  `Variant` accesses did not cross. A payload's address is now upstream's
+  `pop.variant.bitcast` and the discriminant's `pop.variant.discr_gep`,
+  each verifying upstream's operand and result rules, and an `enum`
+  storage's `get_discriminant()` (`variant.tag`) is the
+  `mojito.variant_tag` gap, since upstream's storage reads its tag from a
+  struct field (R1408). The fixtures that hold them also hold the `kgen`
+  variant forms R3202 owns, so none round-trips concrete yet (R3201).
+
 - The dialects had no `pop.global_constant`, so a concrete body that
   addresses a static constant (`ParameterList.get_span`'s
   `#pop.variadic_to_array`, a static tuple) did not cross. It is now

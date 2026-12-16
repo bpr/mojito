@@ -89,6 +89,10 @@ production path. Retiring that lowering is step 5's decision.
      elaborate and the causes R3200, R3201, R3202, R2895, and R3094 own.
    - R3200 (landed 2026-12-16) registers `pop.global_constant`, and its
      22 fixtures now round-trip: 2,074 of the 2,098 inputs.
+   - R3201 (landed 2026-12-16) registers `pop.variant.bitcast`,
+     `pop.variant.discr_gep`, and the `mojito.variant_tag` gap. Each of
+     its fixtures also holds R3202's `kgen` variant forms, so the count
+     stays at 2,074 and R3202 owns all 16.
 3. **Passes and pass names follow upstream's pipeline**, one Pliron
    `DialectConversion` per upstream pass, in upstream's order. A pass
    Mojito does not need yet (`legalize-pop-operations`, say) is left out

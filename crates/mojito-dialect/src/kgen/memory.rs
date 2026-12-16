@@ -3,16 +3,18 @@
 //! addresses.
 //!
 //! Its `index` is upstream's typed attribute: an integer for a known
-//! field, or a `kgen.param_expr` a template's instantiation closes.
+//! field, or a `kgen.param_expr` a template's instantiation closes, as a
+//! `pop.variant.bitcast`'s is ([`set_gep_index`], [`gep_index`]).
 
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
 };
 use pliron::common_traits::Verify;
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
 use pliron::op::Op;
+use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
@@ -64,6 +66,44 @@ impl GepIndex {
     }
 }
 
+/// Set `op`'s `index` attribute to `index`, an integer or a
+/// `kgen.param_expr`, as upstream's index-typed attributes are.
+pub fn set_gep_index(ctx: &mut Context, op: Ptr<Operation>, index: GepIndex) {
+    match index {
+        GepIndex::Known(index) => {
+            let attr = index_attr(ctx, index);
+            op.deref_mut(ctx)
+                .attributes
+                .set(ATTR_KEY_INDEX.clone(), attr);
+        }
+        GepIndex::Expr(expr) => op
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_INDEX.clone(), expr),
+    }
+}
+
+/// `op`'s `index` attribute; `None` without one.
+pub fn gep_index(ctx: &Context, op: Ptr<Operation>) -> Option<GepIndex> {
+    let op = op.deref(ctx);
+    op.attributes
+        .get::<IntegerAttr>(&ATTR_KEY_INDEX)
+        .map(|index| GepIndex::Known(index.value().to_u64()))
+        .or_else(|| {
+            op.attributes
+                .get::<ParamAttr>(&ATTR_KEY_INDEX)
+                .cloned()
+                .map(GepIndex::Expr)
+        })
+}
+
+/// Whether `ty` is parametric, so its fields or alternatives are not all
+/// known until it elaborates (a `!kgen.struct` over a pack, upstream's
+/// struct without `getNumElements`).
+pub fn is_parametric(ctx: &Context, ty: TypeHandle) -> bool {
+    export_type(ctx, &ParamContext::detached(), ty).is_ok_and(|ty| is_symbolic(&ty))
+}
+
 /// `kgen.struct.gep`: the `!kgen.pointer` to field `index` of the struct
 /// the `!kgen.pointer` operand addresses. It reads nothing.
 #[pliron_op(
@@ -84,35 +124,13 @@ impl StructGepOp {
     /// typed `result`.
     pub fn new(ctx: &mut Context, container: Value, index: GepIndex, result: TypeHandle) -> Self {
         let op: Self = new_op(ctx, vec![result], vec![container], 0);
-        match index {
-            GepIndex::Known(index) => {
-                let attr = index_attr(ctx, index);
-                op.get_operation()
-                    .deref_mut(ctx)
-                    .attributes
-                    .set(ATTR_KEY_INDEX.clone(), attr);
-            }
-            GepIndex::Expr(expr) => op
-                .get_operation()
-                .deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_INDEX.clone(), expr),
-        }
+        set_gep_index(ctx, op.get_operation(), index);
         op
     }
 
     /// The field index.
     pub fn index(&self, ctx: &Context) -> Option<GepIndex> {
-        let op = self.get_operation().deref(ctx);
-        op.attributes
-            .get::<IntegerAttr>(&ATTR_KEY_INDEX)
-            .map(|index| GepIndex::Known(index.value().to_u64()))
-            .or_else(|| {
-                op.attributes
-                    .get::<ParamAttr>(&ATTR_KEY_INDEX)
-                    .cloned()
-                    .map(GepIndex::Expr)
-            })
+        gep_index(ctx, self.get_operation())
     }
 }
 
@@ -194,11 +212,4 @@ impl Verify for StructGepOp {
         }
         Ok(())
     }
-}
-
-/// Whether `ty` is parametric, so its fields are not all known until it
-/// elaborates (a `!kgen.struct` over a pack, upstream's struct without
-/// `getNumElements`).
-fn is_parametric(ctx: &Context, ty: TypeHandle) -> bool {
-    export_type(ctx, &ParamContext::detached(), ty).is_ok_and(|ty| is_symbolic(&ty))
 }

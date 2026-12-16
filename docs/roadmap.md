@@ -1148,29 +1148,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
 
-- [ ] **R3201 The dialects have no `pop` variant ops, so a concrete body's
-  lowered `Variant` accesses do not cross**
-
-  `lower-memory` addresses a `Variant`'s payload with
-  `pop.variant.bitcast` and reads its tag with `variant.tag`. The concrete
-  import refuses both as having no dialect op in a concrete body.
-  - Upstream's forms are `pop.variant.bitcast` (`POPOps.td:2478`) and
-    `pop.variant.discr_gep` (`POPOps.td:2515`) followed by a `pop.load`.
-  - Add both ops with inventory rows and malformed-op tests. Make
-    `variant.tag` the discriminant GEP and load, or list it as a `mojito`
-    gap in `docs/notes/hlcf-dialect.md` §Gaps.
-  - Probe: `pop.variant.bitcast`, 15 fixtures and 71 sites;
-    `assets/ok/variant_payload_moved_in.mojo`.
-  - Probe: `variant.tag`, 1 fixture and 21 sites;
-    `assets/ok/io_error_kind.mojo`.
-  - Both probes also hold R3202's forms, so neither round-trips whole
-    until it lands.
-  - Sweep: 8 `NOT_CONCRETE_ROUND_TRIPPED` rows of
-    `tests/heavy/round_trip.rs` name this entry. Delete them and
-    bump `CONCRETE_ROUND_TRIPS` when they round-trip. Each also holds R3202's forms.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3202 The dialects have no `kgen` variant ops, so a concrete
   body's tagged-union values do not cross**
 
@@ -1187,7 +1164,12 @@ release carries it.
     98, `variant.get` 3 and 14, `variant.take` 2 and 5, `variant.copy` 1
     and 2. `assets/ok/variant_owning_api.mojo` round-trips with
     `round_trip_concrete`.
-  - Sweep: 8 `NOT_CONCRETE_ROUND_TRIPPED` rows of
+  - `pop.variant.bitcast`, `pop.variant.discr_gep`, and the
+    `mojito.variant_tag` gap are registered (R3201), so these forms are
+    all that keeps the 16 fixtures from round-tripping:
+    `assets/ok/variant_payload_moved_in.mojo` and
+    `assets/ok/io_error_kind.mojo` hold R3201's forms too.
+  - Sweep: 16 `NOT_CONCRETE_ROUND_TRIPPED` rows of
     `tests/heavy/round_trip.rs` name this entry. Delete them and
     bump `CONCRETE_ROUND_TRIPS` when they round-trip.
   - Depends on nothing.
@@ -12198,6 +12180,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `!kgen.scalar<ui32>`, the layout's tag, where the pin's addresses the
     narrowest unsigned scalar that holds the case count
     (`verify/instr.rs` `variant_discriminant_ty`).
+  - Probe (from R3201): `get_discriminant()` lowers to MIR's
+    `variant.tag`, which the dialects carry as the `mojito.variant_tag`
+    gap (`docs/notes/hlcf-dialect.md` §Gaps), where the pin's reads its
+    `tag` field with a `kgen.struct.gep` and a `pop.load`. Delete the gap
+    with the intrinsic; `assets/ok/io_error_kind.mojo` holds 21 sites.
   - Port upstream's `__UnionStorage` and `__EnumTag`, with their conditional
     conformances and lifecycle bodies, once `__mlir_type` and `__mlir_op`
     accept `!kgen.untagged_union` and its ops (`kgen.untagged_union.init`,
