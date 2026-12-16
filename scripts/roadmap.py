@@ -8,14 +8,21 @@ needs, and an ID no longer on the roadmap counts as done. The work order is a
 depth-first walk of the open entries in file order that puts each entry's
 open prerequisites, from any track, immediately before it.
 
+An entry that cannot land until something outside Mojito happens, such as a
+Pliron release, carries a `Waits on` bullet naming that event (never an ID:
+those go in `Depends on`). It and every entry that depends on it, directly or
+not, stay out of the work order, so no session is handed work it cannot do;
+`waiting` lists them. The owner deletes the bullet when the event happens.
+
 Commands:
   scripts/roadmap.py list [--track T]   open entries in work order
   scripts/roadmap.py next [--track T]   the entry to do next
   scripts/roadmap.py show R12           one entry as it stands
   scripts/roadmap.py deps R12           its open prerequisites, in work order
   scripts/roadmap.py tracks             each track's slug, title, open count
+  scripts/roadmap.py waiting            entries held out of the work order
   scripts/roadmap.py new-id [-n N]      reserve fresh IDs (bumps the header)
-  scripts/roadmap.py lint               check IDs, tracks, Depends, Model
+  scripts/roadmap.py lint               check IDs, tracks, Depends, Waits, Model
 """
 
 from __future__ import annotations
@@ -34,6 +41,7 @@ OLD_ENTRY_RE = re.compile(r"^- \[[ xX]\] \*\*\d+\.\d+ ")
 TRACK_RE = re.compile(r"^Track: `(?P<slug>[a-z0-9-]+)`")
 NEXT_ID_RE = re.compile(r"(?P<pre>Next free ID: \*\*R)(?P<num>\d+)(?P<post>\*\*)")
 DEPENDS_RE = re.compile(r"^  - Depends on\b(?P<text>.*(?:\n    .*)*)", re.MULTILINE)
+WAITS_RE = re.compile(r"^  - Waits on\b(?P<text>.*(?:\n    .*)*)", re.MULTILINE)
 MODEL_RE = re.compile(
     r"^  - Model: (?P<model>Opus|Fable), (?P<plan>Planned|Not Planned)\.?\s*$", re.MULTILINE
 )
@@ -55,6 +63,8 @@ class Entry:
     depends: list[str] = field(default_factory=list)
     depends_bullets: int = 0
     depends_on_track: bool = False
+    waits_on: str | None = None
+    waits_bullets: int = 0
 
     @property
     def id(self) -> str:
@@ -102,8 +112,31 @@ class Roadmap:
             ]
         return [index[d] for d in entry.depends if d in index and d != entry.id]
 
+    def waiting(self) -> dict[str, list[str]]:
+        """Each open entry held out of the work order, mapped to the IDs of
+        the waiting entries it is held by (itself, when it has a `Waits on`
+        bullet)."""
+        held: dict[str, list[str]] = {}
+        state: dict[str, bool] = {}
+
+        def visit(e: Entry) -> list[str]:
+            if e.id in state:
+                return held.get(e.id, [])
+            state[e.id] = True
+            by = [e.id] if e.waits_on else []
+            for dep in self.prerequisites(e):
+                by += [w for w in visit(dep) if w not in by]
+            if by:
+                held[e.id] = by
+            return by
+
+        for e in self.open():
+            visit(e)
+        return held
+
     def work_order(self, roots: list[Entry] | None = None) -> list[Entry]:
-        """Open non-standing entries, each preceded by its open prerequisites.
+        """Open non-standing entries, each preceded by its open prerequisites,
+        leaving out every entry `waiting` holds.
 
         `roots` defaults to every open entry in file order; a track or a task
         list narrows it, and prerequisites still come from anywhere.
@@ -122,7 +155,8 @@ class Roadmap:
 
         for root in self.open() if roots is None else roots:
             visit(root)
-        return [e for e in order if not e.standing]
+        held = self.waiting()
+        return [e for e in order if not e.standing and e.id not in held]
 
     def track_roots(self, track: str | None) -> list[Entry] | None:
         if track is None:
@@ -195,6 +229,10 @@ def lint(rm: Roadmap) -> list[str]:
             continue
         if e.depends_bullets != 1:
             errors.append(f"{where}: needs exactly one `  - Depends on` bullet, has {e.depends_bullets}")
+        if e.waits_bullets > 1:
+            errors.append(f"{where}: has {e.waits_bullets} `  - Waits on` bullets; join them")
+        if e.waits_on is not None and (not e.waits_on or ID_RE.search(e.waits_on)):
+            errors.append(f"{where}: its `Waits on` bullet must name an outside event, not an ID")
         if e.model is None:
             errors.append(f"{where}: needs a `  - Model: Opus|Fable, Planned|Not Planned.` bullet")
         for dep in e.depends:
@@ -247,6 +285,7 @@ def main() -> int:
     for name in ("show", "deps"):
         sub.add_parser(name).add_argument("id")
     sub.add_parser("tracks")
+    sub.add_parser("waiting")
     sub.add_parser("lint")
     sub.add_parser("new-id").add_argument("-n", "--count", type=int, default=1)
     args = p.parse_args()
@@ -261,9 +300,19 @@ def main() -> int:
             print(f"docs/roadmap.md: {err}", file=sys.stderr)
         return 1 if errors else 0
     if args.cmd == "tracks":
+        held = rm.waiting()
         for t in rm.tracks:
-            count = sum(1 for e in rm.open() if e.track == t.slug and not e.standing)
-            print(f"{t.slug or '?':<12}  {count:>3} open  {t.title}")
+            mine = [e for e in rm.open() if e.track == t.slug and not e.standing]
+            waits = sum(1 for e in mine if e.id in held)
+            note = f", {waits} waiting" if waits else ""
+            print(f"{t.slug or '?':<12}  {len(mine) - waits:>3} open{note}  {t.title}")
+        return 0
+    if args.cmd == "waiting":
+        entries = rm.by_id()
+        for ident, by in rm.waiting().items():
+            e = entries[ident]
+            why = e.waits_on if e.waits_on else "depends on " + ", ".join(by)
+            print(f"{e.describe()}\n         waits on {why}")
         return 0
     if args.cmd in ("show", "deps"):
         entry = rm.find(args.id)
@@ -295,6 +344,7 @@ def parse_entry(lines: list[str], i: int, m: re.Match, track: Track | None, out:
     mm = MODEL_RE.search(body)
     bullets = list(DEPENDS_RE.finditer(body))
     depends_text = " ".join(b["text"] for b in bullets)
+    waits = list(WAITS_RE.finditer(body))
     out.append(
         Entry(
             num=int(m["num"]),
@@ -309,6 +359,8 @@ def parse_entry(lines: list[str], i: int, m: re.Match, track: Track | None, out:
             depends=[f"R{n}" for n in ID_RE.findall(depends_text)],
             depends_bullets=len(bullets),
             depends_on_track=ALL_IN_TRACK in " ".join(depends_text.split()),
+            waits_on=" ".join(waits[0]["text"].split()).rstrip(".") if waits else None,
+            waits_bullets=len(waits),
         )
     )
     return k

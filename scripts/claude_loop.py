@@ -54,6 +54,10 @@ the check off and `--smoke-vm-only` skips the native backend.
 Entries are named by their stable IDs (`R12`), which never change, and the
 order is `scripts/roadmap.py`'s work order, recomputed before every task: the
 open entries top-down, each preceded by its open prerequisites from any track.
+An entry with a `Waits on` bullet, which names an outside event such as a
+Pliron release, is never run, nor is any entry that depends on one. A session
+whose entry needs such an event adds that bullet, which counts as finishing
+the task for this run.
 `--track` and `--task` narrow the entries the run is for; their prerequisites
 still run first. `--only` runs exactly the named entries, in work order. `--start` and
 `--until` cut a range out of the work order as it stands at launch, and the run
@@ -213,6 +217,12 @@ def on_roadmap(task: Task) -> bool:
     return any(e.id == task.id and not e.checked for e in roadmap.parse().entries)
 
 
+def waits(task: Task) -> bool:
+    """Whether the session gave the entry a `Waits on` bullet, which takes
+    it out of the work order until the event it names happens."""
+    return task.id in roadmap.parse().waiting()
+
+
 def open_prerequisites(task: Task) -> set[str]:
     """The IDs of the task's open prerequisites as the roadmap now has them."""
     rm = roadmap.parse()
@@ -351,7 +361,11 @@ def build_prompt(task: Task, mode: str, has_plan: bool | None = None,
         "land until other work does, file that work as new entries (or find "
         "the open entries that own it) and add their IDs to the "
         f"{task.id} entry's Depends bullet: the loop runs them next and then "
-        "hands the entry to a fresh session. If none of it can land at all, "
+        "hands the entry to a fresh session. If none of it can land until "
+        "something outside Mojito happens, such as a Pliron release carrying "
+        "an API or fix, add a `  - Waits on <that event>.` bullet just before "
+        "its Depends bullet: the loop then leaves the entry alone until the "
+        "owner deletes the bullet. If none of it can land at all, "
         "rewrite the entry to state why. Before finishing: cargo fmt --all, git diff --check, "
         "a clean cargo build, and a clean `cargo clippy --workspace --exclude "
         "mojito-pliron --lib -- -D warnings`. Do not commit: the loop commits "
@@ -775,6 +789,11 @@ def main() -> int:
     args.task = [rm.find(i).id for i in args.task or []]
     args.only = [rm.find(i).id for i in args.only or []]
     args.start, args.until = (rm.find(i).id if i else None for i in (args.start, args.until))
+    held = rm.waiting()
+    for ident in [i for i in args.task + args.only if i in held]:
+        print(f"claude_loop: {ident} waits on "
+              f"{rm.find(ident).waits_on or 'held entries ' + ', '.join(held[ident])}; "
+              "skipped (scripts/roadmap.py waiting)", file=sys.stderr)
 
     done: set[str] = set()
     troubled: dict[str, Unfinished] = {}
@@ -856,7 +875,7 @@ def main() -> int:
                     reasons.append(f"the plan session wrote no {plan_path(current).name}, "
                                    "so the entry was not carried out")
             else:
-                landed = not on_roadmap(current)
+                landed = not on_roadmap(current) or waits(current)
                 if ok and not landed:
                     split = sorted(open_prerequisites(current) - before, key=lambda i: int(i[1:]))
                 if committing:
@@ -865,7 +884,9 @@ def main() -> int:
                 if ok and not landed and not split:
                     reasons.append(f"the session left {current.id} on the roadmap without "
                                    "naming new work in its Depends bullet: land it, split it "
-                                   "into entries it depends on, or rewrite it as not doable")
+                                   "into entries it depends on, give it a `Waits on` bullet "
+                                   "naming the outside event it needs, or rewrite it as not "
+                                   "doable")
                 if smoke and not smoke.after(args, current, model, label, outcome, committing):
                     reasons.append(f"`scripts/smoke --suites` fails on {', '.join(sorted(smoke.added))}, "
                                    f"which passed before the task, after {args.smoke_fix} "

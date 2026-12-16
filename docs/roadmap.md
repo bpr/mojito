@@ -651,6 +651,7 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Done when a Pliron release carries the fix and Mojito moves to it.
     The entry then asks whether `EraseDeadBlockArgs` is still needed.
   - Found while landing R927 (2026-10-21).
+  - Waits on a Pliron release carrying #332.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -669,6 +670,7 @@ change that needs a new `MJRT_ABI_VERSION`.
     off on 2026-12-12: `SideEffects::has_self_side_effects` (#319) for
     `has_side_effects`, and `Operation::new_op` (#310) inside
     `hlcf::ops::new_op`.
+  - Waits on a Pliron release with a builtin `index` type.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1029,14 +1031,14 @@ conversion or as a `LegalityCheckPass`. It replaces the owner's branch
     `concat!`, say) would escape it. None does today.
   - `Dialect::get` and `Dialect::op_ids` (pliron#331) are on Pliron master,
     not in a release.
-  - Nothing can land before that release. On 2026-12-15 crates.io's newest
-    Pliron was still 0.20.0. In 0.20.0 a `Dialect`'s `ops` is `pub(crate)`,
-    and the public link-time slices (`CONTEXT_REGISTRATIONS`,
-    `OP_INTERFACE_VERIFIERS`) hold registration functions and Rust type
-    ids, not op names. No public route replaces the source scan.
+  - In 0.20.0 a `Dialect`'s `ops` is `pub(crate)`, and the public
+    link-time slices (`CONTEXT_REGISTRATIONS`, `OP_INTERFACE_VERIFIERS`)
+    hold registration functions and Rust type ids, not op names. No public
+    route replaces the source scan.
   - Done when Mojito moves to a release carrying #331: the test compares
     `DIALECT_OPS` with the `op_ids` of every dialect in `DIALECTS`, and
     drops the source scan and the parser probe.
+  - Waits on a Pliron release carrying #331.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1051,15 +1053,16 @@ conversion or as a `LegalityCheckPass`. It replaces the owner's branch
   (`crates/mojito-dialect/src/location.rs`).
   - Upstream has no fix proposed for either (`docs/pliron-future.md`,
     "Pliron-side work", items 5 and 6).
-  - Nothing can land before that release. On 2026-12-15 crates.io's newest
-    Pliron was still 0.20.0, and upstream `master` (`c5276ff`) had neither:
+  - Upstream `master` (`c5276ff`, 2026-12-15) has neither:
     `BlockArgument` holds no `Location`, and
     `SymbolOpInterface::get_symbol_name` returns an `Identifier`
-    (`[a-zA-Z_][a-zA-Z0-9_]*`). The stand-ins are already in place, so
-    no Mojito-side work remains until then.
+    (`[a-zA-Z_][a-zA-Z0-9_]*`). The stand-ins are in place, so no
+    Mojito-side work remains until then.
   - Done when a Pliron release carries string symbol names and
     per-argument locations and Mojito moves to it. Then delete
     `mojito_symbol` and the fused block location.
+  - Waits on a Pliron release with string symbol names and per-argument
+    block locations.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15404,6 +15407,13 @@ Every entry is written for a human reader who has not seen the code.
 - Put an entry in the track that owns its fix, at the position its impact
   earns. Dependencies do not constrain position: the work order puts a
   prerequisite first wherever it sits.
+- An entry that cannot land until something outside Mojito happens, such
+  as a Pliron release, carries one **Waits on** bullet naming that event,
+  immediately before its Depends bullet. `scripts/roadmap.py` keeps it,
+  and every entry that depends on it, out of the work order, so
+  `scripts/claude_loop.py` never hands it to a session;
+  `scripts/roadmap.py waiting` lists them. Delete the bullet when the
+  event happens. Never use it for Mojito work: that is a Depends bullet.
 - Every checkbox carries exactly one **Depends on** bullet, immediately
   before its **Model:** bullet: the IDs it needs, each with a short reason
   if one helps, or `Depends on nothing.` Name an ID in that bullet only as a

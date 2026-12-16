@@ -204,7 +204,10 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
 - Size every `docs/roadmap.md` entry so one session can land it and delete
   it: `scripts/claude_loop.py` counts a task done only when its entry is
   gone. Split multi-session work, including a plan's multi-session slices,
-  into separate entries chained by Depends bullets.
+  into separate entries chained by Depends bullets. An entry that cannot
+  land until something outside Mojito happens, such as a Pliron release,
+  carries a `Waits on` bullet instead, which keeps it out of the loop's
+  work order (the roadmap's **Entry Style** section).
 - Write `docs/roadmap.md` entries for a human reader: one problem per
   checkbox, its first sentence stating the issue (or that it is not to be
   fixed, and why), then short bullets — never a semicolon-chained paragraph.
