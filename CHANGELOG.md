@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Nothing held the dialects' op inventory, `DIALECT_OPS`, to the ops a
+  context registers. A test now parses each entry's name in a context
+  after `register`, so an entry left after its op is gone, or entered
+  twice, fails. The other direction, an op registered without an entry,
+  waits on a Pliron release that lists a dialect's ops (R3181).
 - The dialect verifier accepted any use of a symbol from a linked
   package unchecked, so a program linking `std` had most of its callees
   and structs unverified. `verify_symbol_uses` now resolves a symbol the

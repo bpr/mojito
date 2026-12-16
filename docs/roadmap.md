@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3181**.
+Next free ID: **R3182**.
 
 ## Ordered Work
 
@@ -1017,18 +1017,18 @@ is the maintainer's `check_dialect_legality` (pliron#337, merged 2026-12-14), a
 conversion or as a `LegalityCheckPass`. It replaces the owner's branch
 `conversion-target`.
 
-- [ ] **R3114 `DIALECT_OPS` is never compared with the ops the dialects
-  register**
+- [ ] **R3181 An op the dialects register without a `DIALECT_OPS` entry
+  goes unnoticed**
 
-  The tests in `crates/mojito-dialect/src/inventory.rs` check each
-  entry's form, but nothing checks the inventory against what
-  `register` adds to a context. An op added without an entry, or an
-  entry left after its op is gone, goes unnoticed.
-  - Pliron 0.20.0 keeps a dialect's op table crate-private.
-    `Dialect::get` and `Dialect::op_ids` (#331) are on Pliron master, not
+  `every_entry_is_a_registered_op` (`crates/mojito-dialect/src/inventory.rs`)
+  holds each entry to an op a registered context parses. Nothing checks the
+  other way, because Pliron 0.20.0 keeps a dialect's op table
+  crate-private.
+  - `Dialect::get` and `Dialect::op_ids` (#331) are on Pliron master, not
     in a release.
-  - Done when Mojito moves to a release carrying #331: a test compares
-    `DIALECT_OPS` with the `op_ids` of every Mojito dialect, both ways.
+  - Done when Mojito moves to a release carrying #331: the test compares
+    `DIALECT_OPS` with the `op_ids` of every Mojito dialect, both ways,
+    and drops its parser probe.
   - The same enumeration lets a test check exit criterion 2, a
     malformed-op test per op, which each family claims today.
   - Depends on nothing.

@@ -901,6 +901,32 @@ mod tests {
         }
     }
 
+    /// Each entry names an op a registered context holds, once. Pliron
+    /// 0.20.0 lists no dialect's ops, so the parser is the probe: a name
+    /// with no op fails as unregistered before any op's own parser runs.
+    #[test]
+    fn every_entry_is_a_registered_op() {
+        use pliron::context::Context;
+        use pliron::operation::Operation;
+        use pliron::parsable::parse_from_str;
+
+        let mut ctx = Context::new();
+        crate::register(&mut ctx).unwrap();
+        let mut seen = HashSet::new();
+        for op in DIALECT_OPS {
+            assert!(seen.insert(op.name), "{} has two entries", op.name);
+            let outcome = parse_from_str(Operation::top_level_parser(), &mut ctx, op.name);
+            if let Err(error) = outcome {
+                let message = error.to_string();
+                assert!(
+                    !message.contains("Unregistered"),
+                    "{} names no registered op: {message}",
+                    op.name
+                );
+            }
+        }
+    }
+
     /// Each terminator mnemonic has exactly one family, and every one is
     /// registered.
     #[test]
