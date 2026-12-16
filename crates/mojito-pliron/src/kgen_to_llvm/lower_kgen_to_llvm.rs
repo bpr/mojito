@@ -26,17 +26,27 @@
 //!   `mojito.body`'s `error_slot` names, into its outcome under the error
 //!   tag and returns, as the MIR lowering's propagate block does. The slot
 //!   holds the raised error as an owned `MjError`, which the outcome
-//!   carries; a typed error's slot holds none, and is refused naming its
-//!   owner (R3209). A `raises Never` function, of the nonraising ABI, has
-//!   no outcome, and its error return is `llvm.unreachable`.
+//!   carries. A fieldless typed error's slot (`StopIteration`) holds none:
+//!   its error return writes the static message `Name()` into the outcome,
+//!   the `MjError` the MIR lowering's `store_raised` stages for the raise.
+//!   A typed error with fields is refused naming its owner (R2093). A
+//!   `raises Never` function, of the nonraising ABI, has no outcome, and
+//!   its error return is `llvm.unreachable`.
 //! - `hlcf.unreachable` becomes a call of `llvm.trap` then
 //!   `llvm.unreachable`, as upstream's `ConvertKGENUnreachable` does.
 //! - `kgen.call` and `kgen.call_indirect` become `llvm.call` by the
 //!   callee's native signature, with the raise edge the MIR lowering's
-//!   raising call builds ([`calls`]).
+//!   raising call builds ([`calls`]), which releases the `MjError` it lands
+//!   in a fieldless typed error's slot by its type's drop glue ([`drops`]).
+//!
+//! Each static message an error return writes is a private `mjstr_<n>`
+//! global, as the MIR lowering interns one, added to the module once the
+//! conversion ends.
 
 mod calls;
+mod drops;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use pliron::basic_block::BasicBlock;
@@ -69,8 +79,8 @@ use pliron::value::Value;
 use pliron_llvm::attributes::LinkageAttr;
 use pliron_llvm::llvm_attrs::{LlvmAttrValue, LlvmAttributesAttr};
 use pliron_llvm::ops::{
-    CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, ReturnOp, StoreOp, UndefOp,
-    UnreachableOp,
+    AddressOfOp, CallIntrinsicOp, ConstantOp, FuncOp, GepIndex, GetElementPtrOp, ReturnOp, StoreOp,
+    UndefOp, UnreachableOp,
 };
 use pliron_llvm::types::{FuncType, PointerType, VoidType};
 
@@ -91,7 +101,9 @@ use mojito_types::types::{Ty, TyKind};
 
 use super::carried;
 use super::type_converter::{TypeConverter, is_empty};
-use crate::lower::{FnSignature, LowerTy, OutcomeAbi, ScalarTy, lower_ty, native_signature};
+use crate::lower::{
+    FnSignature, LowerTy, OutcomeAbi, ScalarTy, lower_ty, native_signature, string_global,
+};
 use crate::{PlironError, PlironErrorKind};
 
 /// The pass's name, upstream's.
@@ -148,17 +160,24 @@ impl Pass for LowerKgenToLlvmPass {
             abis,
             symbols,
             error_slots: HashMap::new(),
+            strings: RefCell::new(Vec::new()),
         };
         let converted = apply_dialect_conversion(ctx, &mut conversion, op)?;
+        let strings = conversion.strings.into_inner();
+        for (index, bytes) in strings.iter().enumerate() {
+            let global = string_global(ctx, string_name(index)?, bytes);
+            module.append_operation(ctx, global.get_operation(), 0);
+        }
         let erased = erase_type_symbols(ctx, module);
         let mut result = PassResult::default();
-        result.ir_changed = converted | IRStatus::from(erased);
+        result.ir_changed = converted | IRStatus::from(erased || !strings.is_empty());
         Ok(result)
     }
 }
 
-/// The roadmap entry that owns a raised error in a typed error's slot.
-const TYPED_ERROR_LANDING: &str = "R3209";
+/// The roadmap entry that owns a raised error of a typed error with
+/// fields.
+const TYPED_ERROR_FIELDS: &str = "R2093";
 
 /// What a function's conversion needs of its signature: its MIR symbol,
 /// its native signature, how its result lowers, and its inline level.
@@ -230,6 +249,9 @@ struct KgenToLlvm<'a> {
     /// symbol: the value `mojito.body`'s `error_slot` names, recorded
     /// before the conversion erases the attribute with its `kgen.func`.
     error_slots: HashMap<String, Value>,
+    /// The static strings the converted ops address, in first-interning
+    /// order, the global of each named by its position ([`string_name`]).
+    strings: RefCell<Vec<Vec<u8>>>,
 }
 
 impl DialectConversion for KgenToLlvm<'_> {
@@ -525,23 +547,19 @@ impl KgenToLlvm<'_> {
                 abi.symbol
             );
         };
-        let size = match self.held_error(ctx, &abi.symbol, slot, &loc)? {
-            HeldError::Message(size) => size,
-            HeldError::Typed(element) => {
-                return Err(refusal(
-                    &loc,
-                    &abi.symbol,
-                    format!(
-                        "`lit.error_return` of `{}` from the slot of a typed error `{element}`, which the outcome carries no value of ({TYPED_ERROR_LANDING})",
-                        abi.symbol
-                    ),
-                ));
-            }
-        };
-        let slot = self.returned(ctx, rewriter, abi, &loc, slot, pointer(ctx))?;
+        let held = self.held_error(ctx, &abi.symbol, slot, &loc)?;
         let out = out_pointer(ctx, op, &loc)?;
         let error = byte_offset(ctx, rewriter, &loc, out, outcome.err_offset);
-        mem_copy(ctx, rewriter, &loc, error, slot, size);
+        match held {
+            HeldError::Message(size) => {
+                let slot = self.returned(ctx, rewriter, abi, &loc, slot, pointer(ctx))?;
+                mem_copy(ctx, rewriter, &loc, error, slot, size);
+            }
+            HeldError::Fieldless(name) => {
+                let message = format!("{name}()").into_bytes();
+                self.store_static_message(ctx, rewriter, &loc, error, message)?;
+            }
+        }
         tag_and_return(ctx, rewriter, &loc, out, MJ_TAG_ERR);
         rewriter.erase_operation(ctx, op);
         Ok(())
@@ -575,11 +593,50 @@ impl KgenToLlvm<'_> {
         Ok(cast(ctx, rewriter, loc, value, expected))
     }
 
+    /// Store the static `String` over `message`'s interned bytes into the
+    /// `MjError` storage at `storage`, as the MIR lowering's
+    /// `store_static_message` builds one: its data pointer, its length,
+    /// and a capacity field of 0.
+    fn store_static_message(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        loc: &Location,
+        storage: Value,
+        message: Vec<u8>,
+    ) -> Result<()> {
+        let length = message.len() as u64;
+        let index = {
+            let mut strings = self.strings.borrow_mut();
+            strings
+                .iter()
+                .position(|interned| *interned == message)
+                .unwrap_or_else(|| {
+                    strings.push(message);
+                    strings.len() - 1
+                })
+        };
+        let address = AddressOfOp::new(ctx, string_name(index)?, 0);
+        insert(ctx, rewriter, address.get_operation(), loc);
+        let fields = [
+            address.get_result(ctx),
+            integer(ctx, rewriter, loc, 64, length),
+            integer(ctx, rewriter, loc, 64, 0),
+        ];
+        for (offset, field) in [0, 8, 16].into_iter().zip(fields) {
+            let at = byte_offset(ctx, rewriter, loc, storage, offset);
+            let store = StoreOp::new(ctx, field, at);
+            insert(ctx, rewriter, store.get_operation(), loc);
+        }
+        Ok(())
+    }
+
     /// What the error slot `slot` of a function or a call in `function`
     /// holds: the raised error as an owned `MjError`, of its size, when
     /// the slot's element is an `Error`, or a `String`, which a raise
     /// converts to one, as the outcome carries it; otherwise a typed
-    /// error, which the outcome carries no value of.
+    /// error, which the outcome carries no value of, refused unless it is
+    /// fieldless, as the MIR lowering's `fieldless_error` refuses it.
     fn held_error(
         &self,
         ctx: &Context,
@@ -596,20 +653,31 @@ impl KgenToLlvm<'_> {
                 .kind()
                 .as_non_simd_struct()
                 .is_some_and(|(name, _)| mojito_symbol::symbol::is_stdlib_string_struct(name));
-        if !holds_message {
-            return Ok(HeldError::Typed(element.clone()));
-        }
-        self.converter
+        let size = self
+            .converter
             .layout()
             .layout_of(element)
-            .map(|layout| HeldError::Message(layout.size))
+            .map(|layout| layout.size)
             .map_err(|error| {
                 refusal(
                     loc,
                     function,
                     format!("an error slot in `{function}` ({error})"),
                 )
-            })
+            })?;
+        if holds_message {
+            return Ok(HeldError::Message(size));
+        }
+        match element.kind().as_non_simd_struct() {
+            Some((name, _)) if size == 0 => Ok(HeldError::Fieldless(name.to_string())),
+            _ => Err(refusal(
+                loc,
+                function,
+                format!(
+                    "an error slot in `{function}` of a typed error `{element}` with fields, which the outcome carries no value of ({TYPED_ERROR_FIELDS})"
+                ),
+            )),
+        }
     }
 }
 
@@ -617,8 +685,15 @@ impl KgenToLlvm<'_> {
 enum HeldError {
     /// An owned `MjError` of this size, which the outcome carries.
     Message(u64),
-    /// A typed error of this type, which the outcome carries no value of.
-    Typed(Ty),
+    /// The fieldless typed error struct of this name, which the outcome
+    /// carries as the `MjError` of its static message `Name()`.
+    Fieldless(String),
+}
+
+/// The name of the global holding the static string interned at `index`,
+/// `mjstr_<index>`, as the MIR lowering names its constant pool.
+fn string_name(index: usize) -> Result<Identifier> {
+    Identifier::try_from(format!("mjstr_{index}").as_str())
 }
 
 /// The `kgen.func` or `llvm.func` enclosing `op`, if any.

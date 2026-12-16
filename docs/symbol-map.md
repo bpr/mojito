@@ -2974,7 +2974,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   copied into the sret pointer, a raising function's ok payload and tag
   written into its outcome, and `lit.error_return` copying the error
   slot, the value `mojito.body` names (found by
-  `export::value_register`), into the outcome under the error tag.
+  `export::value_register`), into the outcome under the error tag. A
+  fieldless typed error's slot (`StopIteration`) holds no `MjError`: its
+  error return writes the static message `Name()` over a `mjstr_<n>`
+  global (`lower::string_global`, which `ModuleShared::intern_string`
+  shares), and a raise edge into it releases the outcome's `MjError` by
+  the drop glue of `lower_kgen_to_llvm/drops.rs`, as the MIR lowering's
+  `land_edge_error` does through `emit_drop_value`.
   `measure::{shadow, ShadowRun, summarize, summary_tsv, Sample, Spread,
   Row, Verdict, TIME_LIMIT, MEMORY_LIMIT}` times what the shadow adds per
   compile (import, verify, `operation_hash`, and `export::export_items`,

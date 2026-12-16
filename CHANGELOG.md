@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `lower-kgen-to-llvm` refused every raise edge into and error return
+  out of a typed error's slot, so the lowering through the dialects
+  refused every `for` over an iterator whose `__next__` raises
+  `StopIteration`. A raise edge into a fieldless typed error's slot now
+  releases the outcome's `MjError` by the error's drop glue, and an
+  error return from one hands out the `MjError` of its static message
+  `Name()`, as the MIR lowering does; a typed error with fields stays
+  refused, naming R2093 (R3209).
+
 - `lower-kgen-to-llvm` refused every return through an out-pointer, so
   the lowering through the dialects refused every function that returns
   a `String` or raises. An aggregate result is now copied into the sret

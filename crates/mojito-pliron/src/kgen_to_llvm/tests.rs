@@ -1,8 +1,8 @@
 //! The lowering through the dialects on concrete programs built in code:
 //! each function, its returns, and its calls convert, the casts at a
 //! function's boundary reconcile, and an op no pass converts, an error
-//! return from a typed error's slot, or a call that leaves a default, is
-//! refused by name.
+//! return from the slot of a typed error with fields, or a call that
+//! leaves a default, is refused by name.
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
@@ -325,13 +325,43 @@ fn an_error_return_copies_the_error_slot_into_the_outcome() {
     assert!(!module.contains("lit.error_return"), "{module}");
 }
 
-/// A typed error's slot holds no `MjError`, which the outcome carries, so
-/// its error return is refused naming its owner.
+/// `R3209`'s probe: a fieldless typed error's slot holds no `MjError`,
+/// so its error return writes the static message `Name()` into the
+/// outcome's error area, over a private global holding its bytes.
 #[test]
-fn an_error_return_from_a_typed_error_slot_is_refused_by_its_owner() {
+fn an_error_return_from_a_fieldless_typed_error_slot_writes_its_message() {
+    let mut program = raising(
+        nominal_type("StopIteration", Vec::new()),
+        MirTerm::ErrorReturn,
+    );
+    program
+        .declarations
+        .structs
+        .push(struct_declaration("StopIteration", 0));
+    let module = convert(program).unwrap();
+    assert!(
+        module.contains("llvm.global @mjstr_0") && module.contains("llvm.addressof @mjstr_0"),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.constant <builtin.integer <15: i64>>"),
+        "{module}"
+    );
+    assert!(
+        module.contains("llvm.constant <builtin.integer <1: i32>>"),
+        "{module}"
+    );
+    assert!(!module.contains("llvm.memcpy"), "{module}");
+    assert!(!module.contains("lit.error_return"), "{module}");
+}
+
+/// A typed error with fields has no `MjError` the outcome carries, so its
+/// error return is refused naming its owner.
+#[test]
+fn an_error_return_from_a_typed_error_slot_with_fields_is_refused_by_its_owner() {
     assert_eq!(
         conversion_refusal(raising(Ty::int(), MirTerm::ErrorReturn)),
-        "`lit.error_return` of `f` from the slot of a typed error `Int`, which the outcome carries no value of (R3209)"
+        "an error slot in `f` of a typed error `Int` with fields, which the outcome carries no value of (R2093)"
     );
 }
 
@@ -434,4 +464,78 @@ fn a_call_leaving_a_default_is_refused_by_name() {
         refusal(calling(callee)),
         "the call of `g`, which passes 1 of its 2 arguments, where MIR writes every omitted one into the call"
     );
+}
+
+/// `R3209`'s probe: a raise edge into a fieldless typed error's slot
+/// releases the `MjError` the callee's outcome carries on the raise path,
+/// by the compiled `__deinit__` of `Error`, rather than copying it into
+/// the slot, which holds no `MjError`.
+#[test]
+fn a_raise_edge_into_a_fieldless_typed_error_slot_drops_the_message() {
+    let stop = nominal_type("StopIteration", Vec::new());
+    let mut callee = declaration(1, index());
+    callee.raises = true;
+    callee.error_ty = Some(stop.clone());
+    let mut program = calling(callee);
+    let raiser = &mut program.functions[1].1;
+    raiser.body.instrs.push(
+        MirInstr::StackAllocation {
+            dest: Reg(1),
+            name: None,
+        }
+        .into(),
+    );
+    raiser.reg_types.insert(
+        1,
+        Ty::kgen_pointer(stop.clone(), AddressSpaceSlot::Known(0)),
+    );
+    raiser.error_slot = Some(ErrorSlot::Address(Reg(1)));
+    raiser.n_regs = 2;
+    let caller = &mut program.functions[0].1;
+    caller.body.instrs.insert(
+        0,
+        MirInstr::StackAllocation {
+            dest: Reg(2),
+            name: None,
+        }
+        .into(),
+    );
+    if let MirInstr::Call { raises, .. } = &mut caller.body.instrs[1].instr {
+        *raises = Some(mojito_mir::mir::Raises {
+            ty: stop.clone(),
+            flag: Reg(3),
+            error: ErrorSlot::Address(Reg(2)),
+        });
+    }
+    caller
+        .reg_types
+        .insert(2, Ty::kgen_pointer(stop, AddressSpaceSlot::Known(0)));
+    caller.reg_types.insert(3, Ty::bool());
+    caller.n_regs = 4;
+    let mut error = struct_declaration(LangItem::Error.linked(), 3);
+    error.register_passable = false;
+    error.record_member("__deinit__", "Error.__deinit__");
+    program.declarations.structs.push(error);
+    program
+        .declarations
+        .structs
+        .push(struct_declaration("StopIteration", 0));
+    let mut deinit = declaration(1, Ty::none());
+    deinit.lowered_name = "Error.__deinit__".to_string();
+    deinit.param_types = vec![Ty::error()];
+    let mut body = self::program(deinit.clone(), MirTerm::Return(None))
+        .functions
+        .remove(0)
+        .1;
+    body.reg_types.insert(0, Ty::error());
+    program.functions.push(("Error.__deinit__".into(), body));
+    program.declarations.functions.push(deinit);
+    let module = convert(program).unwrap();
+    assert!(module.contains("hlcf.if"), "{module}");
+    assert!(
+        module.contains("llvm.call @mj_Error_2e_u_udeinit_u_u"),
+        "{module}"
+    );
+    assert!(!module.contains("llvm.memcpy"), "{module}");
+    assert!(!module.contains("kgen.call"), "{module}");
 }

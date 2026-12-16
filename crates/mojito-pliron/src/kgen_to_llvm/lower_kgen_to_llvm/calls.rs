@@ -17,7 +17,10 @@
 //! - The raise edge: the flag is the outcome's tag compared with the error
 //!   tag, and an `hlcf.if` on it copies the outcome's error into the
 //!   call's error slot, as the MIR lowering's raising call lands its error
-//!   on the raise path before its error region. A call the callee cannot
+//!   on the raise path before its error region. A fieldless typed error's
+//!   slot (`StopIteration`) holds the value itself, of no fields, so the
+//!   `MjError` naming its type is released there instead, as the MIR
+//!   lowering's `land_edge_error` releases it. A call the callee cannot
 //!   raise from raises a false flag.
 //! - An indirect call loads its value's `invoke` thunk and environment
 //!   pointer, and passes the environment after any out-pointer.
@@ -27,8 +30,8 @@
 //! a concrete body is refused by name, as an elaboration bug. A call
 //! leaving a default is refused too: MIR writes every omitted argument
 //! into its call (`fill_omitted_arguments`), as upstream's call binding
-//! does. A raise edge into a typed error's slot is refused naming its
-//! owner (R3209).
+//! does. A raise edge into the slot of a typed error with fields is
+//! refused naming its owner (R2093).
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::IntegerAttr;
@@ -63,11 +66,11 @@ use mojito_dialect::lit::types::RefType;
 use mojito_dialect::mojito::call::CallMethodOp;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::MJ_TAG_ERR;
-use mojito_types::types::TyKind;
+use mojito_types::types::{Ty, TyKind};
 
 use super::{
-    HeldError, KgenToLlvm, TYPED_ERROR_LANDING, byte_offset, cast, enclosing_function, insert,
-    integer, mem_copy, pointer,
+    HeldError, KgenToLlvm, byte_offset, cast, enclosing_function, insert, integer, mem_copy,
+    pointer,
 };
 use crate::kgen_to_llvm::carried;
 use crate::lower::{LowerTy, OutcomeAbi, ScalarTy, contract_abi};
@@ -266,8 +269,8 @@ impl KgenToLlvm<'_> {
         site: &Site,
         shape: &CallShape<'_>,
     ) -> Result<()> {
-        let error_size = match (site.flag, shape.outcome) {
-            (Some(_), Some(_)) => Some(self.error_size(ctx, site)?),
+        let landing = match (site.flag, shape.outcome) {
+            (Some(_), Some(_)) => Some(self.landing(ctx, site)?),
             (None, Some(_)) => {
                 return Err(site.refuse(format!(
                     "the call of the raising `{}`, which has no raise edge",
@@ -306,16 +309,11 @@ impl KgenToLlvm<'_> {
             };
             self.define(ctx, rewriter, site, flag, Some(raised))?;
         }
-        if let (Some(raised), Some(outcome), Some(out), Some(size), Some(slot)) = (
-            raised,
-            shape.outcome,
-            out,
-            error_size,
-            site.operands.error_slot,
-        ) {
-            let slot = self.pass_at(ctx, rewriter, site, slot, pointer(ctx), "error slot")?;
+        if let (Some(raised), Some(outcome), Some(out), Some(landing)) =
+            (raised, shape.outcome, out, landing)
+        {
             let error = byte_offset(ctx, rewriter, &site.loc, out, outcome.err_offset);
-            land_error(ctx, rewriter, site, raised, error, slot, size);
+            self.land_error(ctx, rewriter, site, raised, error, landing)?;
         }
         rewriter.erase_operation(ctx, site.op);
         Ok(())
@@ -450,20 +448,49 @@ impl KgenToLlvm<'_> {
         Ok(())
     }
 
-    /// The size of the error the call's error slot holds, an owned
-    /// `MjError` ([`KgenToLlvm::held_error`]). A slot of a typed error is
-    /// refused.
-    fn error_size(&self, ctx: &Context, site: &Site) -> Result<u64> {
+    /// What the call's error slot holds ([`KgenToLlvm::held_error`]),
+    /// with the slot.
+    fn landing(&self, ctx: &Context, site: &Site) -> Result<(HeldError, Value)> {
         let Some(slot) = site.operands.error_slot else {
             return input_err!(site.loc.clone(), "a raising call passes its error slot");
         };
-        match self.held_error(ctx, &site.caller, slot, &site.loc)? {
-            HeldError::Message(size) => Ok(size),
-            HeldError::Typed(element) => Err(site.refuse(format!(
-                "a raise edge in `{}` into the slot of a typed error `{element}`, which the outcome carries no value of ({TYPED_ERROR_LANDING})",
-                site.caller
-            ))),
+        let held = self.held_error(ctx, &site.caller, slot, &site.loc)?;
+        Ok((held, slot))
+    }
+
+    /// Land the error the call raised, the `MjError` at `error` in its
+    /// outcome, in the call's error slot when `raised`, by an `hlcf.if` on
+    /// it, as the MIR lowering's raising call lands the error on its raise
+    /// path: an `MjError` slot copies it, and a fieldless typed error's
+    /// slot, which holds the value itself, releases it by `Error`'s drop
+    /// glue. `held` is what the call's error slot `slot` holds.
+    fn land_error(
+        &self,
+        ctx: &mut Context,
+        rewriter: &mut DialectConversionRewriter,
+        site: &Site,
+        raised: Value,
+        error: Value,
+        (held, slot): (HeldError, Value),
+    ) -> Result<()> {
+        let slot = match held {
+            HeldError::Message(size) => Some((
+                self.pass_at(ctx, rewriter, site, slot, pointer(ctx), "error slot")?,
+                size,
+            )),
+            HeldError::Fieldless(_) => None,
+        };
+        let landing = IfOp::new(ctx, raised, Vec::new(), 0).get_operation();
+        let then_yield = yielding_block(ctx, landing, 0, &site.loc);
+        yielding_block(ctx, landing, 1, &site.loc);
+        insert(ctx, rewriter, landing, &site.loc);
+        rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(then_yield));
+        match slot {
+            Some((slot, size)) => mem_copy(ctx, rewriter, &site.loc, slot, error, size),
+            None => self.drop_value(ctx, rewriter, &site.loc, &site.caller, error, &Ty::error())?,
         }
+        rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(site.op));
+        Ok(())
     }
 }
 
@@ -621,27 +648,6 @@ fn entry_alloca(
     insert(ctx, rewriter, count.get_operation(), &site.loc);
     rewriter.set_insertion_point(point);
     Ok(alloca.get_result(ctx))
-}
-
-/// Copy `size` bytes of the raised error at `error` into `slot` when
-/// `raised`, by an `hlcf.if` on it, as the MIR lowering's raising call
-/// lands the error on its raise path.
-fn land_error(
-    ctx: &mut Context,
-    rewriter: &mut DialectConversionRewriter,
-    site: &Site,
-    raised: Value,
-    error: Value,
-    slot: Value,
-    size: u64,
-) {
-    let landing = IfOp::new(ctx, raised, Vec::new(), 0).get_operation();
-    let then_yield = yielding_block(ctx, landing, 0, &site.loc);
-    yielding_block(ctx, landing, 1, &site.loc);
-    insert(ctx, rewriter, landing, &site.loc);
-    rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(then_yield));
-    mem_copy(ctx, rewriter, &site.loc, slot, error, size);
-    rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(site.op));
 }
 
 /// Give region `index` of `op` one block ending in `hlcf.yield`, and

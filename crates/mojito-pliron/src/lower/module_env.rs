@@ -43,12 +43,7 @@ impl ModuleShared {
         let name: Identifier = format!("mjstr_{}", self.strings.len())
             .try_into()
             .expect("constant-pool names are identifier-safe");
-        let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-        let terminated: Vec<u8> = bytes.iter().copied().chain([0]).collect();
-        let array_ty: TypeHandle = ArrayType::get(ctx, i8_ty, terminated.len() as u64).into();
-        let global = GlobalOp::new(ctx, name.clone(), array_ty);
-        global.set_initializer_value(ctx, Box::new(BytesAttr::new(terminated)));
-        global.set_attr_llvm_global_linkage(ctx, LinkageAttr::PrivateLinkage);
+        let global = string_global(ctx, name.clone(), bytes);
         self.module.append_operation(ctx, global.get_operation(), 0);
         self.strings.insert(bytes.to_vec(), name.clone());
         name
@@ -761,6 +756,18 @@ pub fn stamp_target_attributes(
         attrs.set("target-features", LlvmAttrValue::Str(features.clone()));
         func.set_attr_llvm_func_attrs(ctx, attrs);
     }
+}
+
+/// The private constant-pool global `name` holding `bytes` and then a NUL,
+/// the global `ModuleShared::intern_string` interns.
+pub fn string_global(ctx: &mut Context, name: Identifier, bytes: &[u8]) -> GlobalOp {
+    let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
+    let terminated: Vec<u8> = bytes.iter().copied().chain([0]).collect();
+    let array_ty: TypeHandle = ArrayType::get(ctx, i8_ty, terminated.len() as u64).into();
+    let global = GlobalOp::new(ctx, name, array_ty);
+    global.set_initializer_value(ctx, Box::new(BytesAttr::new(terminated)));
+    global.set_attr_llvm_global_linkage(ctx, LinkageAttr::PrivateLinkage);
+    global
 }
 
 /// The outcome of a raising callee returning a reference to `referent`: the

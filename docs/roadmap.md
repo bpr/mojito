@@ -630,6 +630,10 @@ change that needs a new `MJRT_ABI_VERSION`.
     clauses binding `BErr`, `CErr`, and the `Int` a catch-all takes stop
     natively the same way. Move them into
     `assets/ok/try_typed_except_clauses.mojo` once they run.
+  - The lowering through the dialects refuses the same slots:
+    `lower-kgen-to-llvm`'s `held_error` refuses a raise edge into, or an
+    error return out of, the slot of a typed error with fields, naming
+    R2093, where it lands a fieldless one (R3209).
   - Found while landing R1152 (2026-11-10).
   - Depends on nothing.
   - Model: Opus, Planned.
@@ -1147,46 +1151,6 @@ Its legality check stands in for the maintainer's `check_dialect_legality`
 (pliron#337, merged 2026-12-14), a `DialectLegality` walk of ops, types,
 and attributes run after a conversion or as a `LegalityCheckPass`, until a
 release carries it.
-
-- [ ] **R3209 `lower-kgen-to-llvm` lands no raised error in a typed
-  error's slot**
-
-  The native outcome carries every raised error as an `MjError`, where
-  upstream's callee writes its declared error type into its `__error__`
-  slot. A raise edge into the slot of a typed error (`StopIteration`)
-  must convert the `MjError`, and a `lit.error_return` out of one must
-  build it, so the call and error-return conversions refuse both naming
-  R3209.
-  - Drop the outcome's `MjError` on the raise path into a fieldless
-    typed error's slot, as the MIR lowering's `land_edge_error` does
-    through `emit_drop_value`: type-directed drop glue the dialect path
-    lacks, calling the error struct's compiled `__deinit__` or dropping
-    its fields.
-  - Write the `MjError` a `lit.error_return` from a fieldless typed
-    error's slot hands out, its static message `Name()`, as the MIR
-    lowering's `store_raised` stages it before the propagate block.
-  - A typed error with fields stays refused, as the MIR lowering
-    refuses it.
-  - Probe: run alone over 2,083 of the 2,085 `assets/ok` fixtures that
-    elaborate (R3207's sweep), the pass refused only these 11 and
-    `io_error_kind.mojo` (R3210).
-  - Probe: raise edges in `main` into a `StopIteration` slot, a `for`
-    over an iterator whose `__next__` raises:
-    `assets/ok/free_iter_function.mojo`,
-    `assets/ok/nominal_string_codepoint_iter.mojo`,
-    `assets/ok/string_iterators_upstream.mojo`,
-    `assets/ok/string_literal_slice_members.mojo`,
-    `assets/ok/temporary_field_receiver_borrows_temporary.mojo`, and
-    `assets/ok/temporary_receiver_view.mojo`.
-  - Probe: `lit.error_return`s from a user iterator's `__next__` out of
-    its `StopIteration` slot:
-    `assets/ok/construction_unread_struct_parameter_instances.mojo`,
-    `assets/ok/for_destructuring_lifetimes.mojo`,
-    `assets/ok/generic_iterable_explicit_iter.mojo`,
-    `assets/ok/member_call_unread_struct_parameter_instances.mojo`, and
-    `assets/ok/raising_iter_call_edge.mojo`.
-  - Depends on R3207.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3210 `lower-kgen-to-llvm` binds no entry argument by its
   parameter binding**

@@ -2,16 +2,22 @@
 //! `docs/notes/dialect-lowering.md`) on whole programs: the concrete
 //! program `mojito_pliron::compile` lowers, `concrete_mir` after
 //! `lower_memory`, imported as `kgen.func` ops and lowered to the `llvm`
-//! dialect, or refused naming an op no pass converts yet.
+//! dialect, or refused naming an op no pass converts yet; and
+//! `lower-kgen-to-llvm` run alone on such a program, the ops later passes
+//! convert left in place.
 
 use std::path::Path;
 
+use mojito::backend::pliron::kgen_to_llvm::lower_kgen_to_llvm::LowerKgenToLlvmPass;
 use mojito::backend::pliron::kgen_to_llvm::lower_program_to_llvm;
 use mojito::backend::pliron::{NativeTarget, PlironError, PlironErrorKind};
+use mojito::dialect::import::import_concrete_program;
 use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::Operation;
+use mojito::dialect::pliron::pass::{AnalysisManager, Pass};
 use mojito::dialect::pliron::printable::Printable;
 use mojito::{CompiledProgram, Compiler};
 
@@ -99,4 +105,46 @@ fn a_program_that_calls_a_function_lowers_to_llvm() {
     );
     assert!(!module.contains("kgen.call"), "{module}");
     assert!(!module.contains("unrealized_conversion_cast"), "{module}");
+}
+
+/// Run `lower-kgen-to-llvm` alone on the program at `path`, and print the
+/// module it converts to, or the error it stops with.
+fn convert(path: &str) -> Result<String, String> {
+    let compiled = Compiler::default()
+        .compile_path(Path::new(path))
+        .expect("the program compiles");
+    let concrete = compiled.concrete_mir().expect("the program elaborates");
+    let lowered =
+        mojito::mir::lower_memory(concrete.program.clone()).expect("the program lowers its memory");
+    let target = NativeTarget::host().expect("the host is a native target");
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let module = import_concrete_program(&mut ctx, &lowered, &|span| compiled.source_point(span))
+        .expect("the program imports");
+    LowerKgenToLlvmPass::new(target, Vec::new())
+        .run(
+            module.get_operation(),
+            &mut ctx,
+            &mut AnalysisManager::default(),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(module.get_operation().disp(&ctx).to_string())
+}
+
+/// `R3209`'s probe: a `for` over an iterator whose `__next__` raises lands
+/// the `MjError` of each raise edge into a `StopIteration` slot and
+/// releases it, so the pass converts every call.
+#[test]
+fn a_raise_edge_into_a_fieldless_typed_error_slot_converts() {
+    let module = convert("assets/ok/free_iter_function.mojo").unwrap();
+    assert!(!module.contains("kgen.call"), "{module}");
+}
+
+/// `R3209`'s probe: a user iterator's `__next__` raising `StopIteration`
+/// hands out the `MjError` of its static message `StopIteration()`.
+#[test]
+fn an_error_return_from_a_fieldless_typed_error_slot_converts() {
+    let module = convert("assets/ok/raising_iter_call_edge.mojo").unwrap();
+    assert!(!module.contains("lit.error_return"), "{module}");
+    assert!(module.contains("llvm.global @mjstr_0"), "{module}");
 }
