@@ -164,10 +164,11 @@ The remaining work, in order:
 5. **String symbol names.** MLIR's `sym_name` is any string; Pliron's
    `Identifier` is not, so a MIR symbol (`S.__init__`, `f[Int]`) is
    legalized for `sym_name` and kept whole beside it (`mojito_symbol`).
-   Not taken up.
+   Not taken up, and not on Pliron `master` (2026-12-15, R3158).
 6. **Per-argument block locations.** MLIR gives each block argument a
    location; Pliron gives the block one, so the dialect fuses one span
-   per argument into it. Not taken up.
+   per argument into it. Not taken up, and not on Pliron `master`
+   (2026-12-15, R3158).
 7. **Op order in a block.** `strictly_precedes_in_block` walked the block
    from one op to the other, so value dominance verified a long block
    quadratically. Merged upstream as pliron#333 (2026-12-13), not yet in a

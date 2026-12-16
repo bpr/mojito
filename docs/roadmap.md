@@ -1051,6 +1051,12 @@ conversion or as a `LegalityCheckPass`. It replaces the owner's branch
   (`crates/mojito-dialect/src/location.rs`).
   - Upstream has no fix proposed for either (`docs/pliron-future.md`,
     "Pliron-side work", items 5 and 6).
+  - Nothing can land before that release. On 2026-12-15 crates.io's newest
+    Pliron was still 0.20.0, and upstream `master` (`c5276ff`) had neither:
+    `BlockArgument` holds no `Location`, and
+    `SymbolOpInterface::get_symbol_name` returns an `Identifier`
+    (`[a-zA-Z_][a-zA-Z0-9_]*`). The stand-ins are already in place, so
+    no Mojito-side work remains until then.
   - Done when a Pliron release carries string symbol names and
     per-argument locations and Mojito moves to it. Then delete
     `mojito_symbol` and the fused block location.
